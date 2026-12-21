@@ -213,5 +213,5 @@ Edges:
 
 - Q1. What byte limit should one WebSocket frame have? Owner lane: build. Blocking requirements: B5, E8. Current default: 8 MiB. Status: open.
 - Q2. Should the catalog snapshot include archived threads? Area 09 waits for the retired thread section. Owner lane: spec lane for area 09. Blocking requirement: B30. Current default: an empty list. Status: open.
-- Q3. Should the local desktop session use the 30 day lifetime? Owner lane: Owner. Blocking requirement: B18. Current default: 30 days. Status: open.
+- Q3. Should the local desktop session use the 30 day lifetime? Owner lane: Owner. Blocking requirement: B18. Current default: 30 days. Status: answered.
 - Q4. Should the replay bounds keep these values? Owner lane: build. Blocking requirement: B35. Current default: 1,000 events and 8 MiB for catalog, 128 events and 1 MiB for thread. Status: open.

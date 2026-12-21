@@ -210,11 +210,14 @@ fn a18_malformed_launch_message_exits_before_readiness() {
     let missing_field = "{}\n".to_string();
     let bad_port = launch_line(&home.path, "127.0.0.1", 0, &secret, &token);
     let bad_host = launch_line(&home.path, "not an address", port, &secret, &token);
+    let wrong_type = launch_line(&home.path, "127.0.0.1", port, &secret, &token)
+        .replace(&format!("\"port\":{port}"), "\"port\":\"not-a-number\"");
     for input in [
         "not json\n".to_string(),
         missing_field,
         bad_port,
         bad_host,
+        wrong_type,
         too_large,
     ] {
         let mut process = spawn_server(Some(&input), &[]);

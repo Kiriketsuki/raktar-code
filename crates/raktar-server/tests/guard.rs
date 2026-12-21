@@ -86,44 +86,59 @@ fn strip_comments(source: &str) -> String {
                 i += 1;
             }
         } else if ch == '/' && chars.get(i + 1) == Some(&'*') {
-            let mut depth = 1usize;
-            i += 2;
-            while i < chars.len() && depth > 0 {
-                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                    depth += 1;
-                    i += 2;
-                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
+            i = skip_block_comment(&chars, i);
             out.push(' ');
-        } else if ch == '"'
-            || (ch == '\'' && (chars.get(i + 1) == Some(&'\\') || chars.get(i + 2) == Some(&'\'')))
-        {
-            out.push(ch);
-            i += 1;
-            while i < chars.len() {
-                let current = chars[i];
-                out.push(current);
-                i += 1;
-                if current == '\\' {
-                    if let Some(escaped) = chars.get(i) {
-                        out.push(*escaped);
-                        i += 1;
-                    }
-                } else if current == ch {
-                    break;
-                }
-            }
+        } else if starts_literal(&chars, i) {
+            i = copy_literal(&chars, i, &mut out);
         } else {
             out.push(ch);
             i += 1;
         }
     }
     out
+}
+
+fn starts_literal(chars: &[char], i: usize) -> bool {
+    chars[i] == '"'
+        || (chars[i] == '\''
+            && (chars.get(i + 1) == Some(&'\\') || chars.get(i + 2) == Some(&'\'')))
+}
+
+fn skip_block_comment(chars: &[char], start: usize) -> usize {
+    let mut depth = 1usize;
+    let mut i = start + 2;
+    while i < chars.len() && depth > 0 {
+        if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+            depth += 1;
+            i += 2;
+        } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+            depth -= 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn copy_literal(chars: &[char], start: usize, out: &mut String) -> usize {
+    let ch = chars[start];
+    out.push(ch);
+    let mut i = start + 1;
+    while i < chars.len() {
+        let current = chars[i];
+        out.push(current);
+        i += 1;
+        if current == '\\' {
+            if let Some(escaped) = chars.get(i) {
+                out.push(*escaped);
+                i += 1;
+            }
+        } else if current == ch {
+            break;
+        }
+    }
+    i
 }
 
 fn check_derives(code: &str) -> Vec<String> {
@@ -200,40 +215,50 @@ fn check_manifest(manifest: &str, allowed_deps: &[&str]) -> Vec<String> {
             continue;
         }
         if is_dependency_section(&section) {
-            let allowed_entry = section == "dependencies" && {
-                match line.split_once('=') {
-                    Some((name, value)) => {
-                        let name = name.trim();
-                        let value = value.trim();
-                        let expected = format!("{{ path = \"../{name}\" }}");
-                        allowed_deps.contains(&name) && value == expected
-                    }
-                    None => false,
-                }
-            };
-            if !allowed_entry {
+            if !is_allowed_dependency_entry(&section, line, allowed_deps) {
                 findings.push(format!("banned dependency entry: {line}"));
             }
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let (key, value) = (key.trim(), value.trim());
-        if key == "build" {
-            findings.push(format!("banned build script: {line}"));
-        }
-        if key == "proc-macro" && value == "true" {
-            findings.push("banned procedural macro: proc-macro = true".to_string());
-        }
-        if section == "lints" && key == "workspace" && value == "true" {
-            has_workspace_lints = true;
-        }
+        check_manifest_pair(&section, line, &mut findings, &mut has_workspace_lints);
     }
     if !has_workspace_lints {
         findings.push("missing [lints] workspace = true".to_string());
     }
     findings
+}
+
+fn is_allowed_dependency_entry(section: &str, line: &str, allowed_deps: &[&str]) -> bool {
+    if section != "dependencies" {
+        return false;
+    }
+    let Some((name, value)) = line.split_once('=') else {
+        return false;
+    };
+    let (name, value) = (name.trim(), value.trim());
+    let expected = format!("{{ path = \"../{name}\" }}");
+    allowed_deps.contains(&name) && value == expected
+}
+
+fn check_manifest_pair(
+    section: &str,
+    line: &str,
+    findings: &mut Vec<String>,
+    has_workspace_lints: &mut bool,
+) {
+    let Some((key, value)) = line.split_once('=') else {
+        return;
+    };
+    let (key, value) = (key.trim(), value.trim());
+    if key == "build" {
+        findings.push(format!("banned build script: {line}"));
+    }
+    if key == "proc-macro" && value == "true" {
+        findings.push("banned procedural macro: proc-macro = true".to_string());
+    }
+    if section == "lints" && key == "workspace" && value == "true" {
+        *has_workspace_lints = true;
+    }
 }
 
 #[test]

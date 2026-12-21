@@ -15,6 +15,7 @@ use crate::lock::{self, LockError, LockFileStatus, StateHomeLock};
 use crate::logging::{self, COMPONENT};
 use crate::owner::{self, OwnerRuntimeRecord};
 use crate::readiness::ReadinessReport;
+use crate::runtime::RuntimeState;
 use crate::state_home;
 
 const DEFAULT_BIND_HOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -30,25 +31,32 @@ struct ServerConfig {
 }
 
 impl ServerConfig {
-    fn from_input(input: LaunchInput) -> Self {
+    fn from_input(input: LaunchInput) -> (Self, RuntimeState) {
         match input {
             LaunchInput::Message(LaunchMessage {
                 home_path,
                 bind_host,
                 port,
+                startup_secret,
                 ..
-            }) => Self {
-                home_path,
-                bind_host,
-                port,
-                emit_readiness: true,
-            },
-            LaunchInput::Missing => Self {
-                home_path: state_home::default_state_home(),
-                bind_host: DEFAULT_BIND_HOST,
-                port: DEFAULT_PORT,
-                emit_readiness: false,
-            },
+            }) => (
+                Self {
+                    home_path,
+                    bind_host,
+                    port,
+                    emit_readiness: true,
+                },
+                RuntimeState::new(startup_secret),
+            ),
+            LaunchInput::Missing => (
+                Self {
+                    home_path: state_home::default_state_home(),
+                    bind_host: DEFAULT_BIND_HOST,
+                    port: DEFAULT_PORT,
+                    emit_readiness: false,
+                },
+                RuntimeState::without_startup_secret(),
+            ),
         }
     }
 }
@@ -61,7 +69,7 @@ pub fn run() -> ExitCode {
         Ok(input) => input,
         Err(error) => return fail_startup(UNKNOWN_IDENTITY, error.tag(), error.message()),
     };
-    let config = ServerConfig::from_input(input);
+    let (config, runtime_state) = ServerConfig::from_input(input);
     log_launch_input(&config);
     let state_lock = match lock::acquire_state_home_lock(&config.home_path) {
         Ok(state_lock) => state_lock,
@@ -90,7 +98,12 @@ pub fn run() -> ExitCode {
             );
         }
     };
-    runtime.block_on(run_ready_server(config, state_lock, identity))
+    runtime.block_on(run_ready_server(
+        config,
+        state_lock,
+        identity,
+        runtime_state,
+    ))
 }
 
 fn log_launch_input(config: &ServerConfig) {
@@ -170,6 +183,7 @@ async fn run_ready_server(
     config: ServerConfig,
     state_lock: StateHomeLock,
     identity: String,
+    runtime_state: RuntimeState,
 ) -> ExitCode {
     let (listener, bound_port) = match bind_listener(&config, &identity).await {
         Ok(pair) => pair,
@@ -203,7 +217,15 @@ async fn run_ready_server(
         readiness_report = config.emit_readiness,
         message = "server is ready"
     );
-    wait_for_stop(config.home_path, state_lock, identity, listener, store).await
+    wait_for_stop(
+        config.home_path,
+        state_lock,
+        identity,
+        listener,
+        store,
+        runtime_state,
+    )
+    .await
 }
 
 async fn bind_listener(
@@ -322,6 +344,7 @@ async fn wait_for_stop(
     identity: String,
     listener: TcpListener,
     store: Store,
+    _runtime_state: RuntimeState,
 ) -> ExitCode {
     // HTTP serving lands in build step 2. This step holds the bound listener open.
     let _listener = listener;

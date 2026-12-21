@@ -21,6 +21,7 @@ mod logging;
 pub mod owner;
 pub mod profile;
 pub mod readiness;
+pub mod runtime;
 mod startup;
 pub mod state_home;
 pub mod token;

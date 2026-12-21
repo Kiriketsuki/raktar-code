@@ -7,7 +7,7 @@ mod types;
 pub use system::{CommandHandle, CommandSystem};
 pub use types::{
     CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, LiveEvent, Rejection,
+    CommandTaskError, FollowUpOutcome, FollowUpResult, LiveEvent, Rejection,
 };
 
 pub const COMMAND_INBOX_CAPACITY: usize = 64;

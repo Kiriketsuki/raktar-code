@@ -116,6 +116,14 @@ fn finish_new_commit(
             );
         }
     }
+    if let Err(error) = context.follow_up.wake() {
+        tracing::debug!(
+            component = super::super::logging::COMPONENT,
+            event = "follow_up_wake_failed",
+            error_tag = error.tag(),
+            message = error.message()
+        );
+    }
     let reply = CommandReply {
         outcome: CommandOutcome::Accepted {
             reply: decision.reply,
@@ -184,6 +192,7 @@ fn build_accepted_commit(
             .iter()
             .map(convert_read_model_change)
             .collect(),
+        queued_actions: Vec::new(),
     })
 }
 
@@ -204,6 +213,7 @@ fn build_rejected_commit(
         reply_text: None,
         events: Vec::new(),
         read_model_changes: Vec::new(),
+        queued_actions: Vec::new(),
     }
 }
 

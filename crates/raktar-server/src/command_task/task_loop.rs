@@ -6,7 +6,7 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use super::super::logging::COMPONENT;
-use super::super::timestamp::{ServerTime, now};
+use super::super::timestamp::ServerTime;
 use super::ENVIRONMENT_STREAM_PREFIX;
 use super::commit::{commit_decision, rejection_for_core, submit_rejection};
 use super::system::{CommandContext, CommandMessage};
@@ -86,6 +86,25 @@ async fn process_message(
             }
             Ok(next_state)
         }
+        CommandMessage::FollowUpResult { result, reply } => {
+            tracing::debug!(
+                component = COMPONENT,
+                event = "follow_up_result_received",
+                action_id = result.action_id.as_str(),
+                thread_id = result.thread_id.as_str(),
+                action_kind = result.kind.as_str(),
+                outcome = follow_up_outcome_tag(&result.outcome),
+                message = "follow-up result accepted as a command input"
+            );
+            if reply.send(()).is_err() {
+                tracing::debug!(
+                    component = COMPONENT,
+                    event = "follow_up_result_reply_dropped",
+                    message = "follow-up result reply receiver dropped"
+                );
+            }
+            Ok(state)
+        }
         CommandMessage::DecisionState { reply } => {
             let snapshot = state.clone();
             if reply.send(snapshot).is_err() {
@@ -106,7 +125,7 @@ async fn handle_submit(
     context: &CommandContext,
     request: CommandRequest,
 ) -> Result<(DecisionState, Result<CommandReply, CommandError>), CommandTaskError> {
-    let time = match now() {
+    let time = match context.clock.now() {
         Ok(time) => time,
         Err(error) => return Ok((state, Err(CommandError::Clock(error)))),
     };
@@ -118,6 +137,15 @@ async fn handle_submit(
                 submit_rejection(state, context, &request, rejection, time.unix_seconds).await;
             Ok(result)
         }
+    }
+}
+
+fn follow_up_outcome_tag(outcome: &super::types::FollowUpOutcome) -> &'static str {
+    match outcome {
+        super::types::FollowUpOutcome::Succeeded => "succeeded",
+        super::types::FollowUpOutcome::Failed(_) => "failed",
+        super::types::FollowUpOutcome::Cancelled(_) => "cancelled",
+        super::types::FollowUpOutcome::Unreadable(_) => "unreadable",
     }
 }
 

@@ -4,6 +4,7 @@ use raktar_store::{StoreError, TargetKind};
 
 use super::super::store_task::StoreTaskError;
 use super::super::timestamp::ClockError;
+use crate::follow_up_task::FollowUpTaskError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandPayload {
@@ -52,6 +53,22 @@ pub struct LiveEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FollowUpOutcome {
+    Succeeded,
+    Failed(String),
+    Cancelled(String),
+    Unreadable(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowUpResult {
+    pub action_id: String,
+    pub thread_id: String,
+    pub kind: String,
+    pub outcome: FollowUpOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandError {
     Conflict,
     Clock(ClockError),
@@ -95,6 +112,8 @@ impl CommandError {
 pub enum CommandSystemError {
     Store(StoreError),
     Replay(CoreError),
+    Clock(ClockError),
+    FollowUp(FollowUpTaskError),
 }
 
 impl CommandSystemError {
@@ -102,13 +121,17 @@ impl CommandSystemError {
         match self {
             Self::Store(_) => "database-read-failed",
             Self::Replay(_) => "state-replay-failed",
+            Self::Clock(error) => error.tag(),
+            Self::FollowUp(error) => error.tag(),
         }
     }
 
-    pub fn message(&self) -> &'static str {
+    pub fn message(&self) -> &str {
         match self {
             Self::Store(_) => "could not read stored events",
             Self::Replay(_) => "stored events could not be replayed",
+            Self::Clock(error) => error.message(),
+            Self::FollowUp(error) => error.message(),
         }
     }
 }

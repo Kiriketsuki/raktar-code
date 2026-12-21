@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use raktar_core::DecisionState;
 use raktar_store::{Store, TargetKind};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -7,9 +9,12 @@ use super::super::logging::COMPONENT;
 use super::super::store_task::StoreHandle;
 use super::task_loop::{rebuild_decision_state, run_command_task};
 use super::types::{
-    CommandError, CommandReply, CommandRequest, CommandSystemError, CommandTaskError, LiveEvent,
+    CommandError, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
+    CommandTaskError, FollowUpResult, LiveEvent,
 };
 use super::{COMMAND_INBOX_CAPACITY, ENVIRONMENT_TARGET_KIND, LIVE_SUBSCRIBER_CAPACITY};
+use crate::follow_up_task::{FollowUpConfig, FollowUpHandle, FollowUpSystem, prepare_queue};
+use crate::timestamp::Clock;
 
 #[derive(Clone)]
 struct EnvironmentTarget {
@@ -32,46 +37,75 @@ pub(super) enum CommandMessage {
     DecisionState {
         reply: oneshot::Sender<DecisionState>,
     },
+    FollowUpResult {
+        result: FollowUpResult,
+        reply: oneshot::Sender<()>,
+    },
 }
 
 pub(super) struct CommandContext {
     pub(super) store: StoreHandle,
     pub(super) live: broadcast::Sender<LiveEvent>,
+    pub(super) clock: Arc<dyn Clock>,
+    pub(super) follow_up: FollowUpHandle,
 }
 
 pub struct CommandSystem {
     commands: CommandHandle,
+    follow_up_handle: FollowUpHandle,
     shutdown: Option<oneshot::Sender<()>>,
     command_join: Option<JoinHandle<Result<(), CommandTaskError>>>,
     store_join: Option<JoinHandle<()>>,
+    follow_up: Option<FollowUpSystem>,
 }
 
 impl CommandSystem {
     pub fn start(store: Store, environment_identity: String) -> Result<Self, CommandSystemError> {
+        Self::start_with_follow_up(store, environment_identity, FollowUpConfig::default())
+    }
+
+    pub fn start_with_follow_up(
+        mut store: Store,
+        environment_identity: String,
+        follow_up_config: FollowUpConfig,
+    ) -> Result<Self, CommandSystemError> {
         let state = rebuild_decision_state(&store)?;
+        let queue = prepare_follow_up(&mut store, &follow_up_config)?;
         let (store_handle, store_join) = StoreHandle::spawn(store);
         let (live, _) = broadcast::channel(LIVE_SUBSCRIBER_CAPACITY);
         let (inbox_tx, inbox_rx) = mpsc::channel(COMMAND_INBOX_CAPACITY);
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
-        let context = CommandContext {
-            store: store_handle,
-            live: live.clone(),
-        };
-        let command_join = tokio::spawn(run_command_task(inbox_rx, context, state, shutdown_rx));
         let environment_target = EnvironmentTarget {
             kind: ENVIRONMENT_TARGET_KIND,
             id: environment_identity,
         };
         let commands = CommandHandle {
             inbox: inbox_tx,
-            live,
+            live: live.clone(),
             environment_target,
         };
+        let context_clock = follow_up_config.clock.clone();
+        let follow_up = FollowUpSystem::spawn(
+            queue,
+            store_handle.clone(),
+            commands.clone(),
+            follow_up_config,
+        );
+        let follow_up_handle = follow_up.handle();
+        let context = CommandContext {
+            store: store_handle,
+            live: live.clone(),
+            clock: context_clock,
+            follow_up: follow_up_handle.clone(),
+        };
+        let command_join = tokio::spawn(run_command_task(inbox_rx, context, state, shutdown_rx));
         Ok(Self {
             commands,
+            follow_up_handle,
             shutdown: Some(shutdown_tx),
             command_join: Some(command_join),
             store_join: Some(store_join),
+            follow_up: Some(follow_up),
         })
     }
 
@@ -79,7 +113,14 @@ impl CommandSystem {
         self.commands.clone()
     }
 
+    pub fn follow_up_handle(&self) -> FollowUpHandle {
+        self.follow_up_handle.clone()
+    }
+
     pub async fn shutdown(&mut self) {
+        if let Some(mut follow_up) = self.follow_up.take() {
+            follow_up.shutdown().await;
+        }
         if let Some(sender) = self.shutdown.take()
             && sender.send(()).is_err()
         {
@@ -127,6 +168,15 @@ impl CommandSystem {
     }
 }
 
+fn prepare_follow_up(
+    store: &mut Store,
+    config: &FollowUpConfig,
+) -> Result<raktar_core::ActionQueue, CommandSystemError> {
+    let startup_time = config.clock.now().map_err(CommandSystemError::Clock)?;
+    prepare_queue(store, &config.kinds, startup_time.unix_millis)
+        .map_err(CommandSystemError::FollowUp)
+}
+
 impl CommandHandle {
     pub async fn set_display_name(
         &self,
@@ -137,7 +187,7 @@ impl CommandHandle {
             command_id: command_id.to_string(),
             target_kind: self.environment_target.kind,
             target: self.environment_target.id.clone(),
-            payload: super::types::CommandPayload::SetDisplayName {
+            payload: CommandPayload::SetDisplayName {
                 display_name: display_name.to_string(),
             },
         })
@@ -151,6 +201,18 @@ impl CommandHandle {
             .await
             .map_err(|_| CommandError::TaskClosed)?;
         reply_rx.await.map_err(|_| CommandError::TaskClosed)?
+    }
+
+    pub async fn submit_follow_up_result(
+        &self,
+        result: FollowUpResult,
+    ) -> Result<(), CommandError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::FollowUpResult { result, reply })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {

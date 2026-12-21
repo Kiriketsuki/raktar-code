@@ -12,6 +12,7 @@
 //! read model rows and repeat-safe command records. It stores text and holds
 //! no domain rule. Timestamps are caller filled integers.
 
+mod actions;
 mod error;
 mod migrations;
 mod types;
@@ -23,6 +24,7 @@ use rusqlite::{
     Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, params_from_iter,
 };
 
+pub use actions::{ActionRecord, ActionStatus};
 pub use error::{ErrorKind, StoreError};
 pub use types::{
     CommandRecord, CommandStatus, CommitRequest, CommitResult, EventFilter, NewEvent,
@@ -88,6 +90,7 @@ impl Store {
         let result_sequence = resolve_result_sequence(&transaction, &request, &stored_events)?;
         insert_command_record(&transaction, &request, result_sequence)?;
         apply_read_model_changes(&transaction, &request.read_model_changes)?;
+        actions::insert_actions(&transaction, &request.queued_actions)?;
         advance_projection_position(&transaction, request.target_kind, &stored_events)?;
         let command_record = build_command_record(&request, result_sequence);
         transaction.commit().map_err(StoreError::from_rusqlite)?;
@@ -201,6 +204,26 @@ impl Store {
             .optional()
             .map_err(StoreError::from_rusqlite)?;
         position.ok_or_else(|| corrupt("projection position row is missing"))
+    }
+
+    /// Read one stored follow-up action.
+    pub fn action(&self, action_id: &str) -> Result<Option<ActionRecord>, StoreError> {
+        actions::load_action(&self.connection, action_id)
+    }
+
+    /// Read all stored follow-up actions in creation order.
+    pub fn actions(&self) -> Result<Vec<ActionRecord>, StoreError> {
+        actions::load_actions(&self.connection, None)
+    }
+
+    /// Read stored follow-up actions of one thread in creation order.
+    pub fn actions_for_thread(&self, thread_id: &str) -> Result<Vec<ActionRecord>, StoreError> {
+        actions::load_actions(&self.connection, Some(thread_id))
+    }
+
+    /// Write all mutable fields of one follow-up action row.
+    pub fn save_action(&mut self, action: &ActionRecord) -> Result<(), StoreError> {
+        actions::update_action(&self.connection, action)
     }
 }
 
@@ -542,7 +565,7 @@ mod tests {
         }
         {
             let store = Store::open(&path).expect("run pending migration");
-            assert_eq!(store.schema_version(), 2);
+            assert_eq!(store.schema_version(), 3);
             let events = store
                 .read_events(&EventFilter::default())
                 .expect("old events");
@@ -550,7 +573,7 @@ mod tests {
             assert_eq!(events[0].event_id, "old-event");
             assert_eq!(events[0].payload, "old payload");
         }
-        assert_eq!(Store::open(&path).expect("reopen").schema_version(), 2);
+        assert_eq!(Store::open(&path).expect("reopen").schema_version(), 3);
         let raw = Connection::open(&path).expect("raw open");
         let versions: Vec<i64> = {
             let mut statement = raw
@@ -559,7 +582,7 @@ mod tests {
             let rows = statement.query_map([], |row| row.get(0)).expect("query");
             rows.collect::<Result<Vec<_>, _>>().expect("rows")
         };
-        assert_eq!(versions, vec![1, 2]);
+        assert_eq!(versions, vec![1, 2, 3]);
         let _ = fs::remove_dir_all(&folder);
     }
 }

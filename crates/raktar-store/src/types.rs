@@ -127,6 +127,7 @@ pub struct CommitRequest {
     pub reply_text: Option<String>,
     pub events: Vec<NewEvent>,
     pub read_model_changes: Vec<ReadModelChange>,
+    pub queued_actions: Vec<crate::ActionRecord>,
 }
 /// Reply of one commit call.
 #[derive(Debug, Clone, PartialEq, Eq)]

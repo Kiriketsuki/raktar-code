@@ -31,9 +31,6 @@ Out of scope for now:
 - Client. A program that speaks the wire protocol. The desktop app is first.
 - Desktop app. The native app for environments, projects, threads and panels.
 - Desktop shell. The native layer for windows, menus, OS calls and local launch.
-- Main window. The one application window that shows the sidebar and the open view.
-- Top bar. The bar at the top of the main window with the project title, thread title and sidebar control.
-- Sidebar. The left pane of the main window that holds the thread list.
 - Server. One logic process for one environment.
 - Agent. The running provider worker on a turn.
 - Provider. An outside agent runtime that runs turns and calls tools.
@@ -52,6 +49,9 @@ Out of scope for now:
 - State home lock. Exclusive lock that lets one server own a state home.
 - Environment card. HTTP record of identity, platform and capabilities.
 - Environment profile. Live record of identity, settings and capabilities.
+- Main window. The one application window that shows the sidebar and the open view.
+- Top bar. The bar at the top of the main window with the project title, thread title and sidebar control.
+- Sidebar. The left pane of the main window that holds the thread list.
 - Startup secret. Random secret that the desktop shell passes to its local server at launch.
 - Readiness report. Server signal that startup is complete and the environment card is ready.
 - Project. Named thread group with a home folder.

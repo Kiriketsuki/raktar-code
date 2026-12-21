@@ -30,7 +30,7 @@ The table lists each crate, its purpose, its allowed dependencies and the later 
 |:---|:---|:---|:---|
 | `raktar-messages` | One definition of core message types and the codec for commands, events, follow-up actions and read model changes. | None. It uses only the Rust standard library and follows the core rules. | Rust and Rattle |
 | `raktar-core` | Pure decision logic for all state. Commands enter. Events, follow-up actions and read model changes leave. | `raktar-messages` only. | Rattle |
-| `raktar-launch` | Local launch message, readiness report, startup secret rules and startup token check for the desktop shell and the server. | `serde`, `serde_json`, `hmac`, `sha2` | Rust |
+| `raktar-launch` | One protocol between a parent process and its child over private streams: the local launch message, the readiness report, the startup secret rules and the startup token check. | `serde`, `serde_json`, `hmac`, `sha2` | Rust |
 | `raktar-wire` | Wire protocol envelope, framing limits and version rules for clients and server. | `serde`, `serde_json` | Rust |
 | `raktar-store` | SQLite event log, read models, repeat-safe command records and follow-up action queue. It stores text and holds no rule. | `rusqlite` | Rust |
 | `raktar-host` | One message interface for process control, pseudo-terminals, Git commands and file watching. | `serde`, `serde_json`, `tokio`, later `portable-pty` and `notify` | Blood |

@@ -96,7 +96,7 @@ impl LaunchError {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LaunchFields {
     home_path: String,

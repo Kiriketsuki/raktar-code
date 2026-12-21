@@ -10,8 +10,10 @@ name = "raktar"
 path = "src/main.rs"
 
 [dependencies]
+getrandom = "0.4.4"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
+raktar-launch = { path = "../raktar-launch" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 

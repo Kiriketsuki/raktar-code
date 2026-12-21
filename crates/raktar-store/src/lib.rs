@@ -58,14 +58,43 @@ impl Store {
         Self::open_with_migrations(path.as_ref(), options, migrations::MIGRATIONS)
     }
 
+    /// Open the database file and signal when pending migrations start.
+    pub fn open_with_migration_start<F>(
+        path: impl AsRef<Path>,
+        on_migration_start: F,
+    ) -> Result<Self, StoreError>
+    where
+        F: FnOnce(),
+    {
+        Self::open_with_migrations_and_start(
+            path.as_ref(),
+            StoreOptions::default(),
+            migrations::MIGRATIONS,
+            on_migration_start,
+        )
+    }
+
     fn open_with_migrations(
         path: &Path,
         options: StoreOptions,
         migrations: &[Migration],
     ) -> Result<Self, StoreError> {
+        Self::open_with_migrations_and_start(path, options, migrations, || {})
+    }
+
+    fn open_with_migrations_and_start<F>(
+        path: &Path,
+        options: StoreOptions,
+        migrations: &[Migration],
+        on_migration_start: F,
+    ) -> Result<Self, StoreError>
+    where
+        F: FnOnce(),
+    {
         let mut connection = Connection::open(path).map_err(StoreError::from_rusqlite)?;
         configure(&connection, &options)?;
-        let schema_version = migrations::run(&mut connection, migrations)?;
+        let schema_version =
+            migrations::run_with_start(&mut connection, migrations, on_migration_start)?;
         Ok(Self {
             connection,
             schema_version,
@@ -535,6 +564,7 @@ fn load_events_by_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -558,7 +588,8 @@ mod tests {
         let path = folder.join("state.db");
         {
             let mut raw = Connection::open(&path).expect("raw open");
-            migrations::run(&mut raw, &migrations::MIGRATIONS[..1]).expect("old schema");
+            migrations::run_with_start(&mut raw, &migrations::MIGRATIONS[..1], || {})
+                .expect("old schema");
             raw.execute(
                 "INSERT INTO events (event_id, stream, stream_position, \"type\", occurred_at, payload, schema_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 rusqlite::params!["old-event", "t1", 1, "created", 11, "old payload", 1],
@@ -585,6 +616,31 @@ mod tests {
             rows.collect::<Result<Vec<_>, _>>().expect("rows")
         };
         assert_eq!(versions, vec![1, 2, 3]);
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn migration_start_hook_fires_only_for_pending_migrations() {
+        let folder = temp_folder("hook");
+        let path = folder.join("state.db");
+        let starts = Cell::new(0_u32);
+        {
+            let store = Store::open_with_migration_start(&path, || {
+                starts.set(starts.get() + 1);
+            })
+            .expect("first open");
+            assert_eq!(store.schema_version(), 3);
+        }
+        assert_eq!(starts.get(), 1);
+        let reopen_starts = Cell::new(0_u32);
+        {
+            let store = Store::open_with_migration_start(&path, || {
+                reopen_starts.set(reopen_starts.get() + 1);
+            })
+            .expect("reopen");
+            assert_eq!(store.schema_version(), 3);
+        }
+        assert_eq!(reopen_starts.get(), 0);
         let _ = fs::remove_dir_all(&folder);
     }
 }

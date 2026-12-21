@@ -42,7 +42,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - Envelope. JSON object with `version`, `kind`, `id`, `name` and `payload`.
 - Frame. One HTTP body or one WebSocket text message.
-- Local scope set. Every scope the server defines.
+- Local scope set. Scopes the server grants to a local session.
 - Error tag. Stable kebab-case error name.
 - Command id. Envelope `id` of a state-changing command. A retry reuses it.
 - Subscription id. Envelope `id` of a subscribe frame.
@@ -87,7 +87,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - B24. Every operation names its scopes. The server checks them before a command or subscribe.
 - B25. A missing scope gets tag `scope-denied` and names the scope. Nothing changes and no stream opens.
-- B26. The local desktop session holds every scope the server defines.
+- B26. The local desktop session holds every scope the server grants.
 - B27. Slice 1 calls need `state-read`, `state-operate`, `settings-update`, `providers-configure` and `files-read`.
 
 ### Streams and cursors

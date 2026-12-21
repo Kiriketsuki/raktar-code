@@ -55,6 +55,7 @@ Out of scope for now:
 - Thread. One conversation with workspace, provider and status.
 - Draft. Client local thread before first send.
 - Workspace. Folder where a thread runs.
+- Allowed workspace folder. A server start folder, a project workspace root, a tracked folder, a configured worktree folder or a thread worktree, or a folder inside one. Slice 1 uses the server start folder and project workspace roots.
 - Worktree. Git working tree for a thread.
 - Run. One user message and its work.
 - Attempt. One try of a run.

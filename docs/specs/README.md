@@ -75,7 +75,7 @@ Write numbered checks that prove the behaviour. Give each one an id, such as `A1
 
 ### Open questions
 
-List each unresolved choice with an id, such as `Q1`. For each question give the owner lane, the blocking requirement and the current default. Mark each question as open, answered or dropped.
+List each unresolved choice with an id, such as `Q1`. For each question give the owner lane, the blocking requirement and the current default. Mark each question as open, answered or dropped. Before a spec exists, a question may name the blocked spec files instead of a requirement id.
 
 ## Clean-room rules for spec text
 
@@ -89,6 +89,14 @@ These six rules apply to every file in this folder.
 6. Write no product code and no test code.
 
 A spec may name a public protocol of an outside tool that the product drives. Link the public docs of that tool in the spec.
+
+## Names
+
+- Do not use a coined baseline name. This covers its file, type, function, table, event, route, setting and package names, even as spaced words.
+- A term of art from common industry use or public tool docs may stay. Keep one public non-baseline source for it.
+- Do not copy a coined UI label. Describe the purpose of the control instead.
+- A plain one-word generic label may stay when it is the right word for the thing.
+- Grep the baseline for each new name before you use it.
 
 ## Writing rules
 

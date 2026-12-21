@@ -16,53 +16,53 @@ This order lets Slice 1 start early. Slice 1 is one agent session with one provi
 
 | No. | Future spec file | Area | Priority | Size | Depends on | Scope |
 |:---|:---|:---|:---|:---|:---|:---|
-| 01 | `01-environment-runtime.md` | Environment runtime | Slice 1 | L | None | Server start, state home lock, environment identity, migrations gate, environment descriptor, local server launch, readiness, restart and startup recovery. |
+| 01 | `01-environment-runtime.md` | Environment runtime | Slice 1 | L | None | Server start, state home lock, environment identity, migrations gate, environment card, environment profile, local server launch, readiness, restart and startup recovery. |
 | 02 | `02-wire-protocol.md` | Wire protocol | Slice 1 | L | 01, 03 | HTTP and socket RPC, handshake, local access sessions, scopes, snapshot and update streams, cursors, replay, errors and limits. |
 | 03 | `03-durable-state.md` | Durable state | Slice 1 | L | None | Event log, projections, repeat-safe command records, queued follow-up actions, migrations, search index, cleanup and space report. |
 | 04 | `04-orchestration-core.md` | Orchestration core | Slice 1 | L | 03, 05, 07 | Thread, run, attempt and turn state, commands, queue, steer, stop, settlement, recovery and lineage. |
-| 05 | `05-provider-engine.md` | Provider engine | Slice 1 | L | 03, 06, 15 | Configured providers, capabilities, processes, conversations, turns, requests, limits, text helpers and idle release. |
-| 06 | `06-provider-readiness.md` | Provider readiness | Slice 1 | L | 01, 02, 03, 15 | Provider detection, install, sign-in, model catalog, health, registry agents and usage probes. |
+| 05 | `05-provider-engine.md` | Provider engine | Slice 1 | L | 03, 06, 15 | Configured providers, capabilities, workers, conversations, turns, requests, limits, text helpers and idle release. |
+| 06 | `06-provider-onboarding.md` | Provider onboarding | Slice 1 | L | 01, 02, 03, 15 | Provider detection, install, sign-in, model list, health, registry agents and usage probes. |
 | 07 | `07-projects-workspaces.md` | Projects and workspaces | Slice 1 | L | 03, 06, 19 | Projects, watched folders, repository grouping, workspace roots, worktrees, setup commands, clone, welcome gate, first run provider connect step, project history scan, import selection, completion marker and outside history import. |
-| 08 | `08-desktop-shell-and-frame.md` | Desktop shell and frame | Slice 1 | XL | 01, 14, 15 | Desktop boot, windows, menus, OS integration, deep links, updates, routes, top bar, command palette, shortcuts and native bridge. It owns no local client state. |
+| 08 | `08-desktop-shell-and-frame.md` | Desktop shell and frame | Slice 1 | XL | 01, 14, 15 | Desktop boot, windows, menus, OS integration, deep links, updates, routes, top bar, command palette, shortcuts and native bridge. It owns no local interface state. |
 | 09 | `09-sidebar-and-threads.md` | Sidebar and threads | Slice 1 | L | 02, 04, 08, 13, 14 | Environment, project and thread list, row status, actions, search, groups, settled sections, drafts, undo and notices. |
 | 10 | `10-thread-creation-and-composer.md` | Thread creation and composer | Slice 1 | L | 04, 05, 06, 08, 09, 14, 15 | Draft lifecycle, provider and model chooser, permission and work style controls, composer input, send, queue, steer and banners. |
 | 11 | `11-conversation-timeline.md` | Conversation timeline | Slice 1 | L | 04, 05, 08, 12, 14 | Thread header and details, activity items, tool rows, Markdown, streaming, follow, history pages, find and overview strip. |
-| 12 | `12-requests-and-approvals.md` | Requests and approvals | Slice 1 | M | 04, 05, 08, 14 | Approval, input, secret and sign-in cards, answers, stale state, always allow and child requests. |
-| 13 | `13-thread-operations-and-status.md` | Thread operations and status | Slice 1 | M | 04, 05, 08, 14 | Stop, queue edits, fork, companion threads, subagents, thread action menu entries, links, title refresh, status, unread state and notices. Area 21 owns context handoff behavior and area 18 owns environment moves. |
-| 14 | `14-client-state-and-sync.md` | Client state and sync | Slice 1 | L | 02 | Local client state, connection supervisor, subscriptions, reconnect, cache, version checks, client commands and all local UI state for windows, panels, drafts and navigation. |
-| 15 | `15-settings-and-preferences.md` | Settings and preferences | Slice 1 | L | 02, 03, 14 | Settings screen, scopes, inheritance, pages, themes, typography, keyboard bindings, archive, version and legal views, experimental features and provider readiness entry. Area 06 owns provider readiness logic. |
-| 16 | `16-workspace-panel-and-files.md` | Workspace panel and files | Slice 1 | XL | 07, 14, 19 | Work panel tabs, diff view, file access, file tree, preview, editor, attachments, assets and document extraction. Area 19 owns repository change computation. |
+| 12 | `12-requests-and-approvals.md` | Requests and approvals | Slice 1 | M | 04, 05, 08, 14 | Approval, input, secret and sign-in cards, answers, stale state, standing approvals and child requests. |
+| 13 | `13-thread-operations-and-status.md` | Thread operations and status | Slice 1 | M | 04, 05, 08, 14 | Stop, queue edits, companion threads, subagents, thread action menu entries, links, title refresh, status, unread state and notices. Area 21 owns fork and switch briefing behavior. Area 18 owns environment moves. |
+| 14 | `14-interface-state-and-sync.md` | Interface state and sync | Slice 1 | L | 02 | Local interface state, connection supervisor, subscriptions, reconnect, cache, version checks, client commands and all local UI state for windows, panels, drafts and navigation. |
+| 15 | `15-settings-and-preferences.md` | Settings and preferences | Slice 1 | L | 02, 03, 14 | Settings screen, scopes, inheritance, pages, themes, typography, keyboard bindings, archive, version and legal views, experimental features and provider onboarding entry. Area 06 owns provider onboarding logic. |
+| 16 | `16-work-panel-and-files.md` | Work panel and files | Slice 1 | XL | 07, 14, 19 | Work panel tabs, diff view rendering, file access, file tree, preview, editor, attachments, assets and document extraction. Area 19 computes repository changes and diff data. |
 | 17 | `17-terminals-and-previews.md` | Terminals and previews | High | XL | 07, 15 | Host terminals, terminal drawer, preview processes, local server discovery and browser preview host. |
-| 18 | `18-environments-and-access.md` | Environments and access | High | XL | 01, 02, 14, 15 | Environment list, remote routes, exposure, pairing, device approval, peer links, environment moves, CLI and services. |
-| 19 | `19-git-and-checkpoints.md` | Git and checkpoints | Slice 1 | L | 01, 03 | Git status, branch, commit, push, chained Git commands, hooks, repository change computation, checkpoint capture, compare, restore and worktree cleanup. |
-| 20 | `20-pull-requests-and-issues.md` | Pull requests and issues | High | L | 04, 05, 07, 19 | Source host links, pull request and issue lists, detail, reviews, checks, guided code tours, linked threads and host writes. |
-| 21 | `21-conversation-context.md` | Conversation context | Medium | M | 04, 05, 07, 19 | Compaction, context handoff, fork, provider switch, merge back, context transfer and conversation rollback. |
-| 22 | `22-tool-gateway-and-secrets.md` | Tool gateway and secrets | Medium | L | 02, 04, 05, 12, 18 | Tool endpoint, outside tool clients, peer tools, agent tool config, secret store, secret asks and owner-only files. |
-| 23 | `23-scheduling-and-workflows.md` | Scheduling and workflows | Medium | L | 04, 05, 15, 18 | Timed prompts, webhooks, attention queues, status cards, milestones and milestone progress views, workflows, phases, steps, hooks and run answers. Milestone progress views show progress points to clients. |
+| 18 | `18-environments-and-access.md` | Environments and access | High | XL | 01, 02, 14, 15 | Environment list, remote routes, exposure, access invitations, device approval, partner environment links, environment moves, CLI and services. |
+| 19 | `19-git-and-checkpoints.md` | Git and checkpoints | Slice 1 | L | 01, 03 | Git status, branch, commit, push, chained Git commands, hooks, repository change and diff computation, capturing, comparing and restoring checkpoints, and worktree sweep. |
+| 20 | `20-pull-requests-and-issues.md` | Pull requests and issues | High | L | 04, 05, 07, 19 | Source host links, pull request and issue lists, detail, reviews, checks, guided code tours, partner threads and host writes. |
+| 21 | `21-conversation-context.md` | Conversation context | Medium | M | 04, 05, 07, 19 | Compaction, fork, provider switch, switch briefings, merge into parent, context move log and conversation rollback. |
+| 22 | `22-tool-gateway-and-secrets.md` | Tool gateway and secrets | Medium | L | 02, 04, 05, 12, 18 | Tool endpoint, outside tool clients, partner tools, agent tool config, secret store, secret asks and owner-only files. |
+| 23 | `23-scheduling-and-workflows.md` | Scheduling and workflows | Medium | L | 04, 05, 15, 18 | Timed prompts, webhooks, attention queues, milestone events, workflows, phases, steps, hooks and run answers. Milestone events feed attention queues, status views and outside subscriptions. |
 | 24 | `24-usage-accounting.md` | Usage accounting | Medium | M | 05, 06 | Token and cost accounting, custom pricing, quota feeds, quota refills, quota windows and the usage screen. |
-| 25 | `25-observability-and-policy.md` | Observability and policy | Low | M | 01, 02, 05, 15, 18 | Logs, traces, metrics, resource use, diagnostics, managed policy, background gating and sleep hold. |
+| 25 | `25-observability-and-policy.md` | Observability and policy | Low | M | 01, 02, 05, 15, 18 | Logs, traces, metrics, resource use, diagnostics, administrator rules, background gating and sleep hold. |
 
 ## Slice 1 scope
 
 Slice 1 needs these parts. Each part stays narrow. All other behavior in the area waits.
 
-- `01-environment-runtime.md`: needs one local server per state home, bootstrap token, readiness report, port scan and early crash restart. Waits for remote and WSL servers, updates, exposure modes, launcher and deep links.
-- `02-wire-protocol.md`: needs a local desktop session, connection pass, local scopes, catalog and thread update channel streams, cursor resume and basic error tags. Waits for pairing links, device approval, proof tokens, OAuth for outside clients and remote routes.
+- `01-environment-runtime.md`: needs one local server per state home, startup secret, readiness report, port scan and early crash restart. Waits for remote and WSL servers, updates, exposure modes, launcher and deep links.
+- `02-wire-protocol.md`: needs a local desktop session, connection pass, local scopes, catalog and thread update channel streams, cursor resume and basic error tags. Waits for access invitations, device approval, proof tokens, OAuth for outside clients and remote routes.
 - `03-durable-state.md`: needs event log, projections, repeat-safe command records and queued follow-up actions for projects, threads, runs, activity items and requests. Waits for full text search, cleanup tasks and space reports.
 - `04-orchestration-core.md`: needs create thread, send message, one run and one attempt, stop, basic queue or steer and settle on turn end. Waits for fork, subagents, companion threads, auto settle rules, queue reorder and complex follow-up actions.
-- `05-provider-engine.md`: needs one configured provider, one protocol driver, capability report, one provider process, one provider conversation, one turn, streamed activity and request answers. Waits for more providers, subagents, tool injection, checkpoints, text helpers and idle release.
-- `06-provider-readiness.md`: needs detect one local ACP agent, model list and ready check. Waits for install flows, sign-in methods, registry search, managed homes and usage probes.
+- `05-provider-engine.md`: needs one configured provider, one protocol driver, capability report, one provider worker, one provider conversation, one turn, streamed activity and request answers. Waits for more providers, subagents, tool injection, checkpoints, text helpers and idle release.
+- `06-provider-onboarding.md`: needs detect one local ACP agent, model list and ready check. Waits for install flows, sign-in methods, registry search, managed homes and usage probes.
 - `07-projects-workspaces.md`: needs one local project folder, create project from folder, root workspace path, path checks and a simple provider ready check in the welcome gate. Waits for worktrees, setup commands, clone, approved host commands, full import, history scan, import selection, completion marker and outside history import.
 - `08-desktop-shell-and-frame.md`: needs main window, one thread route, top bar with project and thread title and sidebar show and hide. It also needs basic send, new thread and stop shortcuts. Waits for popouts, full menus, OS notices, deep links, launcher, updates, custom interface, native bridge, command palette and keybinding editor.
 - `09-sidebar-and-threads.md`: needs one environment, one project, thread list with title, status and latest activity, new thread action, basic rename and delete. Waits for multi environment badges, grouping, search, groups, settled sections, snooze, archive, undo, tool buttons and notices.
 - `10-thread-creation-and-composer.md`: needs local draft, one project, one configured provider and model chooser. It also needs basic permission mode, plain text entry, send, stop, queue while running and first send promotion. Waits for attachments, context chips, mention and slash menus, rich text, prompt parking, multi model send, images, plan mode UI and full banners.
 - `11-conversation-timeline.md`: needs thread header with title and status and a timeline of user and assistant messages and tool activity. It also needs streaming text, auto follow at bottom and one history page load. Waits for rich Markdown extras, citations, overview strip, find, command output panels, rewind, plan cards, context cards and child approvals.
-- `12-requests-and-approvals.md`: needs approval card for commands and file edits with approve and decline and a pending wait state. It also needs a request row in the timeline and a stale notice when a run stops. Waits for user input questions, secret asks, sign-in cards, always allow, push hook approval, feedback, child requests and expiry cleanup.
-- `13-thread-operations-and-status.md`: needs stop and force stop and basic queue edit and remove. It also needs status values running, waiting, completed, failed and stopped and in app unread state. Waits for fork, companion threads, subagents, context handoff action entries, environment move action entries and pull request and issue links. It also waits for model change mid thread, title refresh, OS notices, sounds and badge counts.
-- `14-client-state-and-sync.md`: needs one local environment connection, catalog and thread update channel subscriptions and snapshot plus update cursor. It also needs reconnect from last cursor and saved local state for sidebar and drafts. Waits for multiple routes, offline pause, version checks, shared cache, all other subscriptions and multi tab sync.
-- `15-settings-and-preferences.md`: needs settings screen with provider readiness entry, general and appearance basics and light, dark and system theme. It also needs send and new thread shortcut overrides and client settings save. Waits for project and shared scopes, all other pages, theme editor, custom themes, conflict UI, archive, maintenance, sharing, experimental features and legal views.
-- `16-workspace-panel-and-files.md`: needs panel toggle, read-only file preview from a path reference and read-only single file diff. Waits for full thread, turn and checkpoint diff views, review comments, file edit, file search, annotations, uploads, documents, extraction and extra formats.
-- `19-git-and-checkpoints.md`: needs repository state and a single-file read-only diff. Waits for branch, commit, push, chained Git commands, hooks, checkpoint capture, compare, restore, worktree cleanup and generated text for Git commands.
+- `12-requests-and-approvals.md`: needs approval card for commands and file edits with approve and decline and a pending wait state. It also needs a request row in the timeline and a stale notice when a run stops. Waits for user input questions, secret asks, sign-in cards, standing approvals, approval before hook commands run, feedback, child requests and expiry cleanup.
+- `13-thread-operations-and-status.md`: needs stop and emergency stop and basic queue edit and remove. It also needs status values running, waiting, completed, failed and stopped and in app unread state. Waits for the fork action entry, companion threads, subagents, switch briefing action entries, environment move action entries and pull request and issue links. It also waits for model change mid thread, title refresh, OS notices, sounds and badge counts.
+- `14-interface-state-and-sync.md`: needs one local environment connection, catalog and thread update channel subscriptions and snapshot plus update cursor. It also needs reconnect from last cursor and saved local interface state for sidebar and drafts. Waits for multiple routes, offline pause, version checks, shared cache, all other subscriptions and multi tab sync.
+- `15-settings-and-preferences.md`: needs settings screen with provider onboarding entry, basic preferences and look settings and light, dark and system theme. It also needs send and new thread shortcut overrides and device settings save. Waits for project and shared scopes, all other pages, appearance editor, custom themes, conflict UI, archive, maintenance, sharing, experimental features and legal views.
+- `16-work-panel-and-files.md`: needs panel toggle, read-only file preview from a path reference and rendering of a read-only one-file diff. Area 19 computes the change and diff data. Waits for thread and turn diff views, checkpoint comparison views, review comments, file edit, file search, annotations, uploads, documents, extraction and extra formats.
+- `19-git-and-checkpoints.md`: needs repository state and computation of change and diff data for one read-only file. It supplies that data for area 16 to render. Waits for branch, commit, push, chained Git commands, hooks, capturing, comparing and restoring checkpoints, worktree sweep and generated text for Git commands.
 
 ## Slice 1 start order
 
@@ -79,13 +79,13 @@ Why this choice:
 - ACP has public docs and a public protocol that both lanes may read.
 - One driver can serve many agents.
 - A small local test agent can prove the slice with no vendor lock.
-- The provider readiness path stays small for the slice.
+- The provider onboarding path stays small for the slice.
 
-Other provider families from the baseline wait for the full `06-provider-readiness.md` spec. [00-overview.md](00-overview.md) names these families and links their public docs.
+Other provider families from the baseline wait for the full `06-provider-onboarding.md` spec. [00-overview.md](00-overview.md) names these families and links their public docs.
 
 Status: open
 Owner lane: Owner
-Blocks: `05-provider-engine.md` and `06-provider-readiness.md` slice work.
+Blocks: `05-provider-engine.md` and `06-provider-onboarding.md` slice work.
 Current default: use ACP until the Owner decides.
 
 ## Later areas
@@ -96,6 +96,6 @@ These areas are out of scope for now. Each has one line only.
 |:---|:---|:---|:---|:---|:---|:---|
 | 26 | `26-mobile-app.md` | Mobile app | Later | XL | 01 to 25 | Compact client for threads, chat, terminals and notices. |
 | 27 | `27-hosted-relay.md` | Hosted relay service | Later | XL | 01 to 25 | Hosted service that routes client traffic and webhooks across hosts. |
-| 28 | `28-browser-only-access.md` | Browser-only hosted access | Later | XL | 01 to 25 | Browser client with pairing and web storage and no desktop shell. |
+| 28 | `28-browser-only-access.md` | Browser-only hosted access | Later | XL | 01 to 25 | Browser client with access invitations and web storage and no desktop shell. |
 
 The later areas depend on every area from 01 to 25.

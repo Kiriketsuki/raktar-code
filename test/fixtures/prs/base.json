@@ -1,0 +1,28 @@
+{
+  "name": "base",
+  "description": "The base repo that every pull request fixture starts from.",
+  "message": "chore: add the base project",
+  "files": {
+    "src/add.mjs": [
+      "export const add = (a, b) => a + b"
+    ],
+    "test/add.test.mjs": [
+      "// @size small",
+      "import { test } from 'node:test'",
+      "import assert from 'node:assert/strict'",
+      "import { readFileSync } from 'node:fs'",
+      "import { add } from '../src/add.mjs'",
+      "",
+      "const cases = JSON.parse(readFileSync(new URL('./fixtures/add-cases.json', import.meta.url), 'utf8'))",
+      "test('add matches every golden case', () => {",
+      "  for (const c of cases) assert.equal(add(c.a, c.b), c.sum)",
+      "})"
+    ],
+    "test/fixtures/add-cases.json": [
+      "[",
+      "  { \"a\": 2, \"b\": 3, \"sum\": 5 },",
+      "  { \"a\": -1, \"b\": 1, \"sum\": 0 }",
+      "]"
+    ]
+  }
+}

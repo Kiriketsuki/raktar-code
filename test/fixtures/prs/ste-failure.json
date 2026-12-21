@@ -1,0 +1,20 @@
+{
+  "name": "ste-failure",
+  "description": "Bad: adds a usage doc with an em dash and a banned long word.",
+  "expect": {
+    "check": 1,
+    "small": 0,
+    "push": "rejected"
+  },
+  "catches": [
+    "^ste "
+  ],
+  "message": "docs: add the usage notes",
+  "files": {
+    "docs/usage.md": [
+      "# Usage",
+      "",
+      "We leverage the add helper \u2014 it sums two numbers."
+    ]
+  }
+}

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Proof stamp · kTemplate</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #f8efdd; color: #35282b; font: 1rem/1.5 system-ui,sans-serif }
+    main { width: min(72rem, 90%); margin: 3rem auto 5rem }
+    header, .studies, .sizes { display: grid; gap: 1.5rem }
+    header { grid-template-columns: 1.1fr 1fr; align-items: center; padding: 2.2rem 0; border-block: 1px solid }
+    h1, h2 { font-family: Georgia,serif; font-weight: 500; line-height: 1.05 }
+    h1 { font-size: clamp(3rem,7vw,6.5rem); margin: .2em 0 }
+    h2 { font-size: 2rem; margin: 2rem 0 1rem }
+    .brand { color: #953d35; font-weight: 650 }
+    .intro { max-width: 28em; font-size: 1.15rem }
+    .hero { width: min(100%, 25rem); justify-self: center }
+    nav { display: flex; flex-wrap: wrap; gap: .5rem 1.4rem }
+    a { color: #82392f; text-underline-offset: .2em }
+    .studies { grid-template-columns: repeat(3,1fr) }
+    .sizes { grid-template-columns: repeat(4,1fr) }
+    figure { margin: 0 }
+    .sample { height: 12rem; display: grid; place-items: center; background: #ede1c9 }
+    .sample img { max-width: 95%; max-height: 95%; object-fit: contain }
+    figcaption { margin-top: .55rem }
+    .sheet { display: block; width: 100%; border: 1px solid #c2aa91 }
+    @media (max-width: 40rem) {
+      header { grid-template-columns: 1fr }
+      .hero { width: 14rem }
+      .sizes { grid-template-columns: 1fr 1fr }
+      .sample { height: 9rem }
+      .studies { gap: .6rem }
+      .studies .sample { height: 7rem }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <span class="brand">kTemplate</span>
+        <h1>Proof stamp</h1>
+        <p class="intro">A single carved K leaves its impression on every sheet.</p>
+        <nav aria-label="Brand assets">
+          <a href="mark.svg">Vector mark</a>
+          <a href="favicon.svg">SVG favicon</a>
+          <a href="../../assets/brand/social-preview.png">Social preview</a>
+        </nav>
+      </div>
+      <img class="hero" src="mark.svg" alt="A cherrywood stamp lifts from a freshly printed K">
+    </header>
+    <h2>Icon sizes</h2>
+    <div class="sizes">
+      <figure><div class="sample"><img src="media/favicon-16.png" width="16" alt=""></div><figcaption><a href="media/favicon-16.png">16 px favicon</a></figcaption></figure>
+      <figure><div class="sample"><img src="media/favicon-32.png" width="32" alt=""></div><figcaption><a href="media/favicon-32.png">32 px favicon</a></figcaption></figure>
+      <figure><div class="sample"><img src="media/apple-touch-icon.png" width="144" alt=""></div><figcaption><a href="media/apple-touch-icon.png">180 px Apple touch</a></figcaption></figure>
+      <figure><div class="sample"><img src="media/app-icon.png" width="176" alt=""></div><figcaption><a href="media/app-icon.png">512 px app icon</a></figcaption></figure>
+    </div>
+    <h2>Family comparison</h2>
+    <a href="media/contact-sheet.png"><img class="sheet" src="media/contact-sheet.png" alt="The four native sizes on paper and charcoal. The family row compares kTemplate, Kinopy, Kifune and sKiss."></a>
+    <h2>Scene studies</h2>
+    <div class="studies">
+      <figure><div class="sample"><img src="explorations/05-proof-stamp.svg" width="148" alt=""></div><figcaption><a href="explorations/05-proof-stamp.svg">Proof stamp</a></figcaption></figure>
+      <figure><div class="sample"><img src="explorations/06-seed-tray.svg" width="148" alt=""></div><figcaption><a href="explorations/06-seed-tray.svg">Seed tray</a></figcaption></figure>
+      <figure><div class="sample"><img src="explorations/07-pattern-loom.svg" width="148" alt=""></div><figcaption><a href="explorations/07-pattern-loom.svg">Pattern loom</a></figcaption></figure>
+    </div>
+    <h2>Earlier studies</h2>
+    <nav aria-label="Earlier studies">
+      <a href="explorations/ledger.svg">Ledger</a>
+      <a href="explorations/press.svg">Press</a>
+      <a href="explorations/register.svg">Register sketch</a>
+      <a href="explorations/04-register.svg">Register with tab</a>
+    </nav>
+  </main>
+</body>
+</html>

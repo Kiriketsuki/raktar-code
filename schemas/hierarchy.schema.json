@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Kiriketsuki/kTemplate/schemas/hierarchy.schema.json",
+  "title": "kTemplate work hierarchy skin, version 1",
+  "description": "Maps the canonical level ids to display names, labels and branch rules. Tools store the ids. scripts/hierarchy.mjs check enforces the cross-field rules that JSON schema cannot state.",
+  "type": "object",
+  "required": ["v", "skin", "levels", "kinds", "labels", "commitTypes"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "v": { "const": 1 },
+    "skin": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "levels": {
+      "type": "object",
+      "required": ["product", "initiative", "saga", "repo", "milestone", "epic", "feature", "task", "checklist"],
+      "additionalProperties": false,
+      "properties": {
+        "product": { "$ref": "#/$defs/container", "properties": { "store": { "const": "project" } } },
+        "initiative": { "$ref": "#/$defs/container", "properties": { "store": { "const": "project" } } },
+        "saga": { "$ref": "#/$defs/container", "properties": { "store": { "const": "project" } } },
+        "repo": { "$ref": "#/$defs/container", "properties": { "store": { "const": "repo" } } },
+        "milestone": { "$ref": "#/$defs/container", "properties": { "store": { "const": "milestone" } } },
+        "epic": { "$ref": "#/$defs/issueLevel" },
+        "feature": { "$ref": "#/$defs/issueLevel" },
+        "task": { "$ref": "#/$defs/issueLevel" },
+        "checklist": { "$ref": "#/$defs/container", "properties": { "store": { "const": "tasklist" } } }
+      }
+    },
+    "kinds": {
+      "type": "object",
+      "required": ["bug", "hotfix"],
+      "additionalProperties": false,
+      "properties": {
+        "bug": { "$ref": "#/$defs/kind" },
+        "hotfix": { "$ref": "#/$defs/kind" }
+      }
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["color"],
+        "additionalProperties": false,
+        "properties": {
+          "color": { "type": "string", "pattern": "^[0-9a-fA-F]{6}$" },
+          "description": { "type": "string", "maxLength": 100 }
+        }
+      }
+    },
+    "commitTypes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z]+$" }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+    "container": {
+      "type": "object",
+      "required": ["name", "store"],
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "store": { "enum": ["project", "repo", "milestone", "tasklist"] },
+        "prefix": { "type": "string" },
+        "stages": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "issueLevel": {
+      "type": "object",
+      "required": ["name", "store", "label", "branch", "parents"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "store": { "const": "issue" },
+        "label": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "branch": { "enum": ["always", "optional", "worktree", "none"] },
+        "parents": { "type": "array", "items": { "type": "string" } },
+        "prefix": { "type": "string" }
+      }
+    },
+    "kind": {
+      "type": "object",
+      "required": ["name", "label", "branch", "base"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "label": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "branch": { "enum": ["always", "optional", "worktree", "none"] },
+        "base": { "type": "string", "minLength": 1 },
+        "prefix": { "type": "string" }
+      }
+    }
+  }
+}

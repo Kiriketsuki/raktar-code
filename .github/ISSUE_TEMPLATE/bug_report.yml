@@ -1,0 +1,82 @@
+name: "[Bug] Bug Report"
+description: Report a bug or unexpected behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+    - type: markdown
+      attributes:
+          value: |
+              Thanks for taking the time to report this bug! Bugs can branch from a Feature, Task, or `main`. When merged to any parent branch, they bump the **Minor** version (4th digit: YY.MM.X.**Y**). The target branch will be rebased before merge to ensure a linear history.
+
+              Add the `start` label when work begins. The handler then makes the branch and the draft PR.
+
+              **Hierarchical Workflow**: If this bug is related to a specific Feature or Task, add it as a sub-issue to that issue for automatic parent tracking.
+
+    - type: input
+      id: branch_off
+      attributes:
+          label: Branch off
+          description: |
+              Optional. Override the auto-handler base branch. Defaults to `main`
+              (or to the parent issue's branch when sub-issue tracking applies).
+              Set to a specific branch (e.g. `feature/149-new-trip-flow`) to
+              branch off in-flight work instead.
+          placeholder: main
+          value: main
+      validations:
+          required: false
+
+    - type: textarea
+      id: description
+      attributes:
+          label: Describe the bug
+          description: A clear and concise description of what the bug is.
+          placeholder: Tell us what went wrong...
+      validations:
+          required: true
+
+    - type: textarea
+      id: reproduction
+      attributes:
+          label: Steps to reproduce
+          placeholder: |
+              1. Do X
+              2. ...
+              3. See error
+      validations:
+          required: false
+
+    - type: textarea
+      id: expected
+      attributes:
+          label: Expected behavior
+          description: What you expected to happen instead.
+      validations:
+          required: true
+
+    - type: dropdown
+      id: os
+      attributes:
+          label: Operating System
+          options:
+              - Linux
+              - macOS
+              - Windows
+              - Other
+      validations:
+          required: false
+
+    - type: textarea
+      id: logs
+      attributes:
+          label: Logs or error output
+          description: Paste relevant logs or terminal errors here.
+          render: shell
+
+    - type: textarea
+      id: additional
+      attributes:
+          label: Additional context
+          description: Any other context about the problem.
+      validations:
+          required: false

@@ -1,0 +1,15 @@
+# npx github:Kiriketsuki/kTemplate#<ref> packs this repo to run the CLI. The
+# CLI reads scripts/, skins/, schemas/, templates/, cliff.toml and .github/.
+# The pack leaves out the tests, the docs and local files.
+test/
+docs/
+.env
+.env.*
+.vscode/
+.idea/
+.gitnexus
+.ktemplate/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

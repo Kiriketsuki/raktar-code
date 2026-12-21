@@ -1,0 +1,29 @@
+{
+  "name": "clean-control",
+  "description": "Clean: a new helper with a new Small test and a clean doc. Every check passes.",
+  "expect": {
+    "check": 0,
+    "small": 0,
+    "push": "accepted"
+  },
+  "catches": [],
+  "message": "feat: add the mul helper",
+  "files": {
+    "src/mul.mjs": [
+      "export const mul = (a, b) => a * b"
+    ],
+    "test/mul.test.mjs": [
+      "// @size small",
+      "import { test } from 'node:test'",
+      "import assert from 'node:assert/strict'",
+      "import { mul } from '../src/mul.mjs'",
+      "",
+      "test('mul multiplies two numbers', () => assert.equal(mul(2, 3), 6))"
+    ],
+    "docs/mul.md": [
+      "# The mul helper",
+      "",
+      "The mul helper multiplies two numbers. Call it with two numbers, and it returns the product."
+    ]
+  }
+}

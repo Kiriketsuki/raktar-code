@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#101714" />
+    <title>Release traces | kTemplate</title>
+    <link rel="stylesheet" href="./site.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip navigation</a>
+    <header>
+      <a class="brand" href="./index.html"><i>▧</i> kTemplate</a>
+      <nav aria-label="Field guide">
+        <a href="./index.html">Atlas</a><a href="./modules.html">Modules</a
+        ><a aria-current="page" href="./releases.html">Releases</a>
+      </nav>
+      <span class="edition">ENGINEERING FIELD SERIES</span>
+    </header>
+    <main id="main">
+      <div class="mast">
+        <div>
+          <small class="eyebrow"
+            >Field guide &nbsp; / &nbsp; Release cartography</small
+          >
+          <h1>Release traces<b>.</b></h1>
+        </div>
+        <p>
+          Follow a change from its issue to its version tag. Replay either
+          release from the public record.
+        </p>
+      </div>
+      <section class="plate">
+        <div class="sectionhead">
+          <small><i class="lamp"></i> Release trajectory</small>
+          <div class="controls">
+            <label for="version">Trace</label
+            ><select id="version"></select
+            ><button id="play">Pause</button>
+          </div>
+        </div>
+        <div class="diagram">
+          <svg
+            viewBox="0 0 1000 280"
+            role="img"
+            aria-label="Release graph from issue through a task branch and pull request to main and the tag"
+          >
+            <defs>
+              <filter id="glow" x="-120%" y="-120%" width="340%" height="340%">
+                <feGaussianBlur stdDeviation="6" />
+              </filter>
+              <pattern
+                id="grid"
+                width="26"
+                height="26"
+                patternUnits="userSpaceOnUse"
+              >
+                <circle cx="1" cy="1" r="1" fill="#486050" />
+              </pattern>
+            </defs>
+            <rect width="100%" height="100%" fill="url(#grid)" />
+            <g id="tracks"></g>
+            <g id="beacon"></g>
+            <g id="dots"></g>
+          </svg>
+        </div>
+        <div class="steps" id="steps"></div>
+      </section>
+      <section class="story">
+        <div>
+          <small class="eyebrow" id="chapter"></small>
+          <h2 id="headline"></h2>
+        </div>
+        <div>
+          <p id="explain"></p>
+          <a id="evidence"></a>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <span>kTemplate &nbsp; / &nbsp; Engineering field series</span
+      ><a href="https://github.com/Kiriketsuki/kTemplate"
+        >Source repository ↗</a
+      >
+    </footer>
+    <script src="./releases.js" type="module"></script>
+  </body>
+</html>

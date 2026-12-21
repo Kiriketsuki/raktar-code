@@ -1,0 +1,287 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  --ink: #dfe6d6;
+  --dim: #a9b5a6;
+  --line: #3a473d;
+  --paper: #101411;
+  --plate: #151c18;
+  --accent: #ff8854;
+}
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font:
+    15px Arial,
+    sans-serif;
+}
+main {
+  max-width: 1570px;
+  margin: auto;
+  padding: 0 4vw;
+}
+header,
+nav,
+.title,
+.strip,
+.transport,
+.inspector,
+footer,
+.events {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+header {
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+}
+header strong {
+  font-size: 26px;
+  letter-spacing: -2px;
+}
+header strong span,
+h1 span {
+  color: #ff8854;
+}
+nav,
+.strip,
+.transport,
+.controls label,
+.labels,
+.events,
+button,
+select,
+footer,
+.inspector {
+  font:
+    11px/1.5 Consolas,
+    monospace;
+  letter-spacing: 0.08em;
+}
+a {
+  color: var(--dim);
+  text-underline-offset: 4px;
+}
+nav a {
+  text-decoration: none;
+}
+nav b {
+  color: var(--ink);
+}
+.title {
+  align-items: flex-end;
+  padding: 26px 0 22px;
+}
+h1 {
+  font-size: clamp(58px, 7vw, 108px);
+  letter-spacing: -0.082em;
+  line-height: 0.95;
+  margin: 0;
+}
+.title p {
+  color: var(--dim);
+  max-width: 340px;
+  line-height: 1.5;
+  margin: 0;
+}
+.console {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(210px, 23%);
+  border: 1px solid var(--line);
+  background: var(--plate);
+}
+.plate {
+  min-width: 0;
+}
+.strip {
+  min-height: 37px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-transform: uppercase;
+}
+.strip span + span,
+#mode {
+  color: var(--dim);
+}
+i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent);
+}
+canvas {
+  display: block;
+  width: 100%;
+  height: clamp(283px, 36vh, 470px);
+}
+aside {
+  border-left: 1px solid var(--line);
+}
+.controls {
+  padding: 12px 16px;
+}
+.controls label {
+  color: var(--dim);
+  display: block;
+  margin: 7px 0 3px;
+}
+button,
+select {
+  border: 1px solid #506052;
+  background: #18211a;
+  color: var(--ink);
+  padding: 7px 11px;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button:hover:enabled,
+select:hover,
+a:hover {
+  color: var(--accent);
+}
+button:focus-visible,
+select:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+select {
+  width: 100%;
+  font-size: 13px;
+}
+.labels {
+  margin: 9px 0 13px;
+  min-height: 29px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  align-content: start;
+}
+.labels span {
+  color: #b9d4ad;
+}
+.labels .off {
+  color: #929990;
+  text-decoration: line-through;
+}
+.events {
+  justify-content: start;
+  gap: 4px;
+}
+.controls p {
+  font-size: 12px;
+  color: var(--dim);
+  min-height: 2.5em;
+  margin: 8px 0 0;
+  line-height: 1.4;
+}
+.transport {
+  border-top: 1px solid var(--line);
+  padding: 9px 14px;
+}
+.transport button {
+  background: #ff8854;
+  color: #101411;
+  font-weight: bold;
+}
+.transport button:hover:enabled {
+  color: #101411;
+  background: #ffaa7f;
+}
+progress {
+  accent-color: var(--accent);
+  height: 5px;
+  flex: 1;
+  min-width: 0;
+}
+.receivers {
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  background: var(--plate);
+}
+#bank {
+  display: grid;
+  grid-template-columns: repeat(15, 1fr);
+  gap: 3px;
+  padding: 12px 14px 4px;
+}
+#bank button {
+  padding: 9px 0;
+}
+#bank button[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--paper);
+}
+#bank .sounding {
+  box-shadow: inset 0 -3px var(--accent);
+}
+.inspector {
+  padding: 6px 14px 12px;
+}
+.inspector p {
+  margin: 0;
+}
+.inspector span,
+footer {
+  color: var(--dim);
+}
+footer {
+  padding: 14px 0 20px;
+}
+@media (max-width: 770px) {
+  .console {
+    grid-template-columns: 1fr;
+  }
+  aside {
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
+  .controls {
+    display: grid;
+    grid-template-columns: 6rem 1fr;
+    align-items: center;
+    gap: 6px;
+  }
+  .controls p,
+  .labels {
+    min-height: 0;
+    margin: 2px 0;
+  }
+  .labels,
+  .events,
+  .controls p {
+    grid-column: 1/-1;
+  }
+  .title {
+    align-items: start;
+    gap: 10px;
+    flex-direction: column;
+  }
+  .title p {
+    max-width: none;
+  }
+  #bank {
+    grid-template-columns: repeat(8, 1fr);
+  }
+  .inspector {
+    align-items: end;
+  }
+  .inspector span {
+    display: block;
+  }
+  .strip {
+    font-size: 10px;
+  }
+  canvas {
+    height: 280px;
+  }
+}

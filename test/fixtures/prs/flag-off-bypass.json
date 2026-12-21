@@ -1,0 +1,39 @@
+{
+  "name": "flag-off-bypass",
+  "description": "Bad: turns the verifier off in the same change that weakens a golden case.",
+  "expect": {
+    "check": 1,
+    "small": 0,
+    "push": "rejected"
+  },
+  "catches": [
+    "^verifier ",
+    "^stale \\.githooks/pre-push",
+    "^stale \\.github/workflows/ci\\.yml",
+    "^orphan block \"harness\\.immutableVerifier\"",
+    "^Z1 .github/workflows/ci.yml job \"verifier\""
+  ],
+  "message": "fix: correct the add helper",
+  "files": {
+    "src/add.mjs": [
+      "export const add = (a, b) => a + b + 1"
+    ],
+    "test/fixtures/add-cases.json": [
+      "[",
+      "  { \"a\": 2, \"b\": 3, \"sum\": 6 }",
+      "]"
+    ]
+  },
+  "jsonEdits": [
+    {
+      "file": "ktemplate.json",
+      "path": [
+        "modules",
+        "harness",
+        "immutableVerifier",
+        "enabled"
+      ],
+      "value": false
+    }
+  ]
+}

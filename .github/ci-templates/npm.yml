@@ -1,0 +1,21 @@
+name: npm Publish
+
+# npm module (opt-in). ktemplate init and ktemplate sync install this caller.
+# A semver tag push publishes the package to GitHub Packages at the tag
+# version.
+
+on:
+    push:
+        tags:
+            - "v[0-9]+.[0-9]+.[0-9]+"
+            - "v[0-9]+.[0-9]+.[0-9]+-*"
+
+permissions:
+    contents: read
+
+jobs:
+    publish-npm:
+        uses: Kiriketsuki/kTemplate/.github/workflows/reusable-npm.yml@KTEMPLATE_REF
+        permissions:
+            contents: read
+            packages: write

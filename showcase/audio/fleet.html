@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Fleet Chorus · kTemplate</title>
+    <link rel="stylesheet" href="fleet.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <strong>kTemplate<span>/</span></strong>
+        <nav><a href="index.html">I &nbsp; Ledger FM</a><b>II &nbsp; Fleet Chorus</b></nav>
+      </header>
+      <div class="title">
+        <h1>Fleet chorus<span>.</span></h1>
+        <p>
+          A stereo field for fifteen receivers. The template calls from the centre. Each station answers from
+          its own place in the room.
+        </p>
+      </div>
+      <section class="console" aria-label="Fleet instrument">
+        <div class="plate">
+          <div class="strip">
+            <span><i></i> &nbsp; STEREO FIELD</span><span id="chapter">Carrier tone</span>
+          </div>
+          <canvas
+            id="field"
+            aria-label="Fifteen receivers across a stereo field. Terrain height responds to the audio spectrum."
+          ></canvas>
+          <div class="transport">
+            <button id="play">▶ &nbsp; Play score</button><span id="clock">00:00</span
+            ><progress id="progress" max="156.6" value="0" aria-label="Performance progress"></progress
+            ><span>02:37</span>
+          </div>
+        </div>
+        <aside>
+          <div class="strip">CONDUCTOR <span id="mode">SCORE</span></div>
+          <div class="controls">
+            <label for="state">Fleet state</label
+            ><select id="state">
+              <option value="auto">Follow the score</option>
+              <option value="passing">Passing</option>
+              <option value="drifting">Drifting</option>
+              <option value="releasing">Releasing</option>
+            </select>
+            <label for="tier">Intensity</label
+            ><select id="tier">
+              <option value="auto">Follow the score</option>
+              <option value="0">I · Carrier</option>
+              <option value="1">II · Pulse</option>
+              <option value="2">III · Full band</option>
+            </select>
+            <label for="preset">Module preset</label
+            ><select id="preset">
+              <option>agentic</option>
+              <option>standard</option>
+              <option>minimal</option>
+            </select>
+            <div class="labels" id="modules"></div>
+            <div class="events">
+              <button id="merge" disabled>Merge PR</button><button id="tag" disabled>Push tag</button>
+            </div>
+            <p id="event" role="status">Standing by for transmission.</p>
+          </div>
+        </aside>
+      </section>
+      <section class="receivers">
+        <div class="strip"><span>RECEIVER BANK</span><span>LEFT &nbsp; / &nbsp; RIGHT</span></div>
+        <div id="bank" role="group" aria-label="Select receiver"></div>
+        <div class="inspector">
+          <p><b id="voice"></b> <span id="detail"></span></p>
+          <button id="sync" disabled>Sync R01</button>
+        </div>
+      </section>
+      <footer>
+        <a href="media/fleet-chorus.mp3" download>Download stereo master ↓</a
+        ><a href="README.md">Score notes ↗</a>
+      </footer>
+    </main>
+    <script src="history.js"></script>
+    <script src="fleet-data.js"></script>
+    <script src="fleet-engine.js"></script>
+    <script src="fleet-player.js"></script>
+  </body>
+</html>

@@ -1,0 +1,99 @@
+name: STE Lint (reusable)
+
+# Lints the PR title, the PR body, each commit message and each changed
+# Markdown file with kilint (Kiriketsuki/agenKic-hub). A kilint error fails
+# the check. A warning only shows. Add a .kilint.toml to route or exempt paths.
+# The caller runs it on pull_request. It is an opt-in module.
+
+on:
+    workflow_call:
+        inputs:
+            kilint-ref:
+                description: >-
+                    The agenKic-hub commit SHA that holds kilint. A caller
+                    passes a full SHA, so a kilint change cannot turn every
+                    repo red at once.
+                type: string
+                default: 4dc746ba6dd08509e46e3201129679efab0cf48c
+
+permissions:
+    contents: read
+
+jobs:
+    ste-lint:
+        if: github.event_name == 'pull_request'
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v6
+              with:
+                  fetch-depth: 0
+
+            - name: Checkout kilint
+              uses: actions/checkout@v6
+              with:
+                  repository: Kiriketsuki/agenKic-hub
+                  ref: ${{ inputs.kilint-ref }}
+                  path: .kilint
+                  sparse-checkout: skills/writing/kilint
+
+            - name: Lint the PR title, body, commits and changed docs
+              # The step reads the PR text from the event file, so the log does
+              # not print the whole PR body in the env block. It prints one
+              # ::error line for each finding, with the file or the PR part,
+              # the rule id and the text. The summary line comes last.
+              env:
+                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+              run: |
+                  python3 - <<'PY'
+                  import json
+                  import os
+                  import sys
+                  import tempfile
+                  from pathlib import Path
+
+                  sys.path.insert(0, ".kilint/skills/writing/kilint/ci")
+                  import pr_lint
+
+                  def escape(text):
+                      return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+                  def annotation(f):
+                      level = {"error": "error", "warn": "warning"}.get(f.severity, "notice")
+                      where = f.path or f.source
+                      fix = f" -> {f.suggestion}" if f.suggestion else ""
+                      text = escape(f"{where} line {f.line}: {f.rule} {f.message}{fix}")
+                      target = f"file={f.path},line={f.line},col={f.col}," if f.path else ""
+                      return f"::{level} {target}title=STE lint::{text}"
+
+                  with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
+                      pull = json.load(event)["pull_request"]
+                  os.environ["PR_TITLE"] = pull.get("title") or ""
+                  os.environ["PR_BODY"] = pull.get("body") or ""
+                  base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
+
+                  with tempfile.TemporaryDirectory() as tmp:
+                      found = pr_lint.text_findings(base, head, Path(tmp))
+                  docs = pr_lint.changed_docs(base, head)
+                  if docs:
+                      found += pr_lint.findings_of(pr_lint.run_kilint(docs, None), {})
+                  checked = ["PR title", "PR body", "commit messages"]
+                  if docs:
+                      checked.append(f"{len(docs)} changed Markdown files")
+
+                  for finding in found:
+                      print(annotation(finding))
+                  report = pr_lint.summary(found, checked)
+                  summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+                  if summary_path:
+                      with open(summary_path, "a", encoding="utf-8") as out:
+                          out.write(report)
+                  errors = sum(1 for f in found if f.severity == "error")
+                  if errors:
+                      print(f"::error title=STE lint::STE lint failed with {errors} errors. Each error has its own annotation above.")
+                  else:
+                      print(f"STE lint passed. Findings that are not errors: {len(found)}.")
+                  sys.exit(1 if errors else 0)
+                  PY

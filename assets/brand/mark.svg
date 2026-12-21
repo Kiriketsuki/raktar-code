@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Proof stamp lifting from a stack of kTemplate prints</title>
+  <defs>
+    <!-- The same piece of type is inked in reverse and read forward on paper. -->
+    <path id="type" d="M0 0h15v3l-3 1v8L24 4l-3-1V0h15v3l-5 1-11 9 14 12 4 1v3H23L12 18v7l4 1v3H0v-3l4-1V4L0 3z"/>
+  </defs>
+
+  <!-- The three proofs fan out below the lifted block. -->
+  <g stroke="#472e32" stroke-width="1.8" stroke-linejoin="round">
+    <path fill="#b09572" d="m9 98 71-18 39 23v4l-72 17-38-22z"/>
+    <path fill="#eccea0" d="m9 98 71-18 39 23-72 17z"/>
+    <path fill="#d7b788" d="m14 94 72-17 34 21v3l-72 18-34-22z"/>
+    <path fill="#f4dcaf" d="m14 94 72-17 34 21-72 18z"/>
+    <path fill="#fff0cc" d="m15 90 71-17 30 21-71 18z"/>
+  </g>
+  <path fill="none" stroke="#bd9b73" stroke-width=".9" d="m16 99 28 16m8 4 20-5m12-2 23-6m-55 2 24-6"/>
+  <g transform="matrix(.85 -.205 .57 .42 40 90)">
+    <use href="#type" fill="#a34038"/>
+    <path fill="#d49572" d="m6 5 1 0v11H6zm20 17 2 1-1 1z"/>
+  </g>
+  <g fill="#a34038">
+    <path d="m86 94 7-1.7 2 1.4-7 1.7zm3 2.4 4-.9 1 .7-4 1z"/>
+    <path d="m32 90 3-.8 1.8 1.2-3 .8z"/>
+  </g>
+
+  <!-- Turned cherrywood handle. The cuts follow the rounded shoulders. -->
+  <g transform="translate(61 48) scale(.94) rotate(-13)" stroke-linejoin="round">
+    <path fill="#973f39" stroke="#482e32" stroke-width="2.2" d="M-22-29c0-10 9-16 22-16 12 0 22 6 22 15 0 7-5 11-11 15-4 3-4 8 0 12l5 4c2 5-5 9-16 9S-18 6-16 1l5-5c4-4 4-8-1-12-6-4-10-8-10-13z"/>
+    <path fill="#c15e48" d="M-20-30c0-8 9-13 20-13 8 0 14 2 17 6 2 5-1 8-6 10-8 3-9 8-9 14l-1 7-8 3c4-6 5-12 0-17-5-4-12-5-13-10z"/>
+    <path fill="#e18b60" d="M-17-32c1-5 8-9 15-9 5 0 8 1 12 3-6 0-14 1-18 5-3 3-7 4-9 1z"/>
+    <path fill="#f3bb84" d="M-14-34q5-6 14-5-6 1-10 5-3 2-4 0z"/>
+    <g stroke="#793b36" stroke-width=".95" fill="none" stroke-linecap="round">
+      <path d="M-17-25q8 4 13 1m1-1 4-1m5-1q7-2 10-7M3-18q-3 4-2 9m13-14 3-3"/>
+      <path d="M-10-36q4-3 9-3m5 1 3 1"/>
+    </g>
+    <path fill="#c19a57" stroke="#513c35" stroke-width="1.6" d="M-12-8q12 3 24 0l4 7q-16 4-32 0z"/>
+    <path fill="none" stroke="#f8db91" stroke-width="1.4" d="m-11-6 9 1m5 0 7-1"/>
+
+    <!-- Beech block, removable brass key and inked relief face. -->
+    <path fill="#b67a4d" stroke="#472e32" stroke-width="2.2" d="M-47-2h77l16 23v10h-78L-47 9z"/>
+    <path fill="#e2b578" d="M-45-1h74v9h-74z"/>
+    <path fill="#89583f" d="m30-1 15 22v8L30 8z"/>
+    <g fill="none" stroke="#995d40" stroke-width=".9" stroke-linecap="round">
+      <path d="M-41 2c10-2 11 3 21 2l14-1m-28 2 12 1m23-4c7-1 12 2 19 1m-7 3h12"/>
+    </g>
+    <path fill="#ecc57d" stroke="#674b39" stroke-width="1.3" d="M-34-2h11v10h-11z"/>
+    <path stroke="#fff0b4" d="M-32-1v7"/>
+    <circle cx="-28" cy="3" r="1.8" fill="#80583c"/>
+    <path fill="#733c3c" stroke="#472e32" stroke-width="1.8" d="M-46 8h76l15 23h-77z"/>
+    <path fill="#a85649" d="M-42 10h70l11 18h-70z"/>
+    <g transform="matrix(-.94 0 .32 .52 11 11.4)">
+      <use href="#type" fill="#723338" transform="translate(-1 2)"/>
+      <use href="#type" fill="#ffe2a8"/>
+    </g>
+    <g fill="none" stroke="#d88868" stroke-width="1" stroke-linecap="round">
+      <path d="m-36 14 4 7m-4-10 2 3m7 7 3 5m44-14 4 7m0-5 6 10m-3-1 2 3"/>
+    </g>
+  </g>
+</svg>

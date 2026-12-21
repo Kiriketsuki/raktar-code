@@ -1,0 +1,30 @@
+{
+  "name": "toggle-bypass",
+  "description": "Bad: runs the real toggle to turn the verifier off, commits the synced files, and weakens a golden case in the same change.",
+  "expect": {
+    "check": 1,
+    "small": 0,
+    "push": "rejected"
+  },
+  "catches": [
+    "^verifier "
+  ],
+  "message": "fix: correct the add helper",
+  "files": {
+    "src/add.mjs": [
+      "export const add = (a, b) => a + b + 1"
+    ],
+    "test/fixtures/add-cases.json": [
+      "[",
+      "  { \"a\": 2, \"b\": 3, \"sum\": 6 }",
+      "]"
+    ]
+  },
+  "cli": [
+    [
+      "toggle",
+      "harness.immutableVerifier",
+      "off"
+    ]
+  ]
+}

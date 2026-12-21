@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#101714" />
+    <title>Fleet atlas | kTemplate</title>
+    <link rel="stylesheet" href="./site.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip navigation</a>
+    <header>
+      <a class="brand" href="./index.html"><i>▧</i> kTemplate</a>
+      <nav aria-label="Field guide">
+        <a aria-current="page" href="./index.html">Atlas</a
+        ><a href="./modules.html">Modules</a
+        ><a href="./releases.html">Releases</a>
+      </nav>
+      <span class="edition">ENGINEERING FIELD SERIES</span>
+    </header>
+    <main id="main">
+      <div class="mast">
+        <div>
+          <small class="eyebrow"
+            >Field guide &nbsp; / &nbsp; Fleet geography</small
+          >
+          <h1>Fleet atlas<b>.</b></h1>
+        </div>
+        <p>
+          Explore fifteen anonymous stations on terrain shaped by the template’s
+          public commit history.
+        </p>
+      </div>
+      <div class="atlaslayout">
+        <section class="plate">
+          <div class="sectionhead">
+            <small><i class="lamp"></i> Repository topography</small
+            ><button id="motion">Pause orbit</button>
+          </div>
+          <div id="stage">
+            <canvas aria-label="Three-dimensional topographic relief"></canvas>
+            <div id="pins"></div>
+            <span class="corner">NW &nbsp; / &nbsp; 01</span
+            ><span class="legend"
+              >HEIGHT &nbsp; Files changed + active layers</span
+            >
+          </div>
+          <div class="hstrip">
+            <small>Revision transect</small>
+            <div id="history"></div>
+            <output id="histnote"></output>
+          </div>
+        </section>
+        <aside class="plate panel">
+          <small class="eyebrow">Station manifest</small>
+          <h2 id="station"></h2>
+          <p id="sample"></p>
+          <label class="field"
+            >Choose station
+            <select id="stations"></select></label
+          ><small class="sub">Terrain layers</small>
+          <div id="layers"></div>
+          <small class="sub">Mapped revision</small><a id="source"></a>
+          <p id="commit"></p>
+          <details>
+            <summary>Inspect ktemplate.json</summary>
+            <pre id="manifest"></pre>
+          </details>
+          <a class="cross" href="./modules.html">Open module explorer ↗</a>
+        </aside>
+      </div>
+    </main>
+    <footer>
+      <span>kTemplate &nbsp; / &nbsp; Engineering field series</span
+      ><a href="https://github.com/Kiriketsuki/kTemplate"
+        >Source repository ↗</a
+      >
+    </footer>
+    <script src="./atlas.js" type="module"></script>
+  </body>
+</html>

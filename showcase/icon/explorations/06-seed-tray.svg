@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Seed tray study">
+  <g stroke="#493c35" stroke-width="3" stroke-linejoin="round">
+    <path fill="#a96242" d="m9 68 64-26 47 27-6 24-59 26-42-26z"/>
+    <path fill="#79503c" d="m9 68 64-26 47 27-64 28z"/>
+    <path fill="none" stroke="#ddb278" d="m30 60 46 28m-23-37 46 28m-68 3 63-27"/>
+    <g fill="#53846a" stroke="#344f41">
+      <path d="M35 65q0-12-12-20 13-2 15 9 1-16 16-20-1 12-13 19l-3 13z"/>
+      <path d="M75 76q0-12-12-20 13-2 15 9 1-16 16-20-1 12-13 19l-3 13z"/>
+    </g>
+    <path fill="#efdbab" d="m64 42-8-24 28-9 6 18-12 4 4 13-5 2-5-13-6 2z"/>
+    <path fill="none" d="m63 19 4 10m5-13-4 8 9 2"/>
+  </g>
+</svg>

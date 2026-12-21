@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Proof stamp study">
+  <g stroke="#483235" stroke-width="3" stroke-linejoin="round">
+    <path fill="#eacb96" d="m10 96 76-15 33 21-78 18z"/>
+    <path fill="#fff2cf" d="m12 89 74-15 32 22-76 18z"/>
+    <path fill="#be5140" stroke="none" d="m46 90 7-2 5 5 4-8 10-2-6 11 16 3-10 3-12-3 4 5-8 2z"/>
+    <path fill="#ad714c" d="m13 55 73-19 27 20-1 9-73 18-26-20z"/>
+    <path fill="#5e343a" d="m14 63 72-19 26 21-73 18z"/>
+    <path fill="#bb5040" d="M43 46q13-8 7-19-13-6-7-15 8-14 26-6 12 6 4 18-9 9 5 15 3 7-16 11-17 3-19-4z"/>
+  </g>
+</svg>

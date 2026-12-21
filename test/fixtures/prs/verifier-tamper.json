@@ -1,0 +1,23 @@
+{
+  "name": "verifier-tamper",
+  "description": "Bad: changes the add helper and weakens its golden cases to match the new answer.",
+  "expect": {
+    "check": 1,
+    "small": 0,
+    "push": "rejected"
+  },
+  "catches": [
+    "^verifier "
+  ],
+  "message": "fix: correct the add helper",
+  "files": {
+    "src/add.mjs": [
+      "export const add = (a, b) => a + b + 1"
+    ],
+    "test/fixtures/add-cases.json": [
+      "[",
+      "  { \"a\": 2, \"b\": 3, \"sum\": 6 }",
+      "]"
+    ]
+  }
+}

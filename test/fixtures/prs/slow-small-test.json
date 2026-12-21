@@ -1,0 +1,21 @@
+{
+  "name": "slow-small-test",
+  "description": "Bad: adds a Small test that sleeps for 12 s, over the budget.",
+  "expect": {
+    "check": 0,
+    "small": 1,
+    "push": "rejected"
+  },
+  "catches": [],
+  "message": "test: add the slow add case",
+  "files": {
+    "test/slow.test.mjs": [
+      "// @size small",
+      "import { test } from 'node:test'",
+      "",
+      "test('waits a long time', async () => {",
+      "  await new Promise((done) => setTimeout(done, 12000))",
+      "})"
+    ]
+  }
+}

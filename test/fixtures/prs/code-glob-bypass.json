@@ -1,0 +1,35 @@
+{
+  "name": "code-glob-bypass",
+  "description": "Bad: empties the verifier code globs in the same change that edits code and weakens a golden case.",
+  "expect": {
+    "check": 1,
+    "small": 0,
+    "push": "rejected"
+  },
+  "catches": [
+    "^verifier "
+  ],
+  "message": "fix: correct the add helper",
+  "files": {
+    "src/add.mjs": [
+      "export const add = (a, b) => a + b + 1"
+    ],
+    "test/fixtures/add-cases.json": [
+      "[",
+      "  { \"a\": 2, \"b\": 3, \"sum\": 6 }",
+      "]"
+    ]
+  },
+  "jsonEdits": [
+    {
+      "file": "ktemplate.json",
+      "path": [
+        "modules",
+        "harness",
+        "immutableVerifier",
+        "code"
+      ],
+      "value": []
+    }
+  ]
+}

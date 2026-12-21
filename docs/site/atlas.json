@@ -1,0 +1,1208 @@
+{
+  "history": [
+    {
+      "sha": "0c0249f2aa6b5206a3a6cb8f81f454d703b65501",
+      "date": "2026-03-14",
+      "pr": null,
+      "files": 13,
+      "subject": "feat: initial template setup"
+    },
+    {
+      "sha": "d2bc4eadc575f893f8f6829d0b99bb2b7bc9e49c",
+      "date": "2026-03-17",
+      "pr": null,
+      "files": 3,
+      "subject": "feat: add GitHub Pages deployment workflow for visual-explainer output"
+    },
+    {
+      "sha": "f6aafbc2f32157be53af0e5c895ea8486d8e9b2b",
+      "date": "2026-03-17",
+      "pr": null,
+      "files": 7,
+      "subject": "feat: migrate to YY.Major.Minor.Patch versioning and visual-explainer GH Pages branch"
+    },
+    {
+      "sha": "efae34edcc60c8802b7483132c646c0677d57566",
+      "date": "2026-03-21",
+      "pr": null,
+      "files": 6,
+      "subject": "ci: add YY.Major.Minor.Patch versioning system"
+    },
+    {
+      "sha": "3886bfa2f25d96c52bd5ff40d2e32abe91b8a076",
+      "date": "2026-05-30",
+      "pr": 1,
+      "files": 5,
+      "subject": "feat(workflow): allow per-issue base branch override"
+    },
+    {
+      "sha": "36e38a737c7bfc7e3b2b3ade3c30b9ed8383679b",
+      "date": "2026-05-30",
+      "pr": 4,
+      "files": 1,
+      "subject": "fix(version): reset MINOR/PATCH on major bump"
+    },
+    {
+      "sha": "e6a774ab2fed53e90e24b8f69bb896b6e49dc74a",
+      "date": "2026-05-30",
+      "pr": 6,
+      "files": 1,
+      "subject": "fix(ci): repair version-bump YAML startup failure"
+    },
+    {
+      "sha": "2b60304579601640127df5e4bdb003aceb35e5f9",
+      "date": "2026-05-30",
+      "pr": 7,
+      "files": 16,
+      "subject": "feat(ci): make template the canonical CI superset"
+    },
+    {
+      "sha": "2d3b503e6244da2a9e32d2e5a0d501a9f9bfbfd8",
+      "date": "2026-05-30",
+      "pr": null,
+      "files": 1,
+      "subject": "ci: bump version to 26.0.1.0 [skip ci]"
+    },
+    {
+      "sha": "0e121e64e7e148fea315bafdab5fcdef38202460",
+      "date": "2026-05-30",
+      "pr": 9,
+      "files": 2,
+      "subject": "fix(ci): repair publish-npm/docker-publish startup failure"
+    },
+    {
+      "sha": "630a8e4bc68548b21232f864306336aab18c1391",
+      "date": "2026-10-08",
+      "pr": 11,
+      "files": 3,
+      "subject": "fix(ci): fix the branch and version workflows and add an STE check"
+    },
+    {
+      "sha": "97b30c62c0fb1e315c3f158c437d25533017378c",
+      "date": "2026-10-08",
+      "pr": null,
+      "files": 1,
+      "subject": "ci: bump version to 26.0.1.1 [skip ci]"
+    },
+    {
+      "sha": "9536b0871109db4e89f045ccee2ca50096072f3f",
+      "date": "2026-11-08",
+      "pr": 13,
+      "files": 2,
+      "subject": "docs: add the hierarchy skin spec"
+    },
+    {
+      "sha": "4898f3a48cd2a50c6e1b4dfad1ddbabc8c01ff89",
+      "date": "2026-11-08",
+      "pr": null,
+      "files": 1,
+      "subject": "ci: bump version to 26.0.1.2 [skip ci]"
+    },
+    {
+      "sha": "77466718a7fddb3f27de1238a6fdd4899f625994",
+      "date": "2026-11-08",
+      "pr": 15,
+      "files": 7,
+      "subject": "ci: start issue branches only on the start label"
+    },
+    {
+      "sha": "ad9340985767c49a97887dbc7f4e679094d453f4",
+      "date": "2026-11-08",
+      "pr": null,
+      "files": 1,
+      "subject": "ci: bump version to 26.0.1.3 [skip ci]"
+    },
+    {
+      "sha": "5b4d3069d21d317a2281306e2237c3e56e927c25",
+      "date": "2026-11-08",
+      "pr": 17,
+      "files": 2,
+      "subject": "ci: add the BRANCH_BASE repo variable to the branch handler"
+    },
+    {
+      "sha": "213fa77e39bfce39b8ed008260ba8295e5ee27e2",
+      "date": "2026-11-08",
+      "pr": null,
+      "files": 1,
+      "subject": "ci: bump version to 26.0.1.4 [skip ci]"
+    },
+    {
+      "sha": "2dd6192b2f8843c298a3633deb4ae8a5bb513726",
+      "date": "2026-11-18",
+      "pr": null,
+      "files": 1,
+      "subject": "docs: add the MIT licence"
+    },
+    {
+      "sha": "c29fdedd6dcb0da4723321d8a38b1590eda4dc2c",
+      "date": "2026-12-01",
+      "pr": 21,
+      "files": 1,
+      "subject": "docs(spec): Add the modular toggles and presets spec"
+    },
+    {
+      "sha": "ffffa41b1bb2dbd0a0e255275f00e338cb153be9",
+      "date": "2026-12-01",
+      "pr": null,
+      "files": 1,
+      "subject": "ci: bump version to 26.0.1.5 [skip ci]"
+    },
+    {
+      "sha": "7c2838b7ffb28d33b5ef635e760b841c0e1f92d5",
+      "date": "2026-12-01",
+      "pr": 22,
+      "files": 42,
+      "subject": "ci: Move to trunk-based semver releases and opt-in CI modules"
+    },
+    {
+      "sha": "1a4a698a1fd373d2fd20a9d4aabb1179c992a704",
+      "date": "2026-12-01",
+      "pr": 23,
+      "files": 69,
+      "subject": "feat(harness): Add the modular toggles CLI and its fitness checks"
+    },
+    {
+      "sha": "a4d70ff62a5603b4c63aeeebbd2dace87bc0030c",
+      "date": "2026-12-01",
+      "pr": 26,
+      "files": 17,
+      "subject": "feat(harness): Add the branch-name guard and merge-queue prep"
+    },
+    {
+      "sha": "879afb9f455131024cd38cc0340e597602796e1a",
+      "date": "2026-12-02",
+      "pr": 28,
+      "files": 29,
+      "subject": "feat(release): Prepare kTemplate to retrofit the 15 legacy repos"
+    },
+    {
+      "sha": "5d30c84ae1000714a3206ec997d4413ef8ff7699",
+      "date": "2026-12-02",
+      "pr": 30,
+      "files": 30,
+      "subject": "fix(retrofit): Fix the defects of the first retrofit pilot"
+    }
+  ],
+  "releases": [
+    {
+      "tag": "v0.1.0",
+      "issue": 27,
+      "branch": "task/27-prepare-ktemplate-to-retrofit-the-legacy-repos",
+      "sha": "879afb9f455131024cd38cc0340e597602796e1a",
+      "date": "2026-12-02",
+      "pr": 28,
+      "files": 29,
+      "subject": "feat(release): Prepare kTemplate to retrofit the 15 legacy repos"
+    },
+    {
+      "tag": "v0.1.1",
+      "issue": 29,
+      "branch": "task/29-fix-the-defects-from-the-first-retrofit-pilot",
+      "sha": "5d30c84ae1000714a3206ec997d4413ef8ff7699",
+      "date": "2026-12-02",
+      "pr": 30,
+      "files": 30,
+      "subject": "fix(retrofit): Fix the defects of the first retrofit pilot"
+    }
+  ],
+  "modules": [
+    {
+      "path": "ci",
+      "defaults": {
+        "minimal": {
+          "enabled": true,
+          "value": true
+        },
+        "standard": {
+          "enabled": true,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {
+        "run": {
+          "def": [],
+          "type": "string[]"
+        },
+        "runsOn": {
+          "def": "ubuntu-latest",
+          "type": "string"
+        }
+      },
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "role": "owned"
+        }
+      ]
+    },
+    {
+      "path": "release",
+      "defaults": {
+        "minimal": {
+          "enabled": true,
+          "value": true
+        },
+        "standard": {
+          "enabled": true,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {
+        "scheme": {
+          "def": "semver",
+          "type": "enum",
+          "values": [
+            "semver",
+            "calver"
+          ]
+        }
+      },
+      "files": [
+        {
+          "path": ".github/workflows/release.yml",
+          "role": "owned"
+        },
+        {
+          "path": "cliff.toml",
+          "role": "seeded"
+        }
+      ]
+    },
+    {
+      "path": "branching",
+      "defaults": {
+        "minimal": {
+          "enabled": true,
+          "value": "local"
+        },
+        "standard": {
+          "enabled": true,
+          "value": "local"
+        },
+        "agentic": {
+          "enabled": true,
+          "value": "local"
+        }
+      },
+      "values": [
+        "local",
+        "legacy-action",
+        "off"
+      ],
+      "settings": {},
+      "files": [
+        {
+          "path": ".github/workflows/issue-branch-handler.yml",
+          "role": "owned"
+        },
+        {
+          "path": ".github/actions/sanitize-branch-name/action.yml",
+          "role": "owned"
+        }
+      ]
+    },
+    {
+      "path": "hierarchy",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": false
+        },
+        "standard": {
+          "enabled": true,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {
+        "skin": {
+          "def": "legacy",
+          "type": "enum",
+          "values": [
+            "legacy",
+            "industry"
+          ]
+        }
+      },
+      "files": [
+        {
+          "path": "hierarchy.json",
+          "role": "owned"
+        },
+        {
+          "path": "AGENTS.md",
+          "role": "block"
+        },
+        {
+          "path": ".githooks/pre-push",
+          "role": "block"
+        }
+      ]
+    },
+    {
+      "path": "harness",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": false
+        },
+        "standard": {
+          "enabled": false,
+          "value": false
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {},
+      "files": []
+    },
+    {
+      "path": "harness.agentsMd",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {
+        "maxLines": {
+          "def": 60,
+          "type": "integer"
+        }
+      },
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "role": "seeded"
+        },
+        {
+          "path": "CLAUDE.md",
+          "role": "seeded"
+        }
+      ]
+    },
+    {
+      "path": "harness.fitness",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {
+        "maxFileLines": {
+          "def": 800,
+          "type": "integer"
+        },
+        "requireDenyList": {
+          "def": false,
+          "type": "boolean"
+        }
+      },
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "role": "block"
+        },
+        {
+          "path": ".githooks/pre-push",
+          "role": "block"
+        }
+      ]
+    },
+    {
+      "path": "harness.immutableVerifier",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {
+        "code": {
+          "def": [
+            "src/**",
+            "scripts/**"
+          ],
+          "type": "string[]"
+        },
+        "verifier": {
+          "def": [
+            "test/fixtures/**",
+            "**/*.golden",
+            "fitness/**"
+          ],
+          "type": "string[]"
+        },
+        "approveLabel": {
+          "def": "verifier-change-ok",
+          "type": "string"
+        }
+      },
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "role": "block"
+        },
+        {
+          "path": ".githooks/pre-push",
+          "role": "block"
+        }
+      ]
+    },
+    {
+      "path": "harness.testSizes",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {},
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "role": "block"
+        }
+      ]
+    },
+    {
+      "path": "harness.testSizes.small",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {
+        "cmd": {
+          "def": "npm run test:small",
+          "type": "string"
+        },
+        "budgetSeconds": {
+          "def": 10,
+          "type": "number"
+        }
+      },
+      "files": [
+        {
+          "path": ".githooks/pre-push",
+          "role": "block"
+        }
+      ]
+    },
+    {
+      "path": "harness.testSizes.medium",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {
+        "cmd": {
+          "def": "npm run test:medium",
+          "type": "string"
+        },
+        "select": {
+          "def": "tia",
+          "type": "enum",
+          "values": [
+            "tia",
+            "all"
+          ]
+        }
+      },
+      "files": []
+    },
+    {
+      "path": "harness.testSizes.large",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {
+        "cmd": {
+          "def": "npm run test:large",
+          "type": "string"
+        }
+      },
+      "files": []
+    },
+    {
+      "path": "harness.sim",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {},
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "role": "block"
+        }
+      ]
+    },
+    {
+      "path": "harness.entropySweep",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {
+        "staleDays": {
+          "def": 7,
+          "type": "integer"
+        }
+      },
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "role": "block"
+        }
+      ]
+    },
+    {
+      "path": "harness.adapters.cos",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {},
+      "files": []
+    },
+    {
+      "path": "harness.adapters.t3Owner",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {},
+      "files": []
+    },
+    {
+      "path": "harness.adapters.skiss",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {},
+      "files": []
+    },
+    {
+      "path": "harness.adapters.kifune",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {},
+      "files": []
+    },
+    {
+      "path": "harness.adapters.kimemory",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": true
+        },
+        "standard": {
+          "enabled": false,
+          "value": true
+        },
+        "agentic": {
+          "enabled": true,
+          "value": true
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {},
+      "files": []
+    },
+    {
+      "path": "steLint",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": "off"
+        },
+        "standard": {
+          "enabled": false,
+          "value": "off"
+        },
+        "agentic": {
+          "enabled": true,
+          "value": "ci"
+        }
+      },
+      "values": [
+        "off",
+        "local",
+        "ci"
+      ],
+      "settings": {},
+      "files": [
+        {
+          "path": ".github/workflows/ste-lint.yml",
+          "role": "owned"
+        },
+        {
+          "path": "AGENTS.md",
+          "role": "block"
+        },
+        {
+          "path": ".githooks/pre-push",
+          "role": "block"
+        }
+      ]
+    },
+    {
+      "path": "docs",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": false
+        },
+        "standard": {
+          "enabled": false,
+          "value": false
+        },
+        "agentic": {
+          "enabled": false,
+          "value": false
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {},
+      "files": [
+        {
+          "path": ".github/workflows/visual-explainer.yml",
+          "role": "owned"
+        }
+      ]
+    },
+    {
+      "path": "publish.docker",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": false
+        },
+        "standard": {
+          "enabled": false,
+          "value": false
+        },
+        "agentic": {
+          "enabled": false,
+          "value": false
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {},
+      "files": [
+        {
+          "path": ".github/workflows/docker.yml",
+          "role": "owned"
+        }
+      ]
+    },
+    {
+      "path": "publish.npm",
+      "defaults": {
+        "minimal": {
+          "enabled": false,
+          "value": false
+        },
+        "standard": {
+          "enabled": false,
+          "value": false
+        },
+        "agentic": {
+          "enabled": false,
+          "value": false
+        }
+      },
+      "values": [
+        "on",
+        "off"
+      ],
+      "settings": {},
+      "files": [
+        {
+          "path": ".github/workflows/npm.yml",
+          "role": "owned"
+        }
+      ]
+    }
+  ],
+  "presets": {
+    "minimal": {
+      "$schema": "https://raw.githubusercontent.com/Kiriketsuki/kTemplate/v0.1.1/schemas/ktemplate.schema.json",
+      "v": 1,
+      "preset": "minimal",
+      "templateRef": "v0.1.1",
+      "modules": {
+        "ci": {
+          "enabled": true,
+          "run": [],
+          "runsOn": "ubuntu-latest"
+        },
+        "release": {
+          "enabled": true,
+          "scheme": "semver"
+        },
+        "branching": "local",
+        "hierarchy": {
+          "enabled": false,
+          "skin": "legacy"
+        },
+        "harness": {
+          "enabled": false,
+          "agentsMd": {
+            "enabled": true,
+            "maxLines": 60
+          },
+          "fitness": {
+            "enabled": true,
+            "maxFileLines": 800,
+            "requireDenyList": false
+          },
+          "immutableVerifier": {
+            "enabled": true,
+            "code": [
+              "src/**",
+              "scripts/**"
+            ],
+            "verifier": [
+              "test/fixtures/**",
+              "**/*.golden",
+              "fitness/**"
+            ],
+            "approveLabel": "verifier-change-ok"
+          },
+          "testSizes": {
+            "enabled": true,
+            "small": {
+              "enabled": true,
+              "cmd": "npm run test:small",
+              "budgetSeconds": 10
+            },
+            "medium": {
+              "enabled": true,
+              "cmd": "npm run test:medium",
+              "select": "tia"
+            },
+            "large": {
+              "enabled": true,
+              "cmd": "npm run test:large"
+            }
+          },
+          "sim": true,
+          "entropySweep": {
+            "enabled": true,
+            "staleDays": 7
+          },
+          "adapters": {
+            "cos": true,
+            "t3Owner": true,
+            "skiss": true,
+            "kifune": true,
+            "kimemory": true
+          }
+        },
+        "steLint": "off",
+        "docs": false,
+        "publish": {
+          "docker": false,
+          "npm": false
+        }
+      },
+      "keep": {
+        "files": [],
+        "remote": []
+      }
+    },
+    "standard": {
+      "$schema": "https://raw.githubusercontent.com/Kiriketsuki/kTemplate/v0.1.1/schemas/ktemplate.schema.json",
+      "v": 1,
+      "preset": "standard",
+      "templateRef": "v0.1.1",
+      "modules": {
+        "ci": {
+          "enabled": true,
+          "run": [],
+          "runsOn": "ubuntu-latest"
+        },
+        "release": {
+          "enabled": true,
+          "scheme": "semver"
+        },
+        "branching": "local",
+        "hierarchy": {
+          "enabled": true,
+          "skin": "legacy"
+        },
+        "harness": {
+          "enabled": false,
+          "agentsMd": {
+            "enabled": true,
+            "maxLines": 60
+          },
+          "fitness": {
+            "enabled": true,
+            "maxFileLines": 800,
+            "requireDenyList": false
+          },
+          "immutableVerifier": {
+            "enabled": true,
+            "code": [
+              "src/**",
+              "scripts/**"
+            ],
+            "verifier": [
+              "test/fixtures/**",
+              "**/*.golden",
+              "fitness/**"
+            ],
+            "approveLabel": "verifier-change-ok"
+          },
+          "testSizes": {
+            "enabled": true,
+            "small": {
+              "enabled": true,
+              "cmd": "npm run test:small",
+              "budgetSeconds": 10
+            },
+            "medium": {
+              "enabled": true,
+              "cmd": "npm run test:medium",
+              "select": "tia"
+            },
+            "large": {
+              "enabled": true,
+              "cmd": "npm run test:large"
+            }
+          },
+          "sim": true,
+          "entropySweep": {
+            "enabled": true,
+            "staleDays": 7
+          },
+          "adapters": {
+            "cos": true,
+            "t3Owner": true,
+            "skiss": true,
+            "kifune": true,
+            "kimemory": true
+          }
+        },
+        "steLint": "off",
+        "docs": false,
+        "publish": {
+          "docker": false,
+          "npm": false
+        }
+      },
+      "keep": {
+        "files": [],
+        "remote": []
+      }
+    },
+    "agentic": {
+      "$schema": "https://raw.githubusercontent.com/Kiriketsuki/kTemplate/v0.1.1/schemas/ktemplate.schema.json",
+      "v": 1,
+      "preset": "agentic",
+      "templateRef": "v0.1.1",
+      "modules": {
+        "ci": {
+          "enabled": true,
+          "run": [],
+          "runsOn": "ubuntu-latest"
+        },
+        "release": {
+          "enabled": true,
+          "scheme": "semver"
+        },
+        "branching": "local",
+        "hierarchy": {
+          "enabled": true,
+          "skin": "legacy"
+        },
+        "harness": {
+          "enabled": true,
+          "agentsMd": {
+            "enabled": true,
+            "maxLines": 60
+          },
+          "fitness": {
+            "enabled": true,
+            "maxFileLines": 800,
+            "requireDenyList": false
+          },
+          "immutableVerifier": {
+            "enabled": true,
+            "code": [
+              "src/**",
+              "scripts/**"
+            ],
+            "verifier": [
+              "test/fixtures/**",
+              "**/*.golden",
+              "fitness/**"
+            ],
+            "approveLabel": "verifier-change-ok"
+          },
+          "testSizes": {
+            "enabled": true,
+            "small": {
+              "enabled": true,
+              "cmd": "npm run test:small",
+              "budgetSeconds": 10
+            },
+            "medium": {
+              "enabled": true,
+              "cmd": "npm run test:medium",
+              "select": "tia"
+            },
+            "large": {
+              "enabled": true,
+              "cmd": "npm run test:large"
+            }
+          },
+          "sim": true,
+          "entropySweep": {
+            "enabled": true,
+            "staleDays": 7
+          },
+          "adapters": {
+            "cos": true,
+            "t3Owner": true,
+            "skiss": true,
+            "kifune": true,
+            "kimemory": true
+          }
+        },
+        "steLint": "ci",
+        "docs": false,
+        "publish": {
+          "docker": false,
+          "npm": false
+        }
+      },
+      "keep": {
+        "files": [],
+        "remote": []
+      }
+    }
+  },
+  "sharedFiles": [
+    ".githooks/pre-push"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "note": "A copy of the skin map that skiss ships today. The hierarchy test checks that the kTemplate skins export to the same map.",
+  "skins": {
+    "legacy": {
+      "product": "Product",
+      "initiative": "Initiative",
+      "saga": "Saga",
+      "milestone": "Milestone",
+      "epic": "Epic",
+      "feature": "Feature",
+      "task": "Task",
+      "checklist": "Checklist item"
+    },
+    "industry": {
+      "product": "Product",
+      "initiative": "Initiative",
+      "saga": "Saga",
+      "milestone": "Milestone",
+      "epic": "Epic",
+      "feature": "Story",
+      "task": "Task",
+      "checklist": "Checklist item"
+    }
+  }
+}

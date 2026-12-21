@@ -1,0 +1,24 @@
+{
+  "name": "invalid-hierarchy",
+  "description": "Bad: deletes the feature level from hierarchy.json.",
+  "expect": {
+    "check": 1,
+    "small": 0,
+    "push": "rejected"
+  },
+  "catches": [
+    "^F6 ",
+    "^modified hierarchy\\.json"
+  ],
+  "message": "chore: drop the feature level",
+  "jsonEdits": [
+    {
+      "file": "hierarchy.json",
+      "path": [
+        "levels",
+        "feature"
+      ],
+      "value": null
+    }
+  ]
+}

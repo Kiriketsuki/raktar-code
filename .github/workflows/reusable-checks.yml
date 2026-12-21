@@ -1,0 +1,166 @@
+name: Core Checks (reusable)
+
+# Runs the core checks of a repo in one job, so a PR pays for one runner start.
+# A caller runs it on pull_request, on push to main and on merge_group. The job:
+#   1. checks the PR title against the Conventional Commits types (PR only),
+#   2. checks the PR branch name, in warn mode unless branch-guard is enforce (PR only),
+#   3. runs actionlint on .github/workflows when the repo has workflows,
+#   4. runs the repo check command, the same command a person runs locally.
+#
+# Paths such as scripts/ and hierarchy.json resolve in the caller checkout.
+
+on:
+    workflow_call:
+        inputs:
+            command:
+                description: >-
+                    The check command. Empty means scripts/checks.sh all when that
+                    file exists, else no command.
+                type: string
+                default: ""
+            commit-types:
+                description: >-
+                    Space-separated PR title types. Empty means the commitTypes of
+                    hierarchy.json, else the built-in list.
+                type: string
+                default: ""
+            branch-guard:
+                description: >-
+                    warn reports a PR branch name that breaks the naming rule as a
+                    warning. enforce fails the job.
+                type: string
+                default: warn
+            actionlint:
+                description: Run actionlint on .github/workflows.
+                type: boolean
+                default: true
+            actionlint-version:
+                description: The actionlint release to download.
+                type: string
+                default: "1.7.12"
+            timeout-minutes:
+                description: The job time limit.
+                type: number
+                default: 20
+
+permissions:
+    contents: read
+
+jobs:
+    checks:
+        runs-on: ubuntu-latest
+        timeout-minutes: ${{ inputs.timeout-minutes }}
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v6
+
+            - name: Check the PR title
+              if: github.event_name == 'pull_request'
+              # The title reaches the script through env, never through an
+              # expression in the script text.
+              env:
+                  PR_TITLE: ${{ github.event.pull_request.title }}
+                  TYPES_INPUT: ${{ inputs.commit-types }}
+              run: |
+                  # The default list follows the spec (R12), plus the epic and saga types.
+                  types="$TYPES_INPUT"
+                  if [ -z "$types" ] && [ -f hierarchy.json ]; then
+                    types=$(jq -r '(.commitTypes // []) | join(" ")' hierarchy.json)
+                  fi
+                  if [ -z "$types" ]; then
+                    types="feat fix refactor docs test chore perf ci hotfix release epic saga"
+                  fi
+                  alt=$(printf '%s' "$types" | tr -s ' ' '|')
+                  re="^(${alt})(\([a-z0-9._/-]+\))?!?: [^ ].*"
+                  if printf '%s' "$PR_TITLE" | grep -Eq "$re"; then
+                    echo "PR title passes: $PR_TITLE"
+                  else
+                    echo "::error::The PR title must match '<type>[(scope)]: <description>'. Allowed types: $types. Title: $PR_TITLE"
+                    exit 1
+                  fi
+
+            - name: Check the branch name
+              if: github.event_name == 'pull_request'
+              # The branch name reaches the script through env, never through an
+              # expression in the script text.
+              env:
+                  HEAD_REF: ${{ github.head_ref }}
+                  TYPES_INPUT: ${{ inputs.commit-types }}
+                  GUARD_MODE: ${{ inputs.branch-guard }}
+              run: |
+                  # This step mirrors isValidRemoteRef in scripts/lib/branch.mjs.
+                  # test/ci/flows_test.sh runs both on the same fixtures.
+                  case "$GUARD_MODE" in
+                  warn | enforce) ;;
+                  *)
+                    echo "::error::The branch-guard input must be warn or enforce, not '$GUARD_MODE'."
+                    exit 1
+                    ;;
+                  esac
+                  # The branch types of the owner's git hook, then the hierarchy
+                  # ids and the commit types.
+                  types="feature task bug bugfix hotfix refactor docs test chore perf ci release saga epic"
+                  if [ -f hierarchy.json ]; then
+                    ids=$(jq -r '[(.levels // {} | keys[]), (.kinds // {} | keys[]), (.commitTypes // [])[]] | join(" ")' hierarchy.json)
+                    types="$types $ids"
+                  else
+                    types="$types product initiative repo milestone checklist feat fix"
+                  fi
+                  types="$types $TYPES_INPUT"
+                  alt=$(printf '%s' "$types" | tr -s ' ' '\n' | grep -E '^[a-z0-9-]+$' | sort -u | paste -sd '|' -)
+                  name="$HEAD_REF"
+                  problem=""
+                  case "$name" in
+                  t3/* | claude/* | codex/* | copilot/*)
+                    problem="\"${name%%/*}/\" is a provider prefix, which is never valid"
+                    ;;
+                  main | gh-pages | visual-explainer | dependabot/* | release/*) ;;
+                  *)
+                    if ! printf '%s' "$name" | grep -Eq "^(${alt})/[0-9]+-[a-z0-9-]+\$"; then
+                      problem="the name does not match <type>/<issue>-<slug>"
+                    fi
+                    ;;
+                  esac
+                  if [ -z "$problem" ]; then
+                    echo "Branch name passes: $name"
+                    exit 0
+                  fi
+                  msg="branch-guard[ci] $name: $problem. Use <type>/<issue>-<slug>, for example task/24-add-the-guard."
+                  if [ "$GUARD_MODE" = enforce ]; then
+                    echo "::error::$msg"
+                    exit 1
+                  fi
+                  echo "::warning::$msg"
+
+            - name: Run actionlint
+              if: inputs.actionlint
+              env:
+                  ACTIONLINT_VERSION: ${{ inputs.actionlint-version }}
+              run: |
+                  # ls fails when one of two globs matches nothing, so the step uses find.
+                  found=$(find .github/workflows -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) 2>/dev/null | head -n 1)
+                  if [ -z "$found" ]; then
+                    echo "No workflow files. actionlint skips."
+                    exit 0
+                  fi
+                  url="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+                  curl -fsSL "$url" | tar -xz -C "$RUNNER_TEMP" actionlint
+                  # The runner image has shellcheck, so actionlint also checks the run blocks.
+                  "$RUNNER_TEMP/actionlint" -color
+                  # The check command can call actionlint too, for example in tests.
+                  echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+            - name: Run the check command
+              env:
+                  CHECK_COMMAND: ${{ inputs.command }}
+              run: |
+                  cmd="$CHECK_COMMAND"
+                  if [ -z "$cmd" ] && [ -f scripts/checks.sh ]; then
+                    cmd="bash scripts/checks.sh all"
+                  fi
+                  if [ -z "$cmd" ]; then
+                    echo "No check command and no scripts/checks.sh. Nothing to run."
+                    exit 0
+                  fi
+                  echo "Running: $cmd"
+                  bash -c "$cmd"

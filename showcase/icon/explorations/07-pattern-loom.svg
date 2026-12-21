@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Pattern loom study">
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path fill="#dab382" stroke="#513d35" stroke-width="4" d="M19 114 33 12h9L28 114zm68 0 14-102h9L96 114z"/>
+    <path fill="none" stroke="#a67c50" stroke-width="9" d="M28 20h76M20 102h77"/>
+    <path fill="none" stroke="#d3aa76" stroke-width="2" d="m40 24-10 75m17-75-10 75m17-75-10 75m17-75-10 75m17-75-10 75m17-75-10 75m17-75-10 75m17-75-10 75"/>
+    <path fill="#387369" stroke="#334f46" stroke-width="3" d="M37 50h57l-6 43q-1 12-10 22H22q9-11 10-23z"/>
+    <path fill="#e9ca92" d="m43 62 12 10-15 9 3-8zm21 0 12 10-15 9 3-8zm-28 27 46 1-1 4H35z"/>
+    <path fill="#bc5841" stroke="#523a35" stroke-width="2" d="m17 49 66-15 22 2-18 8-64 11z"/>
+  </g>
+</svg>

@@ -1,0 +1,20 @@
+name: Docker Publish
+
+# Docker module (opt-in). ktemplate init and ktemplate sync install this
+# caller. A semver tag push builds the image and pushes it to ghcr.io.
+
+on:
+    push:
+        tags:
+            - "v[0-9]+.[0-9]+.[0-9]+"
+            - "v[0-9]+.[0-9]+.[0-9]+-*"
+
+permissions:
+    contents: read
+
+jobs:
+    publish-docker:
+        uses: Kiriketsuki/kTemplate/.github/workflows/reusable-docker.yml@KTEMPLATE_REF
+        permissions:
+            contents: read
+            packages: write

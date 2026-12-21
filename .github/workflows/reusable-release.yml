@@ -1,0 +1,184 @@
+name: Release (reusable)
+
+# Makes a GitHub Release for a version tag that a person pushed on main. The
+# scheme input picks the tag form: semver vX.Y.Z[-pre] (the default) or calver
+# vYY.MAJOR.MINOR.PATCH[suffix], the form of the old kTemplate version line.
+# The caller runs it on a tag push. The tag is the only version record, so no
+# workflow writes a version file and no merge bumps a version.
+#
+# The job:
+#   1. checks that the tag matches the scheme and that main holds the tag commit,
+#   2. writes the notes with git-cliff from the caller cliff.toml,
+#   3. names the release after an open milestone whose title starts with the
+#      tag, then closes that milestone (spec R11),
+#   4. moves the major tag vX to the release when move-major-tag is true.
+#
+# A tag that GITHUB_TOKEN pushes starts no workflow, so step 4 starts no run.
+
+on:
+    workflow_call:
+        inputs:
+            tag:
+                description: The release tag. Empty means github.ref_name.
+                type: string
+                default: ""
+            scheme:
+                description: The version scheme. semver takes vX.Y.Z[-pre]. calver takes vYY.MAJOR.MINOR.PATCH[suffix].
+                type: string
+                default: semver
+            main-branch:
+                description: The branch that must hold the tag commit.
+                type: string
+                default: main
+            cliff-config:
+                description: The git-cliff config path in the caller repo.
+                type: string
+                default: cliff.toml
+            milestone:
+                description: Name the release after a matching open milestone and close it.
+                type: boolean
+                default: true
+            move-major-tag:
+                description: Point the major tag vX at the release. Use it for a repo that others call at @vX.
+                type: boolean
+                default: false
+
+permissions:
+    contents: write
+
+jobs:
+    release:
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        permissions:
+            contents: write
+            issues: write
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v6
+              with:
+                  fetch-depth: 0
+
+            - name: Check the tag
+              id: tag
+              env:
+                  TAG_INPUT: ${{ inputs.tag }}
+                  MAIN_BRANCH: ${{ inputs.main-branch }}
+                  SCHEME: ${{ inputs.scheme }}
+              run: |
+                  tag="${TAG_INPUT:-$GITHUB_REF_NAME}"
+                  SCHEME="${SCHEME:-semver}"
+                  case "$SCHEME" in
+                    semver)
+                      re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+                      form='vMAJOR.MINOR.PATCH, for example v1.4.0 or v1.4.0-rc.1' ;;
+                    calver)
+                      re='^v[0-9]{2}\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)[a-z]*$'
+                      form='vYY.MAJOR.MINOR.PATCH[suffix], for example v26.3.2.1 or v26.3.2.1a' ;;
+                    *)
+                      echo "::error::The scheme '$SCHEME' is not semver or calver."
+                      exit 1 ;;
+                  esac
+                  if ! printf '%s' "$tag" | grep -Eq "$re"; then
+                    echo "::error::The tag '$tag' is not $SCHEME. Use $form."
+                    exit 1
+                  fi
+                  git fetch --quiet origin "$MAIN_BRANCH"
+                  sha=$(git rev-list -n 1 "$tag")
+                  if ! git merge-base --is-ancestor "$sha" "origin/$MAIN_BRANCH"; then
+                    echo "::error::The tag '$tag' points at $sha, which is not on $MAIN_BRANCH. Tag a commit on $MAIN_BRANCH."
+                    exit 1
+                  fi
+                  # A calver hotfix suffix is a full release, not a prerelease.
+                  prerelease=false
+                  if [ "$SCHEME" = semver ]; then
+                    case "$tag" in *-*) prerelease=true ;; esac
+                  fi
+                  major="${tag%%.*}"
+                  {
+                    echo "tag=$tag"
+                    echo "major=$major"
+                    echo "prerelease=$prerelease"
+                  } >> "$GITHUB_OUTPUT"
+
+            - name: Check the git-cliff config
+              env:
+                  CLIFF_CONFIG: ${{ inputs.cliff-config }}
+              run: |
+                  if [ ! -f "$CLIFF_CONFIG" ]; then
+                    echo "::error::The git-cliff config '$CLIFF_CONFIG' is missing. Copy cliff.toml from Kiriketsuki/kTemplate."
+                    exit 1
+                  fi
+
+            - name: Write the notes with git-cliff
+              id: cliff
+              uses: orhun/git-cliff-action@v4
+              with:
+                  config: ${{ inputs.cliff-config }}
+                  args: --latest --strip header --github-repo ${{ github.repository }}
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Find the milestone
+              id: milestone
+              if: inputs.milestone
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  TAG: ${{ steps.tag.outputs.tag }}
+              run: |
+                  # A milestone title such as "v0.3.0 Codex parity" names the release.
+                  found=$(gh api "repos/$GITHUB_REPOSITORY/milestones?state=open&per_page=100" \
+                    --jq ".[] | select(.title == \"$TAG\" or (.title | startswith(\"$TAG \"))) | \"\(.number)\t\(.title)\"" | head -n 1)
+                  if [ -n "$found" ]; then
+                    echo "number=${found%%$'\t'*}" >> "$GITHUB_OUTPUT"
+                    echo "title=${found#*$'\t'}" >> "$GITHUB_OUTPUT"
+                    echo "Milestone: ${found#*$'\t'}"
+                  else
+                    echo "No open milestone starts with $TAG."
+                  fi
+
+            - name: Create the GitHub Release
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  TAG: ${{ steps.tag.outputs.tag }}
+                  PRERELEASE: ${{ steps.tag.outputs.prerelease }}
+                  MILESTONE_TITLE: ${{ steps.milestone.outputs.title }}
+                  NOTES_FILE: ${{ steps.cliff.outputs.changelog }}
+              run: |
+                  title="${MILESTONE_TITLE:-$TAG}"
+                  flags=(--verify-tag --title "$title" --notes-file "$NOTES_FILE")
+                  if [ "$PRERELEASE" = "true" ]; then
+                    flags+=(--prerelease)
+                  else
+                    flags+=(--latest)
+                  fi
+                  if gh release view "$TAG" >/dev/null 2>&1; then
+                    echo "The release $TAG exists. The step edits its notes."
+                    gh release edit "$TAG" --title "$title" --notes-file "$NOTES_FILE"
+                  else
+                    gh release create "$TAG" "${flags[@]}"
+                  fi
+                  {
+                    echo "## Release $TAG"
+                    echo ""
+                    cat "$NOTES_FILE"
+                  } >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Close the milestone
+              if: steps.milestone.outputs.number != '' && steps.tag.outputs.prerelease == 'false'
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  NUMBER: ${{ steps.milestone.outputs.number }}
+              run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/milestones/$NUMBER" -f state=closed --silent
+
+            # A calver tag has no major line that callers pin, so it never
+            # moves a major tag.
+            - name: Move the major tag
+              if: inputs.move-major-tag && inputs.scheme == 'semver' && steps.tag.outputs.prerelease == 'false'
+              env:
+                  TAG: ${{ steps.tag.outputs.tag }}
+                  MAJOR: ${{ steps.tag.outputs.major }}
+              run: |
+                  git tag -f "$MAJOR" "$TAG^{commit}"
+                  git push -f origin "refs/tags/$MAJOR"
+                  echo "Moved $MAJOR to $TAG."

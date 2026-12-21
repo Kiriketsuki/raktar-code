@@ -1,0 +1,17 @@
+{
+  "name": "ktemplate",
+  "version": "0.1.1",
+  "description": "The kTemplate CLI. It renders the CI modules and the agent harness of a repo from ktemplate.json.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "ktemplate": "scripts/ktemplate.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "bash scripts/checks.sh all"
+  }
+}

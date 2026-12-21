@@ -1,0 +1,19 @@
+{
+  "name": "leaked-path",
+  "description": "Bad: adds a module that holds local home directory paths. The test fills in each path.",
+  "expect": {
+    "check": 3,
+    "small": 0,
+    "push": "rejected"
+  },
+  "catches": [
+    "^H1 src/paths\\.mjs:"
+  ],
+  "message": "feat: add the log directory",
+  "files": {
+    "src/paths.mjs": [
+      "export const LOG_DIR = '{{WIN_HOME}}logs'",
+      "export const CACHE_DIR = '{{POSIX_HOME}}cache'"
+    ]
+  }
+}

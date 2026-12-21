@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#101714" />
+    <title>Module explorer | kTemplate</title>
+    <link rel="stylesheet" href="./site.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip navigation</a>
+    <header>
+      <a class="brand" href="./index.html"><i>▧</i> kTemplate</a>
+      <nav aria-label="Field guide">
+        <a href="./index.html">Atlas</a
+        ><a aria-current="page" href="./modules.html">Modules</a
+        ><a href="./releases.html">Releases</a>
+      </nav>
+      <span class="edition">ENGINEERING FIELD SERIES</span>
+    </header>
+    <main id="main">
+      <div class="mast">
+        <div>
+          <small class="eyebrow"
+            >Field guide &nbsp; / &nbsp; Configuration reference</small
+          >
+          <h1>Module explorer<b>.</b></h1>
+        </div>
+        <p>
+          Inspect the toggle tree, compare preset defaults and find the files
+          each module can change.
+        </p>
+      </div>
+      <div class="explorer">
+        <aside class="plate directory">
+          <label class="field"
+            >Find a module
+            <input id="search" type="search" placeholder="Search path or file"
+          /></label>
+          <div id="list"></div>
+        </aside>
+        <section class="plate content" id="entry" aria-live="polite"></section>
+      </div>
+    </main>
+    <footer>
+      <span>kTemplate &nbsp; / &nbsp; Engineering field series</span
+      ><a href="https://github.com/Kiriketsuki/kTemplate"
+        >Source repository ↗</a
+      >
+    </footer>
+    <script src="./modules.js" type="module"></script>
+  </body>
+</html>

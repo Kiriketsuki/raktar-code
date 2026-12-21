@@ -11,6 +11,7 @@ In scope for Slice 1:
 - The settings screen as a modal with a close control, grouped left navigation and search.
 - The basic preferences page with interface language and clock format.
 - The look settings page with the System, Light and Dark appearance modes.
+- The environment display name setting.
 - The composer preferences page with the send shortcut.
 - The keyboard bindings page with the new thread shortcut override and its conflict warning.
 - The providers page with the provider onboarding entry.
@@ -108,6 +109,11 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B38. A conflict warning does not block saving the binding.
 - B39. The basic preferences page offers restore device defaults when a device preference differs from its default.
 - B40. Restore device defaults asks for confirmation and lists changed device settings before restoring defaults.
+- B41. The environment display name is a server setting with an empty default.
+- B42. The server removes spaces at the start and the end before it checks and stores the display name.
+- B43. After the trim, the display name holds at most 64 characters counted as UTF-16 code units.
+- B44. The server allows an empty value after the trim. An empty value means the server shows a name it derives from the host machine. Area 01 owns how the server derives that name.
+- B45. A display name change applies at once. The environment card and profile show the new name on the next read.
 
 ## States and transitions
 
@@ -195,6 +201,7 @@ This area owns no provider data or onboarding fields. The providers page holds t
 - E6. No environment is connected. Server setting pages cannot change settings and ask the person to connect an environment.
 - E7. Settings search matches no item. The search area shows a message that no settings match.
 - E8. A binding draft has an empty chord. The Save control stays disabled and the client sends no request.
+- E9. The display name is longer than 64 characters after the trim. The server returns a validation error and changes nothing.
 
 ## Acceptance criteria
 
@@ -218,6 +225,7 @@ This area owns no provider data or onboarding fields. The providers page holds t
 - A18. (E5, E6) Open server setting pages without write permission and with no environment. Check the notices and no save.
 - A19. (E8) Clear the binding chord. Check that Save is disabled and the client sends no request.
 - A20. (B39, B40) Change a device preference and use restore device defaults. Check the confirmation list and restored values.
+- A21. (B41, B42, B43, B44, B45, E9) Check the empty default display name. Check that padded values store trimmed. Check that 64 code units save and a longer value fails with a validation error. Check that the card and profile show the new name on the next read. Check that an empty value shows the host-derived name.
 
 ## Open questions
 

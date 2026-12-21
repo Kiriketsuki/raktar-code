@@ -135,7 +135,7 @@ The state home is the folder for one environment. It holds the environment ident
 ### Environment profile
 
 - Environment identity. Stable string identifier. Required. Visible to clients.
-- Display name. String. Required. Visible to clients. Current settings override or the machine label.
+- Display name. String. Required. Visible to clients. See B41 to B45 and E9 in `15-settings-and-preferences.md`.
 - Platform. Record of OS, architecture and optional machine kind. Required. Visible to clients.
 - Server version. String. Required. Visible to clients.
 - Protocol version. Integer. Required. Visible to clients.

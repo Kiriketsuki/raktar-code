@@ -47,7 +47,8 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - State home lock. The exclusive lock that one server holds on a state home for its lifetime.
 - Local launch message. The one-way startup data that the desktop shell sends to its local server.
-- Startup secret. The random secret that the desktop shell generates and sends in the local launch message.
+- Startup secret. The random secret that the desktop shell generates once per app run and sends in each local launch message.
+- Startup token. The rotating value that the startup secret derives for a twelve-hour time window.
 - Readiness report. The server signal that startup is complete and the environment card is ready.
 - Owner runtime record. The record of the running server process id, port, version and start time.
 - Crash backoff. The increasing delay before the desktop shell starts a server again after an early exit.
@@ -64,19 +65,19 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B6. Every environment has one stable environment identity in its state home.
 - B7. The environment identity stays the same across restarts, port changes and host changes.
 - B8. On first start the server creates the environment identity and keeps the first identity that wins a race.
-- B9. The server checks the state database migration history before it binds the listener.
+- B9. The server binds its HTTP listener first, then checks and runs state database migrations before it accepts commands.
 - B10. An unknown newer migration or a divergent migration history makes the server refuse to start with a distinct exit code.
 - B11. Known pending migrations run during startup before the server reports ready.
 - B12. During early startup, HTTP requests receive status 503 with a retry-after value of one second.
-- B13. The environment profile is a live record of identity, display name, platform, versions, visible settings and capabilities.
+- B13. The environment profile is a live record of identity, display name, platform, versions and capabilities.
 - B14. The server builds the environment profile on each read from current storage and current settings.
 - B15. The environment card returns the current environment profile over a public HTTP GET with no access session.
 - B16. The desktop shell chooses a free loopback port when no port is configured.
 - B17. The desktop shell scans upward one port at a time from the default port to the maximum port number.
 - B18. A server launched by the desktop shell binds loopback by default and accepts the configured port.
 - B19. The desktop shell starts the server as a child process and sends the local launch message over a private stream.
-- B20. The local launch message carries the state home, bind host, port, startup secret and startup token.
-- B21. The desktop shell generates a fresh random startup secret for its local server and keeps it out of storage.
+- B20. The local launch message carries the home path, bind host, port, startup secret and startup token.
+- B21. The desktop shell generates one random startup secret per app run, reuses it for each local server launch and keeps it only in memory.
 - B22. The server accepts a desktop startup token only when it matches the startup secret and the current or adjacent twelve-hour window.
 - B23. The server keeps the startup secret out of logs, the environment card and error messages.
 - B24. The server sends the readiness report after the server holds the lock, migrations finish and the listener accepts commands.
@@ -140,7 +141,6 @@ The state home is the folder for one environment. It holds the environment ident
 - Protocol version. Integer. Required. Visible to clients.
 - Migration head. Integer. Optional. Visible to clients. Absent when the server cannot read the database.
 - Always-on hint. Boolean. Optional. Visible to clients. Absent until measured.
-- Settings summary. Record of current settings that change visible fields, such as the display name. Required. Visible to clients.
 - Capability record. Map of stable capability names to boolean or structured values. Required. Visible to clients. Clients ignore unknown names.
 
 ### Environment card
@@ -149,7 +149,7 @@ The environment card returns the current environment profile as an HTTP record. 
 
 ### Local launch message
 
-- State home path. String. Required. Not visible to clients.
+- Home path. String. Required. Not visible to clients. The server derives its state home from this path.
 - Bind host. String. Required. Not visible to clients.
 - Port. Integer. Required. Not visible to clients.
 - Startup secret. Random string. Required. Secret. Not visible to clients.
@@ -163,7 +163,7 @@ The desktop shell names these fields. The server reads the message once at start
 - Port. Integer. Required. Visible in an owned-home error message.
 - Server version. String. Optional. Visible in an owned-home error message.
 - Start time. Timestamp. Required. Not visible to clients.
-- Launch source. String. Optional. Not visible to clients.
+- Service manager flag. Boolean. Optional. True when a service manager starts the server. Visible in an owned-home error message.
 
 The server writes this record after it binds its listener and removes it on clean exit. A reader uses it only while a live server holds the state home lock.
 
@@ -191,10 +191,11 @@ The server writes this record after it binds its listener and removes it on clea
 - E7. The server stays alive but sends no readiness report within three minutes and reports no migration progress. The desktop shell reports a startup failure and keeps waiting.
 - E8. The server exits before readiness. The desktop shell waits the crash backoff delay and starts it again. After three failed starts the shell reports a startup failure and keeps retrying.
 - E9. No local port is free from the default port to the maximum port number. The desktop shell shows a port error and quits.
-- E10. The local launch message is missing, malformed or unreadable. The server exits before readiness. The desktop shell treats it as an early exit and applies crash backoff.
+- E10. A malformed local launch message or a read failure makes the server exit before readiness. The desktop shell treats it as an early exit and applies crash backoff.
 - E11. A client presents a startup token that does not match the startup secret or its time window. The server refuses the local desktop credential and grants no local access session.
 - E12. The desktop app quits while the server runs. The desktop asks the server to stop. If it does not exit in five seconds, the desktop kills it.
 - E13. A user or process deletes or replaces the state home lock while a server runs. The server logs an error and warns that another server may share the state home.
+- E14. A missing or closed local launch stream makes the server start with defaults. The server sends no readiness report. The desktop shell times out after three minutes and keeps waiting.
 
 ## Acceptance criteria
 
@@ -215,12 +216,12 @@ The server writes this record after it binds its listener and removes it on clea
 - A15. Kill the child server before readiness three times. Check B28, B29, B30, B31 and E8.
 - A16. Launch against an owned state home and against an incompatible database. Check B32, E1 and E5.
 - A17. Quit the desktop app while the server runs and while it ignores stop. Check B33, B34 and E12.
-- A18. Send a missing or malformed local launch message. Check E10.
+- A18. Send a malformed local launch message and launch with a missing stream. Check E10 and E14.
 - A19. Delete the state home lock while the server runs. Check E13.
 
 ## Open questions
 
 - Q1. Which numeric exit codes identify an owned state home and an incompatible database? Owner lane: build. Blocking requirements: B4, B10, E1 and E5. Current default: two distinct non-zero exit codes. Status: open.
 - Q2. Which default port number starts the desktop port scan? Owner lane: build. Blocking requirements: B17 and E9. Current default: a documented default port, then the next free port upward. Status: open.
-- Q3. Which settings appear in the environment profile settings summary for Slice 1? Owner lane: spec, area 15. Blocking requirements: B13 and B14. Current default: only settings that change visible card fields, such as the display name. Status: open.
+- Q3. Should the environment profile expose any environment settings beyond the display name in Slice 1? Owner lane: spec, area 15. Blocking requirements: B13 and B14. Current default: no other settings appear in the profile. Status: open.
 - Q4. Does Slice 1 include the always-on hint in the environment card? Owner lane: spec, area 01. Blocking requirements: B13 and B15. Current default: omit the optional hint in Slice 1. Status: open.

@@ -21,7 +21,7 @@ Waiting after Slice 1:
 - Tool injection: `22-tool-gateway-and-secrets.md` and a later part of this area.
 - Checkpoints and conversation rollback: `19-git-and-checkpoints.md` and `21-conversation-context.md`.
 - Fork, provider switch and compaction: `21-conversation-context.md`.
-- Text helpers and closing workers after idle time: a later part of this area.
+- Short text tasks and closing workers after idle time: a later part of this area.
 - Provider usage limits: `24-usage-accounting.md`.
 - User input questions, sign-in requests and standing approvals: `12-requests-and-approvals.md`.
 - Secret asks: `22-tool-gateway-and-secrets.md`.

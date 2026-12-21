@@ -68,7 +68,7 @@ Out of scope for now:
 - Local ACP agent. One local provider executable that speaks the Agent Client Protocol over standard input and output.
 - Provider record. Read-only record of one configured provider with its status, message, version, sign-in status and model list.
 - Ready check. Check that finds the local agent executable, starts it and reads its identity, sign-in status and model list.
-- Text helper. Short provider text for titles, summaries and Git text.
+- Short text task. Short provider text for titles, summaries and Git text.
 - Quota refill. Allowance that restarts a quota window.
 - Quota window. Limit period for one provider.
 - Activity item. Timeline entry for message, tool, change, command or request.
@@ -193,7 +193,7 @@ Areas 01, 02 and 03 form the server base. Area 04 decides thread state and calls
 ### Flow 3: Git action and pull request
 
 1. The person starts Git steps in a thread.
-2. The server runs the steps, uses text helpers and gates hook commands on approval.
+2. The server runs the steps, uses short text tasks and gates hook commands on approval.
 3. The source host updates the pull request and linked local thread state returns to the desktop.
 
 ### Flow 4: Outside tool client calls the tool endpoint

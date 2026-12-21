@@ -150,7 +150,7 @@ These reads send no command and write no event.
 - E6. Git ignores an untracked file. The file does not appear in changed files. File diff for that file returns no change.
 - E7. A file diff request omits the previous path for a renamed file. The result covers the given path alone and reports no rename.
 - E8. A lock holds the Git index of the repository. Repository state read fails with reason `index-locked` and returns no data.
-- E9. Repository state read fails with reason `git-failed` when Git is missing or a required Git query fails. It returns no data.
+- E9. Repository state read fails with reason `git-error` when Git is missing or a required Git query fails. It returns no data.
 - E10. File diff treats missing Git as no change. It returns file change null, an empty patch and the truncation flag false. No error occurs. An untracked scan failure gives a partial result with the truncation flag true.
 
 ## Acceptance criteria
@@ -164,7 +164,7 @@ These reads send no command and write no event.
 - A7. (E1, E2) Read both operations for a folder that is not a repository and for a folder outside allowed workspace folders. Confirm the non-repository values and the `folder-not-allowed` error.
 - A8. (E3, E6, E7) Read an unchanged path, an ignored file and a rename without previous path. Confirm no change, an absent ignored file and no rename origin.
 - A9. (E5) Create a file patch over 1 MiB and one under 1 MiB. Confirm the cut and the truncation flag.
-- A10. (E8, E9, E10) Lock the Git index and make Git unavailable. Confirm the `index-locked` and `git-failed` errors. Make an untracked scan fail and confirm a partial result with the truncation flag true. Confirm file diff returns no change for missing Git.
+- A10. (E8, E9, E10) Lock the Git index and make Git unavailable. Confirm the `index-locked` and `git-error` errors. Make an untracked scan fail and confirm a partial result with the truncation flag true. Confirm file diff returns no change for missing Git.
 
 ## Open questions
 

@@ -21,7 +21,7 @@ Waiting after Slice 1, in this area:
 - Subagents and companion threads: `13-thread-operations-and-status.md` and a later part of this area.
 - Automatic retirement rules: later part of this area, `09-sidebar-and-threads.md` and `20-pull-requests-and-issues.md`.
 - Queue reorder: a later part of this area. Queue edit and remove: `13-thread-operations-and-status.md`.
-- Complex follow-up actions: later part of this area. Checkpoints: `19-git-and-checkpoints.md`. Pull request refresh: `20-pull-requests-and-issues.md`. Title refresh: `13-thread-operations-and-status.md`. Text helper: later `05-provider-engine.md`.
+- Complex follow-up actions: later part of this area. Checkpoints: `19-git-and-checkpoints.md`. Pull request refresh: `20-pull-requests-and-issues.md`. Title refresh: `13-thread-operations-and-status.md`. Short text task: later `05-provider-engine.md`.
 - Retry, provider recovery and provider switch: a later part of this area and `21-conversation-context.md`.
 - Automatic continuation after restart: a later part of this area.
 
@@ -51,7 +51,7 @@ Outside this area:
 
 This spec uses the terms of `00-overview.md`. It adds these local terms.
 
-- Working run. A run in preparing, starting or running state.
+- In-flight run. A run in preparing, starting or running state.
 - Steer restart. A new attempt that replaces the active attempt in the same run.
 
 ## Behaviour
@@ -70,7 +70,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B7. A client sends a message with the Send message command and the `state-operate` scope. Content is a thread id, message id, text and a delivery choice of automatic, queue or steer.
 - B8. The server refuses text over 120,000 characters before commit. A refusal changes nothing.
 - B9. The server refuses a send to an unknown or deleted thread. A refusal changes nothing.
-- B10. A thread has one working run at a time. A message on a thread with no working run starts a run in starting. The run uses the thread provider, model, permission mode and work style.
+- B10. A thread has one in-flight run at a time. A message on a thread with no in-flight run starts a run in starting. The run uses the thread provider, model, permission mode and work style.
 - B11. A new run has one active attempt in pending state. When the provider turn starts, attempt and run become running under `05-provider-engine.md`.
 - B12. The reply reports commit, not provider completion.
 - B13. Each thread shows one status. `13-thread-operations-and-status.md` owns the status values and how the server derives them from runs.
@@ -79,8 +79,8 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 
 ### Queue
 
-- B16. While a working run exists, a message with queue choice or automatic intent that cannot steer becomes a queued run. It has a pending attempt and status queued.
-- B17. The server starts queued runs in send order when no working run remains and the queue is not held. The run moves from queued to starting.
+- B16. While an in-flight run exists, a message with queue choice or automatic intent that cannot steer becomes a queued run. It has a pending attempt and status queued.
+- B17. The server starts queued runs in send order when no in-flight run remains and the queue is not held. The run moves from queued to starting.
 - B18. Stop holds queued runs. A held queued run does not start on its own. A later user message releases the hold.
 
 ### Steer
@@ -93,15 +93,15 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 ### Stop
 
 - B23. A client stops a thread with the Stop thread command and the `state-operate` scope. Content is a thread id. The reply reports commit.
-- B24. Stop targets the latest working run. When its provider turn runs, the server asks the provider engine to stop it under `05-provider-engine.md` B28. Run and attempt end interrupted with it.
+- B24. Stop targets the latest in-flight run. When its provider turn runs, the server asks the provider engine to stop it under `05-provider-engine.md` B28. Run and attempt end interrupted with it.
 - B25. Stop cancels pending approval requests under `05-provider-engine.md` B40. Area 12 shows the stale card notice.
 - B26. Before the provider turn starts, Stop ends run and attempt interrupted at once and cancels the turn start action.
-- B27. Stop keeps queued messages and holds them under B18. Stop with no working run succeeds and changes no run status.
+- B27. Stop keeps queued messages and holds them under B18. Stop with no in-flight run succeeds and changes no run status.
 
 ### Retire thread
 
 - B28. A client retires a thread with the Retire thread command and the `state-operate` scope. Content is a thread id. The reply reports commit.
-- B29. The server requires no working run, no queued user message and no pending approval request. It also requires no awaited command or monitor, subagent or background task.
+- B29. The server requires no in-flight run, no queued user message and no pending approval request. It also requires no awaited command or monitor, subagent or background task.
 - B30. Retirement sets the retired flag true and records the retired time. The thread leaves the active list and stays readable by thread id.
 - B31. Retirement requests release of the thread provider worker under `03-durable-state.md` Q1 and `05-provider-engine.md` B11.
 - B32. Retiring an already retired thread succeeds and keeps its retired time.
@@ -109,7 +109,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 
 ### Recovery
 
-- B34. On server start, recovery cancels a working run with its active attempt and turn. A user starting run that never reached a provider turn is the exception. Only cancelled runs add a restart notice.
+- B34. On server start, recovery cancels an in-flight run with its active attempt and turn. A user starting run that never reached a provider turn is the exception. Only cancelled runs add a restart notice.
 - B35. Recovery returns that exception run to the queue in a held state. Queued user messages stay queued and held.
 - B36. On server start, pending approval requests expire under `05-provider-engine.md` B41 and area 12.
 - B37. Recovery and run work follow the queued follow-up action rules of `03-durable-state.md` B22 to B26 and Q1.
@@ -131,7 +131,7 @@ Run states in Slice 1: queued, preparing, starting, running, completed, interrup
 
 Run transitions:
 
-- New run: queued behind a working run, or starting on an idle thread.
+- New run: queued behind an in-flight run, or starting on an idle thread.
 - New run: preparing on Create thread with a first message.
 - Preparing to starting when workspace is ready.
 - Queued to starting when no run works and the queue is not held.
@@ -140,7 +140,7 @@ Run transitions:
 - Running to starting on steer restart.
 - Preparing or starting to interrupted on Stop before provider turn start.
 - Queued to cancelled when area 13 removes the message.
-- Working run to cancelled on restart recovery under B34.
+- In-flight run to cancelled on restart recovery under B34.
 - Waiting and rolled back wait for `19-git-and-checkpoints.md` and `21-conversation-context.md`.
 
 Attempt states: pending, running, completed, interrupted, failed, cancelled and superseded.
@@ -202,13 +202,13 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - E7. A steer to a provider that cannot steer fails during a running provider turn when the provider does not accept queued messages. It also fails before the provider turn starts. It changes nothing. A steer to a run that Stop reached fails and changes nothing.
 - E8. Stop arrives during a running provider turn. The reply reports commit and the run stays running until the turn ends interrupted. A stop timeout follows `05-provider-engine.md` E5.
 - E9. Stop arrives before the provider turn starts. Run and attempt become interrupted at once. The reply reports commit.
-- E10. Stop arrives with no working run. It succeeds and no status changes.
-- E11. Retire arrives with a working run. It fails and the thread stays active.
+- E10. Stop arrives with no in-flight run. It succeeds and no status changes.
+- E11. Retire arrives with an in-flight run. It fails and the thread stays active.
 - E12. Retire arrives with a queued user message. It fails and the message stays queued.
 - E13. Retire arrives with a pending approval request. It fails and the request stays pending.
 - E14. Retire arrives on a retired thread. It succeeds and keeps the retired time.
 - E15. Send message arrives on a retired thread. The thread returns to the active list and the message runs under B33.
-- E16. Server restart cuts a working run and a pending approval request. Run, attempt and turn become cancelled. The request expires. Queued messages stay held.
+- E16. Server restart cuts an in-flight run and a pending approval request. Run, attempt and turn become cancelled. The request expires. Queued messages stay held.
 - E17. A client repeats a command id. The stored result returns under `03-durable-state.md`. No duplicate work appears.
 - E18. Offline: no case.
 

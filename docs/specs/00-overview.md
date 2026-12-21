@@ -36,6 +36,7 @@ Out of scope for now:
 - Provider. An outside agent runtime that runs turns and calls tools.
 - Configured provider. One configured install, account or endpoint.
 - Provider protocol driver. The server part that speaks one provider protocol.
+- Capability report. Declared features and limits of one provider protocol driver.
 - Outside tool client. A client that calls the tool endpoint instead of the wire protocol.
 - Source host. A code hosting or issue service linked to a project.
 - Outside system. A provider CLI, Git, a hosting service, the OS or a tunnel.
@@ -63,6 +64,9 @@ Out of scope for now:
 - Model. Model choice under a configured provider.
 - Model list. Models offered by one configured provider.
 - Provider onboarding. Detect, install, sign in and list models.
+- Local ACP agent. One local provider executable that speaks the Agent Client Protocol over standard input and output.
+- Provider record. Read-only record of one configured provider with its status, message, version, sign-in status and model list.
+- Ready check. Check that finds the local agent executable, starts it and reads its identity, sign-in status and model list.
 - Text helper. Short provider text for titles, summaries and Git text.
 - Quota refill. Allowance that restarts a quota window.
 - Quota window. Limit period for one provider.
@@ -91,6 +95,10 @@ Out of scope for now:
 - Queue. User messages held for later runs.
 - Steer. User message that reaches active turn.
 - Checkpoint. Saved workspace and conversation point.
+- Repository state. Local Git facts for one workspace folder.
+- Changed file. One changed path with line counts in repository state.
+- File change. One file in a file diff with its change kind and line counts.
+- File diff. Computed patch and change data for one file.
 - Retired thread. Thread moved out of active list after work ends.
 - Compaction. Shortening history to fit context limit.
 - Fork. New thread from a point with context.

@@ -1,0 +1,373 @@
+# Raktar Code architecture plan
+
+This plan gives the Rust architecture for Raktar Code.
+It follows [00-overview.md](specs/00-overview.md) and [areas.md](specs/areas.md).
+It sets the port boundaries for the later moves to Rattle and Blood.
+This change adds one file: `docs/architecture.md`.
+
+## Fixed owner decisions
+
+The Owner fixed these decisions.
+The plan keeps them fixed.
+
+- **D1.** Two processes. One server runs for each environment. The desktop app is a client of the wire protocol. For the first slice, the desktop app starts one local server and connects over loopback.
+- **D2.** The logic core is one crate of pure functions. Commands go in. Events and follow-up actions come out. Projections come from events. The core has no IO, no clock, no random source, no async runtime and no thread. Time and identifiers enter as inputs.
+- **D3.** The logic core moves to Rattle later. Rattle accepts a Rust dialect with limits. So the core uses no third-party crate, no procedural macro, no build script and no unsafe code. The core also uses no dyn trait object, no static mut and no union. It uses standard derives only. A panic aborts in Rattle, so the core returns each error as a value.
+- **D4.** Process control, pseudo-terminals, Git commands and file watching move to Blood later. Put them in one host crate behind a message interface. Each call and each reply is plain data that can cross a process boundary. No callback and no borrowed data crosses that interface.
+- **D5.** Adapter crates may use the Rust ecosystem: an async runtime, SQLite, JSON and a socket library. Each adapter crate lists its allowed dependencies.
+- **D6.** The first provider is ACP over standard input and output. A small fake ACP agent in the workspace proves the slice in tests.
+- **D7.** The desktop app targets Windows first. The server and the core stay portable to Linux.
+- **D8.** Each crate name starts with "raktar-".
+
+## 1. Workspace layout
+
+The workspace holds one crate per purpose.
+Each crate owns one boundary.
+The table lists each crate, its purpose, its allowed dependencies and the later language for the boundary.
+
+| Crate | One purpose | Allowed dependencies | Later language |
+|:---|:---|:---|:---|
+| `raktar-core` | Pure decision logic for all state. Commands enter. Events and follow-up actions leave. Projections come from events. | None. The core uses only the Rust standard library. | Rattle |
+| `raktar-wire` | Wire protocol envelope, framing limits and version rules for clients and server. | `serde`, `serde_json` | Rust |
+| `raktar-store` | SQLite event log, projections, repeat-safe command records and follow-up action queue. | `raktar-core`, `serde`, `serde_json`, `rusqlite` | Rust |
+| `raktar-host` | One message interface for process control, pseudo-terminals, Git commands and file watching. | `serde`, `serde_json`, `tokio`, `portable-pty`, `notify` | Blood |
+| `raktar-provider-acp` | ACP provider protocol driver for one provider worker. It turns ACP frames into plain provider facts and back. | `serde`, `serde_json` | Rust |
+| `raktar-server` | One environment server process. It owns tasks, command order, storage, host link and provider workers. | `raktar-core`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp`, `tokio`, `axum`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` | Rust |
+| `raktar-client` | Client side of the wire protocol for the desktop app and tests. It owns connection, access session, subscriptions and cursor resume. | `raktar-wire`, `serde`, `serde_json`, `tokio`, `reqwest`, `tokio-tungstenite` | Rust |
+| `raktar-fake-agent` | Small fake ACP agent binary. Tests use it as one local ACP agent. | `serde`, `serde_json` | Rust |
+| `raktar-app` | Native desktop app and desktop shell. It is a client of one local server. | `raktar-client`, `raktar-wire`, `gpui`, `gpui_platform`, `serde`, `serde_json` | Rust |
+
+### Core rules for Rattle
+
+The core crate has no dependency and no build script.
+It uses standard derives only: `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash` and `Default`.
+The core uses no `unsafe`, no `dyn` trait object, no `static mut`, no union and no procedural macro.
+The core has no IO, no clock, no random source, no async runtime and no thread.
+Time, identifiers and all other inputs enter as command values.
+The core returns every error as a value.
+Production paths use no `panic!`, `unwrap` or `expect`.
+The core owns thread, run, attempt and turn decisions.
+It also owns queue, steer, stop, request, retirement, recovery and projection rules.
+The server maps core commands and events to wire and store records.
+The wire crate and store crate never leak their types into the core.
+A guard test in `raktar-server` checks the core manifest and source for banned dependencies and constructs.
+
+## 2. Dependency graph
+
+The graph has no cycle.
+The arrows point from a crate to each crate it uses.
+The core depends on no other crate.
+
+| Crate | Workspace dependencies | Third-party dependencies |
+|:---|:---|:---|
+| `raktar-core` | None | None |
+| `raktar-wire` | None | `serde`, `serde_json` |
+| `raktar-store` | `raktar-core` | `rusqlite` with `bundled`, `serde`, `serde_json` |
+| `raktar-host` | None | `serde`, `serde_json`, `tokio`, `portable-pty`, `notify` |
+| `raktar-provider-acp` | None | `serde`, `serde_json` |
+| `raktar-server` | `raktar-core`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp` | `tokio`, `axum` with `ws`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` |
+| `raktar-client` | `raktar-wire` | `tokio`, `reqwest` without default features, `tokio-tungstenite`, `serde`, `serde_json` |
+| `raktar-fake-agent` | None | `serde`, `serde_json` |
+| `raktar-app` | `raktar-client`, `raktar-wire` | `gpui`, `gpui_platform`, `serde`, `serde_json` |
+
+```text
+raktar-app -> raktar-client -> raktar-wire
+raktar-app -> raktar-wire
+raktar-server -> raktar-core
+raktar-server -> raktar-store -> raktar-core
+raktar-server -> raktar-wire
+raktar-server -> raktar-host
+raktar-server -> raktar-provider-acp
+```
+
+The topological order is core, wire, host, provider-acp, fake-agent, store, server, client, app.
+Tests of `raktar-fake-agent` use `raktar-server` and `raktar-client` as dev dependencies.
+These test edges add no product edge and no cycle.
+
+## 3. Wire protocol technical frame
+
+The wire protocol spec defines each message later.
+This section fixes the transport, framing, message shape and versioning.
+
+### Transport
+
+Loopback TCP carries the wire protocol for the first slice.
+Unary commands use HTTP/1.1 request and reply pairs.
+A connection pass opens a socket channel.
+The socket channel uses WebSocket on the same loopback listener.
+The server binds `127.0.0.1` and writes its port for the environment runtime.
+The handshake trades the pass for an access session with scopes.
+The server checks the scope of every command.
+Remote routes and TLS wait for area 18.
+
+### Framing
+
+One HTTP body holds one UTF-8 JSON message envelope.
+One WebSocket text message holds one UTF-8 JSON envelope.
+HTTP bodies use the `application/json` content type.
+The wire protocol spec sets body and frame size limits.
+Oversize input gets an error tag.
+The server closes the socket channel on a framing failure.
+
+### Message shape
+
+The envelope holds five fields.
+They are `version`, `kind`, `id`, `name` and `payload`.
+`kind` is one of `command`, `reply`, `error`, `subscribe`, `unsubscribe`, `snapshot` or `update`.
+`id` matches a command with its reply or error.
+`name` names the operation or stream.
+`payload` is an operation object.
+Commands and replies use HTTP.
+Subscribe and unsubscribe frames, snapshots and updates use the socket channel.
+The wire protocol spec defines every operation, field and error tag.
+Every command carries a client command id for repeat-safe retries.
+Snapshots and updates carry a cursor.
+The cursor equals the last event sequence number in the message.
+Resume sends the last cursor and replays ordered updates.
+When replay cannot fill the gap, the server sends a fresh snapshot.
+The server closes a slow client.
+The client reconnects from its last cursor.
+
+### Versioning
+
+Major version one appears in the URL path `/v1/`.
+The envelope `version` field also carries the major version.
+The server rejects a different major version at the handshake.
+Within one major version, new optional fields can appear.
+Clients ignore unknown fields.
+A breaking change needs a new major version.
+
+## 4. Storage approach
+
+The state home holds one SQLite database.
+`raktar-store` is the only crate that opens it.
+The store enables write-ahead logging, foreign keys and a busy timeout.
+Bundled SQLite gives the same version on Windows and Linux.
+
+The event log is the source of truth.
+The `events` table holds `seq`, `event_id`, `kind`, `schema_version`, `time`, `payload`, `command_id` and `actor`.
+The store appends rows and never updates or deletes them.
+
+The `command_records` table keys the client command id to the stored reply.
+A repeated command id returns the stored reply and commits no new event.
+
+The `follow_up_actions` table holds queued actions with a status.
+The status values are pending, started, done and failed.
+A restart returns started actions to pending.
+
+Projection tables hold read models for catalog, threads, timelines and requests.
+Each row stores the last event sequence number it applied.
+
+The store task commits one transaction for each command.
+The transaction appends events, updates projection rows, writes the command record and queues follow-up actions.
+A crash leaves all rows or no rows.
+
+For a snapshot, the store reads projection rows and the current cursor in one read transaction.
+The cursor is the highest committed event sequence number.
+
+Projections can rebuild from the event log.
+A migration that changes a projection clears it and replays events.
+Tests assert that rebuild equals incremental update.
+
+Environment settings use the same command and event path.
+Client settings and local interface state stay on the desktop app.
+Search index, cleanup tasks and space reports wait for later area 03 work.
+
+## 5. Concurrency model
+
+The server uses one Tokio multi-threaded runtime.
+Each task owns its state.
+Tasks exchange plain data over bounded channels.
+
+| Task | State it owns | Interfaces |
+|:---|:---|:---|
+| Command task | Authoritative projections, current cursor, pending command ids and core inputs | Store task, host task, provider tasks, follow-up task, connection tasks |
+| Store task | One SQLite connection and its open transaction | Command task |
+| Host task | Child processes, pipes, pseudo-terminals, Git child processes and file watches | Command task, provider tasks and server router through host messages |
+| Provider task, one per provider worker | One provider protocol driver state, worker request ids and turn stream | Command task and host task |
+| Follow-up task | Dispatch of committed follow-up actions | Command task, provider tasks and host task |
+| Connection task, one per connection | Socket, access session, scopes and subscription list | Command task and stream tasks |
+| Stream task, one per socket channel | Bounded update queue and subscriber cursor | Command task and connection task |
+| Startup task | State home lock, listener, migrations gate, readiness report and shutdown | All tasks |
+
+In Slice 1 the host crate runs as one task inside the server process.
+Later the host task can become a Blood process behind the same messages.
+
+### Command order
+
+All commands and external facts enter the command task through one bounded inbox.
+Sources are connection tasks, provider tasks, host task and follow-up task.
+A server clock stamps time.
+The server boundary supplies new identifiers.
+
+The command task handles one input at a time.
+It checks the scope, the command id and the current projections.
+It calls one pure core function with the input and current state.
+The core returns events, follow-up actions, a reply or an error.
+The command task sends the batch to the store task and waits for the commit.
+The store returns committed events with sequence numbers.
+After commit, the command task applies events to its projections and moves the cursor.
+It sends the reply and queues ordered updates for stream tasks.
+The command task hands follow-up actions to the follow-up task after commit.
+Follow-up work never runs inside the core.
+Follow-up results return to the command task as new inputs.
+Their place in the inbox sets their order.
+
+One command at a time makes command order, commit order and event sequence order the same.
+The core needs no lock.
+A duplicate command id gets the stored reply and creates no event.
+A full stream queue closes that socket channel.
+It never blocks the command task.
+
+Startup recovery loads projections and the cursor.
+It then queues pending follow-up actions.
+The host task stops stale provider workers.
+The core receives a recovery input with the restart time.
+
+The desktop app keeps local interface state on the GPUI main thread.
+`raktar-client` owns its connection state and Tokio runtime on one background thread.
+It sends plain updates to the app through a channel.
+The UI never blocks on network IO.
+
+## 6. Error and logging model
+
+### Error model
+
+| Layer | Error rule |
+|:---|:---|
+| Core | Each fallible function returns a `CoreError` value. The core validates inputs and uses checked arithmetic. A panic is a defect. |
+| Adapters | Each adapter returns an error value with a stable tag and safe detail. It maps OS, SQLite, JSON and protocol failures. |
+| Server | The server maps core and adapter errors to wire error replies. Each reply has a tag, a message and a retryable flag. Internal details stay in logs. |
+| Task failure | A failed connection or stream task closes its socket channel. A failed command, store or host task stops the server process. |
+| Retry | A retry uses the same command id. Repeat-safe command records make the retry safe. |
+
+Wire error tags use stable kebab-case strings.
+The wire protocol spec owns the tag list.
+A tag keeps its meaning for a major version.
+Error replies carry no secret, no connection pass, no raw file path and no prompt text.
+The core emits no log and returns every failure as a value.
+
+### Logging model
+
+`raktar-server` writes one structured JSON log line per record to standard error.
+`tracing` and `tracing-subscriber` format the line.
+The desktop app captures the server output when it starts the local server.
+Area 25 later owns log files, traces and export.
+
+Every line carries time, level, component, event name and environment identity.
+It carries error tag, request id, command id, event sequence number and thread id when known.
+Info records cover startup, shutdown, migration, access session open, access session close and state changes.
+Debug records cover each command, event and host call.
+Logs exclude secrets, connection passes, startup secrets, prompts, file contents and tool output.
+Log fields use identifiers and tags in place of secret or user text.
+The host crate, provider protocol driver and core return error values.
+The server logs them at the boundary.
+
+## 7. Test strategy
+
+| Layer | Test kind | What the test proves |
+|:---|:---|:---|
+| `raktar-core` | Unit tests with fixed time and identifiers | Command rules, event rules, projection rules, error values and boundary inputs. Rebuild from events equals incremental projection. A guard test checks banned dependencies and constructs. |
+| `raktar-wire` | JSON contract tests | Envelope round trip, unknown field tolerance, version rejection, size limits and error reply shape. |
+| `raktar-store` | SQLite integration tests in a temp folder | Atomic commit, repeat-safe command ids, projection rebuild, migration gate, restart and follow-up recovery. |
+| `raktar-host` | Process integration tests | Spawn, pipes, kill, timeout, pseudo-terminal echo, Git call and file watch. Message data survives serialization. |
+| `raktar-provider-acp` | Scripted ACP tests | Initialize, provider conversation start, turn stream, request answer, cancel, turn end, malformed frame and end of file. |
+| `raktar-server` | Loopback integration tests | Connection pass, scopes, command order, duplicate command id, snapshot plus update, cursor resume, slow client close and restart recovery. |
+| `raktar-client` | Client integration tests | Access session open, reconnect, cursor resume and error mapping against a real server and a scripted server. |
+| `raktar-app` | Headless state tests and a manual smoke run | Draft, composer, panel and theme state. A Windows smoke run opens the window and exits with code 0. |
+| `raktar-fake-agent` | End-to-end slice test | The full flow below. |
+
+### End-to-end test with the fake agent
+
+1. The test starts a server with a temp state home and one project folder.
+2. It registers `raktar-fake-agent` as the one configured provider.
+3. It starts `raktar-client` and opens an access session with a connection pass.
+4. The client subscribes to the catalog stream and one thread update channel.
+5. The client creates a project and a thread, then sends one message.
+6. The fake agent starts a turn, streams activity items and asks one approval request.
+7. The client answers the request and the fake agent ends the turn.
+8. The test checks the timeline, thread status, catalog row and event log.
+9. The client drops the socket and reconnects from its last cursor.
+10. The test asserts no gap and no duplicate update.
+11. The test stops and restarts the server on the same state home.
+12. The client reconnects and reads the same state from its cursor.
+13. All waits use timeouts and explicit conditions. The test uses no sleep race and no network beyond loopback.
+14. The same test runs on Windows in CI. Linux runs later on a Linux host.
+
+The fake agent follows the public ACP docs.
+It has a small scripted mode for tests.
+The test needs no vendor CLI.
+
+## 8. Third-party crates
+
+All versions come from crates.io on 2026-12-21.
+Direct dependencies appear here.
+The bundled SQLite binding also appears because the store enables it.
+
+| Crate | Version | License | Used by | One reason |
+|:---|:---|:---|:---|:---|
+| `tokio` | 1.55.0 | MIT | server, host, client | Async runtime with process, TCP and channel support. |
+| `axum` | 0.8.9 | MIT | server | HTTP server and WebSocket upgrade on loopback. |
+| `tokio-tungstenite` | 0.30.0 | MIT | client | WebSocket client for the socket channel. |
+| `reqwest` | 0.13.5 | MIT OR Apache-2.0 | client | HTTP client for unary wire calls without TLS features. |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | wire, store, host, provider-acp, server, client, fake-agent, app | Standard derive serialization for plain data. |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | wire, store, host, provider-acp, server, client, fake-agent, app | JSON for wire messages, ACP frames, host messages and stored records. |
+| `rusqlite` | 0.44.0 | MIT | store | SQLite wrapper for the event log and projections. |
+| `libsqlite3-sys` | 0.41.0 | MIT | store, through `rusqlite` | Bundled SQLite library used by `rusqlite`. |
+| `portable-pty` | 0.9.0 | MIT | host | Pseudo-terminal support for the later terminal area. |
+| `notify` | 9.0.1 | CC0-1.0 | host | File watching for projects and workspaces. |
+| `tracing` | 0.1.45 | MIT | server | Structured fields and spans for logs. |
+| `tracing-subscriber` | 0.3.24 | MIT | server | JSON log output and filtering. |
+| `getrandom` | 0.4.4 | MIT OR Apache-2.0 | server | OS random bytes for startup secrets and connection passes. |
+| `uuid` | 1.29.3 | Apache-2.0 OR MIT | server | Stable identifiers generated at the server boundary. |
+| `gpui` | 0.3.0 | Apache-2.0 | app | Existing desktop UI framework and window types. |
+| `gpui_platform` | 0.3.0 | Apache-2.0 | app | Existing Win32 and Direct3D 11 backend selector. |
+
+Every listed license allows use in an MIT project: MIT, Apache-2.0, MIT OR Apache-2.0 and CC0-1.0.
+No listed crate adds a copyleft condition.
+CC0-1.0 places no condition on use.
+`reqwest` disables default features so loopback uses no TLS stack.
+`rusqlite` enables the `bundled` feature.
+
+## 9. Build order of the first slice
+
+This order follows the Slice 1 start order in [areas.md](specs/areas.md).
+A step starts after its spec files land on main.
+Each step ends with the three workspace checks green and its tests passing.
+Each step writes tests before product code.
+
+| Step | Spec files | Crates and scope | Done criteria |
+|:---|:---|:---|:---|
+| 1 | `01-environment-runtime.md`, `03-durable-state.md` | Create `raktar-core`, `raktar-store` and `raktar-server`. Add server start, state home lock, environment identity, migrations gate, environment card, readiness report, early crash restart, event log, projections, repeat-safe command records and follow-up action queue. | One local server starts for a state home and writes the readiness report. A crash restart comes back on the same state. Store commits events and projections in one transaction. A repeated command id returns the stored reply. Projection rebuild matches incremental state. |
+| 2 | `02-wire-protocol.md`, `14-interface-state-and-sync.md`, `15-settings-and-preferences.md` | Create `raktar-wire` and `raktar-client`. Extend `raktar-server` and `raktar-app`. Add HTTP calls, socket channel, connection pass, scopes, catalog stream, thread update channel, cursor resume, connection supervisor, local interface state, settings and themes. | Client opens an access session and receives a snapshot plus ordered updates. Reconnect resumes from the cursor without a gap. App saves drafts, window state and settings. Light, dark and system themes work. |
+| 3 | `06-provider-onboarding.md`, `05-provider-engine.md`, `19-git-and-checkpoints.md` | Create `raktar-host`, `raktar-provider-acp` and `raktar-fake-agent`. Add one configured provider, provider worker process, one turn, streamed activity and request answer. Add host process calls, Git status and one-file diff data. | Provider onboarding detects one local ACP agent and returns its model list. One turn streams activity and answers one approval request through the fake agent. Host computes Git status and one-file diff data. Host calls and replies cross as plain data in tests. |
+| 4 | `07-projects-workspaces.md`, `04-orchestration-core.md` | Extend `raktar-core` and `raktar-server`. Add project from folder, root workspace, path checks and welcome gate provider ready check. Add thread, run, attempt, turn, queue, steer, stop and thread retirement. | Client creates a project and thread, sends a message, stops a run and queues a message. The thread becomes a retired thread at turn end. Provider ready check passes in the welcome gate. Core projection rebuild passes. |
+| 5 | `08-desktop-shell-and-frame.md`, `12-requests-and-approvals.md`, `13-thread-operations-and-status.md` | Extend `raktar-app` and `raktar-server`. Add main window, thread route, top bar, sidebar toggle and basic shortcuts. Add approval card, approve and decline, pending wait, stale notice, stop, emergency stop, queue edit and remove, status values and unread state. | Person sends a message from the app and answers one command or file edit request. Stop and emergency stop change thread status. Queue edit and remove work during a run. |
+| 6 | `09-sidebar-and-threads.md`, `10-thread-creation-and-composer.md`, `11-conversation-timeline.md` | Extend `raktar-app`. Add one environment and project, thread list, new thread, rename and delete. Add draft, draft promotion on first send, provider and model chooser, permission mode, composer, queue and steer. Add timeline, streaming text, auto follow and one history page. | Person completes the slice flow in the desktop app. Sidebar shows title, status and latest activity. Timeline streams one turn, shows tool activity and loads one older page. |
+| 7 | `16-work-panel-and-files.md` | Extend `raktar-app`, `raktar-wire` and `raktar-server` as needed. Add panel toggle, read-only file preview from a path reference and rendering of one read-only file diff. | Work panel toggles open and shows one file preview. It renders one file diff from area 19 data. The slice is complete when the end-to-end test and the app flow pass. |
+
+### Risks
+
+| Risk | Mitigation |
+|:---|:---|
+| A core pattern does not fit the Rattle dialect. | Core rules in part 1, a dependency-free core and a guard test. |
+| The Blood compiler arrives late. | The host message interface uses plain data from step 3. |
+| SQLite writes block reads. | One store task for Slice 1 and write-ahead logging. Add read connections later. |
+| GPUI 0.3.0 API changes. | Keep GPUI types inside `raktar-app`. The client crate stays UI free. |
+| The fake agent drifts from ACP. | The fake agent follows public ACP docs. Scripted ACP tests cover each frame. |
+
+## 10. Open questions for the Owner
+
+Each question has one recommended default.
+The Owner can accept the default or change it before the step that needs it.
+
+| ID | Question | Recommended default |
+|:---|:---|:---|
+| Q1 | Does the local server stop when the desktop app exits? | Yes when the app started it and no other client holds an access session. The app asks the server to stop before exit. |
+| Q2 | Does an active run resume after a server restart in Slice 1? | No. The server marks the run stopped and keeps its activity. A provider worker starts fresh. Later area 04 and 05 work can add resume. |
+| Q3 | Does the host call the system Git command line or link a Git library? | Call the system Git command line. The overview lists Git command line as the public Git interface. |
+| Q4 | Does the store bundle SQLite or use system SQLite? | Bundle SQLite through `rusqlite`. Windows and Linux then use the same SQLite version. |
+| Q5 | Does the server log to standard error only or also to a file in the state home? | Log to standard error only in Slice 1. The desktop app captures the server output. Area 25 adds log files and export. |
+| Q6 | Does `raktar-fake-agent` ship in release packages? | Keep it in the workspace and run it in tests. Leave it out of release packages. |
+| Q7 | Are wire error tags strings or numbers? | Use stable kebab-case strings such as `not-found` and `scope-denied`. The wire protocol spec owns the list. |
+| Q8 | How does the desktop app find the server binary? | Use a sibling `raktar-server` executable in packaged builds and the Cargo target folder in development. Read `RAKTAR_SERVER_BIN` first when set. |

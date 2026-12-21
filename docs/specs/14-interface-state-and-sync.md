@@ -178,6 +178,7 @@ Draft transitions:
 - Expanded projects. Project id to expanded or collapsed. Map, optional, visible. No entry means expanded.
 - Project order. Project ids in order. List, optional, visible.
 - Last visit time. Thread id to timestamp. Map, optional, visible through area 13 unread state.
+- Sidebar open. True for shown and false for hidden. Boolean, optional, visible. No entry means shown. The app saves it for windows 768 pixels and wider. A narrower window starts with the overlay closed and saves no change.
 
 ### Saved draft
 

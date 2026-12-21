@@ -115,7 +115,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B38. Approve returns the ACP allow-once option to the waiting agent callback. Decline returns reject-once. The turn continues from the agent.
 - B39. When the agent offers no matching option, the engine returns a cancelled outcome to the agent.
 - B40. A stop cancels pending requests and returns cancelled to the agent.
-- B41. An orderly close or worker failure cancels pending approval requests. An orderly close also closes the connection.
+- B41. An orderly close cancels pending approval requests and closes the connection. A failed worker connection or a server restart expires pending approval requests.
 
 ## States and transitions
 
@@ -125,7 +125,7 @@ Conversation states: reserved, idle, active and error. A queued run reserves a c
 
 Turn states: running, completed, failed, interrupted and cancelled. The engine accepts a prompt and moves a new turn to running. end_turn completes it. Error, refusal, limit stop reason or prompt error fails it. A successful stop interrupts it. A cancelled stop reason without a stop cancels it.
 
-Approval request states: pending, resolved and cancelled. An agent ask creates a pending request. The request flow resolves a request when it accepts an answer. Area 12 owns which answers count. A stop, orderly worker close or worker failure cancels a pending request.
+Approval request states: pending, resolved, cancelled and expired. An agent ask creates a pending request. The request flow resolves a request when it accepts an answer. Area 12 owns which answers count. A stop or an agent exit cancels a pending request. An orderly close cancels pending approval requests. A failed worker connection or a server restart expires pending approval requests.
 
 ## Data
 
@@ -135,7 +135,7 @@ Approval request states: pending, resolved and cancelled. An agent ask creates a
 - Driver. Text, required, visible. The ACP driver in Slice 1.
 - Enabled. Boolean, required, visible.
 - Display name and accent color. Text, optional, visible.
-- Environment variables. List, optional. Each entry has a name, a value, a sensitive flag and a redacted flag. Names visible. Sensitive values are secret and redacted. Plain values stay visible.
+- Environment variables. List, optional. Each entry has a name, a value, a sensitive flag and an optional redacted flag. Names visible. Sensitive values are secret and redacted. Plain values stay visible.
 - Driver config. Object, optional, visible. Holds source, agent id or local command, executable override, arguments, auth method id and distribution preference.
 
 ### Capability report
@@ -209,7 +209,7 @@ Agent Client Protocol exchanges:
 - E5. An unconfirmed stop after 10 seconds returns a timeout error. The turn stays open.
 - E6. An ACP prompt error fails the turn with an error item that holds a safe agent message.
 - E7. A refusal, max_tokens or max_turn_requests stop fails the turn with a named error item. A refusal says the next turn excludes the message and reply.
-- E8. An ACP cancelled stop reason without a stop waits 3 seconds, then cancels the turn or fails it if the agent exits.
+- E8. A protocol version 1 agent with an ACP cancelled stop reason without a stop waits 3 seconds. The turn then cancels, or fails if the agent exits. A protocol version 2 agent cancels the turn at once.
 - E9. A turn start during another active turn on the same conversation fails with an error item.
 - E10. An answer for a missing, resolved or other worker request fails and changes nothing.
 - E11. The engine ignores an undecodable ACP session update and the turn continues.
@@ -225,7 +225,7 @@ Agent Client Protocol exchanges:
 - A7. (B21, B22, B23, B24, B25) Stream text, reasoning, tools, a plan and a request. Check items, text growth, status and streaming flags.
 - A8. (B26, B27, B28, B29, E6, E7, E8) Test each turn outcome, prompt error, stop and agent cancel. Check statuses, error items, tool states and messages.
 - A9. (B30, B31, B32, B33, B34, B35, B36) Send each request kind under each mode and a denying sandbox. Check kinds and automatic outcomes.
-- A10. (B37, B38, B39, B40, B41, E10) Test approve, decline, no option, stop, close, failure and repeat. Check options, cancellation and error.
+- A10. (B37, B38, B39, B40, B41, E10) Test approve, decline, no option, stop, close, failure and repeat. Check options, cancellation, expiry and error.
 - A11. (E5, E9, E11) Fail a stop confirmation, start a second turn and send a bad notification. Check timeout, open turn, error item and continued turn.
 
 ## Open questions

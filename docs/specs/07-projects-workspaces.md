@@ -13,7 +13,7 @@ In scope for Slice 1:
 - The project record fields that Slice 1 uses.
 - The workspace root of a project and of its threads.
 - Project folder path checks on the desktop app and on the server.
-- Known workspace folders for file reads and file diffs.
+- Allowed workspace folders for workspace writes and file diffs.
 - The welcome gate on a first-run workspace.
 - The simple provider ready check step in the welcome gate.
 
@@ -52,11 +52,12 @@ Outside this area:
 - Client. Program that speaks the wire protocol. It reads projects and sends the project create command.
 - Server. One environment process. It checks and stores workspace roots and sends the startup report.
 - Local ACP agent. Local provider executable that the ready check tests through area 06.
+- Git. Outside tool that serves repository metadata over its command line.
 - Outside system. Operating system filesystem.
 
 ## Terms
 
-This spec uses the terms of [00-overview.md](00-overview.md). It adds the shared term Known workspace folder there. It also uses these local terms.
+This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared term Allowed workspace folder defined there. It also uses these local terms.
 
 - Workspace root. The absolute local folder path that a project stores as its home folder.
 - Explicit relative path. A path equal to `.` or `..`, or one that starts with `./`, `../`, `.\` or `..\`.
@@ -80,21 +81,22 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds the shared
 - B10. A created project starts active with its title, workspace root, creation time and update time. Its deleted time is null.
 - B11. Project records reach clients in the catalog snapshot and catalog updates of area 02.
 
-### Root workspace path and known workspace folders
+### Root workspace path and allowed workspace folders
 
 - B12. In Slice 1 a thread has no worktree. Every thread runs in the workspace root of its project.
 - B13. A turn whose workspace root is missing or not a directory fails with an error that names the folder. The turn uses no other folder.
-- B14. A known workspace folder is a project workspace root or a folder inside one. The server resolves symlinks before it checks the folder.
-- B15. A file read or a file diff for a folder outside the known workspace folders fails with reason `folder-not-allowed`. It returns no data.
+- B14. An allowed workspace folder follows the definition in `00-overview.md`. The server resolves symlinks before it checks the folder.
+- B15. A file diff allows a folder inside an allowed workspace folder, including the server start folder. A folder outside the set fails with reason `folder-not-allowed` and returns no data.
+- B27. In Slice 1 a workspace file write requires a folder inside a project workspace root.
 
 ### Welcome gate
 
-- B16. The desktop app shows the welcome gate before the home view when a workspace needs setup as B17 defines. It waits for local settings, the catalog, provider records and the startup report.
-- B17. A workspace needs setup when it holds no project and no thread. It also needs setup when it holds only the startup project and the unused startup thread.
+- B16. The desktop app shows the welcome gate before the home view when a workspace needs setup as B17 defines. It waits for local settings, the catalog, live environment data and the startup report.
+- B17. A workspace needs setup when it holds no project and no thread. It also needs setup when it holds only the startup project, with no thread or the unused startup thread.
 - B18. The startup project counts only when the server created it on this start and its root matches the start folder. The startup thread counts only when the server created it on this start. The startup thread has no run, no user message and no active work.
 - B19. The welcome gate skips when the workspace holds any other project or thread. The app opens as normal.
 - B20. The welcome gate owns only the home route. A direct route to settings or a thread opens the app as asked.
-- B21. The welcome gate shows the provider record of the local ACP agent from area 06. It shows the name, status, message, version and sign-in status.
+- B21. When available, the welcome gate shows the provider record of the local ACP agent from area 06. It shows the name, status, message, version and sign-in status.
 - B22. While no ready check has finished, the welcome gate shows a checking note.
 - B23. The primary start action is enabled only when the local ACP agent provider record has status ready.
 - B24. While no provider is ready, the welcome gate offers a start without an agent action. That action leaves the gate and opens the home view.
@@ -114,6 +116,7 @@ Welcome gate states:
 - Welcome. The gate shows the provider ready check step.
 - App. The gate lets the app view render.
 - Settings Recovery. The desktop app cannot read local settings and the gate offers Retry.
+- Settings Retry. The desktop app runs another local settings read and the gate disables Retry.
 - Connection Recovery. No startup evidence arrives within four seconds and the gate offers Reload.
 
 Allowed transitions:
@@ -123,7 +126,9 @@ Allowed transitions:
 - Welcome to App when the person selects start or start without an agent.
 - Pending to Settings Recovery when the local settings read fails.
 - Pending to Connection Recovery after four seconds without startup evidence.
-- Settings Recovery to Pending when the person selects Retry.
+- Settings Recovery to Settings Retry when the person selects Retry.
+- Settings Retry to Settings Recovery when the read fails.
+- Settings Retry to Pending when the read succeeds.
 - Connection Recovery to Pending on reload.
 - Provider record states come from `06-provider-onboarding.md`.
 
@@ -146,6 +151,7 @@ Other project fields wait for later parts.
 All fields are visible to the desktop app.
 
 - Start folder: path text, required. The folder from which the server starts.
+- Start folder name: text, required, visible. Last folder name of the start folder.
 - Startup project: project id, optional. Present when the server has a startup project.
 - Startup project created: boolean, optional. Present with the startup project.
 - Startup thread: thread id, optional. Present when the server has a startup thread.
@@ -157,8 +163,9 @@ All fields are visible to the desktop app.
 - Project read. Sender is a client and receiver is the server through the catalog snapshot and updates of `02-wire-protocol.md`. This area adds no read message.
 - Startup report. Sender is the server and receiver is the desktop app at server startup. Content: the Startup report fields. The report has no reply. Field names belong to Raktar Code.
 - Provider record read and update. These messages belong to `06-provider-onboarding.md`. The welcome gate reads provider records and applies provider record updates.
+- Git command line. Sender is the server and receiver is Git. The server runs Git commands to check project folders and read project metadata. Git names its output fields. Public Git docs: https://git-scm.com/docs.
 
-This area drives no outside protocol. Area 06 drives the Agent Client Protocol. Docs: https://agentclientprotocol.com/.
+This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protocol. Docs: https://agentclientprotocol.com/.
 
 ## Errors and edge cases
 
@@ -173,8 +180,8 @@ This area drives no outside protocol. Area 06 drives the Agent Client Protocol. 
 - E9. On Windows, the path is inside a WSL network share. The server refuses the command with a message about WSL environments.
 - E10. The folder holds only repository worktree metadata and is not a checkout. The server refuses the command with a message that asks for a worktree folder.
 - E11. A turn starts when the workspace root is missing or not a directory. The turn fails with a missing workspace error that names the folder.
-- E12. A file read or file diff names a folder outside the known workspace folders. It fails with reason `folder-not-allowed` and returns no data.
-- E13. The desktop app cannot read its local settings. The welcome gate shows a recovery notice with Retry and does not show the app.
+- E12. A file diff names a folder outside the allowed workspace folders. It fails with reason `folder-not-allowed` and returns no data.
+- E13. The desktop app cannot read its local settings. The welcome gate shows a recovery notice with Retry. Retry starts a new read and stays disabled until the read finishes.
 - E14. Startup evidence does not arrive within four seconds. The welcome gate shows a recovery notice with Reload.
 - E15. The local ACP agent provider record is not ready. The gate shows its status and message and disables the primary start action. The start without an agent action stays available.
 
@@ -187,8 +194,8 @@ This area drives no outside protocol. Area 06 drives the Agent Client Protocol. 
 - A5. (B7, E5, E6, E7) Add a missing folder with and without the create flag, a file path and an uncreatable folder. Confirm creation and refusals.
 - A6. (B8, B9, E8, E9, E10) Add a folder already held by an active project and a case or separator variant on Windows. Add a WSL share path and a folder that holds only worktree metadata. Confirm open, refusal and messages.
 - A7. (B12, B13, E11) Run a thread turn and confirm its folder is the project workspace root. Remove the folder and start a turn. Confirm the missing workspace error.
-- A8. (B14, B15, E12) Read a file diff for the root, a subfolder and a folder outside the project. Confirm access and `folder-not-allowed`.
-- A9. (B16, B17, B18, B19, B20) Start on a new state home and with a startup project, an existing project and a direct route. Confirm gate show and skip.
+- A8. (B14, B15, B27, E12) Read a file diff for a project root, a subfolder, the server start folder and a folder outside them. Confirm access and `folder-not-allowed`. Try a workspace file write outside the project root and confirm refusal.
+- A9. (B16, B17, B18, B19, B20) Start on a new state home with a startup project and an existing project. Start again with a startup project that has no thread and with a direct route. Confirm gate show and skip.
 - A10. (B21, B22, B23, B24, B25, B26, E15) Open the welcome gate with checking, ready and not ready records. Confirm fields, live updates, start enablement and both start actions.
 - A11. (E13, E14) Fail the local settings read and delay startup evidence past four seconds. Confirm both recovery notices and their actions.
 

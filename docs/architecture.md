@@ -30,11 +30,12 @@ The table lists each crate, its purpose, its allowed dependencies and the later 
 |:---|:---|:---|:---|
 | `raktar-messages` | One definition of core message types and the codec for commands, events, follow-up actions and read model changes. | None. It uses only the Rust standard library and follows the core rules. | Rust and Rattle |
 | `raktar-core` | Pure decision logic for all state. Commands enter. Events, follow-up actions and read model changes leave. | `raktar-messages` only. | Rattle |
+| `raktar-launch` | Local launch message, readiness report, startup secret rules and startup token check for the desktop shell and the server. | `serde`, `serde_json`, `hmac`, `sha2` | Rust |
 | `raktar-wire` | Wire protocol envelope, framing limits and version rules for clients and server. | `serde`, `serde_json` | Rust |
 | `raktar-store` | SQLite event log, read models, repeat-safe command records and follow-up action queue. It stores text and holds no rule. | `rusqlite` | Rust |
 | `raktar-host` | One message interface for process control, pseudo-terminals, Git commands and file watching. | `serde`, `serde_json`, `tokio`, later `portable-pty` and `notify` | Blood |
 | `raktar-provider-acp` | ACP provider protocol driver for one provider worker. It uses the official ACP types and connection engine. | `agent-client-protocol` without default features, `futures` | Rust |
-| `raktar-server` | One environment server process. It owns tasks, command order, storage, host link and provider workers. | `raktar-messages`, `raktar-core`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp`, `tokio`, `axum`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` | Rust |
+| `raktar-server` | One environment server process. It owns tasks, command order, storage, host link and provider workers. | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp`, `tokio`, `axum`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` | Rust |
 | `raktar-client` | Client side of the wire protocol for the desktop app and tests. It owns connection, access session, subscriptions and cursor resume. | `raktar-wire`, `serde`, `serde_json`, `tokio`, `reqwest`, `tokio-tungstenite` | Rust |
 | `raktar-fake-agent` | Small fake ACP agent binary. Tests use it as one local ACP agent. | `agent-client-protocol` with `stdio`, `tokio` | Rust |
 | `raktar-app` | Native desktop app and desktop shell. The crate exists on main as an empty window. It is a client of one local server. | `raktar-client`, `raktar-wire`, `gpui`, `gpui_platform`, `serde`, `serde_json`, `getrandom` | Rust |
@@ -71,11 +72,12 @@ The core depends on no other crate.
 |:---|:---|:---|
 | `raktar-messages` | None | None |
 | `raktar-core` | `raktar-messages` | None |
+| `raktar-launch` | None | `serde`, `serde_json`, `hmac`, `sha2` |
 | `raktar-wire` | None | `serde`, `serde_json` |
 | `raktar-store` | None | `rusqlite` with `bundled` |
 | `raktar-host` | None | `serde`, `serde_json`, `tokio`, later `portable-pty` and `notify` |
 | `raktar-provider-acp` | None | `agent-client-protocol` without default features, `futures` |
-| `raktar-server` | `raktar-messages`, `raktar-core`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp` | `tokio`, `axum` with `ws`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` |
+| `raktar-server` | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp` | `tokio`, `axum` with `ws`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` |
 | `raktar-client` | `raktar-wire` | `tokio`, `reqwest` without default features, `tokio-tungstenite`, `serde`, `serde_json` |
 | `raktar-fake-agent` | None | `agent-client-protocol` with `stdio`, `tokio` |
 | `raktar-app` | `raktar-client`, `raktar-wire` | `gpui`, `gpui_platform`, `serde`, `serde_json`, `getrandom` |
@@ -86,13 +88,14 @@ raktar-app -> raktar-wire
 raktar-core -> raktar-messages
 raktar-server -> raktar-messages
 raktar-server -> raktar-core
+raktar-server -> raktar-launch
 raktar-server -> raktar-store
 raktar-server -> raktar-wire
 raktar-server -> raktar-host
 raktar-server -> raktar-provider-acp
 ```
 
-The topological order is messages, core, wire, store, host, provider-acp, fake-agent, server, client, app.
+The topological order is messages, core, launch, wire, store, host, provider-acp, fake-agent, server, client, app.
 Tests of `raktar-fake-agent` use `raktar-server` and `raktar-client` as dev dependencies.
 Tests of `raktar-server` use `raktar-client` as a dev dependency.
 Tests of `raktar-client` use a scripted server inside that crate.
@@ -355,12 +358,12 @@ The bundled SQLite binding also appears because the store enables it.
 | `axum` | 0.8.9 | MIT | server | HTTP server and WebSocket upgrade on loopback. |
 | `tokio-tungstenite` | 0.30.0 | MIT | client | WebSocket client for the socket channel. |
 | `reqwest` | 0.13.5 | MIT OR Apache-2.0 | client | HTTP client for unary wire calls without TLS features. |
-| `serde` | 1.0.230 | MIT OR Apache-2.0 | wire, host, server, client, app | Standard derive serialization for plain data. |
-| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | wire, host, server, client, app | JSON for wire messages, host messages and local state. |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | wire, launch, host, server, client, app | Standard derive serialization for plain data. |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | wire, launch, host, server, client, app | JSON for wire messages, host messages and local state. |
 | `rusqlite` | 0.44.0 | MIT | store | SQLite wrapper for the event log and read models. |
 | `libsqlite3-sys` | 0.41.0 | MIT | store, through `rusqlite` | Bundled SQLite library used by `rusqlite`. |
-| `hmac` | 0.13.0 | MIT OR Apache-2.0 | server | Keyed message authentication for the startup token. |
-| `sha2` | 0.11.3 | MIT OR Apache-2.0 | server | SHA-256 digest for the startup token. |
+| `hmac` | 0.13.0 | MIT OR Apache-2.0 | launch | Keyed message authentication for the startup token. |
+| `sha2` | 0.11.3 | MIT OR Apache-2.0 | launch | SHA-256 digest for the startup token. |
 | `portable-pty` | 0.9.0 | MIT | host, later | Pseudo-terminal support outside the first slice. |
 | `notify` | 9.0.1 | CC0-1.0 | host, later | File watching outside the first slice. |
 | `tracing` | 0.1.45 | MIT | server | Structured fields and spans for logs. |

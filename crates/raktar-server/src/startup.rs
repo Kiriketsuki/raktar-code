@@ -4,11 +4,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use raktar_launch::{
-    LaunchInput, LaunchMessage, ReadinessReport, StopError, StopInput, read_launch_message,
-    read_stop_request, write_readiness_report,
+    LaunchInput, LaunchMessage, MigrationProgressReport, ReadinessReport, StopError, StopInput,
+    read_launch_message, read_stop_request, write_migration_progress_report,
+    write_readiness_report,
 };
-use raktar_store::ErrorKind as StoreErrorKind;
-use raktar_store::Store;
+use raktar_store::{ErrorKind as StoreErrorKind, Store, StoreError};
 use tokio::net::TcpListener;
 
 use crate::command_task::CommandSystem;
@@ -25,6 +25,7 @@ const DEFAULT_PORT: u16 = 0;
 const LOCK_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const UNKNOWN_IDENTITY: &str = "unknown";
 const STOP_LINE_THREAD_NAME: &str = "stop-line";
+const MIGRATION_PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
 
 struct ServerConfig {
     home_path: PathBuf,
@@ -195,11 +196,11 @@ async fn run_ready_server(
     if let Err(code) = write_runtime_record(&config.home_path, &identity, bound_port) {
         return code;
     }
-    let (mut command_system, migration_head) = match open_state(&config.home_path, &identity).await
-    {
-        Ok(pair) => pair,
-        Err(code) => return code,
-    };
+    let (mut command_system, migration_head) =
+        match open_state(&config.home_path, &identity, config.emit_readiness).await {
+            Ok(pair) => pair,
+            Err(code) => return code,
+        };
     if let Err(code) = send_readiness(&config, &identity) {
         command_system.shutdown().await;
         cleanup_owner_record(&config.home_path, &identity);
@@ -225,8 +226,12 @@ async fn run_ready_server(
     .await
 }
 
-async fn open_state(home_path: &Path, identity: &str) -> Result<(CommandSystem, i64), ExitCode> {
-    let store = match open_store(home_path, identity) {
+async fn open_state(
+    home_path: &Path,
+    identity: &str,
+    emit_reports: bool,
+) -> Result<(CommandSystem, i64), ExitCode> {
+    let store = match open_store_with_progress(home_path, identity, emit_reports).await {
         Ok(store) => store,
         Err(code) => {
             cleanup_owner_record(home_path, identity);
@@ -312,35 +317,112 @@ fn write_runtime_record(home_path: &Path, identity: &str, port: u16) -> Result<(
     }
 }
 
-fn open_store(home_path: &Path, identity: &str) -> Result<Store, ExitCode> {
-    match Store::open(state_home::database_path(home_path)) {
-        Ok(store) => Ok(store),
-        Err(error) => {
-            let incompatible = error.kind() == StoreErrorKind::IncompatibleSchema;
-            let (tag, message, code) = if incompatible {
-                (
-                    "incompatible-database",
-                    "state database migration history is incompatible with this server",
-                    EXIT_INCOMPATIBLE_DATABASE,
-                )
-            } else {
-                (
-                    "database-open-failed",
-                    "could not open the state database",
-                    EXIT_STARTUP_FAILURE,
-                )
-            };
-            tracing::error!(
-                component = COMPONENT,
-                event = "startup_failed",
-                environment_identity = identity,
-                error_tag = tag,
-                store_error_kind = error.kind().as_str(),
-                message = message
-            );
-            Err(ExitCode::from(code))
+async fn open_store_with_progress(
+    home_path: &Path,
+    identity: &str,
+    emit_reports: bool,
+) -> Result<Store, ExitCode> {
+    let db_path = state_home::database_path(home_path);
+    if !emit_reports {
+        return Store::open(db_path).map_err(|error| store_open_failure(identity, &error));
+    }
+    let (started_sender, mut started_receiver) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let task = tokio::task::spawn_blocking(move || {
+        Store::open_with_migration_start(db_path, move || {
+            if started_sender.send(()).is_err() {
+                // The startup task stopped listening after a database failure.
+            }
+        })
+    });
+    match await_migrations_with_progress(task, &mut started_receiver, identity).await {
+        Ok(Ok(store)) => Ok(store),
+        Ok(Err(error)) => Err(store_open_failure(identity, &error)),
+        Err(_) => Err(fail_startup(
+            identity,
+            "database-task-failed",
+            "state database task ended without a result",
+        )),
+    }
+}
+
+async fn await_migrations_with_progress(
+    mut task: tokio::task::JoinHandle<Result<Store, StoreError>>,
+    started: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+    identity: &str,
+) -> Result<Result<Store, StoreError>, tokio::task::JoinError> {
+    let mut started_seen = false;
+    let mut interval: Option<tokio::time::Interval> = None;
+    loop {
+        if let Some(progress_interval) = interval.as_mut() {
+            tokio::select! {
+                result = &mut task => return result,
+                _ = progress_interval.tick() => {
+                    if !write_migration_progress(identity) {
+                        interval = None;
+                    }
+                }
+            }
+        } else if !started_seen {
+            tokio::select! {
+                biased;
+                signal = started.recv() => {
+                    started_seen = true;
+                    if signal.is_some() && write_migration_progress(identity) {
+                        interval = Some(tokio::time::interval_at(
+                            tokio::time::Instant::now() + MIGRATION_PROGRESS_INTERVAL,
+                            MIGRATION_PROGRESS_INTERVAL,
+                        ));
+                    }
+                }
+                result = &mut task => return result,
+            }
+        } else {
+            return (&mut task).await;
         }
     }
+}
+
+fn write_migration_progress(identity: &str) -> bool {
+    let report = MigrationProgressReport::migrating(crate::PROTOCOL_VERSION);
+    let stdout = std::io::stdout();
+    match write_migration_progress_report(stdout.lock(), &report) {
+        Ok(()) => true,
+        Err(error) => {
+            logging::error_event(
+                identity,
+                "migration_progress_failed",
+                error.tag(),
+                error.message(),
+            );
+            false
+        }
+    }
+}
+
+fn store_open_failure(identity: &str, error: &StoreError) -> ExitCode {
+    let incompatible = error.kind() == StoreErrorKind::IncompatibleSchema;
+    let (tag, message, code) = if incompatible {
+        (
+            "incompatible-database",
+            "state database migration history is incompatible with this server",
+            EXIT_INCOMPATIBLE_DATABASE,
+        )
+    } else {
+        (
+            "database-open-failed",
+            "could not open the state database",
+            EXIT_STARTUP_FAILURE,
+        )
+    };
+    tracing::error!(
+        component = COMPONENT,
+        event = "startup_failed",
+        environment_identity = identity,
+        error_tag = tag,
+        store_error_kind = error.kind().as_str(),
+        message = message
+    );
+    ExitCode::from(code)
 }
 
 fn send_readiness(config: &ServerConfig, identity: &str) -> Result<(), ExitCode> {

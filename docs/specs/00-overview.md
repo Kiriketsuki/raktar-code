@@ -101,6 +101,7 @@ Out of scope for now:
 - File change. One file in a file diff with its change kind and line counts.
 - File diff. Computed patch and change data for one file.
 - Retired thread. Thread moved out of active list after work ends.
+- Last visit time. Timestamp of the latest recorded visit to a thread.
 - Compaction. Shortening history to fit context limit.
 - Fork. New thread from a point with context.
 - Lineage. Parent links from fork, subagent or workflow.

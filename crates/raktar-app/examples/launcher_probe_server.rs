@@ -5,13 +5,14 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use raktar_launch::{
-    LaunchInput, ReadinessReport, StopInput, read_launch_message, read_stop_request,
-    write_readiness_report,
+    LaunchInput, MigrationProgressReport, ReadinessReport, StopInput, read_launch_message,
+    read_stop_request, write_migration_progress_report, write_readiness_report,
 };
 
 const PROTOCOL_VERSION: u32 = 1;
 const NO_READINESS_MARKER: &str = "probe-no-readiness";
 const IGNORE_STOP_MARKER: &str = "probe-ignore-stop";
+const PROGRESS_MARKER: &str = "probe-progress";
 const IDLE_SLEEP: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
@@ -19,6 +20,13 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     };
     let home = message.home_path.to_string_lossy();
+    if home.contains(PROGRESS_MARKER) {
+        let report = MigrationProgressReport::migrating(PROTOCOL_VERSION);
+        if write_migration_progress_report(std::io::stdout().lock(), &report).is_err() {
+            return ExitCode::from(1);
+        }
+        return wait_for_stop_line();
+    }
     if home.contains(NO_READINESS_MARKER) {
         return wait_for_stop_line();
     }

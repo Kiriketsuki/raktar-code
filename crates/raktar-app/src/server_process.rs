@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use raktar_launch::{
-    LaunchMessage, ReadinessError, ReadinessReport, StopError, read_readiness_report,
+    LaunchMessage, ReadinessReport, ServerReport, ServerReportError, StopError, read_server_report,
     write_launch_message, write_stop_request,
 };
 
@@ -14,7 +14,6 @@ use crate::supervision::{ChildExit, ShutdownDecision, shutdown_decision};
 
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const KILL_REAP_TIMEOUT: Duration = Duration::from_secs(5);
-const MIGRATION_PROGRESS_MARKER: &str = "\"event\":\"migration_progress\"";
 
 struct RawParts {
     stdin: ChildStdin,
@@ -28,13 +27,17 @@ enum ExitWait {
     Failed(std::io::ErrorKind),
 }
 
+pub(crate) enum ServerStreamEvent {
+    Readiness(ReadinessReport),
+    MigrationProgress,
+    Error(ServerReportError),
+}
+
 pub(crate) struct ActiveChild {
     child: Child,
     stdin: Option<ChildStdin>,
-    readiness: Receiver<Result<ReadinessReport, ReadinessError>>,
-    readiness_closed: bool,
-    progress: Receiver<()>,
-    progress_closed: bool,
+    reports: Receiver<ServerStreamEvent>,
+    reports_closed: bool,
 }
 
 impl ActiveChild {
@@ -63,63 +66,41 @@ impl ActiveChild {
             terminate_raw(&mut child);
             return Err(LauncherError::Launch(error));
         }
-        let readiness = match spawn_readiness_reader(stdout) {
+        let reports = match spawn_report_reader(stdout) {
             Ok(receiver) => receiver,
             Err(error) => {
                 terminate_raw(&mut child);
                 return Err(error);
             }
         };
-        let progress = match spawn_progress_reader(stderr) {
-            Ok(receiver) => receiver,
-            Err(error) => {
-                terminate_raw(&mut child);
-                return Err(error);
-            }
-        };
+        if let Err(error) = spawn_stderr_drain(stderr) {
+            terminate_raw(&mut child);
+            return Err(error);
+        }
         Ok(Self {
             child,
             stdin: Some(stdin),
-            readiness,
-            readiness_closed: false,
-            progress,
-            progress_closed: false,
+            reports,
+            reports_closed: false,
         })
     }
 
-    pub(crate) fn take_readiness(&mut self) -> Option<Result<ReadinessReport, ReadinessError>> {
-        if self.readiness_closed {
-            return None;
+    pub(crate) fn drain_stream_events(&mut self) -> Vec<ServerStreamEvent> {
+        if self.reports_closed {
+            return Vec::new();
         }
-        match self.readiness.try_recv() {
-            Ok(result) => {
-                self.readiness_closed = true;
-                Some(result)
-            }
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                self.readiness_closed = true;
-                None
-            }
-        }
-    }
-
-    pub(crate) fn take_migration_progress(&mut self) -> bool {
-        if self.progress_closed {
-            return false;
-        }
-        let mut saw_progress = false;
+        let mut events = Vec::new();
         loop {
-            match self.progress.try_recv() {
-                Ok(()) => saw_progress = true,
+            match self.reports.try_recv() {
+                Ok(event) => events.push(event),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    self.progress_closed = true;
+                    self.reports_closed = true;
                     break;
                 }
             }
         }
-        saw_progress
+        events
     }
 
     pub(crate) fn try_exit(&mut self) -> Result<Option<ChildExit>, std::io::ErrorKind> {
@@ -136,7 +117,7 @@ impl ActiveChild {
         }
     }
 
-    pub(crate) fn shutdown(mut self) -> Result<(), LauncherError> {
+    pub(crate) fn shutdown(mut self, wait_timeout: Duration) -> Result<(), LauncherError> {
         if let Err(error) = self.request_stop() {
             return Err(LauncherError::Stop(error));
         }
@@ -148,7 +129,7 @@ impl ActiveChild {
                 Err(kind) => return Err(LauncherError::WaitFailed(kind)),
             }
             let elapsed = started.elapsed();
-            if shutdown_decision(Duration::ZERO, elapsed) == ShutdownDecision::Kill {
+            if shutdown_decision(Duration::ZERO, elapsed, wait_timeout) == ShutdownDecision::Kill {
                 break;
             }
             std::thread::sleep(EXIT_POLL_INTERVAL);
@@ -230,41 +211,52 @@ fn take_parts(child: &mut Child) -> Result<RawParts, LauncherError> {
     })
 }
 
-fn spawn_readiness_reader(
-    stdout: ChildStdout,
-) -> Result<Receiver<Result<ReadinessReport, ReadinessError>>, LauncherError> {
+fn spawn_report_reader(stdout: ChildStdout) -> Result<Receiver<ServerStreamEvent>, LauncherError> {
     let (sender, receiver) = mpsc::channel();
     let handle = std::thread::Builder::new()
-        .name("server-readiness".to_string())
+        .name("server-reports".to_string())
         .spawn(move || {
             let mut reader = BufReader::new(stdout);
-            let result = read_readiness_report(&mut reader);
-            // The receiver closes when the shell stops listening on quit.
-            let _ = sender.send(result);
-        })
-        .map_err(|error| LauncherError::ThreadFailed(error.kind()))?;
-    drop(handle);
-    Ok(receiver)
-}
-
-fn spawn_progress_reader(stderr: ChildStderr) -> Result<Receiver<()>, LauncherError> {
-    let (sender, receiver) = mpsc::channel();
-    let handle = std::thread::Builder::new()
-        .name("server-stderr".to_string())
-        .spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines() {
-                let Ok(line) = line else {
-                    break;
-                };
-                if line.contains(MIGRATION_PROGRESS_MARKER) && sender.send(()).is_err() {
-                    break;
+            loop {
+                match read_server_report(&mut reader) {
+                    Ok(Some(ServerReport::Readiness(report))) => {
+                        if sender.send(ServerStreamEvent::Readiness(report)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Some(ServerReport::MigrationProgress(_report))) => {
+                        if sender.send(ServerStreamEvent::MigrationProgress).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        // The receiver may be gone after quit. The stream error ends reading.
+                        let _ = sender.send(ServerStreamEvent::Error(error));
+                        break;
+                    }
                 }
             }
         })
         .map_err(|error| LauncherError::ThreadFailed(error.kind()))?;
     drop(handle);
     Ok(receiver)
+}
+
+fn spawn_stderr_drain(stderr: ChildStderr) -> Result<(), LauncherError> {
+    let handle = std::thread::Builder::new()
+        .name("server-stderr".to_string())
+        .spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines() {
+                let Ok(_line) = line else {
+                    break;
+                };
+            }
+        })
+        .map_err(|error| LauncherError::ThreadFailed(error.kind()))?;
+    drop(handle);
+    Ok(())
 }
 
 fn terminate_raw(child: &mut Child) {

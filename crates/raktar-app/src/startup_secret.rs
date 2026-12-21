@@ -2,8 +2,7 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use raktar_launch::{
-    MIN_STARTUP_SECRET_LENGTH, STARTUP_WINDOW_SECONDS, TokenError, derive_startup_token,
-    validate_startup_secret,
+    STARTUP_WINDOW_SECONDS, TokenError, derive_startup_token, validate_startup_secret,
 };
 
 const RANDOM_BYTES: usize = 32;
@@ -92,7 +91,7 @@ impl fmt::Debug for StartupSecret {
 
 /// Check the startup secret boundary rules from the launch protocol.
 pub fn is_valid_secret_shape(text: &str) -> bool {
-    validate_startup_secret(text).is_ok() && text.chars().count() >= MIN_STARTUP_SECRET_LENGTH
+    validate_startup_secret(text).is_ok()
 }
 
 /// Read the current twelve-hour startup window number.

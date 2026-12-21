@@ -209,7 +209,19 @@ fn readiness_resets_backoff_and_failure_count() {
             delay: ms(500),
         }
     );
-    assert_eq!(crashed.supervision.next_backoff(), ms(1_000));
+    assert_eq!(crashed.supervision.failed_starts(), 0);
+    assert_eq!(crashed.supervision.next_backoff(), CRASH_BACKOFF_START);
+    let relaunched = long_tick(ms(2_500), crashed.supervision);
+    let early = relaunched.apply(ms(2_600), SupervisionEvent::ChildExited(ChildExit::Code(1)));
+    assert_eq!(early.supervision.failed_starts(), 1);
+    assert_eq!(
+        early.supervision.state(),
+        &SupervisionState::RestartWaiting {
+            retry_at: ms(3_100),
+            delay: ms(500),
+        }
+    );
+    assert_eq!(early.supervision.next_backoff(), ms(1_000));
 }
 
 #[test]
@@ -292,19 +304,23 @@ fn quit_without_a_running_child_requests_no_stop() {
 #[test]
 fn shutdown_waits_five_seconds_then_kills() {
     assert_eq!(
-        shutdown_decision(Duration::ZERO, secs(5) - ms(1)),
+        shutdown_decision(Duration::ZERO, secs(5) - ms(1), STOP_WAIT_TIMEOUT),
         ShutdownDecision::KeepWaiting
     );
     assert_eq!(
-        shutdown_decision(Duration::ZERO, secs(5)),
+        shutdown_decision(Duration::ZERO, secs(5), STOP_WAIT_TIMEOUT),
         ShutdownDecision::Kill
     );
     assert_eq!(
-        shutdown_decision(secs(100), secs(105)),
+        shutdown_decision(secs(100), secs(105), STOP_WAIT_TIMEOUT),
         ShutdownDecision::Kill
     );
     assert_eq!(
-        shutdown_decision(secs(100), ms(104_999)),
+        shutdown_decision(secs(100), ms(104_999), STOP_WAIT_TIMEOUT),
         ShutdownDecision::KeepWaiting
+    );
+    assert_eq!(
+        shutdown_decision(Duration::ZERO, secs(1), ms(500)),
+        ShutdownDecision::Kill
     );
 }

@@ -180,6 +180,48 @@ fn a14_missing_readiness_reports_timeout_and_keeps_waiting() {
 }
 
 #[test]
+fn b27_migration_progress_extends_readiness_wait_from_probe_server() {
+    let _guard = test_lock();
+    let home = TempHome::new("b27-probe-progress");
+    let mut item = launcher(&home, helper_binary());
+    item.start(Duration::ZERO).expect("start helper");
+    let progress_now = Duration::from_secs(10);
+    let expected_deadline = READINESS_TIMEOUT + progress_now;
+    let started = Instant::now();
+    loop {
+        let effects = item.step(progress_now).expect("step");
+        assert!(!effects.iter().any(|effect| {
+            *effect == SupervisionEffect::ReportStartupFailure(StartupFailureKind::ReadinessTimeout)
+        }));
+        if let SupervisionState::Launching {
+            readiness_deadline, ..
+        } = item.state()
+            && *readiness_deadline == expected_deadline
+        {
+            break;
+        }
+        assert!(
+            started.elapsed() < TEST_TIMEOUT,
+            "timed out waiting for progress report; state {:?}",
+            item.state()
+        );
+        thread::sleep(POLL_INTERVAL);
+    }
+    let at_original_limit = item.step(READINESS_TIMEOUT).expect("original limit");
+    assert!(at_original_limit.is_empty());
+    assert!(matches!(item.state(), SupervisionState::Launching { .. }));
+    let timed_out = item.step(expected_deadline).expect("extended deadline");
+    assert_eq!(
+        timed_out,
+        vec![SupervisionEffect::ReportStartupFailure(
+            StartupFailureKind::ReadinessTimeout
+        )]
+    );
+    item.quit(expected_deadline).expect("quit");
+    assert_eq!(item.state(), &SupervisionState::Idle);
+}
+
+#[test]
 fn a15_early_exits_backoff_three_times_and_report_failure() {
     let _guard = test_lock();
     let home = TempHome::new("a15");

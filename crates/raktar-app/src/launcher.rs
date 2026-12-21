@@ -6,7 +6,7 @@ use raktar_launch::{LaunchError, LaunchMessage};
 
 use crate::port_scan::{MIN_PORT, PortScanError, choose_loopback_port};
 use crate::server_binary::{ServerBinaryError, find_server_binary};
-use crate::server_process::ActiveChild;
+use crate::server_process::{ActiveChild, ServerStreamEvent};
 use crate::startup_secret::{ClockError, SecretError, StartupSecret, current_window_number};
 use crate::supervision::{Supervision, SupervisionEffect, SupervisionEvent, SupervisionState};
 
@@ -153,62 +153,22 @@ impl LocalServerLauncher {
         }
         let outcome = self.supervision.apply(now, SupervisionEvent::Start);
         self.supervision = outcome.supervision;
-        if outcome.effects.contains(&SupervisionEffect::LaunchServer)
-            && let Err(error) = self.launch_child()
-        {
-            self.abort_to_idle();
-            return Err(error);
-        }
+        self.launch_if_requested(&outcome.effects)?;
         Ok(outcome.effects)
     }
 
     pub fn step(&mut self, now: Duration) -> Result<Vec<SupervisionEffect>, LauncherError> {
-        let mut events = Vec::new();
-        let mut exited = false;
-        if let Some(active) = self.child.as_mut() {
-            if let Some(result) = active.take_readiness() {
-                match result {
-                    Ok(report) => {
-                        self.protocol_version = Some(report.protocol_version);
-                        events.push(SupervisionEvent::ReadinessReported);
-                    }
-                    Err(_readiness_error) => {
-                        // A malformed or closed report stream settles through exit or timeout.
-                    }
-                }
-            }
-            if active.take_migration_progress() {
-                events.push(SupervisionEvent::MigrationProgress);
-            }
-            match active.try_exit() {
-                Ok(Some(exit)) => {
-                    exited = true;
-                    events.push(SupervisionEvent::ChildExited(exit));
-                }
-                Ok(None) => {}
-                Err(kind) => return Err(LauncherError::WaitFailed(kind)),
-            }
-        }
+        let (events, exited) = self.poll_child()?;
         if exited {
             self.child = None;
             self.selected_port = None;
             self.protocol_version = None;
         }
-        let mut effects = Vec::new();
-        for event in events {
-            let outcome = self.supervision.apply(now, event);
-            self.supervision = outcome.supervision;
-            effects.extend(outcome.effects);
-        }
+        let mut effects = self.apply_events(now, events);
         let ticked = self.supervision.apply(now, SupervisionEvent::Tick);
         self.supervision = ticked.supervision;
         effects.extend(ticked.effects);
-        if effects.contains(&SupervisionEffect::LaunchServer)
-            && let Err(error) = self.launch_child()
-        {
-            self.abort_to_idle();
-            return Err(error);
-        }
+        self.launch_if_requested(&effects)?;
         Ok(effects)
     }
 
@@ -217,19 +177,72 @@ impl LocalServerLauncher {
         self.supervision = outcome.supervision;
         self.selected_port = None;
         self.protocol_version = None;
-        let needs_stop = outcome
-            .effects
-            .iter()
-            .any(|effect| matches!(effect, SupervisionEffect::StopServer { .. }));
+        let stop_timeout = outcome.effects.iter().find_map(|effect| match effect {
+            SupervisionEffect::StopServer { timeout } => Some(*timeout),
+            _ => None,
+        });
         if let Some(active) = self.child.take() {
-            if needs_stop {
-                active.shutdown()?;
+            if let Some(timeout) = stop_timeout {
+                active.shutdown(timeout)?;
             } else {
                 // Defensive cleanup; no child belongs to a state without stop.
                 drop(active);
             }
         }
         Ok(outcome.effects)
+    }
+
+    fn poll_child(&mut self) -> Result<(Vec<SupervisionEvent>, bool), LauncherError> {
+        let mut events = Vec::new();
+        let Some(active) = self.child.as_mut() else {
+            return Ok((events, false));
+        };
+        for stream_event in active.drain_stream_events() {
+            match stream_event {
+                ServerStreamEvent::Readiness(report) => {
+                    self.protocol_version = Some(report.protocol_version);
+                    events.push(SupervisionEvent::ReadinessReported);
+                }
+                ServerStreamEvent::MigrationProgress => {
+                    events.push(SupervisionEvent::MigrationProgress);
+                }
+                ServerStreamEvent::Error(_error) => {
+                    // A malformed report ends the stream. Exit or timeout settles the launch.
+                }
+            }
+        }
+        match active.try_exit() {
+            Ok(Some(exit)) => {
+                events.push(SupervisionEvent::ChildExited(exit));
+                Ok((events, true))
+            }
+            Ok(None) => Ok((events, false)),
+            Err(kind) => Err(LauncherError::WaitFailed(kind)),
+        }
+    }
+
+    fn apply_events(
+        &mut self,
+        now: Duration,
+        events: Vec<SupervisionEvent>,
+    ) -> Vec<SupervisionEffect> {
+        let mut effects = Vec::new();
+        for event in events {
+            let outcome = self.supervision.apply(now, event);
+            self.supervision = outcome.supervision;
+            effects.extend(outcome.effects);
+        }
+        effects
+    }
+
+    fn launch_if_requested(&mut self, effects: &[SupervisionEffect]) -> Result<(), LauncherError> {
+        if effects.contains(&SupervisionEffect::LaunchServer)
+            && let Err(error) = self.launch_child()
+        {
+            self.abort_to_idle();
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn launch_child(&mut self) -> Result<(), LauncherError> {

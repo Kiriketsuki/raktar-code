@@ -275,18 +275,13 @@ impl Supervision {
     }
 
     fn on_running_exit(self, now: Duration) -> SupervisionOutcome {
-        let delay = self.next_backoff;
-        let next_backoff = doubled_backoff(delay);
+        let reset = self.reset_streak();
         let state = SupervisionState::RestartWaiting {
-            retry_at: now + delay,
-            delay,
+            retry_at: now + CRASH_BACKOFF_START,
+            delay: CRASH_BACKOFF_START,
         };
         SupervisionOutcome {
-            supervision: Supervision {
-                state,
-                next_backoff,
-                ..self
-            },
+            supervision: Supervision { state, ..reset },
             effects: Vec::new(),
         }
     }
@@ -354,8 +349,12 @@ impl Supervision {
 }
 
 /// Decide whether a stopped server has used up its wait before the kill.
-pub fn shutdown_decision(stop_requested_at: Duration, now: Duration) -> ShutdownDecision {
-    if now.saturating_sub(stop_requested_at) >= STOP_WAIT_TIMEOUT {
+pub fn shutdown_decision(
+    stop_requested_at: Duration,
+    now: Duration,
+    wait_timeout: Duration,
+) -> ShutdownDecision {
+    if now.saturating_sub(stop_requested_at) >= wait_timeout {
         ShutdownDecision::Kill
     } else {
         ShutdownDecision::KeepWaiting

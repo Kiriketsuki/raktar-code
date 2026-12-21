@@ -1,0 +1,12 @@
+[package]
+name = "raktar-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+
+[lints]
+workspace = true

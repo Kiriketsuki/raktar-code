@@ -1,7 +1,7 @@
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::token::{STARTUP_WINDOW_SECONDS, verify_startup_token};
+use raktar_launch::{STARTUP_WINDOW_SECONDS, verify_startup_token};
 
 /// In-memory server runtime state that step 2 will need for local access.
 pub struct RuntimeState {

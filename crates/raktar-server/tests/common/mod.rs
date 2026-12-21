@@ -10,8 +10,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_server::state_home;
-use raktar_server::token::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use serde_json::{Value, json};
 
 pub const WAIT_TIMEOUT: Duration = Duration::from_secs(10);

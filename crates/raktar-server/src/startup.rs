@@ -1,9 +1,11 @@
-use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use raktar_launch::{
+    LaunchInput, LaunchMessage, ReadinessReport, read_launch_message, write_readiness_report,
+};
 use raktar_store::ErrorKind as StoreErrorKind;
 use raktar_store::Store;
 use tokio::net::TcpListener;
@@ -11,11 +13,9 @@ use tokio::net::TcpListener;
 use crate::command_task::CommandSystem;
 use crate::error::{EXIT_INCOMPATIBLE_DATABASE, EXIT_OWNED_STATE_HOME, EXIT_STARTUP_FAILURE};
 use crate::identity;
-use crate::launch::{self, LaunchInput, LaunchMessage};
 use crate::lock::{self, LockError, LockFileStatus, StateHomeLock};
 use crate::logging::{self, COMPONENT};
 use crate::owner::{self, OwnerRuntimeRecord};
-use crate::readiness::ReadinessReport;
 use crate::runtime::RuntimeState;
 use crate::state_home;
 
@@ -66,7 +66,7 @@ pub fn run() -> ExitCode {
     if logging::init().is_err() {
         return ExitCode::from(EXIT_STARTUP_FAILURE);
     }
-    let input = match launch::read_launch_message(std::io::stdin().lock()) {
+    let input = match read_launch_message(std::io::stdin().lock()) {
         Ok(input) => input,
         Err(error) => return fail_startup(UNKNOWN_IDENTITY, error.tag(), error.message()),
     };
@@ -345,32 +345,10 @@ fn send_readiness(config: &ServerConfig, identity: &str) -> Result<(), ExitCode>
     if !config.emit_readiness {
         return Ok(());
     }
-    let report = ReadinessReport::ready();
-    let line = match report.to_line() {
-        Ok(line) => line,
-        Err(_) => {
-            return Err(fail_startup(
-                identity,
-                "readiness-encode-failed",
-                "could not encode the readiness report",
-            ));
-        }
-    };
+    let report = ReadinessReport::ready(crate::PROTOCOL_VERSION);
     let stdout = std::io::stdout();
-    let mut lock = stdout.lock();
-    if writeln!(lock, "{line}").is_err() {
-        return Err(fail_startup(
-            identity,
-            "readiness-write-failed",
-            "could not write the readiness report",
-        ));
-    }
-    if lock.flush().is_err() {
-        return Err(fail_startup(
-            identity,
-            "readiness-write-failed",
-            "could not flush the readiness report",
-        ));
+    if let Err(error) = write_readiness_report(stdout.lock(), &report) {
+        return Err(fail_startup(identity, error.tag(), error.message()));
     }
     Ok(())
 }

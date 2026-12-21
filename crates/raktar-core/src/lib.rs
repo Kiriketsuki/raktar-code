@@ -16,6 +16,15 @@
 //! Every failure is a value.
 //! The crate depends only on `raktar-messages`.
 
+mod action_queue;
+
+pub use action_queue::{
+    ActionQueue, ActionQueueError, MAX_ACTION_ATTEMPTS, PROCESS_ENDED_REASON, QueueKinds,
+    QueuedAction, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, cancel_action, claim, enqueue,
+    fail_unknown_kind, next_eligible_action, record_failure, record_success, retry_delay_ms,
+    startup_recovery, stop_exception,
+};
+
 use raktar_messages::{
     Event, FromValue, MessageError, ReadModelChange, VALUE_VERSION, Value, from_text, record_field,
     write,
@@ -28,8 +37,7 @@ pub const DISPLAY_NAME_LIMIT: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreError {
-    DisplayNameEmpty,
-    DisplayNameTooLong { scalars: usize, limit: usize },
+    DisplayNameTooLong { units: usize, limit: usize },
     StreamPositionOverflow,
     UnknownEventType(String),
     Message(MessageError),
@@ -87,12 +95,12 @@ fn decide_set_display_name(
     state: &DecisionState,
     command: &SetDisplayName,
 ) -> Result<Decision, CoreError> {
-    validate_display_name(&command.display_name)?;
+    let display_name = normalize_display_name(&command.display_name)?;
     let stream_position = state
         .environment_stream_position
         .checked_add(1)
         .ok_or(CoreError::StreamPositionOverflow)?;
-    let payload = display_name_record(&command.display_name);
+    let payload = display_name_record(&display_name);
     let event = Event {
         event_sequence: 0,
         event_id: command.event_id.clone(),
@@ -115,44 +123,40 @@ fn decide_set_display_name(
     Ok(Decision {
         events: vec![event],
         read_model_changes,
-        reply: Reply::DisplayNameSet {
-            display_name: command.display_name.clone(),
-        },
+        reply: Reply::DisplayNameSet { display_name },
     })
 }
 
-pub fn apply(state: &mut DecisionState, event: &Event) -> Result<(), CoreError> {
+pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreError> {
     if event.event_type != DISPLAY_NAME_SET_EVENT {
         return Err(CoreError::UnknownEventType(event.event_type.clone()));
     }
-    let display_name = payload_display_name(&event.payload)?;
-    validate_display_name(&display_name)?;
-    state.display_name = Some(display_name);
-    state.environment_stream_position = event.stream_position;
-    Ok(())
+    let display_name = normalize_display_name(&payload_display_name(&event.payload)?)?;
+    let mut next_state = state;
+    next_state.display_name = Some(display_name);
+    next_state.environment_stream_position = event.stream_position;
+    Ok(next_state)
 }
 
 pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
     let mut state = DecisionState::default();
     for text in event_texts {
         let event: Event = from_text(text).map_err(CoreError::Message)?;
-        apply(&mut state, &event)?;
+        state = apply(state, &event)?;
     }
     Ok(state)
 }
 
-fn validate_display_name(display_name: &str) -> Result<(), CoreError> {
-    if display_name.chars().all(char::is_whitespace) {
-        return Err(CoreError::DisplayNameEmpty);
-    }
-    let scalars = display_name.chars().count();
-    if scalars > DISPLAY_NAME_LIMIT {
+fn normalize_display_name(display_name: &str) -> Result<String, CoreError> {
+    let trimmed = display_name.trim();
+    let units = trimmed.encode_utf16().count();
+    if units > DISPLAY_NAME_LIMIT {
         return Err(CoreError::DisplayNameTooLong {
-            scalars,
+            units,
             limit: DISPLAY_NAME_LIMIT,
         });
     }
-    Ok(())
+    Ok(trimmed.to_string())
 }
 
 fn display_name_record(display_name: &str) -> Value {

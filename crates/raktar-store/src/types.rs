@@ -127,6 +127,7 @@ pub struct CommitRequest {
     pub reply_text: Option<String>,
     pub events: Vec<NewEvent>,
     pub read_model_changes: Vec<ReadModelChange>,
+    pub queued_actions: Vec<crate::ActionRecord>,
 }
 /// Reply of one commit call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +136,7 @@ pub struct CommitResult {
     pub result_sequence: i64,
     pub events: Vec<StoredEvent>,
     pub repeat: bool,
+    pub queued_actions: Vec<crate::ActionRecord>,
 }
 /// Filter for an event range read. `start` is exclusive and `end` is inclusive.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

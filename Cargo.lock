@@ -3820,6 +3820,7 @@ dependencies = [
  "hmac",
  "raktar-core",
  "raktar-messages",
+ "raktar-server",
  "raktar-store",
  "rusqlite",
  "serde",

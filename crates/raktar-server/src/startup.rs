@@ -8,6 +8,7 @@ use raktar_store::ErrorKind as StoreErrorKind;
 use raktar_store::Store;
 use tokio::net::TcpListener;
 
+use crate::command_task::CommandSystem;
 use crate::error::{EXIT_INCOMPATIBLE_DATABASE, EXIT_OWNED_STATE_HOME, EXIT_STARTUP_FAILURE};
 use crate::identity;
 use crate::launch::{self, LaunchInput, LaunchMessage};
@@ -192,19 +193,13 @@ async fn run_ready_server(
     if let Err(code) = write_runtime_record(&config.home_path, &identity, bound_port) {
         return code;
     }
-    let store = match open_store(&config.home_path, &identity) {
-        Ok(store) => store,
-        Err(code) => {
-            cleanup_owner_record(&config.home_path, &identity);
-            return code;
-        }
+    let (mut command_system, migration_head) = match open_state(&config.home_path, &identity).await
+    {
+        Ok(pair) => pair,
+        Err(code) => return code,
     };
-    logging::info_event(
-        &identity,
-        "migrations_ready",
-        "state database migrations are ready",
-    );
     if let Err(code) = send_readiness(&config, &identity) {
+        command_system.shutdown().await;
         cleanup_owner_record(&config.home_path, &identity);
         return code;
     }
@@ -213,7 +208,7 @@ async fn run_ready_server(
         event = "server_ready",
         environment_identity = identity.as_str(),
         port = u64::from(bound_port),
-        migration_head = store.schema_version(),
+        migration_head = migration_head,
         readiness_report = config.emit_readiness,
         message = "server is ready"
     );
@@ -222,10 +217,58 @@ async fn run_ready_server(
         state_lock,
         identity,
         listener,
-        store,
+        command_system,
         runtime_state,
     )
     .await
+}
+
+async fn open_state(home_path: &Path, identity: &str) -> Result<(CommandSystem, i64), ExitCode> {
+    let store = match open_store(home_path, identity) {
+        Ok(store) => store,
+        Err(code) => {
+            cleanup_owner_record(home_path, identity);
+            return Err(code);
+        }
+    };
+    let migration_head = store.schema_version();
+    logging::info_event(
+        identity,
+        "migrations_ready",
+        "state database migrations are ready",
+    );
+    let command_system = start_server_tasks(home_path, identity, store).await?;
+    Ok((command_system, migration_head))
+}
+
+async fn start_server_tasks(
+    home_path: &Path,
+    identity: &str,
+    store: Store,
+) -> Result<CommandSystem, ExitCode> {
+    let mut command_system = match CommandSystem::start(store, identity.to_string()) {
+        Ok(system) => system,
+        Err(error) => {
+            cleanup_owner_record(home_path, identity);
+            return Err(fail_startup(identity, error.tag(), error.message()));
+        }
+    };
+    let state = match command_system.handle().decision_state().await {
+        Ok(state) => state,
+        Err(error) => {
+            command_system.shutdown().await;
+            cleanup_owner_record(home_path, identity);
+            return Err(fail_startup(identity, error.tag(), error.message()));
+        }
+    };
+    tracing::info!(
+        component = COMPONENT,
+        event = "state_replayed",
+        environment_identity = identity,
+        environment_stream_position = state.environment_stream_position(),
+        message = "stored events replayed before readiness"
+    );
+    Ok(command_system)
 }
 
 async fn bind_listener(
@@ -343,18 +386,18 @@ async fn wait_for_stop(
     state_lock: StateHomeLock,
     identity: String,
     listener: TcpListener,
-    store: Store,
+    mut command_system: CommandSystem,
     _runtime_state: RuntimeState,
 ) -> ExitCode {
     // HTTP serving lands in build step 2. This step holds the bound listener open.
     let _listener = listener;
-    let _store = store;
     let mut interval = tokio::time::interval(LOCK_CHECK_INTERVAL);
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
     let mut lock_warned = false;
     loop {
         tokio::select! {
             signal = shutdown.as_mut() => {
+                command_system.shutdown().await;
                 return match signal {
                     Ok(()) => finish_clean(home_path.as_path(), &identity),
                     Err(_) => {

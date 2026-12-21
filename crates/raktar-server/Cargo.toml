@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 hmac = "0.13.0"
 raktar-core = { path = "../raktar-core" }
@@ -13,12 +16,13 @@ raktar-store = { path = "../raktar-store" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json", "std"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]
+raktar-server = { path = ".", features = ["test-support"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 
 [lints]

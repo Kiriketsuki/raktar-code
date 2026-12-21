@@ -10,6 +10,7 @@ pub(crate) struct Migration {
 
 const INITIAL_SCHEMA_VERSION: i64 = 1;
 const INDEXES_SCHEMA_VERSION: i64 = 2;
+const ACTIONS_SCHEMA_VERSION: i64 = 3;
 const NO_MIGRATION_VERSION: i64 = 0;
 
 const INITIAL_SCHEMA: &str = "\
@@ -27,6 +28,12 @@ CREATE INDEX events_command_id_seq ON events (command_id, seq);
 CREATE INDEX command_records_target ON command_records (target_kind, target);
 ";
 
+const ACTIONS_SCHEMA: &str = "\
+CREATE TABLE follow_up_actions (action_id TEXT PRIMARY KEY, command_id TEXT NOT NULL, thread_id TEXT NOT NULL, kind TEXT NOT NULL, request_body TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending','running','succeeded','failed','cancelled')), attempt_count INTEGER NOT NULL, available_at INTEGER NOT NULL, owner TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, completed_at INTEGER, last_error TEXT);
+CREATE INDEX follow_up_actions_thread ON follow_up_actions (thread_id, status);
+CREATE INDEX follow_up_actions_status ON follow_up_actions (status, available_at);
+";
+
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: INITIAL_SCHEMA_VERSION,
@@ -37,6 +44,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: INDEXES_SCHEMA_VERSION,
         name: "event and command indexes",
         sql: EVENT_AND_COMMAND_INDEXES,
+    },
+    Migration {
+        version: ACTIONS_SCHEMA_VERSION,
+        name: "follow-up actions",
+        sql: ACTIONS_SCHEMA,
     },
 ];
 

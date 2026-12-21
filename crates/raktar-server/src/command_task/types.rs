@@ -1,0 +1,172 @@
+use raktar_core::{CoreError, Reply};
+use raktar_messages::{Event, MessageError};
+use raktar_store::{StoreError, TargetKind};
+
+use super::super::store_task::StoreTaskError;
+use super::super::timestamp::ClockError;
+use crate::follow_up_task::FollowUpTaskError;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandPayload {
+    SetDisplayName { display_name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandRequest {
+    pub command_id: String,
+    pub target_kind: TargetKind,
+    pub target: String,
+    pub payload: CommandPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rejection {
+    pub tag: String,
+    pub message: String,
+}
+
+impl Rejection {
+    pub(super) fn new(tag: &str, message: &str) -> Self {
+        Self {
+            tag: tag.to_string(),
+            message: message.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandOutcome {
+    Accepted { reply: Reply, cursor: i64 },
+    Rejected { rejection: Rejection, cursor: i64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandReply {
+    pub outcome: CommandOutcome,
+    pub repeat: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveEvent {
+    pub sequence: i64,
+    pub event: Event,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FollowUpOutcome {
+    Succeeded,
+    Failed(String),
+    Cancelled(String),
+    Unreadable(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowUpResult {
+    pub action_id: String,
+    pub thread_id: String,
+    pub kind: String,
+    pub outcome: FollowUpOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandError {
+    Conflict,
+    Clock(ClockError),
+    Encode(MessageError),
+    Decode(MessageError),
+    MissingStoredReply,
+    Store(StoreTaskError),
+    NumberRange,
+    TaskClosed,
+}
+
+impl CommandError {
+    pub fn tag(&self) -> &'static str {
+        match self {
+            Self::Conflict => "conflict",
+            Self::Clock(error) => error.tag(),
+            Self::Encode(_) => "message-encode-failed",
+            Self::Decode(_) => "message-decode-failed",
+            Self::MissingStoredReply => "stored-reply-missing",
+            Self::Store(error) => error.tag(),
+            Self::NumberRange => "value-out-of-range",
+            Self::TaskClosed => "command-task-closed",
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Conflict => "command id belongs to another target",
+            Self::Clock(error) => error.message(),
+            Self::Encode(_) => "could not encode a core message",
+            Self::Decode(_) => "could not decode a stored core message",
+            Self::MissingStoredReply => "stored command reply is missing",
+            Self::Store(error) => error.message(),
+            Self::NumberRange => "a numeric value is out of range",
+            Self::TaskClosed => "command task is closed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandSystemError {
+    Store(StoreError),
+    Replay(CoreError),
+    Clock(ClockError),
+    FollowUp(FollowUpTaskError),
+}
+
+impl CommandSystemError {
+    pub fn tag(&self) -> &'static str {
+        match self {
+            Self::Store(_) => "database-read-failed",
+            Self::Replay(_) => "state-replay-failed",
+            Self::Clock(error) => error.tag(),
+            Self::FollowUp(error) => error.tag(),
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Store(_) => "could not read stored events",
+            Self::Replay(_) => "stored events could not be replayed",
+            Self::Clock(error) => error.message(),
+            Self::FollowUp(error) => error.message(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandTaskError {
+    StateApply {
+        command_id: String,
+        error: CoreError,
+    },
+}
+
+impl CommandTaskError {
+    pub fn tag(&self) -> &'static str {
+        "state-apply-failed"
+    }
+
+    pub fn message(&self) -> &'static str {
+        "committed event could not be applied to decision state"
+    }
+
+    pub fn command_id(&self) -> &str {
+        match self {
+            Self::StateApply { command_id, .. } => command_id,
+        }
+    }
+
+    pub fn core_error_kind(&self) -> &'static str {
+        match self {
+            Self::StateApply { error, .. } => match error {
+                CoreError::DisplayNameTooLong { .. } => "display-name-too-long",
+                CoreError::StreamPositionOverflow => "stream-position-overflow",
+                CoreError::UnknownEventType(_) => "unknown-event-type",
+                CoreError::Message(_) => "message-error",
+            },
+        }
+    }
+}

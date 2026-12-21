@@ -10,6 +10,8 @@ Raktar Code is a control plane for coding agents with a native desktop app. Agen
 - Blood takes the parts that Rattle does not cover when its compiler is public.
 - Keep the logic separate from IO, so that it can move to Rattle. The architecture plan gives the exact rules.
 
+[docs/architecture.md](docs/architecture.md) gives the crate layout and the core rules.
+
 ## Clean room
 
 The rewrite is clean room. [docs/clean-room.md](docs/clean-room.md) holds the full rules.

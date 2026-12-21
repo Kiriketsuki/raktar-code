@@ -51,7 +51,6 @@ This spec uses the terms of `00-overview.md`. Shared terms added there for this 
 - Working tree. The files in a checkout as they stand now.
 - Untracked file. A file Git does not track and does not ignore.
 - Patch. Unified diff text for one file.
-- Truncation marker. A final notice that a patch was cut at its size limit.
 
 ## Behaviour
 
@@ -75,7 +74,7 @@ File diff:
 - B13. For a renamed file, the previous path holds the old path. Added and removed lines count edits against the old content.
 - B14. The patch holds unified diff text for the one file against the current commit. It uses `a/` and `b/` path prefixes.
 - B15. When the request sets ignore white space true, a whitespace-only difference gives no file change and an empty patch.
-- B16. Both reads change no file, branch, commit or index.
+- B16. Both reads change no file content, branch, commit or staged entry.
 
 ## States and transitions
 
@@ -127,9 +126,9 @@ The server computes these records on each read and stores none of them. All fiel
 
 - `file change`: File change or null, required. Null when the file has no uncommitted change or the folder is not a repository.
 - `patch`: string, required. Unified diff text for the file against the current commit. Empty when there is no change. A binary file gives a binary-file notice instead of hunks.
-- `is truncated`: boolean, required. True when the patch reached its size limit and was cut.
+- `is truncated`: boolean, required. True when the server cuts the patch or returns a partial diff.
 
-The work panel in area 16 renders the File diff record. It uses the file change for the file header. It parses the patch for lines and hunks. It uses the truncation flag and marker for the cut notice.
+The work panel in area 16 renders the File diff record. It uses the file change for the file header. It parses the patch for lines and hunks. It uses the truncation flag for a cut or partial diff.
 
 ## Messages and protocols
 
@@ -147,24 +146,25 @@ These reads send no command and write no event.
 - E2. File diff names a folder outside the known workspace folders. The request fails with reason `folder-not-allowed` and returns no data. Area 07 owns the known workspace folders.
 - E3. The file has no uncommitted change or the path is absent. File diff returns file change null, an empty patch and the truncation flag false. No error occurs.
 - E4. The file is binary. Added lines and removed lines are zero. The patch gives a binary-file notice with no hunks.
-- E5. The patch reaches 1 MiB. The server cuts the patch, ends it with a truncation marker and sets the truncation flag true. A shorter patch has no marker and sets the truncation flag false.
+- E5. The patch reaches 1 MiB. The server cuts the patch and sets the truncation flag true. A shorter complete patch has the truncation flag false.
 - E6. Git ignores an untracked file. The file does not appear in changed files. File diff for that file returns no change.
 - E7. A file diff request omits the previous path for a renamed file. The result covers the given path alone and reports no rename.
 - E8. A lock holds the Git index of the repository. Repository state read fails with reason `index-locked` and returns no data.
-- E9. Git is missing or a Git query fails. The read fails with reason `git-failed` and returns no data.
+- E9. Repository state read fails with reason `git-failed` when Git is missing or a required Git query fails. It returns no data.
+- E10. File diff treats missing Git as no change. It returns file change null, an empty patch and the truncation flag false. No error occurs. An untracked scan failure gives a partial result with the truncation flag true.
 
 ## Acceptance criteria
 
-- A1. (B1, B2, B3, B16) Read repository state for a branch checkout and a detached checkout. Confirm the scope, is repository, repository root, branch name and unchanged folder.
+- A1. (B1, B2, B3, B16) Read repository state for a branch checkout and a detached checkout. Confirm the scope, is repository, repository root, branch name and no change to file content, branch, commit or staged entry.
 - A2. (B4, B5, B6, B7, B8) Stage and edit one file, add an untracked path and leave another file clean. Confirm combined counts, working tree flag, relative paths, zero counts and path order.
 - A3. (B9) Create a repository with no commit, stage one file and add an untracked file. Confirm the branch name and both changes.
-- A4. (B10, B11, B12, B13, B16) Read a file diff for an edited file and for a rename. Confirm the scope, staged and unstaged coverage, file change fields, previous path and unchanged folder.
+- A4. (B10, B11, B12, B13, B16) Read a file diff for an edited file and for a rename. Confirm the scope, staged and unstaged coverage, file change fields, previous path and no change to file content, branch, commit or staged entry.
 - A5. (B14, E4) Read a text diff and a binary diff. Confirm `a/` and `b/` prefixes, unified diff text, binary-file notice, no hunks and zero line counts.
 - A6. (B15) Edit only white space and read the diff with ignore white space true and false. Confirm no change for true and a change for false.
 - A7. (E1, E2) Read both operations for a folder that is not a repository and for a folder outside known workspaces. Confirm the non-repository values and the `folder-not-allowed` error.
 - A8. (E3, E6, E7) Read an unchanged path, an ignored file and a rename without previous path. Confirm no change, an absent ignored file and no rename origin.
-- A9. (E5) Create a file patch over 1 MiB and one under 1 MiB. Confirm the cut, the truncation marker and the truncation flag.
-- A10. (E8, E9) Lock the Git index and make Git unavailable. Confirm the `index-locked` and `git-failed` errors.
+- A9. (E5) Create a file patch over 1 MiB and one under 1 MiB. Confirm the cut and the truncation flag.
+- A10. (E8, E9, E10) Lock the Git index and make Git unavailable. Confirm the `index-locked` and `git-failed` errors. Make an untracked scan fail and confirm a partial result with the truncation flag true. Confirm file diff returns no change for missing Git.
 
 ## Open questions
 

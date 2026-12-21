@@ -1,0 +1,233 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::local_state::{Draft, LocalState, SidebarState, prune_empty_drafts};
+use crate::preferences::DevicePreferences;
+
+pub const APP_FOLDER_NAME: &str = "raktar-code";
+pub const SIDEBAR_FILE: &str = "sidebar.json";
+pub const DRAFTS_FILE: &str = "drafts.json";
+pub const PREFERENCES_FILE: &str = "device-preferences.json";
+pub const TEMP_FILE_SUFFIX: &str = ".tmp";
+
+#[cfg(target_os = "windows")]
+const WINDOWS_APPDATA_VAR: &str = "APPDATA";
+
+#[cfg(not(target_os = "windows"))]
+const XDG_DATA_HOME_VAR: &str = "XDG_DATA_HOME";
+#[cfg(not(target_os = "windows"))]
+const HOME_VAR: &str = "HOME";
+#[cfg(not(target_os = "windows"))]
+const LINUX_LOCAL_SHARE: &str = ".local/share";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageErrorKind {
+    NoDataFolder,
+    Folder,
+    Read,
+    Write,
+    Encode,
+    Decode,
+}
+
+impl StorageErrorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoDataFolder => "no-data-folder",
+            Self::Folder => "folder",
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Encode => "encode",
+            Self::Decode => "decode",
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NoDataFolder => "app data folder is unavailable",
+            Self::Folder => "app data folder could not be created",
+            Self::Read => "saved state could not be read",
+            Self::Write => "saved state could not be written",
+            Self::Encode => "saved state could not be encoded",
+            Self::Decode => "saved state could not be decoded",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageError {
+    kind: StorageErrorKind,
+}
+
+impl StorageError {
+    fn new(kind: StorageErrorKind) -> Self {
+        Self { kind }
+    }
+
+    pub fn kind(self) -> StorageErrorKind {
+        self.kind
+    }
+
+    pub fn message(self) -> &'static str {
+        self.kind.message()
+    }
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.kind.as_str(), self.kind.message())
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+pub trait LocalStateStore {
+    fn load_state(&self) -> LocalState;
+    fn load_preferences(&self) -> DevicePreferences;
+    fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError>;
+    fn save_drafts(&self, drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError>;
+    fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct FileStateStore {
+    root: PathBuf,
+}
+
+impl FileStateStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn open_default() -> Result<Self, StorageError> {
+        Ok(Self::new(app_data_dir()?))
+    }
+
+    fn path(&self, file_name: &str) -> PathBuf {
+        self.root.join(file_name)
+    }
+
+    fn load_sidebar(&self) -> SidebarState {
+        load_default(&self.path(SIDEBAR_FILE))
+    }
+
+    fn load_drafts(&self) -> BTreeMap<String, Draft> {
+        let drafts = match read_document::<BTreeMap<String, Draft>>(&self.path(DRAFTS_FILE)) {
+            Ok(Some(drafts)) => drafts,
+            Ok(None) | Err(_) => return BTreeMap::new(),
+        };
+        if !drafts_are_valid(&drafts) {
+            return BTreeMap::new();
+        }
+        let state = prune_empty_drafts(LocalState {
+            sidebar: SidebarState::default(),
+            drafts,
+        });
+        state.drafts
+    }
+
+    fn write_document<T: Serialize>(&self, file_name: &str, value: &T) -> Result<(), StorageError> {
+        fs::create_dir_all(&self.root).map_err(|_| StorageError::new(StorageErrorKind::Folder))?;
+        let target = self.path(file_name);
+        let temp = self.path(&format!("{file_name}{TEMP_FILE_SUFFIX}"));
+        let bytes = serde_json::to_vec_pretty(value)
+            .map_err(|_| StorageError::new(StorageErrorKind::Encode))?;
+        write_file(&temp, &bytes)?;
+        fs::rename(&temp, &target).map_err(|_| StorageError::new(StorageErrorKind::Write))
+    }
+}
+
+impl LocalStateStore for FileStateStore {
+    fn load_state(&self) -> LocalState {
+        let sidebar = self.load_sidebar();
+        let drafts = self.load_drafts();
+        LocalState { sidebar, drafts }
+    }
+
+    fn load_preferences(&self) -> DevicePreferences {
+        load_default(&self.path(PREFERENCES_FILE))
+    }
+
+    fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError> {
+        self.write_document(SIDEBAR_FILE, sidebar)
+    }
+
+    fn save_drafts(&self, drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError> {
+        self.write_document(DRAFTS_FILE, drafts)
+    }
+
+    fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError> {
+        self.write_document(PREFERENCES_FILE, preferences)
+    }
+}
+
+pub fn app_data_dir() -> Result<PathBuf, StorageError> {
+    data_folder_for(platform_data_root())
+}
+
+fn data_folder_for(root: Option<PathBuf>) -> Result<PathBuf, StorageError> {
+    match root {
+        Some(root) if !root.as_os_str().is_empty() => Ok(root.join(APP_FOLDER_NAME)),
+        _ => Err(StorageError::new(StorageErrorKind::NoDataFolder)),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn platform_data_root() -> Option<PathBuf> {
+    non_empty_env(WINDOWS_APPDATA_VAR).map(PathBuf::from)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn platform_data_root() -> Option<PathBuf> {
+    match non_empty_env(XDG_DATA_HOME_VAR) {
+        Some(xdg) => Some(PathBuf::from(xdg)),
+        None => non_empty_env(HOME_VAR).map(|home| PathBuf::from(home).join(LINUX_LOCAL_SHARE)),
+    }
+}
+
+fn non_empty_env(name: &str) -> Option<OsString> {
+    std::env::var_os(name).filter(|value| !value.is_empty())
+}
+
+fn load_default<T: DeserializeOwned + Default>(path: &Path) -> T {
+    match read_document(path) {
+        Ok(Some(value)) => value,
+        Ok(None) | Err(_) => T::default(),
+    }
+}
+
+fn read_document<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, StorageError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(StorageError::new(StorageErrorKind::Read)),
+    };
+    let value =
+        serde_json::from_slice(&bytes).map_err(|_| StorageError::new(StorageErrorKind::Decode))?;
+    Ok(Some(value))
+}
+
+fn drafts_are_valid(drafts: &BTreeMap<String, Draft>) -> bool {
+    for (key, draft) in drafts {
+        if !draft.has_required_fields() || key != &draft.draft_id {
+            return false;
+        }
+    }
+    true
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+    let mut file =
+        fs::File::create(path).map_err(|_| StorageError::new(StorageErrorKind::Write))?;
+    file.write_all(bytes)
+        .map_err(|_| StorageError::new(StorageErrorKind::Write))?;
+    file.sync_all()
+        .map_err(|_| StorageError::new(StorageErrorKind::Write))
+}

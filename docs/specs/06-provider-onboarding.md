@@ -51,7 +51,7 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 
 - B1. A client reads one provider record for the configured local ACP agent.
 - B2. The configured local ACP agent has an enabled flag, executable, arguments and environment settings.
-- B3. The server removes leading and trailing spaces from the executable value. An empty value means the agent is not configured.
+- B3. The server trims white space at both ends of the executable value, with the character set of B42 in `15-settings-and-preferences.md`. An empty value means the agent is not configured.
 - B4. The server expands a leading home marker in the executable to the user home folder.
 - B5. The server resolves an executable name on the server PATH with the configured provider environment. It checks a value with a path separator as a path.
 - B6. The server marks the agent as found when the executable resolves to a runnable file.
@@ -83,7 +83,7 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 - B26. The server trims each model name and caps it at 160 characters. A blank name uses the model id.
 - B27. The list holds at most 256 models. When the current model sits past that limit, the server puts it in place of the last entry.
 - B28. When the agent lists no model or the check gets no model data, the record holds one default model entry. Its id is `default` and its default flag is on.
-- B29. When the agent names no current model, no entry has the default flag.
+- B29. When the agent names no matching current model, the server keeps an earlier default flag on a model with the same id.
 - B30. The server accepts a model list with more than one model. A later failed ready check keeps that accepted list when detection still finds the executable and the failure needs no sign-in.
 
 ### Refresh and display
@@ -128,7 +128,7 @@ All fields below are visible to clients. The check cache lives in server memory 
 ### Local agent settings
 
 - Enabled. Boolean, required, default true.
-- Executable. String, optional, default empty. Spaces at the ends do not count.
+- Executable. String, optional, default empty. The server trims white space at both ends with the character set of B42 in `15-settings-and-preferences.md`.
 - Arguments. List of strings, optional, default empty. Each item passes as one argument without a shell.
 - Environment variables. List of name and value pairs, optional, default empty. They apply to executable search and the agent.
 
@@ -146,7 +146,7 @@ All fields below are visible to clients. The check cache lives in server memory 
 
 - Id. String. Required. Agent model id or default.
 - Name. String. Required. Name shown to the person.
-- Default flag. Boolean, optional. Set only on the current model or the default model entry.
+- Default flag. Boolean, optional. It marks the current model, the default entry, or a model with an earlier default flag for the same id.
 
 ## Messages and protocols
 
@@ -163,10 +163,10 @@ This area names provider record, check request and settings fields. Transport, s
 - E1. The executable is empty. The record shows status warning, found false and a message that asks for a local executable. The model list holds the default model entry.
 - E2. The executable does not resolve, is not executable or is a Windows batch file. The record shows status error and found false. The message names the PATH problem or asks for the underlying executable.
 - E3. The agent exits, sends invalid data or refuses the test session. The record shows status warning, found true and sign-in status unknown. The message says the test session failed.
-- E4. The agent reports a sign-in requirement. The record shows status warning, found true and sign-in status unauthenticated. The message names an advertised method when one exists. The server clears an accepted model list and shows the default entry.
+- E4. The agent reports a sign-in requirement. The record shows status warning, found true and sign-in status unauthenticated. The message names an advertised method when one exists. The earlier models stay beside the default entry until a ready check replaces them.
 - E5. The test session does not finish within 60 seconds. The record shows status warning, found true and a message about the timeout and next retry.
-- E6. The agent lists more than 256 models. The server keeps the first 256 and puts the current model last if it sits past the limit.
-- E7. The agent names no current model, or one not in its model list. No entry has the default flag. A client uses the first entry.
+- E6. The agent lists more than 256 models. The list holds 256 entries. When the current model sits past the limit, the server puts it in place of the last entry.
+- E7. When the agent names no matching current model, the server keeps an earlier default flag on a model with the same id. A client uses the first entry when no model has the default flag.
 - E8. A saved provider record is missing or unreadable at server start. The record starts in Checking and a new check runs.
 - E9. A periodic detection check fails for a ready agent. The server keeps the record and repeats the check after 30 seconds. A second failure shows the error.
 - E10. The environment has no network access. The ready check needs no network and gives the same result.

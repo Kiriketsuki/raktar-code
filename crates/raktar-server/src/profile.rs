@@ -73,8 +73,13 @@ fn decode_display_name(record_text: &str) -> Option<String> {
     let Value::Text(name) = field else {
         return None;
     };
-    let valid = !name.trim().is_empty() && name.chars().count() <= DISPLAY_NAME_LIMIT;
-    if valid { Some(name.clone()) } else { None }
+    let trimmed = name.trim();
+    let valid = !trimmed.is_empty() && trimmed.encode_utf16().count() <= DISPLAY_NAME_LIMIT;
+    if valid {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
 }
 
 fn machine_label() -> String {

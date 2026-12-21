@@ -18,10 +18,15 @@ pub const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const QUIET_WAIT: Duration = Duration::from_millis(200);
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+const SECRET_PADDING: &str = "0123456789abcdef0123456789abcdef";
 
 pub fn unique_name(label: &str) -> String {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     format!("{label}-{}-{id}", std::process::id())
+}
+
+pub fn unique_secret(label: &str) -> String {
+    format!("{}-{SECRET_PADDING}", unique_name(label))
 }
 
 pub struct TempHome {
@@ -143,7 +148,7 @@ pub fn spawn_ready(home: &Path, host: &str, port: u16) -> ServerProcess {
 }
 
 pub fn spawn_with_secret(home: &Path, host: &str, port: u16) -> ServerProcess {
-    let secret = unique_name("ready-secret");
+    let secret = unique_secret("ready-secret");
     let token = derive_token(&secret);
     let message = launch_line(home, host, port, &secret, &token);
     spawn_server(Some(&message), &[])

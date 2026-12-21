@@ -4,7 +4,7 @@ use std::fs;
 
 use common::{
     QUIET_WAIT, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, parse_logs,
-    spawn_ready, spawn_server, state_home_contains, unique_name,
+    spawn_ready, spawn_server, state_home_contains, unique_secret,
 };
 use raktar_messages::{VALUE_VERSION, Value, write};
 use raktar_server::profile::build_environment_profile;
@@ -15,7 +15,7 @@ use raktar_store::{CommandStatus, CommitRequest, ReadModelChange, Store, TargetK
 fn a12_launch_secrets_never_appear_in_output_or_profile() {
     let home = TempHome::new("a12");
     let port = free_loopback_port("127.0.0.1");
-    let secret = unique_name("SUPER-SECRET-VALUE");
+    let secret = unique_secret("SUPER-SECRET-VALUE");
     let token = derive_token(&secret);
     let message = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
     let process = spawn_server(Some(&message), &[]);
@@ -52,11 +52,15 @@ fn a12_launch_secrets_never_appear_in_output_or_profile() {
     );
     let mut stderr_lines = vec![ready_log];
     stderr_lines.extend(output.stderr);
-    for line in &stderr_lines {
-        assert!(!line.contains(&secret), "secret in stderr: {line}");
-        assert!(!line.contains(&token), "token in stderr: {line}");
+    assert_logs_redact(&stderr_lines, &secret, &token);
+}
+
+fn assert_logs_redact(lines: &[String], secret: &str, token: &str) {
+    for line in lines {
+        assert!(!line.contains(secret), "secret in stderr: {line}");
+        assert!(!line.contains(token), "token in stderr: {line}");
     }
-    let logs = parse_logs(&stderr_lines);
+    let logs = parse_logs(lines);
     for log in &logs {
         assert!(log.get("timestamp").is_some(), "missing timestamp: {log}");
         assert!(log.get("level").is_some(), "missing level: {log}");

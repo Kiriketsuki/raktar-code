@@ -1,0 +1,22 @@
+[package]
+name = "raktar-fake-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "raktar-fake-agent"
+path = "src/main.rs"
+
+[dependencies]
+agent-client-protocol = { version = "5.9.0", default-features = false, features = ["stdio"] }
+tokio = { version = "1.55.0", features = ["macros", "rt"] }
+
+[dev-dependencies]
+agent-client-protocol = { version = "5.9.0", default-features = false, features = ["process", "stdio"] }
+tokio = { version = "1.55.0", features = ["macros", "rt", "time"] }
+
+[lints]
+workspace = true

@@ -109,6 +109,12 @@ Out of scope for now:
 - Parked prompt. Saved prompt draft for later restore.
 - Settings. Values for server, environment, project or client.
 - Local interface state. State kept on the client device.
+- Device preference. Setting kept on one client device and applied there.
+- Server setting. Setting kept on one environment server and shared by its clients.
+- Appearance mode. Choice among System, Light and Dark.
+- Primary modifier. Command on macOS and Control on other operating systems.
+- Keyboard binding. Key chord assigned to one named action.
+- Shortcut override. Saved keyboard binding that replaces a default binding.
 - Connection supervisor. Client part that picks routes and retries.
 - Welcome gate. First-run check for provider onboarding and import.
 - Welcome completion record. Saved record that ends first-run setup.

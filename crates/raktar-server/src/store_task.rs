@@ -2,6 +2,8 @@ use raktar_store::{CommitRequest, CommitResult, Store, StoreError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+use crate::logging::COMPONENT;
+
 const STORE_REQUEST_CAPACITY: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +65,14 @@ async fn run_store_task(mut store: Store, mut inbox: mpsc::Receiver<StoreRequest
         match request {
             StoreRequest::Commit { request, reply } => {
                 let result = store.commit(request);
-                let _ = reply.send(result);
+                if reply.send(result).is_err() {
+                    // The command task may drop its reply channel before the commit returns.
+                    tracing::debug!(
+                        component = COMPONENT,
+                        event = "store_reply_dropped",
+                        message = "commit reply receiver dropped"
+                    );
+                }
             }
         }
     }

@@ -15,6 +15,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::logging::COMPONENT;
 use crate::store_task::{StoreHandle, StoreTaskError};
 use crate::timestamp::{ClockError, ServerTime, now};
 
@@ -85,7 +86,6 @@ pub enum CommandError {
     Decode(MessageError),
     MissingStoredReply,
     Store(StoreTaskError),
-    StateApply(CoreError),
     NumberRange,
     TaskClosed,
 }
@@ -99,7 +99,6 @@ impl CommandError {
             Self::Decode(_) => "message-decode-failed",
             Self::MissingStoredReply => "stored-reply-missing",
             Self::Store(error) => error.tag(),
-            Self::StateApply(_) => "state-apply-failed",
             Self::NumberRange => "value-out-of-range",
             Self::TaskClosed => "command-task-closed",
         }
@@ -113,7 +112,6 @@ impl CommandError {
             Self::Decode(_) => "could not decode a stored core message",
             Self::MissingStoredReply => "stored command reply is missing",
             Self::Store(error) => error.message(),
-            Self::StateApply(_) => "committed event could not be applied to decision state",
             Self::NumberRange => "a numeric value is out of range",
             Self::TaskClosed => "command task is closed",
         }
@@ -138,6 +136,30 @@ impl CommandSystemError {
         match self {
             Self::Store(_) => "could not read stored events",
             Self::Replay(_) => "stored events could not be replayed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandTaskError {
+    StateApply {
+        command_id: String,
+        error: CoreError,
+    },
+}
+
+impl CommandTaskError {
+    pub fn tag(&self) -> &'static str {
+        "state-apply-failed"
+    }
+
+    pub fn message(&self) -> &'static str {
+        "committed event could not be applied to decision state"
+    }
+
+    pub fn command_id(&self) -> &str {
+        match self {
+            Self::StateApply { command_id, .. } => command_id,
         }
     }
 }
@@ -173,7 +195,7 @@ struct CommandContext {
 pub struct CommandSystem {
     commands: CommandHandle,
     shutdown: Option<oneshot::Sender<()>>,
-    command_join: Option<JoinHandle<()>>,
+    command_join: Option<JoinHandle<Result<(), CommandTaskError>>>,
     store_join: Option<JoinHandle<()>>,
 }
 
@@ -211,14 +233,49 @@ impl CommandSystem {
     }
 
     pub async fn shutdown(&mut self) {
-        if let Some(sender) = self.shutdown.take() {
-            let _ = sender.send(());
+        if let Some(sender) = self.shutdown.take()
+            && sender.send(()).is_err()
+        {
+            // The command task may already have stopped before shutdown.
+            tracing::debug!(
+                component = COMPONENT,
+                event = "shutdown_channel_closed",
+                message = "command task already stopped"
+            );
         }
         if let Some(join) = self.command_join.take() {
-            let _ = join.await;
+            match join.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    // The command task logged this failure when it stopped.
+                    tracing::debug!(
+                        component = COMPONENT,
+                        event = "command_task_join_error",
+                        error_tag = error.tag(),
+                        command_id = error.command_id(),
+                        message = error.message()
+                    );
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        component = COMPONENT,
+                        event = "command_task_join_failed",
+                        message = "command task did not exit cleanly"
+                    );
+                }
+            }
         }
         if let Some(join) = self.store_join.take() {
-            let _ = join.await;
+            match join.await {
+                Ok(()) => {}
+                Err(_) => {
+                    tracing::warn!(
+                        component = COMPONENT,
+                        event = "store_task_join_failed",
+                        message = "store task did not exit cleanly"
+                    );
+                }
+            }
         }
     }
 }
@@ -279,18 +336,37 @@ async fn run_command_task(
     context: CommandContext,
     state: DecisionState,
     shutdown: oneshot::Receiver<()>,
-) {
+) -> Result<(), CommandTaskError> {
     let mut state = state;
     let mut shutdown = Box::pin(shutdown);
     loop {
         tokio::select! {
             result = &mut shutdown => {
-                let _ = result;
-                break;
+                if result.is_err() {
+                    // A dropped shutdown sender stops the task the same way.
+                    tracing::debug!(
+                        component = COMPONENT,
+                        event = "shutdown_sender_dropped",
+                        message = "shutdown sender dropped"
+                    );
+                }
+                return Ok(());
             }
             message = inbox.recv() => {
-                let Some(message) = message else { break; };
-                state = process_message(state, &context, message).await;
+                let Some(message) = message else { return Ok(()); };
+                match process_message(state, &context, message).await {
+                    Ok(next_state) => state = next_state,
+                    Err(error) => {
+                        tracing::error!(
+                            component = COMPONENT,
+                            event = "command_task_failed",
+                            error_tag = error.tag(),
+                            command_id = error.command_id(),
+                            message = error.message()
+                        );
+                        return Err(error);
+                    }
+                }
             }
         }
     }
@@ -300,17 +376,31 @@ async fn process_message(
     state: DecisionState,
     context: &CommandContext,
     message: CommandMessage,
-) -> DecisionState {
+) -> Result<DecisionState, CommandTaskError> {
     match message {
         CommandMessage::Submit { request, reply } => {
-            let (next_state, result) = handle_submit(state, context, request).await;
-            let _ = reply.send(result);
-            next_state
+            let (next_state, result) = handle_submit(state, context, request).await?;
+            if reply.send(result).is_err() {
+                // The requester may have dropped its reply channel before the reply.
+                tracing::debug!(
+                    component = COMPONENT,
+                    event = "command_reply_dropped",
+                    message = "reply receiver dropped"
+                );
+            }
+            Ok(next_state)
         }
         CommandMessage::DecisionState { reply } => {
             let snapshot = state.clone();
-            let _ = reply.send(snapshot);
-            state
+            if reply.send(snapshot).is_err() {
+                // The requester may have dropped its reply channel before the snapshot.
+                tracing::debug!(
+                    component = COMPONENT,
+                    event = "state_reply_dropped",
+                    message = "reply receiver dropped"
+                );
+            }
+            Ok(state)
         }
     }
 }
@@ -319,16 +409,18 @@ async fn handle_submit(
     state: DecisionState,
     context: &CommandContext,
     request: CommandRequest,
-) -> (DecisionState, Result<CommandReply, CommandError>) {
+) -> Result<(DecisionState, Result<CommandReply, CommandError>), CommandTaskError> {
     let time = match now() {
         Ok(time) => time,
-        Err(error) => return (state, Err(CommandError::Clock(error))),
+        Err(error) => return Ok((state, Err(CommandError::Clock(error)))),
     };
     match decide_command(&state, &request, &time) {
         Ok(decision) => commit_decision(state, context, &request, decision, &time).await,
         Err(error) => {
             let rejection = rejection_for_core(&error);
-            submit_rejection(state, context, &request, rejection, time.unix_seconds).await
+            let result =
+                submit_rejection(state, context, &request, rejection, time.unix_seconds).await;
+            Ok(result)
         }
     }
 }
@@ -365,19 +457,19 @@ async fn commit_decision(
     request: &CommandRequest,
     decision: Decision,
     time: &ServerTime,
-) -> (DecisionState, Result<CommandReply, CommandError>) {
+) -> Result<(DecisionState, Result<CommandReply, CommandError>), CommandTaskError> {
     let commit = match build_accepted_commit(request, &decision, time.unix_seconds) {
         Ok(commit) => commit,
-        Err(error) => return (state, Err(error)),
+        Err(error) => return Ok((state, Err(error))),
     };
     let result = match context.store.commit(commit).await {
         Ok(result) => result,
-        Err(error) => return (state, Err(map_store_error(error))),
+        Err(error) => return Ok((state, Err(map_store_error(error)))),
     };
     if result.repeat {
-        return (state, finish_repeat(&result));
+        return Ok((state, finish_repeat(&result)));
     }
-    finish_new_commit(state, context, request.target_kind, decision, result)
+    finish_new_commit(state, context, request, decision, result)
 }
 
 fn map_store_error(error: StoreTaskError) -> CommandError {
@@ -420,25 +512,38 @@ fn finish_repeat(result: &CommitResult) -> Result<CommandReply, CommandError> {
 fn finish_new_commit(
     state: DecisionState,
     context: &CommandContext,
-    target_kind: TargetKind,
+    request: &CommandRequest,
     decision: Decision,
     result: CommitResult,
-) -> (DecisionState, Result<CommandReply, CommandError>) {
-    let next_state = match apply_events(state.clone(), &decision.events) {
+) -> Result<(DecisionState, Result<CommandReply, CommandError>), CommandTaskError> {
+    let next_state = match apply_events(state, &decision.events) {
         Ok(next) => next,
-        Err(error) => return (state, Err(CommandError::StateApply(error))),
+        Err(error) => {
+            // Decision state and the store now disagree, so the command task must stop.
+            return Err(CommandTaskError::StateApply {
+                command_id: request.command_id.clone(),
+                error,
+            });
+        }
     };
     let live_events = match live_events_for(
-        target_kind,
+        request.target_kind,
         result.result_sequence,
         &result.events,
         &decision.events,
     ) {
         Ok(events) => events,
-        Err(error) => return (next_state, Err(error)),
+        Err(error) => return Ok((next_state, Err(error))),
     };
     for live_event in live_events {
-        let _ = context.live.send(live_event);
+        if context.live.send(live_event).is_err() {
+            // No live subscriber is connected, so a failed send is expected.
+            tracing::debug!(
+                component = COMPONENT,
+                event = "live_event_dropped",
+                message = "no live subscriber received the committed event"
+            );
+        }
     }
     let reply = CommandReply {
         outcome: CommandOutcome::Accepted {
@@ -447,7 +552,7 @@ fn finish_new_commit(
         },
         repeat: false,
     };
-    (next_state, Ok(reply))
+    Ok((next_state, Ok(reply)))
 }
 
 fn apply_events(state: DecisionState, events: &[Event]) -> Result<DecisionState, CoreError> {

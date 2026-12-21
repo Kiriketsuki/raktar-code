@@ -52,6 +52,7 @@ pub fn now() -> Result<ServerTime, ClockError> {
 }
 
 fn format_utc(seconds: u64) -> Result<String, ClockError> {
+    i64::try_from(seconds).map_err(|_| ClockError)?;
     let days_u64 = seconds / SECONDS_PER_DAY;
     let days = i64::try_from(days_u64).map_err(|_| ClockError)?;
     let seconds_of_day = seconds % SECONDS_PER_DAY;
@@ -95,7 +96,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 
 #[cfg(test)]
 mod tests {
-    use super::format_utc;
+    use super::{ClockError, format_utc};
 
     #[test]
     fn format_utc_matches_known_timestamps() {
@@ -107,5 +108,20 @@ mod tests {
         for (seconds, expected) in cases {
             assert_eq!(format_utc(seconds).expect("timestamp"), expected);
         }
+    }
+
+    #[test]
+    fn format_utc_handles_leap_days_century_and_year_boundary() {
+        let cases = [
+            (951_782_400, "2000-02-29T00:00:00Z"),
+            (4_107_542_399, "2100-02-28T23:59:59Z"),
+            (4_107_542_400, "2100-03-01T00:00:00Z"),
+            (1_798_761_599, "2026-12-31T23:59:59Z"),
+            (1_798_761_600, "2027-01-01T00:00:00Z"),
+        ];
+        for (seconds, expected) in cases {
+            assert_eq!(format_utc(seconds).expect("timestamp"), expected);
+        }
+        assert_eq!(format_utc(u64::MAX), Err(ClockError));
     }
 }

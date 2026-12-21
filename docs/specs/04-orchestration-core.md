@@ -73,7 +73,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B10. A thread has one working run at a time. A message on a thread with no working run starts a run in starting. The run uses the thread provider, model, permission mode and work style.
 - B11. A new run has one active attempt in pending state. When the provider turn starts, attempt and run become running under `05-provider-engine.md`.
 - B12. The reply reports commit, not provider completion.
-- B13. Thread status is the latest run status, skipping held queued runs, or idle when none.
+- B13. Each thread shows one status. `13-thread-operations-and-status.md` owns the status values and how the server derives them from runs.
 - B14. When a provider turn ends, the run and active attempt take the status completed, failed, interrupted or cancelled.
 - B15. When the provider engine fails to start a turn, the run and attempt end failed with its error item.
 
@@ -88,7 +88,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B19. A steer on a thread with a running provider turn joins that run. With active steering, it joins the active turn and attempt.
 - B20. With interrupt and restart support, a steer replaces the active attempt. The old attempt becomes superseded and a new attempt starts in the same run.
 - B21. A steer before the provider turn runs waits as a queued run. The server tries to join it when the turn starts.
-- B22. A steer to a run that Stop reached fails and changes nothing. A steer to a provider that cannot steer becomes a queued run when it accepts queued messages. It fails only when it also lacks queued messages.
+- B22. During a running provider turn, a steer to a provider that cannot steer becomes a queued message when the provider accepts queued messages. It fails otherwise. Before the provider turn starts, a steer to that provider fails. With no active run, a steer starts a new run.
 
 ### Stop
 
@@ -126,7 +126,6 @@ Thread transitions:
 - New to Active on create.
 - Active to Retired on accepted Retire thread command.
 - Retired to Active on valid Send message.
-- Status skips held queued runs and takes the latest other run status, or idle.
 
 Run states in Slice 1: queued, preparing, starting, running, completed, interrupted, failed and cancelled.
 
@@ -161,11 +160,11 @@ Turn:
 
 ## Data
 
-Record fields in `03-durable-state.md` stay there. This area defines thread status values, Thread retirement fields and the Attempt record. All fields below are visible to clients.
+Record fields in `03-durable-state.md` stay there. This area defines the Thread retirement fields and the Attempt record. All fields below are visible to clients.
 
 ### Thread
 
-- Status. Text, required. Latest run status except held queued runs, or idle when none.
+- Status. Text, required. Thread status from `13-thread-operations-and-status.md`.
 - Retired. Boolean, required. True after retirement.
 - Retired at. Timestamp, optional. Retirement time. Null while active.
 
@@ -200,7 +199,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - E4. Create thread has a blank title. It fails validation and changes nothing.
 - E5. Send message names an unknown or deleted thread. It fails and creates nothing.
 - E6. Send message text exceeds 120,000 characters. It fails before commit and creates nothing.
-- E7. Steer names a provider without steering or queued messages, or a run that Stop reached. It fails and changes nothing.
+- E7. A steer to a provider that cannot steer fails during a running provider turn when the provider does not accept queued messages. It also fails before the provider turn starts. It changes nothing.
 - E8. Stop arrives during a running provider turn. The reply reports commit and the run stays running until the turn ends interrupted. A stop timeout follows `05-provider-engine.md` E5.
 - E9. Stop arrives before the provider turn starts. Run and attempt become interrupted at once. The reply reports commit.
 - E10. Stop arrives with no working run. It succeeds and no status changes.
@@ -218,7 +217,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A1. (B1, B2, B3, B5, E1, E2, E3, E4) Create with valid fields and no first message. Try bad project, duplicate id, disabled provider and blank title. Check scope, reply and errors.
 - A2. (B4, B6) Create with a first message. Check one commit, preparing to starting and a commit-only reply.
 - A3. (B7, B8, B9, B12) Send valid text, overlong text and a message to a bad thread. Check scope, reply and errors.
-- A4. (B10, B11, B13, B14, B15) Send to an idle thread. Check starting, pending to running, status, run fields and each turn ending.
+- A4. (B10, B11, B13, B14, B15) Send to an idle thread. Check starting, pending to running, one status per thread, run fields and each turn ending.
 - A5. (B16, B17) Send into an active run with queue choice and automatic intent. Check queued runs, order and start after completion.
 - A6. (B19, B20, B21, B22, E7) Steer with active steering and interrupt restart. Check same run, new attempt, superseded attempt, queued steer and failures.
 - A7. (B18, B23, B24, B25, B26, B27, E8, E9, E10) Stop a running run, a starting run and an idle thread with queued messages. Check reply, interrupted states, request cancel and queue hold. Confirm a send releases it.

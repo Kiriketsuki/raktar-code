@@ -70,9 +70,7 @@ Start with `01` and `03`. Add `02`, `14` and `15` after them. Next add `06`, `05
 
 ## Slice provider choice
 
-Q1 for the Owner. Which provider does Slice 1 use?
-
-Recommended default: the Agent Client Protocol (ACP) over standard input and output, with one local ACP agent. ACP is an open public protocol with public docs and a public agent registry. Links: https://agentclientprotocol.com/ and https://agentclientprotocol.com/registry.
+Q1 is answered. Slice 1 uses the Agent Client Protocol (ACP) over standard input and output, with one local ACP agent. Links: https://agentclientprotocol.com/ and https://agentclientprotocol.com/registry.
 
 Why this choice:
 
@@ -83,10 +81,11 @@ Why this choice:
 
 Other provider families from the baseline wait for the full `06-provider-onboarding.md` spec. [00-overview.md](00-overview.md) names these families and links their public docs.
 
-Status: open
+Status: answered
+
 Owner lane: Owner
-Blocks: `05-provider-engine.md` and `06-provider-onboarding.md` slice work.
-Current default: use ACP until the Owner decides.
+
+Affects: `05-provider-engine.md` and `06-provider-onboarding.md` slice work.
 
 ## Later areas
 

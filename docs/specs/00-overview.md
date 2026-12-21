@@ -142,14 +142,14 @@ Each subsystem maps to one spec area. [areas.md](areas.md) gives scope, priority
 | 19 | Git and checkpoints | `19-git-and-checkpoints.md` | Runs Git steps and restores checkpoints. | Person |
 | 20 | Pull requests and issues | `20-pull-requests-and-issues.md` | Connects hosts and manages pull requests, issues and linked local threads. | Person |
 | 21 | Conversation context | `21-conversation-context.md` | Compacts, forks, switches provider and delivers briefings. | Person |
-| 22 | Tool gateway and secrets | `22-tool-gateway-and-secrets.md` | Exposes tools and keeps secrets out of transcripts. | Agent |
-| 23 | Scheduling and workflows | `23-scheduling-and-workflows.md` | Runs timed prompts, webhooks, attention queues, notices and workflows. | Person |
+| 22 | Tool gateway and secrets | `22-tool-gateway-and-secrets.md` | Exposes tools and keeps secrets out of transcripts. | Agent, outside tool client, partner environment |
+| 23 | Scheduling and workflows | `23-scheduling-and-workflows.md` | Runs timed prompts, webhooks, attention queues, notices and workflows. | Person, agent, outside system |
 | 24 | Usage accounting | `24-usage-accounting.md` | Sums token use, cost and quota windows. | Person |
 | 25 | Observability and policy | `25-observability-and-policy.md` | Exposes logs, traces, diagnostics, telemetry and policy. | Person |
 
 ## How the subsystems connect
 
-Areas 01, 02 and 03 form the server base. Area 04 decides thread state and calls areas 05, 06 and 07. Desktop areas 08 to 16 use streams and commands from areas 02 and 04. Later areas 17 to 25 use the same commands, streams and tool endpoint. Area 18 connects environments, and area 22 exposes the tool endpoint to outside tool clients.
+Areas 01, 02 and 03 form the server base. Area 04 decides thread state and calls areas 03, 05 and 07. Desktop areas 08 to 16 use streams and commands from areas 02 and 04. Later areas 17 to 25 use the same commands, streams and tool endpoint. Area 18 connects environments, and area 22 exposes the tool endpoint to outside tool clients.
 
 ## Main flows
 
@@ -180,14 +180,14 @@ Areas 01, 02 and 03 form the server base. Area 04 decides thread state and calls
 
 ## Stored data
 
-The product keeps these kinds of data. Each kind has one owning area.
+The product keeps these kinds of data. The table names the owning areas for each kind.
 
-| Data kind | What it holds | Owning area |
+| Data kind | What it holds | Owning areas |
 |:---|:---|:---|
 | Environment state | Identity, settings, bindings, themes and local interface state. | 01, 14, 15 |
 | Project and thread state | Projects, workspaces, threads, messages, activity, runs, requests and checkpoints. | 03, 04, 07, 11, 19 |
 | Provider state | Providers, workers, conversations, models, token use and quota data. | 05, 06, 24 |
-| Access and links | Access sessions, access invitations, device approvals, partner environment links, partner threads and linked local threads. | 02, 18, 20 |
+| Access and links | Access sessions, access invitations, device approvals, partner environment links and linked local threads. | 02, 18, 20 |
 | Automation and attention | Timed prompts, webhooks, attention queues, workflows and run answers. | 23 |
 | Source host state | Source host links, pull request and issue records, review progress and guided code tours. | 20 |
 | Tools and secrets | Tool endpoint grants, tool client records and secret files. | 22 |

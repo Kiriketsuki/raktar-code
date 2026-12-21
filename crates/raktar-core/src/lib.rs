@@ -16,6 +16,15 @@
 //! Every failure is a value.
 //! The crate depends only on `raktar-messages`.
 
+mod action_queue;
+
+pub use action_queue::{
+    ActionQueue, ActionQueueError, MAX_ACTION_ATTEMPTS, PROCESS_ENDED_REASON, QueueKinds,
+    QueuedAction, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, cancel_action, claim, enqueue,
+    fail_unknown_kind, next_eligible_action, record_failure, record_success, retry_delay_ms,
+    startup_recovery, stop_exception,
+};
+
 use raktar_messages::{
     Event, FromValue, MessageError, ReadModelChange, VALUE_VERSION, Value, from_text, record_field,
     write,

@@ -4,7 +4,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use raktar_launch::{
-    LaunchInput, LaunchMessage, ReadinessReport, read_launch_message, write_readiness_report,
+    LaunchInput, LaunchMessage, ReadinessReport, StopError, StopInput, read_launch_message,
+    read_stop_request, write_readiness_report,
 };
 use raktar_store::ErrorKind as StoreErrorKind;
 use raktar_store::Store;
@@ -23,6 +24,7 @@ const DEFAULT_BIND_HOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const DEFAULT_PORT: u16 = 0;
 const LOCK_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const UNKNOWN_IDENTITY: &str = "unknown";
+const STOP_LINE_THREAD_NAME: &str = "stop-line";
 
 struct ServerConfig {
     home_path: PathBuf,
@@ -371,24 +373,21 @@ async fn wait_for_stop(
     let _listener = listener;
     let mut interval = tokio::time::interval(LOCK_CHECK_INTERVAL);
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
+    let mut stop_watch = StopLineWatch::new(&identity);
+    let mut stop_watch_open = stop_watch.is_open();
     let mut lock_warned = false;
     loop {
         tokio::select! {
             signal = shutdown.as_mut() => {
                 command_system.shutdown().await;
-                return match signal {
-                    Ok(()) => finish_clean(home_path.as_path(), &identity),
-                    Err(_) => {
-                        logging::error_event(
-                            &identity,
-                            "shutdown_signal_failed",
-                            "signal-listener-failed",
-                            "could not listen for a stop signal",
-                        );
-                        cleanup_owner_record(home_path.as_path(), &identity);
-                        ExitCode::from(EXIT_STARTUP_FAILURE)
-                    }
-                };
+                return finish_after_signal(signal, home_path.as_path(), &identity);
+            }
+            event = stop_watch.receive(), if stop_watch_open => {
+                stop_watch_open = false;
+                if handle_stop_line(event, &identity) {
+                    command_system.shutdown().await;
+                    return finish_clean(home_path.as_path(), &identity);
+                }
             }
             _ = interval.tick() => {
                 if !lock_warned && state_lock.check_lock_file() != LockFileStatus::Held {
@@ -401,6 +400,106 @@ async fn wait_for_stop(
                     );
                 }
             }
+        }
+    }
+}
+
+struct StopLineWatch {
+    receiver: Option<tokio::sync::mpsc::UnboundedReceiver<Result<StopInput, StopError>>>,
+}
+
+enum StopLineEvent {
+    Stop,
+    EndOfFile,
+    Error(StopError),
+    WatcherEnded,
+}
+
+impl StopLineWatch {
+    fn new(identity: &str) -> Self {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let spawned = std::thread::Builder::new()
+            .name(STOP_LINE_THREAD_NAME.to_string())
+            .spawn(move || {
+                let stdin = std::io::stdin();
+                let mut reader = stdin.lock();
+                let result = read_stop_request(&mut reader);
+                if sender.send(result).is_err() {
+                    // The server may already exit on a signal, so a closed receiver is fine.
+                }
+            });
+        match spawned {
+            Ok(_) => Self {
+                receiver: Some(receiver),
+            },
+            Err(_) => {
+                logging::error_event(
+                    identity,
+                    "stop_line_watcher_failed",
+                    "thread-spawn-failed",
+                    "could not start the stop line watcher",
+                );
+                Self { receiver: None }
+            }
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.receiver.is_some()
+    }
+
+    async fn receive(&mut self) -> StopLineEvent {
+        let Some(receiver) = self.receiver.as_mut() else {
+            return std::future::pending().await;
+        };
+        match receiver.recv().await {
+            Some(Ok(StopInput::Stop)) => StopLineEvent::Stop,
+            Some(Ok(StopInput::EndOfFile)) => StopLineEvent::EndOfFile,
+            Some(Err(error)) => StopLineEvent::Error(error),
+            None => StopLineEvent::WatcherEnded,
+        }
+    }
+}
+
+fn handle_stop_line(event: StopLineEvent, identity: &str) -> bool {
+    match event {
+        StopLineEvent::Stop => true,
+        StopLineEvent::EndOfFile => {
+            logging::info_event(
+                identity,
+                "stop_stream_closed",
+                "private launch stream closed without a stop request",
+            );
+            false
+        }
+        StopLineEvent::Error(error) => {
+            logging::error_event(identity, "stop_line_failed", error.tag(), error.message());
+            false
+        }
+        StopLineEvent::WatcherEnded => {
+            logging::error_event(
+                identity,
+                "stop_line_watcher_failed",
+                "stop-watcher-ended",
+                "stop line watcher ended without a stop request",
+            );
+            false
+        }
+    }
+}
+
+fn finish_after_signal(signal: std::io::Result<()>, home_path: &Path, identity: &str) -> ExitCode {
+    match signal {
+        Ok(()) => finish_clean(home_path, identity),
+        Err(_) => {
+            logging::error_event(
+                identity,
+                "shutdown_signal_failed",
+                "signal-listener-failed",
+                "could not listen for a stop signal",
+            );
+            cleanup_owner_record(home_path, identity);
+            ExitCode::from(EXIT_STARTUP_FAILURE)
         }
     }
 }

@@ -95,6 +95,10 @@ Out of scope for now:
 - Queue. User messages held for later runs.
 - Steer. User message that reaches active turn.
 - Checkpoint. Saved workspace and conversation point.
+- Repository state. Local Git facts for one workspace folder.
+- Changed file. One changed path with line counts in repository state.
+- File change. One file in a file diff with its change kind and line counts.
+- File diff. Computed patch and change data for one file.
 - Retired thread. Thread moved out of active list after work ends.
 - Compaction. Shortening history to fit context limit.
 - Fork. New thread from a point with context.

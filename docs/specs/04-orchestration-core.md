@@ -1,0 +1,232 @@
+# 04 Orchestration core
+
+## Purpose
+
+The orchestration core decides thread, run, attempt and turn state for one environment. It accepts create thread, send message, stop and retire commands. It records committed changes through durable state and asks the provider engine to run turns.
+
+## Scope and out of scope
+
+In scope for Slice 1:
+
+- Create thread and send message for one project and one configured provider.
+- The run and attempt lifecycle for one message.
+- Basic queue and steer for a message sent while a run is active.
+- Stop of active work.
+- Retire a thread after its turn ends.
+- Run, attempt and turn state, and recovery after a server restart.
+
+Waiting after Slice 1, in this area:
+
+- Fork and lineage parent links: `21-conversation-context.md`.
+- Subagents and companion threads: `13-thread-operations-and-status.md` and a later part of this area.
+- Automatic retirement rules: later part of this area, `09-sidebar-and-threads.md` and `20-pull-requests-and-issues.md`.
+- Queue reorder: a later part of this area. Queue edit and remove: `13-thread-operations-and-status.md`.
+- Complex follow-up actions: later part of this area. Checkpoints: `19-git-and-checkpoints.md`. Pull request refresh: `20-pull-requests-and-issues.md`. Title refresh: `13-thread-operations-and-status.md`. Text helper: later `05-provider-engine.md`.
+- Retry, provider recovery and provider switch: a later part of this area and `21-conversation-context.md`.
+- Automatic continuation after restart: a later part of this area.
+
+Outside this area:
+
+- Provider worker, conversation, ACP and turns: `05-provider-engine.md`.
+- Queued follow-up action rules: `03-durable-state.md`.
+- Request cards, answers and stale notices: `12-requests-and-approvals.md`.
+- Wire encoding, scopes and errors: `02-wire-protocol.md`.
+- Composer and drafts: `10-thread-creation-and-composer.md`.
+- Projects, workspaces and worktrees: `07-projects-workspaces.md`.
+- Thread list: `09-sidebar-and-threads.md`. Status labels and notices: `13-thread-operations-and-status.md`. Timeline: `11-conversation-timeline.md`.
+- Provider onboarding and models: `06-provider-onboarding.md`.
+- Retirement and restart settings: `15-settings-and-preferences.md`.
+
+## Actors
+
+- Person. Desktop app user who sends commands and reads thread state.
+- Client. Program that speaks the wire protocol. The desktop app is first.
+- Server. One process for one environment. Its orchestration core decides state and commits commands.
+- Orchestration core. Server part that owns thread, run, attempt and turn state.
+- Provider engine. Server part that drives turns under `05-provider-engine.md`.
+- Durable state. Server part that stores commands, events and projections under `03-durable-state.md`.
+- No outside tool takes part in this area.
+
+## Terms
+
+This spec uses the terms of `00-overview.md`. It adds these local terms.
+
+- Working run. A run in preparing, starting or running state.
+- Steer restart. A new attempt that replaces the active attempt in the same run.
+
+## Behaviour
+
+### Create thread
+
+- B1. A client creates a thread with the Create thread command and the `state-operate` scope.
+- B2. The Create thread command carries an optional thread id, a project id and a nonblank title. It also carries configured provider, model, permission mode, work style and an optional first message. First message fields: text and optional message id.
+- B3. The server allocates a thread id when absent. The reply carries the thread id, thread projection, commit cursor and a repeat flag.
+- B4. With a first message, the server commits the thread and first run together. The run starts in preparing and moves to starting when its workspace is ready. Without one, the thread has status idle and no run.
+- B5. A new thread starts in the project workspace folder from `07-projects-workspaces.md`.
+- B6. The reply reports commit, not provider completion.
+
+### Send message
+
+- B7. A client sends a message with the Send message command and the `state-operate` scope. Content is a thread id, message id, text and a delivery choice of automatic, queue or steer.
+- B8. The server refuses text over 120,000 characters before commit. A refusal changes nothing.
+- B9. The server refuses a send to an unknown or deleted thread. A refusal changes nothing.
+- B10. A thread has one working run at a time. A message on a thread with no working run starts a run in starting. The run uses the thread provider, model, permission mode and work style.
+- B11. A new run has one active attempt in pending state. When the provider turn starts, attempt and run become running under `05-provider-engine.md`.
+- B12. The reply reports commit, not provider completion.
+- B13. Each thread shows one status. `13-thread-operations-and-status.md` owns the status values and how the server derives them from runs.
+- B14. When a provider turn ends, the run and active attempt take the status completed, failed, interrupted or cancelled.
+- B15. When the provider engine fails to start a turn, the run and attempt end failed with its error item.
+
+### Queue
+
+- B16. While a working run exists, a message with queue choice or automatic intent that cannot steer becomes a queued run. It has a pending attempt and status queued.
+- B17. The server starts queued runs in send order when no working run remains and the queue is not held. The run moves from queued to starting.
+- B18. Stop holds queued runs. A held queued run does not start on its own. A later user message releases the hold.
+
+### Steer
+
+- B19. A steer on a thread with a running provider turn joins that run. With active steering, it joins the active turn and attempt.
+- B20. With interrupt and restart support, a steer replaces the active attempt. The old attempt becomes superseded and a new attempt starts in the same run.
+- B21. A steer before the provider turn runs waits as a queued run. The server tries to join it when the turn starts.
+- B22. A steer to a run that Stop reached fails and changes nothing. During a running provider turn, a steer to a provider that cannot steer becomes a queued message when the provider accepts queued messages. It fails otherwise. Before the provider turn starts, a steer to that provider fails. With no active run, a steer starts a new run.
+
+### Stop
+
+- B23. A client stops a thread with the Stop thread command and the `state-operate` scope. Content is a thread id. The reply reports commit.
+- B24. Stop targets the latest working run. When its provider turn runs, the server asks the provider engine to stop it under `05-provider-engine.md` B28. Run and attempt end interrupted with it.
+- B25. Stop cancels pending approval requests under `05-provider-engine.md` B40. Area 12 shows the stale card notice.
+- B26. Before the provider turn starts, Stop ends run and attempt interrupted at once and cancels the turn start action.
+- B27. Stop keeps queued messages and holds them under B18. Stop with no working run succeeds and changes no run status.
+
+### Retire thread
+
+- B28. A client retires a thread with the Retire thread command and the `state-operate` scope. Content is a thread id. The reply reports commit.
+- B29. The server requires no working run, no queued user message and no pending approval request. It also requires no awaited command or monitor, subagent or background task.
+- B30. Retirement sets the retired flag true and records the retired time. The thread leaves the active list and stays readable by thread id.
+- B31. Retirement requests release of the thread provider worker under `03-durable-state.md` Q1 and `05-provider-engine.md` B11.
+- B32. Retiring an already retired thread succeeds and keeps its retired time.
+- B33. A valid Send message returns a retired thread to the active list before the run starts.
+
+### Recovery
+
+- B34. On server start, recovery cancels a working run with its active attempt and turn. A user starting run that never reached a provider turn is the exception. Only cancelled runs add a restart notice.
+- B35. Recovery returns that exception run to the queue in a held state. Queued user messages stay queued and held.
+- B36. On server start, pending approval requests expire under `05-provider-engine.md` B41 and area 12.
+- B37. Recovery and run work follow the queued follow-up action rules of `03-durable-state.md` B22 to B26 and Q1.
+
+## States and transitions
+
+Thread states:
+
+- Active. Not retired and in the active list.
+- Retired. Left the active list and keeps history.
+
+Thread transitions:
+
+- New to Active on create.
+- Active to Retired on accepted Retire thread command.
+- Retired to Active on valid Send message.
+
+Run states in Slice 1: queued, preparing, starting, running, completed, interrupted, failed and cancelled.
+
+Run transitions:
+
+- New run: queued behind a working run, or starting on an idle thread.
+- New run: preparing on Create thread with a first message.
+- Preparing to starting when workspace is ready.
+- Queued to starting when no run works and the queue is not held.
+- Starting to running when the provider turn starts.
+- Starting or running to completed, failed, interrupted or cancelled on turn end.
+- Running to starting on steer restart.
+- Preparing or starting to interrupted on Stop before provider turn start.
+- Queued to cancelled when area 13 removes the message.
+- Working run to cancelled on restart recovery under B34.
+- Waiting and rolled back wait for `19-git-and-checkpoints.md` and `21-conversation-context.md`.
+
+Attempt states: pending, running, completed, interrupted, failed, cancelled and superseded.
+
+Attempt transitions:
+
+- New attempt to pending when the server creates the run or on steer restart.
+- Pending to running on provider turn start.
+- Pending to interrupted on Stop before provider turn start.
+- Pending or running to completed, failed, interrupted or cancelled on turn or run end.
+- Running to superseded on steer restart.
+- Each run has one active attempt. Ordinals start at one and increase on each steer restart.
+
+Turn:
+
+- Each attempt has one current provider turn. Turn states and transitions belong to `05-provider-engine.md`. Attempt and run take its terminal state.
+
+## Data
+
+Record fields in `03-durable-state.md` stay there. This area defines the Thread retirement fields and the Attempt record. All fields below are visible to clients.
+
+### Thread
+
+- Status. Text, required. Thread status from `13-thread-operations-and-status.md`.
+- Retired. Boolean, required. True after retirement.
+- Retired at. Timestamp, optional. Retirement time. Null while active.
+
+### Attempt
+
+- Attempt id. Text, required. Unique id.
+- Run id. Text, required. Owning run.
+- Ordinal. Positive integer, required. Try number in the run. Starts at one.
+- Status. Text, required. One of pending, running, completed, interrupted, failed, cancelled or superseded.
+- Reason. Text, required. Initial or steer restart.
+- Provider conversation id. Text, required. Provider conversation from `05-provider-engine.md` bound to the attempt.
+- Started at and completed at. Timestamps, optional. Start and end time.
+
+## Messages and protocols
+
+Wire encoding, scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Raktar Code. Each command needs the `state-operate` scope.
+
+- Create thread: client to server. Content: fields from B2. Reply: thread id, projection, repeat flag and commit cursor.
+- Send message: client to server. Content: fields from B7. Reply: commit cursor.
+- Stop thread: client to server. Content: thread id. Reply: commit cursor.
+- Retire thread: client to server. Content: thread id. Reply: commit cursor.
+- Turn start, turn stop and request answer: orchestration core to provider engine. Follow `05-provider-engine.md`.
+- Queued follow-up action: orchestration core to durable state. Follow `03-durable-state.md`.
+
+No outside protocol runs in this area. The Agent Client Protocol belongs to areas 05 and 06. Docs: https://agentclientprotocol.com/
+
+## Errors and edge cases
+
+- E1. Create thread names an unknown project. It fails and changes nothing.
+- E2. Create thread names an existing thread id. It fails and leaves it unchanged.
+- E3. Create thread names an unknown or disabled configured provider. It fails and changes nothing.
+- E4. Create thread has a blank title. It fails validation and changes nothing.
+- E5. Send message names an unknown or deleted thread. It fails and creates nothing.
+- E6. Send message text exceeds 120,000 characters. It fails before commit and creates nothing.
+- E7. A steer to a provider that cannot steer fails during a running provider turn when the provider does not accept queued messages. It also fails before the provider turn starts. It changes nothing. A steer to a run that Stop reached fails and changes nothing.
+- E8. Stop arrives during a running provider turn. The reply reports commit and the run stays running until the turn ends interrupted. A stop timeout follows `05-provider-engine.md` E5.
+- E9. Stop arrives before the provider turn starts. Run and attempt become interrupted at once. The reply reports commit.
+- E10. Stop arrives with no working run. It succeeds and no status changes.
+- E11. Retire arrives with a working run. It fails and the thread stays active.
+- E12. Retire arrives with a queued user message. It fails and the message stays queued.
+- E13. Retire arrives with a pending approval request. It fails and the request stays pending.
+- E14. Retire arrives on a retired thread. It succeeds and keeps the retired time.
+- E15. Send message arrives on a retired thread. The thread returns to the active list and the message runs under B33.
+- E16. Server restart cuts a working run and a pending approval request. Run, attempt and turn become cancelled. The request expires. Queued messages stay held.
+- E17. A client repeats a command id. The stored result returns under `03-durable-state.md`. No duplicate work appears.
+- E18. Offline: no case.
+
+## Acceptance criteria
+
+- A1. (B1, B2, B3, B5, E1, E2, E3, E4) Create with valid fields and no first message. Try bad project, duplicate id, disabled provider and blank title. Check scope, reply and errors.
+- A2. (B4, B6) Create with a first message. Check one commit, preparing to starting and a commit-only reply.
+- A3. (B7, B8, B9, B12) Send valid text, overlong text and a message to a bad thread. Check scope, reply and errors.
+- A4. (B10, B11, B13, B14, B15) Send to an idle thread. Check starting, pending to running, one status per thread, run fields and each turn ending.
+- A5. (B16, B17) Send into an active run with queue choice and automatic intent. Check queued runs, order and start after completion.
+- A6. (B19, B20, B21, B22, E7) Steer with active steering and interrupt restart. Check same run, new attempt, superseded attempt, queued steer and failures.
+- A7. (B18, B23, B24, B25, B26, B27, E8, E9, E10) Stop a running run, a starting run and an idle thread with queued messages. Check reply, interrupted states, request cancel and queue hold. Confirm a send releases it.
+- A8. (B28, B29, B30, B31, B32, B33, E11, E12, E13, E14, E15) Retire with each blocker and with none. Check refusal, retired fields, active list removal, history, worker release, repeat retire and reactivation.
+- A9. (B34, B35, B36, B37, E16) Restart during work with a pending request and a queued message. Check cancelled work, notice, expired request, hold and action rules.
+- A10. (E17) Repeat one command id. Check stored result and no duplicate work.
+
+## Open questions
+
+- Q1. Should Slice 1 continue a run cut by a server restart? Owner lane: spec lane for areas 04 and 15. Blocking requirement: B34. Current default: no continuation in Slice 1. Status: open.
+- Q2. Should a retired thread appear in the catalog snapshot before area 09 adds the retired section? Owner lane: spec lane for area 09. Blocking requirement: B30. Current default: retired threads leave the active list. Status: open.
+- Q3. Does Slice 1 need a steer that replaces the attempt, or only queueing? Owner lane: spec lane for areas 04 and 10. Blocking requirement: B20. Current default: replacement attempt on interrupt and restart. Status: open.

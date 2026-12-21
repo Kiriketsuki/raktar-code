@@ -178,7 +178,7 @@ The server writes this record after it binds its listener and removes it on clea
 - Local launch message. Sender is the desktop shell and receiver is the local server. The content is the local launch record. The message is one-way over a private inherited stream. The server has no reply. Field names belong to Raktar Code.
 - Readiness report. Sender is the server and receiver is the desktop shell. The content is the readiness record. The report is one line over a private inherited control stream. The server sends it once after startup. Field names belong to Raktar Code.
 - Environment card request. Sender is a client and receiver is the server. The request is an HTTP GET on the public metadata resource. The reply is status 200 with the environment card, or status 503 with a retry-after value during early startup. The exact path, headers and encoding belong to `02-wire-protocol.md`. Field names belong to Raktar Code.
-- Stop request. Sender is the desktop shell and receiver is the server. The request is an operating system termination signal. The server has no reply.
+- Stop request. Sender is the desktop shell and receiver is the server. The shell sends one stop request message on the private launch stream. The server closes work and exits with no reply. An operating system termination signal has the same effect. A closed launch stream is not a stop request.
 - The Agent Client Protocol is the provider protocol for Slice 1. Area 05 and area 06 own it. This area does not speak it.
 
 ## Errors and edge cases

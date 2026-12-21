@@ -1,9 +1,29 @@
 # Raktar Code
 
-Rust-native multi-provider coding-agent control plane — built for **rattle, rust, and blood**.
+A native control plane for coding agents. One desktop app starts, directs and reviews many agent sessions across providers.
 
-Raktar Code is a ground-up Rust rewrite of [Deva Code](https://github.com/Kiriketsuki/deva-code): event-sourced orchestration, multi-provider agent harnesses, remote/relay connectivity, and lean native performance without Node.js overhead.
+Built for **rattle, rust, and blood**.
 
-## Repository Workflow
+## Status
 
-This repository uses [kTemplate](https://github.com/Kiriketsuki/kTemplate) (`v0.1.1`, `standard` preset with `legacy` issue hierarchy and `legacy-action` branching). See [.github/CI-CD-Guide.md](.github/CI-CD-Guide.md) for issue templates, branching, and release conventions.
+This is early work. Nothing is ready to use yet. The first milestone sets up the toolchain, the project rules and the behaviour specs.
+
+## Stack
+
+| Part | Language | State |
+|:---|:---|:---|
+| Desktop app | Rust with GPUI | In progress |
+| Logic | Rust now, Rattle later | Rattle waits for a toolchain that is reliable on our hosts |
+| Process and system parts | Rust now, Blood later | Blood waits for its public compiler |
+
+## How the work runs
+
+Agent threads do the work. [AGENTS.md](AGENTS.md) holds their rules. The rewrite is clean room, and [docs/clean-room.md](docs/clean-room.md) holds those rules.
+
+## Repository workflow
+
+This repository uses [kTemplate](https://github.com/Kiriketsuki/kTemplate) at `v0.1.1`. [.github/CI-CD-Guide.md](.github/CI-CD-Guide.md) describes the issue templates, the branches and the releases.
+
+## License
+
+[MIT](LICENSE)

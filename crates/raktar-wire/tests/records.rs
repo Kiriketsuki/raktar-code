@@ -72,12 +72,12 @@ fn secret_debug_output_is_redacted() {
 }
 
 #[test]
-fn catalog_snapshot_round_trips_with_empty_archived_list() {
+fn catalog_snapshot_round_trips_with_empty_retired_threads() {
     let snapshot = CatalogSnapshot {
         cursor: 12,
         projects: vec![json!({"id": "project-1"})],
         threads: vec![json!({"id": "thread-1"})],
-        archived_threads: Vec::new(),
+        retired_threads: Vec::new(),
     };
     round_trip(
         &snapshot,
@@ -85,7 +85,7 @@ fn catalog_snapshot_round_trips_with_empty_archived_list() {
             "cursor": 12,
             "projects": [{"id": "project-1"}],
             "threads": [{"id": "thread-1"}],
-            "archived_threads": []
+            "retired_threads": []
         }),
     );
 }
@@ -134,8 +134,8 @@ fn thread_snapshot_round_trips_with_optional_fields() {
     let minimal = ThreadSnapshot {
         cursor: 4,
         projection: json!({"thread_id": "thread-1"}),
-        history_cursor: None,
-        has_more_history: None,
+        older_page_token: None,
+        has_older_items: None,
     };
     round_trip(
         &minimal,
@@ -144,16 +144,16 @@ fn thread_snapshot_round_trips_with_optional_fields() {
     let full = ThreadSnapshot {
         cursor: 5,
         projection: json!({"thread_id": "thread-1"}),
-        history_cursor: Some("opaque-cursor".into()),
-        has_more_history: Some(true),
+        older_page_token: Some("opaque-cursor".into()),
+        has_older_items: Some(true),
     };
     round_trip(
         &full,
         json!({
             "cursor": 5,
             "projection": {"thread_id": "thread-1"},
-            "history_cursor": "opaque-cursor",
-            "has_more_history": true
+            "older_page_token": "opaque-cursor",
+            "has_older_items": true
         }),
     );
 }
@@ -219,22 +219,22 @@ fn history_page_reply_round_trips_and_requires_next_cursor() {
     let last = HistoryPageReply {
         items: vec![json!({"id": "item-1"})],
         next_cursor: None,
-        has_more_history: false,
+        has_older_items: false,
     };
     round_trip(
         &last,
-        json!({"items": [{"id": "item-1"}], "next_cursor": null, "has_more_history": false}),
+        json!({"items": [{"id": "item-1"}], "next_cursor": null, "has_older_items": false}),
     );
     let more = HistoryPageReply {
         items: Vec::new(),
         next_cursor: Some("older".into()),
-        has_more_history: true,
+        has_older_items: true,
     };
     round_trip(
         &more,
-        json!({"items": [], "next_cursor": "older", "has_more_history": true}),
+        json!({"items": [], "next_cursor": "older", "has_older_items": true}),
     );
-    let missing = json!({"items": [], "has_more_history": false});
+    let missing = json!({"items": [], "has_older_items": false});
     assert!(serde_json::from_value::<HistoryPageReply>(missing).is_err());
 }
 

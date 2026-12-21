@@ -13,7 +13,7 @@ Files in this folder:
 
 ## File naming
 
-A spec file name has a two-digit order prefix and a kebab-case name. The form is `NN-kebab-name.md`, such as `01-agent-sessions.md`. The prefix matches the area order in `areas.md`. Use lower case words joined by hyphens. Use the terms from the overview and write no other name.
+A spec file name has a two-digit order prefix and a kebab-case name. The form is `NN-kebab-name.md`, such as `01-environment-runtime.md`. The prefix matches the area order in `areas.md`. Use lower case words joined by hyphens. Use the terms from the overview and write no other name.
 
 ## Spec template
 

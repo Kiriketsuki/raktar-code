@@ -104,7 +104,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B34. A separate default binding of the new thread action stays after the person replaces one binding.
 - B35. A keyboard binding edit saves when the person selects Save.
 - B36. A reset action restores the default binding for the new thread action.
-- B37. A conflict warning names other active actions that use the same chord on the current platform.
+- B37. A conflict warning appears when another active binding has the same chord on this platform. The conditions are the same or one binding always applies.
 - B38. A conflict warning does not block saving the binding.
 - B39. The basic preferences page offers restore device defaults when a device preference differs from its default.
 - B40. Restore device defaults asks for confirmation and lists changed device settings before restoring defaults.
@@ -122,7 +122,9 @@ Allowed transitions:
 - Closed to Open when the person opens settings.
 - Open to Closed when the person uses the close control.
 - Open to Searching when the person types a query.
-- Searching to Open when the person clears the query or selects a result.
+- Searching to Open when the person clears the query or presses Escape.
+
+Selecting a result opens the page and keeps the query and results.
 
 Appearance mode:
 
@@ -167,7 +169,7 @@ The server stores keyboard binding rules for one environment.
 - Chord: key with optional modifiers. Required. Visible.
 - Condition: optional expression that limits when the binding applies. Optional. Visible.
 
-Raktar Code provides the default bindings. Saved rules replace or add to the defaults. The server sends the merged binding list to clients.
+Raktar Code provides the default bindings. Saved rules replace or add to them. The client shows effective bindings as the defaults plus saved overrides.
 
 ### Provider onboarding entry
 
@@ -175,11 +177,11 @@ This area owns no provider data or onboarding fields. The providers page holds t
 
 ## Messages and protocols
 
-- Server settings read: the server sends saved settings and keyboard bindings to clients in streams from areas 01 and 02. Field names belong to Raktar Code.
+- Server settings read: the client reads saved settings and keyboard bindings from streams of areas 01 and 02. Field names belong to Raktar Code.
 - Device preference read and save: the desktop app reads and stores device preferences through the device layer of area 14. No server message exists.
-- Keyboard binding save: a client sends the action, chord, optional condition and optional replaced chord. The server replies with the updated binding list. Area 02 owns the call encoding. Field names belong to Raktar Code.
-- Keyboard binding reset: a client sends the default chord and the current chord to replace. The server replies with the updated binding list.
-- Keyboard binding update notice: the server sends the current binding list to every client of the environment.
+- Keyboard binding save: a client sends the new binding and the optional binding it replaces. Each names its action, chord and optional condition. Area 02 owns the call encoding. Field names belong to Raktar Code.
+- Keyboard binding reset: a client sends the default binding and the binding to replace. Each names its action, chord and optional condition.
+- Keyboard binding update: after a save or reset, every client of the environment shows the effective bindings.
 - Provider onboarding entry action: the settings screen opens the provider onboarding flow of area 06. This area owns no fields.
 - This area speaks no outside protocol. Area 06 drives the local ACP agent over the Agent Client Protocol. Docs: https://agentclientprotocol.com/.
 
@@ -188,7 +190,7 @@ This area owns no provider data or onboarding fields. The providers page holds t
 - E1. The device write for appearance mode fails. The app shows an error notice that the theme selection was not saved and keeps the previous mode.
 - E2. The device write for language, clock format or send shortcut fails. The open window keeps the new value and shows no notice. Reload restores the saved value.
 - E3. A keyboard binding save fails on the server. The app shows an error notice with the cause or a not saved message.
-- E4. A shortcut chord matches another active binding. The row shows the conflict warning and still allows Save.
+- E4. A shortcut chord matches another active binding with the same condition or an always active condition. The row shows the conflict warning and still allows Save.
 - E5. The connection lacks settings write permission. The keyboard bindings controls are read only and a notice states the connection cannot change them.
 - E6. No environment is connected. Server setting pages cannot change settings and ask the person to connect an environment.
 - E7. Settings search matches no item. The search area shows a message that no settings match.

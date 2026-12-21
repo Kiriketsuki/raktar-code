@@ -97,8 +97,8 @@ Queued follow-up actions:
 
 - B20. A queued follow-up action keeps its status, attempt count and last error across restarts.
 - B21. The action queue ignores a second action with the same id.
-- B22. The server runs at most one action per thread at a time. Later actions wait.
-- B23. A stop action may run ahead of a pending steer action for the same thread.
+- B22. The server runs at most one action per thread at a time. A running action blocks every later action of that thread.
+- B23. An earlier pending action blocks later actions of that thread even while it waits in its retry delay. A stop action does not wait for a steer action of the same thread, running or pending. Nothing else skips ahead.
 - B24. A worker claims one eligible action. The claim sets the owner and raises the attempt count by one.
 - B25. Only the current action owner records an outcome. The queue refuses an outcome from a lost owner.
 - B26. A failed action returns to pending with a retry delay. The delay starts at 100 ms and doubles up to 30 seconds.
@@ -264,7 +264,7 @@ This area uses no outside tool or outside protocol.
 - A7. (B16, B17, B19) Send an accepted ordinary command twice with the same id. Confirm one record and one reply survive a restart. Reuse the id on another thread and confirm a conflict.
 - A8. (B18, B37, E4, E5) Send a stored rejection twice and again after a restart. Confirm the same rejection. Trigger a state-dependent refusal and confirm a retry evaluates again. Confirm a conflict error for the other target kind.
 - A9. (B20, B21) Queue an action, then queue an action with the same id again. Confirm one stored action and its fields across a restart.
-- A10. (B22, B23) Queue two actions for one thread and then a stop action during a pending steer. Confirm the order and stop exception.
+- A10. (B22, B23) Queue two actions for one thread and then a stop action during a pending steer. Confirm the order and stop exception. Queue a stop action in retry delay and then a ready steer action for the same thread. Confirm the steer waits for the stop action to end.
 - A11. (B24, B25, B26, B27, B36, E8, E11) Make an ordinary action fail twice, then five times. Confirm the claim, owner check, growing delay, fifth failure and next action. Confirm a starting-run action retries past five attempts.
 - A12. (B28) Cancel a pending action and a running action. Confirm both become cancelled with the reason.
 - A13. (B29, B30, E9) Queue one pending process-bound action. End the server process with a repeatable action and a process-bound action running. Restart and confirm all three.
@@ -276,6 +276,6 @@ This area uses no outside tool or outside protocol.
 
 ## Open questions
 
-- Q1. Which follow-up action kinds Slice 1 needs. Owner lane: spec lane for areas 04 and 05. Blocking: B24. Current default: start a turn, stop a turn and answer a request. Status: open.
+- Q1. Which follow-up action kinds Slice 1 needs. Owner lane: spec lane for areas 04 and 05. Blocking: B24. Value: start a turn, steer a turn, stop a turn and answer a request. It also includes release of the provider worker of a thread when the thread retires or its provider choice changes. Status: answered.
 - Q2. Does a committed command survive a host power cut? Owner lane: Owner. Blocking: B6. Current default: a committed command survives a server restart only. Status: answered. The Owner accepted the default.
 - Q3. When does cleanup advance the replay boundary? Owner lane: spec lane for the later part of area 03. Blocking: B11. Current default: the boundary stays 0 in Slice 1. Status: open.

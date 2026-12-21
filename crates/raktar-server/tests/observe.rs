@@ -38,7 +38,7 @@ fn a12_launch_secrets_never_appear_in_output_or_profile() {
     assert_eq!(profile.platform.architecture, std::env::consts::ARCH);
     assert_eq!(profile.server_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(profile.protocol_version, 1);
-    assert_eq!(profile.migration_head, Some(2));
+    assert_eq!(profile.migration_head, Some(3));
     assert!(!profile_json.contains(&secret));
     assert!(!profile_json.contains(&token));
 
@@ -100,7 +100,7 @@ fn profile_reflects_current_settings_each_read() {
         let mut store = Store::open(&db_path).expect("open store");
         let first = build_environment_profile(&home.path).expect("first profile");
         assert_eq!(first.environment_identity, identity);
-        assert_eq!(first.migration_head, Some(2));
+        assert_eq!(first.migration_head, Some(3));
         assert_ne!(first.display_name, "First name");
         set_display_name(&mut store, "cmd-1", "First name");
         let second = build_environment_profile(&home.path).expect("second profile");
@@ -139,6 +139,7 @@ fn set_display_name(store: &mut Store, command_id: &str, display_name: &str) {
             key: raktar_core::DISPLAY_NAME_KEY.to_string(),
             record_text,
         }],
+        queued_actions: Vec::new(),
     };
     store.commit(request).expect("commit display name");
 }

@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 hmac = "0.13.0"
 raktar-core = { path = "../raktar-core" }
@@ -19,6 +22,7 @@ tracing-subscriber = { version = "0.3.24", default-features = false, features = 
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]
+raktar-server = { path = ".", features = ["test-support"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 
 [lints]

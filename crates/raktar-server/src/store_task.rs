@@ -1,4 +1,4 @@
-use raktar_store::{CommitRequest, CommitResult, Store, StoreError};
+use raktar_store::{ActionRecord, CommitRequest, CommitResult, Store, StoreError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -38,6 +38,10 @@ enum StoreRequest {
         request: CommitRequest,
         reply: oneshot::Sender<Result<CommitResult, StoreError>>,
     },
+    SaveAction {
+        action: ActionRecord,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
 }
 
 impl StoreHandle {
@@ -58,6 +62,18 @@ impl StoreHandle {
             Err(_) => Err(StoreTaskError::Unavailable),
         }
     }
+
+    pub async fn save_action(&self, action: ActionRecord) -> Result<(), StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.requests
+            .send(StoreRequest::SaveAction { action, reply })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
 }
 
 async fn run_store_task(mut store: Store, mut inbox: mpsc::Receiver<StoreRequest>) {
@@ -71,6 +87,16 @@ async fn run_store_task(mut store: Store, mut inbox: mpsc::Receiver<StoreRequest
                         component = COMPONENT,
                         event = "store_reply_dropped",
                         message = "commit reply receiver dropped"
+                    );
+                }
+            }
+            StoreRequest::SaveAction { action, reply } => {
+                let result = store.save_action(&action);
+                if reply.send(result).is_err() {
+                    tracing::debug!(
+                        component = COMPONENT,
+                        event = "store_reply_dropped",
+                        message = "save action reply receiver dropped"
                     );
                 }
             }

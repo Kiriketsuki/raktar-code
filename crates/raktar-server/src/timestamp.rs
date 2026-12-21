@@ -23,6 +23,7 @@ const FIRST_TWO_MONTHS: i64 = 2;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerTime {
     pub unix_seconds: i64,
+    pub unix_millis: i64,
     pub timestamp: String,
 }
 
@@ -45,10 +46,25 @@ pub fn now() -> Result<ServerTime, ClockError> {
         .map_err(|_| ClockError)?;
     let seconds = elapsed.as_secs();
     let unix_seconds = i64::try_from(seconds).map_err(|_| ClockError)?;
+    let unix_millis = i64::try_from(elapsed.as_millis()).map_err(|_| ClockError)?;
     Ok(ServerTime {
         unix_seconds,
+        unix_millis,
         timestamp: format_utc(seconds)?,
     })
+}
+
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Result<ServerTime, ClockError>;
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Result<ServerTime, ClockError> {
+        now()
+    }
 }
 
 fn format_utc(seconds: u64) -> Result<String, ClockError> {

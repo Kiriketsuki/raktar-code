@@ -88,7 +88,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B19. A steer on a thread with a running provider turn joins that run. With active steering, it joins the active turn and attempt.
 - B20. With interrupt and restart support, a steer replaces the active attempt. The old attempt becomes superseded and a new attempt starts in the same run.
 - B21. A steer before the provider turn runs waits as a queued run. The server tries to join it when the turn starts.
-- B22. During a running provider turn, a steer to a provider that cannot steer becomes a queued message when the provider accepts queued messages. It fails otherwise. Before the provider turn starts, a steer to that provider fails. With no active run, a steer starts a new run.
+- B22. A steer to a run that Stop reached fails and changes nothing. During a running provider turn, a steer to a provider that cannot steer becomes a queued message when the provider accepts queued messages. It fails otherwise. Before the provider turn starts, a steer to that provider fails. With no active run, a steer starts a new run.
 
 ### Stop
 
@@ -199,7 +199,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - E4. Create thread has a blank title. It fails validation and changes nothing.
 - E5. Send message names an unknown or deleted thread. It fails and creates nothing.
 - E6. Send message text exceeds 120,000 characters. It fails before commit and creates nothing.
-- E7. A steer to a provider that cannot steer fails during a running provider turn when the provider does not accept queued messages. It also fails before the provider turn starts. It changes nothing.
+- E7. A steer to a provider that cannot steer fails during a running provider turn when the provider does not accept queued messages. It also fails before the provider turn starts. It changes nothing. A steer to a run that Stop reached fails and changes nothing.
 - E8. Stop arrives during a running provider turn. The reply reports commit and the run stays running until the turn ends interrupted. A stop timeout follows `05-provider-engine.md` E5.
 - E9. Stop arrives before the provider turn starts. Run and attempt become interrupted at once. The reply reports commit.
 - E10. Stop arrives with no working run. It succeeds and no status changes.

@@ -70,12 +70,15 @@ Out of scope for now:
 - Request. Approval, input, secret or sign-in ask waiting for answer.
 - Timeline. Ordered activity items in a thread.
 - Composer. Message and attachment input area.
+- Snapshot. Full state of a stream at one cursor.
+- Cursor. Event sequence number that marks the last state in a snapshot, update or reply.
 - Catalog. Projects, threads, unread counts and pins.
 - Catalog stream. Snapshots and ordered catalog updates.
 - Thread update channel. Stream of one thread with snapshot and updates.
 - Connection pass. Short lived pass that opens socket channel.
 - Scope. Named permission for a group of operations.
 - Access session. Authenticated client or environment session.
+- Local desktop session. Access session that the desktop app opens to its local environment.
 - Access invitation. Limited grant to connect and open session.
 - Command. Client request that changes server state.
 - Repeat-safe command record. Stored outcome of one command id for safe retry.

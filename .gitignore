@@ -1,21 +1,24 @@
-# OS
-.DS_Store
-Thumbs.db
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
 
-# Editor
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# Env
+# Environment & secrets
 .env
 .env.*
 !.env.example
 
-# Build artifacts
-/bin/
-/dist/
-/build/
-/out/
-.gitnexus
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Local agent / worktree scratch
+.t3/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

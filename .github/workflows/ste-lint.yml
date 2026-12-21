@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
     ste-lint:
-        uses: ./.github/workflows/reusable-ste-lint.yml
+        uses: Kiriketsuki/kTemplate/.github/workflows/reusable-ste-lint.yml@v0.1.1
         with:
             # A full commit SHA of Kiriketsuki/agenKic-hub. A kilint change
             # then reaches a repo only when its caller moves this pin.

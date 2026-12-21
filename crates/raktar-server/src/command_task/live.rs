@@ -5,14 +5,14 @@ use super::types::{CommandError, LiveEvent};
 
 pub(super) fn live_events_for(
     target_kind: TargetKind,
-    result_sequence: i64,
+    outcome_sequence: i64,
     stored_events: &[StoredEvent],
     decision_events: &[Event],
 ) -> Result<Vec<LiveEvent>, CommandError> {
     if target_kind == TargetKind::Thread && !stored_events.is_empty() {
         return decode_stored_events(stored_events);
     }
-    assign_sequences(decision_events, result_sequence)
+    assign_sequences(decision_events, outcome_sequence)
 }
 
 fn decode_stored_events(stored_events: &[StoredEvent]) -> Result<Vec<LiveEvent>, CommandError> {
@@ -30,13 +30,13 @@ fn decode_stored_events(stored_events: &[StoredEvent]) -> Result<Vec<LiveEvent>,
 
 fn assign_sequences(
     events: &[Event],
-    result_sequence: i64,
+    outcome_sequence: i64,
 ) -> Result<Vec<LiveEvent>, CommandError> {
     if events.is_empty() {
         return Ok(Vec::new());
     }
     let count = i64::try_from(events.len()).map_err(|_| CommandError::NumberRange)?;
-    let first = result_sequence
+    let first = outcome_sequence
         .checked_sub(count - 1)
         .ok_or(CommandError::NumberRange)?;
     let mut live = Vec::with_capacity(events.len());

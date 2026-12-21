@@ -49,10 +49,14 @@ Out of scope for now:
 - State home lock. Exclusive lock that lets one server own a state home.
 - Environment card. HTTP record of identity, platform and capabilities.
 - Environment profile. Live record of identity, settings and capabilities.
+- Main window. The one application window that shows the sidebar and the open view.
+- Top bar. The bar at the top of the main window with the project title, thread title and sidebar control.
+- Sidebar. The left pane of the main window that holds the thread list.
 - Startup secret. Random secret that the desktop shell passes to its local server at launch.
 - Readiness report. Server signal that startup is complete and the environment card is ready.
 - Project. Named thread group with a home folder.
 - Thread. One conversation with workspace, provider and status.
+- Thread route. The app route that names one environment id and one thread id.
 - Draft. Client local thread before first send.
 - Workspace. Folder where a thread runs.
 - Allowed workspace folder. A server start folder, a project workspace root, a tracked folder, a configured worktree folder or a thread worktree, or a folder inside one. Slice 1 uses the server start folder and project workspace roots.

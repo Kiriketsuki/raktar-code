@@ -5,13 +5,13 @@ use serde_json::Value;
 
 use crate::timestamp::Timestamp;
 
-/// Catalog snapshot record. `archived_threads` is present and empty in Slice 1.
+/// Catalog snapshot record. `retired_threads` is present and empty in Slice 1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogSnapshot {
     pub cursor: u64,
     pub projects: Vec<Value>,
     pub threads: Vec<Value>,
-    pub archived_threads: Vec<Value>,
+    pub retired_threads: Vec<Value>,
 }
 
 /// Catalog location named by a catalog change.
@@ -48,9 +48,9 @@ pub struct ThreadSnapshot {
     pub cursor: u64,
     pub projection: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history_cursor: Option<String>,
+    pub older_page_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub has_more_history: Option<bool>,
+    pub has_older_items: Option<bool>,
 }
 
 /// One thread update record. It carries one event or one text chunk.
@@ -94,7 +94,7 @@ pub struct HistoryPageReply {
     pub items: Vec<Value>,
     #[serde(deserialize_with = "deserialize_required_nullable_string")]
     pub next_cursor: Option<String>,
-    pub has_more_history: bool,
+    pub has_older_items: bool,
 }
 
 fn deserialize_required_nullable_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>

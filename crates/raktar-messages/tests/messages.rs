@@ -14,7 +14,7 @@ fn sample_event(with_optional: bool) -> Event {
         event_type: "thread.created".to_string(),
         occurred_at: "2026-12-21T16:00:00Z".to_string(),
         run_id: with_optional.then(|| "run-1".to_string()),
-        node_id: with_optional.then(|| "node-1".to_string()),
+        turn_step_id: with_optional.then(|| "turn-step-1".to_string()),
         payload: Value::Record(vec![(
             "title".to_string(),
             Value::Text("first".to_string()),
@@ -94,7 +94,7 @@ where
 fn sample_accepted_result() -> CommandRecordResult {
     CommandRecordResult {
         status: CommandStatus::Accepted,
-        result_sequence: 12,
+        outcome_sequence: 12,
         error: None,
     }
 }
@@ -168,7 +168,7 @@ fn command_record_result_round_trips_accepted_and_rejected() {
     let accepted = sample_accepted_result();
     let rejected = CommandRecordResult {
         status: CommandStatus::Rejected,
-        result_sequence: 12,
+        outcome_sequence: 12,
         error: Some("display name is empty".to_string()),
     };
     assert_round_trip(&accepted);
@@ -202,7 +202,7 @@ fn decode_rejects_missing_required_fields() {
     assert_missing_field(&sample_event(true), "payload");
     assert_missing_field(&sample_action(true), "times");
     assert_missing_field(&sample_action(true).times, "updated_at");
-    assert_missing_field(&sample_accepted_result(), "result_sequence");
+    assert_missing_field(&sample_accepted_result(), "outcome_sequence");
     assert_missing_field(&sample_batch(), "queued_actions");
 }
 

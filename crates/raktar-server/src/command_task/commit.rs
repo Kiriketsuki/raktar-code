@@ -57,7 +57,7 @@ fn map_store_error(error: StoreTaskError) -> CommandError {
 }
 
 fn finish_repeat(result: &CommitResult) -> Result<CommandReply, CommandError> {
-    let cursor = result.result_sequence;
+    let cursor = result.outcome_sequence;
     match result.command_record.status {
         StoreCommandStatus::Accepted => {
             let Some(text) = result.command_record.reply_text.as_deref() else {
@@ -104,7 +104,7 @@ fn finish_new_commit(
     };
     let live_events = match live_events_for(
         request.target_kind,
-        result.result_sequence,
+        result.outcome_sequence,
         &result.events,
         &decision.events,
     ) {
@@ -124,7 +124,7 @@ fn finish_new_commit(
     let reply = CommandReply {
         outcome: CommandOutcome::Accepted {
             reply: decision.reply,
-            cursor: result.result_sequence,
+            cursor: result.outcome_sequence,
         },
         repeat: false,
     };
@@ -204,7 +204,7 @@ pub(super) async fn submit_rejection(
     let reply = CommandReply {
         outcome: CommandOutcome::Rejected {
             rejection,
-            cursor: result.result_sequence,
+            cursor: result.outcome_sequence,
         },
         repeat: false,
     };
@@ -274,7 +274,7 @@ fn encode_event(event: &Event, occurred_at: i64) -> Result<NewEvent, CommandErro
         event_type: event.event_type.clone(),
         occurred_at,
         run_id: event.run_id.clone(),
-        node_id: event.node_id.clone(),
+        turn_step_id: event.turn_step_id.clone(),
         payload,
         schema_version,
     })

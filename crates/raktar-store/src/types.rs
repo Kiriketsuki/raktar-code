@@ -67,7 +67,7 @@ pub struct NewEvent {
     pub event_type: String,
     pub occurred_at: i64,
     pub run_id: Option<String>,
-    pub node_id: Option<String>,
+    pub turn_step_id: Option<String>,
     pub payload: String,
     pub schema_version: i64,
 }
@@ -82,7 +82,7 @@ pub struct StoredEvent {
     pub event_type: String,
     pub occurred_at: i64,
     pub run_id: Option<String>,
-    pub node_id: Option<String>,
+    pub turn_step_id: Option<String>,
     pub payload: String,
     pub schema_version: i64,
 }
@@ -108,7 +108,7 @@ pub struct CommandRecord {
     pub command_name: String,
     pub accepted_at: i64,
     pub status: CommandStatus,
-    pub result_sequence: i64,
+    pub outcome_sequence: i64,
     pub error: Option<String>,
     pub reply_text: Option<String>,
 }
@@ -133,7 +133,7 @@ pub struct CommitRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitResult {
     pub command_record: CommandRecord,
-    pub result_sequence: i64,
+    pub outcome_sequence: i64,
     pub events: Vec<StoredEvent>,
     pub repeat: bool,
     pub queued_actions: Vec<crate::ActionRecord>,

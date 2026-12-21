@@ -69,20 +69,20 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 - B8. A client answers with the Answer approval request command. The command carries a thread id, a request id and an approval decision of approve or decline. The command needs the `state-operate` scope. The reply reports commit and carries the commit cursor.
 - B9. The server accepts an answer only for a pending request with a live answer path. On acceptance it records the approval decision, sets the request state to resolved and sets the resolved time.
 - B10. The server hands the approval decision to the provider engine under `05-provider-engine.md` B38 and B39.
-- B11. After an accepted answer the card leaves the pending state. The request row stays in the timeline and shows the recorded approval decision. The agent continues its turn under `05-provider-engine.md`.
+- B11. After an accepted answer the pending card goes away. The request row stays in the timeline as a normal activity row with its prompt. The approval decision stays on the approval request record. The agent continues its turn under `05-provider-engine.md`.
 - B12. An approval applies to one request only. Slice 1 offers no session wide or project wide approval.
 
 ### Pending wait state
 
 - B13. While an approval request is pending, its request state is pending and its request row shows the approval card.
-- B14. While an approval request is pending, the pending request summary holds its request id, kind and created time. Area 13 shows the thread wait state from this summary.
+- B14. When approval requests are pending, the pending request summary holds the newest one with its request id, kind and created time. Area 13 shows the thread wait state from this summary.
 - B15. While an approval request is pending, its run stays open. The run does not end before the request ends.
 - B16. The request row stays in turn order for the life of the thread. The row stays readable after the request ends.
 
 ### Stale notice
 
 - B17. When a pending request has no live answer path, the card hides the Approve and Decline actions. It shows a stale notice that the agent connection is gone and the run must stop or restart before the person can answer.
-- B18. When a request ends as cancelled or expired before an answer, the card loses its actions. The request row stays in the timeline and shows a stale notice with the request end state from `05-provider-engine.md`.
+- B18. When a request ends as cancelled or expired before an answer, the pending card goes away. The request row stays in the timeline as a normal activity row with its prompt.
 
 ## States and transitions
 
@@ -94,7 +94,14 @@ Approval request states are pending, resolved, cancelled and expired.
 - Pending to expired on a failed worker connection or a server restart under `05-provider-engine.md` B41.
 - Resolved, cancelled and expired are final. No state returns to pending.
 
-Request row states follow the request. The row shows the approval card while the request is pending. The row shows the recorded approval decision after an accepted answer. The row shows a stale notice after a cancel or an expiry without an answer.
+Request row states are activity item states: waiting, completed, cancelled, failed and interrupted.
+
+- New row to waiting when the request becomes pending.
+- Waiting to completed on an approve answer.
+- Waiting to cancelled on a decline answer, an agent exit, an orderly close or a server restart.
+- Waiting to interrupted on Stop.
+- Waiting to failed on a failed worker connection or a worker error.
+- The timeline shows the approval card while the row waits. Otherwise it shows a normal activity row with the prompt.
 
 ## Data
 
@@ -106,7 +113,7 @@ All fields below are visible to clients.
 - Kind. Text, required. `command` or `file change`.
 - State. Text, required. Pending, resolved, cancelled or expired.
 - Approval decision. Text, optional. `approve` or `decline`. Set when an answer resolves the request.
-- Answer state. Text, required. Live while the provider worker can receive an answer. Otherwise it holds an unavailable reason.
+- Answer state. Text, required. On a pending request, live while the provider worker can receive an answer. Otherwise it holds an unavailable reason. A resolved request keeps its stored value.
 - Created at. Timestamp, required.
 - Resolved at. Timestamp, optional. Set when the request leaves pending.
 
@@ -118,7 +125,7 @@ All fields below are visible to clients.
 - Kind. Text, required. `command` or `file change`.
 - Detail. Text, optional. The command text or changed file paths the agent sent.
 - Reason. Text, optional. The reason the agent sent.
-- State. Text, required. Follows the approval request state.
+- State. Text, required. Activity item state: waiting, completed, cancelled, failed or interrupted.
 - Started at and completed at. Timestamps, optional. Start and end time of the row.
 
 ### Pending request summary
@@ -142,26 +149,28 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - E1. Answer approval request names an unknown request id. It fails with an error envelope and changes nothing.
 - E2. Answer approval request names a request that holds the resolved, cancelled or expired state. It fails with an error envelope and changes nothing.
 - E3. Answer approval request names a pending request with no live answer path. It fails with an error envelope and changes nothing. The card shows the stale notice under B17.
-- E4. Answer approval request has a missing or unknown approval decision. It fails validation and changes nothing.
+- E4. Answer approval request has an unknown approval decision. It fails validation and changes nothing.
 - E5. Answer approval request comes from a client without the `state-operate` scope. It fails with `scope-denied` under area 02 and changes nothing.
 - E6. A client repeats an answer command id. The stored reply returns under area 02 and the request resolves at most once.
-- E7. A run stops while an approval request is pending. Area 05 cancels the request. The card loses its actions and the row shows the stale notice under B18.
-- E8. The agent exits during a turn or the provider worker closes in order. Area 05 cancels pending approval requests. The card loses its actions and the row shows the stale notice under B18.
-- E9. The provider worker connection fails or the server restarts. Area 05 expires pending approval requests. The card loses its actions and the row shows the stale notice under B18.
+- E7. A run stops while an approval request is pending. Area 05 cancels the request. The pending card goes away and the request row stays as a normal activity row with its prompt.
+- E8. The agent exits during a turn or the provider worker closes in order. Area 05 cancels pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt.
+- E9. The provider worker connection fails or the server restarts. Area 05 expires pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt.
 - E10. Offline: no case. Area 14 owns a missing local connection.
+- E11. Answer approval request omits the approval decision. The server resolves the request with no decision and marks its row completed. The provider engine cannot deliver the answer. The timeline adds an error row that reports the answer delivery was not confirmed.
 
 ## Acceptance criteria
 
 - A1. (B1, B2, B3, B4) Open a thread with a pending command request and a pending file change request. Check one card each with kind, detail and reason.
 - A2. (B5, B6) Check Approve and Decline on a pending card. Check both actions disable during send and for a client without the scope.
-- A3. (B7, B8, B9, B10, B11, B12) Answer one of two pending requests with approve and the other with decline. Check decision, resolved state, commit cursor, row content, one changed request and the continued turn.
+- A3. (B7, B8, B9, B10, B11, B12) Answer one of two pending requests with approve and the other with decline. Check the decision, resolved state, commit cursor, normal work row with its prompt, one changed request and the continued turn.
 - A4. (B13, B14, B15, B16) Keep a request pending. Check pending state, pending request summary, open run, row order and row after the request ends.
 - A5. (B17) Open a pending request with no live answer path. Check the hidden actions and the stale notice.
-- A6. (B18, E7, E8, E9) Stop a run, end the agent and fail the worker with a pending request. Check the card actions, the stale notice and the request end state from area 05.
+- A6. (B18, E7, E8, E9) Stop a run, end the agent, close the worker, fail the worker connection and restart the server. Check that the pending card goes away. Check that the work row remains with its prompt and the end state follows area 05.
 - A7. (E1, E2, E3, E4, E5) Send answers with an unknown id, an ended request, no live path, a bad decision and no scope. Check each error and no change.
 - A8. (E6) Repeat one answer command id. Check the stored reply and a single resolution.
+- A9. (E11) Send an answer with no decision. Check the resolved request, completed row and error row for unconfirmed delivery.
 
 ## Open questions
 
 - Q1. Should the composer also show the pending approval card and its actions in Slice 1? Owner lane: spec lane for areas 10 and 11. Blocking requirement: B2 and B5. Current default: the timeline card only. Status: open.
-- Q2. What exact words should each stale notice show? Owner lane: build. Blocking requirement: B17 and B18. Current default: a short notice that names the end reason. Status: open.
+- Q2. What exact words should the stale notice show? Owner lane: build. Blocking requirement: B17. Current default: a short notice that the run must stop or restart before an answer can arrive. Status: open.

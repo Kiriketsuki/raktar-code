@@ -1,0 +1,227 @@
+# 01 Environment runtime
+
+## Purpose
+
+The environment runtime starts one local server for one state home. It owns the state home lock, the environment identity, the readiness gate and the local launch path from the desktop shell. Clients read the environment card to learn the identity, platform and capabilities of the environment.
+
+## Scope and out of scope
+
+In scope for Slice 1:
+
+- Server start, state home lock and stale owner handling.
+- Environment identity persistence.
+- Migrations gate for the state database.
+- Environment profile and environment card.
+- Local server launch from the desktop shell, startup secret, port scan and loopback bind.
+- Readiness report and readiness wait during startup.
+- Early crash restart and startup refusal handling.
+
+Waiting for later specs and areas:
+
+- Startup recovery window and its update and release actions wait for `08-desktop-shell-and-frame.md`.
+- Remote servers, SSH tunnels and WSL servers wait for `18-environments-and-access.md`.
+- Updates and self-update wait for `08-desktop-shell-and-frame.md`.
+- Exposure modes, tunnels and network reachability wait for `18-environments-and-access.md`.
+- Launcher and deep links wait for `08-desktop-shell-and-frame.md`.
+- Command line and background service launching wait for `18-environments-and-access.md`.
+
+Out of scope for this area:
+
+- HTTP and socket routes, access sessions, scopes and connection passes belong to `02-wire-protocol.md`.
+- Event log, projections, repeat-safe commands and migration contents belong to `03-durable-state.md`.
+- Provider workers, the Agent Client Protocol session and turns belong to `05-provider-engine.md` and `06-provider-onboarding.md`.
+- Settings screens and settings storage belong to `15-settings-and-preferences.md`.
+
+## Actors
+
+- Person. The user at the desktop app who starts the app and reads startup errors.
+- Desktop app. The client that reads the environment card and profile after readiness.
+- Desktop shell. The native layer that launches the local server, picks the port and supervises restarts.
+- Server. One server process that owns one state home and serves the environment card.
+- Client. Any program that reads the environment card over HTTP.
+- Outside system. The operating system, its filesystem, its loopback network and its process controls.
+
+## Terms
+
+Use the terms in `00-overview.md`. This spec also uses these terms.
+
+- State home lock. The exclusive lock that one server holds on a state home for its lifetime.
+- Local launch message. The one-way startup data that the desktop shell sends to its local server.
+- Startup secret. The random secret that the desktop shell generates once per app run and sends in each local launch message.
+- Startup token. The rotating value that the startup secret derives for a twelve-hour time window.
+- Readiness report. The server signal that startup is complete and the environment card is ready.
+- Owner runtime record. The record of the running server process id, port, version and start time.
+- Crash backoff. The increasing delay before the desktop shell starts a server again after an early exit.
+- Startup refusal. A deliberate server exit before readiness because startup cannot proceed.
+- Capability record. A set of named flags and values that states what the server can do.
+
+## Behaviour
+
+- B1. A server acquires the state home lock before it opens state or binds a listener.
+- B2. A server holds the state home lock for its whole lifetime and releases it when the process exits.
+- B3. If another live server holds the state home lock, the new server refuses to start and stops.
+- B4. A startup refusal for an owned state home uses a distinct exit code and leaves the owner running.
+- B5. A stale lock or stale owner runtime record from a dead process does not block a new server.
+- B6. Every environment has one stable environment identity in its state home.
+- B7. The environment identity stays the same across restarts, port changes and host changes.
+- B8. On first start the server creates the environment identity and keeps the first identity that wins a race.
+- B9. The server binds its HTTP listener first, then checks and runs state database migrations before it accepts commands.
+- B10. An unknown newer migration or a divergent migration history makes the server refuse to start with a distinct exit code.
+- B11. Known pending migrations run during startup before the server reports ready.
+- B12. During early startup, HTTP requests receive status 503 with a retry-after value of one second.
+- B13. The environment profile is a live record of identity, display name, platform, versions and capabilities.
+- B14. The server builds the environment profile on each read from current storage and current settings.
+- B15. The environment card returns the current environment profile over a public HTTP GET with no access session.
+- B16. The desktop shell chooses a free loopback port when no port is configured.
+- B17. The desktop shell scans upward one port at a time from the default port to the maximum port number.
+- B18. A server launched by the desktop shell binds loopback by default and accepts the configured port.
+- B19. The desktop shell starts the server as a child process and sends the local launch message over a private stream.
+- B20. The local launch message carries the home path, bind host, port, startup secret and startup token.
+- B21. The desktop shell generates one random startup secret per app run, reuses it for each local server launch and keeps it only in memory.
+- B22. The server accepts a desktop startup token only when it matches the startup secret and the current or adjacent twelve-hour window.
+- B23. The server keeps the startup secret out of logs, the environment card and error messages.
+- B24. The server sends the readiness report after the server holds the lock, migrations finish and the listener accepts commands.
+- B25. The desktop shell treats the local server as ready only after it receives the readiness report.
+- B26. The desktop shell waits up to three minutes for the readiness report.
+- B27. While the server reports migration progress, the desktop shell keeps waiting past the readiness limit.
+- B28. An early server exit before readiness starts a new server after a crash backoff delay.
+- B29. Crash backoff starts at half a second, doubles each failed start and caps at ten seconds.
+- B30. A successful readiness report resets the crash backoff delay to its starting value.
+- B31. After three failed starts without readiness, the desktop shell reports a startup failure to the user.
+- B32. A startup refusal for an owned state home or an incompatible database stops automatic restarts.
+- B33. On quit the desktop shell asks the local server to stop and waits for it.
+- B34. If the local server does not exit within five seconds, the desktop shell kills it.
+
+## States and transitions
+
+The server has these states.
+
+- Stopped. No server process holds the state home lock.
+- Starting. A server holds the lock, loads the identity and checks or runs migrations.
+- Ready. The server has sent the readiness report and serves the environment card.
+- Stopping. The server has a stop request and closes work.
+- Failed. Startup refused before readiness and the process exits.
+
+The desktop shell supervision has these states.
+
+- Idle. The desktop shell wants no local server launch.
+- Launching. The child server starts and the shell waits for the readiness report.
+- Running. The shell received the readiness report.
+- Restart Waiting. The child exited and the shell waits for crash backoff.
+- Refused. Startup refused and automatic restarts stop.
+
+Allowed transitions:
+
+- Stopped to Starting when the desktop shell launches a server.
+- Starting to Ready when startup completes and the server sends the readiness report.
+- Starting to Failed when a startup refusal occurs before readiness. The shell moves to Refused.
+- Starting to Stopped when the process crashes before readiness. The shell moves to Restart Waiting.
+- Restart Waiting to Starting when the crash backoff delay ends.
+- Ready to Stopping when the desktop shell or an OS signal asks the server to stop.
+- Stopping to Stopped when shutdown work finishes and the process exits.
+- Ready to Stopped when the process exits. The shell moves to Restart Waiting or Idle.
+- Refused to Idle when the desktop app quits.
+
+## Data
+
+### State home
+
+The state home is the folder for one environment. It holds the environment identity, the state database, settings, the owner runtime record and logs. Its permissions are owner-only. Its path must stay stable for an environment to keep the same identity.
+
+### Environment identity
+
+- Value. Stable string identifier. Required. Visible to clients in the environment card and profile.
+
+### Environment profile
+
+- Environment identity. Stable string identifier. Required. Visible to clients.
+- Display name. String. Required. Visible to clients. Current settings override or the machine label.
+- Platform. Record of OS, architecture and optional machine kind. Required. Visible to clients.
+- Server version. String. Required. Visible to clients.
+- Protocol version. Integer. Required. Visible to clients.
+- Migration head. Integer. Optional. Visible to clients. Absent when the server cannot read the database.
+- Always-on hint. Boolean. Optional. Visible to clients. Absent until measured.
+- Capability record. Map of stable capability names to boolean or structured values. Required. Visible to clients. Clients ignore unknown names.
+
+### Environment card
+
+The environment card returns the current environment profile as an HTTP record. Clients cannot change it. Clients can read it without an access session. Clients ignore unknown fields.
+
+### Local launch message
+
+- Home path. String. Required. Not visible to clients. The server derives its state home from this path.
+- Bind host. String. Required. Not visible to clients.
+- Port. Integer. Required. Not visible to clients.
+- Startup secret. Random string. Required. Secret. Not visible to clients.
+- Startup token. Derived string. Required. Secret. Not visible to clients.
+
+The desktop shell names these fields. The server reads the message once at startup and never writes the secrets to disk or logs.
+
+### Owner runtime record
+
+- Process id. Integer. Required. Visible in an owned-home error message.
+- Port. Integer. Required. Visible in an owned-home error message.
+- Server version. String. Optional. Visible in an owned-home error message.
+- Start time. Timestamp. Required. Not visible to clients.
+- Service manager flag. Boolean. Optional. True when a service manager starts the server. Visible in an owned-home error message.
+
+The server writes this record after it binds its listener and removes it on clean exit. A reader uses it only while a live server holds the state home lock.
+
+### Readiness report
+
+- Protocol version. Integer. Required. Visible to the desktop shell.
+- State. String. Required. Always reports ready. Visible to the desktop shell.
+
+## Messages and protocols
+
+- Local launch message. Sender is the desktop shell and receiver is the local server. The content is the local launch record. The message is one-way over a private inherited stream. The server has no reply. Field names belong to Raktar Code.
+- Readiness report. Sender is the server and receiver is the desktop shell. The content is the readiness record. The report is one line over a private inherited control stream. The server sends it once after startup. Field names belong to Raktar Code.
+- Environment card request. Sender is a client and receiver is the server. The request is an HTTP GET on the public metadata resource. The reply is status 200 with the environment card, or status 503 with a retry-after value during early startup. The exact path, headers and encoding belong to `02-wire-protocol.md`. Field names belong to Raktar Code.
+- Stop request. Sender is the desktop shell and receiver is the server. The request is an operating system termination signal. The server has no reply.
+- The Agent Client Protocol is the provider protocol for Slice 1. Area 05 and area 06 own it. This area does not speak it.
+
+## Errors and edge cases
+
+- E1. A second server starts on a state home that a live server owns. The new server exits with the owned-home refusal code. The desktop shell shows an error and quits. The owner stays up.
+- E2. The owner runtime record points to a dead process or the lock is stale. The new server ignores the stale record, starts normally and replaces the record.
+- E3. The state home has no readable environment identity after first start creation. Startup fails with a clear identity error. The desktop shell reports a startup failure.
+- E4. A delayed first-start writer tries to replace an environment identity that already exists. The existing identity wins and stays in place.
+- E5. The state database records a newer migration than the build knows or skips a known migration. The server exits with the incompatible-database refusal code. The desktop shell shows an error and stops automatic restarts.
+- E6. Migrations take longer than three minutes. The desktop shell keeps waiting while migration progress is visible.
+- E7. The server stays alive but sends no readiness report within three minutes and reports no migration progress. The desktop shell reports a startup failure and keeps waiting.
+- E8. The server exits before readiness. The desktop shell waits the crash backoff delay and starts it again. After three failed starts the shell reports a startup failure and keeps retrying.
+- E9. No local port is free from the default port to the maximum port number. The desktop shell shows a port error and quits.
+- E10. A malformed local launch message or a read failure makes the server exit before readiness. The desktop shell treats it as an early exit and applies crash backoff.
+- E11. A client presents a startup token that does not match the startup secret or its time window. The server refuses the local desktop credential and grants no local access session.
+- E12. The desktop app quits while the server runs. The desktop asks the server to stop. If it does not exit in five seconds, the desktop kills it.
+- E13. A user or process deletes or replaces the state home lock while a server runs. The server logs an error and warns that another server may share the state home.
+- E14. A missing or closed local launch stream makes the server start with defaults. The server sends no readiness report. The desktop shell times out after three minutes and keeps waiting.
+
+## Acceptance criteria
+
+- A1. Start two servers on one state home in a test. Check B1, B2, B3, B4 and E1.
+- A2. Start a server after a hard kill of the previous owner. Check B5 and E2.
+- A3. Restart one state home with a different port and host. Check B6, B7 and B8.
+- A4. Start two first-time initializers at once. Check B8 and E4.
+- A5. Remove the identity file and block writes to the state home. Check E3.
+- A6. Open a state database with a newer or gapped migration history. Check B9, B10 and E5.
+- A7. Start with pending migrations and send HTTP requests before readiness. Check B11 and B12.
+- A8. Slow a migration past three minutes. Check B27 and E6.
+- A9. Read the environment card without an access session. Check B13, B14 and B15.
+- A10. Change the display name setting and read the environment card again. Check B14.
+- A11. Occupy the default port and launch the desktop shell. Check B16, B17 and B18.
+- A12. Inspect the launch path and server output for a local launch. Check B19, B20, B21 and B23.
+- A13. Present tokens from the current window and from a wrong secret. Check B22 and E11.
+- A14. Record the readiness signal and a readiness timeout. Check B24, B25, B26 and E7.
+- A15. Kill the child server before readiness three times. Check B28, B29, B30, B31 and E8.
+- A16. Launch against an owned state home and against an incompatible database. Check B32, E1 and E5.
+- A17. Quit the desktop app while the server runs and while it ignores stop. Check B33, B34 and E12.
+- A18. Send a malformed local launch message and launch with a missing stream. Check E10 and E14.
+- A19. Delete the state home lock while the server runs. Check E13.
+
+## Open questions
+
+- Q1. Which numeric exit codes identify an owned state home and an incompatible database? Owner lane: build. Blocking requirements: B4, B10, E1 and E5. Current default: two distinct non-zero exit codes. Status: open.
+- Q2. Which default port number starts the desktop port scan? Owner lane: build. Blocking requirements: B17 and E9. Current default: a documented default port, then the next free port upward. Status: open.
+- Q3. Should the environment profile expose any environment settings beyond the display name in Slice 1? Owner lane: spec, area 15. Blocking requirements: B13 and B14. Current default: no other settings appear in the profile. Status: open.
+- Q4. Does Slice 1 include the always-on hint in the environment card? Owner lane: spec, area 01. Blocking requirements: B13 and B15. Current default: omit the optional hint in Slice 1. Status: open.

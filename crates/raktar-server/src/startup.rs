@@ -4,10 +4,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use raktar_launch::{
-    LaunchInput, LaunchMessage, ReadinessReport, read_launch_message, write_readiness_report,
+    LaunchInput, LaunchMessage, MigrationProgressReport, ReadinessReport, StopError, StopInput,
+    read_launch_message, read_stop_request, write_migration_progress_report,
+    write_readiness_report,
 };
-use raktar_store::ErrorKind as StoreErrorKind;
-use raktar_store::Store;
+use raktar_store::{ErrorKind as StoreErrorKind, Store, StoreError};
 use tokio::net::TcpListener;
 
 use crate::command_task::CommandSystem;
@@ -23,6 +24,8 @@ const DEFAULT_BIND_HOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const DEFAULT_PORT: u16 = 0;
 const LOCK_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const UNKNOWN_IDENTITY: &str = "unknown";
+const STOP_LINE_THREAD_NAME: &str = "stop-line";
+const MIGRATION_PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
 
 struct ServerConfig {
     home_path: PathBuf,
@@ -193,11 +196,11 @@ async fn run_ready_server(
     if let Err(code) = write_runtime_record(&config.home_path, &identity, bound_port) {
         return code;
     }
-    let (mut command_system, migration_head) = match open_state(&config.home_path, &identity).await
-    {
-        Ok(pair) => pair,
-        Err(code) => return code,
-    };
+    let (mut command_system, migration_head) =
+        match open_state(&config.home_path, &identity, config.emit_readiness).await {
+            Ok(pair) => pair,
+            Err(code) => return code,
+        };
     if let Err(code) = send_readiness(&config, &identity) {
         command_system.shutdown().await;
         cleanup_owner_record(&config.home_path, &identity);
@@ -223,8 +226,12 @@ async fn run_ready_server(
     .await
 }
 
-async fn open_state(home_path: &Path, identity: &str) -> Result<(CommandSystem, i64), ExitCode> {
-    let store = match open_store(home_path, identity) {
+async fn open_state(
+    home_path: &Path,
+    identity: &str,
+    emit_reports: bool,
+) -> Result<(CommandSystem, i64), ExitCode> {
+    let store = match open_store_with_progress(home_path, identity, emit_reports).await {
         Ok(store) => store,
         Err(code) => {
             cleanup_owner_record(home_path, identity);
@@ -310,35 +317,112 @@ fn write_runtime_record(home_path: &Path, identity: &str, port: u16) -> Result<(
     }
 }
 
-fn open_store(home_path: &Path, identity: &str) -> Result<Store, ExitCode> {
-    match Store::open(state_home::database_path(home_path)) {
-        Ok(store) => Ok(store),
-        Err(error) => {
-            let incompatible = error.kind() == StoreErrorKind::IncompatibleSchema;
-            let (tag, message, code) = if incompatible {
-                (
-                    "incompatible-database",
-                    "state database migration history is incompatible with this server",
-                    EXIT_INCOMPATIBLE_DATABASE,
-                )
-            } else {
-                (
-                    "database-open-failed",
-                    "could not open the state database",
-                    EXIT_STARTUP_FAILURE,
-                )
-            };
-            tracing::error!(
-                component = COMPONENT,
-                event = "startup_failed",
-                environment_identity = identity,
-                error_tag = tag,
-                store_error_kind = error.kind().as_str(),
-                message = message
-            );
-            Err(ExitCode::from(code))
+async fn open_store_with_progress(
+    home_path: &Path,
+    identity: &str,
+    emit_reports: bool,
+) -> Result<Store, ExitCode> {
+    let db_path = state_home::database_path(home_path);
+    if !emit_reports {
+        return Store::open(db_path).map_err(|error| store_open_failure(identity, &error));
+    }
+    let (started_sender, mut started_receiver) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let task = tokio::task::spawn_blocking(move || {
+        Store::open_with_migration_start(db_path, move || {
+            if started_sender.send(()).is_err() {
+                // The startup task stopped listening after a database failure.
+            }
+        })
+    });
+    match await_migrations_with_progress(task, &mut started_receiver, identity).await {
+        Ok(Ok(store)) => Ok(store),
+        Ok(Err(error)) => Err(store_open_failure(identity, &error)),
+        Err(_) => Err(fail_startup(
+            identity,
+            "database-task-failed",
+            "state database task ended without a result",
+        )),
+    }
+}
+
+async fn await_migrations_with_progress(
+    mut task: tokio::task::JoinHandle<Result<Store, StoreError>>,
+    started: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+    identity: &str,
+) -> Result<Result<Store, StoreError>, tokio::task::JoinError> {
+    let mut started_seen = false;
+    let mut interval: Option<tokio::time::Interval> = None;
+    loop {
+        if let Some(progress_interval) = interval.as_mut() {
+            tokio::select! {
+                result = &mut task => return result,
+                _ = progress_interval.tick() => {
+                    if !write_migration_progress(identity) {
+                        interval = None;
+                    }
+                }
+            }
+        } else if !started_seen {
+            tokio::select! {
+                biased;
+                signal = started.recv() => {
+                    started_seen = true;
+                    if signal.is_some() && write_migration_progress(identity) {
+                        interval = Some(tokio::time::interval_at(
+                            tokio::time::Instant::now() + MIGRATION_PROGRESS_INTERVAL,
+                            MIGRATION_PROGRESS_INTERVAL,
+                        ));
+                    }
+                }
+                result = &mut task => return result,
+            }
+        } else {
+            return (&mut task).await;
         }
     }
+}
+
+fn write_migration_progress(identity: &str) -> bool {
+    let report = MigrationProgressReport::migrating(crate::PROTOCOL_VERSION);
+    let stdout = std::io::stdout();
+    match write_migration_progress_report(stdout.lock(), &report) {
+        Ok(()) => true,
+        Err(error) => {
+            logging::error_event(
+                identity,
+                "migration_progress_failed",
+                error.tag(),
+                error.message(),
+            );
+            false
+        }
+    }
+}
+
+fn store_open_failure(identity: &str, error: &StoreError) -> ExitCode {
+    let incompatible = error.kind() == StoreErrorKind::IncompatibleSchema;
+    let (tag, message, code) = if incompatible {
+        (
+            "incompatible-database",
+            "state database migration history is incompatible with this server",
+            EXIT_INCOMPATIBLE_DATABASE,
+        )
+    } else {
+        (
+            "database-open-failed",
+            "could not open the state database",
+            EXIT_STARTUP_FAILURE,
+        )
+    };
+    tracing::error!(
+        component = COMPONENT,
+        event = "startup_failed",
+        environment_identity = identity,
+        error_tag = tag,
+        store_error_kind = error.kind().as_str(),
+        message = message
+    );
+    ExitCode::from(code)
 }
 
 fn send_readiness(config: &ServerConfig, identity: &str) -> Result<(), ExitCode> {
@@ -371,24 +455,21 @@ async fn wait_for_stop(
     let _listener = listener;
     let mut interval = tokio::time::interval(LOCK_CHECK_INTERVAL);
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
+    let mut stop_watch = StopLineWatch::new(&identity);
+    let mut stop_watch_open = stop_watch.is_open();
     let mut lock_warned = false;
     loop {
         tokio::select! {
             signal = shutdown.as_mut() => {
                 command_system.shutdown().await;
-                return match signal {
-                    Ok(()) => finish_clean(home_path.as_path(), &identity),
-                    Err(_) => {
-                        logging::error_event(
-                            &identity,
-                            "shutdown_signal_failed",
-                            "signal-listener-failed",
-                            "could not listen for a stop signal",
-                        );
-                        cleanup_owner_record(home_path.as_path(), &identity);
-                        ExitCode::from(EXIT_STARTUP_FAILURE)
-                    }
-                };
+                return finish_after_signal(signal, home_path.as_path(), &identity);
+            }
+            event = stop_watch.receive(), if stop_watch_open => {
+                stop_watch_open = false;
+                if handle_stop_line(event, &identity) {
+                    command_system.shutdown().await;
+                    return finish_clean(home_path.as_path(), &identity);
+                }
             }
             _ = interval.tick() => {
                 if !lock_warned && state_lock.check_lock_file() != LockFileStatus::Held {
@@ -401,6 +482,107 @@ async fn wait_for_stop(
                     );
                 }
             }
+        }
+    }
+}
+
+struct StopLineWatch {
+    receiver: Option<tokio::sync::mpsc::UnboundedReceiver<Result<StopInput, StopError>>>,
+}
+
+enum StopLineEvent {
+    Stop,
+    EndOfFile,
+    Error(StopError),
+    WatcherEnded,
+}
+
+impl StopLineWatch {
+    fn new(identity: &str) -> Self {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let spawned = std::thread::Builder::new()
+            .name(STOP_LINE_THREAD_NAME.to_string())
+            .spawn(move || {
+                let stdin = std::io::stdin();
+                let mut reader = stdin.lock();
+                let result = read_stop_request(&mut reader);
+                if sender.send(result).is_err() {
+                    // The server may already exit on a signal, so a closed receiver is fine.
+                }
+            });
+        match spawned {
+            Ok(_) => Self {
+                receiver: Some(receiver),
+            },
+            Err(_) => {
+                logging::error_event(
+                    identity,
+                    "stop_line_watcher_failed",
+                    "thread-spawn-failed",
+                    "could not start the stop line watcher",
+                );
+                Self { receiver: None }
+            }
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.receiver.is_some()
+    }
+
+    async fn receive(&mut self) -> StopLineEvent {
+        let Some(receiver) = self.receiver.as_mut() else {
+            return std::future::pending().await;
+        };
+        match receiver.recv().await {
+            Some(Ok(StopInput::Stop)) => StopLineEvent::Stop,
+            Some(Ok(StopInput::EndOfFile)) => StopLineEvent::EndOfFile,
+            Some(Err(error)) => StopLineEvent::Error(error),
+            None => StopLineEvent::WatcherEnded,
+        }
+    }
+}
+
+fn handle_stop_line(event: StopLineEvent, identity: &str) -> bool {
+    match event {
+        StopLineEvent::Stop => true,
+        StopLineEvent::EndOfFile => {
+            tracing::debug!(
+                component = logging::COMPONENT,
+                event = "stop_stream_closed",
+                environment_identity = identity,
+                message = "private launch stream closed without a stop request"
+            );
+            false
+        }
+        StopLineEvent::Error(error) => {
+            logging::error_event(identity, "stop_line_failed", error.tag(), error.message());
+            false
+        }
+        StopLineEvent::WatcherEnded => {
+            logging::error_event(
+                identity,
+                "stop_line_watcher_failed",
+                "stop-watcher-ended",
+                "stop line watcher ended without a stop request",
+            );
+            false
+        }
+    }
+}
+
+fn finish_after_signal(signal: std::io::Result<()>, home_path: &Path, identity: &str) -> ExitCode {
+    match signal {
+        Ok(()) => finish_clean(home_path, identity),
+        Err(_) => {
+            logging::error_event(
+                identity,
+                "shutdown_signal_failed",
+                "signal-listener-failed",
+                "could not listen for a stop signal",
+            );
+            cleanup_owner_record(home_path, identity);
+            ExitCode::from(EXIT_STARTUP_FAILURE)
         }
     }
 }

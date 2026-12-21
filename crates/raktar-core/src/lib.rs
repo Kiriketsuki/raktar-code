@@ -110,7 +110,7 @@ fn decide_set_display_name(
         event_type: DISPLAY_NAME_SET_EVENT.to_string(),
         occurred_at: command.occurred_at.clone(),
         run_id: None,
-        node_id: None,
+        turn_step_id: None,
         payload: payload.clone(),
     };
     let record_text = write(&payload, VALUE_VERSION)

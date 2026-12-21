@@ -33,8 +33,8 @@ pub use types::{
 
 use migrations::Migration;
 
-const EVENT_COLUMNS: &str = "seq, event_id, command_id, stream, stream_position, \"type\", occurred_at, run_id, node_id, payload, schema_version";
-const COMMAND_RECORD_COLUMNS: &str = "command_id, target_kind, target, command_name, accepted_at, status, result_sequence, error, reply_text";
+const EVENT_COLUMNS: &str = "seq, event_id, command_id, stream, stream_position, \"type\", occurred_at, run_id, turn_step_id, payload, schema_version";
+const COMMAND_RECORD_COLUMNS: &str = "command_id, target_kind, target, command_name, accepted_at, status, outcome_sequence, error, reply_text";
 const PROJECTION_STATE_ROW_ID: i64 = 1;
 
 /// One open connection to the state database.
@@ -58,14 +58,43 @@ impl Store {
         Self::open_with_migrations(path.as_ref(), options, migrations::MIGRATIONS)
     }
 
+    /// Open the database file and signal when pending migrations start.
+    pub fn open_with_migration_start<F>(
+        path: impl AsRef<Path>,
+        on_migration_start: F,
+    ) -> Result<Self, StoreError>
+    where
+        F: FnOnce(),
+    {
+        Self::open_with_migrations_and_start(
+            path.as_ref(),
+            StoreOptions::default(),
+            migrations::MIGRATIONS,
+            on_migration_start,
+        )
+    }
+
     fn open_with_migrations(
         path: &Path,
         options: StoreOptions,
         migrations: &[Migration],
     ) -> Result<Self, StoreError> {
+        Self::open_with_migrations_and_start(path, options, migrations, || {})
+    }
+
+    fn open_with_migrations_and_start<F>(
+        path: &Path,
+        options: StoreOptions,
+        migrations: &[Migration],
+        on_migration_start: F,
+    ) -> Result<Self, StoreError>
+    where
+        F: FnOnce(),
+    {
         let mut connection = Connection::open(path).map_err(StoreError::from_rusqlite)?;
         configure(&connection, &options)?;
-        let schema_version = migrations::run(&mut connection, migrations)?;
+        let schema_version =
+            migrations::run_with_start(&mut connection, migrations, on_migration_start)?;
         Ok(Self {
             connection,
             schema_version,
@@ -87,17 +116,17 @@ impl Store {
             return repeat_or_conflict(transaction, existing, &request);
         }
         let stored_events = insert_events(&transaction, &request)?;
-        let result_sequence = resolve_result_sequence(&transaction, &request, &stored_events)?;
-        insert_command_record(&transaction, &request, result_sequence)?;
+        let outcome_sequence = resolve_outcome_sequence(&transaction, &request, &stored_events)?;
+        insert_command_record(&transaction, &request, outcome_sequence)?;
         apply_read_model_changes(&transaction, &request.read_model_changes)?;
         let queued_actions = actions::insert_actions(&transaction, &request.queued_actions)?;
         advance_projection_position(&transaction, request.target_kind, &stored_events)?;
-        let command_record = build_command_record(&request, result_sequence);
+        let command_record = build_command_record(&request, outcome_sequence);
         transaction.commit().map_err(StoreError::from_rusqlite)?;
         let events = events_for_reply(request.target_kind, stored_events);
         Ok(CommitResult {
             command_record,
-            result_sequence,
+            outcome_sequence,
             events,
             repeat: false,
             queued_actions,
@@ -243,11 +272,11 @@ fn repeat_or_conflict(
     } else {
         Vec::new()
     };
-    let result_sequence = existing.result_sequence;
+    let outcome_sequence = existing.outcome_sequence;
     transaction.rollback().map_err(StoreError::from_rusqlite)?;
     Ok(CommitResult {
         command_record: existing,
-        result_sequence,
+        outcome_sequence,
         events,
         repeat: true,
         queued_actions: Vec::new(),
@@ -261,7 +290,7 @@ fn insert_events(
     let mut stored_events = Vec::with_capacity(request.events.len());
     let mut insert_event = transaction
         .prepare(
-            "INSERT INTO events (event_id, command_id, stream, stream_position, \"type\", occurred_at, run_id, node_id, payload, schema_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO events (event_id, command_id, stream, stream_position, \"type\", occurred_at, run_id, turn_step_id, payload, schema_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )
         .map_err(StoreError::from_rusqlite)?;
     for new_event in &request.events {
@@ -274,7 +303,7 @@ fn insert_events(
                 &new_event.event_type,
                 new_event.occurred_at,
                 &new_event.run_id,
-                &new_event.node_id,
+                &new_event.turn_step_id,
                 &new_event.payload,
                 new_event.schema_version,
             ])
@@ -288,7 +317,7 @@ fn insert_events(
             event_type: new_event.event_type.clone(),
             occurred_at: new_event.occurred_at,
             run_id: new_event.run_id.clone(),
-            node_id: new_event.node_id.clone(),
+            turn_step_id: new_event.turn_step_id.clone(),
             payload: new_event.payload.clone(),
             schema_version: new_event.schema_version,
         });
@@ -296,7 +325,7 @@ fn insert_events(
     Ok(stored_events)
 }
 
-fn resolve_result_sequence(
+fn resolve_outcome_sequence(
     transaction: &Transaction<'_>,
     request: &CommitRequest,
     stored_events: &[StoredEvent],
@@ -310,11 +339,11 @@ fn resolve_result_sequence(
 fn insert_command_record(
     transaction: &Transaction<'_>,
     request: &CommitRequest,
-    result_sequence: i64,
+    outcome_sequence: i64,
 ) -> Result<(), StoreError> {
     transaction
         .execute(
-            "INSERT INTO command_records (command_id, target_kind, target, command_name, accepted_at, status, result_sequence, error, reply_text) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO command_records (command_id, target_kind, target, command_name, accepted_at, status, outcome_sequence, error, reply_text) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 &request.command_id,
                 request.target_kind.as_str(),
@@ -322,7 +351,7 @@ fn insert_command_record(
                 &request.command_name,
                 request.accepted_at,
                 request.status.as_str(),
-                result_sequence,
+                outcome_sequence,
                 &request.error,
                 &request.reply_text,
             ],
@@ -382,7 +411,7 @@ fn advance_projection_position(
     Ok(())
 }
 
-fn build_command_record(request: &CommitRequest, result_sequence: i64) -> CommandRecord {
+fn build_command_record(request: &CommitRequest, outcome_sequence: i64) -> CommandRecord {
     CommandRecord {
         command_id: request.command_id.clone(),
         target_kind: request.target_kind,
@@ -390,7 +419,7 @@ fn build_command_record(request: &CommitRequest, result_sequence: i64) -> Comman
         command_name: request.command_name.clone(),
         accepted_at: request.accepted_at,
         status: request.status,
-        result_sequence,
+        outcome_sequence,
         error: request.error.clone(),
         reply_text: request.reply_text.clone(),
     }
@@ -449,7 +478,7 @@ fn map_event_row(row: &Row<'_>) -> rusqlite::Result<StoredEvent> {
         event_type: row.get(5)?,
         occurred_at: row.get(6)?,
         run_id: row.get(7)?,
-        node_id: row.get(8)?,
+        turn_step_id: row.get(8)?,
         payload: row.get(9)?,
         schema_version: row.get(10)?,
     })
@@ -462,7 +491,7 @@ struct RawCommandRecord {
     command_name: String,
     accepted_at: i64,
     status: String,
-    result_sequence: i64,
+    outcome_sequence: i64,
     error: Option<String>,
     reply_text: Option<String>,
 }
@@ -475,7 +504,7 @@ fn map_raw_command_record(row: &Row<'_>) -> rusqlite::Result<RawCommandRecord> {
         command_name: row.get(3)?,
         accepted_at: row.get(4)?,
         status: row.get(5)?,
-        result_sequence: row.get(6)?,
+        outcome_sequence: row.get(6)?,
         error: row.get(7)?,
         reply_text: row.get(8)?,
     })
@@ -493,7 +522,7 @@ fn parse_command_record(raw: RawCommandRecord) -> Result<CommandRecord, StoreErr
         command_name: raw.command_name,
         accepted_at: raw.accepted_at,
         status,
-        result_sequence: raw.result_sequence,
+        outcome_sequence: raw.outcome_sequence,
         error: raw.error,
         reply_text: raw.reply_text,
     })
@@ -535,6 +564,7 @@ fn load_events_by_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -558,7 +588,8 @@ mod tests {
         let path = folder.join("state.db");
         {
             let mut raw = Connection::open(&path).expect("raw open");
-            migrations::run(&mut raw, &migrations::MIGRATIONS[..1]).expect("old schema");
+            migrations::run_with_start(&mut raw, &migrations::MIGRATIONS[..1], || {})
+                .expect("old schema");
             raw.execute(
                 "INSERT INTO events (event_id, stream, stream_position, \"type\", occurred_at, payload, schema_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 rusqlite::params!["old-event", "t1", 1, "created", 11, "old payload", 1],
@@ -585,6 +616,31 @@ mod tests {
             rows.collect::<Result<Vec<_>, _>>().expect("rows")
         };
         assert_eq!(versions, vec![1, 2, 3]);
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn migration_start_hook_fires_only_for_pending_migrations() {
+        let folder = temp_folder("hook");
+        let path = folder.join("state.db");
+        let starts = Cell::new(0_u32);
+        {
+            let store = Store::open_with_migration_start(&path, || {
+                starts.set(starts.get() + 1);
+            })
+            .expect("first open");
+            assert_eq!(store.schema_version(), 3);
+        }
+        assert_eq!(starts.get(), 1);
+        let reopen_starts = Cell::new(0_u32);
+        {
+            let store = Store::open_with_migration_start(&path, || {
+                reopen_starts.set(reopen_starts.get() + 1);
+            })
+            .expect("reopen");
+            assert_eq!(store.schema_version(), 3);
+        }
+        assert_eq!(reopen_starts.get(), 0);
         let _ = fs::remove_dir_all(&folder);
     }
 }

@@ -14,8 +14,8 @@ const ACTIONS_SCHEMA_VERSION: i64 = 3;
 const NO_MIGRATION_VERSION: i64 = 0;
 
 const INITIAL_SCHEMA: &str = "\
-CREATE TABLE command_records (command_id TEXT PRIMARY KEY, target_kind TEXT NOT NULL CHECK (target_kind IN ('project','thread')), target TEXT NOT NULL, command_name TEXT NOT NULL, accepted_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('accepted','rejected')), result_sequence INTEGER NOT NULL, error TEXT, reply_text TEXT);
-CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, command_id TEXT REFERENCES command_records(command_id) DEFERRABLE INITIALLY DEFERRED, stream TEXT NOT NULL, stream_position INTEGER NOT NULL, \"type\" TEXT NOT NULL, occurred_at INTEGER NOT NULL, run_id TEXT, node_id TEXT, payload TEXT NOT NULL, schema_version INTEGER NOT NULL);
+CREATE TABLE command_records (command_id TEXT PRIMARY KEY, target_kind TEXT NOT NULL CHECK (target_kind IN ('project','thread')), target TEXT NOT NULL, command_name TEXT NOT NULL, accepted_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('accepted','rejected')), outcome_sequence INTEGER NOT NULL, error TEXT, reply_text TEXT);
+CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, command_id TEXT REFERENCES command_records(command_id) DEFERRABLE INITIALLY DEFERRED, stream TEXT NOT NULL, stream_position INTEGER NOT NULL, \"type\" TEXT NOT NULL, occurred_at INTEGER NOT NULL, run_id TEXT, turn_step_id TEXT, payload TEXT NOT NULL, schema_version INTEGER NOT NULL);
 CREATE TABLE read_models (kind TEXT NOT NULL, \"key\" TEXT NOT NULL, record_text TEXT NOT NULL, PRIMARY KEY (kind, \"key\"));
 CREATE TABLE projection_state (id INTEGER PRIMARY KEY CHECK (id = 1), position INTEGER NOT NULL);
 INSERT INTO projection_state (id, position) VALUES (1, 0);
@@ -52,10 +52,14 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-pub(crate) fn run(
+pub(crate) fn run_with_start<F>(
     connection: &mut Connection,
     migrations: &[Migration],
-) -> Result<i64, StoreError> {
+    on_migration_start: F,
+) -> Result<i64, StoreError>
+where
+    F: FnOnce(),
+{
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(StoreError::from_rusqlite)?;
@@ -71,7 +75,10 @@ pub(crate) fn run(
             "database migration history is newer or divergent",
         ));
     }
-    if let Some(pending) = migrations.get(stored.len()..) {
+    if stored.len() < migrations.len()
+        && let Some(pending) = migrations.get(stored.len()..)
+    {
+        on_migration_start();
         apply_pending(&transaction, pending)?;
     }
     transaction.commit().map_err(StoreError::from_rusqlite)?;

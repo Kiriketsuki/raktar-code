@@ -1,11 +1,13 @@
 mod common;
 
 use std::fs;
+use std::io::Cursor;
 
 use common::{
     QUIET_WAIT, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, parse_logs,
-    spawn_ready, spawn_server, state_home_contains, unique_secret,
+    spawn_server, spawn_with_secret, state_home_contains, unique_secret,
 };
+use raktar_launch::{ServerReport, read_server_report};
 use raktar_messages::{VALUE_VERSION, Value, write};
 use raktar_server::profile::build_environment_profile;
 use raktar_server::state_home;
@@ -19,9 +21,7 @@ fn a12_launch_secrets_never_appear_in_output_or_profile() {
     let token = derive_token(&secret);
     let message = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
     let process = spawn_server(Some(&message), &[]);
-    let readiness = process
-        .wait_for_stdout_line(WAIT_TIMEOUT)
-        .expect("readiness report");
+    let readiness = process.wait_for_readiness_line(WAIT_TIMEOUT);
     common::assert_ready_line(&readiness);
     let ready_log = process.wait_for_stderr_line("server_ready", WAIT_TIMEOUT);
     assert!(!readiness.contains(&secret));
@@ -77,7 +77,29 @@ fn assert_logs_redact(lines: &[String], secret: &str, token: &str) {
 fn a14_readiness_report_is_one_line_on_stdout() {
     let home = TempHome::new("a14");
     let port = free_loopback_port("127.0.0.1");
-    let mut process = spawn_ready(&home.path, "127.0.0.1", port);
+    let mut process = spawn_with_secret(&home.path, "127.0.0.1", port);
+    let mut saw_progress = false;
+    loop {
+        let line = process
+            .wait_for_stdout_line(WAIT_TIMEOUT)
+            .expect("stdout report");
+        match read_server_report(Cursor::new(line.as_bytes())).expect("parse report") {
+            Some(ServerReport::MigrationProgress(report)) => {
+                assert_eq!(report.protocol_version, 1);
+                saw_progress = true;
+            }
+            Some(ServerReport::Readiness(report)) => {
+                assert_eq!(report.protocol_version, 1);
+                assert_eq!(report.state, "ready");
+                break;
+            }
+            None => panic!("stdout ended before readiness"),
+        }
+    }
+    assert!(
+        saw_progress,
+        "fresh state home must report migration progress"
+    );
     assert!(process.is_running());
     let extra = process.wait_for_stdout_line(QUIET_WAIT);
     assert!(extra.is_err(), "unexpected extra stdout line: {extra:?}");

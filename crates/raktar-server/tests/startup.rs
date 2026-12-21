@@ -319,9 +319,7 @@ fn hardening_refuses_short_startup_secret() {
     let token = derive_token(&exact);
     let message = launch_line(&home.path, "127.0.0.1", port, &exact, &token);
     let process = spawn_server(Some(&message), &[]);
-    let readiness = process
-        .wait_for_stdout_line(WAIT_TIMEOUT)
-        .expect("readiness report");
+    let readiness = process.wait_for_readiness_line(WAIT_TIMEOUT);
     common::assert_ready_line(&readiness);
     let _ = process.finish();
 }

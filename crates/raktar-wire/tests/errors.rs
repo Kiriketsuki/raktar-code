@@ -97,6 +97,23 @@ fn error_payload_includes_details_only_when_present() {
 }
 
 #[test]
+fn not_found_error_carries_unknown_thread_reason_tag() {
+    let mut reason = Map::new();
+    reason.insert("reason".into(), json!("unknown-thread"));
+    let payload = ErrorPayload::new(ErrorTag::NotFound, "safe message").with_details(reason);
+    let encoded = serde_json::to_value(&payload).expect("serialize payload");
+    assert_eq!(
+        encoded,
+        json!({
+            "tag": "not-found",
+            "message": "safe message",
+            "retryable": false,
+            "details": {"reason": "unknown-thread"}
+        })
+    );
+}
+
+#[test]
 fn unknown_tag_is_rejected() {
     let value = json!({"tag": "future-error", "message": "safe message", "retryable": false});
     assert!(serde_json::from_value::<ErrorPayload>(value).is_err());

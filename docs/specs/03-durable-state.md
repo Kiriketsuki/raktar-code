@@ -70,7 +70,7 @@ Migrations:
 Event log:
 
 - B7. The event log accepts only appends. It gives each stored event the next event sequence.
-- B8. Each event records its id, stream position, type, time, payload and optional run and node references.
+- B8. Each event records its id, stream position, type, time, payload and optional run and turn step references.
 - B9. An event records its event stream and the command id when one applies.
 - B10. The event log returns events in ascending sequence order. A read filters by start, end, thread, type, command id and limit.
 - B11. The event log reports the latest sequence for the environment and for one thread.
@@ -86,11 +86,11 @@ Projections:
 Repeat-safe commands:
 
 - B16. A command id is the global key and can commit once. Its record stays for the database lifetime.
-- B17. A repeat of an accepted ordinary thread command returns its recorded result sequence and events. It writes nothing.
+- B17. A repeat of an accepted ordinary thread command returns its recorded outcome sequence and events. It writes nothing.
 - B18. A repeat of a stored rejection returns the same rejection and error text. It writes no state change.
 - B19. A command id that belongs to another thread or project fails with a conflict error and changes nothing.
 - B32. A repeat of a command that starts queued work can start the next queued run and write new events or actions.
-- B33. A repeat of a project command returns its command record and result sequence with no stored events.
+- B33. A repeat of a project command returns its command record and outcome sequence with no stored events.
 - B37. Mode limits, policy limits and steers blocked by a pending question record no rejection.
 
 Queued follow-up actions:
@@ -132,7 +132,7 @@ The database file stores events, projections, command records and actions. Each 
 - type: text, required, visible, domain event kind.
 - occurred at: timestamp, required, visible, change time.
 - run id: text, optional, visible, run of the event.
-- node id: text, optional, visible, turn step.
+- turn step id: text, optional, visible, turn step.
 - payload: object, required, visible, event body.
 
 **Repeat-safe command record**
@@ -143,7 +143,7 @@ The database file stores events, projections, command records and actions. Each 
 - command name: text, required, visible, name of the command.
 - accepted at: timestamp, required, internal, record time.
 - status: text, required, visible, accepted or rejected.
-- result sequence: integer, required, visible, last event sequence.
+- outcome sequence: integer, required, visible, last event sequence.
 - error: text, optional, visible, rejection reason.
 
 A command that writes no event records the current event sequence of its thread.
@@ -209,7 +209,7 @@ Area 04 owns the attempt record and its fields.
 
 - request id: text, required, visible, unique id.
 - thread id: text, required, visible, owning thread.
-- node id: text, required, visible, raising turn step.
+- turn step id: text, required, visible, raising turn step.
 - provider turn id: text, optional, visible, provider turn of the request.
 - kind: text, required, visible, ask kind from area 12.
 - status: text, required, visible, pending, resolved, expired or cancelled.
@@ -228,8 +228,8 @@ Storage rules:
 
 These messages use durable state field names. Domain areas choose event types, action kinds and payload shapes. The wire protocol names client fields.
 
-- Thread commit: from domain services to durable state. Content: command id, target thread, ordered events, queued actions and cancel selection. Reply: command record, result sequence, stored events, cancelled count and repeat flag.
-- Project commit: from domain services to durable state. Content: command id, target project and one event. Reply: command record and result sequence. No stored events return.
+- Thread commit: from domain services to durable state. Content: command id, target thread, ordered events, queued actions and cancel selection. Reply: command record, outcome sequence, stored events, cancelled count and repeat flag.
+- Project commit: from domain services to durable state. Content: command id, target project and one event. Reply: command record and outcome sequence. No stored events return.
 - Event range read: from wire protocol to event log. Content: start sequence, optional end, thread, type, command id and limit. Reply: stored events in ascending order. Latest sequence and replay boundary come from separate queries.
 - Projection read: from wire protocol to projection store. Content: view kind and target id. Reply: projection records and snapshot sequence.
 - Committed event notice: from commit path to subscribers. Content: stored events in sequence order. Reply: none.

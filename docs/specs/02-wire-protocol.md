@@ -94,13 +94,13 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - B28. Subscribe carries a unique subscription id, stream name and optional cursor. The streams are `catalog` and `thread`, and `thread` carries a thread id.
 - B29. A snapshot comes first, then updates in ascending cursor order. Cursor equals the last event sequence in the message.
-- B30. Catalog snapshot has cursor, projects, active threads and an archived list. The list is present and empty in Slice 1. Updates report project or thread change or removal with location.
-- B31. Thread snapshot has cursor, projection, optional history_cursor and has_more_history. Thread updates carry one committed thread event.
+- B30. Catalog snapshot has cursor, projects, active threads and retired threads. The list is present and empty in Slice 1. Updates report project or thread change or removal with location.
+- B31. Thread snapshot has cursor, projection, optional older_page_token and has_older_items. Thread updates carry one committed thread event.
 - B32. The server sends text chunks only when `stream_text` is set. A chunk has cursor, target_kind, target_id, offset, chunk and recorded_at. Optional fields are final, updated_at and pair_updated_at.
 - B33. Resume sends the last cursor. Thread resume replays missed updates above it then continues live. Catalog resume may send current rows for changed items instead of updates. If replay cannot fill the gap, the server sends a fresh snapshot then live updates.
 - B34. Unsubscribe stops a stream with no reply. A stream error ends the subscription, keeps the socket open and uses the same id and name.
 - B35. The server bounds catalog replay by 1,000 events and 8 MiB. It may send current rows for changed items, else a fresh snapshot. The server bounds thread replay by 128 events and 1 MiB, else a fresh snapshot.
-- B36. HTTP GET `/v1/threads/{thread_id}/history` with an opaque cursor returns items, next_cursor and has_more_history. next_cursor is null when no older items remain.
+- B36. HTTP GET `/v1/threads/{thread_id}/history` with an opaque cursor returns items, next_cursor and has_older_items. next_cursor is null when no older items remain.
 
 ## States and transitions
 
@@ -137,13 +137,13 @@ Subscription states are Idle, Catching Up, Live and Ended. Idle to Catching Up o
 
 ### Stream records
 
-- Catalog snapshot: `cursor`, `projects`, `threads` and `archived_threads`. Required and visible. `archived_threads` is present and empty in Slice 1.
+- Catalog snapshot: `cursor`, `projects`, `threads` and `retired_threads`. Required and visible. `retired_threads` is present and empty in Slice 1.
 - Catalog update: `cursor` and `change`. `change` has `type`, optional `location` of `active` or `archived`, and the record or id.
-- Thread snapshot: `cursor`, `projection` and optional `history_cursor` and `has_more_history`. Visible.
+- Thread snapshot: `cursor`, `projection` and optional `older_page_token` and `has_older_items`. Visible.
 - Thread update: `cursor` and one `event` or one `text_chunk`.
 - `text_chunk`: `target_kind` string (`message`, `activity_item` or `plan`), `target_id` string, `offset` integer, `chunk` string and `recorded_at` timestamp. Required and visible.
 - `text_chunk` extras: `final` boolean marks the last chunk. `updated_at` timestamp and `pair_updated_at` timestamp mark updates for the target and its paired activity item. Optional and visible.
-- History page reply: `items`, `next_cursor` and `has_more_history`. Required and visible.
+- History page reply: `items`, `next_cursor` and `has_older_items`. Required and visible.
 
 Domain record fields come from area specs. Internal storage rows never appear in a message.
 
@@ -156,7 +156,7 @@ Raktar Code names every envelope, stream and error field. Domain areas name comm
 - Connection pass: client to server, HTTP POST `/v1/session/pass` with `Authorization: Bearer`. Reply carries `pass` and `expires_at`, or an error.
 - Socket open: client to server, WebSocket upgrade `/v1/socket` with the `pass` query parameter. Server binds the socket or returns 401 with an error.
 - Command: client to server, HTTP POST `/v1/commands` with kind `command`, command id in `id` and operation in `name`. Reply carries the same id and name and a `cursor`, or an error.
-- History page: client to server, HTTP GET `/v1/threads/{thread_id}/history` with `cursor`. Reply carries `items`, `next_cursor` and `has_more_history`.
+- History page: client to server, HTTP GET `/v1/threads/{thread_id}/history` with `cursor`. Reply carries `items`, `next_cursor` and `has_older_items`.
 - Subscribe: client to server, socket kind `subscribe`, subscription id in `id` and `catalog` or `thread` in `name`. Payload has optional `cursor`, `thread_id` and `stream_text`. Reply is a snapshot, update or error frame.
 - Unsubscribe: client to server, socket kind `unsubscribe` with the subscription id. No reply.
 - Snapshot, update and error: server to client, socket kinds `snapshot`, `update` and `error` with subscription id and stream name. Snapshot carries a stream record. Update carries a change. Error carries the error record.
@@ -186,8 +186,8 @@ Edges:
 - E10. A cursor ahead of the latest sequence or older than the replay window gets a fresh snapshot and live updates. A malformed cursor gets `invalid-request`.
 - E11. A repeated command id for an accepted ordinary thread command returns its stored reply. A stored rejection returns its error. A queue-start repeat may start queued work. Other targets get `conflict`.
 - E12. A rejected domain command returns an error envelope with a basic tag, safe message and `details.reason`. It changes no domain state. It stores a rejection record when the rules record one.
-- E13. A subscription or history page for an unknown thread gets `not-found` with `details.reason` of `thread-not-found`.
-- E14. An invalid history cursor gets `invalid-request` with `details.reason` of `invalid-cursor`.
+- E13. A subscription or history page for an unknown thread gets `not-found` with `details.reason` of `unknown-thread`.
+- E14. An invalid older page token gets `invalid-request` with `details.reason` of `invalid-cursor`.
 - E15. The client skips an unknown thread event or activity item type and advances its cursor. Later updates still apply.
 - E16. A slow subscription stalls or fails with a resumable error. The socket stays open.
 - E17. An empty environment catalog snapshot has empty lists and cursor 0.
@@ -203,7 +203,7 @@ Edges:
 - A6. (B18, B19, B23, E4) Start a second session with the first socket open. Confirm old token fails and old socket closes.
 - A7. (B20, B21, B22, E2, E3) Open two sockets with one pass. Try bad passes and tokens. Confirm lifetime, binding and 401.
 - A8. (B24, B25, B26, B27, E5) Call operations with a full and narrowed session. Confirm full session scopes, slice call scopes, details and no state change.
-- A9. (B28, B29, B30, B31, E13) Subscribe to catalog and one thread. Confirm snapshot, records, cursors and thread-not-found.
+- A9. (B28, B29, B30, B31, E13) Subscribe to catalog and one thread. Confirm snapshot, records, cursors and unknown-thread.
 - A10. (B32) Subscribe with and without `stream_text`. Confirm chunks arrive only when asked with the listed fields.
 - A11. (B33, B35, E10) Resume from last and old cursors. Confirm replay and snapshot fallback.
 - A12. (B34) Unsubscribe and force a stream error. Confirm no unsubscribe reply, error frame and open socket.
@@ -212,6 +212,6 @@ Edges:
 ## Open questions
 
 - Q1. What byte limit should one WebSocket frame have? Owner lane: build. Blocking requirements: B5, E8. Current default: 8 MiB. Status: open.
-- Q2. Should the catalog snapshot include archived threads? Area 09 waits for the retired thread section. Owner lane: spec lane for area 09. Blocking requirement: B30. Current default: an empty list. Status: open.
+- Q2. Should the catalog snapshot include retired threads? Area 09 waits for the retired thread section. Owner lane: spec lane for area 09. Blocking requirement: B30. Current default: an empty list. Status: open.
 - Q3. Should the local desktop session use the 30 day lifetime? Owner lane: Owner. Blocking requirement: B18. Current default: 30 days. Status: answered.
 - Q4. Should the replay bounds keep these values? Owner lane: build. Blocking requirement: B35. Current default: 1,000 events and 8 MiB for catalog, 128 events and 1 MiB for thread. Status: open.

@@ -36,6 +36,7 @@ Out of scope for now:
 - Provider. An outside agent runtime that runs turns and calls tools.
 - Configured provider. One configured install, account or endpoint.
 - Provider protocol driver. The server part that speaks one provider protocol.
+- Capability report. Declared features and limits of one provider protocol driver.
 - Outside tool client. A client that calls the tool endpoint instead of the wire protocol.
 - Source host. A code hosting or issue service linked to a project.
 - Outside system. A provider CLI, Git, a hosting service, the OS or a tunnel.

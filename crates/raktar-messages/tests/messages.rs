@@ -1,6 +1,7 @@
 use raktar_messages::{
     ActionRequest, ActionStatus, ActionTimes, CommandRecordResult, CommandStatus, CommitBatch,
-    Event, MessageError, ReadModelChange, VALUE_VERSION, Value, from_text, to_text,
+    ErrorKind, Event, FromValue, MessageError, ReadModelChange, ToValue, VALUE_VERSION, Value,
+    from_text, to_text, write,
 };
 
 fn sample_event(with_optional: bool) -> Event {
@@ -61,6 +62,64 @@ where
     assert_eq!(decoded, *value);
 }
 
+fn assert_missing_field<T>(value: &T, field: &str)
+where
+    T: ToValue + FromValue + std::fmt::Debug,
+{
+    let mut encoded = value.to_value();
+    let Value::Record(fields) = &mut encoded else {
+        panic!("test value must be a record");
+    };
+    fields.retain(|(name, _)| name != field);
+    let text = write(&encoded, VALUE_VERSION).expect("write record");
+    let error = from_text::<T>(&text).expect_err("missing field must fail");
+    let MessageError::Value(value_error) = error else {
+        panic!("missing field must be a value error");
+    };
+    assert_eq!(value_error.kind, ErrorKind::MissingField, "field {field}");
+}
+
+fn assert_unknown_tag<T>(value: Value)
+where
+    T: FromValue + std::fmt::Debug,
+{
+    let text = write(&value, VALUE_VERSION).expect("write value");
+    let error = from_text::<T>(&text).expect_err("unknown tag must fail");
+    let MessageError::Value(value_error) = error else {
+        panic!("unknown tag must be a value error");
+    };
+    assert_eq!(value_error.kind, ErrorKind::UnknownTag);
+}
+
+fn sample_accepted_result() -> CommandRecordResult {
+    CommandRecordResult {
+        status: CommandStatus::Accepted,
+        result_sequence: 12,
+        error: None,
+    }
+}
+
+fn sample_batch() -> CommitBatch {
+    CommitBatch {
+        command_id: "cmd-1".to_string(),
+        target_kind: "environment".to_string(),
+        target_id: "env-1".to_string(),
+        events: vec![sample_event(true), sample_event(false)],
+        read_model_changes: vec![
+            ReadModelChange::Put {
+                kind: "environment_setting".to_string(),
+                key: "display_name".to_string(),
+                record_text: "rkm1 1 {\"display_name\":\"Desk\"}".to_string(),
+            },
+            ReadModelChange::Delete {
+                kind: "environment_setting".to_string(),
+                key: "old".to_string(),
+            },
+        ],
+        queued_actions: vec![sample_action(true), sample_action(false)],
+    }
+}
+
 #[test]
 fn value_version_is_one() {
     assert_eq!(VALUE_VERSION, 1);
@@ -106,11 +165,7 @@ fn queued_action_request_round_trips_each_status() {
 
 #[test]
 fn command_record_result_round_trips_accepted_and_rejected() {
-    let accepted = CommandRecordResult {
-        status: CommandStatus::Accepted,
-        result_sequence: 12,
-        error: None,
-    };
+    let accepted = sample_accepted_result();
     let rejected = CommandRecordResult {
         status: CommandStatus::Rejected,
         result_sequence: 12,
@@ -122,24 +177,7 @@ fn command_record_result_round_trips_accepted_and_rejected() {
 
 #[test]
 fn commit_batch_round_trips_ordered_content() {
-    let batch = CommitBatch {
-        command_id: "cmd-1".to_string(),
-        target_kind: "environment".to_string(),
-        target_id: "env-1".to_string(),
-        events: vec![sample_event(true), sample_event(false)],
-        read_model_changes: vec![
-            ReadModelChange::Put {
-                kind: "environment_setting".to_string(),
-                key: "display_name".to_string(),
-                record_text: "rkm1 1 {\"display_name\":\"Desk\"}".to_string(),
-            },
-            ReadModelChange::Delete {
-                kind: "environment_setting".to_string(),
-                key: "old".to_string(),
-            },
-        ],
-        queued_actions: vec![sample_action(true), sample_action(false)],
-    };
+    let batch = sample_batch();
     assert_round_trip(&batch);
 }
 
@@ -157,4 +195,23 @@ fn codec_reports_errors_as_values() {
     assert!(matches!(error, MessageError::Value(_)));
     let error = from_text::<Event>("bad").expect_err("bad text");
     assert!(matches!(error, MessageError::Read(_)));
+}
+
+#[test]
+fn decode_rejects_missing_required_fields() {
+    assert_missing_field(&sample_event(true), "payload");
+    assert_missing_field(&sample_action(true), "times");
+    assert_missing_field(&sample_action(true).times, "updated_at");
+    assert_missing_field(&sample_accepted_result(), "result_sequence");
+    assert_missing_field(&sample_batch(), "queued_actions");
+}
+
+#[test]
+fn decode_rejects_unknown_variant_tags() {
+    assert_unknown_tag::<ReadModelChange>(Value::Variant {
+        tag: "upsert".to_string(),
+        value: Box::new(Value::Record(Vec::new())),
+    });
+    assert_unknown_tag::<ActionStatus>(Value::Text("paused".to_string()));
+    assert_unknown_tag::<CommandStatus>(Value::Text("pending".to_string()));
 }

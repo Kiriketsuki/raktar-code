@@ -118,12 +118,21 @@ fn rebuild_from_event_text_equals_incremental_apply() {
     apply(&mut incremental, &second.events[0]).expect("apply second event");
     event_texts.push(to_text(&second.events[0]).expect("encode second event"));
 
+    let third = decide(
+        &incremental,
+        &set_display_name("cmd-3", "evt-3", "Studio Desk"),
+    )
+    .expect("third command");
+    assert_eq!(third.events[0].stream_position, 3);
+    apply(&mut incremental, &third.events[0]).expect("apply third event");
+    event_texts.push(to_text(&third.events[0]).expect("encode third event"));
+
     let rebuilt = rebuild(&event_texts).expect("rebuild state");
     assert_eq!(rebuilt, incremental);
-    assert_eq!(rebuilt.display_name(), Some("Home Desk"));
-    assert_eq!(rebuilt.environment_stream_position(), 2);
-    assert_eq!(incremental.display_name(), Some("Home Desk"));
-    assert_eq!(incremental.environment_stream_position(), 2);
+    assert_eq!(rebuilt.display_name(), Some("Studio Desk"));
+    assert_eq!(rebuilt.environment_stream_position(), 3);
+    assert_eq!(incremental.display_name(), Some("Studio Desk"));
+    assert_eq!(incremental.environment_stream_position(), 3);
 }
 
 #[test]

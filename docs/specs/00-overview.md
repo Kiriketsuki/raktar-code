@@ -55,6 +55,7 @@ Out of scope for now:
 - Provider process. One running provider process or client connection for a configured provider.
 - Provider conversation. The provider native conversation bound to a thread.
 - Model. One model choice offered by a configured provider.
+- Quota refill. A provider allowance that a person can use to restart a limited quota window.
 - Activity item. One visible entry in a thread timeline. It covers messages, reasoning, plans, tool calls, file changes, commands and requests.
 - Request. An approval, input, secret or sign-in ask from an agent that waits for a person or client.
 - Timeline. The ordered view of activity items in a thread.
@@ -62,6 +63,7 @@ Out of scope for now:
 - Catalog. The list of projects, threads, unread counts and pins for one environment.
 - Catalog stream. The state stream of the catalog with a snapshot and ordered updates.
 - Thread update channel. The state stream of one thread with a snapshot and ordered updates.
+- Connection pass. A short lived pass that opens the socket channel.
 - Command. A client request that changes state in the server. A command id makes retries safe.
 - Event. One committed state change in the event log.
 - Projection. A read model built from events for one client view.
@@ -120,7 +122,7 @@ Each subsystem maps to one spec area. [areas.md](areas.md) gives scope, priority
 
 1. The desktop app starts a local server or connects to a configured environment.
 2. The server owns its state home, runs migrations, reads settings and opens its listener.
-3. The client authenticates and gets a short lived socket ticket.
+3. The client authenticates and gets a short lived connection pass.
 4. The client opens the socket channel and declares its capabilities.
 5. The client subscribes to the environment descriptor and the catalog stream.
 6. The server sends a catalog snapshot with a cursor, then ordered updates.
@@ -230,7 +232,7 @@ All durable state belongs to a thread, a project or an environment.
 - Attention records hold attention items for waits, decisions and person signals, milestones, milestone progress views and status cards.
 - Automation records hold timed prompts, schedules, webhook tokens, delivery records, dedupe keys, workflow state and run state.
 - Source host records hold connected source hosts, project links, review progress and guided code tour state.
-- Usage records hold usage scans, custom pricing, quota feeds, reset credits and cached summaries.
+- Usage records hold usage scans, custom pricing, quota feeds, quota refills and cached summaries.
 - Tool records hold tool endpoint grants, client registrations, tool context and invocation context.
 
 ### Files and outside stores

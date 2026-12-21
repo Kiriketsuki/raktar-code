@@ -39,7 +39,7 @@ This order lets Slice 1 start early. Slice 1 is one agent session with one provi
 | 21 | `21-conversation-context.md` | Conversation context | Medium | M | 04, 05, 07, 19 | Compaction, context handoff, fork, provider switch, merge back, context transfer and conversation rollback. |
 | 22 | `22-tool-gateway-and-secrets.md` | Tool gateway and secrets | Medium | L | 02, 04, 05, 12, 18 | Tool endpoint, outside tool clients, peer tools, agent tool config, secret store, secret asks and owner-only files. |
 | 23 | `23-scheduling-and-workflows.md` | Scheduling and workflows | Medium | L | 04, 05, 15, 18 | Timed prompts, webhooks, attention queues, status cards, milestones and milestone progress views, workflows, phases, steps, hooks and run answers. Milestone progress views show progress points to clients. |
-| 24 | `24-usage-accounting.md` | Usage accounting | Medium | M | 05, 06 | Token and cost accounting, custom pricing, quota feeds, reset credits, quota windows and the usage screen. |
+| 24 | `24-usage-accounting.md` | Usage accounting | Medium | M | 05, 06 | Token and cost accounting, custom pricing, quota feeds, quota refills, quota windows and the usage screen. |
 | 25 | `25-observability-and-policy.md` | Observability and policy | Low | M | 01, 02, 05, 15, 18 | Logs, traces, metrics, resource use, diagnostics, managed policy, background gating and sleep hold. |
 
 ## Slice 1 scope
@@ -47,13 +47,13 @@ This order lets Slice 1 start early. Slice 1 is one agent session with one provi
 Slice 1 needs these parts. Each part stays narrow. All other behavior in the area waits.
 
 - `01-environment-runtime.md`: needs one local server per state home, bootstrap token, readiness report, port scan and early crash restart. Waits for remote and WSL servers, updates, exposure modes, launcher and deep links.
-- `02-wire-protocol.md`: needs a local desktop session, socket ticket, local scopes, catalog and thread update channel streams, cursor resume and basic error tags. Waits for pairing links, device approval, proof tokens, OAuth for outside clients and remote routes.
+- `02-wire-protocol.md`: needs a local desktop session, connection pass, local scopes, catalog and thread update channel streams, cursor resume and basic error tags. Waits for pairing links, device approval, proof tokens, OAuth for outside clients and remote routes.
 - `03-durable-state.md`: needs event log, projections, repeat-safe command records and queued follow-up actions for projects, threads, runs, activity items and requests. Waits for full text search, cleanup tasks and space reports.
 - `04-orchestration-core.md`: needs create thread, send message, one run and one attempt, stop, basic queue or steer and settle on turn end. Waits for fork, subagents, companion threads, auto settle rules, queue reorder and complex follow-up actions.
 - `05-provider-engine.md`: needs one configured provider, one protocol driver, capability report, one provider process, one provider conversation, one turn, streamed activity and request answers. Waits for more providers, subagents, tool injection, checkpoints, text helpers and idle release.
 - `06-provider-readiness.md`: needs detect one local ACP agent, model list and ready check. Waits for install flows, sign-in methods, registry search, managed homes and usage probes.
 - `07-projects-workspaces.md`: needs one local project folder, create project from folder, root workspace path, path checks and a simple provider ready check in the welcome gate. Waits for worktrees, setup commands, clone, approved host commands, full import, history scan, import selection, completion marker and outside history import.
-- `08-desktop-shell-and-frame.md`: needs main window, one thread route, top bar with project and thread title, sidebar show and hide and basic send, new thread and stop shortcuts. Waits for popouts, full menus, OS notices, deep links, launcher, updates, custom interface, native bridge, command palette and keybinding editor.
+- `08-desktop-shell-and-frame.md`: needs main window, one thread route, top bar with project and thread title and sidebar show and hide. It also needs basic send, new thread and stop shortcuts. Waits for popouts, full menus, OS notices, deep links, launcher, updates, custom interface, native bridge, command palette and keybinding editor.
 - `09-sidebar-and-threads.md`: needs one environment, one project, thread list with title, status and latest activity, new thread action, basic rename and delete. Waits for multi environment badges, grouping, search, groups, settled sections, snooze, archive, undo, tool buttons and notices.
 - `10-thread-creation-and-composer.md`: needs local draft, one project, one configured provider and model chooser. It also needs basic permission mode, plain text entry, send, stop, queue while running and first send promotion. Waits for attachments, context chips, mention and slash menus, rich text, prompt parking, multi model send, images, plan mode UI and full banners.
 - `11-conversation-timeline.md`: needs thread header with title and status and a timeline of user and assistant messages and tool activity. It also needs streaming text, auto follow at bottom and one history page load. Waits for rich Markdown extras, citations, overview strip, find, command output panels, rewind, plan cards, context cards and child approvals.
@@ -94,8 +94,8 @@ These areas are out of scope for now. Each has one line only.
 
 | No. | Future spec file | Area | Priority | Size | Depends on | Scope |
 |:---|:---|:---|:---|:---|:---|:---|
-| 26 | `26-mobile-app.md` | Mobile app | Later | XL | All | Compact client for threads, chat, terminals and notices. |
-| 27 | `27-hosted-relay.md` | Hosted relay service | Later | XL | All | Hosted service that routes client traffic and webhooks across hosts. |
-| 28 | `28-browser-only-access.md` | Browser-only hosted access | Later | XL | All | Browser client with pairing and web storage and no desktop shell. |
+| 26 | `26-mobile-app.md` | Mobile app | Later | XL | 01 to 25 | Compact client for threads, chat, terminals and notices. |
+| 27 | `27-hosted-relay.md` | Hosted relay service | Later | XL | 01 to 25 | Hosted service that routes client traffic and webhooks across hosts. |
+| 28 | `28-browser-only-access.md` | Browser-only hosted access | Later | XL | 01 to 25 | Browser client with pairing and web storage and no desktop shell. |
 
-In the later table, `All` means areas 01 to 25.
+The later areas depend on every area from 01 to 25.

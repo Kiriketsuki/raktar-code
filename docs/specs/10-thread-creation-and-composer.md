@@ -72,14 +72,14 @@ It adds these local terms.
 - B7. Each model entry shows its name. The app picks the model with the default flag first and the first model otherwise.
 - B8. Choosing a model stores the draft model choice. The first send uses that model.
 - B9. A started thread keeps its provider and model. Slice 1 changes no model in an existing thread.
-- B10. When no enabled provider is available, the composer shows a provider settings control and disables send. The control opens the providers page of area 15.
+- B10. When no enabled provider is available, the composer shows a provider settings control and disables send. A setup-capable provider lets the control open the providers page of area 15. Otherwise the control stays disabled.
 - B11. A provider record update changes the model list in the chooser.
 
 ### Permission mode
 
 - B12. The permission mode control offers four values in order of increasing freedom: Ask first, Accept edits, Routine actions and Unrestricted.
 - B13. In Slice 1, the app starts each draft in the Unrestricted permission mode.
-- B14. Ask first asks before commands and file changes. Accept edits allows workspace file changes and asks before other actions. Routine actions and Unrestricted need no approval request unless a policy denies it.
+- B14. Ask first asks before commands and file changes. Accept edits allows workspace file changes and asks before other actions. Under Routine actions, supported providers approve routine actions and other providers still ask. Unrestricted allows commands and edits without prompts unless an ask rule or provider check asks.
 - B15. A change in a draft stores the draft permission mode. A change in a thread applies to the next send through area 04.
 
 ### Plain text entry and send
@@ -90,10 +90,10 @@ It adds these local terms.
 - B19. With no in-flight run, send sends one message with automatic choice through area 04.
 - B20. Send needs an enabled provider and a ready local connection. A draft send also needs an available project.
 - B21. The app clears the composer text after a send starts.
-- B22. While a thread has an in-flight run, send uses the queue choice through area 04. The message waits as a queued run.
+- B22. While a thread has an in-flight run, send uses the steer choice through area 04. Area 04 B16 and B22 own the steer and queue fallback rules.
 - B23. Queued messages show above the composer with the queued count. Area 13 owns edit and remove of a queued message.
 - B24. Text over 120,000 characters shows a notice with the excess count and sends nothing.
-- B25. When a send fails before server acceptance, the app puts the text back after text typed since.
+- B25. When a send fails before server acceptance, an empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
 
 ### Stop
 
@@ -106,7 +106,7 @@ It adds these local terms.
 - B29. The thread title comes from the first message text. The app collapses white space and cuts longer text to up to 50 characters and three dots.
 - B30. The app moves to the new thread route without remounting the composer.
 - B31. First send moves the draft to Promoting. The app removes the saved record when the thread shows the message or a run.
-- B32. On a first send failure before server ownership, the draft returns to Saved with its text and choices.
+- B32. On a first send failure before server ownership, the draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
 
 ## States and transitions
 
@@ -128,7 +128,7 @@ Composer action states:
 
 - Disabled. No nonblank text and no in-flight run, or a send blocker holds.
 - Send. Nonblank text with no in-flight run.
-- Queue. Nonblank text with an in-flight run.
+- Steer. Nonblank text with an in-flight run.
 - Stop. No nonblank text with an in-flight run.
 
 Allowed transitions:
@@ -136,11 +136,11 @@ Allowed transitions:
 - Disabled to Send when nonblank text appears with no in-flight run.
 - Send to Stop when a send starts a run and clears the text.
 - Send to Disabled when the text becomes blank or a send blocker appears.
-- Stop to Queue when nonblank text appears during the run.
-- Queue to Stop when the text becomes blank during the run.
+- Stop to Steer when nonblank text appears during the run.
+- Steer to Stop when the text becomes blank during the run.
 - Stop to Disabled when the run ends with blank text.
-- Stop or Queue to Send when the run ends with nonblank text.
-- Send and Queue to Disabled when no enabled provider or ready local connection is present. Stop stays while a run is in flight.
+- Stop or Steer to Send when the run ends with nonblank text.
+- Send and Steer to Disabled when no enabled provider or ready local connection is present. Stop stays while a run is in flight.
 
 ## Data
 
@@ -160,7 +160,7 @@ The chooser reads model entry Id, Name and Default flag from area 06. The send c
 This area adds no server message and no wire field. The desktop app uses these commands of other areas. Raktar Code names their fields.
 
 - Create thread command. Client to server on first send. Content: fields of area 04 B2, with the draft project, title, configured provider, model, permission mode, Normal work style and first message. Reply: thread id, thread projection, repeat flag and commit cursor.
-- Send message command. Client to server on send in a thread. Content: fields of area 04 B7. The app sends automatic choice with no in-flight run and queue choice with an in-flight run. Reply: commit cursor.
+- Send message command. Client to server on send in a thread. Content: fields of area 04 B7. The app sends automatic choice with no in-flight run and steer choice with an in-flight run. Reply: commit cursor.
 - Stop thread command. Client to server on Stop. Content: thread id. Reply: commit cursor.
 - Saved draft read and write. App to client storage. Content: one Saved draft record. Reply: stored value or nothing. Fields belong to area 14.
 - Provider record read and update. Client to server and server to client under area 06. Content: provider records with model lists.
@@ -171,11 +171,11 @@ This area adds no server message and no wire field. The desktop app uses these c
 - E1. Text is empty or only white space with no in-flight run. Send is disabled and text stays in the composer.
 - E2. The person presses the send shortcut with no nonblank text. The composer sends nothing and keeps the text.
 - E3. Text is over 120,000 characters. The composer shows the excess count and sends nothing. The text stays in the composer.
-- E4. No enabled provider is available. Send is disabled and the provider settings control shows. The app creates no thread or message.
+- E4. No enabled provider is available. Send is disabled and the provider settings control shows. With a setup-capable provider, the control opens the providers page. Otherwise it stays disabled and states that no provider is available. The app creates no thread or message.
 - E5. The draft project is missing or unavailable. Send shows a notice and sends nothing. The draft stays.
 - E6. A draft route names an unknown draft id. The app returns to the home route and replaces history.
-- E7. The first send fails before the server owns the message. The draft returns to Saved with its text and choices.
-- E8. A send in a thread fails before the server accepts it. The app puts the text back in the composer after text typed since.
+- E7. The first send fails before server ownership. The draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
+- E8. A send in a thread fails before the server accepts it. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
 - E9. The local connection is not ready. The composer shows the connection banner of area 14 and blocks send. The draft text stays.
 - E10. The model list has no default flag. The app uses the first model entry.
 - E11. The agent lists no model. The provider record holds one default model entry. The chooser shows that entry.
@@ -189,9 +189,9 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A1. (B1, B2, B3, B4, B5, E6) Open a new draft, reload and open an unknown draft id. Check project, draft title, draft heading, saved fields, restored draft and home return.
 - A2. (B8, B28, B29, B30, B31, B32, E7, E15) Send a first message with long text and make the next send fail. Check create command fields, title cut, route move, kept composer, Promoting state, draft removal and Saved state.
 - A3. (B6, B7, B8, B9, B11, E10, E11) Open the chooser with models, no default flag and one default entry. Choose a model and send. Check provider name and status, model names, default pick, stored choice, sent model, fixed model and live list update.
-- A4. (B10, E4) Remove every enabled provider. Check the onboarding control and disabled send.
+- A4. (B10, E4) Remove every enabled provider. Check the provider settings control with and without a setup-capable provider and check disabled send.
 - A5. (B12, B13, B14, B15, E14) Read the four permission modes, order, default and approval effects. Change the mode in a draft, in a thread and during a run. Check stored choice, next send and active run.
-- A6. (B16, B17, B18, B19, B20, B21, B22, B23, B24, B25, E1, E2, E3, E5, E8, E9) Type plain text and use the send shortcut. Try blank text, over-limit text, missing project, no connection and a failed send. Send while idle and while a run is active. Check plain text, message choice, cleared composer, queue rows, notice, restored text and blocks.
+- A6. (B16, B17, B18, B19, B20, B21, B22, B23, B24, B25, E1, E2, E3, E5, E8, E9) Type plain text and use the send shortcut. Try blank text, over-limit text, missing project, no connection and failed sends with empty and filled composer. Send while idle and while a run is active. Check plain text, automatic and steer choice, cleared composer, queue rows, copy notice, restored text and blocks.
 - A7. (B26, B27, E12, E13) Use Stop with empty and with filled composer during a run. Check the composer Stop, Stop command, pending state, repeat guard, ten second notice and Stop with no run.
 - A8. (B31, B32, E7) Wait for the thread to show the message or a run. Check draft removal. Force a first send failure and check Saved.
 
@@ -199,4 +199,4 @@ This area adds no server message and no wire field. The desktop app uses these c
 
 - Q1. Does Slice 1 include the default permission mode setting? Owner lane: spec, areas 10 and 15. Blocking requirement: B13. Current default: Unrestricted, the baseline default. Status: open.
 - Q2. Which area owns the command that sets a thread permission mode? Owner lane: spec, area 04. Blocking requirement: B15. Current default: the new mode applies on the next send. Status: open.
-- Q3. Does a send during a run use the queue choice or the baseline steer intent? Owner lane: spec, areas 10 and 04. Blocking requirement: B22. Current default: queue choice. Status: open.
+- Q3. Should Slice 1 keep the baseline steer intent during a run? Owner lane: spec, areas 10 and 04. Blocking requirement: B22. Current default: steer. Status: open.

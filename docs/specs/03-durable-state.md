@@ -91,7 +91,7 @@ Repeat-safe commands:
 - B19. A command id that belongs to another thread or project fails with a conflict error and changes nothing.
 - B32. A repeat of a command that starts queued work can start the next queued run and write new events or actions.
 - B33. A repeat of a project command returns its command record and result sequence with no stored events.
-- B37. A refusal that depends on current state records no rejection. A retry with the same command id evaluates again.
+- B37. Mode limits, policy limits and steers blocked by a pending question record no rejection. Other refusals record a rejection for repeats.
 
 Queued follow-up actions:
 
@@ -105,7 +105,7 @@ Queued follow-up actions:
 - B27. After five failed attempts, an ordinary action becomes failed with its last error. Later actions then proceed.
 - B28. A cancellation marks a pending or running action cancelled with a reason. The server never runs it later.
 - B29. After the server process ends, startup recovery returns repeatable running actions to pending.
-- B30. Startup recovery cancels pending and running actions of the old process.
+- B30. Startup recovery cancels pending and running process-bound actions of the old process.
 - B31. An action kind that the build cannot read becomes failed with an error and blocks no later action.
 - B36. An action that starts or restarts a run retries past five attempts until the run start finishes or fails.
 
@@ -267,7 +267,7 @@ This area uses no outside tool or outside protocol.
 - A10. (B22, B23) Queue two actions for one thread and then a stop action during a pending steer. Confirm the order and stop exception.
 - A11. (B24, B25, B26, B27, B36, E8, E11) Make an ordinary action fail twice, then five times. Confirm the claim, owner check, growing delay, fifth failure and next action. Confirm a starting-run action retries past five attempts.
 - A12. (B28) Cancel a pending action and a running action. Confirm both become cancelled with the reason.
-- A13. (B29, B30, E9) End the server process with a repeatable action and a process-bound action running. Queue one more process-bound action. Restart and confirm all three.
+- A13. (B29, B30, E9) Queue one pending process-bound action. End the server process with a repeatable action and a process-bound action running. Restart and confirm all three.
 - A14. (B31, E10) Store an unknown action kind. Confirm it becomes failed and the next action runs.
 - A15. (E12) Store an event with an unknown type. Confirm a client read skips it and an internal read fails.
 - A16. (B32, B33) Repeat a command that starts queued work and confirm the queued run starts. Repeat a project command and confirm no stored events.

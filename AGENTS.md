@@ -42,6 +42,15 @@ cargo test --workspace
 
 [docs/toolchain.md](docs/toolchain.md) describes the toolchain and the host setup. On a Windows host with a GNU default, run `rustup override set 1.100.1-x86_64-pc-windows-msvc` once in each new worktree. Many jobs share the development host, so keep parallel build jobs low.
 
+## Code style
+
+- Prefer values that do not change. A function returns a new value in place of a change to its input.
+- Keep a function under 50 lines and a file under 800 lines. Give each file one purpose.
+- Handle each error where it occurs. Never drop an error.
+- Check each input at the boundary of the system.
+- Use a named constant in place of a bare value.
+- Write a comment only to give the reason for the code.
+
 ## Writing
 
 - Write issues, pull requests, commits and docs in short plain sentences. Use 25 words or fewer in a sentence.

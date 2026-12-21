@@ -1,0 +1,32 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+//! Raktar Code environment server.
+//!
+//! This crate owns startup for one server process and one state home.
+//! Every failure is returned as a value.
+
+pub mod error;
+pub mod identity;
+pub mod launch;
+mod lock;
+mod logging;
+pub mod owner;
+pub mod profile;
+pub mod readiness;
+pub mod runtime;
+mod startup;
+pub mod state_home;
+pub mod token;
+
+pub use startup::run;
+
+/// Protocol version of the local wire protocol.
+pub const PROTOCOL_VERSION: u32 = 1;

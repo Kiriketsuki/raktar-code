@@ -1,0 +1,140 @@
+mod common;
+
+use std::fs;
+
+use common::{
+    QUIET_WAIT, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, parse_logs,
+    spawn_ready, spawn_server, state_home_contains, unique_name,
+};
+use raktar_messages::{VALUE_VERSION, Value, write};
+use raktar_server::profile::build_environment_profile;
+use raktar_server::state_home;
+use raktar_store::{CommandStatus, CommitRequest, ReadModelChange, Store, TargetKind};
+
+#[test]
+fn a12_launch_secrets_never_appear_in_output_or_profile() {
+    let home = TempHome::new("a12");
+    let port = free_loopback_port("127.0.0.1");
+    let secret = unique_name("SUPER-SECRET-VALUE");
+    let token = derive_token(&secret);
+    let message = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
+    let process = spawn_server(Some(&message), &[]);
+    let readiness = process
+        .wait_for_stdout_line(WAIT_TIMEOUT)
+        .expect("readiness report");
+    common::assert_ready_line(&readiness);
+    let ready_log = process.wait_for_stderr_line("server_ready", WAIT_TIMEOUT);
+    assert!(!readiness.contains(&secret));
+    assert!(!readiness.contains(&token));
+
+    let profile = build_environment_profile(&home.path).expect("build profile");
+    let profile_json = serde_json::to_string(&profile).expect("serialize profile");
+    assert_eq!(
+        profile.environment_identity,
+        common::read_identity(&home.path)
+    );
+    assert!(!profile.display_name.is_empty());
+    assert_eq!(profile.platform.os, std::env::consts::OS);
+    assert_eq!(profile.platform.architecture, std::env::consts::ARCH);
+    assert_eq!(profile.server_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(profile.protocol_version, 1);
+    assert_eq!(profile.migration_head, Some(2));
+    assert!(!profile_json.contains(&secret));
+    assert!(!profile_json.contains(&token));
+
+    let output = process.finish();
+    assert!(!state_home_contains(&home.path, &secret));
+    assert!(!state_home_contains(&home.path, &token));
+    assert!(
+        output.stdout.is_empty(),
+        "extra stdout: {:?}",
+        output.stdout
+    );
+    let mut stderr_lines = vec![ready_log];
+    stderr_lines.extend(output.stderr);
+    for line in &stderr_lines {
+        assert!(!line.contains(&secret), "secret in stderr: {line}");
+        assert!(!line.contains(&token), "token in stderr: {line}");
+    }
+    let logs = parse_logs(&stderr_lines);
+    for log in &logs {
+        assert!(log.get("timestamp").is_some(), "missing timestamp: {log}");
+        assert!(log.get("level").is_some(), "missing level: {log}");
+        assert_eq!(log["component"], "server");
+        assert!(log.get("event").is_some(), "missing event: {log}");
+        assert!(
+            log.get("environment_identity").is_some(),
+            "missing identity: {log}"
+        );
+    }
+}
+
+#[test]
+fn a14_readiness_report_is_one_line_on_stdout() {
+    let home = TempHome::new("a14");
+    let port = free_loopback_port("127.0.0.1");
+    let mut process = spawn_ready(&home.path, "127.0.0.1", port);
+    assert!(process.is_running());
+    let extra = process.wait_for_stdout_line(QUIET_WAIT);
+    assert!(extra.is_err(), "unexpected extra stdout line: {extra:?}");
+    let output = process.finish();
+    assert!(
+        output.stdout.is_empty(),
+        "extra stdout: {:?}",
+        output.stdout
+    );
+    assert!(output.exit_code.is_some());
+}
+
+#[test]
+fn profile_reflects_current_settings_each_read() {
+    let home = TempHome::new("profile");
+    let identity = raktar_server::identity::load_or_create_environment_identity(&home.path)
+        .expect("create identity");
+    let db_path = state_home::database_path(&home.path);
+    {
+        let mut store = Store::open(&db_path).expect("open store");
+        let first = build_environment_profile(&home.path).expect("first profile");
+        assert_eq!(first.environment_identity, identity);
+        assert_eq!(first.migration_head, Some(2));
+        assert_ne!(first.display_name, "First name");
+        set_display_name(&mut store, "cmd-1", "First name");
+        let second = build_environment_profile(&home.path).expect("second profile");
+        assert_eq!(second.display_name, "First name");
+        set_display_name(&mut store, "cmd-2", "Second name");
+        let third = build_environment_profile(&home.path).expect("third profile");
+        assert_eq!(third.display_name, "Second name");
+    }
+    fs::remove_file(&db_path).expect("remove database");
+    fs::create_dir(&db_path).expect("block database path");
+    let unreadable = build_environment_profile(&home.path).expect("profile without database");
+    assert_eq!(unreadable.migration_head, None);
+    assert_eq!(unreadable.environment_identity, identity);
+    assert!(!unreadable.display_name.is_empty());
+}
+
+fn set_display_name(store: &mut Store, command_id: &str, display_name: &str) {
+    let payload = Value::Record(vec![(
+        "display_name".to_string(),
+        Value::Text(display_name.to_string()),
+    )]);
+    let record_text = write(&payload, VALUE_VERSION).expect("encode display name");
+    let request = CommitRequest {
+        command_id: command_id.to_string(),
+        target_kind: TargetKind::Project,
+        target: "environment".to_string(),
+        target_stream: "environment".to_string(),
+        command_name: "environment.set_display_name".to_string(),
+        accepted_at: 1,
+        status: CommandStatus::Accepted,
+        error: None,
+        reply_text: None,
+        events: Vec::new(),
+        read_model_changes: vec![ReadModelChange::Put {
+            kind: raktar_core::ENVIRONMENT_SETTING_KIND.to_string(),
+            key: raktar_core::DISPLAY_NAME_KEY.to_string(),
+            record_text,
+        }],
+    };
+    store.commit(request).expect("commit display name");
+}

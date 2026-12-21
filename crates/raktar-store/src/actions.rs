@@ -72,9 +72,10 @@ struct RawActionRecord {
 pub(crate) fn insert_actions(
     transaction: &Transaction<'_>,
     actions: &[ActionRecord],
-) -> Result<(), StoreError> {
+) -> Result<Vec<ActionRecord>, StoreError> {
+    let mut inserted = Vec::new();
     if actions.is_empty() {
-        return Ok(());
+        return Ok(inserted);
     }
     let mut insert = transaction
         .prepare(
@@ -82,7 +83,7 @@ pub(crate) fn insert_actions(
         )
         .map_err(StoreError::from_rusqlite)?;
     for action in actions {
-        insert
+        let changed = insert
             .execute(params![
                 &action.action_id,
                 &action.command_id,
@@ -99,8 +100,11 @@ pub(crate) fn insert_actions(
                 &action.last_error,
             ])
             .map_err(StoreError::from_rusqlite)?;
+        if changed > 0 {
+            inserted.push(action.clone());
+        }
     }
-    Ok(())
+    Ok(inserted)
 }
 
 pub(crate) fn load_action(

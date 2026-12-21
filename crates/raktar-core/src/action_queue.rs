@@ -149,6 +149,7 @@ pub fn next_eligible_action(
     if thread_busy(&state, thread_id) {
         return (state, None);
     }
+    // A pending stop holds ready later actions until its retry delay ends, per spec B22 and B23.
     let candidate = first_pending(&state, thread_id, Some(&state.kinds))
         .or_else(|| first_pending(&state, thread_id, None));
     let next = match candidate {
@@ -285,6 +286,7 @@ pub fn record_failure(
         return (state, Err(action_not_found(action_id)));
     };
     let exact_attempt = action.attempt_count >= MAX_ACTION_ATTEMPTS;
+    // The final failure case of spec 03 B36 waits for spec 03 Q1.
     let retries_forever = state.kinds.is_start_run(&action.kind);
     let terminal_failure = exact_attempt && !retries_forever;
     let available_at_ms = if terminal_failure {

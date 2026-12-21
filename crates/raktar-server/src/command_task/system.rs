@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use raktar_core::DecisionState;
-use raktar_store::{Store, TargetKind};
+use raktar_store::{ActionRecord, CommitResult, Store, TargetKind};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -40,6 +40,12 @@ pub(super) enum CommandMessage {
     FollowUpResult {
         result: FollowUpResult,
         reply: oneshot::Sender<()>,
+    },
+    CommitTestActions {
+        command_id: String,
+        thread_id: String,
+        actions: Vec<ActionRecord>,
+        reply: oneshot::Sender<Result<CommitResult, CommandError>>,
     },
 }
 
@@ -213,6 +219,25 @@ impl CommandHandle {
             .await
             .map_err(|_| CommandError::TaskClosed)?;
         reply_rx.await.map_err(|_| CommandError::TaskClosed)
+    }
+
+    pub async fn commit_test_action_batch(
+        &self,
+        command_id: &str,
+        thread_id: &str,
+        actions: Vec<ActionRecord>,
+    ) -> Result<CommitResult, CommandError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::CommitTestActions {
+                command_id: command_id.to_string(),
+                thread_id: thread_id.to_string(),
+                actions,
+                reply,
+            })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {

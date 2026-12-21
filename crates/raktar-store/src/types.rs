@@ -136,6 +136,7 @@ pub struct CommitResult {
     pub result_sequence: i64,
     pub events: Vec<StoredEvent>,
     pub repeat: bool,
+    pub queued_actions: Vec<crate::ActionRecord>,
 }
 /// Filter for an event range read. `start` is exclusive and `end` is inclusive.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

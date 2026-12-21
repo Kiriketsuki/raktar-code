@@ -1,7 +1,7 @@
 use raktar_core::{
     Command as CoreCommand, CoreError, Decision, DecisionState, SetDisplayName, decide, rebuild,
 };
-use raktar_store::{EventFilter, Store};
+use raktar_store::{ActionRecord, CommitResult, EventFilter, Store};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -12,8 +12,9 @@ use super::commit::{commit_decision, rejection_for_core, submit_rejection};
 use super::system::{CommandContext, CommandMessage};
 use super::types::{
     CommandError, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError,
+    CommandTaskError, FollowUpOutcome, FollowUpResult,
 };
+use super::{FOLLOW_UP_FAILED_TAG, FOLLOW_UP_UNREADABLE_TAG};
 
 pub(super) fn rebuild_decision_state(store: &Store) -> Result<DecisionState, CommandSystemError> {
     let stored_events = store
@@ -75,49 +76,91 @@ async fn process_message(
 ) -> Result<DecisionState, CommandTaskError> {
     match message {
         CommandMessage::Submit { request, reply } => {
-            let (next_state, result) = handle_submit(state, context, request).await?;
-            if reply.send(result).is_err() {
-                // The requester may have dropped its reply channel before the reply.
-                tracing::debug!(
-                    component = COMPONENT,
-                    event = "command_reply_dropped",
-                    message = "reply receiver dropped"
-                );
-            }
-            Ok(next_state)
+            handle_submit_message(state, context, request, reply).await
         }
         CommandMessage::FollowUpResult { result, reply } => {
-            tracing::debug!(
-                component = COMPONENT,
-                event = "follow_up_result_received",
-                action_id = result.action_id.as_str(),
-                thread_id = result.thread_id.as_str(),
-                action_kind = result.kind.as_str(),
-                outcome = follow_up_outcome_tag(&result.outcome),
-                message = "follow-up result accepted as a command input"
-            );
-            if reply.send(()).is_err() {
-                tracing::debug!(
-                    component = COMPONENT,
-                    event = "follow_up_result_reply_dropped",
-                    message = "follow-up result reply receiver dropped"
-                );
-            }
+            Ok(handle_follow_up_result(state, result, reply))
+        }
+        CommandMessage::CommitTestActions {
+            command_id,
+            thread_id,
+            actions,
+            reply,
+        } => {
+            handle_test_action_commit(context, command_id, thread_id, actions, reply).await;
             Ok(state)
         }
-        CommandMessage::DecisionState { reply } => {
-            let snapshot = state.clone();
-            if reply.send(snapshot).is_err() {
-                // The requester may have dropped its reply channel before the snapshot.
-                tracing::debug!(
-                    component = COMPONENT,
-                    event = "state_reply_dropped",
-                    message = "reply receiver dropped"
-                );
-            }
-            Ok(state)
-        }
+        CommandMessage::DecisionState { reply } => Ok(handle_decision_state(state, reply)),
     }
+}
+
+async fn handle_submit_message(
+    state: DecisionState,
+    context: &CommandContext,
+    request: CommandRequest,
+    reply: oneshot::Sender<Result<CommandReply, CommandError>>,
+) -> Result<DecisionState, CommandTaskError> {
+    let (next_state, result) = handle_submit(state, context, request).await?;
+    if reply.send(result).is_err() {
+        // The requester may have dropped its reply channel before the reply.
+        tracing::debug!(
+            component = COMPONENT,
+            event = "command_reply_dropped",
+            message = "reply receiver dropped"
+        );
+    }
+    Ok(next_state)
+}
+
+fn handle_follow_up_result(
+    state: DecisionState,
+    result: FollowUpResult,
+    reply: oneshot::Sender<()>,
+) -> DecisionState {
+    // Domain handling for follow-up results arrives in build step 4.
+    log_follow_up_result(&result);
+    if reply.send(()).is_err() {
+        tracing::debug!(
+            component = COMPONENT,
+            event = "follow_up_result_reply_dropped",
+            message = "follow-up result reply receiver dropped"
+        );
+    }
+    state
+}
+
+async fn handle_test_action_commit(
+    context: &CommandContext,
+    command_id: String,
+    thread_id: String,
+    actions: Vec<ActionRecord>,
+    reply: oneshot::Sender<Result<CommitResult, CommandError>>,
+) {
+    let result =
+        super::commit::commit_test_action_batch(context, command_id, thread_id, actions).await;
+    if reply.send(result).is_err() {
+        tracing::debug!(
+            component = COMPONENT,
+            event = "test_action_commit_reply_dropped",
+            message = "test action commit reply receiver dropped"
+        );
+    }
+}
+
+fn handle_decision_state(
+    state: DecisionState,
+    reply: oneshot::Sender<DecisionState>,
+) -> DecisionState {
+    let snapshot = state.clone();
+    if reply.send(snapshot).is_err() {
+        // The requester may have dropped its reply channel before the snapshot.
+        tracing::debug!(
+            component = COMPONENT,
+            event = "state_reply_dropped",
+            message = "reply receiver dropped"
+        );
+    }
+    state
 }
 
 async fn handle_submit(
@@ -140,12 +183,42 @@ async fn handle_submit(
     }
 }
 
-fn follow_up_outcome_tag(outcome: &super::types::FollowUpOutcome) -> &'static str {
+fn log_follow_up_result(result: &FollowUpResult) {
+    match &result.outcome {
+        FollowUpOutcome::Failed(_) => tracing::warn!(
+            component = COMPONENT,
+            event = "follow_up_result_failed",
+            action_id = result.action_id.as_str(),
+            action_kind = result.kind.as_str(),
+            error_tag = FOLLOW_UP_FAILED_TAG,
+            message = "follow-up action failed"
+        ),
+        FollowUpOutcome::Unreadable(_) => tracing::warn!(
+            component = COMPONENT,
+            event = "follow_up_result_unreadable",
+            action_id = result.action_id.as_str(),
+            action_kind = result.kind.as_str(),
+            error_tag = FOLLOW_UP_UNREADABLE_TAG,
+            message = "follow-up action kind is not readable"
+        ),
+        other => tracing::debug!(
+            component = COMPONENT,
+            event = "follow_up_result_received",
+            action_id = result.action_id.as_str(),
+            thread_id = result.thread_id.as_str(),
+            action_kind = result.kind.as_str(),
+            outcome = follow_up_outcome_tag(other),
+            message = "follow-up result accepted as a command input"
+        ),
+    }
+}
+
+fn follow_up_outcome_tag(outcome: &FollowUpOutcome) -> &'static str {
     match outcome {
-        super::types::FollowUpOutcome::Succeeded => "succeeded",
-        super::types::FollowUpOutcome::Failed(_) => "failed",
-        super::types::FollowUpOutcome::Cancelled(_) => "cancelled",
-        super::types::FollowUpOutcome::Unreadable(_) => "unreadable",
+        FollowUpOutcome::Succeeded => "succeeded",
+        FollowUpOutcome::Failed(_) => "failed",
+        FollowUpOutcome::Cancelled(_) => "cancelled",
+        FollowUpOutcome::Unreadable(_) => "unreadable",
     }
 }
 

@@ -90,7 +90,7 @@ impl Store {
         let result_sequence = resolve_result_sequence(&transaction, &request, &stored_events)?;
         insert_command_record(&transaction, &request, result_sequence)?;
         apply_read_model_changes(&transaction, &request.read_model_changes)?;
-        actions::insert_actions(&transaction, &request.queued_actions)?;
+        let queued_actions = actions::insert_actions(&transaction, &request.queued_actions)?;
         advance_projection_position(&transaction, request.target_kind, &stored_events)?;
         let command_record = build_command_record(&request, result_sequence);
         transaction.commit().map_err(StoreError::from_rusqlite)?;
@@ -100,6 +100,7 @@ impl Store {
             result_sequence,
             events,
             repeat: false,
+            queued_actions,
         })
     }
     /// Read one stored command record.
@@ -249,6 +250,7 @@ fn repeat_or_conflict(
         result_sequence,
         events,
         repeat: true,
+        queued_actions: Vec::new(),
     })
 }
 

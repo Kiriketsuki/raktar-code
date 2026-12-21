@@ -72,21 +72,39 @@ fn a9_b20_b21_enqueue_keeps_fields_and_ignores_duplicate_id() {
 
 #[test]
 fn a10_b22_next_eligible_action_waits_for_running_action() {
+    let mut other = action("a3", ORDINARY_KIND, NOW);
+    other.thread_id = OTHER_THREAD.to_string();
     let state = queue(vec![
         action("a1", ORDINARY_KIND, NOW),
         action("a2", ORDINARY_KIND, NOW + 1),
+        other,
     ]);
     let state = claim_ok(state, "a1", WORKER, NOW + 2);
     let (state, next) = next_eligible_action(state, THREAD, NOW + 3);
     assert_eq!(next, None);
-    let (state, next) = next_eligible_action(state.clone(), OTHER_THREAD, NOW + 3);
-    assert_eq!(next, None);
-    assert_eq!(state.actions().len(), 2);
+    let (other_state, next) = next_eligible_action(state.clone(), OTHER_THREAD, NOW + 3);
+    assert_eq!(next.expect("other thread eligible").action_id, "a3");
+    let (other_state, next) = next_eligible_action(other_state, OTHER_THREAD, NOW + 4);
+    assert_eq!(next.expect("other thread still eligible").action_id, "a3");
+    assert_eq!(other_state, state);
+    assert_eq!(state.actions().len(), 3);
 
     let (done, result) = record_success(state.clone(), "a1", WORKER, NOW + 5);
     result.expect("success");
     let (_done, next) = next_eligible_action(done, THREAD, NOW + 5);
     assert_eq!(next.expect("next action").action_id, "a2");
+}
+
+#[test]
+fn a10_b23_delayed_stop_holds_back_ready_steer() {
+    let state = queue(vec![
+        action("steer", STEER_KIND, NOW),
+        action("stop", STOP_KIND, NOW + 100),
+    ]);
+    let (state, next) = next_eligible_action(state, THREAD, NOW + 1);
+    assert_eq!(next, None);
+    let (_state, next) = next_eligible_action(state, THREAD, NOW + 100);
+    assert_eq!(next.expect("stop after delay").action_id, "stop");
 }
 
 #[test]

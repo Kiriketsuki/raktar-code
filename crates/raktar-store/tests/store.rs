@@ -625,11 +625,13 @@ fn a9_queued_action_dedupe_and_fields_survive_restart() {
         let mut first = cmd("cmd-1", TargetKind::Thread, "t1");
         first.events = vec![ev("e1", "t1", 1, "created", "one")];
         first.queued_actions = vec![original.clone()];
-        store.commit(first).expect("queue action");
+        let queued = store.commit(first).expect("queue action");
+        assert_eq!(queued.queued_actions.len(), 1);
         let duplicate = queued_action("act-1", "cmd-2", "t1", "test.other");
         let mut second = cmd("cmd-2", TargetKind::Thread, "t1");
         second.queued_actions = vec![duplicate];
-        store.commit(second).expect("duplicate action");
+        let ignored = store.commit(second).expect("duplicate action");
+        assert!(ignored.queued_actions.is_empty());
         assert_eq!(store.actions().expect("actions").len(), 1);
         let mut changed = original.clone();
         changed.status = ActionStatus::Running;

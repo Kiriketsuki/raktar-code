@@ -21,6 +21,7 @@ use raktar_store::{ActionRecord, ActionStatus, CommandStatus, CommitRequest, Sto
 use tokio::sync::Notify;
 
 static NEXT_COMMAND: AtomicU64 = AtomicU64::new(0);
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 struct TestClock {
     millis: AtomicI64,
@@ -249,7 +250,7 @@ where
         if tokio::time::Instant::now() >= deadline {
             panic!("timed out waiting for action {action_id}");
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
@@ -328,6 +329,34 @@ async fn a9_duplicate_action_id_is_ignored_and_fields_survive_restart() {
         assert_eq!(rows[0], original);
         system.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn a9_committed_batch_after_startup_is_claimed_and_completed() {
+    let home = TempHome::new("actions-after-startup");
+    let executor = RecordingExecutor::new();
+    let mut system = start_system(
+        &home,
+        TestClock::new(2_000),
+        executor.clone(),
+        "worker-after-startup",
+    );
+    let handle = system.handle();
+    let action = action_row("late", "cmd-late", "t1", TEST_SUCCEED_KIND, 1_000, 1_000);
+    let result = tokio::time::timeout(
+        WAIT_TIMEOUT,
+        handle.commit_test_action_batch("cmd-late", "t1", vec![action]),
+    )
+    .await
+    .expect("commit timeout")
+    .expect("commit batch");
+    assert_eq!(result.queued_actions.len(), 1);
+    let store = read_store(&home);
+    let row = wait_action(&store, "late", |row| row.status == ActionStatus::Succeeded).await;
+    assert_eq!(row.attempt_count, 1);
+    assert_eq!(row.completed_at, Some(2_000));
+    assert_eq!(executor.records(), vec!["late".to_string()]);
+    system.shutdown().await;
 }
 
 #[tokio::test]

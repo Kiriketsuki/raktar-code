@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use raktar_core::{
-    ActionQueue, ActionQueueError, QueueKinds, QueuedAction, cancel_action, claim,
+    ActionQueue, ActionQueueError, QueueKinds, QueuedAction, cancel_action, claim, enqueue,
     fail_unknown_kind, next_eligible_action, record_failure, record_success, startup_recovery,
 };
 use raktar_messages::{MessageError, VALUE_VERSION, read, write};
@@ -99,7 +99,9 @@ fn queue_error_tag(error: &ActionQueueError) -> &'static str {
 }
 
 enum FollowUpControl {
+    // Wake rechecks the queue after an injected test clock moves.
     Wake,
+    CommittedActions { actions: Vec<ActionRecord> },
     Cancel { action_id: String, reason: String },
 }
 
@@ -112,6 +114,15 @@ impl FollowUpHandle {
     pub fn wake(&self) -> Result<(), FollowUpTaskError> {
         self.control
             .send(FollowUpControl::Wake)
+            .map_err(|_| FollowUpTaskError::Closed)
+    }
+
+    pub fn enqueue_actions(&self, actions: Vec<ActionRecord>) -> Result<(), FollowUpTaskError> {
+        if actions.is_empty() {
+            return Ok(());
+        }
+        self.control
+            .send(FollowUpControl::CommittedActions { actions })
             .map_err(|_| FollowUpTaskError::Closed)
     }
 
@@ -226,7 +237,9 @@ async fn run_follow_up(
     loop {
         queue = drain_control(queue, &mut control, &store, &command, &config).await?;
         let now = config.clock.now().map_err(FollowUpTaskError::Clock)?;
-        match select_eligible(&queue, now.unix_millis) {
+        let (next_queue, candidate) = select_eligible(queue, now.unix_millis);
+        queue = next_queue;
+        match candidate {
             Some(action) => {
                 queue = process_action(
                     queue,
@@ -242,12 +255,7 @@ async fn run_follow_up(
             None => {
                 let wait_ms = next_wait_ms(&queue, now.unix_millis);
                 tokio::select! {
-                    result = &mut shutdown => {
-                        if result.is_err() {
-                            log_shutdown_sender_dropped();
-                        }
-                        return Ok(());
-                    }
+                    result = &mut shutdown => return finish_on_shutdown(result),
                     message = control.recv() => {
                         let Some(message) = message else { return Ok(()); };
                         let current = config.clock.now().map_err(FollowUpTaskError::Clock)?.unix_millis;
@@ -260,6 +268,15 @@ async fn run_follow_up(
             }
         }
     }
+}
+
+fn finish_on_shutdown(
+    result: Result<(), oneshot::error::RecvError>,
+) -> Result<(), FollowUpTaskError> {
+    if result.is_err() {
+        log_shutdown_sender_dropped();
+    }
+    Ok(())
 }
 
 async fn drain_control(
@@ -401,6 +418,14 @@ async fn apply_control(
 ) -> Result<(ActionQueue, Option<String>), FollowUpTaskError> {
     match message {
         FollowUpControl::Wake => Ok((queue, None)),
+        FollowUpControl::CommittedActions { actions } => {
+            let mut next = queue;
+            for row in &actions {
+                let action = decode_action(row)?;
+                next = enqueue(next, action);
+            }
+            Ok((next, None))
+        }
         FollowUpControl::Cancel { action_id, reason } => {
             let (next, result) = cancel_action(queue, &action_id, &reason, now_ms);
             match result {
@@ -429,7 +454,7 @@ async fn apply_control(
     }
 }
 
-fn select_eligible(queue: &ActionQueue, now_ms: i64) -> Option<QueuedAction> {
+fn select_eligible(mut queue: ActionQueue, now_ms: i64) -> (ActionQueue, Option<QueuedAction>) {
     let mut threads: Vec<String> = Vec::new();
     for action in queue.actions() {
         if !threads.contains(&action.thread_id) {
@@ -438,7 +463,8 @@ fn select_eligible(queue: &ActionQueue, now_ms: i64) -> Option<QueuedAction> {
     }
     let mut best: Option<QueuedAction> = None;
     for thread_id in threads {
-        let (_state, candidate) = next_eligible_action(queue.clone(), &thread_id, now_ms);
+        let (next_state, candidate) = next_eligible_action(queue, &thread_id, now_ms);
+        queue = next_state;
         if let Some(candidate) = candidate {
             let replace = match &best {
                 Some(current) => action_order_key(&candidate) < action_order_key(current),
@@ -449,7 +475,7 @@ fn select_eligible(queue: &ActionQueue, now_ms: i64) -> Option<QueuedAction> {
             }
         }
     }
-    best
+    (queue, best)
 }
 
 fn action_order_key(action: &QueuedAction) -> (i64, &str) {

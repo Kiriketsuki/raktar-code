@@ -4,8 +4,8 @@ use raktar_messages::{
     Value, read, record_field, to_text, variant_payload, write,
 };
 use raktar_store::{
-    CommandStatus as StoreCommandStatus, CommitRequest, CommitResult, ErrorKind as StoreErrorKind,
-    NewEvent, ReadModelChange as StoreReadModelChange,
+    ActionRecord, CommandStatus as StoreCommandStatus, CommitRequest, CommitResult,
+    ErrorKind as StoreErrorKind, NewEvent, ReadModelChange as StoreReadModelChange, TargetKind,
 };
 
 use super::super::store_task::StoreTaskError;
@@ -19,7 +19,7 @@ use super::types::{
 use super::{
     CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE, DEFAULT_REJECTION_TAG, DISPLAY_NAME_FIELD,
     DISPLAY_NAME_SET_REPLY_TAG, DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG,
-    SET_DISPLAY_NAME_COMMAND_NAME,
+    SET_DISPLAY_NAME_COMMAND_NAME, TEST_QUEUE_ACTIONS_COMMAND_NAME,
 };
 
 pub(super) async fn commit_decision(
@@ -87,6 +87,7 @@ fn finish_new_commit(
     decision: Decision,
     result: CommitResult,
 ) -> Result<(DecisionState, Result<CommandReply, CommandError>), CommandTaskError> {
+    hand_off_queued_actions(context, &result.queued_actions);
     let next_state = match apply_events(state, &decision.events) {
         Ok(next) => next,
         Err(error) => {
@@ -116,14 +117,6 @@ fn finish_new_commit(
             );
         }
     }
-    if let Err(error) = context.follow_up.wake() {
-        tracing::debug!(
-            component = super::super::logging::COMPONENT,
-            event = "follow_up_wake_failed",
-            error_tag = error.tag(),
-            message = error.message()
-        );
-    }
     let reply = CommandReply {
         outcome: CommandOutcome::Accepted {
             reply: decision.reply,
@@ -132,6 +125,52 @@ fn finish_new_commit(
         repeat: false,
     };
     Ok((next_state, Ok(reply)))
+}
+
+pub(super) async fn commit_test_action_batch(
+    context: &CommandContext,
+    command_id: String,
+    thread_id: String,
+    actions: Vec<ActionRecord>,
+) -> Result<CommitResult, CommandError> {
+    let time = context.clock.now().map_err(CommandError::Clock)?;
+    let commit = CommitRequest {
+        command_id,
+        target_kind: TargetKind::Thread,
+        target: thread_id.clone(),
+        target_stream: thread_id,
+        command_name: TEST_QUEUE_ACTIONS_COMMAND_NAME.to_string(),
+        accepted_at: time.unix_seconds,
+        status: StoreCommandStatus::Accepted,
+        error: None,
+        reply_text: None,
+        events: Vec::new(),
+        read_model_changes: Vec::new(),
+        queued_actions: actions,
+    };
+    let result = context
+        .store
+        .commit(commit)
+        .await
+        .map_err(map_store_error)?;
+    if !result.repeat {
+        hand_off_queued_actions(context, &result.queued_actions);
+    }
+    Ok(result)
+}
+
+fn hand_off_queued_actions(context: &CommandContext, actions: &[ActionRecord]) {
+    if actions.is_empty() {
+        return;
+    }
+    if let Err(error) = context.follow_up.enqueue_actions(actions.to_vec()) {
+        tracing::warn!(
+            component = super::super::logging::COMPONENT,
+            event = "follow_up_handoff_failed",
+            error_tag = error.tag(),
+            message = error.message()
+        );
+    }
 }
 
 fn apply_events(state: DecisionState, events: &[Event]) -> Result<DecisionState, CoreError> {

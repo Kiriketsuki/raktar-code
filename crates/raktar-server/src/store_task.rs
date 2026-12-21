@@ -38,9 +38,6 @@ enum StoreRequest {
         request: CommitRequest,
         reply: oneshot::Sender<Result<CommitResult, StoreError>>,
     },
-    Actions {
-        reply: oneshot::Sender<Result<Vec<ActionRecord>, StoreError>>,
-    },
     SaveAction {
         action: ActionRecord,
         reply: oneshot::Sender<Result<(), StoreError>>,
@@ -58,18 +55,6 @@ impl StoreHandle {
         let (reply, reply_rx) = oneshot::channel();
         self.requests
             .send(StoreRequest::Commit { request, reply })
-            .await
-            .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
-    }
-
-    pub async fn actions(&self) -> Result<Vec<ActionRecord>, StoreTaskError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.requests
-            .send(StoreRequest::Actions { reply })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
         match reply_rx.await {
@@ -102,16 +87,6 @@ async fn run_store_task(mut store: Store, mut inbox: mpsc::Receiver<StoreRequest
                         component = COMPONENT,
                         event = "store_reply_dropped",
                         message = "commit reply receiver dropped"
-                    );
-                }
-            }
-            StoreRequest::Actions { reply } => {
-                let result = store.actions();
-                if reply.send(result).is_err() {
-                    tracing::debug!(
-                        component = COMPONENT,
-                        event = "store_reply_dropped",
-                        message = "actions reply receiver dropped"
                     );
                 }
             }

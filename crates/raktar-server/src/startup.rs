@@ -465,10 +465,11 @@ fn handle_stop_line(event: StopLineEvent, identity: &str) -> bool {
     match event {
         StopLineEvent::Stop => true,
         StopLineEvent::EndOfFile => {
-            logging::info_event(
-                identity,
-                "stop_stream_closed",
-                "private launch stream closed without a stop request",
+            tracing::debug!(
+                component = logging::COMPONENT,
+                event = "stop_stream_closed",
+                environment_identity = identity,
+                message = "private launch stream closed without a stop request"
             );
             false
         }

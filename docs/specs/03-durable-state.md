@@ -277,5 +277,5 @@ This area uses no outside tool or outside protocol.
 ## Open questions
 
 - Q1. Which follow-up action kinds Slice 1 needs. Owner lane: spec lane for areas 04 and 05. Blocking: B24. Current default: start a turn, stop a turn and answer a request. Status: open.
-- Q2. Does a committed command survive a host power cut? Owner lane: Owner. Blocking: B6. Current default: a committed command survives a server restart only. Status: open.
+- Q2. Does a committed command survive a host power cut? Owner lane: Owner. Blocking: B6. Current default: a committed command survives a server restart only. Status: answered. The Owner accepted the default.
 - Q3. When does cleanup advance the replay boundary? Owner lane: spec lane for the later part of area 03. Blocking: B11. Current default: the boundary stays 0 in Slice 1. Status: open.

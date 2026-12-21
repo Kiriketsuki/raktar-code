@@ -70,12 +70,15 @@ Out of scope for now:
 - Request. Approval, input, secret or sign-in ask waiting for answer.
 - Timeline. Ordered activity items in a thread.
 - Composer. Message and attachment input area.
+- Snapshot. Full state of a stream at one cursor.
+- Cursor. Event sequence number that marks the last state in a snapshot, update or reply.
 - Catalog. Projects, threads, unread counts and pins.
 - Catalog stream. Snapshots and ordered catalog updates.
 - Thread update channel. Stream of one thread with snapshot and updates.
 - Connection pass. Short lived pass that opens socket channel.
 - Scope. Named permission for a group of operations.
 - Access session. Authenticated client or environment session.
+- Local desktop session. Access session that the desktop app opens to its local environment.
 - Access invitation. Limited grant to connect and open session.
 - Command. Client request that changes server state.
 - Repeat-safe command record. Stored outcome of one command id for safe retry.
@@ -109,6 +112,12 @@ Out of scope for now:
 - Parked prompt. Saved prompt draft for later restore.
 - Settings. Values for server, environment, project or client.
 - Local interface state. State kept on the client device.
+- Device preference. Setting kept on one client device and applied there.
+- Server setting. Setting kept on one environment server and shared by its clients.
+- Appearance mode. Choice among System, Light and Dark.
+- Primary modifier. Command on macOS and Control on other operating systems.
+- Keyboard binding. Key chord assigned to one named action.
+- Shortcut override. Saved keyboard binding that replaces a default binding.
 - Connection supervisor. Client part that picks routes and retries.
 - Welcome gate. First-run check for provider onboarding and import.
 - Welcome completion record. Saved record that ends first-run setup.

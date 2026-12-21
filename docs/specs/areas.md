@@ -70,7 +70,7 @@ Start with `01` and `03`. Add `02`, `14` and `15` after them. Next add `06`, `05
 
 ## Slice provider choice
 
-Q1 is answered. Slice 1 uses the Agent Client Protocol (ACP) over standard input and output, with one local ACP agent. Links: https://agentclientprotocol.com/ and https://agentclientprotocol.com/registry.
+The Owner answered Q1. Slice 1 uses the Agent Client Protocol (ACP) over standard input and output, with one local ACP agent. Links: https://agentclientprotocol.com/ and https://agentclientprotocol.com/registry.
 
 Why this choice:
 

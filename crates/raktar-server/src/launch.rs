@@ -1,13 +1,15 @@
 use std::fmt;
 use std::io::BufRead;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
 use serde::Deserialize;
 
 pub const MAX_LAUNCH_MESSAGE_BYTES: usize = 8 * 1024;
+pub const MIN_STARTUP_SECRET_LENGTH: usize = 32;
 const MAX_HOME_PATH_LENGTH: usize = 4096;
 const MAX_SECRET_LENGTH: usize = 1024;
+const LOCALHOST_BIND_NAME: &str = "localhost";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct LaunchMessage {
@@ -43,6 +45,8 @@ pub enum LaunchError {
     InvalidUtf8,
     Malformed,
     InvalidField(&'static str),
+    NonLoopbackBindHost,
+    StartupSecretTooShort,
     ReadFailed,
 }
 
@@ -51,6 +55,8 @@ impl LaunchError {
         match self {
             Self::TooLarge => "launch-message-too-large",
             Self::ReadFailed => "launch-read-failed",
+            Self::NonLoopbackBindHost => "non-loopback-bind-host",
+            Self::StartupSecretTooShort => "startup-secret-too-short",
             Self::InvalidUtf8 | Self::Malformed | Self::InvalidField(_) => {
                 "malformed-launch-message"
             }
@@ -72,6 +78,10 @@ impl LaunchError {
                 "local launch message field startup_token is invalid"
             }
             Self::InvalidField(_) => "local launch message has an invalid field",
+            Self::NonLoopbackBindHost => {
+                "local launch message bind_host must be a loopback address"
+            }
+            Self::StartupSecretTooShort => "local launch message startup_secret is too short",
             Self::ReadFailed => "local launch stream read failed",
         }
     }
@@ -134,16 +144,11 @@ fn validate_fields(fields: LaunchFields) -> Result<LaunchMessage, LaunchError> {
     if !is_valid_home_path(&fields.home_path) {
         return Err(LaunchError::InvalidField("home_path"));
     }
-    let bind_host: IpAddr = fields
-        .bind_host
-        .parse()
-        .map_err(|_| LaunchError::InvalidField("bind_host"))?;
+    let bind_host = parse_bind_host(&fields.bind_host)?;
     if fields.port == 0 {
         return Err(LaunchError::InvalidField("port"));
     }
-    if !is_valid_secret(&fields.startup_secret) {
-        return Err(LaunchError::InvalidField("startup_secret"));
-    }
+    validate_secret(&fields.startup_secret)?;
     if !crate::token::is_valid_token_shape(&fields.startup_token) {
         return Err(LaunchError::InvalidField("startup_token"));
     }
@@ -156,12 +161,31 @@ fn validate_fields(fields: LaunchFields) -> Result<LaunchMessage, LaunchError> {
     })
 }
 
+fn parse_bind_host(text: &str) -> Result<IpAddr, LaunchError> {
+    if text == LOCALHOST_BIND_NAME {
+        return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+    let address: IpAddr = text
+        .parse()
+        .map_err(|_| LaunchError::InvalidField("bind_host"))?;
+    if !address.is_loopback() {
+        return Err(LaunchError::NonLoopbackBindHost);
+    }
+    Ok(address)
+}
+
 fn is_valid_home_path(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_HOME_PATH_LENGTH && !text.contains('\0')
 }
 
-fn is_valid_secret(text: &str) -> bool {
-    !text.is_empty() && text.len() <= MAX_SECRET_LENGTH && !text.chars().any(char::is_control)
+fn validate_secret(text: &str) -> Result<(), LaunchError> {
+    if text.chars().count() < MIN_STARTUP_SECRET_LENGTH {
+        return Err(LaunchError::StartupSecretTooShort);
+    }
+    if text.len() > MAX_SECRET_LENGTH || text.chars().any(char::is_control) {
+        return Err(LaunchError::InvalidField("startup_secret"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -169,7 +193,7 @@ mod tests {
     use super::*;
     use std::io::{self, Read};
 
-    const SECRET: &str = "launch-test-secret";
+    const SECRET: &str = "launch-test-secret-0123456789abcdef";
     const TOKEN: &str = "2fcb892719894cb7d30cc29c27b8a8e164f76cc9dca377d275b468ae63f5a158";
 
     fn valid_line() -> String {
@@ -220,7 +244,11 @@ mod tests {
             ),
             (
                 valid_line().replace(SECRET, ""),
-                LaunchError::InvalidField("startup_secret"),
+                LaunchError::StartupSecretTooShort,
+            ),
+            (
+                valid_line().replace(SECRET, &"s".repeat(MIN_STARTUP_SECRET_LENGTH - 1)),
+                LaunchError::StartupSecretTooShort,
             ),
             (
                 valid_line().replace(TOKEN, "short"),
@@ -238,6 +266,43 @@ mod tests {
         for (text, expected) in cases {
             assert_eq!(parse(&text), Err(expected), "{text}");
         }
+    }
+
+    #[test]
+    fn a20_launch_accepts_only_loopback_bind_hosts() {
+        let cases = [
+            ("127.0.0.1", "127.0.0.1"),
+            ("127.0.0.2", "127.0.0.2"),
+            ("::1", "::1"),
+            ("localhost", "127.0.0.1"),
+        ];
+        for (host, expected) in cases {
+            let text = valid_line().replace("127.0.0.1", host);
+            let input = parse(&text).expect("loopback host");
+            let LaunchInput::Message(message) = input else {
+                panic!("expected message");
+            };
+            assert_eq!(message.bind_host.to_string(), expected);
+        }
+        for host in ["0.0.0.0", "192.168.1.10", "::"] {
+            let text = valid_line().replace("127.0.0.1", host);
+            assert_eq!(
+                parse(&text),
+                Err(LaunchError::NonLoopbackBindHost),
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn launch_accepts_secret_at_named_minimum_length() {
+        let secret = "s".repeat(MIN_STARTUP_SECRET_LENGTH);
+        let text = valid_line().replace(SECRET, &secret);
+        let input = parse(&text).expect("minimum secret");
+        let LaunchInput::Message(message) = input else {
+            panic!("expected message");
+        };
+        assert_eq!(message.startup_secret, secret);
     }
 
     #[test]

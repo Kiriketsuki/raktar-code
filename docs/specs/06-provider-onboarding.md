@@ -1,0 +1,195 @@
+# 06 Provider onboarding
+
+## Purpose
+
+Provider onboarding detects one local ACP agent, checks readiness and lists its models. A person and a client see each result. Slice 1 runs one local agent over the Agent Client Protocol.
+
+## Scope and out of scope
+
+In scope for Slice 1:
+
+- Detection of one local ACP agent from its configured executable.
+- The ready check: launch, handshake, test session and result states.
+- The model list from the agent and the default model choice.
+- What the person sees: provider record state, message, version, sign-in status and model list.
+- When the ready check runs again and how long a result remains reusable.
+
+Waiting after Slice 1 in this area:
+
+- Install flows, sign-in methods, registry agents, managed homes and usage probes wait for a later part of this area. Usage accounting belongs to `24-usage-accounting.md`.
+
+Outside this area:
+
+- The running provider, worker, conversation, turns and streamed activity belong to `05-provider-engine.md`.
+- The settings screen onboarding entry belongs to `15-settings-and-preferences.md`.
+- The welcome gate ready step belongs to `07-projects-workspaces.md`.
+- Wire rules belong to `02-wire-protocol.md`, startup to `01-environment-runtime.md` and durable state to `03-durable-state.md`.
+- Composer model choice belongs to `10-thread-creation-and-composer.md`.
+- Sign-in request cards belong to `12-requests-and-approvals.md`.
+
+## Actors
+
+- Person. Desktop app user who configures the local agent and reads its status and model list.
+- Desktop app. Client that shows the provider record and model list.
+- Client. Program that reads provider records and asks for a fresh check.
+- Server. Environment process that finds the executable, runs the ready check and builds the provider record.
+- Local ACP agent. Local provider executable that speaks the Agent Client Protocol over standard input and output.
+- Outside system. Operating system filesystem and PATH for executable search and launch.
+
+## Terms
+
+Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider record and Ready check there. It also uses these terms.
+
+- Test session. Short session a ready check opens to read the agent identity, sign-in methods and models.
+- Default model entry. The one model entry the server adds when the agent lists no model.
+- Check request. Client request for a fresh ready check and model list.
+- Check cache. Saved result of a successful ready check for later reuse.
+
+## Behaviour
+
+### Detection
+
+- B1. A client reads one provider record for the configured local ACP agent.
+- B2. The configured local ACP agent has an enabled flag, executable, arguments and environment settings.
+- B3. The server removes leading and trailing spaces from the executable value. An empty value means the agent is not configured.
+- B4. The server expands a leading home marker in the executable to the user home folder.
+- B5. The server resolves an executable name on the server PATH with the configured provider environment. It checks a value with a path separator as a path.
+- B6. The server marks the agent as found when the executable resolves to a runnable file.
+- B7. When the executable is empty, the provider record has status warning, found false and a message that asks for a local executable.
+- B8. When the executable does not resolve, the provider record has status error and found false. Its message says the executable is not available on the PATH.
+- B9. When the provider is disabled, the record has status disabled, found false and a message that says it is disabled. No ready check runs.
+
+### Ready check
+
+- B10. After detection finds the executable, the server starts a ready check.
+- B11. The ready check starts the agent with its arguments over standard input and output. It starts no shell and passes no tool server.
+- B12. The ready check speaks the Agent Client Protocol. It sends `initialize` and opens a new session to read agent identity, sign-in methods and models.
+- B13. The test session declares no file read, file write or terminal capability.
+- B14. The ready check starts no sign-in flow and completes no sign-in step.
+- B15. When the test session opens with zero or one model, the ready check waits up to five seconds for a model update.
+- B16. The ready check gives the agent 60 seconds to complete the handshake and test session. A timeout is a failed check.
+- B17. When the agent advertises session deletion, the ready check deletes the test session within five seconds.
+- B18. A successful ready check sets status ready, found true and checked at. It records the handshake agent version and keeps the last known version otherwise.
+- B19. A successful ready check reports sign-in status unknown. The test session does not prove sign-in.
+- B20. A ready check that fails for a sign-in requirement sets status warning, found true and sign-in status unauthenticated. The message names an advertised sign-in method when one exists.
+- B21. Any other failed check sets status warning, found true and sign-in status unknown. Its message says the agent could not create a test session.
+- B22. A failed detection sets status error, found false and a message that gives the cause.
+
+### Model list
+
+- B23. The model list comes from the agent test session. The session reports a model choice and current value, or a model list and current model.
+- B24. Each model entry has a model id, a model name and a default flag. The server sets the default flag on the current agent model.
+- B25. The server keeps the agent model order. It drops duplicate ids, ids with outer spaces and ids longer than 128 characters.
+- B26. The server trims each model name and caps it at 160 characters. A blank name uses the model id.
+- B27. The list holds at most 256 models. When the current model sits past that limit, the server puts it in place of the last entry.
+- B28. When the agent lists no model or the check gets no model data, the record holds one default model entry. Its id is `default` and its default flag is on.
+- B29. When the agent names no current model, no entry has the default flag.
+- B30. The server accepts a model list with more than one model. A later failed ready check keeps that accepted list when detection still finds the executable and the failure needs no sign-in.
+
+### Refresh and display
+
+- B31. The server runs a ready check after server start, after a change to configured provider settings and on a periodic interval.
+- B32. The periodic interval defaults to five minutes.
+- B33. The server reuses a successful check result until the check cache expires. The cache lasts 15 minutes for more than one model. It lasts 30 seconds and doubles to five minutes for zero or one model.
+- B34. A check request runs the ready check again and bypasses the check cache and model list.
+- B35. A periodic detection failure keeps a ready record and repeats the check after 30 seconds. A second failure publishes the error.
+- B36. After a server restart, the record shows the last finished result until a new check finishes.
+- B37. A record change reaches clients in a provider record update.
+- B38. The desktop app shows the record state, message, version and sign-in status where provider onboarding appears.
+- B39. Clients use the model list in the provider record for model choice. A client picks the model with the default flag first and the first model otherwise.
+
+## States and transitions
+
+Provider record states:
+
+- Checking. No check has finished. Status warning, found false and sign-in status unknown.
+- Disabled. The configured provider is off. Status disabled and found false.
+- Not configured. The executable value is empty. Status warning and found false.
+- Not found. The executable does not resolve. Status error and found false.
+- Error. Detection fails. Status error and found false.
+- Ready. Detection finds the executable and the check succeeds. Status ready, found true and sign-in status unknown.
+- Needs attention. Detection finds the executable and the check fails without a sign-in requirement. Status warning, found true and sign-in status unknown.
+- Sign-in needed. Detection finds the executable and the check reports a sign-in requirement. Status warning, found true and sign-in status unauthenticated.
+
+Allowed transitions:
+
+- New to Checking when the server creates a record with no saved result.
+- Checking to any result state when the first check finishes.
+- Any state to any result state when a later ready check finishes.
+- Enabled to Disabled when the person disables the provider.
+- Disabled to Checking when the person enables the provider.
+- Ready to Error after two failed periodic detection checks.
+- On server start a saved record keeps its state until the first check finishes.
+
+## Data
+
+All fields below are visible to clients. The check cache lives in server memory only. A restart starts with an empty check cache.
+
+### Local agent settings
+
+- Enabled. Boolean, required, default true.
+- Executable. String, optional, default empty. Spaces at the ends do not count.
+- Arguments. List of strings, optional, default empty. Each item passes as one argument without a shell.
+- Environment variables. List of name and value pairs, optional, default empty. They apply to executable search and the agent.
+
+### Provider record
+
+- Status. One of ready, warning, error or disabled. Required.
+- Found. Boolean. True when detection finds the executable. Required.
+- Version. String or null. Required. Agent version from the check.
+- Sign-in status. One of unknown, unauthenticated or authenticated. Required. Slice 1 uses only unknown or unauthenticated.
+- Message. String, optional. Safe text about the current state.
+- Checked at. Timestamp. Required. Time of the last check.
+- Models. List of model entries. Required. Always holds at least one entry.
+
+### Model entry
+
+- Id. String. Required. Agent model id or default.
+- Name. String. Required. Name shown to the person.
+- Default flag. Boolean, optional. Set only on the current model or the default model entry.
+
+## Messages and protocols
+
+- Agent check exchange. The server speaks the Agent Client Protocol with the local ACP agent over standard input and output. It sends `initialize`, `session/new` and, when the agent advertises deletion, `session/delete`. ACP names the fields. Docs: https://agentclientprotocol.com/.
+- Provider record read. Client to server. Reply: the provider record list.
+- Provider record update. Server to subscribed clients. Content: changed provider records. It follows a check or settings change that alters a record.
+- Check request. Client to server. Content: optional configured provider id. It asks for a fresh check and model list. Reply: updated provider records.
+- Local agent settings update. Client to server. Content: enabled flag, executable, arguments and environment variables. Reply: saved settings and a new ready check.
+
+This area names provider record, check request and settings fields. Transport, scope and error tags belong to `02-wire-protocol.md`.
+
+## Errors and edge cases
+
+- E1. The executable is empty. The record shows status warning, found false and a message that asks for a local executable. The model list holds the default model entry.
+- E2. The executable does not resolve, is not executable or is a Windows batch file. The record shows status error and found false. The message names the PATH problem or asks for the underlying executable.
+- E3. The agent exits, sends invalid data or refuses the test session. The record shows status warning, found true and sign-in status unknown. The message says the test session failed.
+- E4. The agent reports a sign-in requirement. The record shows status warning, found true and sign-in status unauthenticated. The message names an advertised method when one exists. The server clears an accepted model list and shows the default entry.
+- E5. The test session does not finish within 60 seconds. The record shows status warning, found true and a message about the timeout and next retry.
+- E6. The agent lists more than 256 models. The server keeps the first 256 and puts the current model last if it sits past the limit.
+- E7. The agent names no current model, or one not in its model list. No entry has the default flag. A client uses the first entry.
+- E8. A saved provider record is missing or unreadable at server start. The record starts in Checking and a new check runs.
+- E9. A periodic detection check fails for a ready agent. The server keeps the record and repeats the check after 30 seconds. A second failure shows the error.
+- E10. The environment has no network access. The ready check needs no network and gives the same result.
+
+## Acceptance criteria
+
+- A1. (B1, B2, B3, B7, E1) Empty executable. Check fields, warning, found false, message and default entry.
+- A2. (B4, B5, B6, B8, E2) Test name, path, home marker and batch file. Check lookup, found and errors.
+- A3. (B9) Disable the provider. Check disabled status, found false, message and no check.
+- A4. (B10, B11, B12, B13, B14) Run a ready check. Check launch, stdio ACP, no tool server, capability or sign-in.
+- A5. (B15, B16, B17, E5) Test slow model update, timeout and session deletion. Check waits, limit and warning.
+- A6. (B18, B19, B22, E3) Test good and broken handshakes. Check status, found, version, sign-in status and message.
+- A7. (B20, B21, E4) Fail the test session for sign-in and another error. Check status, found, sign-in status, message, method and list.
+- A8. (B23, B24, B25, B26) List flat and grouped models with duplicate or padded ids and long names. Check ids, order, names and default flag.
+- A9. (B27, E6) Advertise more than 256 models with a current model past the limit. Check cap and current model.
+- A10. (B28, B29, B39, E7) Test no model, no current model and a normal list. Check default entry, flag and client choice.
+- A11. (B30, B33, B34) Test kept list, cache expiry and check request. Check list, cache lifetimes and fresh check.
+- A12. (B31, B32, B35, E9) Test start, settings change, interval and periodic failure. Check timing, default, retry and error.
+- A13. (B36, B37, B38, E8, E10) Test restart, missing saved record, record change and display. Check saved display, Checking, update and fields.
+
+## Open questions
+
+- Q1. How long may the test session take before the ready check fails? Owner lane: build. Blocking requirements: B16 and E5. Current default: 60 seconds. Status: open.
+- Q2. What maximum size should the model list have? Owner lane: build. Blocking requirements: B27 and E6. Current default: 256 models. Status: open.
+- Q3. How long should the check cache keep a successful result? Owner lane: build. Blocking requirement: B33. Current default: 15 minutes, or 30 seconds doubling to five minutes for zero or one model. Status: open.
+- Q4. What periodic interval should run the ready check? Owner lane: build. Blocking requirement: B32. Current default: five minutes. Status: open.

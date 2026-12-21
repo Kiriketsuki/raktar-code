@@ -60,13 +60,13 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B1. A server acquires the state home lock before it opens state or binds a listener.
 - B2. A server holds the state home lock for its whole lifetime and releases it when the process exits.
 - B3. If another live server holds the state home lock, the new server refuses to start and stops.
-- B4. A startup refusal for an owned state home uses a distinct exit code and leaves the owner running.
+- B4. A startup refusal for an owned state home uses exit code 10 and leaves the owner running. Exit code 1 covers each other startup failure.
 - B5. A stale lock or stale owner runtime record from a dead process does not block a new server.
 - B6. Every environment has one stable environment identity in its state home.
 - B7. The environment identity stays the same across restarts, port changes and host changes.
 - B8. On first start the server creates the environment identity and keeps the first identity that wins a race.
 - B9. The server binds its HTTP listener first, then checks and runs state database migrations before it accepts commands.
-- B10. An unknown newer migration or a divergent migration history makes the server refuse to start with a distinct exit code.
+- B10. An unknown newer migration or a divergent migration history makes the server refuse to start with exit code 11.
 - B11. Known pending migrations run during startup before the server reports ready.
 - B12. During early startup, HTTP requests receive status 503 with a retry-after value of one second.
 - B13. The environment profile is a live record of identity, display name, platform, versions and capabilities.
@@ -91,6 +91,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B32. A startup refusal for an owned state home or an incompatible database stops automatic restarts.
 - B33. On quit the desktop shell asks the local server to stop and waits for it.
 - B34. If the local server does not exit within five seconds, the desktop shell kills it.
+- B35. In Slice 1 the desktop shell always sends a loopback bind host in the local launch message. The server accepts only a loopback bind host: an IPv4 loopback address, the IPv6 loopback address or the name localhost. The server binds the name localhost as the IPv4 loopback address 127.0.0.1. This loopback-only restriction is a Slice 1 rule and not baseline behaviour. Area 18 later allows a network bind host.
 
 ## States and transitions
 
@@ -135,7 +136,7 @@ The state home is the folder for one environment. It holds the environment ident
 ### Environment profile
 
 - Environment identity. Stable string identifier. Required. Visible to clients.
-- Display name. String. Required. Visible to clients. Current settings override or the machine label.
+- Display name. String. Required. Visible to clients. See B41 to B45 and E9 in `15-settings-and-preferences.md`.
 - Platform. Record of OS, architecture and optional machine kind. Required. Visible to clients.
 - Server version. String. Required. Visible to clients.
 - Protocol version. Integer. Required. Visible to clients.
@@ -182,11 +183,11 @@ The server writes this record after it binds its listener and removes it on clea
 
 ## Errors and edge cases
 
-- E1. A second server starts on a state home that a live server owns. The new server exits with the owned-home refusal code. The desktop shell shows an error and quits. The owner stays up.
+- E1. A second server starts on a state home that a live server owns. The new server exits with exit code 10. The desktop shell shows an error and quits. The owner stays up.
 - E2. The owner runtime record points to a dead process or the lock is stale. The new server ignores the stale record, starts normally and replaces the record.
 - E3. The state home has no readable environment identity after first start creation. Startup fails with a clear identity error. The desktop shell reports a startup failure.
 - E4. A delayed first-start writer tries to replace an environment identity that already exists. The existing identity wins and stays in place.
-- E5. The state database records a newer migration than the build knows or skips a known migration. The server exits with the incompatible-database refusal code. The desktop shell shows an error and stops automatic restarts.
+- E5. The state database records a newer migration than the build knows or skips a known migration. The server exits with exit code 11. The desktop shell shows an error and stops automatic restarts.
 - E6. Migrations take longer than three minutes. The desktop shell keeps waiting while migration progress is visible.
 - E7. The server stays alive but sends no readiness report within three minutes and reports no migration progress. The desktop shell reports a startup failure and keeps waiting.
 - E8. The server exits before readiness. The desktop shell waits the crash backoff delay and starts it again. After three failed starts the shell reports a startup failure and keeps retrying.
@@ -196,6 +197,7 @@ The server writes this record after it binds its listener and removes it on clea
 - E12. The desktop app quits while the server runs. The desktop asks the server to stop. If it does not exit in five seconds, the desktop kills it.
 - E13. A user or process deletes or replaces the state home lock while a server runs. The server logs an error and warns that another server may share the state home.
 - E14. A missing or closed local launch stream makes the server start with defaults. The server sends no readiness report. The desktop shell times out after three minutes and keeps waiting.
+- E15. A local launch message sends a bind host other than an IPv4 loopback address, the IPv6 loopback address or the name localhost. The server refuses to start with exit code 1. The desktop shell treats the exit as an early exit, as in E10.
 
 ## Acceptance criteria
 
@@ -218,10 +220,11 @@ The server writes this record after it binds its listener and removes it on clea
 - A17. Quit the desktop app while the server runs and while it ignores stop. Check B33, B34 and E12.
 - A18. Send a malformed local launch message and launch with a missing stream. Check E10 and E14.
 - A19. Delete the state home lock while the server runs. Check E13.
+- A20. (B35, E15) Send a local launch message with a loopback bind host. Check each accepted loopback form and the localhost binding to 127.0.0.1. Send a network bind host and check exit code 1. Check that the desktop shell treats it as an early exit.
 
 ## Open questions
 
-- Q1. Which numeric exit codes identify an owned state home and an incompatible database? Owner lane: build. Blocking requirements: B4, B10, E1 and E5. Current default: two distinct non-zero exit codes. Status: open.
+- Q1. Which numeric exit codes identify an owned state home and an incompatible database? Owner lane: build. Blocking requirements: B4, B10, E1 and E5. Current default: 10 for an owned state home, 11 for an incompatible database and 1 for each other startup failure. Status: answered.
 - Q2. Which default port number starts the desktop port scan? Owner lane: build. Blocking requirements: B17 and E9. Current default: a documented default port, then the next free port upward. Status: open.
 - Q3. Should the environment profile expose any environment settings beyond the display name in Slice 1? Owner lane: spec, area 15. Blocking requirements: B13 and B14. Current default: no other settings appear in the profile. Status: open.
 - Q4. Does Slice 1 include the always-on hint in the environment card? Owner lane: spec, area 01. Blocking requirements: B13 and B15. Current default: omit the optional hint in Slice 1. Status: open.

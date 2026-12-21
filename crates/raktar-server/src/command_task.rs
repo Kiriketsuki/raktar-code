@@ -162,6 +162,17 @@ impl CommandTaskError {
             Self::StateApply { command_id, .. } => command_id,
         }
     }
+
+    pub fn core_error_kind(&self) -> &'static str {
+        match self {
+            Self::StateApply { error, .. } => match error {
+                CoreError::DisplayNameTooLong { .. } => "display-name-too-long",
+                CoreError::StreamPositionOverflow => "stream-position-overflow",
+                CoreError::UnknownEventType(_) => "unknown-event-type",
+                CoreError::Message(_) => "message-error",
+            },
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -362,6 +373,7 @@ async fn run_command_task(
                             event = "command_task_failed",
                             error_tag = error.tag(),
                             command_id = error.command_id(),
+                            core_error_kind = error.core_error_kind(),
                             message = error.message()
                         );
                         return Err(error);

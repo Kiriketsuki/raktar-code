@@ -28,16 +28,19 @@ gpui_platform 0.3.0 selects the Win32 and Direct3D 11 backend.
 The setup below applies to all Raktar Code worktrees on this host.
 It lives outside the repository and is never committed.
 
-Run these commands once on this host:
+Run this command once on this host:
 
 ```powershell
 rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --component rustfmt --component clippy
-rustup override set 1.100.1-x86_64-pc-windows-msvc --path "<worktree-root>"
-rustup override set 1.100.1-x86_64-pc-windows-msvc --path "<repo-root>"
 ```
+
+Run `rustup override set 1.100.1-x86_64-pc-windows-msvc` once in `<repo-root>` and once in each new worktree under `<worktree-root>`, from inside that folder.
 
 The placeholder `<worktree-root>` is the folder that holds the worktrees of this repository.
 The placeholder `<repo-root>` is the main checkout of this repository.
+
+The toolchain file pins only the channel, and a Windows host with a GNU default then selects the GNU host.
+A toolchain file has priority over an override on a parent folder.
 
 Create `<worktree-root>\.cargo\config.toml` with this content:
 

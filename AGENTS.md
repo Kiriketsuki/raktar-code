@@ -38,7 +38,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-[docs/toolchain.md](docs/toolchain.md) describes the toolchain and the host setup. Many jobs share the development host, so keep parallel build jobs low.
+[docs/toolchain.md](docs/toolchain.md) describes the toolchain and the host setup. On a Windows host with a GNU default, run `rustup override set 1.100.1-x86_64-pc-windows-msvc` once in each new worktree. Many jobs share the development host, so keep parallel build jobs low.
 
 ## Writing
 

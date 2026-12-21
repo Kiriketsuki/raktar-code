@@ -80,10 +80,10 @@ impl Store {
             .map_err(StoreError::from_rusqlite)?;
         if let Some(existing) = load_command_record(&transaction, &request.command_id)? {
             if existing.target_kind != request.target_kind || existing.target != request.target {
-                return Err(StoreError::new(
-                    ErrorKind::Conflict,
-                    "command id belongs to another target",
-                ));
+                let error =
+                    StoreError::new(ErrorKind::Conflict, "command id belongs to another target");
+                transaction.rollback().map_err(StoreError::from_rusqlite)?;
+                return Err(error);
             }
             let events = if request.target_kind == TargetKind::Thread {
                 load_events_by_command(&transaction, &request.command_id)?

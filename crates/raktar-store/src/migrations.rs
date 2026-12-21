@@ -52,10 +52,14 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-pub(crate) fn run(
+pub(crate) fn run_with_start<F>(
     connection: &mut Connection,
     migrations: &[Migration],
-) -> Result<i64, StoreError> {
+    on_migration_start: F,
+) -> Result<i64, StoreError>
+where
+    F: FnOnce(),
+{
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(StoreError::from_rusqlite)?;
@@ -71,7 +75,10 @@ pub(crate) fn run(
             "database migration history is newer or divergent",
         ));
     }
-    if let Some(pending) = migrations.get(stored.len()..) {
+    if stored.len() < migrations.len()
+        && let Some(pending) = migrations.get(stored.len()..)
+    {
+        on_migration_start();
         apply_pending(&transaction, pending)?;
     }
     transaction.commit().map_err(StoreError::from_rusqlite)?;

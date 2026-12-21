@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -10,7 +10,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
+use raktar_launch::{
+    STARTUP_WINDOW_SECONDS, ServerReport, derive_startup_token, read_server_report,
+};
 use raktar_server::state_home;
 use serde_json::{Value, json};
 
@@ -140,9 +142,7 @@ pub fn spawn_server(input: Option<&str>, env: &[(&str, &str)]) -> ServerProcess 
 
 pub fn spawn_ready(home: &Path, host: &str, port: u16) -> ServerProcess {
     let process = spawn_with_secret(home, host, port);
-    let line = process
-        .wait_for_stdout_line(WAIT_TIMEOUT)
-        .expect("readiness report");
+    let line = process.wait_for_readiness_line(WAIT_TIMEOUT);
     assert_ready_line(&line);
     process
 }
@@ -173,6 +173,27 @@ impl ServerProcess {
 
     pub fn wait_for_stdout_line(&self, timeout: Duration) -> Result<String, RecvTimeoutError> {
         self.stdout_rx.recv_timeout(timeout)
+    }
+
+    pub fn wait_for_readiness_line(&self, timeout: Duration) -> String {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                remaining > Duration::ZERO,
+                "timed out waiting for readiness"
+            );
+            let line = self
+                .stdout_rx
+                .recv_timeout(remaining)
+                .expect("readiness report");
+            match read_server_report(Cursor::new(line.as_bytes())) {
+                Ok(Some(ServerReport::Readiness(_))) => return line,
+                Ok(Some(ServerReport::MigrationProgress(_))) => {}
+                Ok(None) => panic!("stdout ended before readiness"),
+                Err(error) => panic!("bad stdout report: {error:?}"),
+            }
+        }
     }
 
     pub fn wait_for_stderr_line(&self, needle: &str, timeout: Duration) -> String {

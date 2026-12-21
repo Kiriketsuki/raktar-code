@@ -1,0 +1,402 @@
+use std::fs;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use raktar_app::launcher::{LauncherConfig, LauncherError, LocalServerLauncher};
+use raktar_app::port_scan::DEFAULT_PORT;
+use raktar_app::server_binary::find_server_binary;
+use raktar_app::supervision::{
+    READINESS_TIMEOUT, RefusalKind, STOP_WAIT_TIMEOUT, StartupFailureKind, SupervisionEffect,
+    SupervisionState,
+};
+
+const TEST_TIMEOUT: Duration = Duration::from_secs(20);
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const OWNER_RECORD_FILE: &str = "owner-runtime.json";
+const IDENTITY_FILE: &str = "environment-identity";
+const STATE_DB_FILE: &str = "state.db";
+const EXAMPLE_EXE_STEM: &str = "launcher_probe_server";
+const INCOMPATIBLE_FIXTURE: &[u8] = include_bytes!("fixtures/incompatible.db");
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+static LAUNCHER_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn test_lock() -> MutexGuard<'static, ()> {
+    LAUNCHER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
+struct TempHome {
+    path: PathBuf,
+}
+
+impl TempHome {
+    fn new(name: &str) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "raktar-app-launcher-{name}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp home");
+        Self { path }
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn helper_binary() -> PathBuf {
+    let server = find_server_binary().expect("find real server binary");
+    let profile = server.parent().expect("server profile folder");
+    let helper = profile.join("examples").join(format!(
+        "{EXAMPLE_EXE_STEM}{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    assert!(
+        helper.is_file(),
+        "missing helper example binary at {}",
+        helper.display()
+    );
+    helper
+}
+
+fn launcher(home: &TempHome, binary: PathBuf) -> LocalServerLauncher {
+    LocalServerLauncher::with_binary(LauncherConfig::new(home.path.clone()), binary)
+        .expect("create launcher")
+}
+
+fn collect_until<F>(
+    launcher: &mut LocalServerLauncher,
+    started: Instant,
+    label: &str,
+    mut done: F,
+) -> Vec<SupervisionEffect>
+where
+    F: FnMut(&LocalServerLauncher) -> bool,
+{
+    let mut effects = Vec::new();
+    loop {
+        let step_effects = launcher.step(started.elapsed()).expect("launcher step");
+        effects.extend(step_effects);
+        if done(launcher) {
+            return effects;
+        }
+        assert!(
+            started.elapsed() < TEST_TIMEOUT,
+            "timed out waiting for {label}; state {:?}",
+            launcher.state()
+        );
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn wait_for_running(launcher: &mut LocalServerLauncher, started: Instant) {
+    collect_until(launcher, started, "running", |item| {
+        matches!(item.state(), SupervisionState::Running)
+    });
+}
+
+fn wait_for_refused(
+    launcher: &mut LocalServerLauncher,
+    started: Instant,
+) -> Vec<SupervisionEffect> {
+    collect_until(launcher, started, "refused", |item| {
+        matches!(item.state(), SupervisionState::Refused { .. })
+    })
+}
+
+fn start_running(launcher: &mut LocalServerLauncher) -> Instant {
+    let started = Instant::now();
+    launcher.start(Duration::ZERO).expect("start launcher");
+    wait_for_running(launcher, started);
+    started
+}
+
+#[test]
+fn a11_occupied_default_port_scans_upward_and_binds_loopback() {
+    let _guard = test_lock();
+    let home = TempHome::new("a11");
+    let occupied = TcpListener::bind(("127.0.0.1", DEFAULT_PORT)).ok();
+    let mut item = launcher(&home, find_server_binary().expect("real server"));
+    let started = start_running(&mut item);
+    let port = item.selected_port().expect("selected port");
+    assert_ne!(port, DEFAULT_PORT);
+    assert!(port > DEFAULT_PORT);
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
+        .expect("connect to chosen loopback port");
+    drop(stream);
+    assert!(home.path.join(OWNER_RECORD_FILE).is_file());
+    item.quit(started.elapsed()).expect("quit");
+    assert_eq!(item.state(), &SupervisionState::Idle);
+    assert!(!home.path.join(OWNER_RECORD_FILE).exists());
+    drop(occupied);
+}
+
+#[test]
+fn a14_real_server_readiness_report_moves_shell_to_running() {
+    let _guard = test_lock();
+    let home = TempHome::new("a14-ready");
+    let mut item = launcher(&home, find_server_binary().expect("real server"));
+    let started = start_running(&mut item);
+    assert_eq!(item.protocol_version(), Some(1));
+    assert!(matches!(item.state(), SupervisionState::Running));
+    item.quit(started.elapsed()).expect("quit");
+    assert_eq!(item.state(), &SupervisionState::Idle);
+}
+
+#[test]
+fn a14_missing_readiness_reports_timeout_and_keeps_waiting() {
+    let _guard = test_lock();
+    let home = TempHome::new("a14-probe-no-readiness");
+    let mut item = launcher(&home, helper_binary());
+    item.start(Duration::ZERO).expect("start launcher");
+    let effects = item.step(Duration::from_millis(100)).expect("step");
+    assert!(effects.is_empty());
+    assert!(matches!(item.state(), SupervisionState::Launching { .. }));
+    let timed_out = item.step(READINESS_TIMEOUT).expect("timeout step");
+    assert_eq!(
+        timed_out,
+        vec![SupervisionEffect::ReportStartupFailure(
+            StartupFailureKind::ReadinessTimeout
+        )]
+    );
+    assert!(matches!(item.state(), SupervisionState::Launching { .. }));
+    let later = item
+        .step(READINESS_TIMEOUT + Duration::from_secs(1))
+        .expect("later step");
+    assert!(later.is_empty());
+    item.quit(READINESS_TIMEOUT + Duration::from_secs(2))
+        .expect("quit");
+    assert_eq!(item.state(), &SupervisionState::Idle);
+}
+
+#[test]
+fn b27_migration_progress_extends_readiness_wait_from_probe_server() {
+    let _guard = test_lock();
+    let home = TempHome::new("b27-probe-progress");
+    let mut item = launcher(&home, helper_binary());
+    item.start(Duration::ZERO).expect("start helper");
+    let progress_now = Duration::from_secs(10);
+    let expected_deadline = READINESS_TIMEOUT + progress_now;
+    let started = Instant::now();
+    loop {
+        let effects = item.step(progress_now).expect("step");
+        assert!(!effects.iter().any(|effect| {
+            *effect == SupervisionEffect::ReportStartupFailure(StartupFailureKind::ReadinessTimeout)
+        }));
+        if let SupervisionState::Launching {
+            readiness_deadline, ..
+        } = item.state()
+            && *readiness_deadline == expected_deadline
+        {
+            break;
+        }
+        assert!(
+            started.elapsed() < TEST_TIMEOUT,
+            "timed out waiting for progress report; state {:?}",
+            item.state()
+        );
+        thread::sleep(POLL_INTERVAL);
+    }
+    let at_original_limit = item.step(READINESS_TIMEOUT).expect("original limit");
+    assert!(at_original_limit.is_empty());
+    assert!(matches!(item.state(), SupervisionState::Launching { .. }));
+    let timed_out = item.step(expected_deadline).expect("extended deadline");
+    assert_eq!(
+        timed_out,
+        vec![SupervisionEffect::ReportStartupFailure(
+            StartupFailureKind::ReadinessTimeout
+        )]
+    );
+    item.quit(expected_deadline).expect("quit");
+    assert_eq!(item.state(), &SupervisionState::Idle);
+}
+
+#[test]
+fn a15_early_exits_backoff_three_times_and_report_failure() {
+    let _guard = test_lock();
+    let home = TempHome::new("a15");
+    fs::create_dir(home.path.join(IDENTITY_FILE)).expect("block identity");
+    let mut item = launcher(&home, find_server_binary().expect("real server"));
+    let started = Instant::now();
+    let mut launches = 1_u32;
+    item.start(Duration::ZERO).expect("start launcher");
+    let mut effects = Vec::new();
+    loop {
+        let step_effects = item.step(started.elapsed()).expect("step");
+        launches += step_effects
+            .iter()
+            .filter(|effect| **effect == SupervisionEffect::LaunchServer)
+            .count() as u32;
+        effects.extend(step_effects);
+        if effects.iter().any(|effect| {
+            *effect
+                == SupervisionEffect::ReportStartupFailure(StartupFailureKind::RepeatedEarlyExit)
+        }) {
+            break;
+        }
+        assert!(
+            started.elapsed() < TEST_TIMEOUT,
+            "timed out waiting for failure report; state {:?}",
+            item.state()
+        );
+        thread::sleep(POLL_INTERVAL);
+    }
+    assert_eq!(launches, 3);
+    assert!(matches!(
+        item.state(),
+        SupervisionState::RestartWaiting { delay, .. } if *delay == Duration::from_secs(2)
+    ));
+    let reports = effects
+        .iter()
+        .filter(|effect| {
+            **effect
+                == SupervisionEffect::ReportStartupFailure(StartupFailureKind::RepeatedEarlyExit)
+        })
+        .count();
+    assert_eq!(reports, 1);
+    let retry_now = started.elapsed() + Duration::from_secs(2);
+    let retried = item.step(retry_now).expect("retry step");
+    assert!(retried.contains(&SupervisionEffect::LaunchServer));
+    item.quit(retry_now + POLL_INTERVAL).expect("quit");
+    assert_eq!(item.state(), &SupervisionState::Idle);
+}
+
+#[test]
+fn a16_owned_state_home_refuses_and_keeps_the_owner_running() {
+    let _guard = test_lock();
+    let home = TempHome::new("a16-owned");
+    let real = find_server_binary().expect("real server");
+    let mut owner = launcher(&home, real.clone());
+    let owner_started = start_running(&mut owner);
+    let owner_port = owner.selected_port().expect("owner port");
+    let mut second = launcher(&home, real);
+    let second_started = Instant::now();
+    second.start(Duration::ZERO).expect("start second launcher");
+    let effects = wait_for_refused(&mut second, second_started);
+    assert_eq!(
+        second.state(),
+        &SupervisionState::Refused {
+            kind: RefusalKind::OwnedStateHome
+        }
+    );
+    assert_eq!(
+        effects,
+        vec![SupervisionEffect::ReportStartupRefusal(
+            RefusalKind::OwnedStateHome
+        )]
+    );
+    let later = second.step(Duration::from_secs(120)).expect("refused tick");
+    assert!(later.is_empty());
+    assert!(matches!(
+        second.state(),
+        SupervisionState::Refused {
+            kind: RefusalKind::OwnedStateHome
+        }
+    ));
+    second.quit(Duration::from_secs(121)).expect("quit refused");
+    assert_eq!(second.state(), &SupervisionState::Idle);
+    assert!(matches!(owner.state(), SupervisionState::Running));
+    let address = SocketAddr::from(([127, 0, 0, 1], owner_port));
+    let stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
+        .expect("owner still serves its port");
+    drop(stream);
+    owner
+        .quit(owner_started.elapsed() + POLL_INTERVAL)
+        .expect("quit owner");
+}
+
+#[test]
+fn a16_incompatible_database_refuses_and_stops_restarts() {
+    let _guard = test_lock();
+    let home = TempHome::new("a16-incompatible");
+    fs::write(home.path.join(STATE_DB_FILE), INCOMPATIBLE_FIXTURE).expect("write fixture db");
+    let mut item = launcher(&home, find_server_binary().expect("real server"));
+    let started = Instant::now();
+    item.start(Duration::ZERO).expect("start launcher");
+    let effects = wait_for_refused(&mut item, started);
+    assert_eq!(
+        item.state(),
+        &SupervisionState::Refused {
+            kind: RefusalKind::IncompatibleDatabase
+        }
+    );
+    assert_eq!(
+        effects,
+        vec![SupervisionEffect::ReportStartupRefusal(
+            RefusalKind::IncompatibleDatabase
+        )]
+    );
+    let later = item.step(Duration::from_secs(120)).expect("refused tick");
+    assert!(later.is_empty());
+    item.quit(Duration::from_secs(121)).expect("quit refused");
+    assert_eq!(item.state(), &SupervisionState::Idle);
+}
+
+#[test]
+fn a17_quit_stops_a_running_server_with_the_stop_line() {
+    let _guard = test_lock();
+    let home = TempHome::new("a17-stop");
+    let mut item = launcher(&home, find_server_binary().expect("real server"));
+    let started = start_running(&mut item);
+    assert!(home.path.join(OWNER_RECORD_FILE).is_file());
+    let quit_started = Instant::now();
+    let effects = item.quit(started.elapsed()).expect("quit");
+    let quit_elapsed = quit_started.elapsed();
+    assert!(effects.contains(&SupervisionEffect::StopServer {
+        timeout: STOP_WAIT_TIMEOUT,
+    }));
+    assert_eq!(item.state(), &SupervisionState::Idle);
+    assert!(quit_elapsed < STOP_WAIT_TIMEOUT);
+    assert!(!home.path.join(OWNER_RECORD_FILE).exists());
+}
+
+#[test]
+fn a17_quit_kills_a_server_that_ignores_stop_after_five_seconds() {
+    let _guard = test_lock();
+    let home = TempHome::new("a17-probe-ignore-stop");
+    let mut item = launcher(&home, helper_binary());
+    let started = start_running(&mut item);
+    let quit_started = Instant::now();
+    item.quit(started.elapsed()).expect("quit ignoring server");
+    let quit_elapsed = quit_started.elapsed();
+    assert_eq!(item.state(), &SupervisionState::Idle);
+    assert!(quit_elapsed >= STOP_WAIT_TIMEOUT);
+    assert!(quit_elapsed < STOP_WAIT_TIMEOUT + STOP_WAIT_TIMEOUT);
+}
+
+#[test]
+fn config_rejects_a_non_loopback_bind_host() {
+    let _guard = test_lock();
+    let home = TempHome::new("bind-host");
+    let mut config = LauncherConfig::new(home.path.clone());
+    config.bind_host = "0.0.0.0".parse().expect("address");
+    let error = match LocalServerLauncher::with_binary(
+        config,
+        find_server_binary().expect("real server"),
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("non-loopback host must fail"),
+    };
+    assert!(matches!(error, LauncherError::NonLoopbackBindHost));
+}
+
+#[test]
+fn launcher_rejects_start_twice() {
+    let _guard = test_lock();
+    let home = TempHome::new("start-twice");
+    let mut item = launcher(&home, find_server_binary().expect("real server"));
+    let started = start_running(&mut item);
+    let error = item.start(Duration::ZERO).expect_err("second start");
+    assert!(matches!(error, LauncherError::InvalidState));
+    item.quit(started.elapsed()).expect("quit");
+}

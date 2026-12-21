@@ -58,7 +58,7 @@ Connection:
 - B1. The app opens one local connection at start and keeps it for the run.
 - B2. The app shows Connecting, Connected, Reconnecting or Failed. It shows the failure reason.
 - B3. The app closes a connection with no frame for 15 seconds and reconnects.
-- B4. After a live drop, the app retries in 125 to 250 milliseconds. Later failures wait 1 to 2 seconds and double up to five minutes.
+- B4. A first failure waits 1 to 2 seconds, doubling to five minutes. A live drop retries in 125 to 250 milliseconds. A failure after a live drop waits 2 to 4 seconds.
 - B5. A connection up for 30 seconds or a manual retry resets the delay.
 - B6. A blocking failure puts the connection in Failed with its reason. The app starts no backoff retry.
 - B7. The person can retry from the connection banner while the connection reconnects or fails.
@@ -214,7 +214,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E5. A catalog update patches an absent thread. The app treats it as a gap and loads a fresh snapshot.
 - E6. A delta mismatches local text. The syncing note shows, a fresh snapshot loads and replaces the view. After two mismatches it uses full updates.
 - E7. A thread update reports deletion. The app drops the view, marks the thread deleted and removes the row. An open view leaves.
-- E8. The catalog stream ends before its marker. Rows stay and the app subscribes again. The delay grows from 250 milliseconds to 30 seconds.
+- E8. The catalog stream ends before its marker. Rows stay and the app resubscribes. The wait starts at 250 milliseconds and caps at 30 seconds. A stream item resets it.
 - E9. A thread subscription fails. Messages stay and the failed note shows. The app retries from 250 milliseconds up to 30 seconds. An authorization failure is not retried.
 - E10. The app opens an absent thread. It marks the thread missing once the catalog is live and returns home.
 - E11. Saved local state is missing, unreadable or corrupt. The app starts from defaults with no drafts.

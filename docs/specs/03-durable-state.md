@@ -91,7 +91,7 @@ Repeat-safe commands:
 - B19. A command id that belongs to another thread or project fails with a conflict error and changes nothing.
 - B32. A repeat of a command that starts queued work can start the next queued run and write new events or actions.
 - B33. A repeat of a project command returns its command record and result sequence with no stored events.
-- B37. Mode limits, policy limits and steers blocked by a pending question record no rejection. Other refusals record a rejection for repeats.
+- B37. Mode limits, policy limits and steers blocked by a pending question record no rejection.
 
 Queued follow-up actions:
 

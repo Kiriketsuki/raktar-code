@@ -1,4 +1,4 @@
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use crate::error::{ErrorKind, StoreError};
 
@@ -7,6 +7,10 @@ pub(crate) struct Migration {
     pub(crate) name: &'static str,
     pub(crate) sql: &'static str,
 }
+
+const INITIAL_SCHEMA_VERSION: i64 = 1;
+const INDEXES_SCHEMA_VERSION: i64 = 2;
+const NO_MIGRATION_VERSION: i64 = 0;
 
 const INITIAL_SCHEMA: &str = "\
 CREATE TABLE command_records (command_id TEXT PRIMARY KEY, target_kind TEXT NOT NULL CHECK (target_kind IN ('project','thread')), target TEXT NOT NULL, command_name TEXT NOT NULL, accepted_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('accepted','rejected')), result_sequence INTEGER NOT NULL, error TEXT, reply_text TEXT);
@@ -25,12 +29,12 @@ CREATE INDEX command_records_target ON command_records (target_kind, target);
 
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
-        version: 1,
+        version: INITIAL_SCHEMA_VERSION,
         name: "initial schema",
         sql: INITIAL_SCHEMA,
     },
     Migration {
-        version: 2,
+        version: INDEXES_SCHEMA_VERSION,
         name: "event and command indexes",
         sql: EVENT_AND_COMMAND_INDEXES,
     },
@@ -48,43 +52,55 @@ pub(crate) fn run(
             "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL)",
         )
         .map_err(StoreError::from_rusqlite)?;
-    let stored = {
-        let mut statement = transaction
-            .prepare("SELECT version FROM schema_migrations ORDER BY version ASC")
-            .map_err(StoreError::from_rusqlite)?;
-        let rows = statement
-            .query_map([], |row| row.get::<_, i64>(0))
-            .map_err(StoreError::from_rusqlite)?;
-        let mut versions = Vec::new();
-        for row in rows {
-            versions.push(row.map_err(StoreError::from_rusqlite)?);
-        }
-        versions
-    };
-    let incompatible = stored.len() > migrations.len()
-        || stored
-            .iter()
-            .zip(migrations.iter())
-            .any(|(stored_version, migration)| *stored_version != migration.version);
-    if incompatible {
+    let stored = read_history(&transaction)?;
+    if !history_matches(&stored, migrations) {
         return Err(StoreError::new(
             ErrorKind::IncompatibleSchema,
             "database migration history is newer or divergent",
         ));
     }
     if let Some(pending) = migrations.get(stored.len()..) {
-        for migration in pending {
-            transaction
-                .execute_batch(migration.sql)
-                .map_err(StoreError::from_rusqlite)?;
-            transaction
-                .execute(
-                    "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
-                    params![migration.version, migration.name],
-                )
-                .map_err(StoreError::from_rusqlite)?;
-        }
+        apply_pending(&transaction, pending)?;
     }
     transaction.commit().map_err(StoreError::from_rusqlite)?;
-    Ok(migrations.last().map_or(0, |migration| migration.version))
+    Ok(migrations
+        .last()
+        .map_or(NO_MIGRATION_VERSION, |migration| migration.version))
+}
+
+fn read_history(transaction: &Transaction<'_>) -> Result<Vec<i64>, StoreError> {
+    let mut statement = transaction
+        .prepare("SELECT version FROM schema_migrations ORDER BY version ASC")
+        .map_err(StoreError::from_rusqlite)?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, i64>(0))
+        .map_err(StoreError::from_rusqlite)?;
+    let mut versions = Vec::new();
+    for row in rows {
+        versions.push(row.map_err(StoreError::from_rusqlite)?);
+    }
+    Ok(versions)
+}
+
+fn history_matches(stored: &[i64], migrations: &[Migration]) -> bool {
+    stored.len() <= migrations.len()
+        && stored
+            .iter()
+            .zip(migrations.iter())
+            .all(|(stored_version, migration)| *stored_version == migration.version)
+}
+
+fn apply_pending(transaction: &Transaction<'_>, pending: &[Migration]) -> Result<(), StoreError> {
+    for migration in pending {
+        transaction
+            .execute_batch(migration.sql)
+            .map_err(StoreError::from_rusqlite)?;
+        transaction
+            .execute(
+                "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
+                params![migration.version, migration.name],
+            )
+            .map_err(StoreError::from_rusqlite)?;
+    }
+    Ok(())
 }

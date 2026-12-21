@@ -19,7 +19,9 @@ mod types;
 use std::path::Path;
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter};
+use rusqlite::{
+    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, params_from_iter,
+};
 
 pub use error::{ErrorKind, StoreError};
 pub use types::{
@@ -31,6 +33,7 @@ use migrations::Migration;
 
 const EVENT_COLUMNS: &str = "seq, event_id, command_id, stream, stream_position, \"type\", occurred_at, run_id, node_id, payload, schema_version";
 const COMMAND_RECORD_COLUMNS: &str = "command_id, target_kind, target, command_name, accepted_at, status, result_sequence, error, reply_text";
+const PROJECTION_STATE_ROW_ID: i64 = 1;
 
 /// One open connection to the state database.
 #[derive(Debug)]
@@ -79,139 +82,16 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::from_rusqlite)?;
         if let Some(existing) = load_command_record(&transaction, &request.command_id)? {
-            if existing.target_kind != request.target_kind || existing.target != request.target {
-                let error =
-                    StoreError::new(ErrorKind::Conflict, "command id belongs to another target");
-                transaction.rollback().map_err(StoreError::from_rusqlite)?;
-                return Err(error);
-            }
-            let events = if request.target_kind == TargetKind::Thread {
-                load_events_by_command(&transaction, &request.command_id)?
-            } else {
-                Vec::new()
-            };
-            let result_sequence = existing.result_sequence;
-            transaction.rollback().map_err(StoreError::from_rusqlite)?;
-            return Ok(CommitResult {
-                command_record: existing,
-                result_sequence,
-                events,
-                repeat: true,
-            });
+            return repeat_or_conflict(transaction, existing, &request);
         }
-
-        let mut stored_events = Vec::with_capacity(request.events.len());
-        {
-            let mut insert_event = transaction
-                .prepare(
-                    "INSERT INTO events (event_id, command_id, stream, stream_position, \"type\", occurred_at, run_id, node_id, payload, schema_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                )
-                .map_err(StoreError::from_rusqlite)?;
-            for new_event in &request.events {
-                insert_event
-                    .execute(params![
-                        &new_event.event_id,
-                        &request.command_id,
-                        &new_event.stream,
-                        new_event.stream_position,
-                        &new_event.event_type,
-                        new_event.occurred_at,
-                        &new_event.run_id,
-                        &new_event.node_id,
-                        &new_event.payload,
-                        new_event.schema_version,
-                    ])
-                    .map_err(StoreError::from_rusqlite)?;
-                stored_events.push(StoredEvent {
-                    seq: transaction.last_insert_rowid(),
-                    event_id: new_event.event_id.clone(),
-                    command_id: Some(request.command_id.clone()),
-                    stream: new_event.stream.clone(),
-                    stream_position: new_event.stream_position,
-                    event_type: new_event.event_type.clone(),
-                    occurred_at: new_event.occurred_at,
-                    run_id: new_event.run_id.clone(),
-                    node_id: new_event.node_id.clone(),
-                    payload: new_event.payload.clone(),
-                    schema_version: new_event.schema_version,
-                });
-            }
-        }
-        let result_sequence = match stored_events.last() {
-            Some(last) => last.seq,
-            None => latest_stream_sequence_on(&transaction, &request.target_stream)?,
-        };
-        transaction
-            .execute(
-                "INSERT INTO command_records (command_id, target_kind, target, command_name, accepted_at, status, result_sequence, error, reply_text) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    &request.command_id,
-                    request.target_kind.as_str(),
-                    &request.target,
-                    &request.command_name,
-                    request.accepted_at,
-                    request.status.as_str(),
-                    result_sequence,
-                    &request.error,
-                    &request.reply_text,
-                ],
-            )
-            .map_err(StoreError::from_rusqlite)?;
-        {
-            let mut put_row = transaction
-                .prepare(
-                    "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3) ON CONFLICT(kind, \"key\") DO UPDATE SET record_text = excluded.record_text",
-                )
-                .map_err(StoreError::from_rusqlite)?;
-            let mut delete_row = transaction
-                .prepare("DELETE FROM read_models WHERE kind = ?1 AND \"key\" = ?2")
-                .map_err(StoreError::from_rusqlite)?;
-            for change in &request.read_model_changes {
-                match change {
-                    ReadModelChange::Put {
-                        kind,
-                        key,
-                        record_text,
-                    } => {
-                        put_row
-                            .execute(params![kind, key, record_text])
-                            .map_err(StoreError::from_rusqlite)?;
-                    }
-                    ReadModelChange::Delete { kind, key } => {
-                        delete_row
-                            .execute(params![kind, key])
-                            .map_err(StoreError::from_rusqlite)?;
-                    }
-                }
-            }
-        }
-        if request.target_kind == TargetKind::Thread
-            && let Some(last) = stored_events.last()
-        {
-            transaction
-                .execute(
-                    "UPDATE projection_state SET position = MAX(position, ?1) WHERE id = 1",
-                    params![last.seq],
-                )
-                .map_err(StoreError::from_rusqlite)?;
-        }
-        let command_record = CommandRecord {
-            command_id: request.command_id.clone(),
-            target_kind: request.target_kind,
-            target: request.target.clone(),
-            command_name: request.command_name.clone(),
-            accepted_at: request.accepted_at,
-            status: request.status,
-            result_sequence,
-            error: request.error.clone(),
-            reply_text: request.reply_text.clone(),
-        };
+        let stored_events = insert_events(&transaction, &request)?;
+        let result_sequence = resolve_result_sequence(&transaction, &request, &stored_events)?;
+        insert_command_record(&transaction, &request, result_sequence)?;
+        apply_read_model_changes(&transaction, &request.read_model_changes)?;
+        advance_projection_position(&transaction, request.target_kind, &stored_events)?;
+        let command_record = build_command_record(&request, result_sequence);
         transaction.commit().map_err(StoreError::from_rusqlite)?;
-        let events = if request.target_kind == TargetKind::Thread {
-            stored_events
-        } else {
-            Vec::new()
-        };
+        let events = events_for_reply(request.target_kind, stored_events);
         Ok(CommitResult {
             command_record,
             result_sequence,
@@ -314,13 +194,188 @@ impl Store {
         let position = self
             .connection
             .query_row(
-                "SELECT position FROM projection_state WHERE id = 1",
-                [],
+                "SELECT position FROM projection_state WHERE id = ?1",
+                params![PROJECTION_STATE_ROW_ID],
                 |row| row.get::<_, i64>(0),
             )
             .optional()
             .map_err(StoreError::from_rusqlite)?;
         position.ok_or_else(|| corrupt("projection position row is missing"))
+    }
+}
+
+fn repeat_or_conflict(
+    transaction: Transaction<'_>,
+    existing: CommandRecord,
+    request: &CommitRequest,
+) -> Result<CommitResult, StoreError> {
+    if existing.target_kind != request.target_kind || existing.target != request.target {
+        let error = StoreError::new(ErrorKind::Conflict, "command id belongs to another target");
+        transaction.rollback().map_err(StoreError::from_rusqlite)?;
+        return Err(error);
+    }
+    let events = if request.target_kind == TargetKind::Thread {
+        load_events_by_command(&transaction, &request.command_id)?
+    } else {
+        Vec::new()
+    };
+    let result_sequence = existing.result_sequence;
+    transaction.rollback().map_err(StoreError::from_rusqlite)?;
+    Ok(CommitResult {
+        command_record: existing,
+        result_sequence,
+        events,
+        repeat: true,
+    })
+}
+
+fn insert_events(
+    transaction: &Transaction<'_>,
+    request: &CommitRequest,
+) -> Result<Vec<StoredEvent>, StoreError> {
+    let mut stored_events = Vec::with_capacity(request.events.len());
+    let mut insert_event = transaction
+        .prepare(
+            "INSERT INTO events (event_id, command_id, stream, stream_position, \"type\", occurred_at, run_id, node_id, payload, schema_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )
+        .map_err(StoreError::from_rusqlite)?;
+    for new_event in &request.events {
+        insert_event
+            .execute(params![
+                &new_event.event_id,
+                &request.command_id,
+                &new_event.stream,
+                new_event.stream_position,
+                &new_event.event_type,
+                new_event.occurred_at,
+                &new_event.run_id,
+                &new_event.node_id,
+                &new_event.payload,
+                new_event.schema_version,
+            ])
+            .map_err(StoreError::from_rusqlite)?;
+        stored_events.push(StoredEvent {
+            seq: transaction.last_insert_rowid(),
+            event_id: new_event.event_id.clone(),
+            command_id: Some(request.command_id.clone()),
+            stream: new_event.stream.clone(),
+            stream_position: new_event.stream_position,
+            event_type: new_event.event_type.clone(),
+            occurred_at: new_event.occurred_at,
+            run_id: new_event.run_id.clone(),
+            node_id: new_event.node_id.clone(),
+            payload: new_event.payload.clone(),
+            schema_version: new_event.schema_version,
+        });
+    }
+    Ok(stored_events)
+}
+
+fn resolve_result_sequence(
+    transaction: &Transaction<'_>,
+    request: &CommitRequest,
+    stored_events: &[StoredEvent],
+) -> Result<i64, StoreError> {
+    match stored_events.last() {
+        Some(last) => Ok(last.seq),
+        None => latest_stream_sequence_on(transaction, &request.target_stream),
+    }
+}
+
+fn insert_command_record(
+    transaction: &Transaction<'_>,
+    request: &CommitRequest,
+    result_sequence: i64,
+) -> Result<(), StoreError> {
+    transaction
+        .execute(
+            "INSERT INTO command_records (command_id, target_kind, target, command_name, accepted_at, status, result_sequence, error, reply_text) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                &request.command_id,
+                request.target_kind.as_str(),
+                &request.target,
+                &request.command_name,
+                request.accepted_at,
+                request.status.as_str(),
+                result_sequence,
+                &request.error,
+                &request.reply_text,
+            ],
+        )
+        .map_err(StoreError::from_rusqlite)?;
+    Ok(())
+}
+
+fn apply_read_model_changes(
+    transaction: &Transaction<'_>,
+    changes: &[ReadModelChange],
+) -> Result<(), StoreError> {
+    let mut put_row = transaction
+        .prepare(
+            "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3) ON CONFLICT(kind, \"key\") DO UPDATE SET record_text = excluded.record_text",
+        )
+        .map_err(StoreError::from_rusqlite)?;
+    let mut delete_row = transaction
+        .prepare("DELETE FROM read_models WHERE kind = ?1 AND \"key\" = ?2")
+        .map_err(StoreError::from_rusqlite)?;
+    for change in changes {
+        match change {
+            ReadModelChange::Put {
+                kind,
+                key,
+                record_text,
+            } => {
+                put_row
+                    .execute(params![kind, key, record_text])
+                    .map_err(StoreError::from_rusqlite)?;
+            }
+            ReadModelChange::Delete { kind, key } => {
+                delete_row
+                    .execute(params![kind, key])
+                    .map_err(StoreError::from_rusqlite)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn advance_projection_position(
+    transaction: &Transaction<'_>,
+    target_kind: TargetKind,
+    stored_events: &[StoredEvent],
+) -> Result<(), StoreError> {
+    if target_kind == TargetKind::Thread
+        && let Some(last) = stored_events.last()
+    {
+        transaction
+            .execute(
+                "UPDATE projection_state SET position = MAX(position, ?1) WHERE id = ?2",
+                params![last.seq, PROJECTION_STATE_ROW_ID],
+            )
+            .map_err(StoreError::from_rusqlite)?;
+    }
+    Ok(())
+}
+
+fn build_command_record(request: &CommitRequest, result_sequence: i64) -> CommandRecord {
+    CommandRecord {
+        command_id: request.command_id.clone(),
+        target_kind: request.target_kind,
+        target: request.target.clone(),
+        command_name: request.command_name.clone(),
+        accepted_at: request.accepted_at,
+        status: request.status,
+        result_sequence,
+        error: request.error.clone(),
+        reply_text: request.reply_text.clone(),
+    }
+}
+
+fn events_for_reply(target_kind: TargetKind, stored_events: Vec<StoredEvent>) -> Vec<StoredEvent> {
+    if target_kind == TargetKind::Thread {
+        stored_events
+    } else {
+        Vec::new()
     }
 }
 

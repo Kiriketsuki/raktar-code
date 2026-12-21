@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_BUSY_TIMEOUT_SECONDS: u64 = 5;
+const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(DEFAULT_BUSY_TIMEOUT_SECONDS);
 
 /// Construction options for a store connection.
 #[derive(Debug, Clone, PartialEq, Eq)]

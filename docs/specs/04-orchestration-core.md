@@ -21,7 +21,7 @@ Waiting after Slice 1, in this area:
 - Subagents and companion threads: `13-thread-operations-and-status.md` and a later part of this area.
 - Automatic retirement rules: later part of this area, `09-sidebar-and-threads.md` and `20-pull-requests-and-issues.md`.
 - Queue reorder: a later part of this area. Queue edit and remove: `13-thread-operations-and-status.md`.
-- Complex follow-up actions: later part of this area. Checkpoints: `19-git-and-checkpoints.md`. Pull request refresh: `20-pull-requests-and-issues.md`. Title refresh: `09-sidebar-and-threads.md` and later `05-provider-engine.md`.
+- Complex follow-up actions: later part of this area. Checkpoints: `19-git-and-checkpoints.md`. Pull request refresh: `20-pull-requests-and-issues.md`. Title refresh: `13-thread-operations-and-status.md`. Text helper: later `05-provider-engine.md`.
 - Retry, provider recovery and provider switch: a later part of this area and `21-conversation-context.md`.
 - Automatic continuation after restart: a later part of this area.
 
@@ -33,7 +33,7 @@ Outside this area:
 - Wire encoding, scopes and errors: `02-wire-protocol.md`.
 - Composer and drafts: `10-thread-creation-and-composer.md`.
 - Projects, workspaces and worktrees: `07-projects-workspaces.md`.
-- Thread list, status labels and notices: `13-thread-operations-and-status.md`. Timeline: `11-conversation-timeline.md`.
+- Thread list: `09-sidebar-and-threads.md`. Status labels and notices: `13-thread-operations-and-status.md`. Timeline: `11-conversation-timeline.md`.
 - Provider onboarding and models: `06-provider-onboarding.md`.
 - Retirement and restart settings: `15-settings-and-preferences.md`.
 
@@ -51,7 +51,7 @@ Outside this area:
 
 This spec uses the terms of `00-overview.md`. It adds these local terms.
 
-- Working run. A run in preparing, starting, running or waiting state.
+- Working run. A run in preparing, starting or running state.
 - Steer restart. A new attempt that replaces the active attempt in the same run.
 
 ## Behaviour
@@ -73,7 +73,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B10. A thread has one working run at a time. A message on a thread with no working run starts a run in starting. The run uses the thread provider, model, permission mode and work style.
 - B11. A new run has one active attempt in pending state. When the provider turn starts, attempt and run become running under `05-provider-engine.md`.
 - B12. The reply reports commit, not provider completion.
-- B13. Thread status equals the latest run status, or idle with no run.
+- B13. Thread status is the latest run status, skipping held queued runs, or idle when none.
 - B14. When a provider turn ends, the run and active attempt take the status completed, failed, interrupted or cancelled.
 - B15. When the provider engine fails to start a turn, the run and attempt end failed with its error item.
 
@@ -88,7 +88,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B19. A steer on a thread with a running provider turn joins that run. With active steering, it joins the active turn and attempt.
 - B20. With interrupt and restart support, a steer replaces the active attempt. The old attempt becomes superseded and a new attempt starts in the same run.
 - B21. A steer before the provider turn runs waits as a queued run. The server tries to join it when the turn starts.
-- B22. A steer to a run that Stop reached fails and changes nothing. A steer to an unsupported provider also fails.
+- B22. A steer to a run that Stop reached fails and changes nothing. A steer to a provider that cannot steer becomes a queued run when it accepts queued messages. It fails only when it also lacks queued messages.
 
 ### Stop
 
@@ -101,7 +101,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 ### Retire thread
 
 - B28. A client retires a thread with the Retire thread command and the `state-operate` scope. Content is a thread id. The reply reports commit.
-- B29. The server requires no working run, no queued user message, no pending approval request and no tracked background work.
+- B29. The server requires no working run, no queued user message and no pending approval request. It also requires no awaited command or monitor, subagent or background task.
 - B30. Retirement sets the retired flag true and records the retired time. The thread leaves the active list and stays readable by thread id.
 - B31. Retirement requests release of the thread provider worker under `03-durable-state.md` Q1 and `05-provider-engine.md` B11.
 - B32. Retiring an already retired thread succeeds and keeps its retired time.
@@ -109,7 +109,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 
 ### Recovery
 
-- B34. On server start, recovery cancels a working run with its active attempt and turn. A user starting run that never reached a provider turn is the exception. The thread shows a restart notice.
+- B34. On server start, recovery cancels a working run with its active attempt and turn. A user starting run that never reached a provider turn is the exception. Only cancelled runs add a restart notice.
 - B35. Recovery returns that exception run to the queue in a held state. Queued user messages stay queued and held.
 - B36. On server start, pending approval requests expire under `05-provider-engine.md` B41 and area 12.
 - B37. Recovery and run work follow the queued follow-up action rules of `03-durable-state.md` B22 to B26 and Q1.
@@ -126,7 +126,7 @@ Thread transitions:
 - New to Active on create.
 - Active to Retired on accepted Retire thread command.
 - Retired to Active on valid Send message.
-- Status follows the latest run, or idle with no run.
+- Status skips held queued runs and takes the latest other run status, or idle.
 
 Run states in Slice 1: queued, preparing, starting, running, completed, interrupted, failed and cancelled.
 
@@ -137,7 +137,8 @@ Run transitions:
 - Preparing to starting when workspace is ready.
 - Queued to starting when no run works and the queue is not held.
 - Starting to running when the provider turn starts.
-- Starting or running to completed, failed or interrupted on turn end.
+- Starting or running to completed, failed, interrupted or cancelled on turn end.
+- Running to starting on steer restart.
 - Preparing or starting to interrupted on Stop before provider turn start.
 - Queued to cancelled when area 13 removes the message.
 - Working run to cancelled on restart recovery under B34.
@@ -147,7 +148,7 @@ Attempt states: pending, running, completed, interrupted, failed, cancelled and 
 
 Attempt transitions:
 
-- New attempt to pending when the server creates the run.
+- New attempt to pending when the server creates the run or on steer restart.
 - Pending to running on provider turn start.
 - Pending to interrupted on Stop before provider turn start.
 - Pending or running to completed, failed, interrupted or cancelled on turn or run end.
@@ -164,7 +165,7 @@ Record fields in `03-durable-state.md` stay there. This area defines thread stat
 
 ### Thread
 
-- Status. Text, required. One run status value, or idle with no run.
+- Status. Text, required. Latest run status except held queued runs, or idle when none.
 - Retired. Boolean, required. True after retirement.
 - Retired at. Timestamp, optional. Retirement time. Null while active.
 
@@ -199,7 +200,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - E4. Create thread has a blank title. It fails validation and changes nothing.
 - E5. Send message names an unknown or deleted thread. It fails and creates nothing.
 - E6. Send message text exceeds 120,000 characters. It fails before commit and creates nothing.
-- E7. Steer names an unsupported provider or a run that Stop reached. It fails and changes nothing.
+- E7. Steer names a provider without steering or queued messages, or a run that Stop reached. It fails and changes nothing.
 - E8. Stop arrives during a running provider turn. The reply reports commit and the run stays running until the turn ends interrupted. A stop timeout follows `05-provider-engine.md` E5.
 - E9. Stop arrives before the provider turn starts. Run and attempt become interrupted at once. The reply reports commit.
 - E10. Stop arrives with no working run. It succeeds and no status changes.

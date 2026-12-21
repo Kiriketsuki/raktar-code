@@ -51,6 +51,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds four share
 - Action owner. Worker allowed to record an outcome.
 - Repeatable action. Action safe to run again after process loss.
 - Process-bound action. Action tied to the old server process.
+- Turn step. One entry in a turn, such as a message, plan, tool call or request, whose id identifies it in events and requests.
 
 ## Behaviour
 

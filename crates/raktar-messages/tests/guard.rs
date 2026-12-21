@@ -5,7 +5,7 @@ const GUARDED_CRATES: &[&str] = &["raktar-messages"];
 const ALLOWED_DERIVES: &str = "Debug Clone Copy PartialEq Eq PartialOrd Ord Hash Default";
 const BANNED_TOKENS: &str = concat!(
     "unsafe dyn union Instant SystemTime RandomState thread_rng getrandom ",
-    "std::io std::fs std::net std::process std::os std::time std::thread ",
+    "std::io std::fs std::net std::process std::os std::env std::time std::thread ",
     "std::random rand:: getrandom:: print! println! eprint! eprintln! dbg! thread_local!",
 );
 
@@ -153,6 +153,9 @@ fn check_source(source: &str) -> Vec<String> {
     if words.windows(2).any(|pair| pair == ["static", "mut"]) {
         findings.push("banned construct: static mut".to_string());
     }
+    if words.windows(2).any(|pair| pair == ["extern", "crate"]) {
+        findings.push("banned construct: extern crate".to_string());
+    }
     if code.contains("proc_macro") {
         findings.push("banned construct: procedural macro".to_string());
     }
@@ -225,6 +228,8 @@ fn checker_flags_each_banned_construct() {
         ("clock", "use std::time::Instant;"),
         ("random", "use std::collections::hash_map::RandomState;"),
         ("thread", "use std::thread::spawn;"),
+        ("extern crate", "extern crate std;"),
+        ("environment", "use std::env::var;"),
         ("derive", "#[derive(serde::Serialize)] struct Row;"),
     ];
     for (name, sample) in samples {

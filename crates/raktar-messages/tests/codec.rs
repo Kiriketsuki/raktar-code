@@ -100,39 +100,72 @@ fn writer_is_deterministic_and_matches_the_grammar() {
 }
 
 #[test]
+fn writer_output_holds_no_raw_line_break() {
+    let value = Value::Record(vec![
+        (
+            "line\nbreak".to_string(),
+            Value::Text("a\nb\rc\u{2028}d\u{2029}e".to_string()),
+        ),
+        (
+            "tag".to_string(),
+            Value::Variant {
+                tag: "x\ny\rz\u{2028}w\u{2029}".to_string(),
+                value: Box::new(Value::Text("end\r\n".to_string())),
+            },
+        ),
+    ]);
+    let text = write(&value, 1).expect("write");
+    for forbidden in ['\n', '\r', '\u{2028}', '\u{2029}'] {
+        assert!(!text.contains(forbidden), "raw line break {forbidden:?}");
+    }
+}
+
+#[test]
 fn reader_reports_each_error_kind() {
-    let cases: &[(&str, ErrorKind)] = &[
-        ("", ErrorKind::EmptyInput),
-        ("xkm1 7 u1", ErrorKind::BadHeader),
-        ("rkm", ErrorKind::BadHeader),
-        ("rkm1 7", ErrorKind::BadHeader),
-        ("rkm1 x u1", ErrorKind::BadHeader),
-        ("rkm2 7 u1", ErrorKind::UnknownFormatVersion),
-        ("rkm1 7 ", ErrorKind::UnexpectedEnd),
-        ("rkm1 7 \"abc", ErrorKind::UnexpectedEnd),
-        ("rkm1 7 [u1", ErrorKind::UnexpectedEnd),
-        ("rkm1 7 x", ErrorKind::UnexpectedCharacter),
-        ("rkm1 7 [u1,]", ErrorKind::UnexpectedCharacter),
-        ("rkm1 7 \"a\nb\"", ErrorKind::UnexpectedCharacter),
-        ("rkm1 7 \"a\tb\"", ErrorKind::UnexpectedCharacter),
-        ("rkm1 7 \"\\x\"", ErrorKind::BadEscape),
-        ("rkm1 7 \"\\u{}\"", ErrorKind::BadEscape),
-        ("rkm1 7 \"\\u{zz}\"", ErrorKind::BadEscape),
-        ("rkm1 7 \"\\u{d800}\"", ErrorKind::BadEscape),
-        ("rkm1 7 \"\\u{110000}\"", ErrorKind::BadEscape),
-        ("rkm1 7 \"\\u{1234567}\"", ErrorKind::BadEscape),
-        ("rkm1 7 u18446744073709551616", ErrorKind::IntegerOverflow),
-        ("rkm1 7 i9223372036854775808", ErrorKind::IntegerOverflow),
-        ("rkm1 7 i-9223372036854775809", ErrorKind::IntegerOverflow),
-        ("rkm1 18446744073709551616 u1", ErrorKind::IntegerOverflow),
-        ("rkm1 7 u1x", ErrorKind::TrailingInput),
-        ("rkm1 7 u1 ", ErrorKind::TrailingInput),
-        ("rkm1 7 {\"a\":u1,\"a\":u2}", ErrorKind::DuplicateField),
+    let cases: &[(&str, ErrorKind, usize)] = &[
+        ("", ErrorKind::EmptyInput, 0),
+        ("xkm1 7 u1", ErrorKind::BadHeader, 0),
+        ("rkm", ErrorKind::BadHeader, 3),
+        ("rkm1 7", ErrorKind::BadHeader, 6),
+        ("rkm1 x u1", ErrorKind::BadHeader, 5),
+        ("rkm2 7 u1", ErrorKind::UnknownFormatVersion, 3),
+        ("rkm1 7 ", ErrorKind::UnexpectedEnd, 7),
+        ("rkm1 7 \"abc", ErrorKind::UnexpectedEnd, 11),
+        ("rkm1 7 [u1", ErrorKind::UnexpectedEnd, 10),
+        ("rkm1 7 x", ErrorKind::UnexpectedCharacter, 7),
+        ("rkm1 7 [u1,]", ErrorKind::UnexpectedCharacter, 11),
+        ("rkm1 7 \"a\nb\"", ErrorKind::UnexpectedCharacter, 9),
+        ("rkm1 7 \"a\tb\"", ErrorKind::UnexpectedCharacter, 9),
+        ("rkm1 7 \"\\x\"", ErrorKind::BadEscape, 8),
+        ("rkm1 7 \"\\u{}\"", ErrorKind::BadEscape, 8),
+        ("rkm1 7 \"\\u{zz}\"", ErrorKind::BadEscape, 8),
+        ("rkm1 7 \"\\u{d800}\"", ErrorKind::BadEscape, 8),
+        ("rkm1 7 \"\\u{110000}\"", ErrorKind::BadEscape, 8),
+        ("rkm1 7 \"\\u{1234567}\"", ErrorKind::BadEscape, 8),
+        (
+            "rkm1 7 u18446744073709551616",
+            ErrorKind::IntegerOverflow,
+            8,
+        ),
+        ("rkm1 7 i9223372036854775808", ErrorKind::IntegerOverflow, 7),
+        (
+            "rkm1 7 i-9223372036854775809",
+            ErrorKind::IntegerOverflow,
+            7,
+        ),
+        (
+            "rkm1 18446744073709551616 u1",
+            ErrorKind::IntegerOverflow,
+            5,
+        ),
+        ("rkm1 7 u1x", ErrorKind::TrailingInput, 9),
+        ("rkm1 7 u1 ", ErrorKind::TrailingInput, 9),
+        ("rkm1 7 {\"a\":u1,\"a\":u2}", ErrorKind::DuplicateField, 15),
     ];
-    for (text, kind) in cases {
+    for (text, kind, offset) in cases {
         let error = read(text).expect_err("must fail");
         assert_eq!(error.kind, *kind, "text: {text:?}");
-        assert!(error.offset <= text.len(), "offset for {text:?}");
+        assert_eq!(error.offset, *offset, "offset for {text:?}");
     }
     let bad_escape = read("rkm1 7 \"a\\x\"").expect_err("bad escape");
     assert_eq!(bad_escape.kind, ErrorKind::BadEscape);

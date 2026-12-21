@@ -62,7 +62,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 
 - B1. The sidebar list shows the active threads of the one project in the connected environment.
 - B2. The sidebar reads rows from the catalog view of area 14. Snapshots replace rows. Updates add, change or remove rows without a reload.
-- B3. Rows sort newest first by the later of thread creation time and unsettle time.
+- B3. Rows sort newest first by the later of thread creation time and revival time.
 - B4. A row shows the thread title.
 - B5. A row shows the thread status from area 13. It is the presented run status or idle. Values are idle and the area 04 run state names.
 - B6. While the thread status takes queued, preparing, starting or running, the row shows an active run label. It shows Setting up while the presented run prepares. Otherwise it shows Working.
@@ -147,7 +147,9 @@ All fields below are visible to the client.
 - Unread state. Value, required. None, completion unread or failure unread from area 13.
 - Last visit time. Timestamp, optional. From area 13. Visible through unread state.
 
-The row order key uses the later of thread creation time and unsettle time. The title has no fixed length limit.
+The row order key uses the later of thread creation time and revival time. The title has no fixed length limit.
+
+Revival time is the time a retired thread last came back to the active list.
 
 ## Messages and protocols
 
@@ -179,7 +181,7 @@ The row order key uses the later of thread creation time and unsettle time. The 
 ## Acceptance criteria
 
 - A1. (B1, B2, E15) One project with active, retired and deleted threads. Check active rows only. Apply catalog updates. Check empty note.
-- A2. (B3) Threads with different creation and unsettle times. Check newest first.
+- A2. (B3) Threads with different creation and revival times. Check newest first.
 - A3. (B4, B14) Rename and a remote title update. Check the title and order. Check the activity time changes only from the update time fallback.
 - A4. (B5, B6) Presented run in queued, preparing, starting and running. Check status values and Setting up or Working.
 - A5. (B7) Runs of several durations. Check seconds, minutes, hours and minutes.

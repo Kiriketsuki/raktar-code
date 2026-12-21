@@ -58,6 +58,7 @@ Out of scope for now:
 - Thread. One conversation with workspace, provider and status.
 - Thread route. The app route that names one environment id and one thread id.
 - Draft. Client local thread before first send.
+- Draft route. The app route that names one draft id.
 - Workspace. Folder where a thread runs.
 - Allowed workspace folder. A server start folder, a project workspace root, a tracked folder, a configured worktree folder or a thread worktree, or a folder inside one. Slice 1 uses the server start folder and project workspace roots.
 - Worktree. Git working tree for a thread.

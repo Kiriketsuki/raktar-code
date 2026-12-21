@@ -9,7 +9,7 @@ The sidebar lists the active threads of the one project in the connected environ
 In scope for Slice 1:
 
 - The active thread list of one environment and one project.
-- Row content with title, status label or approval mark, and latest activity time.
+- Row content with title, status label or pending request mark, and latest activity time.
 - Live row updates and row order from the catalog stream.
 - The new thread action in the sidebar header.
 - Inline rename and delete with confirmation.
@@ -18,7 +18,8 @@ Waiting after Slice 1. A later part of this area owns these sidebar parts.
 
 - Multi environment list and badges: `18-environments-and-access.md`.
 - Project list, scope control, rows and actions: `07-projects-workspaces.md` and `18-environments-and-access.md`.
-- Grouping, Working heading and thread groups: `07-projects-workspaces.md` and `13-thread-operations-and-status.md`.
+- Grouping and thread groups: `07-projects-workspaces.md` and `13-thread-operations-and-status.md`.
+- Working section and its order by latest user-authored message or run request time: these sidebar parts.
 - Search, search history and highlights: `02-wire-protocol.md`, `03-durable-state.md` and `14-interface-state-and-sync.md`.
 - Retired thread section: `04-orchestration-core.md`. Retired threads leave the active list.
 - Sidebar draft rows: `10-thread-creation-and-composer.md`.
@@ -53,7 +54,7 @@ Outside this area:
 
 This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-operations-and-status.md](13-thread-operations-and-status.md). It also uses the run state names of [04-orchestration-core.md](04-orchestration-core.md). It adds these local terms.
 
-- Approval mark. The row mark for a pending approval request. It is not a thread status.
+- Pending request mark. The row mark for a pending approval request. It is not a thread status.
 - Rename field. The inline text field in a row that edits the thread title.
 - Row. One active thread entry in the sidebar list.
 
@@ -61,19 +62,19 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 
 - B1. The sidebar list shows the active threads of the one project in the connected environment.
 - B2. The sidebar reads rows from the catalog view of area 14. Snapshots replace rows. Updates add, change or remove rows without a reload.
-- B3. Rows sort newest first by the latest of thread creation time, latest run request time and latest run finish time.
+- B3. Rows sort newest first by the later of thread creation time and unsettle time.
 - B4. A row shows the thread title.
 - B5. A row shows the thread status from area 13. It is the presented run status or idle. Values are idle and the area 04 run state names.
 - B6. While the thread status takes queued, preparing, starting or running, the row shows an active run label. It shows Setting up while the presented run prepares. Otherwise it shows Working.
 - B7. The active run label shows elapsed work time when a work start time exists. It shows seconds under one minute, minutes under one hour, then hours and minutes.
-- B8. While a pending approval request exists, the row shows the approval mark. The mark is separate from thread status. It takes the place of the status label and time while it shows.
+- B8. While a pending approval request exists, the row shows the pending request mark. The mark is separate from thread status. It takes the place of the status label and time while it shows.
 - B9. While the thread has failure unread, the row shows the label Failed. While it has completion unread, the row shows the label Done.
 - B10. In every other case, the row shows no status label and shows the latest activity time in that place.
 - B11. The latest activity time is the newest of latest user message, latest run request, run start and run finish times. When none exists, it is the thread update time.
 - B12. The row shows the latest activity time as compact relative time: now, minutes, hours or days. It updates at minute boundaries.
 - B13. Selecting a row opens its thread through area 08. Enter or Space on a focused row also opens it.
 - B14. A title change updates the title and thread update time. It does not change row order. The latest activity time changes only when it uses the thread update time.
-- B15. For the open row, the area 14 connection state shows instead of status while the connection is not ready.
+- B15. Every active thread row shows the area 14 connection state instead of work status while the connection is not ready. An idle row shows none.
 - B16. The sidebar header has a new thread action. Its label names its purpose and its tooltip gives the area 08 new thread shortcut.
 - B17. Selecting it opens the project draft through area 10. It reuses an empty project draft. Otherwise it creates one. It opens the draft route.
 - B18. The new thread action is disabled when no project exists.
@@ -96,16 +97,16 @@ Row states:
 
 - Activity time. No label or mark. Latest activity time shows.
 - Active label. Queued, preparing, starting or running status shows Setting up or Working and elapsed work time.
-- Approval mark. A pending approval request shows the approval mark.
+- Pending request mark. A pending approval request shows the pending request mark.
 - Failed. Failure unread shows Failed.
 - Done. Completion unread shows Done.
 
 Row transitions:
 
 - Activity time to Active label on a queued or started presented run.
-- Active label to Approval mark on a pending approval request.
-- Approval mark to Active label when the request resolves on an active run.
-- Approval mark to Activity time when it resolves with no active run.
+- Active label to Pending request mark on a pending approval request.
+- Pending request mark to Active label when the request resolves on an active run.
+- Pending request mark to Activity time when it resolves with no active run.
 - Active label to Done or Failed on unread completion or failure.
 - Active label to Activity time on a completed read, failed read, interrupted or cancelled run.
 - Done or Failed to Activity time on a visit at or after the finish time.
@@ -142,11 +143,11 @@ All fields below are visible to the client.
 - Title. Text, required. Shown in the row and rename field.
 - Thread status. Text, required. Idle or the presented run status from area 13.
 - Latest activity time. Timestamp, optional. Derived by B11 and shown by B12.
-- Pending approval request. Summary from area 12, optional. Shows the approval mark.
+- Pending request summary. The area 12 summary, optional. Shows the pending request mark.
 - Unread state. Value, required. None, completion unread or failure unread from area 13.
 - Last visit time. Timestamp, optional. From area 13. Visible through unread state.
 
-The row order key uses the values in B3. The title has no fixed length limit.
+The row order key uses the later of thread creation time and unsettle time. The title has no fixed length limit.
 
 ## Messages and protocols
 
@@ -178,15 +179,15 @@ The row order key uses the values in B3. The title has no fixed length limit.
 ## Acceptance criteria
 
 - A1. (B1, B2, E15) One project with active, retired and deleted threads. Check active rows only. Apply catalog updates. Check empty note.
-- A2. (B3) Threads and runs with different creation, request and finish times. Check newest first.
+- A2. (B3) Threads with different creation and unsettle times. Check newest first.
 - A3. (B4, B14) Rename and a remote title update. Check the title and order. Check the activity time changes only from the update time fallback.
 - A4. (B5, B6) Presented run in queued, preparing, starting and running. Check status values and Setting up or Working.
 - A5. (B7) Runs of several durations. Check seconds, minutes, hours and minutes.
-- A6. (B8) Pending approval on a running thread. Check approval mark, separation from status and return.
+- A6. (B8) Pending approval on a running thread. Check pending request mark, separation from status and return.
 - A7. (B9) Unread completion and unread failure. Check Done and Failed. Visit and check return to time.
 - A8. (B10, B11, B12) Idle, completed read, failed read, interrupted and cancelled. Check time label, time sources, fallback and minute tick.
 - A9. (B13) Click, Enter and Space on a row. Check the thread route opens.
-- A10. (B15, E14) Open thread while connection is not ready. Try rename and delete. Check connection state and no command.
+- A10. (B15, E14) Active thread rows while connection is not ready. Try rename and delete. Check connection state on each active row, none on an idle row and no command.
 - A11. (B16, B17) New thread action with empty project draft and with no draft. Check label, tooltip, route, reuse and new draft.
 - A12. (B18, E13) New thread action with no project. Check disabled and no change.
 - A13. (B19) Rename by menu, double click and F2 with and without scope. Check start and disabled without scope.

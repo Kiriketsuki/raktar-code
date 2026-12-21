@@ -10,7 +10,7 @@ In scope for Slice 1:
 
 - Repository state for one workspace folder.
 - The change and diff data for one file with uncommitted changes.
-- Errors for a folder that is not a repository and for a folder outside known workspaces.
+- Errors for a folder that is not a repository and for a folder outside allowed workspace folders.
 
 Waiting for a later part of `19-git-and-checkpoints.md`:
 
@@ -143,7 +143,7 @@ These reads send no command and write no event.
 ## Errors and edge cases
 
 - E1. The folder is not inside a Git repository. Repository state returns is repository false, branch name null, has working tree changes false, empty changed files and zero totals. File diff returns file change null, an empty patch and the truncation flag false. No error occurs.
-- E2. File diff names a folder outside the known workspace folders. The request fails with reason `folder-not-allowed` and returns no data. Area 07 owns the known workspace folders.
+- E2. File diff names a folder outside the allowed workspace folders. The request fails with reason `folder-not-allowed` and returns no data. Area 07 owns the allowed workspace folders.
 - E3. The file has no uncommitted change or the path is absent. File diff returns file change null, an empty patch and the truncation flag false. No error occurs.
 - E4. The file is binary. Added lines and removed lines are zero. The patch gives a binary-file notice with no hunks.
 - E5. The patch reaches 1 MiB. The server cuts the patch and sets the truncation flag true. A shorter complete patch has the truncation flag false.
@@ -161,7 +161,7 @@ These reads send no command and write no event.
 - A4. (B10, B11, B12, B13, B16) Read a file diff for an edited file and for a rename. Confirm the scope, staged and unstaged coverage, file change fields, previous path and no change to file content, branch, commit or staged entry.
 - A5. (B14, E4) Read a text diff and a binary diff. Confirm `a/` and `b/` prefixes, unified diff text, binary-file notice, no hunks and zero line counts.
 - A6. (B15) Edit only white space and read the diff with ignore white space true and false. Confirm no change for true and a change for false.
-- A7. (E1, E2) Read both operations for a folder that is not a repository and for a folder outside known workspaces. Confirm the non-repository values and the `folder-not-allowed` error.
+- A7. (E1, E2) Read both operations for a folder that is not a repository and for a folder outside allowed workspace folders. Confirm the non-repository values and the `folder-not-allowed` error.
 - A8. (E3, E6, E7) Read an unchanged path, an ignored file and a rename without previous path. Confirm no change, an absent ignored file and no rename origin.
 - A9. (E5) Create a file patch over 1 MiB and one under 1 MiB. Confirm the cut and the truncation flag.
 - A10. (E8, E9, E10) Lock the Git index and make Git unavailable. Confirm the `index-locked` and `git-failed` errors. Make an untracked scan fail and confirm a partial result with the truncation flag true. Confirm file diff returns no change for missing Git.
@@ -170,5 +170,5 @@ These reads send no command and write no event.
 
 - Q1. Should Slice 1 include the ignore white space request field? Owner lane: spec, area 16. Blocking requirements: B10 and B15. Current default: include the optional field with default false. Status: open.
 - Q2. Does area 16 need to tell a pure rename from a rename with edits? Owner lane: spec, area 16. Blocking requirements: B12 and B13. Current default: one renamed kind with line counts. Status: open.
-- Q3. Which folders count as workspace folders for a read? Owner lane: spec, area 07. Blocking requirement: B1. Current default: the known workspace folders of projects and worktrees. Status: open.
+- Q3. Which folders count as workspace folders for a read? Owner lane: spec, area 07. Blocking requirement: B1. Current default: the allowed workspace folders of projects and worktrees. Status: open.
 - Q4. Should Slice 1 cap the changed file list size? Owner lane: build, area 19. Blocking requirement: B6. Current default: return the full list in Slice 1. Status: open.

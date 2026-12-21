@@ -1,6 +1,6 @@
 use std::fmt;
 use std::io::BufRead;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -9,6 +9,7 @@ pub const MAX_LAUNCH_MESSAGE_BYTES: usize = 8 * 1024;
 pub const MIN_STARTUP_SECRET_LENGTH: usize = 32;
 const MAX_HOME_PATH_LENGTH: usize = 4096;
 const MAX_SECRET_LENGTH: usize = 1024;
+const LOCALHOST_BIND_NAME: &str = "localhost";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct LaunchMessage {
@@ -143,13 +144,7 @@ fn validate_fields(fields: LaunchFields) -> Result<LaunchMessage, LaunchError> {
     if !is_valid_home_path(&fields.home_path) {
         return Err(LaunchError::InvalidField("home_path"));
     }
-    let bind_host: IpAddr = fields
-        .bind_host
-        .parse()
-        .map_err(|_| LaunchError::InvalidField("bind_host"))?;
-    if !bind_host.is_loopback() {
-        return Err(LaunchError::NonLoopbackBindHost);
-    }
+    let bind_host = parse_bind_host(&fields.bind_host)?;
     if fields.port == 0 {
         return Err(LaunchError::InvalidField("port"));
     }
@@ -164,6 +159,19 @@ fn validate_fields(fields: LaunchFields) -> Result<LaunchMessage, LaunchError> {
         startup_secret: fields.startup_secret,
         startup_token: fields.startup_token,
     })
+}
+
+fn parse_bind_host(text: &str) -> Result<IpAddr, LaunchError> {
+    if text == LOCALHOST_BIND_NAME {
+        return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+    let address: IpAddr = text
+        .parse()
+        .map_err(|_| LaunchError::InvalidField("bind_host"))?;
+    if !address.is_loopback() {
+        return Err(LaunchError::NonLoopbackBindHost);
+    }
+    Ok(address)
 }
 
 fn is_valid_home_path(text: &str) -> bool {
@@ -261,14 +269,20 @@ mod tests {
     }
 
     #[test]
-    fn launch_accepts_only_loopback_bind_hosts() {
-        for host in ["127.0.0.1", "127.0.0.2", "::1"] {
+    fn a20_launch_accepts_only_loopback_bind_hosts() {
+        let cases = [
+            ("127.0.0.1", "127.0.0.1"),
+            ("127.0.0.2", "127.0.0.2"),
+            ("::1", "::1"),
+            ("localhost", "127.0.0.1"),
+        ];
+        for (host, expected) in cases {
             let text = valid_line().replace("127.0.0.1", host);
             let input = parse(&text).expect("loopback host");
             let LaunchInput::Message(message) = input else {
                 panic!("expected message");
             };
-            assert_eq!(message.bind_host.to_string(), host);
+            assert_eq!(message.bind_host.to_string(), expected);
         }
         for host in ["0.0.0.0", "192.168.1.10", "::"] {
             let text = valid_line().replace("127.0.0.1", host);

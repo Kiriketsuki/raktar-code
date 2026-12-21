@@ -22,9 +22,9 @@ fn display_name_payload(display_name: &str) -> Value {
 }
 
 #[test]
-fn set_display_name_accepts_a_valid_name() {
+fn a21_set_display_name_trims_spaces_and_stores_trimmed_value() {
     let state = DecisionState::default();
-    let decision = decide(&state, &set_display_name("cmd-1", "evt-1", "Work Desk"))
+    let decision = decide(&state, &set_display_name("cmd-1", "evt-1", "  Work Desk  "))
         .expect("accept valid display name");
 
     assert_eq!(
@@ -60,19 +60,33 @@ fn set_display_name_accepts_a_valid_name() {
 }
 
 #[test]
-fn set_display_name_rejects_empty_and_blank_names() {
-    let state = DecisionState::default();
-    let error = decide(&state, &set_display_name("cmd-1", "evt-1", ""))
-        .expect_err("reject empty display name");
-    assert_eq!(error, CoreError::DisplayNameEmpty);
-
-    let error = decide(&state, &set_display_name("cmd-1", "evt-1", "  \t\n"))
-        .expect_err("reject blank display name");
-    assert_eq!(error, CoreError::DisplayNameEmpty);
+fn a21_empty_and_space_only_names_are_accepted_as_empty() {
+    for input in ["", "  \t\n"] {
+        let state = DecisionState::default();
+        let decision =
+            decide(&state, &set_display_name("cmd-1", "evt-1", input)).expect("empty allowed");
+        assert_eq!(
+            decision.reply,
+            Reply::DisplayNameSet {
+                display_name: String::new(),
+            }
+        );
+        assert_eq!(decision.events[0].payload, display_name_payload(""));
+        let expected_record =
+            write(&display_name_payload(""), VALUE_VERSION).expect("encode empty record");
+        assert_eq!(
+            decision.read_model_changes[0],
+            ReadModelChange::Put {
+                kind: ENVIRONMENT_SETTING_KIND.to_string(),
+                key: DISPLAY_NAME_KEY.to_string(),
+                record_text: expected_record,
+            }
+        );
+    }
 }
 
 #[test]
-fn set_display_name_rejects_a_name_over_the_scalar_limit() {
+fn a21_display_name_limit_counts_utf16_code_units() {
     let state = DecisionState::default();
     let over = "a".repeat(DISPLAY_NAME_LIMIT + 1);
     let error = decide(&state, &set_display_name("cmd-1", "evt-1", &over))
@@ -80,18 +94,44 @@ fn set_display_name_rejects_a_name_over_the_scalar_limit() {
     assert_eq!(
         error,
         CoreError::DisplayNameTooLong {
-            scalars: DISPLAY_NAME_LIMIT + 1,
+            units: DISPLAY_NAME_LIMIT + 1,
             limit: DISPLAY_NAME_LIMIT,
         }
     );
 
-    let at_limit = "\u{754c}".repeat(DISPLAY_NAME_LIMIT);
+    let at_limit = "a".repeat(DISPLAY_NAME_LIMIT);
+    let padded = format!("  {at_limit}  ");
     let decision =
-        decide(&state, &set_display_name("cmd-1", "evt-1", &at_limit)).expect("scalar limit");
+        decide(&state, &set_display_name("cmd-1", "evt-1", &padded)).expect("code unit limit");
     assert_eq!(
         decision.reply,
         Reply::DisplayNameSet {
-            display_name: at_limit,
+            display_name: at_limit.clone(),
+        }
+    );
+
+    let astral = "\u{1F600}";
+    assert_eq!(astral.encode_utf16().count(), 2);
+    let astral_at_limit = astral.repeat(DISPLAY_NAME_LIMIT / 2);
+    let decision = decide(
+        &state,
+        &set_display_name("cmd-1", "evt-1", &astral_at_limit),
+    )
+    .expect("astral characters count as two units");
+    assert_eq!(
+        decision.reply,
+        Reply::DisplayNameSet {
+            display_name: astral_at_limit.clone(),
+        }
+    );
+    let astral_over = format!("{astral_at_limit}a");
+    let error = decide(&state, &set_display_name("cmd-1", "evt-1", &astral_over))
+        .expect_err("reject over limit astral display name");
+    assert_eq!(
+        error,
+        CoreError::DisplayNameTooLong {
+            units: DISPLAY_NAME_LIMIT + 1,
+            limit: DISPLAY_NAME_LIMIT,
         }
     );
 }

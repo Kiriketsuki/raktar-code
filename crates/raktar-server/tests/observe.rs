@@ -52,11 +52,15 @@ fn a12_launch_secrets_never_appear_in_output_or_profile() {
     );
     let mut stderr_lines = vec![ready_log];
     stderr_lines.extend(output.stderr);
-    for line in &stderr_lines {
-        assert!(!line.contains(&secret), "secret in stderr: {line}");
-        assert!(!line.contains(&token), "token in stderr: {line}");
+    assert_logs_redact(&stderr_lines, &secret, &token);
+}
+
+fn assert_logs_redact(lines: &[String], secret: &str, token: &str) {
+    for line in lines {
+        assert!(!line.contains(secret), "secret in stderr: {line}");
+        assert!(!line.contains(token), "token in stderr: {line}");
     }
-    let logs = parse_logs(&stderr_lines);
+    let logs = parse_logs(lines);
     for log in &logs {
         assert!(log.get("timestamp").is_some(), "missing timestamp: {log}");
         assert!(log.get("level").is_some(), "missing level: {log}");

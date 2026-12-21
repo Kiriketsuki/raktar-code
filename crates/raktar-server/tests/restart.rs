@@ -1,27 +1,26 @@
 mod common;
 
 use common::{TempHome, WAIT_TIMEOUT, free_loopback_port, spawn_ready};
-use raktar_core::Reply;
+use raktar_core::{DecisionState, Reply};
 use raktar_server::command_task::{CommandOutcome, CommandSystem};
-use raktar_server::profile::build_environment_profile;
+use raktar_server::profile::{EnvironmentProfile, build_environment_profile};
 use raktar_server::state_home;
 use raktar_store::Store;
 
 const DISPLAY_NAME: &str = "Work Desk";
 
-#[test]
-fn restart_binary_twice_preserves_decision_state_and_profile() {
-    let home = TempHome::new("command-restart");
-    let identity = raktar_server::identity::load_or_create_environment_identity(&home.path)
-        .expect("load identity");
-    let runtime = tokio::runtime::Builder::new_current_thread()
+fn build_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("build runtime");
-    let (before_state, before_profile) = runtime.block_on(async {
+        .expect("build runtime")
+}
+
+fn commit_initial_state(home: &TempHome, identity: &str) -> (DecisionState, EnvironmentProfile) {
+    build_runtime().block_on(async {
         let path = state_home::database_path(&home.path);
         let store = Store::open(path).expect("open store");
-        let mut system = CommandSystem::start(store, identity.clone()).expect("start system");
+        let mut system = CommandSystem::start(store, identity.to_string()).expect("start system");
         let handle = system.handle();
         let reply = tokio::time::timeout(
             WAIT_TIMEOUT,
@@ -47,11 +46,10 @@ fn restart_binary_twice_preserves_decision_state_and_profile() {
         drop(handle);
         system.shutdown().await;
         (state, profile)
-    });
-    assert_eq!(before_state.display_name(), Some(DISPLAY_NAME));
-    assert_eq!(before_state.environment_stream_position(), 1);
-    assert_eq!(before_profile.display_name, DISPLAY_NAME);
+    })
+}
 
+fn verify_binary_runs(home: &TempHome, before_profile: &EnvironmentProfile) {
     for _ in 0..2 {
         let port = free_loopback_port("127.0.0.1");
         let process = spawn_ready(&home.path, "127.0.0.1", port);
@@ -66,17 +64,24 @@ fn restart_binary_twice_preserves_decision_state_and_profile() {
         );
         let _ = process.finish();
     }
+}
 
-    runtime.block_on(async {
+fn assert_restart_state(
+    home: &TempHome,
+    identity: &str,
+    before_state: &DecisionState,
+    before_profile: &EnvironmentProfile,
+) {
+    build_runtime().block_on(async {
         let path = state_home::database_path(&home.path);
         let store = Store::open(path).expect("reopen store");
-        let mut system = CommandSystem::start(store, identity).expect("restart system");
+        let mut system = CommandSystem::start(store, identity.to_string()).expect("restart system");
         let handle = system.handle();
         let state = tokio::time::timeout(WAIT_TIMEOUT, handle.decision_state())
             .await
             .expect("state timeout")
             .expect("restarted decision state");
-        assert_eq!(state, before_state);
+        assert_eq!(&state, before_state);
         let profile = build_environment_profile(&home.path).expect("profile after restart");
         assert_eq!(profile.display_name, before_profile.display_name);
         assert_eq!(
@@ -86,4 +91,17 @@ fn restart_binary_twice_preserves_decision_state_and_profile() {
         drop(handle);
         system.shutdown().await;
     });
+}
+
+#[test]
+fn a1_restart_binary_twice_preserves_decision_state_and_profile() {
+    let home = TempHome::new("command-restart");
+    let identity = raktar_server::identity::load_or_create_environment_identity(&home.path)
+        .expect("load identity");
+    let (before_state, before_profile) = commit_initial_state(&home, &identity);
+    assert_eq!(before_state.display_name(), Some(DISPLAY_NAME));
+    assert_eq!(before_state.environment_stream_position(), 1);
+    assert_eq!(before_profile.display_name, DISPLAY_NAME);
+    verify_binary_runs(&home, &before_profile);
+    assert_restart_state(&home, &identity, &before_state, &before_profile);
 }

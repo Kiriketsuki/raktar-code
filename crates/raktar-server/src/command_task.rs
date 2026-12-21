@@ -25,8 +25,6 @@ const ENVIRONMENT_STREAM_PREFIX: &str = "environment:";
 const SET_DISPLAY_NAME_COMMAND_NAME: &str = "environment.set_display_name";
 const DISPLAY_NAME_FIELD: &str = "display_name";
 const DISPLAY_NAME_SET_REPLY_TAG: &str = "display_name_set";
-const DISPLAY_NAME_EMPTY_TAG: &str = "display-name-empty";
-const DISPLAY_NAME_EMPTY_MESSAGE: &str = "display name must not be blank";
 const DISPLAY_NAME_TOO_LONG_TAG: &str = "display-name-too-long";
 const DISPLAY_NAME_TOO_LONG_MESSAGE: &str = "display name is too long";
 const CORE_REJECTION_TAG: &str = "core-rejection";
@@ -651,7 +649,6 @@ fn assign_sequences(
 
 fn rejection_for_core(error: &CoreError) -> Rejection {
     let (tag, message) = match error {
-        CoreError::DisplayNameEmpty => (DISPLAY_NAME_EMPTY_TAG, DISPLAY_NAME_EMPTY_MESSAGE),
         CoreError::DisplayNameTooLong { .. } => {
             (DISPLAY_NAME_TOO_LONG_TAG, DISPLAY_NAME_TOO_LONG_MESSAGE)
         }
@@ -662,7 +659,6 @@ fn rejection_for_core(error: &CoreError) -> Rejection {
 
 fn rejection_from_stored(tag: &str) -> Rejection {
     match tag {
-        DISPLAY_NAME_EMPTY_TAG => Rejection::new(tag, DISPLAY_NAME_EMPTY_MESSAGE),
         DISPLAY_NAME_TOO_LONG_TAG => Rejection::new(tag, DISPLAY_NAME_TOO_LONG_MESSAGE),
         other => Rejection::new(other, DEFAULT_REJECTION_MESSAGE),
     }

@@ -256,7 +256,7 @@ fn a18_missing_stream_starts_with_defaults_without_readiness() {
 }
 
 #[test]
-fn hardening_refuses_non_loopback_bind_host() {
+fn a20_refuses_non_loopback_bind_host() {
     for host in ["0.0.0.0", "192.168.1.10"] {
         let home = TempHome::new("non-loopback");
         let port = free_loopback_port("127.0.0.1");
@@ -275,6 +275,23 @@ fn hardening_refuses_non_loopback_bind_host() {
         );
         assert!(!home.path.join(state_home::IDENTITY_FILE_NAME).exists());
         assert!(!home.path.join(state_home::STATE_DB_FILE_NAME).exists());
+    }
+}
+
+#[test]
+fn a20_accepts_each_loopback_bind_host() {
+    for host in ["127.0.0.1", "127.0.0.2", "::1", "localhost"] {
+        let home = TempHome::new("loopback");
+        let endpoint = if host == "::1" { "::1" } else { host };
+        let port = free_loopback_port(endpoint);
+        let process = spawn_ready(&home.path, host, port);
+        if host == "localhost" {
+            let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+            let stream = std::net::TcpStream::connect_timeout(&address, WAIT_TIMEOUT)
+                .expect("localhost must bind 127.0.0.1");
+            drop(stream);
+        }
+        let _ = process.finish();
     }
 }
 

@@ -5,10 +5,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::{QUIET_WAIT, TempHome, WAIT_TIMEOUT};
-use raktar_core::{DISPLAY_NAME_SET_EVENT, Reply};
+use raktar_core::{DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, DecisionState, Reply};
 use raktar_messages::{Event, VALUE_VERSION, Value, from_text};
 use raktar_server::command_task::{
-    CommandError, CommandOutcome, CommandPayload, CommandRequest, CommandSystem,
+    CommandError, CommandHandle, CommandOutcome, CommandPayload, CommandReply, CommandRequest,
+    CommandSystem,
 };
 use raktar_server::profile::build_environment_profile;
 use raktar_server::state_home;
@@ -67,6 +68,77 @@ fn conflict_request(command_id: &str, target_kind: TargetKind, target: &str) -> 
     }
 }
 
+async fn set_name(handle: &CommandHandle, command_id: &str, name: &str) -> CommandReply {
+    wait_for(handle.set_display_name(command_id, name))
+        .await
+        .expect("command reply")
+}
+
+async fn current_state(handle: &CommandHandle) -> DecisionState {
+    wait_for(handle.decision_state())
+        .await
+        .expect("decision state")
+}
+
+async fn conflict_for(
+    handle: &CommandHandle,
+    command_id: &str,
+    target_kind: TargetKind,
+    target: &str,
+) -> CommandError {
+    wait_for(handle.submit(conflict_request(command_id, target_kind, target)))
+        .await
+        .expect_err("command conflict")
+}
+
+fn store_at(home: &TempHome) -> Store {
+    Store::open(state_home::database_path(&home.path)).expect("open store")
+}
+
+fn rejection_tag_and_cursor(reply: &CommandReply) -> (String, i64) {
+    match &reply.outcome {
+        CommandOutcome::Rejected { rejection, cursor } => {
+            assert!(!rejection.message.is_empty());
+            (rejection.tag.clone(), *cursor)
+        }
+        other => panic!("expected rejection, got {other:?}"),
+    }
+}
+
+fn assert_stored_accepted(home: &TempHome, command_id: &str) {
+    let store = store_at(home);
+    let events = store.read_events(&EventFilter::default()).expect("events");
+    assert_eq!(events.len(), 1);
+    let expected_version = i64::try_from(VALUE_VERSION).expect("schema version");
+    assert_eq!(events[0].schema_version, expected_version);
+    let decoded: Event = from_text(&events[0].payload).expect("decode event");
+    assert_eq!(decoded.event_type, DISPLAY_NAME_SET_EVENT);
+    assert_eq!(decoded.payload, display_name_payload(DISPLAY_NAME));
+    let record = store
+        .command_record(command_id)
+        .expect("record")
+        .expect("stored record");
+    assert_eq!(record.status, StoreCommandStatus::Accepted);
+    assert!(record.reply_text.is_some());
+}
+
+fn assert_stored_rejected(home: &TempHome, command_id: &str, tag: &str) {
+    let store = store_at(home);
+    assert!(
+        store
+            .read_events(&EventFilter::default())
+            .expect("events")
+            .is_empty()
+    );
+    let record = store
+        .command_record(command_id)
+        .expect("record")
+        .expect("stored record");
+    assert_eq!(record.status, StoreCommandStatus::Rejected);
+    assert_eq!(record.error.as_deref(), Some(tag));
+    assert_eq!(record.result_sequence, 0);
+}
+
 #[tokio::test]
 async fn a5_two_subscribers_receive_committed_events_in_sequence_order() {
     let home = TempHome::new("a5");
@@ -105,178 +177,143 @@ async fn a5_two_subscribers_receive_committed_events_in_sequence_order() {
 #[tokio::test]
 async fn a7_repeated_command_id_returns_stored_reply_and_conflicts() {
     let home = TempHome::new("a7");
-    let (identity, mut system) = start_home(&home);
+    let (_identity, mut system) = start_home(&home);
     let handle = system.handle();
-    let first = wait_for(handle.set_display_name("cmd-1", DISPLAY_NAME))
-        .await
-        .expect("first command");
+    let first = set_name(&handle, "cmd-1", DISPLAY_NAME).await;
     assert_eq!(first.outcome, accepted_outcome(DISPLAY_NAME, 1));
-    let state_after_first = wait_for(handle.decision_state()).await.expect("state");
+    let state_after_first = current_state(&handle).await;
     assert_eq!(state_after_first.display_name(), Some(DISPLAY_NAME));
     assert_eq!(state_after_first.environment_stream_position(), 1);
     let mut subscriber = handle.subscribe();
-    let repeated = wait_for(handle.set_display_name("cmd-1", DISPLAY_NAME))
-        .await
-        .expect("repeat command");
+    let repeated = set_name(&handle, "cmd-1", DISPLAY_NAME).await;
     assert!(repeated.repeat);
     assert_eq!(repeated.outcome, first.outcome);
-    assert_eq!(
-        wait_for(handle.decision_state()).await.expect("state"),
-        state_after_first
-    );
+    assert_eq!(current_state(&handle).await, state_after_first);
     let extra = tokio::time::timeout(QUIET_WAIT, subscriber.recv()).await;
     assert!(extra.is_err(), "repeat published event: {extra:?}");
-    let thread_conflict =
-        wait_for(handle.submit(conflict_request("cmd-1", TargetKind::Thread, "thread-1")))
-            .await
-            .expect_err("thread conflict");
-    assert_eq!(thread_conflict, CommandError::Conflict);
-    let project_conflict = wait_for(handle.submit(conflict_request(
-        "cmd-1",
-        TargetKind::Project,
-        "other-target",
-    )))
-    .await
-    .expect_err("project conflict");
-    assert_eq!(project_conflict, CommandError::Conflict);
     assert_eq!(
-        wait_for(handle.decision_state()).await.expect("state"),
-        state_after_first
+        conflict_for(&handle, "cmd-1", TargetKind::Thread, "thread-1").await,
+        CommandError::Conflict
     );
+    assert_eq!(
+        conflict_for(&handle, "cmd-1", TargetKind::Project, "other-target").await,
+        CommandError::Conflict
+    );
+    assert_eq!(current_state(&handle).await, state_after_first);
     let profile = build_environment_profile(&home.path).expect("profile");
     assert_eq!(profile.display_name, DISPLAY_NAME);
-    {
-        let store = Store::open(state_home::database_path(&home.path)).expect("read store");
-        let events = store.read_events(&EventFilter::default()).expect("events");
-        assert_eq!(events.len(), 1);
-        let expected_version = i64::try_from(VALUE_VERSION).expect("schema version");
-        assert_eq!(events[0].schema_version, expected_version);
-        let decoded: Event = from_text(&events[0].payload).expect("decode event");
-        assert_eq!(decoded.event_type, DISPLAY_NAME_SET_EVENT);
-        assert_eq!(decoded.payload, display_name_payload(DISPLAY_NAME));
-        let record = store
-            .command_record("cmd-1")
-            .expect("record")
-            .expect("stored record");
-        assert_eq!(record.status, StoreCommandStatus::Accepted);
-        assert!(record.reply_text.is_some());
-    }
-    drop(handle);
-    system.shutdown().await;
-
-    let mut system = start_system(&home.path, &identity, StoreOptions::default());
-    let handle = system.handle();
-    let replayed = wait_for(handle.decision_state()).await.expect("state");
-    assert_eq!(replayed, state_after_first);
-    let after_restart = wait_for(handle.set_display_name("cmd-1", DISPLAY_NAME))
-        .await
-        .expect("repeat after restart");
-    assert!(after_restart.repeat);
-    assert_eq!(after_restart.outcome, first.outcome);
-    assert_eq!(
-        wait_for(handle.decision_state()).await.expect("state"),
-        state_after_first
-    );
-    {
-        let store = Store::open(state_home::database_path(&home.path)).expect("store");
-        let events = store.read_events(&EventFilter::default()).expect("events");
-        assert_eq!(events.len(), 1);
-        assert_eq!(store.latest_sequence().expect("latest"), 1);
-    }
+    assert_stored_accepted(&home, "cmd-1");
     drop(handle);
     system.shutdown().await;
 }
 
 #[tokio::test]
-async fn a8_stored_rejection_repeats_and_conflicts_across_restart() {
-    let home = TempHome::new("a8");
+async fn a7_repeated_command_id_survives_restart() {
+    let home = TempHome::new("a7-restart");
     let (identity, mut system) = start_home(&home);
     let handle = system.handle();
-    let initial = wait_for(handle.decision_state()).await.expect("state");
-    let rejection = wait_for(handle.set_display_name("cmd-reject", "   "))
-        .await
-        .expect("rejected reply");
-    assert!(!rejection.repeat);
-    let first_rejection = match &rejection.outcome {
-        CommandOutcome::Rejected { rejection, cursor } => {
-            assert_eq!(*cursor, 0);
-            assert_eq!(rejection.tag, "display-name-empty");
-            assert!(!rejection.message.is_empty());
-            rejection.clone()
-        }
-        other => panic!("expected rejection, got {other:?}"),
-    };
-    assert_eq!(
-        wait_for(handle.decision_state()).await.expect("state"),
-        initial
-    );
-    let repeated = wait_for(handle.set_display_name("cmd-reject", "   "))
-        .await
-        .expect("repeat rejection");
-    assert!(repeated.repeat);
-    assert_eq!(repeated.outcome, rejection.outcome);
-    let stored_wins = wait_for(handle.set_display_name("cmd-reject", DISPLAY_NAME))
-        .await
-        .expect("stored rejection wins");
-    assert!(stored_wins.repeat);
-    assert_eq!(stored_wins.outcome, rejection.outcome);
-    assert_eq!(
-        wait_for(handle.decision_state()).await.expect("state"),
-        initial
-    );
-    let conflict = wait_for(handle.submit(conflict_request(
-        "cmd-reject",
-        TargetKind::Thread,
-        "thread-1",
-    )))
-    .await
-    .expect_err("conflict");
-    assert_eq!(conflict, CommandError::Conflict);
-    {
-        let store = Store::open(state_home::database_path(&home.path)).expect("store");
-        assert!(
-            store
-                .read_events(&EventFilter::default())
-                .expect("events")
-                .is_empty()
-        );
-        let record = store
-            .command_record("cmd-reject")
-            .expect("record")
-            .expect("stored record");
-        assert_eq!(record.status, StoreCommandStatus::Rejected);
-        assert_eq!(record.error.as_deref(), Some(first_rejection.tag.as_str()));
-        assert_eq!(record.result_sequence, 0);
-    }
+    let first = set_name(&handle, "cmd-1", DISPLAY_NAME).await;
+    let state_before = current_state(&handle).await;
     drop(handle);
     system.shutdown().await;
-
     let mut system = start_system(&home.path, &identity, StoreOptions::default());
     let handle = system.handle();
+    assert_eq!(current_state(&handle).await, state_before);
+    let after = set_name(&handle, "cmd-1", DISPLAY_NAME).await;
+    assert!(after.repeat);
+    assert_eq!(after.outcome, first.outcome);
+    assert_eq!(current_state(&handle).await, state_before);
+    let store = store_at(&home);
     assert_eq!(
-        wait_for(handle.decision_state()).await.expect("state"),
-        initial
+        store
+            .read_events(&EventFilter::default())
+            .expect("events")
+            .len(),
+        1
     );
-    let after_restart = wait_for(handle.set_display_name("cmd-reject", "   "))
-        .await
-        .expect("rejection after restart");
-    assert!(after_restart.repeat);
-    assert_eq!(after_restart.outcome, rejection.outcome);
-    let stored_wins = wait_for(handle.set_display_name("cmd-reject", DISPLAY_NAME))
-        .await
-        .expect("stored rejection wins after restart");
-    assert!(stored_wins.repeat);
-    assert_eq!(stored_wins.outcome, rejection.outcome);
-    assert_eq!(
-        wait_for(handle.decision_state()).await.expect("state"),
-        initial
-    );
+    assert_eq!(store.latest_sequence().expect("latest"), 1);
     drop(handle);
     system.shutdown().await;
 }
 
 #[tokio::test]
-async fn failed_commit_changes_no_decision_state() {
+async fn a8_stored_rejection_repeats_and_conflicts() {
+    let home = TempHome::new("a8");
+    let (_identity, mut system) = start_home(&home);
+    let handle = system.handle();
+    let initial = current_state(&handle).await;
+    let over_limit = "a".repeat(DISPLAY_NAME_LIMIT + 1);
+    let rejection = set_name(&handle, "cmd-reject", &over_limit).await;
+    assert!(!rejection.repeat);
+    let (tag, cursor) = rejection_tag_and_cursor(&rejection);
+    assert_eq!((tag.as_str(), cursor), ("display-name-too-long", 0));
+    assert_eq!(current_state(&handle).await, initial);
+    let repeated = set_name(&handle, "cmd-reject", &over_limit).await;
+    assert!(repeated.repeat);
+    assert_eq!(repeated.outcome, rejection.outcome);
+    let stored_wins = set_name(&handle, "cmd-reject", DISPLAY_NAME).await;
+    assert!(stored_wins.repeat);
+    assert_eq!(stored_wins.outcome, rejection.outcome);
+    assert_eq!(current_state(&handle).await, initial);
+    assert_eq!(
+        conflict_for(&handle, "cmd-reject", TargetKind::Thread, "thread-1").await,
+        CommandError::Conflict
+    );
+    assert_stored_rejected(&home, "cmd-reject", &tag);
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn a8_stored_rejection_survives_restart() {
+    let home = TempHome::new("a8-restart");
+    let (identity, mut system) = start_home(&home);
+    let handle = system.handle();
+    let initial = current_state(&handle).await;
+    let over_limit = "a".repeat(DISPLAY_NAME_LIMIT + 1);
+    let rejection = set_name(&handle, "cmd-reject", &over_limit).await;
+    drop(handle);
+    system.shutdown().await;
+    let mut system = start_system(&home.path, &identity, StoreOptions::default());
+    let handle = system.handle();
+    assert_eq!(current_state(&handle).await, initial);
+    let after = set_name(&handle, "cmd-reject", &over_limit).await;
+    assert!(after.repeat);
+    assert_eq!(after.outcome, rejection.outcome);
+    let stored_wins = set_name(&handle, "cmd-reject", DISPLAY_NAME).await;
+    assert!(stored_wins.repeat);
+    assert_eq!(stored_wins.outcome, rejection.outcome);
+    assert_eq!(current_state(&handle).await, initial);
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn a21_display_name_command_trims_and_shows_host_name_for_empty() {
+    let home = TempHome::new("a21-command");
+    let (_identity, mut system) = start_home(&home);
+    let handle = system.handle();
+    let default_profile = build_environment_profile(&home.path).expect("default profile");
+    assert!(!default_profile.display_name.is_empty());
+    let padded = format!("  {DISPLAY_NAME}  ");
+    let accepted = set_name(&handle, "cmd-padded", &padded).await;
+    assert_eq!(accepted.outcome, accepted_outcome(DISPLAY_NAME, 1));
+    let state = current_state(&handle).await;
+    assert_eq!(state.display_name(), Some(DISPLAY_NAME));
+    let profile = build_environment_profile(&home.path).expect("profile");
+    assert_eq!(profile.display_name, DISPLAY_NAME);
+    let empty = set_name(&handle, "cmd-empty", "   ").await;
+    assert_eq!(empty.outcome, accepted_outcome("", 2));
+    let state = current_state(&handle).await;
+    assert_eq!(state.display_name(), Some(""));
+    let profile = build_environment_profile(&home.path).expect("profile");
+    assert_eq!(profile.display_name, default_profile.display_name);
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn a2_failed_commit_changes_no_decision_state() {
     let home = TempHome::new("failed-commit");
     let identity = raktar_server::identity::load_or_create_environment_identity(&home.path)
         .expect("load identity");
@@ -288,7 +325,7 @@ async fn failed_commit_changes_no_decision_state() {
     let mut system = CommandSystem::start(store, identity).expect("start system");
     let handle = system.handle();
     let mut subscriber = handle.subscribe();
-    let initial = wait_for(handle.decision_state()).await.expect("state");
+    let initial = current_state(&handle).await;
     let blocker = rusqlite::Connection::open(&db_path).expect("blocker");
     blocker
         .execute_batch("BEGIN IMMEDIATE")
@@ -302,38 +339,24 @@ async fn failed_commit_changes_no_decision_state() {
         }
         other => panic!("unexpected error: {other:?}"),
     }
-    assert_eq!(
-        wait_for(handle.decision_state()).await.expect("state"),
-        initial
-    );
+    assert_eq!(current_state(&handle).await, initial);
     let extra = tokio::time::timeout(QUIET_WAIT, subscriber.recv()).await;
     assert!(extra.is_err(), "failed commit published: {extra:?}");
     blocker.execute_batch("ROLLBACK").expect("unlock");
     drop(blocker);
     let profile = build_environment_profile(&home.path).expect("profile");
     assert_ne!(profile.display_name, DISPLAY_NAME);
-    let retry = wait_for(handle.set_display_name("cmd-fail", DISPLAY_NAME))
-        .await
-        .expect("retry succeeds");
+    let retry = set_name(&handle, "cmd-fail", DISPLAY_NAME).await;
     assert!(!retry.repeat);
     assert_eq!(retry.outcome, accepted_outcome(DISPLAY_NAME, 1));
-    let state = wait_for(handle.decision_state()).await.expect("state");
+    let state = current_state(&handle).await;
     assert_eq!(state.display_name(), Some(DISPLAY_NAME));
     assert_eq!(state.environment_stream_position(), 1);
     let event = wait_for(subscriber.recv()).await.expect("published event");
     assert_eq!(event.sequence, 1);
     let profile = build_environment_profile(&home.path).expect("profile");
     assert_eq!(profile.display_name, DISPLAY_NAME);
-    {
-        let store = Store::open(&db_path).expect("store");
-        let events = store.read_events(&EventFilter::default()).expect("events");
-        assert_eq!(events.len(), 1);
-        let record = store
-            .command_record("cmd-fail")
-            .expect("record")
-            .expect("stored record");
-        assert_eq!(record.status, StoreCommandStatus::Accepted);
-    }
+    assert_stored_accepted(&home, "cmd-fail");
     drop(handle);
     system.shutdown().await;
 }

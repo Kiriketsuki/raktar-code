@@ -17,7 +17,7 @@ Raktar Code is a clean-room rewrite. Its behaviour follows an existing product, 
 
 1. Describe behaviour: what a user or a client sees, sends and gets.
 2. Describe data and protocols in your own words and with your own names.
-3. Copy no source code, no pseudo-code that mirrors the source, and no source identifiers.
+3. Copy no source code, no pseudo-code that mirrors the source, and no source identifiers. A common industry term is not a source identifier.
 4. Copy no text and no assets: no prompts, docs text, icons, images or test data. Describe a UI label by its purpose.
 5. Call the source "the baseline". Do not name it in the repo, in an issue or in a pull request.
 6. Write no product code and no test code.

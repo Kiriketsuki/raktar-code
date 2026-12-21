@@ -92,11 +92,13 @@ A spec may name a public protocol of an outside tool that the product drives. Li
 
 ## Names
 
-- Do not use a coined baseline name. This covers its file, type, function, table, event, route, setting and package names, even as spaced words.
-- A term of art from common industry use or public tool docs may stay. Keep one public non-baseline source for it.
-- Do not copy a coined UI label. Describe the purpose of the control instead.
-- A plain one-word generic label may stay when it is the right word for the thing.
+- The spec lane bans every name that the baseline coined. This covers both internal identifiers and product-specific feature names.
+- A common industry term stays when a public source outside the baseline uses it with the same meaning. Examples include checkpoint, command palette, worktree, session, provider, terminal and diff.
+- Describe a product-specific UI label by its purpose.
+- If a term is in doubt, use a plain descriptive phrase.
 - Grep the baseline for each new name before you use it.
+
+Reviewers judge names against this section and against nothing stricter.
 
 ## Writing rules
 

@@ -118,18 +118,14 @@ Remote routes and TLS wait for area 18.
 
 ### First sign-in
 
-The desktop app generates the startup secret from OS random bytes.
-It starts the server with its standard input piped.
-It writes the startup secret as the first line of standard input.
-The server reads the startup secret before it binds its listener.
+The desktop shell generates one startup secret from OS random bytes for each app run.
+The shell picks the port.
+The shell starts the server as a child process with standard input piped.
+The shell sends one local launch message on standard input.
+The message carries the home path, bind host, port, startup secret and startup token.
 The startup secret never appears in process arguments or logs.
-
-After a port scan, the server binds loopback and writes the readiness report.
-The app reads the port from the readiness report.
-The app sends the startup secret to the loopback HTTP exchange endpoint.
-The server checks the startup secret and returns one short-lived connection pass with local scopes.
-The app trades that pass in the handshake for its first access session.
-The specs define the exact rules and lifetime.
+The server checks the startup token against the startup secret and the current or adjacent twelve-hour window.
+The server sends the readiness report as one line on standard output.
 
 ### Framing
 
@@ -363,6 +359,8 @@ The bundled SQLite binding also appears because the store enables it.
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | wire, host, server, client, app | JSON for wire messages, host messages and local state. |
 | `rusqlite` | 0.44.0 | MIT | store | SQLite wrapper for the event log and read models. |
 | `libsqlite3-sys` | 0.41.0 | MIT | store, through `rusqlite` | Bundled SQLite library used by `rusqlite`. |
+| `hmac` | 0.13.0 | MIT OR Apache-2.0 | server | Keyed message authentication for the startup token. |
+| `sha2` | 0.11.3 | MIT OR Apache-2.0 | server | SHA-256 digest for the startup token. |
 | `portable-pty` | 0.9.0 | MIT | host, later | Pseudo-terminal support outside the first slice. |
 | `notify` | 9.0.1 | CC0-1.0 | host, later | File watching outside the first slice. |
 | `tracing` | 0.1.45 | MIT | server | Structured fields and spans for logs. |

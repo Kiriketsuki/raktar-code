@@ -1,3 +1,4 @@
+// Guard for raktar-messages and raktar-core. The test lives in raktar-server.
 use std::fs;
 use std::path::{Path, PathBuf};
 

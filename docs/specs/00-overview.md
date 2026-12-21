@@ -55,6 +55,7 @@ Out of scope for now:
 - Thread. One conversation with workspace, provider and status.
 - Draft. Client local thread before first send.
 - Workspace. Folder where a thread runs.
+- Known workspace folder. Project workspace root or a folder inside it.
 - Worktree. Git working tree for a thread.
 - Run. One user message and its work.
 - Attempt. One try of a run.

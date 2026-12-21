@@ -3,6 +3,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::timestamp::Timestamp;
+
 /// Catalog snapshot record. `archived_threads` is present and empty in Slice 1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogSnapshot {
@@ -77,13 +79,13 @@ pub struct TextChunk {
     pub target_id: String,
     pub offset: u64,
     pub chunk: String,
-    pub recorded_at: String,
+    pub recorded_at: Timestamp,
     #[serde(rename = "final", default, skip_serializing_if = "Option::is_none")]
     pub is_final: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<String>,
+    pub updated_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pair_updated_at: Option<String>,
+    pub pair_updated_at: Option<Timestamp>,
 }
 
 /// Reply record of one thread history page.

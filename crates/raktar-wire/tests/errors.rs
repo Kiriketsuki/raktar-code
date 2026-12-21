@@ -41,7 +41,7 @@ fn each_tag_has_its_name_status_and_retryable_flag() {
         let payload = ErrorPayload::new(tag, "safe message");
         assert_eq!(payload.tag, tag);
         assert_eq!(payload.message, "safe message");
-        assert_eq!(payload.retryable, retryable);
+        assert_eq!(payload.retryable(), retryable);
         assert!(payload.details.is_none());
     }
 }
@@ -121,7 +121,7 @@ fn failure_values_map_to_error_tags_and_status() {
         let payload = failure.error_payload();
         assert_eq!(payload.tag, tag);
         assert_eq!(payload.message, failure.message());
-        assert_eq!(payload.retryable, tag.retryable());
+        assert_eq!(payload.retryable(), tag.retryable());
         assert!(payload.details.is_none());
     }
     assert_eq!(

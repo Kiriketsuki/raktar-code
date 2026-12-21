@@ -1,7 +1,7 @@
 use raktar_wire::{
     CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate, ConnectionPass,
     HistoryPageReply, PassReply, SessionStartReply, SessionStartRequest, SessionToken,
-    StartupToken, TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate,
+    StartupToken, TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate, Timestamp,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -17,6 +17,10 @@ where
     assert_eq!(decoded, *record);
 }
 
+fn timestamp(text: &str) -> Timestamp {
+    Timestamp::new(text).expect("timestamp")
+}
+
 #[test]
 fn session_records_round_trip() {
     let request = SessionStartRequest {
@@ -26,7 +30,7 @@ fn session_records_round_trip() {
     let reply = SessionStartReply {
         session_token: SessionToken::new("session-secret"),
         scopes: vec!["state-read".into(), "state-operate".into()],
-        expires_at: "2026-12-21T16:00:00Z".into(),
+        expires_at: timestamp("2026-12-21T16:00:00Z"),
     };
     round_trip(
         &reply,
@@ -38,7 +42,7 @@ fn session_records_round_trip() {
     );
     let pass = PassReply {
         pass: ConnectionPass::new("pass-secret"),
-        expires_at: "2026-12-21T16:05:00Z".into(),
+        expires_at: timestamp("2026-12-21T16:05:00Z"),
     };
     round_trip(
         &pass,
@@ -155,7 +159,7 @@ fn thread_snapshot_round_trips_with_optional_fields() {
 }
 
 #[test]
-fn thread_update_round_trips_event_and_text_chunk() {
+fn thread_update_round_trips_event() {
     let with_event = ThreadUpdate {
         cursor: 6,
         event: Some(json!({"event_type": "future-type"})),
@@ -165,15 +169,19 @@ fn thread_update_round_trips_event_and_text_chunk() {
         &with_event,
         json!({"cursor": 6, "event": {"event_type": "future-type"}}),
     );
+}
+
+#[test]
+fn thread_update_round_trips_text_chunk() {
     let chunk = TextChunk {
         target_kind: TextChunkTargetKind::ActivityItem,
         target_id: "activity-1".into(),
         offset: 5,
         chunk: " world".into(),
-        recorded_at: "2026-12-21T16:00:00Z".into(),
+        recorded_at: timestamp("2026-12-21T16:00:00Z"),
         is_final: Some(true),
-        updated_at: Some("2026-12-21T16:00:01Z".into()),
-        pair_updated_at: Some("2026-12-21T16:00:02Z".into()),
+        updated_at: Some(timestamp("2026-12-21T16:00:01Z")),
+        pair_updated_at: Some(timestamp("2026-12-21T16:00:02Z")),
     };
     let with_chunk = ThreadUpdate {
         cursor: 7,

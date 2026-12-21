@@ -70,7 +70,7 @@ impl ErrorTag {
 pub struct ErrorPayload {
     pub tag: ErrorTag,
     pub message: String,
-    pub retryable: bool,
+    retryable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Map<String, Value>>,
 }
@@ -92,6 +92,11 @@ impl ErrorPayload {
             details: Some(details),
             ..self
         }
+    }
+
+    /// Whether a client may retry the same request later.
+    pub const fn retryable(&self) -> bool {
+        self.retryable
     }
 }
 

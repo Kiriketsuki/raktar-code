@@ -22,6 +22,7 @@ mod limits;
 mod secrets;
 mod session;
 mod stream;
+mod timestamp;
 
 pub use envelope::{Envelope, EnvelopeKind, VERSION_PATH_PREFIX, WIRE_VERSION};
 pub use error::{ErrorPayload, ErrorTag, WireFailure};
@@ -38,3 +39,4 @@ pub use stream::{
     CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate, HistoryPageReply, TextChunk,
     TextChunkTargetKind, ThreadSnapshot, ThreadUpdate,
 };
+pub use timestamp::{Timestamp, TimestampError};

@@ -113,7 +113,7 @@ fn wrong_version_gets_version_unsupported() {
         assert_eq!(failure, WireFailure::VersionUnsupported);
         assert_eq!(failure.tag(), ErrorTag::VersionUnsupported);
         assert_eq!(failure.http_status(), 426);
-        assert!(!failure.error_payload().retryable);
+        assert!(!failure.error_payload().retryable());
     }
     assert_eq!(
         decode_http(br#"{"version":2}"#),

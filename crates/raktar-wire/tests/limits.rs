@@ -62,7 +62,7 @@ fn http_body_over_limit_is_payload_too_large() {
     assert_eq!(failure, WireFailure::TooLarge);
     assert_eq!(failure.tag(), ErrorTag::PayloadTooLarge);
     assert_eq!(failure.http_status(), 413);
-    assert!(!failure.error_payload().retryable);
+    assert!(!failure.error_payload().retryable());
 }
 
 #[test]

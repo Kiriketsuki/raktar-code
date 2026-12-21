@@ -91,3 +91,24 @@ cargo run --bin raktar
 
 The app opens one empty window titled Raktar Code.
 Closing the window exits the process with code 0.
+
+## CI
+
+The `Rust` workflow runs on pull requests to `main` and on pushes to `main`.
+It skips changes that touch only Markdown files or the `docs/` folder.
+The workflow has one job, `rust`, on a `windows-latest` runner.
+The job has a 45 minute limit, and it cancels a superseded run of the same pull request.
+
+The job checks out the repository and installs the toolchain from `rust-toolchain.toml`.
+Then it runs these checks in order:
+
+```powershell
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The `Swatinem/rust-cache` action caches the cargo registry and the `target` directory.
+The cache key includes the Rust version, `Cargo.lock` and the workspace `Cargo.toml` files.
+The job restores the cache before the checks and saves it when the job ends.
+A later run with the same key skips most dependency builds.

@@ -45,8 +45,11 @@ Out of scope for now:
 - Environment. One server process and state home.
 - Environment identity. Stable identifier across restarts.
 - State home. Folder for one environment database and settings.
+- State home lock. Exclusive lock that lets one server own a state home.
 - Environment card. HTTP record of identity, platform and capabilities.
 - Environment profile. Live record of identity, settings and capabilities.
+- Startup secret. Random secret that the desktop shell passes to its local server at launch.
+- Readiness report. Server signal that startup is complete and the environment card is ready.
 - Project. Named thread group with a home folder.
 - Thread. One conversation with workspace, provider and status.
 - Draft. Client local thread before first send.

@@ -1,5 +1,23 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+//! Desktop shell modules for the local server launch and saved local state.
+
 pub mod appearance;
+pub mod launcher;
 pub mod local_state;
+pub mod port_scan;
 pub mod preferences;
+pub mod server_binary;
+mod server_process;
+pub mod startup_secret;
 pub mod storage;
+pub mod supervision;
 pub mod theme;

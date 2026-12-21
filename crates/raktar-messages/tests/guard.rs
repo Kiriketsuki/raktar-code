@@ -1,13 +1,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const GUARDED_CRATES: &[&str] = &["raktar-messages"];
+const GUARDED_CRATES: &[&str] = &["raktar-messages", "raktar-core"];
 const ALLOWED_DERIVES: &str = "Debug Clone Copy PartialEq Eq PartialOrd Ord Hash Default";
 const BANNED_TOKENS: &str = concat!(
     "unsafe dyn union Instant SystemTime RandomState thread_rng getrandom ",
     "std::io std::fs std::net std::process std::os std::env std::time std::thread ",
     "std::random rand:: getrandom:: print! println! eprint! eprintln! dbg! thread_local!",
 );
+
+fn allowed_dependencies(crate_name: &str) -> &'static [&'static str] {
+    match crate_name {
+        "raktar-core" => &["raktar-messages"],
+        _ => &[],
+    }
+}
 
 #[test]
 fn guarded_crates_follow_the_rules() {
@@ -17,7 +24,7 @@ fn guarded_crates_follow_the_rules() {
     for crate_name in GUARDED_CRATES {
         let crate_dir = crates_dir.join(crate_name);
         let manifest = fs::read_to_string(crate_dir.join("Cargo.toml")).expect("read manifest");
-        let findings = check_manifest(&manifest);
+        let findings = check_manifest(&manifest, allowed_dependencies(crate_name));
         assert!(findings.is_empty(), "{crate_name} manifest: {findings:?}");
         assert!(
             !crate_dir.join("build.rs").exists(),
@@ -172,7 +179,7 @@ fn is_dependency_section(section: &str) -> bool {
         || section.ends_with(".build-dependencies")
 }
 
-fn check_manifest(manifest: &str) -> Vec<String> {
+fn check_manifest(manifest: &str, allowed_deps: &[&str]) -> Vec<String> {
     let mut findings = Vec::new();
     let mut section = String::new();
     let mut has_workspace_lints = false;
@@ -186,13 +193,26 @@ fn check_manifest(manifest: &str) -> Vec<String> {
                 .trim_matches(|ch| ch == '[' || ch == ']')
                 .trim()
                 .to_string();
-            if is_dependency_section(&section) {
+            if is_dependency_section(&section) && section != "dependencies" {
                 findings.push(format!("banned dependency section: [{section}]"));
             }
             continue;
         }
         if is_dependency_section(&section) {
-            findings.push(format!("banned dependency entry: {line}"));
+            let allowed_entry = section == "dependencies" && {
+                match line.split_once('=') {
+                    Some((name, value)) => {
+                        let name = name.trim();
+                        let value = value.trim();
+                        let expected = format!("{{ path = \"../{name}\" }}");
+                        allowed_deps.contains(&name) && value == expected
+                    }
+                    None => false,
+                }
+            };
+            if !allowed_entry {
+                findings.push(format!("banned dependency entry: {line}"));
+            }
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
@@ -266,13 +286,32 @@ fn checker_flags_manifest_problems() {
         ),
     ];
     for (manifest, needle) in cases {
-        let findings = check_manifest(manifest);
+        let findings = check_manifest(manifest, &[]);
         assert!(
             findings.iter().any(|finding| finding.contains(needle)),
             "{findings:?}"
         );
     }
     let clean = "[package]\nname = \"x\"\nversion.y = \"1\"\n\n[lints]\nworkspace = true\n";
-    let findings = check_manifest(clean);
+    let findings = check_manifest(clean, &[]);
     assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn checker_allows_only_listed_path_dependencies() {
+    let manifest = "[package]\nname = \"raktar-core\"\n\n[dependencies]\nraktar-messages = { path = \"../raktar-messages\" }\n\n[lints]\nworkspace = true\n";
+    let findings = check_manifest(manifest, &["raktar-messages"]);
+    assert!(findings.is_empty(), "{findings:?}");
+
+    let extra = "[package]\nname = \"x\"\n\n[dependencies]\nserde = { path = \"../serde\" }\n\n[lints]\nworkspace = true\n";
+    let findings = check_manifest(extra, &["raktar-messages"]);
+    assert!(!findings.is_empty(), "unlisted dependency passed");
+
+    let wrong_path = "[package]\nname = \"x\"\n\n[dependencies]\nraktar-messages = \"1\"\n\n[lints]\nworkspace = true\n";
+    let findings = check_manifest(wrong_path, &["raktar-messages"]);
+    assert!(!findings.is_empty(), "non path dependency passed");
+
+    let dev = "[package]\nname = \"x\"\n\n[dev-dependencies]\nraktar-messages = { path = \"../raktar-messages\" }\n\n[lints]\nworkspace = true\n";
+    let findings = check_manifest(dev, &["raktar-messages"]);
+    assert!(!findings.is_empty(), "dev dependency passed");
 }

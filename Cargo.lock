@@ -3772,6 +3772,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "raktar-core"
+version = "0.1.0"
+dependencies = [
+ "raktar-messages",
+]
+
+[[package]]
 name = "raktar-fake-agent"
 version = "0.1.0"
 dependencies = [

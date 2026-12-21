@@ -1,0 +1,170 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )
+)]
+
+//! # Core decision logic
+//!
+//! This crate holds pure functions for the environment commands.
+//! Time and identifiers enter as command inputs.
+//! Every failure is a value.
+//! The crate depends only on `raktar-messages`.
+
+use raktar_messages::{
+    Event, FromValue, MessageError, ReadModelChange, VALUE_VERSION, Value, from_text, record_field,
+    write,
+};
+
+pub const DISPLAY_NAME_SET_EVENT: &str = "environment.display_name_set";
+pub const ENVIRONMENT_SETTING_KIND: &str = "environment_setting";
+pub const DISPLAY_NAME_KEY: &str = "display_name";
+pub const DISPLAY_NAME_LIMIT: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreError {
+    DisplayNameEmpty,
+    DisplayNameTooLong { scalars: usize, limit: usize },
+    StreamPositionOverflow,
+    UnknownEventType(String),
+    Message(MessageError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetDisplayName {
+    pub command_id: String,
+    pub event_id: String,
+    pub stream: String,
+    pub occurred_at: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    SetDisplayName(SetDisplayName),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    pub events: Vec<Event>,
+    pub read_model_changes: Vec<ReadModelChange>,
+    pub reply: Reply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    DisplayNameSet { display_name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DecisionState {
+    display_name: Option<String>,
+    environment_stream_position: u64,
+}
+
+impl DecisionState {
+    pub fn display_name(&self) -> Option<&str> {
+        self.display_name.as_deref()
+    }
+
+    pub fn environment_stream_position(&self) -> u64 {
+        self.environment_stream_position
+    }
+}
+
+pub fn decide(state: &DecisionState, command: &Command) -> Result<Decision, CoreError> {
+    match command {
+        Command::SetDisplayName(command) => decide_set_display_name(state, command),
+    }
+}
+
+fn decide_set_display_name(
+    state: &DecisionState,
+    command: &SetDisplayName,
+) -> Result<Decision, CoreError> {
+    validate_display_name(&command.display_name)?;
+    let stream_position = state
+        .environment_stream_position
+        .checked_add(1)
+        .ok_or(CoreError::StreamPositionOverflow)?;
+    let payload = display_name_record(&command.display_name);
+    let event = Event {
+        event_sequence: 0,
+        event_id: command.event_id.clone(),
+        command_id: Some(command.command_id.clone()),
+        stream: command.stream.clone(),
+        stream_position,
+        event_type: DISPLAY_NAME_SET_EVENT.to_string(),
+        occurred_at: command.occurred_at.clone(),
+        run_id: None,
+        node_id: None,
+        payload: payload.clone(),
+    };
+    let record_text = write(&payload, VALUE_VERSION)
+        .map_err(|error| CoreError::Message(MessageError::Write(error)))?;
+    let read_model_changes = vec![ReadModelChange::Put {
+        kind: ENVIRONMENT_SETTING_KIND.to_string(),
+        key: DISPLAY_NAME_KEY.to_string(),
+        record_text,
+    }];
+    Ok(Decision {
+        events: vec![event],
+        read_model_changes,
+        reply: Reply::DisplayNameSet {
+            display_name: command.display_name.clone(),
+        },
+    })
+}
+
+pub fn apply(state: &mut DecisionState, event: &Event) -> Result<(), CoreError> {
+    if event.event_type != DISPLAY_NAME_SET_EVENT {
+        return Err(CoreError::UnknownEventType(event.event_type.clone()));
+    }
+    let display_name = payload_display_name(&event.payload)?;
+    validate_display_name(&display_name)?;
+    state.display_name = Some(display_name);
+    state.environment_stream_position = event.stream_position;
+    Ok(())
+}
+
+pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
+    let mut state = DecisionState::default();
+    for text in event_texts {
+        let event: Event = from_text(text).map_err(CoreError::Message)?;
+        apply(&mut state, &event)?;
+    }
+    Ok(state)
+}
+
+fn validate_display_name(display_name: &str) -> Result<(), CoreError> {
+    if display_name.chars().all(char::is_whitespace) {
+        return Err(CoreError::DisplayNameEmpty);
+    }
+    let scalars = display_name.chars().count();
+    if scalars > DISPLAY_NAME_LIMIT {
+        return Err(CoreError::DisplayNameTooLong {
+            scalars,
+            limit: DISPLAY_NAME_LIMIT,
+        });
+    }
+    Ok(())
+}
+
+fn display_name_record(display_name: &str) -> Value {
+    Value::Record(vec![(
+        "display_name".to_string(),
+        Value::Text(display_name.to_string()),
+    )])
+}
+
+fn payload_display_name(payload: &Value) -> Result<String, CoreError> {
+    let field = record_field(payload, "display_name")
+        .map_err(|error| CoreError::Message(MessageError::Value(error)))?;
+    String::from_value(field.clone())
+        .map_err(|error| CoreError::Message(MessageError::Value(error)))
+}

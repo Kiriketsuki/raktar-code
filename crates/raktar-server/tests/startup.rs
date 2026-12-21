@@ -9,10 +9,10 @@ use common::{
     parse_logs, read_identity, spawn_exit, spawn_ready, spawn_server, spawn_with_secret,
     unique_secret,
 };
+use raktar_launch::{MAX_LAUNCH_MESSAGE_BYTES, MIN_STARTUP_SECRET_LENGTH};
 use raktar_server::error::{
     EXIT_INCOMPATIBLE_DATABASE, EXIT_OWNED_STATE_HOME, EXIT_STARTUP_FAILURE,
 };
-use raktar_server::launch::{MAX_LAUNCH_MESSAGE_BYTES, MIN_STARTUP_SECRET_LENGTH};
 use raktar_server::state_home;
 use raktar_store::Store;
 

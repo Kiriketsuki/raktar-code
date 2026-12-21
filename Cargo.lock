@@ -3810,6 +3810,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "raktar-launch"
+version = "0.1.0"
+dependencies = [
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "raktar-messages"
 version = "0.1.0"
 
@@ -3817,15 +3827,14 @@ version = "0.1.0"
 name = "raktar-server"
 version = "0.1.0"
 dependencies = [
- "hmac",
  "raktar-core",
+ "raktar-launch",
  "raktar-messages",
  "raktar-server",
  "raktar-store",
  "rusqlite",
  "serde",
  "serde_json",
- "sha2",
  "tokio",
  "tracing",
  "tracing-subscriber",

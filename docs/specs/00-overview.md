@@ -78,9 +78,13 @@ Out of scope for now:
 - Access session. Authenticated client or environment session.
 - Access invitation. Limited grant to connect and open session.
 - Command. Client request that changes server state.
+- Repeat-safe command record. Stored outcome of one command id for safe retry.
 - Event. One committed state change in the event log.
+- Event log. Ordered record of committed events for one environment.
+- Replay boundary. Highest event sequence that cleanup may have removed. Sequences start at 1, so 0 means none removed.
 - Projection. Read model built from events.
 - Follow-up action. Work run after a state change.
+- Queued follow-up action. Work stored for a worker to run after commit.
 - Queue. User messages held for later runs.
 - Steer. User message that reaches active turn.
 - Checkpoint. Saved workspace and conversation point.

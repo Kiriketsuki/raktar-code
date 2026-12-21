@@ -63,6 +63,9 @@ Out of scope for now:
 - Model. Model choice under a configured provider.
 - Model list. Models offered by one configured provider.
 - Provider onboarding. Detect, install, sign in and list models.
+- Local ACP agent. One local provider executable that speaks the Agent Client Protocol over standard input and output.
+- Provider record. Read-only record of one configured provider with its status, message, version, sign-in status and model list.
+- Ready check. Check that finds the local agent executable, starts it and reads its identity, sign-in status and model list.
 - Text helper. Short provider text for titles, summaries and Git text.
 - Quota refill. Allowance that restarts a quota window.
 - Quota window. Limit period for one provider.

@@ -110,7 +110,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B39. The basic preferences page offers restore device defaults when a device preference differs from its default.
 - B40. Restore device defaults asks for confirmation and lists changed device settings before restoring defaults.
 - B41. The environment display name is a server setting with an empty default.
-- B42. The server removes spaces at the start and the end before it checks and stores the display name.
+- B42. The server trims the display name at both ends before it checks and stores the value. The trimmed characters are tab, line feed, vertical tab, form feed and carriage return. The set also holds Unicode space separators of category Zs. It also holds the line separator U+2028, the paragraph separator U+2029 and the byte order mark U+FEFF. The server does not trim U+0085. This set is the ECMAScript white space and line terminator set. Docs: https://tc39.es/ecma262/#sec-white-space.
 - B43. After the trim, the display name holds at most 64 characters counted as UTF-16 code units.
 - B44. The server allows an empty value after the trim. An empty value means the server shows a name it derives from the host machine. Area 01 owns how the server derives that name.
 - B45. A display name change applies at once. The environment card and profile show the new name on the next read.

@@ -19,6 +19,7 @@ In scope for Slice 1:
 Waiting for later specs and areas:
 
 - Startup recovery window and its update and release actions wait for `08-desktop-shell-and-frame.md`.
+- The connecting screen step progress and long-step note wait for `08-desktop-shell-and-frame.md`.
 - Remote servers, SSH tunnels and WSL servers wait for `18-environments-and-access.md`.
 - Updates and self-update wait for `08-desktop-shell-and-frame.md`.
 - Exposure modes, tunnels and network reachability wait for `18-environments-and-access.md`.
@@ -73,7 +74,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B14. The server builds the environment profile on each read from current storage and current settings.
 - B15. The environment card returns the current environment profile over a public HTTP GET with no access session.
 - B16. The desktop shell chooses a free loopback port when no port is configured.
-- B17. The desktop shell scans upward one port at a time from the default port to the maximum port number.
+- B17. The desktop shell scans upward one port at a time from port 28173 to the maximum port number.
 - B18. A server launched by the desktop shell binds loopback by default and accepts the configured port.
 - B19. The desktop shell starts the server as a child process and sends the local launch message over a private stream.
 - B20. The local launch message carries the home path, bind host, port, startup secret and startup token.
@@ -83,7 +84,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B24. The server sends the readiness report after the server holds the lock, migrations finish and the listener accepts commands.
 - B25. The desktop shell treats the local server as ready only after it receives the readiness report.
 - B26. The desktop shell waits up to three minutes for the readiness report.
-- B27. While the server reports migration progress, the desktop shell keeps waiting past the readiness limit.
+- B27. The server sends migration reports on the private launch stream, the same stream that carries the readiness report. The server sends a start report when pending migrations begin. It sends one progress report for each migration step and one finish report. Each step report carries the step number, the step count and a long-step flag. On a first start with a new database the server sends no step reports. A repeat report carries no visible change. While reports arrive, the desktop shell keeps waiting past the readiness limit. The connecting screen shows the step progress and a note for a long step. Area 08 owns the connecting screen.
 - B28. An early server exit before readiness starts a new server after a crash backoff delay.
 - B29. Crash backoff starts at half a second, doubles each failed start and caps at ten seconds.
 - B30. A successful readiness report resets the crash backoff delay to its starting value.
@@ -176,7 +177,8 @@ The server writes this record after it binds its listener and removes it on clea
 ## Messages and protocols
 
 - Local launch message. Sender is the desktop shell and receiver is the local server. The content is the local launch record. The message is one-way over a private inherited stream. The server has no reply. Field names belong to Raktar Code.
-- Readiness report. Sender is the server and receiver is the desktop shell. The content is the readiness record. The report is one line over a private inherited control stream. The server sends it once after startup. Field names belong to Raktar Code.
+- Readiness report. Sender is the server and receiver is the desktop shell. The content is the readiness record. The report is one line over the private launch stream. The server sends it once after startup. Field names belong to Raktar Code.
+- Migration report. Sender is the server and receiver is the desktop shell. The content is one migration report record. The report is one line over the private launch stream, the same stream as the readiness report. A start report opens pending migrations. One step report covers each migration step, and a finish report closes the run. Each step report carries the step number, the step count and a long-step flag. Field names belong to Raktar Code.
 - Environment card request. Sender is a client and receiver is the server. The request is an HTTP GET on the public metadata resource. The reply is status 200 with the environment card, or status 503 with a retry-after value during early startup. The exact path, headers and encoding belong to `02-wire-protocol.md`. Field names belong to Raktar Code.
 - Stop request. Sender is the desktop shell and receiver is the server. The shell sends one stop request message on the private launch stream. The server closes work and exits with no reply. An operating system termination signal has the same effect. A closed launch stream is not a stop request.
 - The Agent Client Protocol is the provider protocol for Slice 1. Area 05 and area 06 own it. This area does not speak it.
@@ -191,7 +193,7 @@ The server writes this record after it binds its listener and removes it on clea
 - E6. Migrations take longer than three minutes. The desktop shell keeps waiting while migration progress is visible.
 - E7. The server stays alive but sends no readiness report within three minutes and reports no migration progress. The desktop shell reports a startup failure and keeps waiting.
 - E8. The server exits before readiness. The desktop shell waits the crash backoff delay and starts it again. After three failed starts the shell reports a startup failure and keeps retrying.
-- E9. No local port is free from the default port to the maximum port number. The desktop shell shows a port error and quits.
+- E9. No local port is free from port 28173 to the maximum port number. The desktop shell shows a port error and quits.
 - E10. A malformed local launch message or a read failure makes the server exit before readiness. The desktop shell treats it as an early exit and applies crash backoff.
 - E11. A client presents a startup token that does not match the startup secret or its time window. The server refuses the local desktop credential and grants no local access session.
 - E12. The desktop app quits while the server runs. The desktop asks the server to stop. If it does not exit in five seconds, the desktop kills it.
@@ -221,10 +223,11 @@ The server writes this record after it binds its listener and removes it on clea
 - A18. Send a malformed local launch message and launch with a missing stream. Check E10 and E14.
 - A19. Delete the state home lock while the server runs. Check E13.
 - A20. (B35, E15) Send a local launch message with a loopback bind host. Check each accepted loopback form and the localhost binding to 127.0.0.1. Send a network bind host and check exit code 1. Check that the desktop shell treats it as an early exit.
+- A21. (B27) Run pending migrations with progress reports. Check each report field and the connecting screen step note. Check a first start with a new database sends no step reports.
 
 ## Open questions
 
 - Q1. Which numeric exit codes identify an owned state home and an incompatible database? Owner lane: build. Blocking requirements: B4, B10, E1 and E5. Current default: 10 for an owned state home, 11 for an incompatible database and 1 for each other startup failure. Status: answered.
-- Q2. Which default port number starts the desktop port scan? Owner lane: build. Blocking requirements: B17 and E9. Current default: a documented default port, then the next free port upward. Status: open.
+- Q2. Which default port number starts the desktop port scan? Owner lane: build. Blocking requirements: B17 and E9. Current default: 28173, then the next free port upward. Status: answered.
 - Q3. Should the environment profile expose any environment settings beyond the display name in Slice 1? Owner lane: spec, area 15. Blocking requirements: B13 and B14. Current default: no other settings appear in the profile. Status: open.
 - Q4. Does Slice 1 include the always-on hint in the environment card? Owner lane: spec, area 01. Blocking requirements: B13 and B15. Current default: omit the optional hint in Slice 1. Status: open.

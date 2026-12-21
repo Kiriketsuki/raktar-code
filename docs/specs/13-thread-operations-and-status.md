@@ -16,8 +16,8 @@ In scope for Slice 1:
 
 Waiting after Slice 1, in this area:
 
-- Run status holding for checkpoint: `19-git-and-checkpoints.md`.
-- Run status rewound: `19-git-and-checkpoints.md` and `21-conversation-context.md`.
+- Run status waiting: `19-git-and-checkpoints.md`.
+- Run status rolled back: `19-git-and-checkpoints.md` and `21-conversation-context.md`.
 - Fork action entry: `09-sidebar-and-threads.md`. Fork behavior: `21-conversation-context.md`.
 - Companion threads: this area and `04-orchestration-core.md`.
 - Subagents: this area, `04-orchestration-core.md`, `05-provider-engine.md` and `12-requests-and-approvals.md`.
@@ -56,7 +56,7 @@ Outside this area:
 This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared term Last visit time, shared with `14-interface-state-and-sync.md`. It uses the term In-flight run from `04-orchestration-core.md`. It adds these local terms.
 
 - Presented run. The run whose status sets the thread status.
-- Held run. A run in the queue that the server holds and that does not start on its own. Stop and restart recovery can hold a run.
+- Held queued run. A queued run that the server holds and that does not start on its own. Stop and restart recovery can hold a queued run.
 - Hidden run. A run left out of thread status and unread state.
 - Pending request mark. The separate thread mark while an approval request waits for an answer.
 - Emergency stop. The person action that ends an unanswered Stop by stopping the thread agent process.
@@ -67,7 +67,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 ### Thread status
 
 - B1. Each thread shows one status. The status is the status of its presented run, or idle when no presented run exists.
-- B2. The presented run is the run with the highest ordinal. It leaves out three runs. One is a held run in the queue. Another is a run cancelled before it starts that an earlier run outlives. The last is a hidden run.
+- B2. The presented run is the run with the highest ordinal. It leaves out three runs. One is a held queued run. Another is a run cancelled before it starts that an earlier run outlives. The last is a hidden run.
 - B3. An earlier run outlives a cancelled run when three rules hold. The cancelled run never started. The earlier run does not have status queued and does not count as hidden. The earlier run has no finish time or ends at or after the cancelled run.
 - B4. Slice 1 has no hidden run. Hidden runs, quiet timed prompt runs and background wake runs wait for `21-conversation-context.md`, `23-scheduling-and-workflows.md` and `04-orchestration-core.md`.
 - B5. Slice 1 can reach these run status values: queued, preparing, starting, running, completed, interrupted, failed and cancelled. A thread shows the status value of its presented run.
@@ -79,9 +79,9 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B11. A presented run that Stop or another interruption cuts short has status interrupted.
 - B12. A presented run whose start or provider turn fails has status failed.
 - B13. A presented run that the server cancels has status cancelled. Removal of a message in the queue cancels its run. Restart recovery cancels an in-flight run under `04-orchestration-core.md` B34.
-- B14. A held run does not change the thread status.
+- B14. A held queued run does not change the thread status.
 - B15. A cancelled run that an earlier run outlives does not change the thread status.
-- B16. After a provider turn starts, Stop keeps the thread status running until the provider turn ends interrupted. The thread status then becomes interrupted. Stop before the provider turn starts ends the run and attempt interrupted at once, so the thread status becomes interrupted at once.
+- B16. After a provider turn starts, Stop holds queued runs. The presented run is then the run with status running, so the thread status reads running until the provider turn ends interrupted. The thread status then becomes interrupted. Stop before the provider turn starts ends the run and attempt interrupted at once, so the thread status becomes interrupted at once.
 - B17. A pending approval request adds a separate pending request mark to the thread. The mark does not change the thread status.
 - B18. The thread shows the pending request mark while an approval request stays pending. The mark comes from the pending request summary of `12-requests-and-approvals.md`. The mark clears when no approval request stays pending.
 
@@ -89,10 +89,10 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 
 - B19. The desktop app offers a stop control while the presented run is in an active status. The person can also use the stop shortcut from `08-desktop-shell-and-frame.md`.
 - B20. On Stop activation, the desktop app sends the Stop thread command of `04-orchestration-core.md`. The app shows a pending stop state until the run ends or ten seconds pass. It ignores repeat activations in that state.
-- B21. Stop holds every run in the queue under `04-orchestration-core.md` B18. The edit and remove rules below apply to held runs.
+- B21. Stop holds every run in the queue under `04-orchestration-core.md` B18. The edit and remove rules below apply to held queued runs.
 - B22. When the provider does not confirm Stop within ten seconds, the server marks the stop request unanswered under `05-provider-engine.md` E5. The desktop app shows a notice that the agent did not answer Stop and offers Emergency stop.
 - B23. Emergency stop sends the thread id and the run id from the unanswered stop notice. The server stops the agent process that belongs to the thread.
-- B24. Emergency stop ends the presented in-flight run and its active attempt interrupted. Stop already clears pending approval requests under `04-orchestration-core.md` B25. Held runs stay held.
+- B24. Emergency stop ends the presented in-flight run and its active attempt interrupted. Stop already clears pending approval requests under `04-orchestration-core.md` B25. Held queued runs stay held.
 - B25. Emergency stop reports an outcome and a list of other threads that share the agent process. Slice 1 has one worker per thread, so the list is empty and the shared outcome does not occur. The outcome takes one of killed, released or releasing.
 - B26. A releasing outcome tells the person that the turn stopped and that the agent process is still shutting down.
 - B27. If the run in the notice is not the current target, Emergency stop fails with reason superseded and changes nothing.
@@ -130,21 +130,7 @@ Thread status states:
 - Failed. The run start or provider turn failed.
 - Cancelled. The server cancelled the presented run.
 
-Thread status transitions:
-
-- Idle to Queued when a presented run waits in the queue.
-- Idle to Preparing when Create thread commits a first run in workspace preparation.
-- Queued to Starting when no in-flight run remains and the queue is not held.
-- Preparing to Starting when the workspace is ready.
-- Starting to Running when the provider turn starts.
-- Running to Completed when the provider turn ends well.
-- Running to Interrupted when Stop or another interruption ends the turn.
-- Starting to Interrupted when Stop arrives before the provider turn starts.
-- Starting or Running to Failed when the start or turn fails.
-- Queued to Cancelled when Remove queued message cancels the run.
-- Preparing, Starting or Running to Cancelled on restart recovery.
-- A final status moves to the status of a later presented run.
-- The thread status stays Idle while no presented run remains.
+The thread status follows the status of the presented run, and `04-orchestration-core.md` owns the run transitions.
 
 Pending request mark states:
 
@@ -228,21 +214,21 @@ Scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Rak
 - E11. Visit names a deleted or unknown thread. The command fails and records no visit.
 - E12. A visit time has invalid syntax. The command fails and keeps last visit time.
 - E13. Visit time is not later than last visit time. The command succeeds and changes nothing.
-- E14. Mark thread unread arrives with no completed presented run. It fails and last visit time stays.
+- E14. Mark thread unread arrives and the presented run has no finish time. It fails and last visit time stays.
 - E15. A client repeats a command id. The stored reply returns and no second edit, removal or visit applies.
-- E16. A person edits or removes a held run. It succeeds and other held runs stay held.
+- E16. A person edits or removes a held queued run. It succeeds and other held queued runs stay held.
 - E17. The client is offline. The app sends no command and shows connection state from `14-interface-state-and-sync.md`.
-- E18. A pending approval request ends without changing the thread status. The pending request mark clears.
+- E18. A pending approval request ends without changing the thread status. The pending request mark clears only when no other approval request stays pending.
 
 ## Acceptance criteria
 
 - A1. (B1, B5, B6, B7, B8) Reach queued, preparing and starting on a presented run. Check each thread status value and idle with no presented run.
 - A2. (B9, B10, B11, B12, B13) Run a provider turn through running, completed, interrupted, failed and cancelled. Check each thread status value.
-- A3. (B2, B3, B4, B14, B15, E4) Add a held run in the queue and an outlived cancelled run. Check presented run choice, unchanged status and no hidden run.
+- A3. (B2, B3, B4, B14, B15, E4) Add a held queued run and an outlived cancelled run. Check presented run choice, unchanged status and no hidden run.
 - A4. (B17, B18, E18) Add a pending approval request to a run with status running. Check the separate mark, unchanged running status and mark clear on an answer and on Stop.
 - A5. (B16, B19, B20, B21, B22, E6, E7) Stop a run with status running from control and shortcut. Check pending state, held queue, unanswered notice, interrupted status and Stop with no in-flight run.
 - A6. (B23, B24, B25, B26, B27, E8, E9, E10) Emergency stop a stuck run. Check process stop, interrupted run and attempt, held queue, outcome, superseded and failure.
-- A7. (B28, B29, B30, B31, B32, B33, B34, E1, E2, E3, E5, E16) Edit and remove queued messages, including held runs and bad input. Check text, order, hold and cancelled status.
+- A7. (B28, B29, B30, B31, B32, B33, B34, E1, E2, E3, E5, E16) Edit and remove queued messages, including held queued runs and bad input. Check text, order, hold and cancelled status.
 - A8. (B35, B36, B37, B38, B39, B40, E11, E12, E13, E14) Record visits, finish runs and mark unread. Check forward visit, first message water mark, unread kinds and failures.
 - A9. (E15) Repeat one command id. Check stored reply and no second change.
 - A10. (E17) Run offline. Check that the app sends no command and shows connection state.

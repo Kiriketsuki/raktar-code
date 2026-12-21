@@ -228,7 +228,40 @@ fn a_failed_save_returns_an_error_without_draft_text() {
 }
 
 #[test]
-fn app_data_dir_uses_the_app_folder() {
-    let path = app_data_dir().expect("app data dir");
-    assert!(path.ends_with(APP_FOLDER_NAME));
+fn a_failed_rename_removes_the_temp_file() {
+    let dir = TempDir::new("rename-failure");
+    fs::create_dir(dir.path().join(SIDEBAR_FILE)).expect("create blocking folder");
+    let store = FileStateStore::new(dir.path());
+    let sidebar = SidebarState::new().set_project_expanded("project-1", false);
+    assert!(store.save_sidebar(&sidebar).is_err());
+    assert!(
+        !dir.path()
+            .join(format!("{SIDEBAR_FILE}{TEMP_FILE_SUFFIX}"))
+            .exists()
+    );
+}
+
+#[test]
+fn app_data_dir_uses_the_device_local_folder() {
+    let expected = platform_data_root()
+        .expect("platform data root")
+        .join(APP_FOLDER_NAME);
+    assert_eq!(app_data_dir().expect("app data dir"), expected);
+}
+
+#[cfg(target_os = "windows")]
+fn platform_data_root() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn platform_data_root() -> Option<PathBuf> {
+    match std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+        Some(xdg) => Some(PathBuf::from(xdg)),
+        None => std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(|home| PathBuf::from(home).join(".local/share")),
+    }
 }

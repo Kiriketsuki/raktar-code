@@ -14,7 +14,7 @@ const VISITED_AT_MS: i64 = 1_700_000_500_000;
 const START_MS: i64 = 10_000;
 const SIDEBAR_DELAY_MS: i64 = 500;
 const DRAFT_DELAY_MS: i64 = 300;
-const EARLIER_MS: i64 = 10_200;
+const LATER_CHANGE_MS: i64 = 10_200;
 
 fn empty_draft(id: &str) -> Draft {
     Draft {
@@ -166,15 +166,15 @@ fn write_delays_match_the_spec_and_apply_to_the_last_change() {
         schedule.sidebar_due_at_ms(),
         Some(START_MS + SIDEBAR_DELAY_MS)
     );
-    let schedule = schedule_sidebar_write(schedule, EARLIER_MS);
+    let schedule = schedule_sidebar_write(schedule, LATER_CHANGE_MS);
     assert_eq!(
         schedule.sidebar_due_at_ms(),
-        Some(EARLIER_MS + SIDEBAR_DELAY_MS)
+        Some(LATER_CHANGE_MS + SIDEBAR_DELAY_MS)
     );
-    let (schedule, due) = take_due_writes(schedule, EARLIER_MS + SIDEBAR_DELAY_MS - 1);
+    let (schedule, due) = take_due_writes(schedule, LATER_CHANGE_MS + SIDEBAR_DELAY_MS - 1);
     assert!(!due.any());
     assert!(schedule.has_pending());
-    let (schedule, due) = take_due_writes(schedule, EARLIER_MS + SIDEBAR_DELAY_MS);
+    let (schedule, due) = take_due_writes(schedule, LATER_CHANGE_MS + SIDEBAR_DELAY_MS);
     assert!(due.sidebar);
     assert!(!due.drafts);
     assert!(!schedule.has_pending());

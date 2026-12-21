@@ -18,7 +18,7 @@ pub const PREFERENCES_FILE: &str = "device-preferences.json";
 pub const TEMP_FILE_SUFFIX: &str = ".tmp";
 
 #[cfg(target_os = "windows")]
-const WINDOWS_APPDATA_VAR: &str = "APPDATA";
+const WINDOWS_LOCAL_APPDATA_VAR: &str = "LOCALAPPDATA";
 
 #[cfg(not(target_os = "windows"))]
 const XDG_DATA_HOME_VAR: &str = "XDG_DATA_HOME";
@@ -140,7 +140,14 @@ impl FileStateStore {
         let bytes = serde_json::to_vec_pretty(value)
             .map_err(|_| StorageError::new(StorageErrorKind::Encode))?;
         write_file(&temp, &bytes)?;
-        fs::rename(&temp, &target).map_err(|_| StorageError::new(StorageErrorKind::Write))
+        match fs::rename(&temp, &target) {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                // The rename error is the result. Cleanup failure does not replace it.
+                let _ = fs::remove_file(&temp);
+                Err(StorageError::new(StorageErrorKind::Write))
+            }
+        }
     }
 }
 
@@ -181,7 +188,7 @@ fn data_folder_for(root: Option<PathBuf>) -> Result<PathBuf, StorageError> {
 
 #[cfg(target_os = "windows")]
 fn platform_data_root() -> Option<PathBuf> {
-    non_empty_env(WINDOWS_APPDATA_VAR).map(PathBuf::from)
+    non_empty_env(WINDOWS_LOCAL_APPDATA_VAR).map(PathBuf::from)
 }
 
 #[cfg(not(target_os = "windows"))]

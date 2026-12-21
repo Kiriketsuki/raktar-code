@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use raktar_core::DecisionState;
-use raktar_store::{ActionRecord, CommitResult, Store, TargetKind};
+#[cfg(feature = "test-support")]
+use raktar_store::{ActionRecord, CommitResult};
+use raktar_store::{Store, TargetKind};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -41,6 +43,7 @@ pub(super) enum CommandMessage {
         result: FollowUpResult,
         reply: oneshot::Sender<()>,
     },
+    #[cfg(feature = "test-support")]
     CommitTestActions {
         command_id: String,
         thread_id: String,
@@ -221,6 +224,7 @@ impl CommandHandle {
         reply_rx.await.map_err(|_| CommandError::TaskClosed)
     }
 
+    #[cfg(feature = "test-support")]
     pub async fn commit_test_action_batch(
         &self,
         command_id: &str,

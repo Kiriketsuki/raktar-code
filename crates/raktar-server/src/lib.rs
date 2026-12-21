@@ -27,6 +27,7 @@ pub mod runtime;
 mod startup;
 pub mod state_home;
 pub mod store_task;
+#[cfg(feature = "test-support")]
 pub mod test_actions;
 pub mod timestamp;
 pub mod token;

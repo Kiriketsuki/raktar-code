@@ -1,7 +1,9 @@
 use raktar_core::{
     Command as CoreCommand, CoreError, Decision, DecisionState, SetDisplayName, decide, rebuild,
 };
-use raktar_store::{ActionRecord, CommitResult, EventFilter, Store};
+#[cfg(feature = "test-support")]
+use raktar_store::{ActionRecord, CommitResult};
+use raktar_store::{EventFilter, Store};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -81,6 +83,7 @@ async fn process_message(
         CommandMessage::FollowUpResult { result, reply } => {
             Ok(handle_follow_up_result(state, result, reply))
         }
+        #[cfg(feature = "test-support")]
         CommandMessage::CommitTestActions {
             command_id,
             thread_id,
@@ -129,6 +132,7 @@ fn handle_follow_up_result(
     state
 }
 
+#[cfg(feature = "test-support")]
 async fn handle_test_action_commit(
     context: &CommandContext,
     command_id: String,

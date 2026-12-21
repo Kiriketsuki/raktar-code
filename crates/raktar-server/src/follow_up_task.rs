@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::command_task::{CommandError, CommandHandle, FollowUpOutcome, FollowUpResult};
 use crate::logging::COMPONENT;
 use crate::store_task::{StoreHandle, StoreTaskError};
+#[cfg(feature = "test-support")]
 use crate::test_actions::{TestActionExecutor, test_queue_kinds};
 use crate::timestamp::{Clock, ClockError, SystemClock};
 
@@ -37,6 +38,7 @@ pub struct FollowUpConfig {
     pub owner_id: String,
 }
 
+#[cfg(feature = "test-support")]
 impl Default for FollowUpConfig {
     fn default() -> Self {
         Self {
@@ -45,6 +47,36 @@ impl Default for FollowUpConfig {
             kinds: test_queue_kinds(),
             owner_id: format!("follow-up-{}", Uuid::new_v4()),
         }
+    }
+}
+
+#[cfg(not(feature = "test-support"))]
+impl Default for FollowUpConfig {
+    fn default() -> Self {
+        Self {
+            clock: Arc::new(SystemClock),
+            executor: Arc::new(UnsupportedActionExecutor),
+            kinds: QueueKinds::default(),
+            owner_id: format!("follow-up-{}", Uuid::new_v4()),
+        }
+    }
+}
+
+#[cfg(not(feature = "test-support"))]
+#[derive(Debug, Clone, Copy, Default)]
+struct UnsupportedActionExecutor;
+
+#[cfg(not(feature = "test-support"))]
+impl ActionExecutor for UnsupportedActionExecutor {
+    fn can_run(&self, _kind: &str) -> bool {
+        false
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _action: &'a QueuedAction,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async { Err("action kind is not supported".to_string()) })
     }
 }
 
@@ -100,9 +132,15 @@ fn queue_error_tag(error: &ActionQueueError) -> &'static str {
 
 enum FollowUpControl {
     // Wake rechecks the queue after an injected test clock moves.
+    #[cfg(feature = "test-support")]
     Wake,
-    CommittedActions { actions: Vec<ActionRecord> },
-    Cancel { action_id: String, reason: String },
+    CommittedActions {
+        actions: Vec<ActionRecord>,
+    },
+    Cancel {
+        action_id: String,
+        reason: String,
+    },
 }
 
 #[derive(Clone)]
@@ -111,6 +149,7 @@ pub struct FollowUpHandle {
 }
 
 impl FollowUpHandle {
+    #[cfg(feature = "test-support")]
     pub fn wake(&self) -> Result<(), FollowUpTaskError> {
         self.control
             .send(FollowUpControl::Wake)
@@ -417,6 +456,7 @@ async fn apply_control(
     now_ms: i64,
 ) -> Result<(ActionQueue, Option<String>), FollowUpTaskError> {
     match message {
+        #[cfg(feature = "test-support")]
         FollowUpControl::Wake => Ok((queue, None)),
         FollowUpControl::CommittedActions { actions } => {
             let mut next = queue;

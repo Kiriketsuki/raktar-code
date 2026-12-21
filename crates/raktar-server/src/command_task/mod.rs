@@ -23,6 +23,7 @@ const DISPLAY_NAME_TOO_LONG_MESSAGE: &str = "display name is too long";
 const CORE_REJECTION_TAG: &str = "core-rejection";
 const DEFAULT_REJECTION_TAG: &str = "command-rejected";
 const DEFAULT_REJECTION_MESSAGE: &str = "command failed a core check";
+#[cfg(feature = "test-support")]
 const TEST_QUEUE_ACTIONS_COMMAND_NAME: &str = "test.queue_actions";
 const FOLLOW_UP_FAILED_TAG: &str = "follow-up-action-failed";
 const FOLLOW_UP_UNREADABLE_TAG: &str = "unknown-action-kind";

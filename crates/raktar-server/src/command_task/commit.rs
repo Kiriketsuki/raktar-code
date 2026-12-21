@@ -3,13 +3,17 @@ use raktar_messages::{
     Event, FromValue, MessageError, ReadModelChange as MessageReadModelChange, VALUE_VERSION,
     Value, read, record_field, to_text, variant_payload, write,
 };
+#[cfg(feature = "test-support")]
+use raktar_store::TargetKind;
 use raktar_store::{
     ActionRecord, CommandStatus as StoreCommandStatus, CommitRequest, CommitResult,
-    ErrorKind as StoreErrorKind, NewEvent, ReadModelChange as StoreReadModelChange, TargetKind,
+    ErrorKind as StoreErrorKind, NewEvent, ReadModelChange as StoreReadModelChange,
 };
 
 use super::super::store_task::StoreTaskError;
 use super::super::timestamp::ServerTime;
+#[cfg(feature = "test-support")]
+use super::TEST_QUEUE_ACTIONS_COMMAND_NAME;
 use super::live::live_events_for;
 use super::system::CommandContext;
 use super::task_loop::environment_stream;
@@ -19,7 +23,7 @@ use super::types::{
 use super::{
     CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE, DEFAULT_REJECTION_TAG, DISPLAY_NAME_FIELD,
     DISPLAY_NAME_SET_REPLY_TAG, DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG,
-    SET_DISPLAY_NAME_COMMAND_NAME, TEST_QUEUE_ACTIONS_COMMAND_NAME,
+    SET_DISPLAY_NAME_COMMAND_NAME,
 };
 
 pub(super) async fn commit_decision(
@@ -127,6 +131,7 @@ fn finish_new_commit(
     Ok((next_state, Ok(reply)))
 }
 
+#[cfg(feature = "test-support")]
 pub(super) async fn commit_test_action_batch(
     context: &CommandContext,
     command_id: String,

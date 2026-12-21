@@ -8,7 +8,7 @@ This area shows the open thread. It owns the thread header, timeline rows, strea
 
 In scope for Slice 1:
 
-- Thread header with title and status.
+- Thread header with title.
 - Inline title rename.
 - Timeline rows for user messages, assistant messages and tool activity.
 - Basic Markdown in message rows.
@@ -28,8 +28,8 @@ Waiting after Slice 1:
 
 Outside this area:
 
-- Thread status values and pending request mark: `13-thread-operations-and-status.md`.
-- Approval card, request row, answers and stale notices: `12-requests-and-approvals.md`.
+- Thread status values: `13-thread-operations-and-status.md`. Thread row status labels and work time: `09-sidebar-and-threads.md`.
+- Approval card, pending request card, request row, answers and stale notices: `12-requests-and-approvals.md`.
 - Activity from the agent: `05-provider-engine.md`.
 - Thread update channel, snapshots, updates, text chunks and history page: `02-wire-protocol.md`. Cursor handling, reconnect and thread view cache: `14-interface-state-and-sync.md`.
 - Top bar frame, route and window title: `08-desktop-shell-and-frame.md`. Project icon and title: `07-projects-workspaces.md`.
@@ -47,7 +47,7 @@ Outside this area:
 
 This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provider-engine.md` and `13-thread-operations-and-status.md`. It adds these local terms.
 
-- Thread header. Top bar part with the thread title and status.
+- Thread header. Top bar part with the thread title.
 - Timeline row. One entry in the timeline.
 - Tool row. A timeline row for a tool action, reasoning or error.
 - Live end. Bottom edge of the timeline at the newest row.
@@ -62,63 +62,59 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 
 - B1. The header shows the thread title. A server title change updates it without reload.
 - B2. Double-click opens a rename field with the title selected.
-- B3. Enter or focus loss commits the field. Escape closes it and keeps the old title.
+- B3. Enter commits the field. Escape closes it and keeps the old title. Focus loss commits, except when focus moves to a button. That closes the field and keeps the old title.
 - B4. Blank or whitespace title shows a warning notice and keeps the old title. An unchanged title sends nothing.
 - B5. Rename needs the `state-operate` scope. Without it the title does not open. The app sends the Rename thread command of `09-sidebar-and-threads.md`.
 - B6. A failed rename shows an error notice and keeps the old title.
-- B7. The header shows the thread status of area 13: idle without a presented run, else the presented run status.
-- B8. For queued, preparing, starting or running, the header shows the baseline active run label: Setting up while preparing, else Working. Work time shows when a start time exists.
-- B9. With no active run, the header shows Failed for failure unread and Done for completion unread. Otherwise it shows no label.
-- B10. A pending approval request shows the pending request mark of area 13. It is separate from the status.
 
 ### Timeline rows
 
-- B11. Rows follow committed item order from the server. Each row is one message, tool row or folded row.
-- B12. Sending adds a user row at the live end. The commit replaces it in place.
-- B13. A user row shows You, its text with line breaks and its time on hover or focus.
-- B14. A user row shows its status mark on failure, cancellation or interruption.
-- B15. An assistant row shows the assistant name and Markdown text. Basic Markdown covers paragraphs, headings, lists and code blocks.
-- B16. A completed assistant message with no text shows an empty response note.
-- B17. The final assistant message shows its time on completion. Another end status shows its status mark.
-- B18. A reasoning item shows as a tool row with its thought text.
+- B7. Rows follow committed item order from the server. Each row is one message, tool row or folded row.
+- B8. Sending adds a user row at the live end. The commit replaces it in place.
+- B9. A user row shows You, its text with line breaks and its time on hover or focus.
+- B10. A user row shows its status mark on failure, cancellation or interruption.
+- B11. An assistant row shows the assistant name and Markdown text. Basic Markdown covers paragraphs, headings, lists and code blocks.
+- B12. A completed assistant message with no text shows an empty response note.
+- B13. The final assistant message shows its time on completion. Another end status shows its status mark.
+- B14. A reasoning item shows as a tool row with its thought text.
 
 ### Tool rows and folds
 
-- B19. A tool row shows an icon and a label naming the command, changed file, read file, search, web query or tool.
-- B20. A running tool row shows an active mark, a failed row a failure mark, and a stopped or declined row its end state.
-- B21. Activating a tool row toggles its detail: input, output, changed paths or command text.
-- B22. Consecutive tool rows of one run and attempt fold under one folded row. The row summarizes actions with counts. Activation toggles the rows. A lone tool row shows alone.
-- B23. A run ending with a final assistant message folds its tool rows and earlier messages under one folded row. The row shows the duration, or the stop and duration. Final assistant messages and failed tool rows stay visible.
-- B24. Activating the folded row toggles hidden rows. A new run collapses the previous folded row. An interruption during a streaming turn opens the folded row.
-- B25. A run still working or streaming does not fold. While a run works, a status row shows elapsed work time. Without a tool row or streaming reply, a thinking row shows the current action.
-- B26. An error item from area 05 shows a tool row with its label and safe message.
+- B15. A tool row shows an icon and a label naming the command, changed file, read file, search, web query or tool.
+- B16. A running tool row shows an active mark, a failed row a failure mark, and a stopped or declined row its end state.
+- B17. Activating a tool row toggles its detail: input, output, changed paths or command text.
+- B18. Consecutive tool rows of one run and attempt fold under one folded row. The row summarizes actions with counts. Activation toggles the rows. A lone tool row shows alone.
+- B19. A run ending with a final assistant message folds its tool rows and earlier messages under one folded row. The row shows the duration, or the stop and duration. Final assistant messages and failed tool rows stay visible.
+- B20. Activating the folded row toggles hidden rows. A new run collapses the previous folded row. An interruption during a streaming turn opens the folded row.
+- B21. A run still working or streaming does not fold. While a run works, a status row shows elapsed work time. Without a tool row or streaming reply, a thinking row shows a label. The label gives the provider start or wait state. It also gives the latest reasoning or assistant text line, or a fallback note that the agent works.
+- B22. An error item from area 05 shows a tool row with its label and safe message.
 
 ### Streaming text
 
-- B27. Assistant and reasoning text streams in place in its row as chunks arrive.
-- B28. Streaming assistant text shows partial Markdown and no time. Completion clears the streaming flag, keeps the text and shows the time.
+- B23. Assistant and reasoning text streams in place in its row as chunks arrive.
+- B24. Streaming assistant text shows partial Markdown and no time. Completion clears the streaming flag, keeps the text and shows the time.
 
 ### Follow
 
-- B29. An opened thread starts at the live end with follow on.
-- B30. While follow is on, new rows and growing text keep the live end in view.
-- B31. A scroll up or navigation away stops follow. New content then does not move the view.
-- B32. Returning to the live end starts follow again.
-- B33. Follow off away from the live end shows a scroll to end control. Activating it scrolls to the end and starts follow.
+- B25. An opened thread starts at the live end with follow on.
+- B26. While follow is on, new rows and growing text keep the live end in view.
+- B27. A scroll up or navigation away stops follow. New content then does not move the view.
+- B28. Released keeps an at end flag. Reaching the live end from Released away moves to Following. Released at the end stays Released until the view leaves the end band and returns.
+- B29. Follow off away from the live end shows a scroll to end control. Activating it scrolls to the end and starts follow.
 
 ### History page
 
-- B34. With older items in the snapshot, the top shows a control to load older history.
-- B35. The control requests one older page with its token through area 02. Scrolling near the top also requests the next page.
-- B36. While a page loads, the control shows loading and the timeline ignores repeat requests.
-- B37. On success page items merge before current rows in item order. Visible rows keep their place.
-- B38. On success the app takes the new token and older items flag. No older items removes the control.
-- B39. A failed load shows a notice that older history did not load. Rows stay and the control retries. Auto load waits.
-- B40. A thread with no rows and no active run shows an empty note asking the person to send a message.
+- B30. With older items in the snapshot, the top shows a control to load older history.
+- B31. The control requests one older page with its token through area 02. Scrolling near the top also requests the next page.
+- B32. While a page loads, the control shows loading and the timeline ignores repeat requests.
+- B33. On success page items merge before current rows in item order. Visible rows keep their place.
+- B34. On success the app takes the new token and older items flag. No older items removes the control.
+- B35. A failed load shows a notice that older history did not load. Rows stay and the control retries. Auto load waits.
+- B36. A thread with no rows and no active run shows an empty note asking the person to send a message.
 
 ## States and transitions
 
-Follow state holds Following or Released. Released means the view sits at or away from the live end. An open at the live end starts Following. Navigation away moves Following to Released. Leaving the end band moves Released at the end to Released away from it. Reaching the live end or using the scroll to end control moves Released to Following. Content growth keeps Following.
+Follow state holds Following or Released. Released keeps an at end flag. An open at the live end starts Following. Navigation away moves Following to Released at the end. Leaving the end band moves Released at the end to Released away from it. Reaching the live end from Released away moves to Following. Released at the end stays Released until it leaves the end band and returns. The scroll to end control moves Released to Following. Content growth keeps Following.
 
 History load has four states. Hidden has no older items and no error. Ready shows the control. Loading runs one request and ignores repeats. Failed shows the notice and waits. Older items move Hidden to Ready. Activation or a top scroll moves Ready to Loading. Success moves Loading to Ready or Hidden. Failure moves Loading to Failed. Retry moves Failed to Loading.
 
@@ -131,8 +127,6 @@ All fields are visible.
 ### Thread header
 
 - Title. Text, required. From the thread record. Shown in the header.
-- Thread status. Text, required. Idle or the presented run status from area 13.
-- Pending request mark. Summary, optional. From area 13. Shown while an approval request waits.
 
 ### Message row
 
@@ -152,7 +146,7 @@ Record fields belong to `03-durable-state.md`. Slice 1 kinds: messages, reasonin
 ### Follow state
 
 - Mode. Text, required. Following or Released. Local app state.
-- At end. Boolean. True when the view shows the live end.
+- At end. Boolean, required while Released. True when the view shows the live end.
 
 History page fields belong to `02-wire-protocol.md`: items, next cursor and has older items.
 
@@ -164,7 +158,7 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 - Text chunk. Server to client on the thread update channel of area 02. Content: target kind, target id, offset, chunk text and final mark. Area 14 applies chunks.
 - History page call. Client to server through area 02. Sends thread id and older page token. Reply: items, next cursor and has older items. This area decides when to ask and how to merge.
 - Rename thread command. Client to server. Same as `09-sidebar-and-threads.md`. Content: thread id and trimmed title. Reply: commit cursor or error. Needs `state-operate`.
-- Title, status and mark updates. Server to client on the catalog stream and thread update channel under areas 02, 09 and 13.
+- Title updates. Server to client on the catalog stream and thread update channel under areas 02 and 09.
 - No outside protocol runs here. Areas 05 and 06 drive the Agent Client Protocol. Docs: https://agentclientprotocol.com/
 
 ## Errors and edge cases
@@ -176,7 +170,7 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 - E5. Server title change updates the header without reload.
 - E6. Completed assistant message with no text shows the empty response note.
 - E7. A failure, cancellation or interruption ends a message. The row keeps its text and status mark.
-- E8. Send fails before server acceptance. The optimistic row leaves. Area 10 returns the text.
+- E8. Send fails before server acceptance. The optimistic row leaves. Area 10 restores the text when the composer stayed empty. With new draft content it keeps that draft and offers a copy action for the failed text.
 - E9. A queued message shows when its run starts. Area 10 shows the queue meanwhile.
 - E10. Unknown event or item kind. The app skips it. Areas 02 and 14 own the cursor.
 - E11. Text chunk with no target or wrong offset. The app requests a fresh snapshot under area 14 B21. The syncing note shows.
@@ -190,22 +184,19 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 ## Acceptance criteria
 
 - A1. (B1, E5) Header title and live title update.
-- A2. (B2, B3, B4, E2) Rename Enter, Escape, focus loss, blank and unchanged title.
+- A2. (B2, B3, B4, E2) Rename Enter, Escape, focus loss, focus to a button, blank and unchanged title.
 - A3. (B5, B6, E3, E4) Rename scope and failure. Check command, notice, old title and `scope-denied`.
-- A4. (B7, B8, B9) Active, completed and failed statuses. Check status and labels Setting up, Working, Done and Failed.
-- A5. (B10) Pending approval request. Check mark, status and clear.
-- A6. (B11, B12, B13, B14, E7, E8, E9) Messages while idle, failed and queued. Check order, optimistic row, author, breaks, time, status mark and queue row.
-- A7. (B15, B16, B17, B18, E6) Assistant text, Markdown, empty text, reasoning and status mark. Check rows, time and note.
-- A8. (B19, B20, B21, B22, B23, B24, B25, B26) Tool rows and folds. Check labels, marks, expansion, folds and error row.
-- A9. (B27, B28, E11) Streaming text. Check growth, streaming clear, time and resync.
-- A10. (B29, B30, B31, B32, B33, E17) Follow, scroll up, return and scroll to end control.
-- A11. (B34, B35, B36, B37, B38, B39, E12, E13, E14) Older history. Check control, scroll trigger, loading, merge, position, token, end, failure, stale and empty page.
-- A12. (B40, E1) Empty thread shows the note.
-- A13. (E10, E15, E16) Unknown update, delete while open and dropped connection. Check skip, close and kept rows.
+- A4. (B7, B8, B9, B10, E7, E8, E9) Messages while idle, failed and queued. Check order, optimistic row, author, breaks, time, status mark and queue row.
+- A5. (B11, B12, B13, B14, E6) Assistant text, Markdown, empty text, reasoning and status mark. Check rows, time and note.
+- A6. (B15, B16, B17, B18, B19, B20, B21, B22) Tool rows and folds. Check labels, marks, expansion, folds, thinking row and error row.
+- A7. (B23, B24, E11) Streaming text. Check growth, streaming clear, time and resync.
+- A8. (B25, B26, B27, B28, B29, E17) Follow, scroll up, return and scroll to end control.
+- A9. (B30, B31, B32, B33, B34, B35, E12, E13, E14) Older history. Check control, scroll trigger, loading, merge, position, token, end, failure, stale and empty page.
+- A10. (B36, E1) Empty thread shows the note.
+- A11. (E10, E15, E16) Unknown update, delete while open and dropped connection. Check skip, close and kept rows.
 
 ## Open questions
 
-- Q1. Does the header show the active run label and work time in Slice 1, or only the thread row of area 09? Owner lane: spec lane for areas 11, 08 and 09. Blocking requirement: B8 and B9. Current default: baseline label. Status: open.
-- Q2. How much tool row detail belongs to Slice 1? Owner lane: spec lane for areas 11 and 16. Blocking requirement: B21. Current default: text detail and expand. Status: open.
-- Q3. Does Slice 1 load the next older page near the top too? Owner lane: spec lane for areas 11 and 02. Blocking requirement: B35. Current default: both triggers. Status: open.
-- Q4. Does Slice 1 fold a finished run under a folded row? Owner lane: spec lane for area 11. Blocking requirement: B23. Current default: yes, as baseline. Status: open.
+- Q1. How much tool row detail belongs to Slice 1? Owner lane: spec lane for areas 11 and 16. Blocking requirement: B17. Current default: text detail and expand. Status: open.
+- Q2. Does Slice 1 load the next older page near the top too? Owner lane: spec lane for areas 11 and 02. Blocking requirement: B31. Current default: both triggers. Status: open.
+- Q3. Does Slice 1 fold a finished run under a folded row? Owner lane: spec lane for area 11. Blocking requirement: B19. Current default: yes, as baseline. Status: open.

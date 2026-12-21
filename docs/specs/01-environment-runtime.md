@@ -84,7 +84,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B24. The server sends the readiness report after the server holds the lock, migrations finish and the listener accepts commands.
 - B25. The desktop shell treats the local server as ready only after it receives the readiness report.
 - B26. The desktop shell waits up to three minutes for the readiness report.
-- B27. The server sends migration reports on the private launch stream, the same stream that carries the readiness report. The server sends a start report when pending migrations begin. It sends one progress report for each migration step and one finish report. Each step report carries the step number, the step count and a long-step flag. On a first start with a new database the server sends no step reports. A repeat report carries no visible change. While reports arrive, the desktop shell keeps waiting past the readiness limit. The connecting screen shows the step progress and a note for a long step. Area 08 owns the connecting screen.
+- B27. The server sends migration reports on the private control stream that carries the readiness report. The server sends a start report when pending migrations begin. It sends one progress report for each migration step and one finish report. Each step report carries the step number, the step count and a long-step flag. On a first start with a new database the server sends no step reports. A repeat report carries no visible change. While reports arrive, the desktop shell keeps waiting past the readiness limit.
 - B28. An early server exit before readiness starts a new server after a crash backoff delay.
 - B29. Crash backoff starts at half a second, doubles each failed start and caps at ten seconds.
 - B30. A successful readiness report resets the crash backoff delay to its starting value.
@@ -177,8 +177,8 @@ The server writes this record after it binds its listener and removes it on clea
 ## Messages and protocols
 
 - Local launch message. Sender is the desktop shell and receiver is the local server. The content is the local launch record. The message is one-way over a private inherited stream. The server has no reply. Field names belong to Raktar Code.
-- Readiness report. Sender is the server and receiver is the desktop shell. The content is the readiness record. The report is one line over the private launch stream. The server sends it once after startup. Field names belong to Raktar Code.
-- Migration report. Sender is the server and receiver is the desktop shell. The content is one migration report record. The report is one line over the private launch stream, the same stream as the readiness report. A start report opens pending migrations. One step report covers each migration step, and a finish report closes the run. Each step report carries the step number, the step count and a long-step flag. Field names belong to Raktar Code.
+- Readiness report. Sender is the server and receiver is the desktop shell. The content is the readiness record. The report is one line over a private inherited control stream. The server sends it once after startup. Field names belong to Raktar Code.
+- Migration report. Sender is the server and receiver is the desktop shell. The content is one migration report record. The report is one line on the private control stream that carries the readiness report. A start report opens pending migrations. One step report covers each migration step, and a finish report closes the run. Each step report carries the step number, the step count and a long-step flag. Field names belong to Raktar Code. The transport is a build choice. The report content and order are the behaviour.
 - Environment card request. Sender is a client and receiver is the server. The request is an HTTP GET on the public metadata resource. The reply is status 200 with the environment card, or status 503 with a retry-after value during early startup. The exact path, headers and encoding belong to `02-wire-protocol.md`. Field names belong to Raktar Code.
 - Stop request. Sender is the desktop shell and receiver is the server. The shell sends one stop request message on the private launch stream. The server closes work and exits with no reply. An operating system termination signal has the same effect. A closed launch stream is not a stop request.
 - The Agent Client Protocol is the provider protocol for Slice 1. Area 05 and area 06 own it. This area does not speak it.
@@ -223,7 +223,7 @@ The server writes this record after it binds its listener and removes it on clea
 - A18. Send a malformed local launch message and launch with a missing stream. Check E10 and E14.
 - A19. Delete the state home lock while the server runs. Check E13.
 - A20. (B35, E15) Send a local launch message with a loopback bind host. Check each accepted loopback form and the localhost binding to 127.0.0.1. Send a network bind host and check exit code 1. Check that the desktop shell treats it as an early exit.
-- A21. (B27) Run pending migrations with progress reports. Check each report field and the connecting screen step note. Check a first start with a new database sends no step reports.
+- A21. (B27) Run pending migrations with progress reports. Check each report field. Check a first start with a new database sends no step reports.
 
 ## Open questions
 

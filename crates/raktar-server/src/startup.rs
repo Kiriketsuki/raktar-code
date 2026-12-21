@@ -6,14 +6,18 @@ mod state_open;
 mod stop;
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use raktar_launch::read_launch_message;
+use tokio::net::TcpListener;
 
 use crate::error::EXIT_STARTUP_FAILURE;
+use crate::http::{HttpServer, HttpState};
 use crate::identity;
 use crate::lock::{self, LockError, StateHomeLock};
 use crate::logging::{self, COMPONENT};
 use crate::runtime::RuntimeState;
+use crate::timestamp::SystemClock;
 
 use config::ServerConfig;
 use failures::{fail_startup, refuse_owned};
@@ -82,12 +86,18 @@ async fn run_ready_server(
     if let Err(code) = write_runtime_record(&config.home_path, &identity, bound_port) {
         return code;
     }
+    let (http_state, mut http_server) = spawn_http(&config, &identity, runtime_state, listener);
     let (mut command_system, migration_head) =
         match open_state(&config.home_path, &identity, config.emit_readiness).await {
             Ok(pair) => pair,
-            Err(code) => return code,
+            Err(code) => {
+                http_server.shutdown().await;
+                return code;
+            }
         };
+    http_state.mark_ready(command_system.handle());
     if let Err(code) = send_readiness(&config, &identity) {
+        http_server.shutdown().await;
         command_system.shutdown().await;
         cleanup_owner_record(&config.home_path, &identity);
         return code;
@@ -105,9 +115,24 @@ async fn run_ready_server(
         config.home_path,
         state_lock,
         identity,
-        listener,
         command_system,
-        runtime_state,
+        http_server,
     )
     .await
+}
+
+fn spawn_http(
+    config: &ServerConfig,
+    identity: &str,
+    runtime_state: RuntimeState,
+    listener: TcpListener,
+) -> (HttpState, HttpServer) {
+    let http_state = HttpState::new(
+        config.home_path.clone(),
+        identity.to_string(),
+        runtime_state,
+        Arc::new(SystemClock),
+    );
+    let http_server = HttpServer::spawn(listener, http_state.clone());
+    (http_state, http_server)
 }

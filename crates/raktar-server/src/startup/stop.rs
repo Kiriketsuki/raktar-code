@@ -3,14 +3,13 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use raktar_launch::{StopError, StopInput, read_stop_request};
-use tokio::net::TcpListener;
 
 use crate::command_task::CommandSystem;
 use crate::error::EXIT_STARTUP_FAILURE;
+use crate::http::HttpServer;
 use crate::lock::{LockFileStatus, StateHomeLock};
 use crate::logging::{self, COMPONENT};
 use crate::owner;
-use crate::runtime::RuntimeState;
 
 use super::listener::cleanup_owner_record;
 
@@ -21,12 +20,9 @@ pub(super) async fn wait_for_stop(
     home_path: PathBuf,
     state_lock: StateHomeLock,
     identity: String,
-    listener: TcpListener,
     mut command_system: CommandSystem,
-    _runtime_state: RuntimeState,
+    mut http_server: HttpServer,
 ) -> ExitCode {
-    // HTTP serving lands in build step 2. This step holds the bound listener open.
-    let _listener = listener;
     let mut interval = tokio::time::interval(LOCK_CHECK_INTERVAL);
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
     let mut stop_watch = StopLineWatch::new(&identity);
@@ -35,12 +31,14 @@ pub(super) async fn wait_for_stop(
     loop {
         tokio::select! {
             signal = shutdown.as_mut() => {
+                http_server.shutdown().await;
                 command_system.shutdown().await;
                 return finish_after_signal(signal, home_path.as_path(), &identity);
             }
             event = stop_watch.receive(), if stop_watch_open => {
                 stop_watch_open = false;
                 if handle_stop_line(event, &identity) {
+                    http_server.shutdown().await;
                     command_system.shutdown().await;
                     return finish_clean(home_path.as_path(), &identity);
                 }

@@ -22,7 +22,7 @@ fn a1_commit_survives_close_and_reopen() {
         request.read_model_changes = vec![put("threads", "t1", "record-t1")];
         let result = store.commit(request).expect("commit");
         assert!(!result.repeat);
-        assert_eq!(result.result_sequence, 2);
+        assert_eq!(result.outcome_sequence, 2);
     }
     assert_eq!(fs::read_dir(&folder.path).expect("folder").count(), 1);
 
@@ -74,7 +74,7 @@ fn a2_commit_failures_and_error_kinds() {
     assert_eq!(store.projection_position().expect("position"), 1);
     let mut retry = cmd("cmd-fail", TargetKind::Thread, "t1");
     retry.events = vec![ev("e-after", "t1", 2, "added", "after")];
-    assert_eq!(store.commit(retry).expect("retry").result_sequence, 2);
+    assert_eq!(store.commit(retry).expect("retry").outcome_sequence, 2);
     drop(store);
     // A failure after events, command record and read model rows leaves no row.
     let late_folder = TempFolder::new("a2-late");
@@ -178,7 +178,7 @@ fn a3_event_log_order_and_fields() {
     let mut thread = cmd("cmd-thread", TargetKind::Thread, "t1");
     let mut first = ev("e1", "thread:t1", 1, "created", "raw payload one");
     first.run_id = Some("run-1".into());
-    first.node_id = Some("node-1".into());
+    first.turn_step_id = Some("turn-step-1".into());
     first.schema_version = 3;
     let mut second = ev("e2", "thread:t1", 2, "added", "not json {{{");
     second.occurred_at = 2222;
@@ -190,7 +190,7 @@ fn a3_event_log_order_and_fields() {
     project.read_model_changes = vec![put("projects", "p1", "opaque record")];
     let project_result = store.commit(project).expect("project commit");
     assert!(project_result.events.is_empty());
-    assert_eq!(project_result.result_sequence, 3);
+    assert_eq!(project_result.outcome_sequence, 3);
 
     let events = store.read_events(&EventFilter::default()).expect("events");
     assert_eq!(event_seqs(&events), vec![1, 2, 3]);
@@ -201,7 +201,7 @@ fn a3_event_log_order_and_fields() {
     assert_eq!(one.event_type, "created");
     assert_eq!(one.occurred_at, 1001);
     assert_eq!(one.run_id.as_deref(), Some("run-1"));
-    assert_eq!(one.node_id.as_deref(), Some("node-1"));
+    assert_eq!(one.turn_step_id.as_deref(), Some("turn-step-1"));
     assert_eq!(one.payload, "raw payload one");
     assert_eq!(one.schema_version, 3);
     let two = &events[1];
@@ -210,7 +210,7 @@ fn a3_event_log_order_and_fields() {
         (2, "not json {{{")
     );
     assert_eq!(
-        (two.run_id.as_deref(), two.node_id.as_deref()),
+        (two.run_id.as_deref(), two.turn_step_id.as_deref()),
         (None, None)
     );
     assert_eq!(two.occurred_at, 2222);
@@ -286,7 +286,7 @@ fn a7_repeat_command_returns_record_reply_and_events() {
     let repeated = store.commit(first.clone()).expect("repeat");
     assert!(repeated.repeat);
     assert_eq!(repeated.command_record, original.command_record);
-    assert_eq!(repeated.result_sequence, 2);
+    assert_eq!(repeated.outcome_sequence, 2);
     assert_eq!(event_seqs(&repeated.events), vec![1, 2]);
     assert_eq!(
         repeated.command_record.reply_text.as_deref(),
@@ -323,7 +323,7 @@ fn a8_rejected_command_repeats_and_conflicts() {
     let first = store
         .commit(rejected_request.clone())
         .expect("rejected commit");
-    assert_eq!(first.result_sequence, 1);
+    assert_eq!(first.outcome_sequence, 1);
     assert!(first.events.is_empty());
     assert_eq!(first.command_record.status, CommandStatus::Rejected);
     assert_eq!(first.command_record.error.as_deref(), Some("limit"));
@@ -334,7 +334,7 @@ fn a8_rejected_command_repeats_and_conflicts() {
         .expect("repeat rejection");
     assert!(repeated.repeat);
     assert_eq!(repeated.command_record, first.command_record);
-    assert_eq!(repeated.result_sequence, 1);
+    assert_eq!(repeated.outcome_sequence, 1);
     assert!(repeated.events.is_empty());
     drop(store);
 
@@ -344,7 +344,7 @@ fn a8_rejected_command_repeats_and_conflicts() {
         .expect("rejection after restart");
     assert!(after_restart.repeat);
     assert_eq!(after_restart.command_record, first.command_record);
-    assert_eq!(after_restart.result_sequence, 1);
+    assert_eq!(after_restart.outcome_sequence, 1);
     let stored = store
         .command_record("cmd-reject")
         .expect("record")
@@ -373,11 +373,11 @@ fn a16_project_commit_repeat_returns_no_events() {
     project.reply_text = Some("reply".into());
     let original = store.commit(project.clone()).expect("project commit");
     assert!(original.events.is_empty());
-    assert_eq!(original.result_sequence, 1);
+    assert_eq!(original.outcome_sequence, 1);
     let repeated = store.commit(project).expect("repeat project commit");
     assert!(repeated.repeat);
     assert!(repeated.events.is_empty());
-    assert_eq!(repeated.result_sequence, 1);
+    assert_eq!(repeated.outcome_sequence, 1);
     assert_eq!(repeated.command_record, original.command_record);
     assert_eq!(repeated.command_record.reply_text.as_deref(), Some("reply"));
     assert_eq!(seqs(&store, &EventFilter::default()), vec![1]);
@@ -446,7 +446,7 @@ fn a18_projection_position_and_read_models() {
     let mut no_event = cmd("cmd-thread-3", TargetKind::Thread, "t1");
     no_event.read_model_changes = vec![put("threads", "t1", "r1c")];
     let result = store.commit(no_event).expect("no-event commit");
-    assert_eq!(result.result_sequence, 5);
+    assert_eq!(result.outcome_sequence, 5);
     assert_eq!(store.projection_position().expect("pos"), 5);
     assert_eq!(
         store.read_model_row("threads", "t1").expect("row"),

@@ -44,7 +44,7 @@ fn a21_set_display_name_trims_spaces_and_stores_trimmed_value() {
     assert_eq!(event.event_type, DISPLAY_NAME_SET_EVENT);
     assert_eq!(event.occurred_at, "2026-12-21T16:00:00Z");
     assert_eq!(event.run_id, None);
-    assert_eq!(event.node_id, None);
+    assert_eq!(event.turn_step_id, None);
     assert_eq!(event.payload, display_name_payload("Work Desk"));
 
     let expected_record = write(&display_name_payload("Work Desk"), VALUE_VERSION)
@@ -187,7 +187,7 @@ fn apply_and_rebuild_return_errors_as_values() {
         event_type: "environment.unknown".to_string(),
         occurred_at: "2026-12-21T16:00:00Z".to_string(),
         run_id: None,
-        node_id: None,
+        turn_step_id: None,
         payload: Value::Record(Vec::new()),
     };
     assert_eq!(

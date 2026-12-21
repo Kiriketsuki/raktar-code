@@ -136,7 +136,7 @@ fn assert_stored_rejected(home: &TempHome, command_id: &str, tag: &str) {
         .expect("stored record");
     assert_eq!(record.status, StoreCommandStatus::Rejected);
     assert_eq!(record.error.as_deref(), Some(tag));
-    assert_eq!(record.result_sequence, 0);
+    assert_eq!(record.outcome_sequence, 0);
 }
 
 #[tokio::test]

@@ -65,7 +65,7 @@ pub struct Event {
     pub event_type: String,
     pub occurred_at: String,
     pub run_id: Option<String>,
-    pub node_id: Option<String>,
+    pub turn_step_id: Option<String>,
     pub payload: Value,
 }
 
@@ -86,7 +86,7 @@ impl ToValue for Event {
         push_text(&mut fields, "type", &self.event_type);
         push_text(&mut fields, "occurred_at", &self.occurred_at);
         push_optional_text(&mut fields, "run_id", &self.run_id);
-        push_optional_text(&mut fields, "node_id", &self.node_id);
+        push_optional_text(&mut fields, "turn_step_id", &self.turn_step_id);
         fields.push(("payload".to_string(), self.payload.clone()));
         Value::Record(fields)
     }
@@ -104,7 +104,7 @@ impl FromValue for Event {
             event_type: required(&value, "type")?,
             occurred_at: required(&value, "occurred_at")?,
             run_id: optional(&value, "run_id")?,
-            node_id: optional(&value, "node_id")?,
+            turn_step_id: optional(&value, "turn_step_id")?,
             payload,
         })
     }
@@ -329,7 +329,7 @@ impl FromValue for CommandStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandRecordResult {
     pub status: CommandStatus,
-    pub result_sequence: u64,
+    pub outcome_sequence: u64,
     pub error: Option<String>,
 }
 
@@ -338,8 +338,8 @@ impl ToValue for CommandRecordResult {
         let mut fields = Vec::new();
         fields.push(("status".to_string(), self.status.to_value()));
         fields.push((
-            "result_sequence".to_string(),
-            Value::U64(self.result_sequence),
+            "outcome_sequence".to_string(),
+            Value::U64(self.outcome_sequence),
         ));
         push_optional_text(&mut fields, "error", &self.error);
         Value::Record(fields)
@@ -350,7 +350,7 @@ impl FromValue for CommandRecordResult {
     fn from_value(value: Value) -> Result<Self, ValueError> {
         Ok(Self {
             status: required(&value, "status")?,
-            result_sequence: required(&value, "result_sequence")?,
+            outcome_sequence: required(&value, "outcome_sequence")?,
             error: optional(&value, "error")?,
         })
     }

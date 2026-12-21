@@ -42,7 +42,7 @@ pub(crate) fn ev(id: &str, stream: &str, pos: i64, kind: &str, payload: &str) ->
         event_type: kind.into(),
         occurred_at: 1_000 + pos,
         run_id: None,
-        node_id: None,
+        turn_step_id: None,
         payload: payload.into(),
         schema_version: 7,
     }

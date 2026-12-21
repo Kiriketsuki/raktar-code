@@ -106,7 +106,7 @@ fn rebuild_from_event_text_equals_incremental_apply() {
         &set_display_name("cmd-1", "evt-1", "Work Desk"),
     )
     .expect("first command");
-    apply(&mut incremental, &first.events[0]).expect("apply first event");
+    incremental = apply(incremental, &first.events[0]).expect("apply first event");
     event_texts.push(to_text(&first.events[0]).expect("encode first event"));
 
     let second = decide(
@@ -115,7 +115,7 @@ fn rebuild_from_event_text_equals_incremental_apply() {
     )
     .expect("second command");
     assert_eq!(second.events[0].stream_position, 2);
-    apply(&mut incremental, &second.events[0]).expect("apply second event");
+    incremental = apply(incremental, &second.events[0]).expect("apply second event");
     event_texts.push(to_text(&second.events[0]).expect("encode second event"));
 
     let third = decide(
@@ -124,7 +124,7 @@ fn rebuild_from_event_text_equals_incremental_apply() {
     )
     .expect("third command");
     assert_eq!(third.events[0].stream_position, 3);
-    apply(&mut incremental, &third.events[0]).expect("apply third event");
+    incremental = apply(incremental, &third.events[0]).expect("apply third event");
     event_texts.push(to_text(&third.events[0]).expect("encode third event"));
 
     let rebuilt = rebuild(&event_texts).expect("rebuild state");
@@ -137,7 +137,7 @@ fn rebuild_from_event_text_equals_incremental_apply() {
 
 #[test]
 fn apply_and_rebuild_return_errors_as_values() {
-    let mut state = DecisionState::default();
+    let state = DecisionState::default();
     let event = Event {
         event_sequence: 0,
         event_id: "evt-1".to_string(),
@@ -151,7 +151,7 @@ fn apply_and_rebuild_return_errors_as_values() {
         payload: Value::Record(Vec::new()),
     };
     assert_eq!(
-        apply(&mut state, &event),
+        apply(state.clone(), &event),
         Err(CoreError::UnknownEventType(
             "environment.unknown".to_string()
         ))

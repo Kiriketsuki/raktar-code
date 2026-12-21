@@ -13,6 +13,7 @@
 //! This crate owns startup for one server process and one state home.
 //! Every failure is returned as a value.
 
+pub mod command_task;
 pub mod error;
 pub mod identity;
 pub mod launch;
@@ -24,6 +25,8 @@ pub mod readiness;
 pub mod runtime;
 mod startup;
 pub mod state_home;
+pub mod store_task;
+mod timestamp;
 pub mod token;
 
 pub use startup::run;

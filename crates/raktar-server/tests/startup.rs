@@ -7,12 +7,12 @@ use std::thread;
 use common::{
     TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, owner_record,
     parse_logs, read_identity, spawn_exit, spawn_ready, spawn_server, spawn_with_secret,
-    unique_name,
+    unique_secret,
 };
 use raktar_server::error::{
     EXIT_INCOMPATIBLE_DATABASE, EXIT_OWNED_STATE_HOME, EXIT_STARTUP_FAILURE,
 };
-use raktar_server::launch::MAX_LAUNCH_MESSAGE_BYTES;
+use raktar_server::launch::{MAX_LAUNCH_MESSAGE_BYTES, MIN_STARTUP_SECRET_LENGTH};
 use raktar_server::state_home;
 use raktar_store::Store;
 
@@ -204,7 +204,7 @@ fn b11_pending_migrations_run_before_readiness() {
 fn a18_malformed_launch_message_exits_before_readiness() {
     let home = TempHome::new("a18-malformed");
     let port = free_loopback_port("127.0.0.1");
-    let secret = unique_name("a18-secret");
+    let secret = unique_secret("a18-secret");
     let token = derive_token(&secret);
     let too_large = format!("{}\n", "x".repeat(MAX_LAUNCH_MESSAGE_BYTES + 1));
     let missing_field = "{}\n".to_string();
@@ -252,6 +252,60 @@ fn a18_missing_stream_starts_with_defaults_without_readiness() {
     let record = owner_record(&default_home);
     assert_eq!(record["process_id"], process.id());
     assert!(record["port"].as_u64().is_some_and(|port| port > 0));
+    let _ = process.finish();
+}
+
+#[test]
+fn hardening_refuses_non_loopback_bind_host() {
+    for host in ["0.0.0.0", "192.168.1.10"] {
+        let home = TempHome::new("non-loopback");
+        let port = free_loopback_port("127.0.0.1");
+        let secret = unique_secret("host-secret");
+        let token = derive_token(&secret);
+        let message = launch_line(&home.path, host, port, &secret, &token);
+        let mut process = spawn_server(Some(&message), &[]);
+        let status = process.wait_exit(WAIT_TIMEOUT).expect("server exits");
+        assert_eq!(status.code(), Some(i32::from(EXIT_STARTUP_FAILURE)));
+        let output = process.finish();
+        assert!(output.stdout.is_empty());
+        let logs = parse_logs(&output.stderr);
+        assert!(
+            logs.iter()
+                .any(|log| log["error_tag"] == "non-loopback-bind-host")
+        );
+        assert!(!home.path.join(state_home::IDENTITY_FILE_NAME).exists());
+        assert!(!home.path.join(state_home::STATE_DB_FILE_NAME).exists());
+    }
+}
+
+#[test]
+fn hardening_refuses_short_startup_secret() {
+    let short = "s".repeat(MIN_STARTUP_SECRET_LENGTH - 1);
+    let home = TempHome::new("short-secret");
+    let port = free_loopback_port("127.0.0.1");
+    let message = launch_line(&home.path, "127.0.0.1", port, &short, &derive_token(&short));
+    let mut process = spawn_server(Some(&message), &[]);
+    let status = process.wait_exit(WAIT_TIMEOUT).expect("server exits");
+    assert_eq!(status.code(), Some(i32::from(EXIT_STARTUP_FAILURE)));
+    let output = process.finish();
+    assert!(output.stdout.is_empty());
+    let logs = parse_logs(&output.stderr);
+    assert!(
+        logs.iter()
+            .any(|log| log["error_tag"] == "startup-secret-too-short")
+    );
+    assert!(!home.path.join(state_home::IDENTITY_FILE_NAME).exists());
+
+    let exact = "s".repeat(MIN_STARTUP_SECRET_LENGTH);
+    let home = TempHome::new("exact-secret");
+    let port = free_loopback_port("127.0.0.1");
+    let token = derive_token(&exact);
+    let message = launch_line(&home.path, "127.0.0.1", port, &exact, &token);
+    let process = spawn_server(Some(&message), &[]);
+    let readiness = process
+        .wait_for_stdout_line(WAIT_TIMEOUT)
+        .expect("readiness report");
+    common::assert_ready_line(&readiness);
     let _ = process.finish();
 }
 

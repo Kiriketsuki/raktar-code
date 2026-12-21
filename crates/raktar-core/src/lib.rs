@@ -121,22 +121,23 @@ fn decide_set_display_name(
     })
 }
 
-pub fn apply(state: &mut DecisionState, event: &Event) -> Result<(), CoreError> {
+pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreError> {
     if event.event_type != DISPLAY_NAME_SET_EVENT {
         return Err(CoreError::UnknownEventType(event.event_type.clone()));
     }
     let display_name = payload_display_name(&event.payload)?;
     validate_display_name(&display_name)?;
-    state.display_name = Some(display_name);
-    state.environment_stream_position = event.stream_position;
-    Ok(())
+    let mut next_state = state;
+    next_state.display_name = Some(display_name);
+    next_state.environment_stream_position = event.stream_position;
+    Ok(next_state)
 }
 
 pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
     let mut state = DecisionState::default();
     for text in event_texts {
         let event: Event = from_text(text).map_err(CoreError::Message)?;
-        apply(&mut state, &event)?;
+        state = apply(state, &event)?;
     }
     Ok(state)
 }

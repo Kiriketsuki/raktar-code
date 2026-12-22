@@ -11,15 +11,15 @@ use tokio::sync::{broadcast, mpsc};
 use super::super::respond::{self, REASON_INVALID_CURSOR, REASON_UNKNOWN_THREAD};
 use super::super::session::{SCOPE_STATE_READ, SessionAccess};
 use super::frames::{self, CATALOG_STREAM, THREAD_STREAM};
-use crate::command_task::{CommandHandle, LiveEvent};
+use crate::command_task::{CommandHandle, ENVIRONMENT_STREAM_PREFIX, LiveEvent};
 use crate::logging::COMPONENT;
 
 const ERROR_STORE_READ: &str = "the subscription could not read the event log";
 const ERROR_UPDATE_ENCODE: &str = "could not encode a subscription update";
 const ERROR_OUTPUT_WINDOW_FULL: &str = "the subscription output window is full";
 const UNKNOWN_THREAD_MESSAGE: &str = "the thread was not found";
-const EMPTY_CATALOG_CURSOR: u64 = 0;
-const REPLAY_COUNT_HEADROOM: usize = 1;
+const REPLAY_COUNT_EXTRA: usize = 1;
+const SUBSCRIPTION_VEC_EXTRA: usize = 1;
 
 pub(super) struct SubscribeRequest {
     pub(super) id: Option<String>,
@@ -43,6 +43,7 @@ enum SubscriptionPlan {
     UnknownThread,
 }
 
+#[derive(Debug)]
 enum ReplayError {
     SnapshotFallback,
     Internal,
@@ -70,7 +71,7 @@ pub(super) async fn run_stream_task(
                 Ok(live) => dispatch_live_event(&outbound, subscriptions, live).await,
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     log_lagged(skipped);
-                    resync_catalog(&outbound, subscriptions).await
+                    resync_catalog(&commands, &outbound, subscriptions).await
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
             },
@@ -230,15 +231,15 @@ async fn subscribe_catalog(
         }
     };
     let Some(cursor) = cursor else {
-        return open_catalog_with_snapshot(outbound, subscriptions, id).await;
+        return open_catalog_with_snapshot(outbound, subscriptions, id, latest).await;
     };
     if cursor > latest {
-        return open_catalog_with_snapshot(outbound, subscriptions, id).await;
+        return open_catalog_with_snapshot(outbound, subscriptions, id, latest).await;
     }
     match replay_catalog(commands, &id, cursor, latest).await {
         Ok(replay) => send_replay_and_register(outbound, subscriptions, id, replay).await,
         Err(ReplayError::SnapshotFallback) => {
-            open_catalog_with_snapshot(outbound, subscriptions, id).await
+            open_catalog_with_snapshot(outbound, subscriptions, id, latest).await
         }
         Err(ReplayError::Internal) => {
             fail_subscribe(
@@ -261,11 +262,12 @@ async fn open_catalog_with_snapshot(
     outbound: &mpsc::Sender<Envelope>,
     subscriptions: Vec<CatalogSubscription>,
     id: String,
+    cursor: u64,
 ) -> (Vec<CatalogSubscription>, bool) {
-    if !send_catalog_snapshot(outbound, &id).await {
+    if !send_catalog_snapshot(outbound, &id, cursor).await {
         return (subscriptions, false);
     }
-    let next = with_subscription(subscriptions, id, EMPTY_CATALOG_CURSOR);
+    let next = with_subscription(subscriptions, id, cursor);
     (next, true)
 }
 
@@ -289,15 +291,15 @@ fn with_subscription(
     id: String,
     cursor: u64,
 ) -> Vec<CatalogSubscription> {
-    let mut next = Vec::with_capacity(subscriptions.len().saturating_add(REPLAY_COUNT_HEADROOM));
+    let mut next = Vec::with_capacity(subscriptions.len().saturating_add(SUBSCRIPTION_VEC_EXTRA));
     next.extend(subscriptions);
     next.push(CatalogSubscription { id, cursor });
     next
 }
 
-async fn send_catalog_snapshot(outbound: &mpsc::Sender<Envelope>, id: &str) -> bool {
+async fn send_catalog_snapshot(outbound: &mpsc::Sender<Envelope>, id: &str, cursor: u64) -> bool {
     let snapshot = CatalogSnapshot {
-        cursor: EMPTY_CATALOG_CURSOR,
+        cursor,
         projects: Vec::new(),
         threads: Vec::new(),
         retired_threads: Vec::new(),
@@ -327,7 +329,7 @@ async fn replay_catalog(
 ) -> Result<CatalogReplay, ReplayError> {
     let start = i64::try_from(cursor).map_err(|_| ReplayError::Internal)?;
     let end = i64::try_from(latest).map_err(|_| ReplayError::Internal)?;
-    let limit = u32::try_from(CATALOG_REPLAY_MAX_EVENTS.saturating_add(REPLAY_COUNT_HEADROOM))
+    let limit = u32::try_from(CATALOG_REPLAY_MAX_EVENTS.saturating_add(REPLAY_COUNT_EXTRA))
         .map_err(|_| ReplayError::Internal)?;
     let filter = EventFilter {
         start,
@@ -344,11 +346,23 @@ async fn replay_catalog(
     if events.len() > CATALOG_REPLAY_MAX_EVENTS {
         return Err(ReplayError::SnapshotFallback);
     }
+    build_catalog_replay(id, cursor, &events)
+}
+
+fn build_catalog_replay(
+    id: &str,
+    cursor: u64,
+    events: &[StoredEvent],
+) -> Result<CatalogReplay, ReplayError> {
     let mut frames = Vec::with_capacity(events.len());
     let mut total_bytes = 0_usize;
     let mut last_cursor = cursor;
     for stored in events {
-        let (frame, event_cursor, bytes) = catalog_update_frame(id, &stored)?;
+        let event_cursor = u64::try_from(stored.seq).map_err(|_| ReplayError::Internal)?;
+        let frame = stored_update_envelope(id, stored, event_cursor)?;
+        let bytes = encode_socket(&frame)
+            .map_err(|_| ReplayError::Internal)?
+            .len();
         total_bytes = total_bytes
             .checked_add(bytes)
             .ok_or(ReplayError::SnapshotFallback)?;
@@ -364,23 +378,38 @@ async fn replay_catalog(
     })
 }
 
-fn catalog_update_frame(
+fn stored_update_envelope(
     id: &str,
     stored: &StoredEvent,
-) -> Result<(Envelope, u64, usize), ReplayError> {
-    let cursor = u64::try_from(stored.seq).map_err(|_| ReplayError::Internal)?;
-    let change = catalog_change(stored.event_type.clone());
-    let frame = catalog_update_envelope(id, cursor, change)?;
-    let bytes = encode_socket(&frame)
-        .map_err(|_| ReplayError::Internal)?
-        .len();
-    Ok((frame, cursor, bytes))
+    cursor: u64,
+) -> Result<Envelope, ReplayError> {
+    if is_catalog_event(&stored.stream) {
+        catalog_change_envelope(id, cursor, stored.event_type.clone())
+    } else {
+        cursor_only_update_envelope(id, cursor)
+    }
+}
+
+fn is_catalog_event(stream: &str) -> bool {
+    !stream.starts_with(ENVIRONMENT_STREAM_PREFIX)
+}
+
+fn cursor_only_update_envelope(id: &str, cursor: u64) -> Result<Envelope, ReplayError> {
+    catalog_update_envelope(id, cursor, None)
+}
+
+fn catalog_change_envelope(
+    id: &str,
+    cursor: u64,
+    change_type: String,
+) -> Result<Envelope, ReplayError> {
+    catalog_update_envelope(id, cursor, Some(catalog_change(change_type)))
 }
 
 fn catalog_update_envelope(
     id: &str,
     cursor: u64,
-    change: CatalogChange,
+    change: Option<CatalogChange>,
 ) -> Result<Envelope, ReplayError> {
     let update = CatalogUpdate { cursor, change };
     frames::record_frame(
@@ -412,8 +441,12 @@ async fn dispatch_live_event(
             kept.push(subscription);
             continue;
         }
-        let change = catalog_change(live.event.event_type.clone());
-        let Ok(frame) = catalog_update_envelope(&subscription.id, sequence, change) else {
+        let frame_result = if is_catalog_event(&live.event.stream) {
+            catalog_change_envelope(&subscription.id, sequence, live.event.event_type.clone())
+        } else {
+            cursor_only_update_envelope(&subscription.id, sequence)
+        };
+        let Ok(frame) = frame_result else {
             let payload = internal_error(ERROR_UPDATE_ENCODE);
             if !send_error_to(outbound, Some(subscription.id), CATALOG_STREAM, payload).await {
                 return (kept, false);
@@ -447,17 +480,38 @@ fn catalog_change(change_type: String) -> CatalogChange {
 }
 
 async fn resync_catalog(
+    commands: &CommandHandle,
     outbound: &mpsc::Sender<Envelope>,
     subscriptions: Vec<CatalogSubscription>,
 ) -> (Vec<CatalogSubscription>, bool) {
+    let cursor = match latest_sequence(commands).await {
+        Ok(cursor) => cursor,
+        Err(()) => {
+            tracing::error!(
+                component = COMPONENT,
+                event = "stream_resync_read_failed",
+                error_tag = "internal-error",
+                message = ERROR_STORE_READ
+            );
+            return (subscriptions, false);
+        }
+    };
+    resync_with_cursor(outbound, subscriptions, cursor).await
+}
+
+async fn resync_with_cursor(
+    outbound: &mpsc::Sender<Envelope>,
+    subscriptions: Vec<CatalogSubscription>,
+    cursor: u64,
+) -> (Vec<CatalogSubscription>, bool) {
     let mut kept = Vec::with_capacity(subscriptions.len());
     for subscription in subscriptions {
-        if !send_catalog_snapshot(outbound, &subscription.id).await {
+        if !send_catalog_snapshot(outbound, &subscription.id, cursor).await {
             return (kept, false);
         }
         kept.push(CatalogSubscription {
             id: subscription.id,
-            cursor: EMPTY_CATALOG_CURSOR,
+            cursor,
         });
     }
     (kept, true)
@@ -502,4 +556,115 @@ fn log_lagged(skipped: u64) {
         skipped = skipped,
         message = "subscription stream lagged behind committed events"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CatalogSubscription, ReplayError, build_catalog_replay, dispatch_live_event,
+        resync_with_cursor,
+    };
+    use crate::command_task::LiveEvent;
+    use raktar_messages::{Event, Value};
+    use raktar_store::StoredEvent;
+    use raktar_wire::{CATALOG_REPLAY_MAX_BYTES, EnvelopeKind};
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    const NON_CATALOG_STREAM: &str = "environment:test";
+    const CATALOG_STREAM: &str = "thread:test";
+    const NON_CATALOG_TYPE: &str = "environment.display_name_set";
+    const BIG_EVENT_TYPE_BYTES: usize = 4_500_000;
+
+    fn stored(seq: i64, stream: &str, event_type: String) -> StoredEvent {
+        StoredEvent {
+            seq,
+            event_id: format!("event-{seq}"),
+            command_id: None,
+            stream: stream.to_string(),
+            stream_position: 1,
+            event_type,
+            occurred_at: 0,
+            run_id: None,
+            turn_step_id: None,
+            payload: String::new(),
+            schema_version: 1,
+        }
+    }
+
+    fn catalog_live(sequence: i64) -> LiveEvent {
+        LiveEvent {
+            sequence,
+            event: Event {
+                event_sequence: 0,
+                event_id: format!("event-{sequence}"),
+                command_id: None,
+                stream: CATALOG_STREAM.to_string(),
+                stream_position: 1,
+                event_type: "thread.changed".to_string(),
+                occurred_at: "2027-01-01T00:00:00Z".to_string(),
+                run_id: None,
+                turn_step_id: None,
+                payload: Value::Record(Vec::new()),
+            },
+        }
+    }
+
+    #[test]
+    fn non_catalog_event_replays_as_a_cursor_only_update() {
+        let events = [stored(4, NON_CATALOG_STREAM, NON_CATALOG_TYPE.to_string())];
+        let replay = build_catalog_replay("sub", 3, &events).expect("replay");
+        assert_eq!(replay.cursor, 4);
+        assert_eq!(replay.frames.len(), 1);
+        let frame = &replay.frames[0];
+        assert_eq!(frame.kind, EnvelopeKind::Update);
+        assert_eq!(frame.payload, json!({"cursor": 4}));
+    }
+
+    #[test]
+    fn catalog_replay_over_the_byte_bound_falls_back_to_a_snapshot() {
+        let big_type = "a".repeat(BIG_EVENT_TYPE_BYTES);
+        let events = [
+            stored(1, CATALOG_STREAM, big_type.clone()),
+            stored(2, CATALOG_STREAM, big_type),
+        ];
+        assert!(BIG_EVENT_TYPE_BYTES * events.len() > CATALOG_REPLAY_MAX_BYTES);
+        assert!(matches!(
+            build_catalog_replay("sub", 0, &events),
+            Err(ReplayError::SnapshotFallback)
+        ));
+    }
+
+    #[tokio::test]
+    async fn resync_after_lag_uses_latest_cursor_without_duplicate_update() {
+        let (outbound, mut frames) = mpsc::channel(4);
+        let subscriptions = vec![CatalogSubscription {
+            id: "sub".to_string(),
+            cursor: 2,
+        }];
+        let (subscriptions, alive) = resync_with_cursor(&outbound, subscriptions, 5).await;
+        assert!(alive);
+        let snapshot = frames.recv().await.expect("snapshot frame");
+        assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
+        assert_eq!(
+            snapshot.payload,
+            json!({"cursor": 5, "projects": [], "threads": [], "retired_threads": []})
+        );
+        assert_eq!(subscriptions[0].cursor, 5);
+
+        let (subscriptions, alive) =
+            dispatch_live_event(&outbound, subscriptions, catalog_live(5)).await;
+        assert!(alive);
+        assert!(matches!(
+            frames.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        assert_eq!(subscriptions[0].cursor, 5);
+
+        let (_, alive) = dispatch_live_event(&outbound, subscriptions, catalog_live(6)).await;
+        assert!(alive);
+        let update = frames.recv().await.expect("update frame");
+        assert_eq!(update.kind, EnvelopeKind::Update);
+        assert_eq!(update.payload["cursor"], 6);
+    }
 }

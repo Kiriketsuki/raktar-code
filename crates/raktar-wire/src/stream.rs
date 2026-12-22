@@ -26,7 +26,8 @@ pub enum CatalogLocation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogUpdate {
     pub cursor: u64,
-    pub change: CatalogChange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<CatalogChange>,
 }
 
 /// Change inside a catalog update. Domain records stay flexible values.

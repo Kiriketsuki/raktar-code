@@ -136,7 +136,7 @@ fn e1_wrong_missing_and_empty_startup_token_returns_401() {
 }
 
 #[test]
-fn a5_new_session_replaces_the_old_token_and_old_pass_requests_fail() {
+fn a6_new_session_replaces_the_old_token_and_old_pass_requests_fail() {
     let home = TempHome::new("session-replace");
     let (process, port, startup_token) = spawn_test_server(&home);
     let first = start_with_unknown_fields(port, &startup_token).json();

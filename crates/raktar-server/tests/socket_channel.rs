@@ -17,8 +17,8 @@ use serde_json::{Value as JsonValue, json};
 const HOST: &str = "127.0.0.1";
 const COMMAND_NAME: &str = "environment.set_display_name";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
-const SLOW_SUBSCRIPTIONS: usize = 32;
-const SLOW_COMMANDS: usize = 100;
+const SLOW_SUBSCRIPTIONS: usize = 64;
+const SLOW_COMMANDS: usize = 200;
 const SLOW_ID_PADDING: usize = 48;
 const TEXT_OPCODE: u8 = 0x1;
 
@@ -143,21 +143,17 @@ fn assert_catalog_update(envelope: &Envelope, id: &str, cursor: u64) {
     assert_eq!(envelope.kind, EnvelopeKind::Update);
     assert_eq!(envelope.id.as_deref(), Some(id));
     assert_eq!(envelope.name, "catalog");
-    assert_eq!(envelope.payload["cursor"], cursor);
-    assert_eq!(
-        envelope.payload["change"]["type"],
-        "environment.display_name_set"
-    );
+    assert_eq!(envelope.payload, json!({"cursor": cursor}));
 }
 
-fn assert_catalog_snapshot(envelope: &Envelope, id: &str) {
+fn assert_catalog_snapshot(envelope: &Envelope, id: &str, cursor: u64) {
     assert_eq!(envelope.version, 1);
     assert_eq!(envelope.kind, EnvelopeKind::Snapshot);
     assert_eq!(envelope.id.as_deref(), Some(id));
     assert_eq!(envelope.name, "catalog");
     assert_eq!(
         envelope.payload,
-        json!({"cursor": 0, "projects": [], "threads": [], "retired_threads": []})
+        json!({"cursor": cursor, "projects": [], "threads": [], "retired_threads": []})
     );
 }
 
@@ -170,7 +166,7 @@ fn a9_catalog_snapshot_is_empty_and_thread_subscription_gets_unknown_thread() {
     let mut client = open_socket(port, &pass);
     send_catalog_subscribe(&mut client, "sub-catalog", json!({}));
     let snapshot = expect_frame(&mut client, FRAME_TIMEOUT);
-    assert_catalog_snapshot(&snapshot, "sub-catalog");
+    assert_catalog_snapshot(&snapshot, "sub-catalog", 0);
     send_thread_subscribe(&mut client, "sub-thread", "missing-thread", None);
     let error = expect_frame(&mut client, FRAME_TIMEOUT);
     assert_error(
@@ -182,7 +178,7 @@ fn a9_catalog_snapshot_is_empty_and_thread_subscription_gets_unknown_thread() {
         Some("unknown-thread"),
     );
     send_catalog_subscribe(&mut client, "sub-after", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-after");
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-after", 0);
     let _ = process.finish();
 }
 
@@ -194,7 +190,7 @@ fn a6_replacement_closes_the_bound_socket_and_refuses_the_old_token() {
     let pass = pass_for(port, &first);
     let mut client = open_socket(port, &pass);
     send_catalog_subscribe(&mut client, "sub-first", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-first");
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-first", 0);
 
     let replacement = start_session(port, &startup_token);
     assert_eq!(replacement.status, 200);
@@ -217,9 +213,9 @@ fn a7_one_pass_opens_two_sockets_and_bad_or_missing_passes_get_401() {
     let mut first = open_socket(port, &pass);
     let mut second = open_socket(port, &pass);
     send_catalog_subscribe(&mut first, "sub-one", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut first, FRAME_TIMEOUT), "sub-one");
+    assert_catalog_snapshot(&expect_frame(&mut first, FRAME_TIMEOUT), "sub-one", 0);
     send_catalog_subscribe(&mut second, "sub-two", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut second, FRAME_TIMEOUT), "sub-two");
+    assert_catalog_snapshot(&expect_frame(&mut second, FRAME_TIMEOUT), "sub-two", 0);
 
     for path in ["/v1/socket?pass=wrong-pass", "/v1/socket"] {
         match connect(port, path) {
@@ -236,7 +232,7 @@ fn a7_one_pass_opens_two_sockets_and_bad_or_missing_passes_get_401() {
     assert_eq!(issue_pass(port, "wrong-session-token").status, 401);
     drop(first);
     send_catalog_subscribe(&mut second, "sub-three", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut second, FRAME_TIMEOUT), "sub-three");
+    assert_catalog_snapshot(&expect_frame(&mut second, FRAME_TIMEOUT), "sub-three", 0);
     let _ = process.finish();
 }
 
@@ -276,10 +272,11 @@ fn a11_ahead_and_malformed_cursors_get_snapshot_or_invalid_request() {
     let home = TempHome::new("socket-a11-cursor");
     let (process, port, startup_token) = spawn_test_server(&home);
     let session = start_token(port, &startup_token);
+    assert_eq!(set_display_name(port, &session, "cmd-warm", "Warm"), 1);
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
     send_catalog_subscribe(&mut client, "ahead", json!({"cursor": 99}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "ahead");
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "ahead", 1);
     send_catalog_subscribe(&mut client, "bad", json!({"cursor": "bad"}));
     let error = expect_frame(&mut client, FRAME_TIMEOUT);
     assert_error(
@@ -291,7 +288,7 @@ fn a11_ahead_and_malformed_cursors_get_snapshot_or_invalid_request() {
         Some("invalid-cursor"),
     );
     send_catalog_subscribe(&mut client, "after", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "after");
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "after", 1);
     let _ = process.finish();
 }
 
@@ -357,7 +354,8 @@ fn a11_old_cursor_beyond_the_event_replay_bound_gets_a_fresh_snapshot() {
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
     send_catalog_subscribe(&mut client, "old", json!({"cursor": 0}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "old");
+    let latest = u64::try_from(CATALOG_REPLAY_MAX_EVENTS + 1).expect("latest");
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "old", latest);
     let _ = process.finish();
 }
 
@@ -369,7 +367,7 @@ fn a12_unsubscribe_has_no_reply_and_stream_error_keeps_socket_open() {
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
     send_catalog_subscribe(&mut client, "sub-one", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-one");
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-one", 0);
     send_unsubscribe(&mut client, "sub-one", "catalog");
     expect_timeout(&mut client, QUIET_WAIT);
     assert_eq!(set_display_name(port, &session, "cmd-1", "Desk"), 1);
@@ -386,7 +384,7 @@ fn a12_unsubscribe_has_no_reply_and_stream_error_keeps_socket_open() {
         Some("unknown-thread"),
     );
     send_catalog_subscribe(&mut client, "sub-after", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-after");
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-after", 1);
     let _ = process.finish();
 }
 
@@ -445,7 +443,7 @@ fn subscribe_many(client: &mut WebSocketClient, count: usize) -> Vec<String> {
         let id = format!("slow-{index:02}-{}", "x".repeat(SLOW_ID_PADDING));
         send_catalog_subscribe(client, &id, json!({}));
         let snapshot = expect_frame(client, FRAME_TIMEOUT);
-        assert_catalog_snapshot(&snapshot, &id);
+        assert_catalog_snapshot(&snapshot, &id, 0);
         ids.push(id);
     }
     ids
@@ -507,9 +505,10 @@ fn a2_slow_subscription_fails_resumable_and_keeps_the_socket_open() {
     assert_eq!(error.payload["retryable"], true);
     let failed_id = error.id.expect("failed subscription id");
     assert!(ids.contains(&failed_id));
+    let latest = u64::try_from(SLOW_COMMANDS).expect("latest cursor");
     send_catalog_subscribe(&mut client, "fresh-after-slow", json!({}));
     let snapshot = read_until_snapshot(&mut client, "fresh-after-slow", WAIT_TIMEOUT);
-    assert_catalog_snapshot(&snapshot, "fresh-after-slow");
+    assert_catalog_snapshot(&snapshot, "fresh-after-slow", latest);
     let _ = process.finish();
 }
 

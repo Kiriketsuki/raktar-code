@@ -157,7 +157,7 @@ impl Supervisor {
             );
         }
         let level = if self.after_live_drop {
-            self.failure_level.max(1)
+            1
         } else {
             self.failure_level
         };
@@ -212,7 +212,7 @@ impl Supervisor {
             .last_activity_at
             .is_none_or(|at| now.saturating_duration_since(at) >= IDLE_CLOSE);
         if idle {
-            let error = ClientError::transport("the connection had no frame for 15 seconds");
+            let error = ClientError::transport("the connection had no frame for the idle window");
             return (next.on_drop(now, error, random), SupervisorEffect::None);
         }
         (next, SupervisorEffect::None)
@@ -392,7 +392,7 @@ mod tests {
         let connected = current.on_connected(t0);
         let early = connected.clone().on_drop(t0 + seconds(10), temp_error(), 0);
         let (early_failure, _) = early.on_attempt_failed(t0 + seconds(11), temp_error(), 0);
-        assert_eq!(early_failure.retry_delay, Some(seconds(8)));
+        assert_eq!(early_failure.retry_delay, Some(AFTER_LIVE_DROP_MIN));
         let (stable, effect) = connected
             .clone()
             .on_frame(t0 + seconds(20))

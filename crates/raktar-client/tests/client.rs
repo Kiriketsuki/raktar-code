@@ -162,7 +162,7 @@ fn handle_socket(
 ) {
     let attempt = attempts.fetch_add(1, Ordering::SeqCst);
     if attempt == 0 {
-        let _ = read_http_request(&mut stream);
+        read_http_request(&mut stream);
         let body = error_body(
             ErrorTag::Unauthenticated,
             "the connection pass is not valid",
@@ -174,8 +174,10 @@ fn handle_socket(
     connected.send(attempt).expect("report connection");
     if attempt == 1 {
         let receiver = drop_signal.lock().expect("drop signal lock");
+        // A missing drop signal does not block the test cleanup.
         let _ = receiver.recv_timeout(WAIT);
         drop(receiver);
+        // The close frame may fail if the peer already dropped.
         let _ = ws.close(None);
         return;
     }
@@ -307,7 +309,7 @@ fn socket_opens_with_the_pass_query_sends_and_receives_envelopes() {
 #[test]
 fn socket_bad_pass_maps_401_to_a_blocking_unauthenticated_error() {
     let base = spawn_scripted(|mut stream| {
-        let _ = peek_request_line(&stream);
+        peek_request_line(&stream);
         let _request = read_http_request(&mut stream);
         write_http(&mut stream, "401 Unauthorized", &[]);
     });
@@ -322,8 +324,13 @@ fn socket_bad_pass_maps_401_to_a_blocking_unauthenticated_error() {
     ));
 }
 
-#[test]
-fn connection_client_fails_without_backoff_and_recovers_by_manual_retry_and_reconnect() {
+struct ScriptedConnection {
+    base_url: String,
+    connected: Receiver<usize>,
+    drop_signal: mpsc::Sender<()>,
+}
+
+fn spawn_connection_server() -> ScriptedConnection {
     let attempts = Arc::new(AtomicUsize::new(0));
     let (connected_tx, connected_rx) = mpsc::channel();
     let (drop_tx, drop_rx) = mpsc::channel();
@@ -336,11 +343,25 @@ fn connection_client_fails_without_backoff_and_recovers_by_manual_retry_and_reco
             Arc::clone(&drop_signal),
         );
     });
-    let config = ConnectionConfig {
+    ScriptedConnection {
         base_url: base,
+        connected: connected_rx,
+        drop_signal: drop_tx,
+    }
+}
+
+fn start_connection_client(base_url: String) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
+    let config = ConnectionConfig {
+        base_url,
         startup_token: StartupToken::new("startup-token"),
     };
-    let (client, updates) = ConnectionClient::start(config).expect("start client");
+    ConnectionClient::start(config).expect("start client")
+}
+
+#[test]
+fn connection_client_fails_without_backoff_and_recovers_by_manual_retry() {
+    let server = spawn_connection_server();
+    let (client, updates) = start_connection_client(server.base_url);
     let first = updates.recv_timeout(WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
     let failed = recv_state(&updates, ConnectionState::Failed);
@@ -359,8 +380,30 @@ fn connection_client_fails_without_backoff_and_recovers_by_manual_retry_and_reco
             .failure
             .is_none()
     );
-    assert_eq!(connected_rx.recv_timeout(WAIT).expect("socket 1"), 1);
-    drop_tx.send(()).expect("ask server drop");
+    assert_eq!(server.connected.recv_timeout(WAIT).expect("socket 1"), 1);
+    client.shutdown().expect("shutdown");
+}
+
+#[test]
+fn connection_client_reconnects_after_a_live_drop() {
+    let server = spawn_connection_server();
+    let (client, updates) = start_connection_client(server.base_url);
+    let first = updates.recv_timeout(WAIT).expect("first update");
+    assert_eq!(first.state, ConnectionState::Connecting);
+    assert!(
+        recv_state(&updates, ConnectionState::Failed)
+            .failure
+            .is_some()
+    );
+    client.retry().expect("manual retry");
+    recv_state(&updates, ConnectionState::Connecting);
+    assert!(
+        recv_state(&updates, ConnectionState::Connected)
+            .failure
+            .is_none()
+    );
+    assert_eq!(server.connected.recv_timeout(WAIT).expect("socket 1"), 1);
+    server.drop_signal.send(()).expect("ask server drop");
     let reconnecting = recv_state(&updates, ConnectionState::Reconnecting);
     assert!(reconnecting.failure.is_some());
     let delay = reconnecting.retry_delay.expect("retry delay");
@@ -370,7 +413,7 @@ fn connection_client_fails_without_backoff_and_recovers_by_manual_retry_and_reco
             .failure
             .is_none()
     );
-    assert_eq!(connected_rx.recv_timeout(WAIT).expect("socket 2"), 2);
+    assert_eq!(server.connected.recv_timeout(WAIT).expect("socket 2"), 2);
     client.shutdown().expect("shutdown");
 }
 
@@ -389,7 +432,10 @@ fn server_binary() -> PathBuf {
             return candidate;
         }
     }
-    panic!("could not find {name} above {}", current.display());
+    panic!(
+        "could not find {name} above {}. Run `cargo build -p raktar-server --bin raktar-server` first.",
+        current.display()
+    );
 }
 
 struct RunningServer {
@@ -399,8 +445,11 @@ struct RunningServer {
 
 impl Drop for RunningServer {
     fn drop(&mut self) {
+        // The child may already have exited.
         let _ = self.child.kill();
+        // Wait still reaps a child that kill found gone.
         let _ = self.child.wait();
+        // The temp folder may already be gone.
         let _ = fs::remove_dir_all(&self.home);
     }
 }

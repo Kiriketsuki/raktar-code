@@ -378,6 +378,11 @@ mod tests {
 
     #[test]
     fn b144_a_new_try_after_a_break_starts_a_new_time_limit() {
+        const FIRST_REQUEST_DELAY: Duration = Duration::from_secs(2);
+        const BREAK_AFTER: Duration = Duration::from_millis(500);
+        const RECONNECT_AFTER: Duration = Duration::from_millis(100);
+        const SECOND_REQUEST_DELAY: Duration = Duration::from_millis(500);
+        const TRY_TIME_LIMIT: Duration = Duration::from_secs(1);
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
         let base = base_url(&listener);
         thread::spawn(move || {
@@ -386,9 +391,9 @@ mod tests {
                 thread::spawn(move || {
                     let request = read_request(&mut stream);
                     if index == 0 {
-                        thread::sleep(Duration::from_millis(250));
+                        thread::sleep(FIRST_REQUEST_DELAY);
                     } else {
-                        thread::sleep(Duration::from_millis(60));
+                        thread::sleep(SECOND_REQUEST_DELAY);
                         reply(&mut stream, &request, json!({"cursor": 5}));
                     }
                 });
@@ -397,14 +402,14 @@ mod tests {
         let http = HttpClient::new(&base).expect("http client");
         let (tx, rx) = watch::channel(ready(1));
         let switch = async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(BREAK_AFTER).await;
             tx.send_replace(ConnectionSignal {
                 ready: false,
                 generation: 2,
                 session: None,
                 failure: None,
             });
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(RECONNECT_AFTER).await;
             tx.send_replace(ready(3));
         };
         let result = runtime().block_on(async {
@@ -414,7 +419,7 @@ mod tests {
                 SEND_MESSAGE.into(),
                 json!({"text": "hi"}),
                 rx,
-                Duration::from_millis(80),
+                TRY_TIME_LIMIT,
             );
             let (result, _) = tokio::join!(command, switch);
             result

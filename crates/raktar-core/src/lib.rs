@@ -17,6 +17,7 @@
 //! The crate depends only on `raktar-messages`.
 
 mod action_queue;
+pub mod binding_rules;
 mod keyboard;
 mod model_list;
 mod provider;

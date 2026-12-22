@@ -14,6 +14,7 @@ const BEARER_PREFIX: &str = "Bearer ";
 const FALLBACK_INTERNAL_ERROR: &[u8] = br#"{"version":1,"kind":"error","id":null,"name":"internal","payload":{"tag":"internal-error","message":"internal server error","retryable":true}}"#;
 pub const REASON_UNKNOWN_THREAD: &str = "unknown-thread";
 pub const REASON_INVALID_CURSOR: &str = "invalid-cursor";
+pub const REASON_WINDOW_FULL: &str = "window-full";
 
 pub fn reply_response(id: Option<String>, name: &str, payload: Value) -> Response {
     encode_envelope(

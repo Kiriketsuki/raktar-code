@@ -1,193 +1,43 @@
-//! Client connection handle with its own Tokio runtime on one thread.
+//! Event loop of the client connection thread.
 
 use std::collections::hash_map::RandomState;
-use std::fmt;
-use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
-use std::sync::atomic::AtomicU64;
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use raktar_wire::{
-    ENVIRONMENT_STREAM, Envelope, EnvelopeKind, ErrorTag, SessionToken, StartupToken,
-    SubscribeRequest,
-};
+use raktar_wire::{Envelope, EnvelopeKind, SubscribeRequest};
 use serde_json::{Map, Value};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::commands::{CommandRequest, ConnectionSignal, SEND_MESSAGE_TIME_LIMIT, run_command};
-use crate::error::{ClientError, ClientErrorKind};
+use crate::error::ClientError;
 use crate::http::HttpClient;
 use crate::socket::{Socket, SocketMessage};
 use crate::streams::{
     SubscriptionEntry, close_all_subscriptions, close_sink, route_envelope, take_subscription,
 };
-use crate::supervisor::{
-    ConnectionState, ConnectionUpdate, KeepAliveTiming, Supervisor, SupervisorEffect,
-};
+use crate::supervisor::{ConnectionState, ConnectionUpdate, Supervisor, SupervisorEffect};
 
-const CLIENT_THREAD_NAME: &str = "raktar-client";
+use super::attempt::{AttemptResult, SharedTokenSource, spawn_attempt};
+use super::{ClientControl, ConnectionConfig, ConnectionLoop};
+
 const SOCKET_CLOSED_MESSAGE: &str = "the socket closed";
 const ATTEMPT_STOPPED_MESSAGE: &str = "the connection attempt stopped";
-const THREAD_STOPPED_MESSAGE: &str = "the client thread stopped";
-const TIME_LIMIT_MESSAGE: &str = "the attempt reached its time limit";
 const PING_TIME_LIMIT_MESSAGE: &str = "the socket ping reached its time limit";
 const SOCKET_WRITE_TIME_LIMIT_MESSAGE: &str = "the socket write reached its time limit";
-const NO_CREDENTIAL_MESSAGE: &str = "no credential";
-const ENVIRONMENT_MISMATCH_MESSAGE: &str = "environment mismatch";
-const CARD_IDENTITY_MESSAGE: &str = "the environment card identity is not valid";
-const ENVIRONMENT_CONNECTION_ID: &str = "environment";
-/// Time limit of one local connection attempt. Spec 14 B74.
-pub const ATTEMPT_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
-/// Wait for the first live environment snapshot after the socket opens. Spec 14 B146.
-pub const FIRST_LIVE_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(75);
-/// Wait between session start retries while the server answers unavailable.
-pub const SESSION_START_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Supplies a fresh startup token for each session start.
-pub type StartupTokenSource =
-    Box<dyn Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static>;
-type SharedTokenSource = Arc<dyn Fn() -> Result<StartupToken, ClientError> + Send + Sync>;
-type KeptIdentity = Arc<Mutex<Option<String>>>;
-
-/// Values needed to open the local connection.
-pub struct ConnectionConfig {
-    pub base_url: String,
-    pub startup_token_source: StartupTokenSource,
-    pub keep_alive: KeepAliveTiming,
-    pub expected_environment_identity: Option<String>,
-}
-
-impl fmt::Debug for ConnectionConfig {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ConnectionConfig")
-            .field("base_url", &self.base_url)
-            .field("startup_token_source", &"<supplied>")
-            .field("keep_alive", &self.keep_alive)
-            .field(
-                "expected_environment_identity",
-                &self.expected_environment_identity,
-            )
-            .finish()
-    }
-}
-
-/// Handle that controls the background client connection.
-pub struct ConnectionClient {
-    pub(crate) controls: UnboundedSender<ClientControl>,
-    pub(crate) next_subscription: AtomicU64,
-    join: Option<std::thread::JoinHandle<()>>,
-}
-
-pub(crate) enum ClientControl {
-    Retry,
-    Shutdown,
-    ServerReady(bool),
-    ServerAddress { base_url: String, http: HttpClient },
-    Command(CommandRequest),
-    Subscribe(SubscriptionEntry),
-    Unsubscribe { id: String },
-}
-
-type AttemptResult = Result<ReadyConnection, ClientError>;
-
-struct ReadyConnection {
-    socket: Socket,
-    session: SessionToken,
-}
-
-impl ConnectionClient {
-    /// Start the client connection on one background thread.
-    pub fn start(
-        config: ConnectionConfig,
-    ) -> Result<(Self, Receiver<ConnectionUpdate>), ClientError> {
-        let http = HttpClient::new(&config.base_url)?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| ClientError::runtime("could not start the client runtime"))?;
-        let (control_tx, control_rx) = unbounded_channel();
-        let (update_tx, update_rx) = std::sync::mpsc::channel();
-        let (signal_tx, _signal_rx) = watch::channel(ConnectionSignal::initial());
-        let join = std::thread::Builder::new()
-            .name(CLIENT_THREAD_NAME.to_string())
-            .spawn(move || {
-                let connection =
-                    ConnectionLoop::new(config, http, update_tx, control_rx, signal_tx);
-                runtime.block_on(connection.run());
-            })
-            .map_err(|_| ClientError::runtime("could not start the client thread"))?;
-        Ok((
-            Self {
-                controls: control_tx,
-                next_subscription: AtomicU64::new(0),
-                join: Some(join),
-            },
-            update_rx,
-        ))
-    }
-
-    /// Ask the connection to retry now. Delay resets.
-    pub fn retry(&self) -> Result<(), ClientError> {
-        self.controls
-            .send(ClientControl::Retry)
-            .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
-    }
-
-    /// Set whether the local server holds the readiness report of its process.
-    pub fn set_server_ready(&self, ready: bool) -> Result<(), ClientError> {
-        self.controls
-            .send(ClientControl::ServerReady(ready))
-            .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
-    }
-
-    /// Set the current address of the local server.
-    pub fn set_server_address(&self, base_url: &str) -> Result<(), ClientError> {
-        let http = HttpClient::new(base_url)?;
-        self.controls
-            .send(ClientControl::ServerAddress {
-                base_url: base_url.to_string(),
-                http,
-            })
-            .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
-    }
-
-    /// Stop the background thread and wait for it to exit.
-    pub fn shutdown(mut self) -> Result<(), ClientError> {
-        let sent = self.controls.send(ClientControl::Shutdown);
-        if let Some(join) = self.join.take() {
-            join.join()
-                .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))?;
-        }
-        sent.map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
-    }
-}
-
-struct ConnectionLoop {
-    base_url: String,
-    startup_token_source: SharedTokenSource,
-    kept_identity: KeptIdentity,
-    http: HttpClient,
-    updates: Sender<ConnectionUpdate>,
-    controls: UnboundedReceiver<ClientControl>,
-    supervisor: Supervisor,
-    last_update: Option<ConnectionUpdate>,
-    session: Option<SessionToken>,
-    socket: Option<Socket>,
-    attempt: Option<JoinHandle<AttemptResult>>,
-    timing: KeepAliveTiming,
-    subscriptions: Vec<SubscriptionEntry>,
-    signal: watch::Sender<ConnectionSignal>,
-    alive: bool,
-    server_ready: bool,
+enum LoopEvent {
+    Control(Option<ClientControl>),
+    AttemptFinished(Box<Result<AttemptResult, tokio::task::JoinError>>),
+    Frame(Result<SocketMessage, ClientError>),
+    Deadline,
 }
 
 impl ConnectionLoop {
-    fn new(
+    pub(super) fn new(
         config: ConnectionConfig,
         http: HttpClient,
         updates: Sender<ConnectionUpdate>,
@@ -201,7 +51,7 @@ impl ConnectionLoop {
             expected_environment_identity,
         } = config;
         let startup_token_source: SharedTokenSource = Arc::from(startup_token_source);
-        let kept_identity = Arc::new(Mutex::new(expected_environment_identity));
+        let kept_identity = Arc::new(std::sync::Mutex::new(expected_environment_identity));
         Self {
             base_url,
             startup_token_source,
@@ -222,7 +72,7 @@ impl ConnectionLoop {
         }
     }
 
-    async fn run(mut self) {
+    pub(super) async fn run(mut self) {
         self.publish();
         if self.alive && self.server_ready {
             self.attempt = Some(spawn_attempt(
@@ -310,7 +160,7 @@ impl ConnectionLoop {
         tokio::spawn(run_command(http, request, signals, SEND_MESSAGE_TIME_LIMIT));
     }
 
-    async fn on_subscribe(&mut self, entry: SubscriptionEntry) {
+    pub(super) async fn on_subscribe(&mut self, entry: SubscriptionEntry) {
         if self.socket.is_none() {
             if self.supervisor.state() == ConnectionState::Failed || !self.alive {
                 close_sink(entry.sink);
@@ -330,7 +180,7 @@ impl ConnectionLoop {
         }
     }
 
-    async fn on_unsubscribe(&mut self, id: &str) {
+    pub(super) async fn on_unsubscribe(&mut self, id: &str) {
         let Some(entry) = take_subscription(&mut self.subscriptions, id) else {
             return;
         };
@@ -425,7 +275,7 @@ impl ConnectionLoop {
         if let Some(handle) = self.attempt.take() {
             handle.abort();
         }
-        self.kept_identity = Arc::new(Mutex::new(None));
+        self.kept_identity = Arc::new(std::sync::Mutex::new(None));
         self.socket = None;
         self.session = None;
         close_all_subscriptions(&mut self.subscriptions);
@@ -458,7 +308,7 @@ impl ConnectionLoop {
     }
 
     async fn send_subscription_frames(&mut self) {
-        let frames: Vec<(String, &'static str, raktar_wire::SubscribeRequest)> = self
+        let frames: Vec<(String, &'static str, SubscribeRequest)> = self
             .subscriptions
             .iter()
             .map(|entry| (entry.id.clone(), entry.stream_name(), entry.request()))
@@ -479,7 +329,7 @@ impl ConnectionLoop {
         &mut self,
         id: &str,
         name: &'static str,
-        request: &raktar_wire::SubscribeRequest,
+        request: &SubscribeRequest,
     ) -> Result<(), ClientError> {
         let guard = self.timing.ping_guard;
         let Some(socket) = self.socket.as_mut() else {
@@ -537,7 +387,7 @@ impl ConnectionLoop {
             .on_drop(Instant::now(), error, system_random());
     }
 
-    async fn on_deadline(&mut self) {
+    pub(super) async fn on_deadline(&mut self) {
         let previous = self.supervisor.state();
         let (next, effect) = self
             .supervisor
@@ -578,13 +428,6 @@ impl ConnectionLoop {
     }
 }
 
-enum LoopEvent {
-    Control(Option<ClientControl>),
-    AttemptFinished(Box<Result<AttemptResult, tokio::task::JoinError>>),
-    Frame(Result<SocketMessage, ClientError>),
-    Deadline,
-}
-
 async fn next_event(
     attempt: &mut Option<JoinHandle<AttemptResult>>,
     socket: &mut Option<Socket>,
@@ -620,154 +463,6 @@ async fn next_event(
     }
 }
 
-fn spawn_attempt(
-    http: &HttpClient,
-    base_url: &str,
-    startup_token_source: SharedTokenSource,
-    session: Option<SessionToken>,
-    kept_identity: KeptIdentity,
-) -> JoinHandle<AttemptResult> {
-    tokio::spawn(attempt_connection(
-        http.clone(),
-        base_url.to_string(),
-        startup_token_source,
-        session,
-        kept_identity,
-    ))
-}
-
-async fn attempt_connection(
-    http: HttpClient,
-    base_url: String,
-    startup_token_source: SharedTokenSource,
-    session: Option<SessionToken>,
-    kept_identity: KeptIdentity,
-) -> AttemptResult {
-    let limit = AttemptLimit::start(ATTEMPT_TIME_LIMIT);
-    let setup = setup_connection(http, base_url, startup_token_source, session, kept_identity);
-    let (mut socket, session, identity) = match limit.run(setup).await {
-        Ok(Ok(value)) => value,
-        Ok(Err(error)) => return Err(error),
-        Err(_) => return Err(ClientError::transport(TIME_LIMIT_MESSAGE)),
-    };
-    let live_limit = AttemptLimit::start(FIRST_LIVE_TIME_LIMIT);
-    let snapshot = first_environment_snapshot(&mut socket, &identity);
-    match live_limit.run(snapshot).await {
-        Ok(Ok(())) => Ok(ReadyConnection { socket, session }),
-        Ok(Err(error)) => Err(error),
-        Err(_) => Err(ClientError::transport(TIME_LIMIT_MESSAGE)),
-    }
-}
-
-/// One time limit phase of a connection attempt.
-struct AttemptLimit {
-    deadline: tokio::time::Instant,
-}
-
-impl AttemptLimit {
-    fn start(limit: std::time::Duration) -> Self {
-        let now = tokio::time::Instant::now();
-        let deadline = now.checked_add(limit).unwrap_or(now);
-        Self { deadline }
-    }
-
-    async fn run<F: Future>(&self, future: F) -> Result<F::Output, tokio::time::error::Elapsed> {
-        tokio::time::timeout_at(self.deadline, future).await
-    }
-}
-
-async fn setup_connection(
-    http: HttpClient,
-    base_url: String,
-    startup_token_source: SharedTokenSource,
-    session: Option<SessionToken>,
-    kept_identity: KeptIdentity,
-) -> Result<(Socket, SessionToken, String), ClientError> {
-    let identity = read_card_identity(&http, &kept_identity).await?;
-    let session = match session {
-        Some(token) => token,
-        None => start_session_with_retry(&http, &startup_token_source).await?,
-    };
-    let pass = http.request_pass(&session).await?.pass;
-    let socket = Socket::open(&base_url, &pass).await?;
-    Ok((socket, session, identity))
-}
-
-async fn read_card_identity(
-    http: &HttpClient,
-    kept_identity: &KeptIdentity,
-) -> Result<String, ClientError> {
-    let card = http.environment_card().await?;
-    let identity = card
-        .get("environment_identity")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| ClientError::protocol(CARD_IDENTITY_MESSAGE))?
-        .to_string();
-    let mut kept = kept_identity
-        .lock()
-        .map_err(|_| ClientError::runtime("the kept identity lock is poisoned"))?;
-    let existing = kept.clone();
-    match existing {
-        Some(expected) if expected != identity => {
-            Err(ClientError::protocol(ENVIRONMENT_MISMATCH_MESSAGE))
-        }
-        Some(_) => Ok(identity),
-        None => {
-            *kept = Some(identity.clone());
-            Ok(identity)
-        }
-    }
-}
-
-async fn first_environment_snapshot(
-    socket: &mut Socket,
-    expected_identity: &str,
-) -> Result<(), ClientError> {
-    let request = SubscribeRequest::default();
-    socket
-        .subscribe(ENVIRONMENT_CONNECTION_ID, ENVIRONMENT_STREAM, &request)
-        .await?;
-    let snapshot = socket
-        .receive_environment_snapshot(ENVIRONMENT_CONNECTION_ID)
-        .await?;
-    if snapshot.environment_identity() != Some(expected_identity) {
-        return Err(ClientError::protocol(ENVIRONMENT_MISMATCH_MESSAGE));
-    }
-    let unsubscribe = Envelope::new(
-        EnvelopeKind::Unsubscribe,
-        Some(ENVIRONMENT_CONNECTION_ID.to_string()),
-        ENVIRONMENT_STREAM,
-        Value::Object(Map::new()),
-    )?;
-    socket.send(&unsubscribe).await?;
-    Ok(())
-}
-
-async fn start_session_with_retry(
-    http: &HttpClient,
-    startup_token_source: &SharedTokenSource,
-) -> Result<SessionToken, ClientError> {
-    loop {
-        let startup_token =
-            startup_token_source().map_err(|_| ClientError::input(NO_CREDENTIAL_MESSAGE))?;
-        match http.start_session(&startup_token).await {
-            Ok(reply) => return Ok(reply.session_token),
-            Err(error) if retries_session_start(&error) => {
-                tokio::time::sleep(SESSION_START_RETRY_DELAY).await;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-fn retries_session_start(error: &ClientError) -> bool {
-    matches!(
-        error.kind(),
-        ClientErrorKind::Server(payload) if payload.tag == ErrorTag::Unavailable
-    ) || matches!(error.kind(), ClientErrorKind::Transport)
-}
-
 // Backoff jitter needs spread, not secrecy.
 // A local hash of time and process id avoids a new dependency and a stored seed.
 fn system_random() -> u64 {
@@ -780,7 +475,3 @@ fn system_random() -> u64 {
     hasher.write_u64(u64::from(std::process::id()));
     hasher.finish()
 }
-
-#[cfg(test)]
-#[path = "connection_tests.rs"]
-mod tests;

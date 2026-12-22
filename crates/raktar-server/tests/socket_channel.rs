@@ -28,8 +28,6 @@ const LARGE_ROW_BYTES: usize = 16 * 1024;
 const FIRST_BATCH_ROWS: usize = 440;
 const SECOND_BATCH_ROWS: usize = 160;
 const TOTAL_ROWS: usize = FIRST_BATCH_ROWS + SECOND_BATCH_ROWS;
-const SUBSCRIBE_SETTLE_WAIT: Duration = Duration::from_millis(250);
-const PROCESS_SETTLE_WAIT: Duration = Duration::from_millis(500);
 const TEXT_OPCODE: u8 = 0x1;
 
 fn spawn_test_server(home: &TempHome) -> (common::ServerProcess, u16, String) {
@@ -547,17 +545,37 @@ fn subscribe_big_and_read_snapshot(client: &mut WebSocketClient) {
     assert_catalog_snapshot(&snapshot, "big", 0);
 }
 
+fn expect_small_snapshot(client: &mut WebSocketClient, expected_cursor: u64) {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for small snapshot");
+        match client.recv(remaining) {
+            WsRead::Frame(frame)
+                if frame.id.as_deref() == Some("small") && frame.kind == EnvelopeKind::Snapshot =>
+            {
+                assert_eq!(frame.name, "catalog");
+                assert_eq!(frame.payload["cursor"], expected_cursor);
+                return;
+            }
+            WsRead::Frame(_) => {}
+            WsRead::Closed => panic!("socket closed before small snapshot"),
+            WsRead::Timeout => panic!("timed out waiting for small snapshot"),
+        }
+    }
+}
+
 async fn subscribe_healthy_after_first_batch(rig: &Rig, client: &mut WebSocketClient) {
     let first = seed_large_rows(rig, 0, FIRST_BATCH_ROWS).await;
     broadcast_large_rows(rig, first);
     send_catalog_subscribe(client, "small", json!({}));
-    std::thread::sleep(SUBSCRIBE_SETTLE_WAIT);
+    let cursor = u64::try_from(FIRST_BATCH_ROWS).expect("small snapshot cursor");
+    expect_small_snapshot(client, cursor);
 }
 
 async fn queue_second_batch(rig: &Rig) {
     let second = seed_large_rows(rig, FIRST_BATCH_ROWS, SECOND_BATCH_ROWS).await;
     broadcast_large_rows(rig, second);
-    std::thread::sleep(PROCESS_SETTLE_WAIT);
 }
 
 struct SlowOutcome {
@@ -632,10 +650,10 @@ async fn a2_b7_e16_byte_limit_fails_one_subscription_and_keeps_a_healthy_second(
     assert_eq!(error.payload["retryable"], true);
     assert_eq!(error.payload["details"]["reason"], "window-full");
     assert!(outcome.big_cursors.iter().all(|&cursor| cursor < target));
-    let healthy_snapshot = u64::try_from(FIRST_BATCH_ROWS).expect("healthy snapshot");
+    let healthy_first_update = u64::try_from(FIRST_BATCH_ROWS + 1).expect("healthy first update");
     assert_eq!(
         outcome.small_cursors,
-        (healthy_snapshot..=target).collect::<Vec<u64>>()
+        (healthy_first_update..=target).collect::<Vec<u64>>()
     );
 
     let next = set_display_name(rig.port, &session, "slow-cmd-extra", "Slow Extra");

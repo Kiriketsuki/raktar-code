@@ -191,7 +191,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 ### Slice 2: Stop thread by a tool caller
 
 - B81. Stop thread from a tool caller carries a thread id and an optional reason. It serves the stop of the thread under B23 to B27, not the interrupt of one run.
-- B82. Stop thread from a tool caller follows B23 to B27. It holds queued runs, cancels pending approval requests, and ends a run before its turn at once.
+- B82. Stop thread from a tool caller follows B23 to B27. It holds queued runs and cancels pending approval requests. It ends a run whose provider turn has not started at once, as in B26.
 - B83. Stop thread from a tool caller marks that an agent made the stop. It includes the reason when the caller gives one.
 - B84. Stop thread from a tool caller with no in-flight run succeeds and changes no run status. The reply names no run and says no active run.
 - B85. Stop thread from a tool caller on a running provider turn reports the interrupted run and reports a stop request. The run ends interrupted when the provider turn ends.
@@ -209,7 +209,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B94. A repeat of Send message or Stop thread with the same repeat id and other changed fields returns the first result after B95. The server ignores the changed fields.
 - B95. Every repeat passes the checks of B40 to B50 and B55 before the first result returns.
 - B96. A repeat that arrives while the first call runs returns the first result and does no second work.
-- B97. A repeat after a failed call follows `03-durable-state.md` for stored rejections. A refusal that stores no rejection or fails before commit is checked again.
+- B97. A repeat after a failed call follows `03-durable-state.md` for stored rejections. When the server refused the first call and stored no rejection, it checks the repeat as a new call.
 - B98. A repeat after a server restart follows `03-durable-state.md`. A new session tool credential has a new repeat id scope, so its same repeat id is a new call.
 - B99. Once the server commits a command from a tool caller, its events, state changes and queued follow-up actions stay.
 - B100. The committed work of B99 stays when the run of the tool caller ends. It also stays when a person stops, retires or deletes the thread of the tool caller. It also stays when the session tool credential ends during the call.
@@ -355,8 +355,8 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A1. (B1, B2, B3, B5, E1, E2, E3, E4) Create with valid fields and no first message. Try bad project, duplicate id, disabled provider and blank title. Check scope, reply and errors.
 - A2. (B4, B6) Create with a first message. Check one commit, preparing to starting and a commit-only reply.
 - A3. (B7, B8, B9, B12) Send valid text, overlong text and a message to a bad thread. Check scope, reply and errors.
-- A4. (B10, B11, B13, B14, B15, B71) Send to an idle thread. Check starting, pending to running, one status per thread, run fields and each turn ending. Check the same idle start for a tool caller under B71.
-- A5. (B16, B17, B72) Send into an active run with queue choice and automatic intent. Check queued runs, order and start after completion. Check the same queue for a tool caller under B72.
+- A4. (B10, B11, B13, B14, B15) Send to an idle thread. Check starting, pending to running, one status per thread, run fields and each turn ending.
+- A5. (B16, B17) Send into an active run with queue choice and automatic intent. Check queued runs, order and start after completion.
 - A6. (B19, B20, B21, B22, E7) Steer with active steering and interrupt restart. Check same run, new attempt, superseded attempt, queued steer and failures.
 - A7. (B18, B23, B24, B25, B26, B27, E8, E9, E10) Stop a running run, a starting run and an idle thread with queued messages. Check reply, interrupted states, request cancel and queue hold. Confirm a send releases it.
 - A8. (B28, B29, B30, B31, B32, B33, E11, E12, E13, E14, E15) Retire with each blocker and with none. Check refusal, retired fields, active list removal, history, worker release, repeat retire and reactivation.
@@ -371,7 +371,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A17. (B61, B62, B63, B64, B65, E3, E22) Check default provider and model, chosen same provider, chosen other provider first model and named model case. Check bad provider and not-ready run failure.
 - A18. (B66, B101, B102, B103, B104, B105, B106) Check top level thread, marks on thread, message and run, visibility, agent mark line and command prefix skip.
 - A19. (B67, B68, B69, B70, B74, B80, E24, E26) Check send fields, trim, blank, overlong, default choice, outcomes, Stop reached and own thread.
-- A20. (B73, E25) Check steer replaces the active attempt, fails with no in-flight run or no running provider turn, and acts on the run.
+- A20. (B71, B72, B73, E25) Check automatic and queue messages on idle and active threads. Check steer replaces the active attempt and fails with no running turn.
 - A21. (B75, B76, B77, B78, B79) Check held queue, no release, release after a clean run, pending approval and retired target.
 - A22. (B81, B82, B83, B84, B85, B86, E31) Check stop form, queue hold, request cancel, agent mark, no run, running run, own thread and unknown target.
 - A23. (B87, B88, B89, B90, B91, B92, E28, E29) Check optional repeat id, trim, length, key scope, no id, same repeat and conflicting target thread.

@@ -120,11 +120,11 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 
 - B37. A user row for a message from an agent thread shows the title of the sending thread in place of the person label.
 - B38. The row shows a generic name for an agent in three cases. The app does not know the sending thread, a person deleted it, or its title has only white space.
-- B39. The row starts collapsed to one line. That line shows an icon, the sender name, a summary and a toggle. The summary takes the first nonblank line of the message text after context references become labels.
+- B39. The row starts collapsed to one line. That line shows an icon, the sender name, a summary and a toggle. The summary takes the first nonblank line of the message text.
 - B40. Activating the toggle opens the row and shows the message body. Activating it again closes the row.
 - B41. The app keeps the open state in the row only. A row starts collapsed each time the timeline draws it.
-- B42. An open row shows a control that opens the sending thread. Activating it opens that thread in its environment.
-- B43. The row hides the control of B42 when the message names no sending thread or the app cannot reach the sending environment. A closed row hides the control.
+- B42. An open row shows a control that opens the sending thread. Activating it opens that thread.
+- B43. The row shows no control of B42 when the message names no sending thread. A closed row hides the control.
 - B44. The first message of a thread that an agent made shows the same row.
 - B45. The status mark of B10 stays the same on a row from an agent thread.
 
@@ -197,7 +197,7 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 - E15. Thread deleted or missing. Area 14 drops the view and area 08 returns home. The timeline closes.
 - E16. Connection not ready. Rows stay and area 14 shows its connection state and syncing note.
 - E17. Follow off with new content. View stays and the scroll to end control stays.
-- E18. A message from an agent thread names a sending thread that the app cannot open. The row shows the sender name or a generic name for an agent, and its text. The row shows no control of B42.
+- E18. A person deleted the sending thread. The row shows the generic name of B38, its text and the control of B42. Activating the control follows `08-desktop-shell-and-frame.md` B17 for a deleted thread.
 
 ## Acceptance criteria
 
@@ -212,7 +212,7 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 - A9. (B30, B31, B32, B33, B34, B35, E12, E13, E14) Older history. Check control, scroll trigger, loading, merge, position, token, end, failure, stale and empty page.
 - A10. (B36, E1) Empty thread shows the note.
 - A11. (E10, E15, E16) Unknown update, delete while open and dropped connection. Check skip, close and kept rows.
-- A12. (B37, B38, B39, B40, B41, B42, B43, B44, B45, E18) Check the row from an agent thread. Check sender names and generic names, folded line, toggle, state reset and first message. Check the sending thread control, its hidden cases and the status mark.
+- A12. (B37, B38, B39, B40, B41, B42, B43, B44, B45, E18) Check the row from an agent thread. Check sender names and generic names, folded line, toggle, state reset and first message. Check the sending thread control, the deleted thread case and the status mark.
 
 ## Open questions
 

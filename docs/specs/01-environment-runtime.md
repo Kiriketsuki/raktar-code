@@ -117,8 +117,9 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B42. A new network address while the server runs does not start the server again. After a launch that used the loopback fallback, the next launch uses 0.0.0.0. This applies when Network mode is the saved mode and a usable address exists.
 - B43. A change of exposure mode saves the new mode and keeps the port of the running server for the new mode. The next launch picks its port by B16 and B17.
 - B44. A change of exposure mode relaunches the desktop app. The relaunch stops the server and starts it again.
-- B45. Selecting the exposure mode that is already saved changes nothing and starts no server again.
+- B45. Selecting the saved exposure mode while the server runs in that mode changes nothing and starts no server again.
 - B46. The port scan of B16 and B17 is the same in both modes. The readiness rules of B24 to B27 and the early crash restart of B28 to B32 are the same too.
+- B47. After a launch that used the loopback fallback, selecting Network mode with a usable network address relaunches the desktop app as in B44. The saved mode does not change.
 
 ## States and transitions
 
@@ -256,7 +257,7 @@ The server writes this record after it binds its listener and removes it on clea
 - A22. (B36, B37, B38, B39, E16) Launch in Loopback mode and Network mode. Check the bind hosts sent, the IPv4 listener, the desktop app connection and both accepted hosts. Send another host and check exit code 1.
 - A23. (B40, B41) Launch with Network mode saved and no usable address, then with a tailnet address only. Check the loopback bind host with Network mode saved, then 0.0.0.0.
 - A24. (B42) Add a network address in Network mode. Check no restart. Add a usable address after a loopback fallback launch. Check no restart and 0.0.0.0 on the next launch.
-- A25. (B43, B44, B45, E17) Change the exposure mode while the server runs. Check the saved mode, the kept port, the relaunch and the server start. Select the same mode and check no change. Select Network mode without a usable address and check the error and the saved mode.
+- A25. (B43, B44, B45, B47, E17) Change the exposure mode while the server runs. Check the saved mode, the kept port, the relaunch and the server start. Select the same mode and check no change. Select Network mode without a usable address and check the error and the saved mode. Add a usable address after a loopback fallback launch, select Network mode again and check the relaunch.
 - A26. (B46) Run the port scan, readiness check and early crash restart in both modes. Check the same results.
 - A27. (E18) Make the restarted server fail to become ready after a mode change. Check the startup failure rules.
 

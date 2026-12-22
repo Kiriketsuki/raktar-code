@@ -157,6 +157,7 @@ fn debug_text_redacts_environment_values() {
         bytes: OUTPUT.to_vec(),
     };
     let text = format!("{event:?}");
+    assert!(text.contains("ProcessId(7)"), "{text}");
     assert!(text.contains("StandardOutput"), "{text}");
     assert!(text.contains(&OUTPUT.len().to_string()), "{text}");
     assert!(!text.contains("secret-tool-output-bytes"), "{text}");

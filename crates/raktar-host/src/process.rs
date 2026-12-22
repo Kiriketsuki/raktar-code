@@ -1,10 +1,10 @@
 use std::io::Error as IoError;
 use std::process::{ExitStatus, Stdio};
-use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{Barrier, mpsc, oneshot, watch};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::error::{HostError, HostErrorTag};
@@ -13,7 +13,8 @@ use crate::task::HostConfig;
 
 const CONTROL_CAPACITY: usize = 1;
 const READER_COUNT: usize = 2;
-const BARRIER_PARTIES: usize = READER_COUNT + 1;
+const READER_DONE_CAPACITY: usize = READER_COUNT;
+const PIPE_DRAIN_TIMEOUT_MS: u64 = 500;
 
 pub(crate) struct ProcessEntry {
     pub(crate) input: Option<mpsc::Sender<InputMessage>>,
@@ -55,6 +56,21 @@ struct ReaderConfig {
     chunk_bytes: usize,
 }
 
+struct ReaderTasks {
+    stdout: JoinHandle<()>,
+    stderr: JoinHandle<()>,
+    done: mpsc::Receiver<()>,
+    cancel: watch::Sender<bool>,
+}
+
+struct WaiterChannels {
+    exit_tx: watch::Sender<Option<ExitResult>>,
+    events: mpsc::Sender<HostEvent>,
+    notices: mpsc::Sender<HostNotice>,
+    done_rx: mpsc::Receiver<()>,
+    cancel_tx: watch::Sender<bool>,
+}
+
 pub(crate) fn spawn_process(
     request: &StartProcess,
     process_id: ProcessId,
@@ -72,31 +88,26 @@ pub(crate) fn spawn_process(
         process_id,
         chunk_bytes: config.output_chunk_bytes,
     };
-    let barrier = Arc::new(Barrier::new(BARRIER_PARTIES));
-    let stdout_reader = spawn_reader(
-        stdout,
-        OutputStream::StandardOutput,
-        reader_config,
-        &events,
-        &barrier,
-    );
-    let stderr_reader = spawn_reader(
-        stderr,
-        OutputStream::StandardError,
-        reader_config,
-        &events,
-        &barrier,
-    );
+    let readers = spawn_readers(stdout, stderr, reader_config, &events);
     let (exit_tx, exit_rx) = watch::channel(None);
     let (control_tx, control_rx) = mpsc::channel(CONTROL_CAPACITY);
     let waiter = tokio::spawn(run_waiter(
-        child, control_rx, exit_tx, events, notices, process_id, barrier,
+        child,
+        control_rx,
+        process_id,
+        WaiterChannels {
+            exit_tx,
+            events,
+            notices,
+            done_rx: readers.done,
+            cancel_tx: readers.cancel,
+        },
     ));
     Ok(ProcessEntry {
         input: Some(input_tx),
         control: control_tx,
         exit: exit_rx,
-        tasks: vec![input_task, stdout_reader, stderr_reader, waiter],
+        tasks: vec![input_task, readers.stdout, readers.stderr, waiter],
     })
 }
 
@@ -118,16 +129,48 @@ fn build_command(request: &StartProcess) -> Command {
     command
 }
 
+fn spawn_readers(
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+    config: ReaderConfig,
+    events: &mpsc::Sender<HostEvent>,
+) -> ReaderTasks {
+    let (done_tx, done) = mpsc::channel(READER_DONE_CAPACITY);
+    let (cancel, cancel_rx) = watch::channel(false);
+    let stdout = spawn_reader(
+        stdout,
+        OutputStream::StandardOutput,
+        config,
+        events,
+        cancel_rx.clone(),
+        done_tx.clone(),
+    );
+    let stderr = spawn_reader(
+        stderr,
+        OutputStream::StandardError,
+        config,
+        events,
+        cancel_rx,
+        done_tx,
+    );
+    ReaderTasks {
+        stdout,
+        stderr,
+        done,
+        cancel,
+    }
+}
+
 fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
     reader: R,
     stream: OutputStream,
     config: ReaderConfig,
     events: &mpsc::Sender<HostEvent>,
-    barrier: &Arc<Barrier>,
+    cancel: watch::Receiver<bool>,
+    done: mpsc::Sender<()>,
 ) -> JoinHandle<()> {
     let events = events.clone();
-    let barrier = Arc::clone(barrier);
-    tokio::spawn(read_pipe(reader, stream, config, events, barrier))
+    tokio::spawn(read_pipe(reader, stream, config, events, cancel, done))
 }
 
 async fn read_pipe<R: AsyncRead + Unpin>(
@@ -135,11 +178,16 @@ async fn read_pipe<R: AsyncRead + Unpin>(
     stream: OutputStream,
     config: ReaderConfig,
     events: mpsc::Sender<HostEvent>,
-    barrier: Arc<Barrier>,
+    mut cancel: watch::Receiver<bool>,
+    done: mpsc::Sender<()>,
 ) {
     let mut buffer = vec![0u8; config.chunk_bytes];
     loop {
-        match reader.read(&mut buffer).await {
+        let read = tokio::select! {
+            result = reader.read(&mut buffer) => result,
+            _ = cancel.changed() => break,
+        };
+        match read {
             Ok(0) => break,
             Ok(count) => {
                 let Some(bytes) = buffer.get(..count).map(<[u8]>::to_vec) else {
@@ -157,7 +205,8 @@ async fn read_pipe<R: AsyncRead + Unpin>(
             Err(_) => break,
         }
     }
-    barrier.wait().await;
+    // The waiter may stop waiting for readers at the drain bound.
+    let _ = done.send(()).await;
 }
 
 async fn run_stdin(mut stdin: ChildStdin, mut inbox: mpsc::Receiver<InputMessage>) {
@@ -196,21 +245,58 @@ async fn close_input(stdin: &mut ChildStdin) -> HostReply {
 async fn run_waiter(
     mut child: Child,
     mut control: mpsc::Receiver<ControlMessage>,
-    exit_tx: watch::Sender<Option<ExitResult>>,
-    events: mpsc::Sender<HostEvent>,
-    notices: mpsc::Sender<HostNotice>,
     process_id: ProcessId,
-    barrier: Arc<Barrier>,
+    channels: WaiterChannels,
 ) {
+    let WaiterChannels {
+        exit_tx,
+        events,
+        notices,
+        mut done_rx,
+        cancel_tx,
+    } = channels;
     let wait_result = wait_for_child(&mut child, &mut control).await;
     let result = match wait_result {
         Ok(status) => {
-            barrier.wait().await;
+            if !wait_for_readers(&mut done_rx, &mut control).await
+                && let Err(_closed) = cancel_tx.send(true)
+            {
+                // The readers are gone. No reader needs the cancel signal.
+            }
             ExitResult::Code(status.code())
         }
         Err(_) => ExitResult::Failed,
     };
     finish_process(&exit_tx, &events, &notices, process_id, result).await;
+}
+
+async fn wait_for_readers(
+    done_rx: &mut mpsc::Receiver<()>,
+    control: &mut mpsc::Receiver<ControlMessage>,
+) -> bool {
+    let drain = async {
+        let mut drained: usize = 0;
+        while drained < READER_COUNT {
+            tokio::select! {
+                done = done_rx.recv() => match done {
+                    Some(()) => drained += 1,
+                    None => return false,
+                },
+                message = control.recv() => match message {
+                    Some(ControlMessage::Stop { reply }) => {
+                        // The child has exited. The stop is complete.
+                        send_stop_reply(reply, HostReply::ProcessStopped);
+                    }
+                    None => return false,
+                },
+            }
+        }
+        true
+    };
+    matches!(
+        tokio::time::timeout(Duration::from_millis(PIPE_DRAIN_TIMEOUT_MS), drain).await,
+        Ok(true)
+    )
 }
 
 async fn finish_process(
@@ -220,13 +306,16 @@ async fn finish_process(
     process_id: ProcessId,
     result: ExitResult,
 ) {
-    if let ExitResult::Code(exit_code) = result
-        && let Err(_closed) = events
-            .send(HostEvent::Exited {
-                process_id,
-                exit_code,
-            })
-            .await
+    let exit_code = match result {
+        ExitResult::Code(exit_code) => exit_code,
+        ExitResult::Failed => None,
+    };
+    if let Err(_closed) = events
+        .send(HostEvent::Exited {
+            process_id,
+            exit_code,
+        })
+        .await
     {
         // The receiver is gone. Pending waits still receive the exit code.
     }
@@ -250,14 +339,19 @@ async fn wait_for_child(
         tokio::select! {
             result = child.wait() => return result,
             message = control.recv(), if !control_closed => match message {
-                Some(ControlMessage::Stop { reply }) => {
-                    let response = match child.start_kill() {
-                        Ok(()) => HostReply::ProcessStopped,
-                        Err(_) => HostReply::error(HostErrorTag::ProcessStopFailed),
-                    };
-                    // The caller may drop its reply receiver before the stop reply.
-                    let _ = reply.send(response);
-                }
+                Some(ControlMessage::Stop { reply }) => match child.start_kill() {
+                    Ok(()) => send_stop_reply(reply, HostReply::ProcessStopped),
+                    Err(_) => match child.try_wait() {
+                        Ok(Some(status)) => {
+                            send_stop_reply(reply, HostReply::ProcessStopped);
+                            return Ok(status);
+                        }
+                        Ok(None) | Err(_) => send_stop_reply(
+                            reply,
+                            HostReply::error(HostErrorTag::ProcessStopFailed),
+                        ),
+                    },
+                },
                 None => {
                     control_closed = true;
                     child.start_kill()?;
@@ -267,6 +361,46 @@ async fn wait_for_child(
     }
 }
 
+fn send_stop_reply(reply: oneshot::Sender<HostReply>, response: HostReply) {
+    // The caller may drop its reply receiver before the stop reply.
+    let _ = reply.send(response);
+}
+
 fn start_failed() -> HostError {
     HostError::new(HostErrorTag::ProcessStartFailed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn finish_process_sends_one_terminal_event() {
+        for (result, expected_code) in [
+            (ExitResult::Failed, None),
+            (ExitResult::Code(Some(7)), Some(7)),
+            (ExitResult::Code(None), None),
+        ] {
+            let (exit_tx, _exit_rx) = watch::channel(None);
+            let (events_tx, mut events_rx) = mpsc::channel(4);
+            let (notices_tx, _notices_rx) = mpsc::channel(4);
+            finish_process(&exit_tx, &events_tx, &notices_tx, ProcessId(1), result).await;
+            let event = timeout(Duration::from_millis(100), events_rx.recv())
+                .await
+                .expect("terminal event")
+                .expect("event stream");
+            assert_eq!(
+                event,
+                HostEvent::Exited {
+                    process_id: ProcessId(1),
+                    exit_code: expected_code,
+                }
+            );
+            assert!(events_rx.try_recv().is_err(), "expected one terminal event");
+        }
+    }
 }

@@ -135,8 +135,13 @@ pub enum HostEvent {
 impl fmt::Debug for HostEvent {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Output { stream, bytes, .. } => formatter
+            Self::Output {
+                process_id,
+                stream,
+                bytes,
+            } => formatter
                 .debug_struct("Output")
+                .field("process_id", process_id)
                 .field("stream", stream)
                 .field("byte_count", &bytes.len())
                 .finish(),

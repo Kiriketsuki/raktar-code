@@ -27,11 +27,15 @@ fn is_trim_character(ch: char) -> bool {
     (ch.is_whitespace() && ch != NOT_TRIM_CHAR) || ch == BYTE_ORDER_MARK
 }
 
+/// Resolve a configured executable value to a runnable absolute file.
+///
+/// Reads the file system and blocks. Call it outside the async workers.
 pub fn resolve_executable(
     executable: &str,
     path_value: &str,
     environment: &[EnvironmentVariable],
     home_folder: &Path,
+    current_folder: &Path,
 ) -> Result<PathBuf, HostError> {
     let trimmed = trim_outer_white_space(executable);
     if trimmed.is_empty() {
@@ -43,10 +47,11 @@ pub fn resolve_executable(
     let extensions: Vec<String> = Vec::new();
     if is_path_value(trimmed) {
         let candidate = expand_home_marker(trimmed, home_folder);
+        let candidate = make_absolute(&candidate, current_folder);
         return check_candidates(&candidate, &extensions);
     }
     let effective_path = environment_value("PATH", environment).unwrap_or(path_value);
-    search_path(trimmed, effective_path, &extensions)
+    search_path(trimmed, effective_path, &extensions, current_folder)
 }
 
 fn is_path_value(value: &str) -> bool {
@@ -57,11 +62,11 @@ fn has_home_marker(value: &str) -> bool {
     let Some(rest) = value.strip_prefix(HOME_MARKER) else {
         return false;
     };
-    rest.is_empty() || rest.starts_with('/') || (cfg!(windows) && rest.starts_with('\\'))
+    rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\')
 }
 
 fn is_path_separator(ch: char) -> bool {
-    ch == '/' || (cfg!(windows) && ch == '\\')
+    ch == '/' || ch == '\\'
 }
 
 fn expand_home_marker(value: &str, home_folder: &Path) -> PathBuf {
@@ -85,27 +90,32 @@ fn expand_home_marker(value: &str, home_folder: &Path) -> PathBuf {
 }
 
 fn strip_separator_prefix(value: &str) -> Option<&str> {
-    if let Some(rest) = value.strip_prefix('/') {
-        return Some(rest);
-    }
-    if cfg!(windows)
-        && let Some(rest) = value.strip_prefix('\\')
-    {
-        return Some(rest);
-    }
-    None
+    value.strip_prefix('/').or_else(|| value.strip_prefix('\\'))
 }
 
-fn search_path(name: &str, path_value: &str, extensions: &[String]) -> Result<PathBuf, HostError> {
+fn make_absolute(path: &Path, current_folder: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        current_folder.join(path)
+    }
+}
+
+fn search_path(
+    name: &str,
+    path_value: &str,
+    extensions: &[String],
+    current_folder: &Path,
+) -> Result<PathBuf, HostError> {
     let mut saw_not_runnable = false;
     for directory in path_entries(path_value) {
-        match check_candidates(&Path::new(directory).join(name), extensions) {
+        let base = make_absolute(&Path::new(directory).join(name), current_folder);
+        match check_candidates(&base, extensions) {
             Ok(path) => return Ok(path),
             Err(error) if error.tag() == HostErrorTag::BatchFileUnsupported => return Err(error),
             Err(error) if error.tag() == HostErrorTag::ExecutableNotRunnable => {
                 saw_not_runnable = true;
             }
-            Err(error) if error.tag() == HostErrorTag::ExecutableCheckFailed => return Err(error),
             Err(_) => {}
         }
     }
@@ -117,6 +127,8 @@ fn search_path(name: &str, path_value: &str, extensions: &[String]) -> Result<Pa
 }
 
 fn path_entries(path_value: &str) -> impl Iterator<Item = &str> {
+    // The current folder of the server can be a project checkout.
+    // An empty PATH entry never means the current folder.
     path_value
         .split(PATH_SEPARATOR)
         .map(str::trim)
@@ -163,7 +175,7 @@ fn candidate_paths(base: &Path, extensions: &[String]) -> Vec<PathBuf> {
     paths
 }
 
-fn is_batch_file(path: &Path) -> bool {
+pub(crate) fn is_batch_file(path: &Path) -> bool {
     let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
         return false;
     };

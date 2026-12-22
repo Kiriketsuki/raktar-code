@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use raktar_host::{
     EnvironmentVariable, HostCall, HostConfig, HostErrorTag, HostEvent, HostEvents, HostHandle,
-    HostReply, OutputStream, ProcessId, StartProcess, spawn_host,
+    HostReply, OutputStream, ProcessId, StartProcess, resolve_executable, spawn_host,
 };
 use tokio::time::timeout;
 
@@ -14,6 +14,9 @@ const SHORT_CHUNK_BYTES: usize = 4;
 const LARGE_INPUT_BYTES: usize = 1024 * 1024;
 const INPUT_CALL_TIMEOUT: Duration = Duration::from_millis(200);
 const OTHER_PROCESS_TIMEOUT: Duration = Duration::from_secs(2);
+const DESCENDANT_WAIT_BOUND: Duration = Duration::from_secs(3);
+const DESCENDANT_PING_COUNT: &str = "3";
+const DESCENDANT_SLEEP_SECONDS: &str = "2";
 
 struct TestCommand {
     program: String,
@@ -23,12 +26,12 @@ struct TestCommand {
 fn shell(script: &str) -> TestCommand {
     if cfg!(windows) {
         TestCommand {
-            program: "cmd.exe".to_string(),
+            program: resolve_program("cmd.exe"),
             arguments: vec!["/C".to_string(), script.to_string()],
         }
     } else {
         TestCommand {
-            program: "sh".to_string(),
+            program: resolve_program("sh"),
             arguments: vec!["-c".to_string(), script.to_string()],
         }
     }
@@ -37,14 +40,49 @@ fn shell(script: &str) -> TestCommand {
 fn long_running() -> TestCommand {
     if cfg!(windows) {
         TestCommand {
-            program: "ping.exe".to_string(),
+            program: resolve_program("ping.exe"),
             arguments: vec!["-n".to_string(), "30".to_string(), "127.0.0.1".to_string()],
         }
     } else {
         TestCommand {
-            program: "sleep".to_string(),
+            program: resolve_program("sleep"),
             arguments: vec!["30".to_string()],
         }
+    }
+}
+
+fn resolve_program(name: &str) -> String {
+    let path_value = std::env::var("PATH").expect("PATH is set");
+    let current = std::env::current_dir().expect("current dir");
+    let resolved = resolve_executable(name, &path_value, &[], &current, &current)
+        .unwrap_or_else(|error| panic!("resolve {name}: {}", error.message()));
+    assert!(resolved.is_absolute(), "resolved path is not absolute");
+    resolved.to_string_lossy().into_owned()
+}
+
+fn descendant_only() -> TestCommand {
+    if cfg!(windows) {
+        let ping = resolve_program("ping.exe");
+        shell(&format!(
+            "start /B {ping} -n {DESCENDANT_PING_COUNT} 127.0.0.1"
+        ))
+    } else {
+        let sleep = resolve_program("sleep");
+        shell(&format!("'{sleep}' {DESCENDANT_SLEEP_SECONDS} &"))
+    }
+}
+
+fn parent_with_descendant() -> TestCommand {
+    if cfg!(windows) {
+        let ping = resolve_program("ping.exe");
+        shell(&format!(
+            "start /B {ping} -n {DESCENDANT_PING_COUNT} 127.0.0.1 & echo ready & {ping} -n {DESCENDANT_PING_COUNT} 127.0.0.1"
+        ))
+    } else {
+        let sleep = resolve_program("sleep");
+        shell(&format!(
+            "'{sleep}' {DESCENDANT_SLEEP_SECONDS} & echo ready; '{sleep}' {DESCENDANT_SLEEP_SECONDS}"
+        ))
     }
 }
 
@@ -129,6 +167,25 @@ async fn write_until_queue_full(handle: &HostHandle, process_id: ProcessId) -> b
         }
     }
     false
+}
+
+async fn wait_for_output(events: &mut HostEvents, process_id: ProcessId, needle: &str) {
+    loop {
+        let event = timeout(CALL_TIMEOUT, events.recv())
+            .await
+            .expect("event arrived")
+            .expect("event stream open");
+        if let HostEvent::Output {
+            process_id: id,
+            bytes,
+            ..
+        } = event
+            && id == process_id
+            && String::from_utf8_lossy(&bytes).contains(needle)
+        {
+            return;
+        }
+    }
 }
 
 #[tokio::test]
@@ -272,4 +329,137 @@ async fn process_input_queue_full_does_not_block_other_processes() {
     .await
     .expect("stop call answers in time");
     assert_eq!(stop, HostReply::ProcessStopped);
+}
+
+#[tokio::test]
+async fn a1_exit_report_waits_bounded_for_descendant_pipes() {
+    let mut host = spawn_host(host_config(TEST_WAIT_TIMEOUT_MS));
+    let folder = std::env::temp_dir();
+    let process_id = started(
+        &host.handle,
+        start_request(descendant_only(), &folder, Vec::new()),
+    )
+    .await;
+    let reply = timeout(
+        DESCENDANT_WAIT_BOUND,
+        host.handle.call(HostCall::WaitForExit { process_id }),
+    )
+    .await
+    .expect("wait answers within the bound");
+    assert_eq!(reply, HostReply::ProcessExited { exit_code: Some(0) });
+    let (_stdout, _stderr, exit) = timeout(
+        DESCENDANT_WAIT_BOUND,
+        collect_events(&mut host.events, process_id),
+    )
+    .await
+    .expect("exit event arrives");
+    assert_eq!(exit, Some(Some(0)));
+    let stop = timeout(
+        OTHER_PROCESS_TIMEOUT,
+        host.handle.call(HostCall::StopProcess { process_id }),
+    )
+    .await
+    .expect("stop call gets a reply");
+    assert!(
+        matches!(stop, HostReply::ProcessStopped | HostReply::Error { .. }),
+        "{stop:?}"
+    );
+}
+
+#[tokio::test]
+async fn a1_stop_with_descendant_gets_reply_and_exit_event() {
+    let mut host = spawn_host(host_config(TEST_WAIT_TIMEOUT_MS));
+    let folder = std::env::temp_dir();
+    let process_id = started(
+        &host.handle,
+        start_request(parent_with_descendant(), &folder, Vec::new()),
+    )
+    .await;
+    wait_for_output(&mut host.events, process_id, "ready").await;
+    let reply = timeout(
+        DESCENDANT_WAIT_BOUND,
+        host.handle.call(HostCall::StopProcess { process_id }),
+    )
+    .await
+    .expect("stop answers within the bound");
+    assert_eq!(reply, HostReply::ProcessStopped);
+    let (_stdout, _stderr, exit) = timeout(
+        DESCENDANT_WAIT_BOUND,
+        collect_events(&mut host.events, process_id),
+    )
+    .await
+    .expect("exit event arrives within the bound");
+    assert!(exit.is_some(), "missing terminal event");
+}
+
+#[tokio::test]
+async fn a3_start_accepts_absolute_program_and_working_folder_only() {
+    let host = spawn_host(host_config(TEST_WAIT_TIMEOUT_MS));
+    let folder = std::env::current_dir().expect("current dir");
+    let absolute_program = if cfg!(windows) {
+        resolve_program("cmd.exe")
+    } else {
+        resolve_program("sh")
+    };
+    let arguments = if cfg!(windows) {
+        vec!["/C".to_string(), "exit /b 0".to_string()]
+    } else {
+        vec!["-c".to_string(), "exit 0".to_string()]
+    };
+    let relative_program = if cfg!(windows) { "cmd.exe" } else { "sh" };
+    let reply = call(
+        &host.handle,
+        HostCall::StartProcess(StartProcess {
+            program: relative_program.to_string(),
+            arguments: arguments.clone(),
+            environment: Vec::new(),
+            working_folder: folder.to_string_lossy().into_owned(),
+        }),
+    )
+    .await;
+    let HostReply::Error { error } = reply else {
+        panic!("relative program accepted: {reply:?}");
+    };
+    assert_eq!(error.tag(), HostErrorTag::InvalidProgram);
+    let reply = call(
+        &host.handle,
+        HostCall::StartProcess(StartProcess {
+            program: absolute_program,
+            arguments,
+            environment: Vec::new(),
+            working_folder: "relative-folder".to_string(),
+        }),
+    )
+    .await;
+    let HostReply::Error { error } = reply else {
+        panic!("relative working folder accepted: {reply:?}");
+    };
+    assert_eq!(error.tag(), HostErrorTag::InvalidWorkingFolder);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a3_start_refuses_windows_batch_files() {
+    let host = spawn_host(host_config(TEST_WAIT_TIMEOUT_MS));
+    let folder = std::env::current_dir().expect("current dir");
+    let base = std::env::temp_dir().join(format!("raktar-host-batch-{}", std::process::id()));
+    for extension in ["bat", "cmd"] {
+        let path = base.with_extension(extension);
+        std::fs::write(&path, b"@echo off\r\n").expect("write batch file");
+        let reply = call(
+            &host.handle,
+            HostCall::StartProcess(StartProcess {
+                program: path.to_string_lossy().into_owned(),
+                arguments: Vec::new(),
+                environment: Vec::new(),
+                working_folder: folder.to_string_lossy().into_owned(),
+            }),
+        )
+        .await;
+        let _ = std::fs::remove_file(&path);
+        let HostReply::Error { error } = reply else {
+            panic!("batch file accepted: {reply:?}");
+        };
+        assert_eq!(error.tag(), HostErrorTag::BatchFileUnsupported);
+    }
 }

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::time::Duration;
 
 use tokio::sync::mpsc::error::TrySendError;
@@ -85,6 +86,10 @@ impl HostHandle {
     }
 }
 
+/// Event stream for all host processes.
+///
+/// One event queue serves all processes. The reader must never wait on one
+/// worker, or the output of every agent stops.
 pub struct HostEvents {
     receiver: mpsc::Receiver<HostEvent>,
 }
@@ -233,8 +238,14 @@ fn handle_start_process(
 }
 
 fn validate_start_process(request: &StartProcess) -> Result<(), HostError> {
-    if request.program.trim().is_empty() || request.program.contains('\0') {
+    let program = Path::new(&request.program);
+    if request.program.trim().is_empty() || request.program.contains('\0') || !program.is_absolute()
+    {
         return Err(HostError::new(HostErrorTag::InvalidProgram));
+    }
+    #[cfg(windows)]
+    if crate::resolve::is_batch_file(program) {
+        return Err(HostError::new(HostErrorTag::BatchFileUnsupported));
     }
     if request
         .arguments
@@ -243,7 +254,11 @@ fn validate_start_process(request: &StartProcess) -> Result<(), HostError> {
     {
         return Err(HostError::new(HostErrorTag::InvalidArgument));
     }
-    if request.working_folder.trim().is_empty() || request.working_folder.contains('\0') {
+    let folder = Path::new(&request.working_folder);
+    if request.working_folder.trim().is_empty()
+        || request.working_folder.contains('\0')
+        || !folder.is_absolute()
+    {
         return Err(HostError::new(HostErrorTag::InvalidWorkingFolder));
     }
     let bad_environment = request.environment.iter().any(|variable| {

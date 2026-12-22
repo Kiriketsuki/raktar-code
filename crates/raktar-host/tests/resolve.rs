@@ -59,21 +59,32 @@ fn a2_resolves_name_on_path_path_and_home_marker() {
     write_runnable(&path_executable);
     write_runnable(&home_executable);
     let path_value = path_bin.to_string_lossy().into_owned();
-    let by_name =
-        resolve_executable("agent", &path_value, &[], &dir.path).expect("resolve on PATH");
+    let by_name = resolve_executable("agent", &path_value, &[], &dir.path, &dir.path)
+        .expect("resolve on PATH");
+    assert!(by_name.is_absolute());
     same_file(&by_name, &path_executable);
-    let by_path = resolve_executable(&path_executable.to_string_lossy(), "", &[], &dir.path)
-        .expect("resolve path");
+    let by_path = resolve_executable(
+        &path_executable.to_string_lossy(),
+        "",
+        &[],
+        &dir.path,
+        &dir.path,
+    )
+    .expect("resolve path");
+    assert!(by_path.is_absolute());
     same_file(&by_path, &path_executable);
-    let by_home = resolve_executable("~/bin/agent", "", &[], &home).expect("resolve home marker");
+    let by_home =
+        resolve_executable("~/bin/agent", "", &[], &home, &dir.path).expect("resolve home marker");
+    assert!(by_home.is_absolute());
     same_file(&by_home, &home_executable);
     let environment = vec![EnvironmentVariable {
         name: "PATH".to_string(),
         value: path_value.clone(),
     }];
     let empty_path = dir.path.join("empty-bin").to_string_lossy().into_owned();
-    let by_provider = resolve_executable("agent", &empty_path, &environment, &dir.path)
+    let by_provider = resolve_executable("agent", &empty_path, &environment, &dir.path, &dir.path)
         .expect("provider PATH resolves");
+    assert!(by_provider.is_absolute());
     same_file(&by_provider, &path_executable);
 }
 
@@ -83,36 +94,47 @@ fn a2_missing_batch_and_non_runnable_files_are_errors() {
     let bin = dir.path.join("bin");
     fs::create_dir_all(&bin).expect("create bin");
     let path_value = bin.to_string_lossy().into_owned();
-    let missing =
-        resolve_executable("missing-agent", &path_value, &[], &dir.path).expect_err("missing name");
+    let missing = resolve_executable("missing-agent", &path_value, &[], &dir.path, &dir.path)
+        .expect_err("missing name");
     assert_eq!(missing.tag(), HostErrorTag::ExecutableNotFound);
     assert!(missing.message().contains("PATH"));
     let missing_path = bin.join("missing-agent.exe");
-    let missing_path_error =
-        resolve_executable(&missing_path.to_string_lossy(), "", &[], &dir.path)
-            .expect_err("missing path");
+    let missing_path_error = resolve_executable(
+        &missing_path.to_string_lossy(),
+        "",
+        &[],
+        &dir.path,
+        &dir.path,
+    )
+    .expect_err("missing path");
     assert_eq!(missing_path_error.tag(), HostErrorTag::ExecutableNotFound);
     let batch = bin.join("agent.bat");
     fs::write(&batch, b"@echo off\r\n").expect("write batch file");
-    let batch_error =
-        resolve_executable(&batch.to_string_lossy(), "", &[], &dir.path).expect_err("batch path");
+    let batch_error = resolve_executable(&batch.to_string_lossy(), "", &[], &dir.path, &dir.path)
+        .expect_err("batch path");
     assert_eq!(batch_error.tag(), HostErrorTag::BatchFileUnsupported);
     assert!(batch_error.message().contains("underlying executable"));
     let cmd = bin.join("agent.cmd");
     fs::write(&cmd, b"@echo off\r\n").expect("write cmd file");
-    let cmd_error =
-        resolve_executable(&cmd.to_string_lossy(), "", &[], &dir.path).expect_err("cmd path");
+    let cmd_error = resolve_executable(&cmd.to_string_lossy(), "", &[], &dir.path, &dir.path)
+        .expect_err("cmd path");
     assert_eq!(cmd_error.tag(), HostErrorTag::BatchFileUnsupported);
     if cfg!(windows) {
-        let error =
-            resolve_executable("agent", &path_value, &[], &dir.path).expect_err("batch on PATH");
+        let error = resolve_executable("agent", &path_value, &[], &dir.path, &dir.path)
+            .expect_err("batch on PATH");
         assert_eq!(error.tag(), HostErrorTag::BatchFileUnsupported);
     }
     let non_runnable_name = if cfg!(windows) { "plain.txt" } else { "plain" };
     let non_runnable = bin.join(non_runnable_name);
     fs::write(&non_runnable, b"data").expect("write non-runnable file");
-    let error = resolve_executable(&non_runnable.to_string_lossy(), "", &[], &dir.path)
-        .expect_err("non-runnable file");
+    let error = resolve_executable(
+        &non_runnable.to_string_lossy(),
+        "",
+        &[],
+        &dir.path,
+        &dir.path,
+    )
+    .expect_err("non-runnable file");
     assert_eq!(error.tag(), HostErrorTag::ExecutableNotRunnable);
 }
 
@@ -129,10 +151,96 @@ fn b3_trims_executable_with_b42_character_set() {
     let executable = dir.path.join(file_name);
     write_runnable(&executable);
     let padded_path = format!("\u{FEFF}\t{}\u{2028} ", executable.to_string_lossy());
-    let resolved =
-        resolve_executable(&padded_path, "", &[], &dir.path).expect("trimmed path resolves");
+    let resolved = resolve_executable(&padded_path, "", &[], &dir.path, &dir.path)
+        .expect("trimmed path resolves");
     same_file(&resolved, &executable);
-    let error = resolve_executable(" \t\u{FEFF}\u{00A0}", "", &[], &dir.path)
+    let error = resolve_executable(" \t\u{FEFF}\u{00A0}", "", &[], &dir.path, &dir.path)
         .expect_err("empty executable");
     assert_eq!(error.tag(), HostErrorTag::ExecutableEmpty);
+}
+
+#[test]
+fn a4_path_search_skips_unreadable_entries_and_non_runnable_files() {
+    let dir = TempDir::new("skip-path");
+    let bin = dir.path.join("bin");
+    let not_runnable_dir = dir.path.join("not-runnable");
+    fs::create_dir_all(&bin).expect("create bin");
+    fs::create_dir_all(&not_runnable_dir).expect("create not runnable dir");
+    let file_name = if cfg!(windows) { "agent.exe" } else { "agent" };
+    let executable = bin.join(file_name);
+    write_runnable(&executable);
+    fs::write(not_runnable_dir.join("agent"), b"data").expect("write non-runnable file");
+    let blocked = dir.path.join("blocked-entry");
+    fs::write(&blocked, b"blocked").expect("write blocked entry");
+    let invalid = format!("{}\0", dir.path.join("invalid-entry").display());
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let path_value = format!(
+        "{}{}{}{}{}{}{}",
+        blocked.display(),
+        separator,
+        invalid,
+        separator,
+        not_runnable_dir.display(),
+        separator,
+        bin.display()
+    );
+    let resolved = resolve_executable("agent", &path_value, &[], &dir.path, &dir.path)
+        .expect("search skips blocked and non-runnable entries");
+    assert!(resolved.is_absolute());
+    same_file(&resolved, &executable);
+    let invalid_path = format!("{}\0agent", dir.path.display());
+    let error = resolve_executable(&invalid_path, "", &[], &dir.path, &dir.path)
+        .expect_err("path value keeps the check error");
+    assert_eq!(error.tag(), HostErrorTag::ExecutableCheckFailed);
+}
+
+#[test]
+fn a5_home_marker_forms_and_user_name() {
+    let dir = TempDir::new("home-marker");
+    let home = dir.path.join("home");
+    let bin = home.join("bin");
+    fs::create_dir_all(&bin).expect("create bin");
+    let file_name = if cfg!(windows) { "agent.exe" } else { "agent" };
+    let executable = bin.join(file_name);
+    write_runnable(&executable);
+    for marker in ["~/bin/agent", "~\\bin\\agent"] {
+        let resolved = resolve_executable(marker, "", &[], &home, &dir.path).expect("home marker");
+        assert!(resolved.is_absolute());
+        same_file(&resolved, &executable);
+    }
+    let alone = resolve_executable("~", "", &[], &executable, &dir.path).expect("tilde alone");
+    same_file(&alone, &executable);
+    let user_bin = dir.path.join("~name").join("bin");
+    fs::create_dir_all(&user_bin).expect("create user name folder");
+    let relative_target = user_bin.join(file_name);
+    write_runnable(&relative_target);
+    let resolved = resolve_executable("~name/bin/agent", "", &[], &home, &dir.path)
+        .expect("user name path stays relative");
+    same_file(&resolved, &relative_target);
+}
+
+#[test]
+fn a5_empty_path_entries_skip_current_folder() {
+    let dir = TempDir::new("empty-path");
+    let file_name = if cfg!(windows) { "agent.exe" } else { "agent" };
+    write_runnable(&dir.path.join(file_name));
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let path_value = format!("{separator}{separator}");
+    let error = resolve_executable("agent", &path_value, &[], &dir.path, &dir.path)
+        .expect_err("empty PATH entries must not search current folder");
+    assert_eq!(error.tag(), HostErrorTag::ExecutableNotFound);
+}
+
+#[test]
+fn a3_relative_path_value_becomes_absolute_against_current_folder() {
+    let dir = TempDir::new("relative");
+    let tools = dir.path.join("tools");
+    fs::create_dir_all(&tools).expect("create tools");
+    let file_name = if cfg!(windows) { "agent.exe" } else { "agent" };
+    let executable = tools.join(file_name);
+    write_runnable(&executable);
+    let resolved = resolve_executable("tools/agent", "", &[], &dir.path, &dir.path)
+        .expect("relative path resolves");
+    assert!(resolved.is_absolute());
+    same_file(&resolved, &executable);
 }

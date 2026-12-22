@@ -7,7 +7,7 @@ use raktar_wire::{
     ErrorPayload, ErrorTag, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, PAYLOAD_FIELD_ACTION,
     PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION,
     PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_REPLACED_BINDING,
-    SERVER_SETTINGS_SAVE,
+    SERVER_SETTINGS_SAVE, SETTINGS_FILE_REJECTED,
 };
 use serde_json::{Map, Value, json};
 
@@ -181,6 +181,9 @@ fn rejected_response(id: Option<String>, name: &str, rejection: Rejection) -> Re
             BINDING_LIST_FULL_REASON,
             &rejection.message,
         );
+    }
+    if rejection.tag == SETTINGS_FILE_REJECTED {
+        return respond::conflict_with_reason(id, name, SETTINGS_FILE_REJECTED, &rejection.message);
     }
     let mut details = Map::new();
     details.insert("reason".to_string(), Value::String(rejection.tag));

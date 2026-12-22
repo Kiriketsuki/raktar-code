@@ -16,6 +16,7 @@ use super::{
     BINDING_RULE_RESET_REPLY_TAG, BINDING_RULE_SAVED_REPLY_TAG, CORE_REJECTION_TAG,
     DEFAULT_REJECTION_MESSAGE, DEFAULT_REJECTION_TAG, DISPLAY_NAME_FIELD,
     DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG, SERVER_SETTINGS_SAVED_REPLY_TAG,
+    SETTINGS_FILE_REJECTED_MESSAGE, SETTINGS_FILE_REJECTED_TAG,
 };
 use raktar_core::binding_rules::{BindingProblem, BindingRule, BindingRuleError};
 use raktar_core::{CoreError, Decision, DecisionState, Reply, apply};
@@ -514,6 +515,9 @@ pub(super) fn rejection_for_core(error: &CoreError) -> Rejection {
         CoreError::DisplayNameTooLong { .. } => {
             (DISPLAY_NAME_TOO_LONG_TAG, DISPLAY_NAME_TOO_LONG_MESSAGE)
         }
+        CoreError::SettingsFileRejected(_) => {
+            (SETTINGS_FILE_REJECTED_TAG, SETTINGS_FILE_REJECTED_MESSAGE)
+        }
         CoreError::BindingRule(error) => binding_rejection(error),
         _ => (CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE),
     };
@@ -535,6 +539,7 @@ fn binding_rejection(error: &BindingRuleError) -> (&'static str, &'static str) {
 fn rejection_from_stored(tag: &str) -> Rejection {
     match tag {
         DISPLAY_NAME_TOO_LONG_TAG => Rejection::new(tag, DISPLAY_NAME_TOO_LONG_MESSAGE),
+        SETTINGS_FILE_REJECTED_TAG => Rejection::new(tag, SETTINGS_FILE_REJECTED_MESSAGE),
         BINDING_RULE_INVALID_TAG => Rejection::new(tag, BINDING_RULE_INVALID_MESSAGE),
         BINDING_LIST_FULL_TAG => Rejection::new(tag, BINDING_LIST_FULL_MESSAGE),
         other => Rejection::new(other, DEFAULT_REJECTION_MESSAGE),

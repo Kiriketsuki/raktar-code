@@ -16,13 +16,20 @@ In scope for Slice 1:
 
 In scope for Slice 2:
 
-- Remote connection state, route order, attempt, reported routes, identity check, credential rule, saved state, interface state.
+- More than one environment connection and the state of each connection.
+- The order of the routes, one connection attempt and the last used route.
+- Reported addresses and reported routes.
+- The environment identity check and the credential rule.
+- Environment entries, secrets and removal.
+- Per environment views, cursors, sidebar state, drafts, banner and thread rows.
 
 Waiting after Slice 1:
 
-- Offline pause, version warnings and update actions, shared cache, multi tab sync and client commands: this area after Slice 2.
-- Better route search, route rest, transport failure recheck and silent route rotation: this area after Slice 2.
-- HTTPS routes, SSH routes, tunnels, hosted relay and device approval: `18-environments-and-access.md`.
+- Offline pause, the Unsupported state, version checks, shared cache, multi tab sync and client commands: this area after Slice 2.
+- Device approval and its retry wait: `18-environments-and-access.md`.
+- The search for a better route while connected and route rest wait for a later part of this area. The current address check after a transport failure and silent route rotation between attempts also wait.
+- Public network and VPN addresses: `18-environments-and-access.md`.
+- HTTPS routes, SSH routes, tunnels and hosted relay: `18-environments-and-access.md`.
 - Environment list, exposure and invitations: `18-environments-and-access.md`. Version data: `01-environment-runtime.md` and `02-wire-protocol.md`.
 - Other subscriptions: settings and providers (`05-provider-engine.md`, `15-settings-and-preferences.md`). Clones (`07-projects-workspaces.md`). Repository and worktrees (`19-git-and-checkpoints.md`). Terminals and previews (`17-terminals-and-previews.md`). Pull requests (`20-pull-requests-and-issues.md`). Workflows and attention queues (`23-scheduling-and-workflows.md`). Resource data (`25-observability-and-policy.md`).
 - Other local interface state: this area and feature areas. Windows and navigation: `08-desktop-shell-and-frame.md`. Search history: `09-sidebar-and-threads.md`. Parked prompt and composer extras: `10-thread-creation-and-composer.md`. Settings and themes: `15-settings-and-preferences.md`. Work panel: `16-work-panel-and-files.md`. Terminals and previews: `17-terminals-and-previews.md`. Closed views and popouts: this area after Slice 1.
@@ -56,28 +63,30 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - Connection banner. Composer notice of a missing connection with retry.
 - Saved sidebar state. Local state that restores the sidebar.
 - Saved draft. Local state that restores a draft.
-- Stored route. A stored route holds one environment address, its class and token entry.
+- Stored route. A stored route holds one environment address, its route class and its token entry.
 - Route class. A route class is loopback, local network or tailnet.
-- Reported address. A reported address is one address a server reports.
-- Reported route. A reported route comes from a reported address.
+- Reported address. A reported address is one address that a server reports.
+- Reported route. A reported route is a route that the app makes from a reported address.
 - Token entry. A token entry holds one session token and its expiry.
-- Away environment. An away environment is an entry not in the Connected state.
-- Off entry. An off entry is an entry the person switched off.
+- Environment profile stream. The environment profile stream is the stream of `18-environments-and-access.md` with the stream name `environment`.
+- Last used route. The last used route is the route that connected most recently for an environment entry.
+- Away environment. An away environment is an environment entry whose connection is not in the Connected state.
+- Off entry. An off entry is an environment entry that the person switched off.
 
 ## Behaviour
 
 Connection:
 
 - B1. The app opens one local connection at start and keeps it for the run. B31 replaces this rule in Slice 2.
-- B2. The app shows Connecting, Connected, Reconnecting or Failed. It shows the failure reason. B35 replaces this rule in Slice 2.
+- B2. The app shows Connecting, Connected, Reconnecting or Failed. It shows the reason for a failure. B35 replaces this rule in Slice 2.
 - B3. The app closes a connection with no frame for 15 seconds and reconnects.
 - B4. A first failure waits 1 to 2 seconds, doubling to five minutes. A live drop retries in 125 to 250 milliseconds. A failure after a live drop waits 2 to 4 seconds.
 - B5. A connection up for 30 seconds or a manual retry resets the delay.
 - B6. A blocking failure puts the connection in Failed with its reason. The app starts no backoff retry.
 - B7. The person can retry from the connection banner while the connection reconnects or fails.
-- B8. While the connection is not ready, both views stay on screen. B110 replaces this rule in Slice 2.
-- B9. The composer shows the banner after two seconds without a ready connection. A failure shows it at once. B111 and B114 replace this rule in Slice 2.
-- B10. An active thread row shows the connection status instead of work status. B117 replaces this rule in Slice 2.
+- B8. While the connection is not ready, both views stay on screen. B126 replaces this rule in Slice 2.
+- B9. The composer shows the banner after two seconds without a ready connection. A failure shows it at once. B127 and B130 replace this rule in Slice 2.
+- B10. An active thread row shows the connection status instead of work status. B133 replaces this rule in Slice 2.
 
 Catalog stream:
 
@@ -108,123 +117,139 @@ Saved local interface state:
 - B29. The app removes a saved draft on send or clear. After a send it links the draft to the new thread until the server thread shows the message or a run. It then removes the record and moves remaining text.
 - B30. The app does not keep a draft with no text and no stored choice.
 
-### Slice 2: Connections and states
+### Slice 2: Connection lifecycle and states
 
-- B31. The app opens one connection per enabled environment entry at start.
-- B32. The app keeps the connection until switch off, entry removal or quit.
-- B33. A saved route change closes and reopens the connection.
-- B34. One connection failure changes no other, including local.
-- B35. Each connection shows one state: Not connected, Connecting, Connected, Reconnecting or Failed.
-- B36. Reconnecting shows reason and waits to retry.
-- B37. Failed shows reason and starts no backoff. A manual retry starts an attempt.
-- B38. A blocking failure stops retry when no other route fails temporarily.
-- B39. The session ended. Failed shows that reason. A new invitation starts a session.
-- B40. The host revoked it. Failed shows that reason. A new invitation starts a session.
-- B41. The token lacks scope. Failed shows access reason. A new invitation with scope helps.
-- B42. A route has another identity or no address record. Failed shows configuration reason. The person removes and adds the entry or route.
-- B43. A token entry is missing or the host rejects token or proof. Failed shows authentication reason. A new invitation or correct clock helps.
-- B44. One route refuses while another fails temporarily. The connection retries with that reason.
-- B45. A temporary failure shows Reconnecting with reason. The app retries with backoff.
-- B46. A network error is a temporary failure.
-- B47. A timeout is a temporary failure.
-- B48. A transport error is a temporary failure.
-- B49. A route with no answer is a temporary failure.
-- B50. A server authorization error is a temporary failure.
+- B31. The app opens a connection at its start, when a person adds an environment entry, and when a person switches an environment entry on.
+- B32. The app keeps a connection until the person switches the entry off, removes the entry or quits the app.
+- B33. A change to the saved routes of an environment entry closes the connection and opens a new one.
+- B34. A failure of one connection changes no other connection, including the local connection.
+- B35. The app shows one state for each connection: Not connected, Connecting, Connected, Reconnecting or Failed.
+- B36. The Not connected state means that the person switched the environment entry off.
+- B37. The Connecting state is the first attempt for the environment entry.
+- B38. The Connected state means that the session is ready.
+- B39. The Reconnecting state means that a temporary failure stopped the attempt and the app waits to retry.
+- B40. The Reconnecting state shows a reason for a failure only after a failed attempt.
+- B41. The Failed state means that a blocking failure stopped automatic retry. A connection in the Failed state shows its reason for a failure, and the app starts no retry by itself. A manual retry starts a new attempt.
+- B42. The retry of a remote connection follows B3 to B6 without change.
+- B43. A blocking failure on one route leaves the other routes in the same attempt free to connect or fail for a time.
+- B44. The connection enters the Failed state only when no route connected and no route failed for a time.
+- B45. A network failure is a temporary failure. The connection enters the Reconnecting state with the reason network failure.
+- B46. A time limit is a temporary failure. The connection enters the Reconnecting state with the reason time limit.
+- B47. A connection break is a temporary failure. The connection enters the Reconnecting state with the reason connection break.
+- B48. No answer from any route is a temporary failure. The connection enters the Reconnecting state with the reason no answer.
+- B49. A server error is a temporary failure. The connection enters the Reconnecting state with the reason server error.
+- B50. No credential is a blocking failure, and the Failed state shows the reason no credential.
+- B51. An expired session is a blocking failure, and the Failed state shows the reason expired session.
+- B52. A revoked session is a blocking failure, and the Failed state shows the reason revoked session.
+- B53. A rejected proof is a blocking failure, and the Failed state shows the reason rejected proof.
+- B54. A clock difference is a blocking failure, and the Failed state shows the reason clock difference.
+- B55. A missing scope is a blocking failure, and the Failed state shows the reason missing scope.
+- B56. A route with an environment mismatch is a blocking failure with the reason environment mismatch.
+- B57. Versions that do not fit are a blocking failure. The Failed state shows the reason versions do not fit, and no retry starts.
 
-### Slice 2: Route order and connection attempt
+### Slice 2: Order of the routes and one connection attempt
 
-- B51. Route classes rank in order: loopback, local network, tailnet.
-- B52. Stored routes keep saved order.
-- B53. A route added at a new address goes first in its class.
-- B54. A route added at an occupied address replaces that route.
-- B55. A reported route goes after faster classes and its class.
-- B56. A reorder replaces saved order.
-- B57. An attempt starts all route checks together.
-- B58. A route check reads the public environment card with a 2.5 second limit.
-- B59. The app waits up to 500 milliseconds for an earlier route before a later answered one.
-- B60. A remembered route gets its own 500 millisecond wait before same class routes.
-- B61. The app connects one route at a time. A failed route passes next.
-- B62. The app tries no-answer routes after answering routes fail, in saved order.
-- B63. Each route gets 15 seconds of setup. Reaching synchronization adds 75 seconds.
-- B64. An incompatible server ends the attempt at once. Every route reaches that server.
-
-### Slice 2: Last connected route
-
-- B65. A connected route becomes the last connected route for the entry.
-- B66. At next start, the app tries the last connected route first.
-- B67. It forgets the route on reorder, route add, replace or removal, or entry removal.
+- B58. Route classes rank first to last as loopback, local network and tailnet.
+- B59. Stored routes keep their saved order.
+- B60. A route that the person adds at a new address goes first among the routes of its class.
+- B61. A route that the person adds at an address that already has a route replaces that route.
+- B62. A reported route goes after routes of faster classes and after routes of its class that already exist.
+- B63. A reorder by the person replaces the saved order.
+- B64. With one route, the app connects at once and makes no separate check of the route.
+- B65. With more than one route, the attempt starts the check of every route at the same moment.
+- B66. A check of a route reads the public environment card with a time limit of 2.5 seconds.
+- B67. One waiting period of 500 milliseconds starts with the attempt and holds for the whole attempt.
+- B68. Inside the waiting period, the app goes from route class to class. In a class it takes the first route that answers.
+- B69. A class with no answer yet holds back the later classes until the waiting period ends.
+- B70. After the waiting period, the app takes routes in the order of their answers.
+- B71. The app connects over one route at a time. A route that fails passes the attempt to the next route in the order.
+- B72. A route with no answer after its 2.5 second check comes last, in the saved order, on the first attempt.
+- B73. The app does not try a route with no answer when another route of the attempt failed for a time.
+- B74. The time limit of one attempt is 15 seconds multiplied by the number of routes in the environment entry.
+- B75. Each route that reaches synchronization adds 75 seconds to the time limit of the attempt.
+- B76. An incompatible server ends the whole attempt at once. Every route reaches the same server.
+- B77. The app places the last used route before the other routes of its class in the attempt.
+- B78. At the next start, the app places the saved last used route before the other routes of its class.
+- B79. When a route connects, the app saves that route as the last used route of the environment entry.
+- B80. The app forgets the last used route when the person reorders the routes and when the person removes the environment entry. It also forgets the last used route when that route leaves the environment entry. Adding or replacing another route keeps the last used route.
 
 ### Slice 2: Reported addresses
 
-- B68. A connected remote connection receives reported addresses in configuration and discovery updates.
-- B69. The app skips loopback reported addresses.
-- B70. The app skips a reported address already stored.
-- B71. The app skips a reported address whose route breaks the credential rule.
-- B72. Other reported addresses become reported routes with the active token entry.
-- B73. An empty reported list clears reported routes.
-- B74. An omitted reported list keeps reported routes.
-- B75. A reported route goes when its address leaves the report.
-- B76. A reported route goes when its token entry route goes.
+- B81. A connected remote connection receives reported addresses on the environment profile stream of `18-environments-and-access.md`.
+- B82. The app skips a reported address that is a loopback address.
+- B83. The app skips a reported address that already belongs to a stored route.
+- B84. The app skips a reported address when the route would break the credential rule.
+- B85. Each other reported address becomes a reported route that uses the same token entry as the active route.
+- B86. An empty reported address list clears the reported routes of the environment entry.
+- B87. An omitted reported address list keeps the reported routes of the environment entry.
+- B88. A reported route goes away when its address leaves the reported address list.
+- B89. A reported route goes away when the route that owns its token entry goes away.
 
 ### Slice 2: Environment identity check
 
-- B77. Before a credential leaves, the app reads its public environment card and compares identity with the entry.
-- B78. For a known entry, no credential or invitation code leaves before this compare.
-- B79. A mismatch skips the route with no credential.
-- B80. Every mismatch enters Failed with configuration reason. The person removes and adds the entry.
-- B81. The first server update identity must match. A mismatch rejects the connection without row or cache.
-- B82. A new entry has no identity to compare. The app reads its public card and uses its identity and label. It then redeems the code.
-- B83. A card identity matching an existing entry elsewhere stops before the code. The app adds no route.
+- B90. Before a route carries a credential, the app reads its public environment card and compares its identity with the environment entry.
+- B91. For an existing environment entry, no credential or invitation code leaves the app before this compare.
+- B92. A route with an environment mismatch is a blocking failure with the reason environment mismatch. The app skips the route and sends no credential. When every route has a mismatch, the condition for the Failed state in B44 applies.
+- B93. After a socket opens, the app compares the identity in the first environment profile update. A mismatch rejects the connection and writes no row or cached state.
+- B94. A new environment entry has no identity to compare. The app reads the public environment card at the address. It uses the card identity and display name for the new entry, then redeems the invitation code.
+- B95. When the card identity matches an existing environment entry at another address, the app stops before it redeems the invitation code and adds no route.
 
 ### Slice 2: Credential rule
 
-- B84. The owning route may always carry the token.
-- B85. An HTTPS route may carry the token.
-- B86. A tailnet plain HTTP route may carry the token.
-- B87. A local network plain HTTP route may carry the token in one case. The token came over plain HTTP on a local or public network.
-- B88. A loopback plain HTTP route may carry the token in one case. The token came over plain HTTP on a local or public network.
-- B89. The app skips routes breaking this rule and makes no such reported route.
+- B96. The route that owns a token entry may always carry its token.
+- B97. An HTTPS route may carry the token.
+- B98. A tailnet plain HTTP route may carry the token.
+- B99. A local network plain HTTP route may carry the token only in one case. The token came over plain HTTP on a local network.
+- B100. A loopback plain HTTP route may carry the token only in one case. The token came over plain HTTP on a local network.
+- B101. The app does not use a route that breaks this rule. It also does not make a reported route that breaks this rule.
 
 ### Slice 2: Renewal
 
-- B90. The app renews a remote session token 60 seconds before expiry.
-- B91. On an authentication refusal, the app renews once and retries. It skips this on revocation or rejected proof.
-- B92. A temporary renewal failure keeps the old token. The app retries every five seconds near expiry, then each minute after expiry while the socket is open.
-- B93. A refused renewal stops it. Failed shows the refusal reason. The person starts a new session.
-- B94. At renewal period end, the host refuses renewal as ended session. Failed shows that reason. The person starts a new session.
+- B102. The app renews a remote session token 60 seconds before its expiry through Session renewal.
+- B103. On an authentication refusal, the app renews once and repeats the request. It skips this renewal on a revoked session or a rejected proof.
+- B104. A temporary renewal failure keeps the old token. The app retries every five seconds near expiry, then every minute after expiry while the socket is open.
+- B105. A refused renewal stops further renewals. An open socket stays open until the server closes it. The next connection attempt then enters the Failed state with the same reason.
+- B106. When the renewal period ends, Session renewal fails with expired session. The next connection attempt then enters the Failed state with the reason expired session.
 
-### Slice 2: Saved environment entries
+### Slice 2: Environment entries
 
-- B95. The app saves each entry with Slice 2 Data fields.
-- B96. The saved label follows the live server name.
-- B97. The desktop shell encrypts the catalog with system secure storage.
-- B98. The app keeps the possession key pair in the device key store.
-- B99. A session token never appears in a view, reply, error or log.
-- B100. Without secure storage, the app reads and writes no catalog.
-- B101. A missing or unreadable catalog starts empty and keeps a copy before replacing.
-- B102. Removing one route deletes its stored route, token entry and reported routes using it.
-- B103. Removing the last route removes the entry.
-- B104. Removing an entry closes it and deletes its record, routes, tokens, cache and drafts.
+- B107. The app saves each environment entry with the fields of Slice 2 Data.
+- B108. The saved display name follows the display name that the environment profile stream reports.
+- B109. The desktop shell encrypts the store of environment entries with system secure storage.
+- B110. The app keeps the possession key on the device. The private part of the possession key never leaves the device. The place of the possession key is a build choice.
+- B111. A session token never appears in a view, an error or a log. It appears only in replies to Remote session start and Session renewal, and in the app storage read reply.
+- B112. Without secure storage, the app reads and writes no store of environment entries.
+- B113. When the store of environment entries does not exist, the app starts with no entries.
+- B114. When the app cannot read the store file, loading the environment entries fails.
+- B115. When the environment entry store holds damaged content, the app starts with no entries. It keeps a copy of the old content before it replaces the store.
+- B116. Removing one route deletes that stored route, its token entry and every reported route that uses the token entry of that route.
+- B117. Removing the last route removes the environment entry.
+- B118. Removing an environment entry closes its connection and deletes its entry record, routes, token entries, cached views, query data and drafts.
+
+### Slice 2: Stream markers
+
+- B119. The app asks for the completion marker on the catalog stream with `wait_for_marker`.
+- B120. The app asks for the completion marker on the thread update channel with `wait_for_marker`.
 
 ### Slice 2: Per environment interface state
 
-- B105. Each environment owns its views, session, streams, cursors and cache.
-- B106. The app keys thread views by environment id and thread id.
-- B107. Saved sidebar state keys projects and threads by environment id.
-- B108. Each saved draft belongs to one environment.
-- B109. A stale cursor or other environment update changes no view.
-- B110. An away environment keeps held views and drafts on screen. Others stay live.
-- B111. A thread of an away environment shows a composer banner with its name and state. The banner shows reconnecting or offline.
-- B112. The banner shows the failure reason and a retry action.
-- B113. The retry action switches on an off entry or retries now.
-- B114. The banner waits two seconds while connecting or reconnecting. It appears at once for failure or off.
-- B115. A remote environment shows a disconnect action after 20 seconds without a ready connection. It switches the entry off.
-- B116. Send is blocked while the composer shows the connection banner.
-- B117. A working thread in an away environment shows connection status instead of work status.
-- B118. A thread is at work with an active run or background work.
-- B119. The row shows Connecting, Reconnecting or Offline. Offline covers Failed, Not connected and off.
-- B120. A pending approval mark stays before the connection status.
-- B121. Other rows keep work status, time or unread label. Connected rows keep work status.
+- B121. Each environment owns its own views, session, streams, cursors and cache.
+- B122. The app keys each thread view by environment id and thread id.
+- B123. Saved sidebar state keys each project and each thread by environment id.
+- B124. Each saved draft belongs to one environment.
+- B125. A stale cursor or an update for another environment changes no view of this environment.
+- B126. While one environment is away, its held views and drafts stay on screen. Other environments stay live.
+- B127. A thread of an away environment shows a composer banner that names the environment and its state. The banner shows reconnecting or offline.
+- B128. The banner shows a reason for a failure only when a reason for a failure exists.
+- B129. The banner shows a retry action. The retry action switches on an off environment entry or starts a retry now.
+- B130. The banner appears after two seconds while the connection shows Connecting or Reconnecting. It appears at once for a failure or an off environment entry.
+- B131. An environment on another machine shows a disconnect action after 20 seconds without a ready connection. The action switches the environment entry off.
+- B132. The app blocks send whenever the environment of the thread is not Connected, even before the banner shows. When the person tries to send, the app shows a notice that the message was not sent.
+- B133. A working thread in an away environment shows connection status instead of work status.
+- B134. A thread is at work while it has an in-flight run.
+- B135. The thread row shows Connecting, Reconnecting or Offline. Offline covers Failed, Not connected and an off environment entry.
+- B136. A pending approval mark stays before the connection status.
+- B137. Other thread rows keep their work status, time or unread label. Connected environment rows keep work status.
 
 ## States and transitions
 
@@ -246,10 +271,11 @@ Connection transitions:
 
 Remote connection states and transitions:
 
-- Not connected. The person switched the entry off.
+- Not connected. The person switched the environment entry off.
 - Other states follow Connection states and transitions.
-- Not connected starts Connecting on start or switch on.
+- Not connected starts Connecting on start, on entry add or on switch on.
 - Any state goes to Not connected on switch off, removal or quit.
+- The Unsupported state waits for a later part of this area.
 
 Catalog view states:
 
@@ -335,15 +361,15 @@ Storage rules:
 - Both sets stay on the client device only.
 - Writes use the delays above and flush on unload. Saved state loads at start before the sidebar and drafts show.
 
-### Slice 2: Saved environment entry
+### Slice 2: Environment entry
 
 - Environment id. Text, required, visible.
-- Label. Text, required, visible.
+- Display name. Text, required, visible.
 - Enabled. Boolean, required, visible.
 - Pinned. Boolean, optional, visible.
 - Order. Number, required, visible.
 - Routes. Ordered route ids, required, visible.
-- Last route. Text, optional, not shown.
+- Last used route. Text, optional, not shown.
 - Token entries. Map, optional, not shown.
 
 ### Slice 2: Stored route
@@ -360,6 +386,23 @@ Storage rules:
 - Token. Text, required, secret, not shown.
 - Expires at. Optional timestamp, not shown.
 
+### Slice 2: Reason for a failure
+
+| Reason | Cause | Temporary or blocking | What the person sees | What helps |
+|:---|:---|:---|:---|:---|
+| network failure | The network fails. | Temporary | A note that the network failed. | The app retries. |
+| time limit | A time limit ends. | Temporary | A note that a time limit ended. | The app retries. |
+| connection break | The connection breaks. | Temporary | A note that the connection broke. | The app reconnects. |
+| no answer | No route answers. | Temporary | A note that no route answered. | The app retries. |
+| server error | The server reports an error. | Temporary | A note that the server reported an error. | The app retries. |
+| no credential | No route has a token entry or the host reports a missing credential. | Blocking | A note that the environment did not receive a credential. | The person starts a new remote session with a new invitation. |
+| expired session | The session expired. | Blocking | A note that the session expired. | The person starts a new remote session with a new invitation. |
+| revoked session | The host revoked the session. | Blocking | A note that the host revoked the session. | The person starts a new remote session with a new invitation. |
+| rejected proof | The host rejects the possession key proof. | Blocking | A note that the credential or proof is invalid. | The person starts a new remote session with a new invitation. |
+| clock difference | The device clock and the host clock differ too much. | Blocking | A note that the device clock is off. | The person corrects the device clock and retries. |
+| missing scope | The session token lacks a required scope. | Blocking | A note that the credential lacks the required access. | The person uses an invitation that grants the scope. |
+| environment mismatch | The environment card identity differs from the environment entry. | Blocking | A note that the route leads to another environment. | The person removes the environment entry or route and adds it again. |
+| versions do not fit | The server version and the app version do not match. | Blocking | A note that the versions do not fit. | The person uses matching versions of the app and server. |
 
 ## Messages and protocols
 
@@ -372,10 +415,12 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 
 ### Slice 2: Remote connection calls
 
-- Environment card read. App to server, HTTP. Reply: area 01 card.
-- Remote session start. App to server, HTTP. Area 02 fields. App stores token, expiry.
-- Session renewal. App to server, HTTP. Area 02 fields. App replaces token.
-- Live configuration. Server to app, area 02 subscription. Carries identity, label, addresses.
+- Environment card read. App to server. Reply: environment card of area 01. No content.
+- Remote session start. App to server. Fields belong to area 02. The app stores the session token and its expiry in a token entry.
+- Session renewal. App to server. Fields belong to area 02. The app replaces the session token and its expiry in the token entry.
+- Environment profile stream. Server to app. Area 18 owns this stream. The stream name is `environment`. It carries environment identity, display name and reported addresses.
+- Stream marker request. App to server. The app sets `wait_for_marker` on the catalog stream and on the thread update channel. Area 02 owns the field.
+- Area 02 owns the transport and the fields of these calls.
 
 ## Errors and edge cases
 
@@ -392,25 +437,38 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E11. Saved local state is missing, unreadable or corrupt. The app starts from defaults with no drafts.
 - E12. A save write fails. The change stays in memory. The saved copy can be older next start.
 - E13. The device reports offline. The local connection does not pause in Slice 1. Offline pause waits for later.
-- E14. One route fails while another answers. Connection uses the answer.
-- E15. Every route fails temporarily. Reconnecting shows reason and retries.
-- E16. One route refuses and another fails temporarily. Retry shows temporary reason.
-- E17. A route has another identity. App skips it. Every mismatch fails configuration.
-- E18. Session ended. Failed shows reason without retry. New invitation starts a session.
-- E19. Session revoked. Failed shows reason without retry. New invitation starts a session.
-- E20. Missing scope. Failed shows access reason. Invitation with scope helps.
-- E21. Token entry missing or token or proof rejected. Failed shows authentication.
-- E22. Stored route lacks address record. Failed shows configuration reason.
-- E23. Reported address loopback, stored or breaking rule. App makes no route.
-- E24. Reported list empty or omitted. Empty clears routes. Omitted keeps.
-- E25. Reported address leaves list or token owner goes. Reported route goes.
-- E26. New card matches saved entry elsewhere. App stops before code.
-- E27. First server update identity differs. App rejects connection with no cache.
-- E28. Catalog missing or unreadable. App starts empty and keeps copy.
-- E29. No secure storage. App reads and writes no catalog.
-- E30. Entry or last route removed. Connection closes and deletes records, tokens and drafts.
-- E31. Renewal period ends. Host refuses renewal. Failed shows ended reason.
-- E32. Away thread open. Views and drafts stay. Banner names environment. Row shows status.
+- E14. One route fails while another answers. The connection uses the answering route and shows no failure.
+- E15. One route fails for a time while another refuses the token. The connection retries with the temporary reason.
+- E16. Every route fails for a time. The connection enters Reconnecting with the temporary reason and follows B3 to B6.
+- E17. A route has an environment mismatch. The app skips it with no credential. The connection enters Failed only under B44.
+- E18. The network fails. The connection enters Reconnecting with the reason network failure.
+- E19. A time limit ends. The connection enters Reconnecting with the reason time limit.
+- E20. The connection breaks. The connection enters Reconnecting with the reason connection break.
+- E21. No route answers. The connection enters Reconnecting with the reason no answer.
+- E22. The server reports an error. The connection enters Reconnecting with the reason server error.
+- E23. No credential is available. The connection enters Failed with the reason no credential and starts no retry.
+- E24. The session expired. The connection enters Failed with the reason expired session and starts no retry.
+- E25. The host revoked the session. The connection enters Failed with the reason revoked session and starts no retry.
+- E26. The host rejects the possession key proof. The connection enters Failed with the reason rejected proof and starts no retry.
+- E27. The device clock differs too much from the host clock. The connection enters Failed with the reason clock difference and starts no retry.
+- E28. The session token lacks a required scope. The connection enters Failed with the reason missing scope and starts no retry.
+- E29. The server version and app version do not fit. The attempt ends at once and the connection enters Failed with the reason versions do not fit.
+- E30. A route has an environment mismatch and every route mismatches. The connection enters Failed with the reason environment mismatch under B44.
+- E31. A reported address is loopback, belongs to a stored route or breaks the credential rule. The app makes no reported route.
+- E32. The reported address list is empty or omitted. An empty list clears reported routes. An omitted list keeps them.
+- E33. A reported address leaves the reported list or the route that owns its token entry goes away. The reported route goes away.
+- E34. A new entry card matches an existing environment entry at another address. The app stops before the invitation code and adds no route.
+- E35. The first environment profile update reports another identity. The app rejects the connection and writes no row or cache.
+- E36. The environment entry store does not exist. The app starts with no entries.
+- E37. The app cannot read the environment entry store file. Loading the environment entries fails.
+- E38. The environment entry store holds damaged content. The app starts with no entries and keeps a copy before it replaces the store.
+- E39. Secure storage is unavailable. The app reads and writes no environment entry store.
+- E40. The person removes an environment entry or its last route. The connection closes and the app deletes the record, routes, token entries, cache and drafts.
+- E41. The host refuses a renewal. Further renewals stop and the open socket stays open until the server closes it. The next attempt enters Failed with the same reason.
+- E42. The renewal period ends. Session renewal fails with expired session and the next attempt enters Failed with expired session.
+- E43. The environment of a thread is not Connected. Send is blocked even before the banner. A try to send shows a notice that the message was not sent.
+- E44. A thread of an away environment is open. Its held views and drafts stay. The banner names the environment and the row shows its status.
+- E45. The app opens the catalog stream or the thread update channel. It asks for the completion marker with `wait_for_marker` and waits for the marker.
 
 ## Acceptance criteria
 
@@ -431,22 +489,25 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A15. (E8) End the catalog stream early. Check kept rows and growing delay.
 - A16. (E10) Open an absent thread. Check return home.
 - A17. (E13) Report offline. Check local connection does not pause.
-- A18. (B31, B32, B33, B34, B104, E30) Switch, remove, reroute and quit. Check connections and deletion.
-- A19. (B35, B36, B37, B38, B39, B40, B41, B42, B43, B44, E17, E18, E19, E20, E21, E22) Fail each way. Check states, reasons, retry and invitations.
-- A20. (B45, B46, B47, B48, B49, B50, E14, E15, E16) Fail routes temporary or mixed. Check Reconnecting, backoff and fallback.
-- A21. (B51, B52, B53, B54, B55, B56) Add routes and reorder. Check route order.
-- A22. (B57, B58, B59, B60, B61, B62, B63, B64) Use fast, slow, silent and bad routes. Check the timings and limits.
-- A23. (B65, B66, B67) Connect, restart and change routes. Check last route.
-- A24. (B68, B69, B70, B71, B72, B73, B74, B75, B76, E23, E24, E25) Report addresses. Check reported routes, skips and cleanup.
-- A25. (B77, B78, B79, B80, B81, E17, E22, E27) Answer wrong identity. Check card compare, skip, Failed, cache.
-- A26. (B82, B83, E26) Add entry and match saved entry elsewhere. Check card and stop before code.
-- A27. (B84, B85, B86, B87, B88, B89, E23) Try tokens on route classes. Check allowed and refused routes.
-- A28. (B90, B91, B92, B93, B94, E31) Renew, fail, refuse and end period. Check timing, Failed and new session.
-- A29. (B95, B96, B97, B98, B99, B100, B101, E28, E29) Save, corrupt catalog, remove secure storage. Check fields, storage, logs, copy.
-- A30. (B102, B103, E30) Remove routes. Check route, token entry and entry.
-- A31. (B105, B106, B107, B108, B109, B110) Use two environments and stale cursors. Check separate state and held content.
-- A32. (B111, B112, B113, B114, B115, B116, E32) Put environment away. Check banner, retry, delay, disconnect, send.
-- A33. (B117, B118, B119, B120, B121, E32) Check away rows and connected rows.
+- A18. (B31, B32, B33, B34, B118, E40) Start the app, add an entry, switch an entry on and off, change routes, remove an entry and quit. Check each connection, deletion and isolation.
+- A19. (B35, B36, B37, B38, B39, B40, B41, B42, E15, E16) Use each connection state and temporary failure. Check states, reason only after a failed attempt and retry under B3 to B6.
+- A20. (B43, B44, B45, B46, B47, B48, B49, E14, E15, E16, E18, E19, E20, E21, E22) Fail routes and check the Failed condition. Check Failed only under B44. Check network failure, time limit, connection break, no answer and server error.
+- A21. (B50, B51, B52, B53, B54, B55, B56, B57, E23, E24, E25, E26, E27, E28, E29, E30) Cause each blocking reason. Check no credential, expired session, revoked session, rejected proof, clock difference, missing scope, environment mismatch and versions do not fit.
+- A22. (B58, B59, B60, B61, B62, B63) Add routes at new and stored addresses, report routes and reorder routes. Check the order of the routes.
+- A23. (B64, B65, B66, B67, B68, B69, B70, B71, B72, B73) Use one route and several routes across classes. Check the check of a route, the 2.5 second limit, the 500 millisecond wait, class order and the last place of no-answer routes.
+- A24. (B74, B75, B76, B57, E29) Reach synchronization and meet an incompatible server. Check the pooled time limit, the 75 second addition, early attempt end and Failed versions do not fit.
+- A25. (B77, B78, B79, B80) Connect, restart, reorder, add, replace and remove routes. Check the place of the last used route before its class and its memory.
+- A26. (B81, B82, B83, B84, B85, B86, B87, B88, B89, E31, E32, E33) Report addresses on the environment profile stream. Check skip rules, reported routes, token entry and removal.
+- A27. (B90, B91, B92, B93, E17, E30, E35) Answer a route with an environment mismatch and send a first profile update with another identity. Check compare before credential, skip, Failed condition and no row or cache.
+- A28. (B94, B95, E34) Add a new environment entry from an invitation and match an existing entry at another address. Check card identity, display name and stop before the invitation code.
+- A29. (B96, B97, B98, B99, B100, B101, E31) Try tokens from each allowed origin on each route class. Check allowed and refused routes.
+- A30. (B102, B103, B104, B105, B106, E41, E42) Renew near expiry, refuse renewal, fail for a time and end the renewal period. Check timing, stopped renewals, open socket and the next Failed reason.
+- A31. (B107, B108, B109, B110, B111, B112, B113, B114, B115, E36, E37, E38, E39) Run the save, restart and store failure checks. Check the saved fields, display name, encryption, key and token replies. Check failed read, empty start and copy.
+- A32. (B116, B117, E40) Remove one route and the last route. Check stored route, token entry, reported routes and environment entry.
+- A33. (B119, B120, E45) Open the catalog stream and the thread update channel. Check `wait_for_marker` and the state waiting for the marker.
+- A34. (B121, B122, B123, B124, B125, B126) Use two environments, stale cursors and an away environment. Check separate state, sidebar keys, drafts and held content.
+- A35. (B127, B128, B129, B130, B131, B132, E43, E44) Put an environment away with an open thread. Check banner name, state, reason only when present, retry action, waits, disconnect and blocked send.
+- A36. (B133, B134, B135, B136, B137, E44) Put an environment away with a working thread and a pending approval. Check connection status with an in-flight run, Offline states, approval mark and other rows.
 
 ## Open questions
 

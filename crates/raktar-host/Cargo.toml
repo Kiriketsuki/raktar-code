@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
 serde = { version = "1.0.230", features = ["derive"] }
 tokio = { version = "1.55.0", features = ["io-util", "process", "rt", "sync", "time"] }
 

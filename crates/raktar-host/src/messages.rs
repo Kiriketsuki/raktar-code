@@ -65,6 +65,7 @@ pub enum HostCall {
     },
     StopProcess {
         process_id: ProcessId,
+        grace_ms: u64,
     },
     WaitForExit {
         process_id: ProcessId,
@@ -87,9 +88,13 @@ impl fmt::Debug for HostCall {
                 .debug_struct("CloseInput")
                 .field("process_id", process_id)
                 .finish(),
-            Self::StopProcess { process_id } => formatter
+            Self::StopProcess {
+                process_id,
+                grace_ms,
+            } => formatter
                 .debug_struct("StopProcess")
                 .field("process_id", process_id)
+                .field("grace_ms", grace_ms)
                 .finish(),
             Self::WaitForExit { process_id } => formatter
                 .debug_struct("WaitForExit")

@@ -1,17 +1,16 @@
-use std::io::Error as IoError;
-use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::error::{HostError, HostErrorTag};
 use crate::messages::{HostEvent, HostReply, OutputStream, ProcessId, StartProcess};
+use crate::process_tree::{ChildTree, wait_for_child};
 use crate::task::HostConfig;
 
-const CONTROL_CAPACITY: usize = 1;
+pub(crate) const CONTROL_CAPACITY: usize = 1;
 const READER_COUNT: usize = 2;
 const READER_DONE_CAPACITY: usize = READER_COUNT;
 const PIPE_DRAIN_TIMEOUT_MS: u64 = 500;
@@ -34,7 +33,10 @@ pub(crate) enum InputMessage {
 }
 
 pub(crate) enum ControlMessage {
-    Stop { reply: oneshot::Sender<HostReply> },
+    Stop {
+        grace_ms: u64,
+        reply: oneshot::Sender<HostReply>,
+    },
 }
 
 pub(crate) enum HostNotice {
@@ -78,12 +80,13 @@ pub(crate) fn spawn_process(
     events: mpsc::Sender<HostEvent>,
     notices: mpsc::Sender<HostNotice>,
 ) -> Result<ProcessEntry, HostError> {
-    let mut child = build_command(request).spawn().map_err(|_| start_failed())?;
-    let stdin = child.stdin.take().ok_or_else(start_failed)?;
-    let stdout = child.stdout.take().ok_or_else(start_failed)?;
-    let stderr = child.stderr.take().ok_or_else(start_failed)?;
+    let mut tree = ChildTree::spawn(request).map_err(|_| start_failed())?;
+    let stdin = tree.take_stdin().ok_or_else(start_failed)?;
+    let stdout = tree.take_stdout().ok_or_else(start_failed)?;
+    let stderr = tree.take_stderr().ok_or_else(start_failed)?;
     let (input_tx, input_rx) = mpsc::channel(config.input_capacity);
-    let input_task = tokio::spawn(run_stdin(stdin, input_rx));
+    let (input_close, input_close_rx) = watch::channel(false);
+    let input_task = tokio::spawn(run_stdin(stdin, input_rx, input_close_rx));
     let reader_config = ReaderConfig {
         process_id,
         chunk_bytes: config.output_chunk_bytes,
@@ -92,8 +95,9 @@ pub(crate) fn spawn_process(
     let (exit_tx, exit_rx) = watch::channel(None);
     let (control_tx, control_rx) = mpsc::channel(CONTROL_CAPACITY);
     let waiter = tokio::spawn(run_waiter(
-        child,
+        tree,
         control_rx,
+        input_close,
         process_id,
         WaiterChannels {
             exit_tx,
@@ -109,24 +113,6 @@ pub(crate) fn spawn_process(
         exit: exit_rx,
         tasks: vec![input_task, readers.stdout, readers.stderr, waiter],
     })
-}
-
-fn build_command(request: &StartProcess) -> Command {
-    let mut command = Command::new(&request.program);
-    command
-        .args(&request.arguments)
-        .envs(
-            request
-                .environment
-                .iter()
-                .map(|variable| (variable.name.as_str(), variable.value.as_str())),
-        )
-        .current_dir(&request.working_folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    command
 }
 
 fn spawn_readers(
@@ -209,17 +195,33 @@ async fn read_pipe<R: AsyncRead + Unpin>(
     let _ = done.send(()).await;
 }
 
-async fn run_stdin(mut stdin: ChildStdin, mut inbox: mpsc::Receiver<InputMessage>) {
-    while let Some(message) = inbox.recv().await {
-        match message {
-            InputMessage::Write { bytes, reply } => {
-                // The caller may drop its reply receiver before the write finishes.
-                let _ = reply.send(write_input(&mut stdin, &bytes).await);
+async fn run_stdin(
+    mut stdin: ChildStdin,
+    mut inbox: mpsc::Receiver<InputMessage>,
+    mut close: watch::Receiver<bool>,
+) {
+    if *close.borrow() {
+        return;
+    }
+    loop {
+        tokio::select! {
+            biased;
+            changed = close.changed() => {
+                if changed.is_err() || *close.borrow() {
+                    break;
+                }
             }
-            InputMessage::Close { reply } => {
-                // The caller may drop its reply receiver before the close finishes.
-                let _ = reply.send(close_input(&mut stdin).await);
-                break;
+            message = inbox.recv() => match message {
+                Some(InputMessage::Write { bytes, reply }) => {
+                    // The caller may drop its reply receiver before the write finishes.
+                    let _ = reply.send(write_input(&mut stdin, &bytes).await);
+                }
+                Some(InputMessage::Close { reply }) => {
+                    // The caller may drop its reply receiver before the close finishes.
+                    let _ = reply.send(close_input(&mut stdin).await);
+                    break;
+                }
+                None => break,
             }
         }
     }
@@ -243,8 +245,9 @@ async fn close_input(stdin: &mut ChildStdin) -> HostReply {
 }
 
 async fn run_waiter(
-    mut child: Child,
+    mut tree: ChildTree,
     mut control: mpsc::Receiver<ControlMessage>,
+    input_close: watch::Sender<bool>,
     process_id: ProcessId,
     channels: WaiterChannels,
 ) {
@@ -255,7 +258,7 @@ async fn run_waiter(
         mut done_rx,
         cancel_tx,
     } = channels;
-    let wait_result = wait_for_child(&mut child, &mut control).await;
+    let wait_result = wait_for_child(&mut tree, &mut control, &input_close).await;
     let result = match wait_result {
         Ok(status) => {
             if !wait_for_readers(&mut done_rx, &mut control).await
@@ -291,7 +294,7 @@ async fn wait_for_readers(
                     None => return false,
                 },
                 message = control.recv() => match message {
-                    Some(ControlMessage::Stop { reply }) => {
+                    Some(ControlMessage::Stop { reply, .. }) => {
                         // The child has exited. The stop is complete.
                         send_stop_reply(reply, HostReply::ProcessStopped);
                     }
@@ -340,44 +343,13 @@ async fn finish_process(
     }
 }
 
-async fn wait_for_child(
-    child: &mut Child,
-    control: &mut mpsc::Receiver<ControlMessage>,
-) -> Result<ExitStatus, IoError> {
-    let mut control_closed = false;
-    loop {
-        tokio::select! {
-            result = child.wait() => return result,
-            message = control.recv(), if !control_closed => match message {
-                Some(ControlMessage::Stop { reply }) => match child.start_kill() {
-                    Ok(()) => send_stop_reply(reply, HostReply::ProcessStopped),
-                    Err(_) => match child.try_wait() {
-                        Ok(Some(status)) => {
-                            send_stop_reply(reply, HostReply::ProcessStopped);
-                            return Ok(status);
-                        }
-                        Ok(None) | Err(_) => send_stop_reply(
-                            reply,
-                            HostReply::error(HostErrorTag::ProcessStopFailed),
-                        ),
-                    },
-                },
-                None => {
-                    control_closed = true;
-                    child.start_kill()?;
-                }
-            }
-        }
-    }
-}
-
-fn send_stop_reply(reply: oneshot::Sender<HostReply>, response: HostReply) {
+pub(crate) fn send_stop_reply(reply: oneshot::Sender<HostReply>, response: HostReply) {
     // The caller may drop its reply receiver before the stop reply.
     let _ = reply.send(response);
 }
 
 fn answer_queued_stops(control: &mut mpsc::Receiver<ControlMessage>) {
-    while let Ok(ControlMessage::Stop { reply }) = control.try_recv() {
+    while let Ok(ControlMessage::Stop { reply, .. }) = control.try_recv() {
         // The child has exited. The stop is complete.
         send_stop_reply(reply, HostReply::ProcessStopped);
     }
@@ -436,11 +408,17 @@ mod tests {
         let (first_tx, first_rx) = oneshot::channel();
         let (second_tx, second_rx) = oneshot::channel();
         control_tx
-            .send(ControlMessage::Stop { reply: first_tx })
+            .send(ControlMessage::Stop {
+                grace_ms: 0,
+                reply: first_tx,
+            })
             .await
             .expect("send first stop");
         control_tx
-            .send(ControlMessage::Stop { reply: second_tx })
+            .send(ControlMessage::Stop {
+                grace_ms: 0,
+                reply: second_tx,
+            })
             .await
             .expect("send second stop");
         answer_queued_stops(&mut control_rx);

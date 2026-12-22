@@ -2,8 +2,8 @@
 
 use futures::{SinkExt, StreamExt};
 use raktar_wire::{
-    ConnectionPass, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, decode_http, decode_socket,
-    encode_socket,
+    ConnectionPass, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, Marker, SubscribeRequest,
+    decode_http, decode_socket, encode_socket,
 };
 use reqwest::Url;
 use tokio::net::TcpStream;
@@ -34,6 +34,13 @@ pub enum SocketMessage {
     Ping,
     Pong,
     Close,
+}
+
+/// Frames received before a subscription marker, with the marker record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatchUp {
+    pub frames: Vec<Envelope>,
+    pub marker: Marker,
 }
 
 /// Open WebSocket channel with typed wire frames.
@@ -107,6 +114,52 @@ impl Socket {
         };
         let chunk = [0_u8; 16 * 1024];
         while stream.try_write(&chunk).is_ok() {}
+    }
+
+    /// Send one subscribe frame with its optional payload fields.
+    pub async fn subscribe(
+        &mut self,
+        subscription_id: &str,
+        stream: &str,
+        request: &SubscribeRequest,
+    ) -> Result<(), ClientError> {
+        if subscription_id.is_empty() || stream.is_empty() {
+            return Err(ClientError::input(
+                "the subscription id and stream are required",
+            ));
+        }
+        let payload = serde_json::to_value(request)
+            .map_err(|_| ClientError::protocol("the subscribe payload could not be encoded"))?;
+        let envelope = Envelope::new(
+            EnvelopeKind::Subscribe,
+            Some(subscription_id.to_string()),
+            stream,
+            payload,
+        )?;
+        self.send(&envelope).await
+    }
+
+    /// Read frames until the subscription marker arrives.
+    pub async fn receive_until_marker(
+        &mut self,
+        subscription_id: &str,
+    ) -> Result<CatchUp, ClientError> {
+        let mut frames = Vec::new();
+        loop {
+            let envelope = self.receive().await?;
+            let matching = envelope.id.as_deref() == Some(subscription_id);
+            if matching && envelope.kind == EnvelopeKind::Marker {
+                let marker: Marker = serde_json::from_value(envelope.payload)
+                    .map_err(|_| ClientError::protocol("the marker record is not valid"))?;
+                return Ok(CatchUp { frames, marker });
+            }
+            if matching && envelope.kind == EnvelopeKind::Error {
+                let payload: ErrorPayload = serde_json::from_value(envelope.payload)
+                    .map_err(|_| ClientError::protocol("the server error envelope is not valid"))?;
+                return Err(ClientError::server(payload));
+            }
+            frames.push(envelope);
+        }
     }
 }
 

@@ -21,6 +21,7 @@ pub enum EnvelopeKind {
     Unsubscribe,
     Snapshot,
     Update,
+    Marker,
 }
 
 /// One wire message envelope. `payload` is always a JSON object.

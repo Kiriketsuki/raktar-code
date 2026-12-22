@@ -48,7 +48,7 @@ pub use operations::{
 pub use secrets::{ConnectionPass, SessionToken, StartupToken};
 pub use session::{PassReply, SessionStartReply, SessionStartRequest};
 pub use stream::{
-    CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate, HistoryPageReply, TextChunk,
-    TextChunkTargetKind, ThreadSnapshot, ThreadUpdate,
+    CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate, HistoryPageReply, Marker,
+    SubscribeRequest, TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate,
 };
 pub use timestamp::{Timestamp, TimestampError};

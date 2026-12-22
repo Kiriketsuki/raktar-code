@@ -1,7 +1,8 @@
 use raktar_wire::{
     CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate, ConnectionPass,
-    HistoryPageReply, PassReply, SessionStartReply, SessionStartRequest, SessionToken,
-    StartupToken, TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate, Timestamp,
+    HistoryPageReply, Marker, PassReply, SessionStartReply, SessionStartRequest, SessionToken,
+    StartupToken, SubscribeRequest, TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate,
+    Timestamp,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -257,4 +258,35 @@ fn records_ignore_unknown_fields() {
     }))
     .expect("unknown field ignored");
     assert!(reply.scopes.is_empty());
+}
+
+#[test]
+fn marker_record_round_trips_with_and_without_cursor() {
+    round_trip(&Marker { cursor: None }, json!({}));
+    round_trip(&Marker { cursor: Some(9) }, json!({"cursor": 9}));
+}
+
+#[test]
+fn subscribe_request_round_trips_optional_fields() {
+    round_trip(&SubscribeRequest::default(), json!({}));
+    let full = SubscribeRequest {
+        cursor: Some(4),
+        thread_id: Some("thread-1".into()),
+        stream_text: Some(true),
+        wait_for_marker: Some(true),
+    };
+    round_trip(
+        &full,
+        json!({
+            "cursor": 4,
+            "thread_id": "thread-1",
+            "stream_text": true,
+            "wait_for_marker": true
+        }),
+    );
+    let waiting = SubscribeRequest {
+        wait_for_marker: Some(true),
+        ..SubscribeRequest::default()
+    };
+    round_trip(&waiting, json!({"wait_for_marker": true}));
 }

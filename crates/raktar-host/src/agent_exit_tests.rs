@@ -16,6 +16,7 @@ const TEST_WAIT_TIMEOUT_MS: u64 = 5_000;
 const SHORT_EXIT_READ_TIMEOUT_MS: u64 = 400;
 const EXIT_WAIT_TOLERANCE_MS: u64 = 700;
 const SHORT_STOP_GRACE_MS: u64 = 300;
+const SHORT_TREE_END_TOOL_TIMEOUT_MS: u64 = 2_000;
 const PING_COUNT: &str = "30";
 const EXIT_CODE_ZERO: i32 = 0;
 const EXIT_CODE_ONE: i32 = 1;
@@ -289,6 +290,67 @@ async fn b149_a47_without_job_orderly_close_ends_running_tree() {
     wait_until_gone(&[direct]).await;
     guard.kill();
     wait_until_gone(&[orphan]).await;
+    drop(guard);
+}
+
+#[tokio::test]
+async fn b149_a47_tree_end_tool_timeout_ends_agent_and_replies_stopped() {
+    let tool_folder = temp_folder("tree-tool-timeout");
+    let tool_pid_file = tool_folder.path.join("tool.pid");
+    let tool_script = tool_folder.path.join("hang.ps1");
+    let script = format!(
+        "$PID | Set-Content -Path {}; Start-Sleep -Seconds {STAY_SECONDS}\n",
+        ps_quote(&tool_pid_file.to_string_lossy())
+    );
+    std::fs::write(&tool_script, script).expect("write tool script");
+    let (_folder, command) = tree_agent(
+        "tool-hang-agent",
+        &format!("Start-Sleep -Seconds {STAY_SECONDS}"),
+    );
+    let mut host = spawn_host(HostConfig {
+        wait_timeout_ms: TEST_WAIT_TIMEOUT_MS,
+        exit_read_timeout_ms: SHORT_EXIT_READ_TIMEOUT_MS,
+        tree_end_tool_timeout_ms: SHORT_TREE_END_TOOL_TIMEOUT_MS,
+        tree_end_tool_program: Some((
+            resolve_program("powershell.exe"),
+            vec![
+                "-NoProfile".to_string(),
+                "-NonInteractive".to_string(),
+                "-File".to_string(),
+                tool_script.to_string_lossy().into_owned(),
+            ],
+        )),
+        refuse_job_object: true,
+        ..HostConfig::default()
+    });
+    let process_id = started(&host.handle, start_request(command)).await;
+    let (direct, orphan) = wait_for_pids(&mut host.events, process_id).await;
+    let guard = ProcessGuard::new(&[direct, orphan]);
+    let stop_started = tokio::time::Instant::now();
+    let reply = call(
+        &host.handle,
+        HostCall::StopProcess {
+            process_id,
+            grace_ms: SHORT_STOP_GRACE_MS,
+        },
+    )
+    .await;
+    let elapsed = stop_started.elapsed();
+    assert_eq!(reply, HostReply::ProcessStopped);
+    assert!(
+        elapsed <= bound_ms(SHORT_TREE_END_TOOL_TIMEOUT_MS),
+        "stop waited past the tree end tool limit: {elapsed:?}"
+    );
+    let exit = call(&host.handle, HostCall::WaitForExit { process_id }).await;
+    assert!(matches!(exit, HostReply::ProcessExited { .. }), "{exit:?}");
+    let tool_pid = std::fs::read_to_string(&tool_pid_file)
+        .expect("tool wrote its pid")
+        .trim()
+        .parse::<u32>()
+        .expect("tool pid number");
+    wait_until_gone(&[tool_pid]).await;
+    guard.kill();
+    wait_until_gone(&[direct, orphan]).await;
     drop(guard);
 }
 

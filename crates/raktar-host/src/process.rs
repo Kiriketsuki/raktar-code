@@ -78,11 +78,7 @@ pub(crate) fn spawn_process(
     events: mpsc::Sender<HostEvent>,
     notices: mpsc::Sender<HostNotice>,
 ) -> Result<ProcessEntry, HostError> {
-    #[cfg(test)]
-    let refuse_job_object = config.refuse_job_object;
-    #[cfg(not(test))]
-    let refuse_job_object = false;
-    let mut tree = ChildTree::spawn(request, refuse_job_object).map_err(|_| start_failed())?;
+    let mut tree = ChildTree::spawn(request, config).map_err(|_| start_failed())?;
     let stdin = tree.take_stdin().ok_or_else(start_failed)?;
     let stdout = tree.take_stdout().ok_or_else(start_failed)?;
     let stderr = tree.take_stderr().ok_or_else(start_failed)?;

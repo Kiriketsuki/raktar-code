@@ -1,8 +1,13 @@
-use raktar_host::DEFAULT_EXIT_READ_TIMEOUT_MS;
+use raktar_host::{DEFAULT_EXIT_READ_TIMEOUT_MS, DEFAULT_TREE_END_TOOL_TIMEOUT_MS};
 
 #[test]
 fn b151_default_exit_read_timeout_is_five_seconds() {
     assert_eq!(DEFAULT_EXIT_READ_TIMEOUT_MS, 5_000);
+}
+
+#[test]
+fn b149_default_tree_end_tool_timeout_is_three_seconds() {
+    assert_eq!(DEFAULT_TREE_END_TOOL_TIMEOUT_MS, 3_000);
 }
 
 #[cfg(unix)]
@@ -88,12 +93,9 @@ mod unix_tests {
 
     fn group_agent(ignore_term: bool, tail: &str) -> TestCommand {
         let sleep = quote_shell(&resolve_program("sleep"));
-        let child = if ignore_term {
-            format!("(trap '' TERM; exec {sleep} {LONG_SLEEP_SECONDS}) &")
-        } else {
-            format!("{sleep} {LONG_SLEEP_SECONDS} &")
-        };
-        let script = format!("{child} d=$!; printf 'pids=%s,%s\\n' \"$$\" \"$d\"; {tail}");
+        let prefix = if ignore_term { "trap '' TERM; " } else { "" };
+        let child = format!("{sleep} {LONG_SLEEP_SECONDS} &");
+        let script = format!("{prefix}{child} d=$!; printf 'pids=%s,%s\\n' \"$$\" \"$d\"; {tail}");
         shell_command(&script)
     }
 
@@ -298,6 +300,7 @@ mod unix_tests {
         // The test starts with no stale pid file.
         let _ = std::fs::remove_file(&pid_file);
         let Some(command) = outside_group_agent(&pid_file) else {
+            // macOS has no setsid command, so the check runs only where setsid exists.
             return;
         };
         let mut host = spawn_host(host_config(SHORT_EXIT_READ_TIMEOUT_MS));

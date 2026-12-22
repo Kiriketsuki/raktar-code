@@ -203,7 +203,7 @@ These reads send no command and write no event.
 - E10. File diff treats missing Git as no change. It returns file change null, an empty patch and the truncation flag false. No error occurs. An untracked scan failure gives a partial result with the truncation flag true. B28 and B29 state this partial result.
 - E11. A query of File diff fails under B27, or Git reports an error for it. The read fails with reason `git-error` and returns no data. The diff view of `16-work-panel-and-files.md` shows the error message and no diff, as in E10 there.
 - E12. A remote session asks for repository state of a folder outside the Allowed workspace folders. The read fails with reason `folder-not-allowed` and returns no data. This check comes before E1 and before any Git query, so the reply does not tell if the folder exists.
-- E13. A remote session names a file path or a previous path outside the Allowed workspace folders for a file diff. The read fails with reason `path-outside-folder` and returns no data. The reply does not tell if the file exists or has a change.
+- E13. A remote session names a file path or a previous path outside the Allowed workspace folders for a file diff. The read fails with reason `path-outside-folder` and returns no data. The reply does not tell if the file exists or has a change. The diff view of `16-work-panel-and-files.md` shows the error message and no diff, as in E10 there.
 
 ## Acceptance criteria
 

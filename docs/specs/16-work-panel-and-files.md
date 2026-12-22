@@ -121,13 +121,13 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 
 ### Slice 2: Files that a remote session can read
 
-- B43. A remote session reads a file only inside the Allowed workspace folders. This is a rule of Raktar Code, not baseline behaviour. In the baseline a remote session with this scope reads every text file that the account of the server can read. The baseline refuses a server internal path and a network path outside the folder. E6 and E7 state these two cases.
-- B44. For a remote session, the start folder of the server is no Allowed workspace folder by itself. It can be the home folder of the person. It counts when it is also the workspace root of a project. `07-projects-workspaces.md` B28 says which server can create a startup project.
-- B45. The server resolves each link in the path before the check. The resolved file must lie inside an Allowed workspace folder. This can be another folder than the `folder` of the request.
-- B46. The limit holds for each form of `file path`: a relative path, an absolute host path and a home marker path.
-- B47. For a remote session, the `folder` of the request must be an Allowed workspace folder. The local desktop session has no such check, as in the baseline.
+- B43. A remote session reads a file only inside the Allowed workspace folders. This is a rule of Raktar Code, not baseline behaviour. In the baseline, a remote session with the scope `files-read` reads every text file that the account of the server can read. It refuses only a server internal path and a network path outside the folder. E6 and E7 state these two cases, and they hold for every session.
+- B44. For a remote session, the start folder of the server is no Allowed workspace folder by itself. It can be the home folder of the person. It counts when it is the workspace root of a project or lies inside one. `07-projects-workspaces.md` B28 says which server can create a startup project.
+- B45. The server resolves each link in the path before the check. It resolves each Allowed workspace folder in the same way. The resolved file must lie inside an Allowed workspace folder. This can be another folder than the `folder` of the request.
+- B46. The limit holds for each form of `file path`: a relative path, an absolute host path and a home marker path. The path as written is the full path before the server resolves its links.
+- B47. For a remote session, the `folder` of the request must be an Allowed workspace folder. The local desktop session has no such check, as in the baseline. The server makes this check before it looks at the `file path`.
 - B48. The limit holds for the file that the server opens. A link that changes between the check and the read gives no file outside the folders.
-- B49. The reply to a refused path does not tell if the file exists. It names no resolved path and no target of a link. A link to a missing file outside the folders gets the reply of E22 too.
+- B49. The reply to a refused path does not tell if the file exists. It names no resolved path and no target of a link. A path that is outside the folders as written gets the reply of E21, with or without a link in it. A link inside a folder that leads outside gets the reply of E22, with or without a target.
 - B50. The kind of the session counts, not the address of the client. A remote session on the server machine has the same limit.
 - B51. The local desktop session keeps B24 to B29 without a change.
 
@@ -230,10 +230,10 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - E17. No tabs and panel open. It shows empty state. Toggle or last tab close hides it.
 - E18. Empty text hides copy contents. Truncated text waits for large-file copy and save actions.
 - E19. A path longer than 4096 characters fails validation and returns no data.
-- E20. A workspace-relative link resolves to a local host file outside the folder. The read returns the contents with `is read only` true when the read succeeds. No error occurs. In Slice 2, E22 replaces this result for a remote session.
-- E21. A remote session names an absolute host path or a home marker path outside the Allowed workspace folders. The read fails with `path-outside-folder` and returns no data. The error view shows the reason and no attempted path.
-- E22. A remote session names a path with a link that resolves outside the Allowed workspace folders. The read fails with `path-resolves-outside-folder` and returns no data. The error view shows the reason and no attempted path.
-- E23. A remote session names a `folder` outside the Allowed workspace folders. The read fails with `folder-not-allowed` and returns no data.
+- E20. A workspace-relative link resolves to a local host file outside the folder. The read returns the contents with `is read only` true when the read succeeds. No error occurs. In Slice 2, E22 replaces this result for a remote session when the file lies outside every Allowed workspace folder.
+- E21. A remote session names an absolute host path or a home marker path that is outside the Allowed workspace folders as written. Its resolved file is outside too. The read fails with `path-outside-folder` and returns no data. The error view shows the reason and no attempted path.
+- E22. A remote session names a path that is inside an Allowed workspace folder as written, but a link in it leads outside all of them. The read fails with `path-resolves-outside-folder` and returns no data. The error view shows the reason and no attempted path.
+- E23. A remote session names a `folder` outside the Allowed workspace folders. The read fails with `folder-not-allowed` and returns no data. The error view shows the reason and no attempted path.
 
 ## Acceptance criteria
 
@@ -248,9 +248,9 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - A9. (B39, B40, B41, B42, E12, E13, E14) Truncated, binary and unparsed diff: notices, raw text, read-only controls.
 - A10. (B43, B44, B50, E21) A remote session reads a private text file in the home folder by its full path. Try once with the scopes of the read only preset and once with the standard preset. It gets `path-outside-folder`. Repeat with a server that started in the home folder. Repeat with a client on the server machine.
 - A11. (B51) The same read from the local desktop session returns the contents. A read through a link that leads outside the folder returns the contents too.
-- A12. (B45, B48, E22) A link inside a project to a text file outside every project gets the error. A link to a file of another project returns the contents with `is read only` true. Change the link during the read and check that no content from outside arrives.
+- A12. (B45, B48, E22) A link inside a project to a text file outside every project gets the error. A link to a file of another project returns the contents with `is read only` true. Change the link during the read and check that no content from outside arrives. Use a project whose workspace root is a link and check that a remote session reads its files.
 - A13. (B46) The home marker form of the path of A10 gets the same error as the full path.
-- A14. (B47, B49, E23) A `folder` outside the folders gets the error. A file that exists outside and one that does not exist get equal replies. The same holds for two links, one with a target and one without.
+- A14. (B47, B49, E21, E22, E23) A `folder` outside the folders gets `folder-not-allowed`, also with a `file path` outside the folders. Outside the folders, name a file that exists, a missing file and a link. Check that all three get equal replies with `path-outside-folder`. Inside a project, name a link to a file outside and a link to a missing file outside. Check that both get equal replies with `path-resolves-outside-folder`.
 
 ## Open questions
 

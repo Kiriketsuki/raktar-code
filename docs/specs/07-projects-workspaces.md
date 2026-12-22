@@ -19,9 +19,7 @@ In scope for Slice 1:
 
 In scope for Slice 2:
 
-- The server start folder and the allowed workspace folders of a remote session.
-- The startup project and startup thread of the desktop app.
-- The root of a file system as a workspace root.
+- The allowed workspace folders of a remote session.
 
 Waiting after Slice 1 in this area:
 
@@ -98,7 +96,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 ### Slice 1 clarification: Startup project and allowed workspace folders
 
 - B28. The server that the desktop app starts creates no startup project and no startup thread. Only a server that a person starts from the command line can create them for its start folder.
-- B29. The root of a file system is no allowed workspace folder, also when it is the workspace root of a project.
+- B29. The root of a file system, of a drive or of a network share is no allowed workspace folder. This holds also when it is the workspace root of a project. The server start folder is an exception. It counts under B15 also when it is such a root.
 
 ### Welcome gate
 
@@ -210,7 +208,7 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - A10. (B21, B22, B23, B24, B25, B26, E15) Open the welcome gate with checking, ready and not ready records. Confirm fields, live updates, start enablement and both start actions.
 - A11. (E13, E14) Fail the local settings read and delay startup evidence past four seconds. Confirm both recovery notices and their actions.
 - A12. (B28) Start the desktop app on a new state home. Check that the catalog holds no project and no thread. Check that the startup report names no startup project and no startup thread.
-- A13. (B29) Add a project with the root of a drive or of the file system as its workspace root. Start the server in another folder. Check that a file diff in this project fails with `folder-not-allowed`. Check that a remote session cannot read a file through this project.
+- A13. (B15, B29) Add a project with the root of a drive or of the file system as its workspace root. Start the server in another folder. Check that a file diff in this project fails with `folder-not-allowed`. Check that a file content read of a remote session in this folder fails with `folder-not-allowed`. Start the server at such a root and check that the local desktop session reads a file diff there.
 
 ## Open questions
 

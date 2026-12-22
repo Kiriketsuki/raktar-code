@@ -181,7 +181,16 @@ async fn a48_b168_absent_flags_take_defaults_and_unknown_fields_are_ignored() {
         .expect("records");
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].provider_id, LOCAL_PROVIDER_ID);
-    assert_eq!(records[0].record, good_provider_record());
+    let expected = good_provider_record();
+    assert_eq!(records[0].status, "ready");
+    assert_eq!(records[0].found, expected.found);
+    assert_eq!(records[0].version, expected.version);
+    assert_eq!(records[0].sign_in_status, "unknown");
+    assert_eq!(records[0].message, expected.message);
+    assert_eq!(records[0].checked_at, expected.checked_at);
+    assert_eq!(records[0].models.len(), 1);
+    assert_eq!(records[0].models[0].id, expected.models[0].id);
+    assert_eq!(records[0].models[0].default_flag, Some(true));
     let settings = local_agent_settings(&system.store_handle())
         .await
         .expect("settings");

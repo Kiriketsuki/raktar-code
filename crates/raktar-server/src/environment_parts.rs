@@ -271,8 +271,8 @@ pub async fn local_agent_settings(
     let Some(record_text) = row else {
         return Ok(Vec::new());
     };
-    let settings = decode_local_agent_settings(&record_text)
-        .map_err(|_| EnvironmentPartsError::Decode)?;
+    let settings =
+        decode_local_agent_settings(&record_text).map_err(|_| EnvironmentPartsError::Decode)?;
     Ok(vec![local_agent_settings_view(settings)])
 }
 

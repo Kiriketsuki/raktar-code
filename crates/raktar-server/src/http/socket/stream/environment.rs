@@ -1,7 +1,9 @@
 //! Environment profile stream snapshot, updates and change notices.
 
 use raktar_core::binding_rules::{BINDING_RULE_RESET_EVENT, BINDING_RULE_SAVED_EVENT};
-use raktar_core::{DISPLAY_NAME_SET_EVENT, PROVIDER_RECORD_CHANGED_EVENT};
+use raktar_core::{
+    DISPLAY_NAME_SET_EVENT, LOCAL_AGENT_SETTINGS_SAVED_EVENT, PROVIDER_RECORD_SAVED_EVENT,
+};
 use raktar_wire::{
     Envelope, EnvelopeKind, EnvironmentPart, EnvironmentSnapshot, EnvironmentUpdate,
 };
@@ -22,6 +24,7 @@ static DISPLAY_NAME_PARTS: [EnvironmentPart; 2] = [
 ];
 static BINDING_PARTS: [EnvironmentPart; 1] = [EnvironmentPart::KeyboardBindings];
 static PROVIDER_PARTS: [EnvironmentPart; 1] = [EnvironmentPart::ProviderRecords];
+static LOCAL_AGENT_SETTINGS_PARTS: [EnvironmentPart; 1] = [EnvironmentPart::LocalAgentSettings];
 static NO_PARTS: [EnvironmentPart; 0] = [];
 
 pub(super) async fn subscribe_environment(
@@ -102,7 +105,8 @@ pub(super) fn parts_for_event(event_type: &str) -> &'static [EnvironmentPart] {
     match event_type {
         DISPLAY_NAME_SET_EVENT => &DISPLAY_NAME_PARTS,
         BINDING_RULE_SAVED_EVENT | BINDING_RULE_RESET_EVENT => &BINDING_PARTS,
-        PROVIDER_RECORD_CHANGED_EVENT => &PROVIDER_PARTS,
+        PROVIDER_RECORD_SAVED_EVENT => &PROVIDER_PARTS,
+        LOCAL_AGENT_SETTINGS_SAVED_EVENT => &LOCAL_AGENT_SETTINGS_PARTS,
         // Engine issue #94 and engine issue #104 add their event types here.
         _ => &NO_PARTS,
     }

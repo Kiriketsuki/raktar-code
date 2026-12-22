@@ -7,9 +7,12 @@ use common::http::{issue_pass, send_command, start_session};
 use common::rig::{Rig, TestClock, token_for_seconds};
 use common::ws::{Handshake, WebSocketClient, WsRead, connect};
 use common::{QUIET_WAIT, read_identity};
-use raktar_core::PROVIDER_RECORD_CHANGED_EVENT;
-use raktar_messages::{Event, Value};
-use raktar_server::command_task::LiveEvent;
+use raktar_core::{
+    LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_RECORD_SAVED_EVENT,
+    ProviderCheckResult, RecordProviderCheck,
+};
+use raktar_messages::{Event, LocalAgentEnvironmentVariable, LocalAgentSettings, Value};
+use raktar_server::command_task::{LiveEvent, SettingsSaveOutcome};
 use raktar_server::profile::build_environment_profile_with_display_name;
 use raktar_wire::{Envelope, EnvelopeKind, KEYBOARD_BINDING_SAVE, SERVER_SETTINGS_SAVE};
 use serde_json::{Value as JsonValue, json};
@@ -216,7 +219,7 @@ async fn a27_b157_provider_record_notice_sends_all_provider_records() {
             command_id: None,
             stream: "environment:test".to_string(),
             stream_position: 1,
-            event_type: PROVIDER_RECORD_CHANGED_EVENT.to_string(),
+            event_type: PROVIDER_RECORD_SAVED_EVENT.to_string(),
             occurred_at: "2027-01-01T00:00:00Z".to_string(),
             run_id: None,
             turn_step_id: None,
@@ -227,5 +230,90 @@ async fn a27_b157_provider_record_notice_sends_all_provider_records() {
     let (part, value) = expect_update(&mut client);
     assert_eq!(part, "provider_records");
     assert_eq!(value, json!([]));
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a27_b157_provider_record_update_carries_all_provider_records() {
+    let rig = spawn_rig("environment-provider-row").await;
+    let session = session_token(rig.port);
+    let mut client = open_socket(rig.port, &session);
+    subscribe_environment(&mut client, json!({}));
+    let snapshot = expect_snapshot(&mut client);
+    assert_eq!(snapshot["provider_records"], json!([]));
+    let input = RecordProviderCheck {
+        command_id: "cmd-provider".to_string(),
+        event_id: "event-provider".to_string(),
+        stream: String::new(),
+        occurred_at: "2027-01-01T00:00:00Z".to_string(),
+        provider_id: LOCAL_PROVIDER_ID.to_string(),
+        checked_at: "2027-01-01T00:00:00Z".to_string(),
+        result: ProviderCheckResult::NotConfigured,
+    };
+    rig.system
+        .handle()
+        .record_provider_check(input)
+        .await
+        .expect("record provider check");
+    let (part, value) = expect_update(&mut client);
+    assert_eq!(part, "provider_records");
+    assert_eq!(value[0]["provider_id"], LOCAL_PROVIDER_ID);
+    assert_eq!(value[0]["status"], "warning");
+    assert_eq!(value[0]["found"], false);
+    assert_eq!(value[0]["sign_in_status"], "unknown");
+    assert_eq!(value[0]["message"], PROVIDER_NOT_CONFIGURED_MESSAGE);
+    assert_eq!(value[0]["models"][0]["id"], "default");
+    assert_eq!(value[0]["models"][0]["default_flag"], true);
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a27_b162_b163_local_agent_settings_update_redacts_secrets() {
+    let rig = spawn_rig("environment-local-agent").await;
+    let session = session_token(rig.port);
+    let mut client = open_socket(rig.port, &session);
+    subscribe_environment(&mut client, json!({}));
+    let snapshot = expect_snapshot(&mut client);
+    assert_eq!(snapshot["local_agent_settings"], json!([]));
+    let settings = LocalAgentSettings {
+        enabled: true,
+        executable: "agent".to_string(),
+        arguments: vec!["--models".to_string(), "a=Alpha".to_string()],
+        environment: vec![
+            LocalAgentEnvironmentVariable {
+                name: "PLAIN".to_string(),
+                value: "visible".to_string(),
+                sensitive: false,
+            },
+            LocalAgentEnvironmentVariable {
+                name: "SECRET".to_string(),
+                value: "hidden".to_string(),
+                sensitive: true,
+            },
+        ],
+    };
+    let outcome = rig
+        .system
+        .handle()
+        .save_local_agent_settings("cmd-local", settings)
+        .await
+        .expect("save local agent settings");
+    assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
+    let (part, value) = expect_update(&mut client);
+    assert_eq!(part, "local_agent_settings");
+    assert_eq!(
+        value,
+        json!([{
+            "provider_id": "local-acp",
+            "enabled": true,
+            "executable": "agent",
+            "arguments": ["--models", "a=Alpha"],
+            "environment_variables": [
+                {"name": "PLAIN", "value": "visible"},
+                {"name": "SECRET"}
+            ]
+        }])
+    );
+    assert!(!value.to_string().contains("hidden"));
     rig.shutdown().await;
 }

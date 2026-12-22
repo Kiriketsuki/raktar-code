@@ -7,10 +7,12 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::common::{TempHome, unique_name};
-use raktar_core::{LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE};
+use raktar_core::{
+    LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_RECORD_KIND,
+    decode_stored_provider_record,
+};
 use raktar_messages::{LocalAgentSettings, ProviderRecord, ProviderStatus, SignInStatus};
 use raktar_server::command_task::{CommandSystem, SettingsSaveOutcome};
-use raktar_server::environment_parts::{ProviderRecordEntry, provider_records};
 use raktar_server::follow_up_task::FollowUpConfig;
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::provider_ready::{ReadyCheckConfig, ReadyCheckHandle};
@@ -158,10 +160,31 @@ pub async fn save_agent(rig: &ReadyRig, command_id: &str, settings: LocalAgentSe
     );
 }
 
-pub async fn current_records(rig: &ReadyRig) -> Vec<ProviderRecordEntry> {
-    provider_records(&rig.system.store_handle())
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordEntry {
+    pub provider_id: String,
+    pub record: ProviderRecord,
+}
+
+pub async fn current_records(rig: &ReadyRig) -> Vec<RecordEntry> {
+    let store = rig.system.store_handle();
+    if store.settings_file_rejected() {
+        return Vec::new();
+    }
+    let row = store
+        .read_model_row(PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID)
         .await
-        .expect("provider records")
+        .expect("provider record row");
+    let Some(text) = row else {
+        return Vec::new();
+    };
+    let Ok(record) = decode_stored_provider_record(&text) else {
+        return Vec::new();
+    };
+    vec![RecordEntry {
+        provider_id: LOCAL_PROVIDER_ID.to_string(),
+        record,
+    }]
 }
 
 pub async fn wait_for_record<F>(rig: &ReadyRig, predicate: F) -> ProviderRecord

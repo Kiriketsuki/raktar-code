@@ -33,7 +33,7 @@ pub fn utf16_length(text: &str) -> usize {
 }
 
 /// Check one client supplied id against the limit after the trim.
-/// Spec 02 B189 and spec 07 B33.
+/// Spec 02 B189 and the spec 07 input table.
 pub fn id_within_limit(id: &str) -> bool {
     let trimmed = trim_white_space(id);
     let units = utf16_length(trimmed);

@@ -255,8 +255,12 @@ async fn b33_repeat_project_command_returns_stored_reply_without_new_events() {
 async fn a2_paths_normalize_home_marker_trailing_separators_dot_segments_and_relative() {
     let home = TempHome::new("project-a2");
     let child = existing_folder(&home, "child");
-    let relative_child = existing_folder(&home, "relative");
     let cwd = std::env::current_dir().expect("current folder");
+    let relative_child = cwd.join("tests");
+    assert!(
+        relative_child.is_dir(),
+        "test needs a folder on the same drive as the working folder"
+    );
     let relative = relative_path(&cwd, &relative_child);
     let separator = std::path::MAIN_SEPARATOR;
     let mut system = start_system(&home);

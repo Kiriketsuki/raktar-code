@@ -54,11 +54,15 @@ pub(crate) fn prepare_workspace_folder(
 ) -> Result<(), ProjectFolderError> {
     match fs::metadata(path) {
         Ok(metadata) => check_existing_folder(path, &metadata),
-        Err(error) if error.kind() == ErrorKind::NotFound => {
+        Err(error) if is_missing_folder_error(error.kind()) => {
             create_missing_folder(path, create_folder)
         }
         Err(_) => Err(ProjectFolderError::Unreadable),
     }
+}
+
+fn is_missing_folder_error(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 pub(crate) fn path_to_text(path: &Path) -> Result<String, ProjectFolderError> {

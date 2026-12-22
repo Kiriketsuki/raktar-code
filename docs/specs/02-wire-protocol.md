@@ -13,6 +13,8 @@ In scope for Slice 1:
 - Catalog stream, thread update channel, snapshots, updates and cursor resume.
 - Replay bounds, snapshot fallback, thread history page, error tags and environment card route.
 
+In scope for Slice 2:
+
 - Network mode calls, remote sessions, proof tokens, session renewal and own session read.
 - Connection pass and socket for a remote session, `sessions-read` and `sessions-manage` scopes.
 - Access invitation create and revoke, access session revoke, revoke other sessions and the access stream.
@@ -20,6 +22,7 @@ In scope for Slice 1:
 Waiting for later specs and areas:
 
 - Device approval, browser sessions, cookies, command line sessions, media passes, other session methods and calls between environments wait for `18-environments-and-access.md`.
+- An invitation that only one possession key can redeem waits for area 18 in `18-environments-and-access.md`.
 - Sign-in for outside tool clients, OAuth for outside clients and the tool endpoint wait for `22-tool-gateway-and-secrets.md`.
 - Later area scopes and operations wait for `17-terminals-and-previews.md`, `19-git-and-checkpoints.md`, `20-pull-requests-and-issues.md`, `23-scheduling-and-workflows.md`, `24-usage-accounting.md` and `25-observability-and-policy.md`.
 - HTTP snapshots, conditional caching, compact payloads and deferred history windows wait for a later part of this area.
@@ -63,7 +66,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B4. Clients ignore unknown fields.
 - B5. HTTP bodies are at most 1 MiB and socket frames at most 8 MiB. Oversize gets tag `payload-too-large`, HTTP 413 or a closed socket. The close follows B3.
 - B6. Malformed JSON gets tag `invalid-request`. A malformed socket frame closes the socket. The close follows B3.
-- B7. Each subscription has its own output window of at most 1,000 waiting items and 8 MiB of serialized item bytes. The limits cover one subscription, not the whole socket. An item counts from when the server queues it for that subscription until the server writes its frame to the socket. An item that would put waiting items above 1,000 or waiting bytes above 8 MiB fails that subscription with a resumable error. The item that would overflow is not sent. A newer catalog row for the same project or thread replaces an older waiting row for it. The older row stops counting, and an older row never replaces a newer one. The socket stays open and other subscriptions continue.
+- B7. Each subscription has its own output window of at most 1,000 waiting items and 8 MiB of serialized item bytes. The limits cover one subscription, not the whole socket. An item counts from when the server queues it for that subscription until the socket takes its frame. The baseline counts an item until the client has taken it. This protocol has no such reply, so the end point is a build choice of Raktar Code. An item that would put waiting items above 1,000 or waiting bytes above 8 MiB fails that subscription with a resumable error. The item that would overflow is not sent. A newer catalog row for the same project or thread replaces an older waiting row for it. The older row stops counting, and an older row never replaces a newer one. The socket stays open and other subscriptions continue.
 - B8. Commands and reads use HTTP. Subscriptions, snapshots and updates use the WebSocket channel.
 - B9. A state-changing command is HTTP POST `/v1/commands` with kind `command`. Its envelope `id` is its command id.
 - B10. A command gets one reply or error with the same `id` and `name`. A reply carries the cursor after commit.
@@ -79,12 +82,12 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - B15. Session start is HTTP POST `/v1/session/start`. The payload carries the area 01 startup token.
 - B16. The server validates the token under area 01 and creates one local desktop session with the local scope set.
-- B17. The reply carries session token, scopes and expiry. The session token is a Bearer credential. A remote session token is bound to its possession key under B39.
+- B17. The reply carries session token, scopes and expiry. The session token is a Bearer credential. A remote session token is bound to its possession key under B45.
 - B18. A local desktop session lasts 30 days.
 - B19. A new session replaces the active session. The old token fails with `unauthenticated` and old sockets close. This rule covers only the local desktop session in Slice 2.
-- B20. Pass request is HTTP POST `/v1/session/pass` with `Authorization: Bearer`. The reply has `pass` and `expires_at`. A pass lasts five minutes. A remote session pass request uses its DPoP session token and a proof token under B48.
-- B21. WebSocket `/v1/socket` needs a valid pass for a valid session. A bad pass or session gets HTTP 401 `unauthenticated`. A remote session socket open also needs a proof token under B49.
-- B22. A pass binds the socket to its session and scopes. One pass can open more than one socket until it expires or its session ends. The handshake adds no scope. A remote session pass also binds its possession key under B48.
+- B20. Pass request is HTTP POST `/v1/session/pass` with `Authorization: Bearer`. The reply has `pass` and `expires_at`. A pass lasts five minutes. A remote session pass request uses its session token and a proof token under B85.
+- B21. WebSocket `/v1/socket` needs a valid pass for a valid session. A bad pass or session gets HTTP 401 `unauthenticated`. A remote session socket open also needs a proof token under B88.
+- B22. A pass binds the socket to its session and scopes. One pass can open more than one socket until it expires or its session ends. The handshake adds no scope. A remote session pass also binds its possession key under B87.
 - B23. Session expiry or replacement closes its sockets and refuses its token with `unauthenticated`. The close follows B3.
 
 ### Scopes
@@ -96,9 +99,9 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 ### Streams and cursors
 
-- B28. Subscribe carries a unique subscription id, stream name and optional cursor. The streams are `catalog` and `thread`, and `thread` carries a thread id. Slice 2 adds the `access` stream under B59.
-- B29. A snapshot comes first, then updates in ascending cursor order. Cursor equals the last event sequence in the message. The `access` stream uses a revision instead of a cursor under B59.
-- B30. Catalog snapshot has cursor, projects, active threads and retired threads. The list is present and empty in Slice 1. Updates report project or thread change or removal with location. A catalog update may have no change. With sparse catalog rows, the server sends a cursor only update when a change moves the cursor but changes no visible row field.
+- B28. Subscribe carries a unique subscription id, stream name and optional cursor. The streams are `catalog` and `thread`, and `thread` carries a thread id. Slice 2 adds the `access` stream under B132.
+- B29. A snapshot comes first, then updates in ascending cursor order. Cursor equals the last event sequence in the message. The `access` stream uses a revision instead of a cursor under B132.
+- B30. Catalog snapshot has cursor, projects, active threads and retired threads. The list is present and empty in Slice 1. Updates report project or thread change or removal with location. A catalog update may have no change. When a change moves the cursor but changes no visible row field, the server may send a cursor only update in place of the row. The choice between the two forms is a build choice, and a client accepts both.
 - B31. Thread snapshot has cursor, projection, optional older_page_token and has_older_items. Thread updates carry one committed thread event.
 - B32. The server sends text chunks only when `stream_text` is set. A chunk has cursor, target_kind, target_id, offset, chunk and recorded_at. Optional fields are final, updated_at and pair_updated_at.
 - B33. Resume sends the last cursor. Thread resume replays missed updates above it then continues live. Catalog resume may send current rows for changed items instead of updates. If replay cannot fill the gap, the server sends a fresh snapshot then live updates.
@@ -107,43 +110,133 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B36. HTTP GET `/v1/threads/{thread_id}/history` with an opaque cursor returns items, next_cursor and has_older_items. next_cursor is null when no older items remain.
 - B37. A session holds at most 64 live connection passes. A pass request above that limit gets `conflict` with `details.reason` of `too-many-passes` and issues no pass. This limit is a hardening rule of Raktar Code, not baseline behaviour. A normal client asks for one pass for each socket connect, so it does not reach the limit within the five-minute pass life.
 
-### Slice 2: Network mode and remote session start
+### Slice 2: Network mode and calls without a valid session
 
-- B38. In Network mode any reachable client calls the server. Area 01 owns the bind host. Call and scope rights do not depend on caller address.
-- B39. Remote session start is HTTP POST `/v1/session/remote-start`, operation `remote-session-start`, with no session. Payload has `invitation_code`, optional `scopes`, `label`, `device_kind`, `operating_system` and a proof under B40. Reply has `session_token`, `scopes`, `token_expires_at`, `expires_at`. It binds the proof key and replaces no session.
-- B40. The server opens no remote session without a proof token. A call without one gets 401 `unauthenticated` with `details.reason` of `proof-required` and spends no code. This is a rule of Raktar Code, not baseline behaviour.
-- B41. Start checks scopes, proof, then code. It spends the code when code, key binding and scope overlap pass. It records the proof id after spend. A repeat fails under E21 and leaves the code spent.
-- B42. Omitted `scopes` grants all invitation scopes. Named scopes grant the invitation intersection, without duplicates. The server drops ungranted and unknown names. If none remains, E22 applies.
-- B43. Environment card, Session start, Remote session start and Own session read need no session. Own read returns `authenticated` false without a session. Other calls without a session get 401 `unauthenticated`.
+- B38. In Network mode the server accepts calls from any client that can reach a network address of the environment. Area 01 owns the bind host.
+- B39. Call rights and scope rights do not depend on the caller address.
+- B40. Environment card, Session start, Remote session start, Session renewal and Own session read need no valid session.
+- B41. Every other call without a valid session gets HTTP 401 `unauthenticated`.
 
-### Slice 2: Proof tokens and session life
+### Slice 2: Remote session start
 
-- B44. Start, renewal, remote HTTP calls and remote socket opens carry a proof token. Local desktop sends its Bearer token only. The proof binds method, address without query, key, unique id and time within 300 seconds. Renewal and remote HTTP calls bind the session token hash. Socket open binds the pass hash. Start binds no hash. The private key stays on the client.
-- B45. A bad proof never falls back to a plain token. A remote token as plain Bearer gets 401 `unauthenticated` with `details.reason` of `wrong-proof`. Proof failures are in E21 and E23.
-- B46. A remote token lasts one hour. A remote session ends 30 days after start or renewal. Use does not move the end. Renewal extends the session by 30 days with a new one-hour token. Old tokens last until their own end. Local desktop keeps 30 days and no renewal.
-- B47. Session renewal is HTTP POST `/v1/session/renew`, operation `session-renewal`. Payload has `session_token` and a proof, no `scopes`. The token may be expired. Reply has new `session_token`, same `scopes`, `token_expires_at`, `expires_at`. It needs an active remote session and its bound key.
-- B48. Renewal keeps open sockets open with the same scopes. Sockets stay open after the one-hour token ends. Failed renewal changes no end and consumes no proof id.
+- B42. Remote session start is HTTP POST `/v1/session/remote-start` with operation name `remote-session-start`.
+- B43. The Remote session start payload carries `invitation_code`, optional `scopes`, `label`, `device_kind` and `operating_system`.
+- B44. The Remote session start reply carries `session_token`, `scopes` and `token_expires_at`.
+- B45. The new remote session binds to the possession key of the proof token.
+- B46. A new remote session replaces no other access session.
+- B47. The server opens no remote session without a proof token. A call without a proof token gets HTTP 401 `unauthenticated` with `details.reason` of `proof-required` and spends no code. This is a rule of Raktar Code, not baseline behaviour.
+- B48. Remote session start checks the requested scope names first, then the proof token, then the invitation code.
+- B49. A present scope list that is empty or has no valid scope name gets HTTP 400 `invalid-request` with `details.reason` of `bad-scope`.
+- B50. The start spends the invitation code when the code and the requested scope overlap pass.
+- B51. The server records the proof id as used after it spends the invitation code.
+- B52. When the call omits `scopes`, the session gets every scope of the invitation.
+- B53. When the call names `scopes`, the session gets the named scopes that the invitation also grants, without duplicates.
+- B54. The server drops a scope that the invitation lacks.
+- B55. The server drops a name that is not a scope name when a valid scope name remains.
+- B56. If no named scope remains, the start gets HTTP 400 `invalid-request` with `details.reason` of `scope-outside-grant`. It creates no session and leaves the code usable.
+- B57. A failed scope-name check, a failed proof check or a failed code check leaves the invitation code usable.
+- B58. A spent invitation code stays spent.
+- B59. A repeated proof on Remote session start gets HTTP 401 `unauthenticated` with `details.reason` of `proof-replayed` and leaves the code spent.
+
+### Slice 2: Proof tokens and remote session life
+
+- B60. A client sends a proof token with Remote session start and Session renewal.
+- B61. A client sends a proof token with every HTTP call of a remote session and every socket open of a remote session.
+- B62. The local desktop session uses its Bearer session token and sends no proof token.
+- B63. A proof token binds the HTTP method and the request address without query or fragment.
+- B64. A proof token binds the possession key and a unique proof id.
+- B65. A proof token binds a time within 300 seconds of the server clock.
+- B66. A proof token for a remote HTTP call also binds the digest of the session token.
+- B67. A proof token for a socket open also binds the digest of the connection pass.
+- B68. A proof token for Remote session start or Session renewal binds no token digest.
+- B69. A bad proof never falls back to a plain token. A remote session token sent as a plain Bearer credential gets HTTP 401 `unauthenticated` with `details.reason` of `wrong-proof`.
+- B70. A proof token proves that the client holds the possession key bound to the session.
+- B71. The private part of the possession key stays on the client.
+- B72. A remote session token lasts one hour.
+- B73. A remote session ends 30 days after its start or its last renewal. Ordinary use does not move the end.
+- B74. Session renewal issues a new one-hour token for the same session and moves the session end to 30 days later.
+- B75. The old remote session token works until its own `token_expires_at`.
+- B76. A local desktop session keeps its 30-day life and does not renew.
+- B77. Session renewal is HTTP POST `/v1/session/renew` with operation name `session-renewal`.
+- B78. The Session renewal payload carries an expired or valid `session_token` and a proof token, with no `scopes`.
+- B79. The Session renewal reply carries the new `session_token`, the same `scopes` and `token_expires_at`.
+- B80. Renewal succeeds only for an active remote session and the possession key bound to it.
+- B81. Renewal leaves open sockets open with the same scopes.
+- B82. An open socket stays open after the one-hour session token ends.
+- B83. A renewal refused before the proof check changes no session end and uses up no proof id.
+- B84. After the proof check, a failed renewal can use up the proof id, so a client sends a new proof token with each try.
 
 ### Slice 2: Remote pass, socket and secrets
 
-- B49. A remote session gets a pass from B20 with its token and a proof. The pass lasts five minutes and binds session, scopes and key.
-- B50. Remote socket open carries the pass and a fresh proof from the session key. It binds GET, socket address and pass hash under B44. One pass opens many sockets with fresh proofs. Bad proof opens no socket per E21.
-- B51. Session token and invitation code never appear in an address. The pass appears as `pass`. A proof may travel in a header or address, a build choice of Raktar Code. The server never logs an invitation code, session token, pass or proof token. Each appears only in its issuing reply.
+- B85. A remote session requests a pass with its session token and a proof token.
+- B86. The pass lasts five minutes.
+- B87. The pass binds the session, its scopes and the possession key.
+- B88. A socket open for a remote session carries the pass and a fresh proof token from the session possession key.
+- B89. The proof token for a socket open binds the GET method and the socket address.
+- B90. One pass can open more than one socket, and each open needs a fresh proof token.
+- B91. A bad or missing proof opens no socket under E27.
+- B92. A session token and an invitation code never appear in a request address.
+- B93. The form of an invitation link belongs to `18-environments-and-access.md`.
+- B94. The connection pass appears in the socket request address as the `pass` query parameter.
+- B95. A proof token may travel in a header or in the request address, as a build choice of Raktar Code.
+- B96. The server never logs an invitation code, session token, pass or proof token.
+- B97. The server returns an invitation code, a session token and a pass only in their issuing replies.
 
-### Slice 2: Access calls and stream
+### Slice 2: Access calls and access stream
 
-- B52. Access invitation create is HTTP POST `/v1/access/invitations`, operation `access-invitation-create`, scope `sessions-manage`. Payload may carry `label`, `scopes`, `bind_to_caller_key` true. Reply has `invitation_id`, `invitation_code`, `expires_at`, optional `label`. The code appears only here.
-- B53. Invitation scopes must be ones the caller holds. Failures follow E24. Omitted `scopes` grants the area 18 default. With `bind_to_caller_key` true only the caller key redeems the code. A wrong key leaves a bound code usable.
-- B54. Access invitation revoke is HTTP POST `/v1/access/invitations/revoke`, operation `access-invitation-revoke`, scope `sessions-manage`. Payload has `invitation_id`. Reply has `revoked` boolean. E24 covers unknown, used, expired or revoked. Revoke stops code use and removes it from the access stream.
-- B55. Access session revoke is HTTP POST `/v1/access/sessions/revoke`, operation `access-session-revoke`, scope `sessions-manage`. Payload has `access_session_id`. Reply has `revoked` boolean. E25 covers unknown ends and self revoke. A caller with `sessions-manage` may revoke the local desktop session. Another key ends all sessions with that key and its unspent bound invitations. Other targets end only that session.
-- B56. Other access sessions revoke is HTTP POST `/v1/access/sessions/revoke-others`, operation `other-access-sessions-revoke`, scope `sessions-manage`. Empty payload. Reply has `ended_count`. It ends all sessions except the caller and revokes open invitations not bound to the caller key.
-- B57. Revoke closes ended sockets at once and refuses tokens. Open access streams get removal updates. An ended session next call gets 401 `unauthenticated`, `revoked-access`. The socket closes with its stream.
-- B58. Own session read is HTTP GET `/v1/session/own`, operation `own-session-read`, no scope. A valid session returns `authenticated` true, `access_session_id`, `scopes`, `expires_at`. Otherwise it returns false, including bad proof.
-- B59. Access stream is subscription stream `access`, scope `sessions-read`, no cursor, snapshot first. Snapshot has `revision`, `invitations`, `sessions` of open invitations and active sessions. A session record has `current`, true for the caller. Updates have `revision`, `kind` `invitation` or `session`, `type` `added`, `changed` or `removed`, and record or id. No message carries invitation code, session token, pass, proof token or key.
+- B98. Access invitation create is HTTP POST `/v1/access/invitations` with operation name `access-invitation-create` and scope `sessions-manage`.
+- B99. The Access invitation create payload may carry `label` and `scopes`.
+- B100. The Access invitation create reply carries `invitation_id`, `invitation_code`, `expires_at` and optional `label`.
+- B101. The caller may put only scopes it holds into a new invitation.
+- B102. When the caller omits `scopes`, the invitation gets the default grant of `18-environments-and-access.md`.
+- B103. Access invitation create with a scope the caller does not hold gets HTTP 403 `scope-denied` with `details.required_scope`.
+- B104. An empty scope list, a duplicate scope or an unknown scope gets HTTP 400 `invalid-request` with `details.reason` of `bad-scope`.
+- B105. Access invitation revoke is HTTP POST `/v1/access/invitations/revoke` with operation name `access-invitation-revoke` and scope `sessions-manage`.
+- B106. The Access invitation revoke payload carries `invitation_id` and its reply carries a `revoked` boolean.
+- B107. Access invitation revoke of an unknown, used or revoked invitation returns `revoked` false.
+- B108. Access invitation revoke of an expired invitation that nobody used returns `revoked` true.
+- B109. A revoked invitation code starts no session.
+- B110. The access stream removes a revoked invitation.
+- B111. Access session revoke is HTTP POST `/v1/access/sessions/revoke` with operation name `access-session-revoke` and scope `sessions-manage`.
+- B112. The Access session revoke payload carries `access_session_id` and its reply carries a `revoked` boolean.
+- B113. Access session revoke of an unknown or ended session returns `revoked` false.
+- B114. A caller cannot revoke its own session. That call gets HTTP 409 `conflict` with `details.reason` of `own-session` and the session stays active.
+- B115. A caller with `sessions-manage` can revoke the local desktop session.
+- B116. Access session revoke with the same possession key as the session of the caller ends only the target session.
+- B117. Access session revoke with another possession key ends every access session with that possession key.
+- B118. Access session revoke of a session with no possession key, such as the local desktop session, ends only that session.
+- B119. Other access sessions revoke is HTTP POST `/v1/access/sessions/revoke-others` with operation name `other-access-sessions-revoke` and scope `sessions-manage`.
+- B120. The Other access sessions revoke payload is empty and its reply carries `ended_count`, the number of ended sessions.
+- B121. Other access sessions revoke ends every access session except the session of the caller, including sessions with the same possession key.
+- B122. Other access sessions revoke revokes every open invitation.
+- B123. A revoke closes the sockets of each ended session at once.
+- B124. A revoke refuses the token of each ended session.
+- B125. Open access streams receive a removal update for each ended session.
+- B126. The next call of an ended session gets HTTP 401 `unauthenticated` with `details.reason` of `revoked-access`.
+- B127. A socket of an ended session closes with the session and its stream ends.
+- B128. Own session read is HTTP GET `/v1/session/own` with operation name `own-session-read` and no scope.
+- B129. With a valid session, Own session read replies `authenticated` true, `access_session_id`, `scopes` and `token_expires_at`.
+- B130. Without a valid session, Own session read replies `authenticated` false.
+- B131. Own session read returns false for a missing, expired or revoked session and for a bad proof token.
+- B132. The access stream is socket subscription stream `access` with scope `sessions-read`.
+- B133. The access stream has no cursor and starts with a snapshot.
+- B134. The access snapshot carries `revision`, `invitations` and `sessions` for open invitations and active sessions.
+- B135. A session record in the access snapshot carries `current`, true for the session of the caller.
+- B136. Access updates carry `revision`, `kind` of `invitation` or `session`, `type` of `added`, `changed` or `removed`, and the record or id.
+- B137. Access updates report an invitation added or removed, and an access session added, changed or removed.
+- B138. No access snapshot, update or record carries an invitation code, session token, pass, proof token or possession key.
 
-### Stream completion marker
+### Slice 2: Stream completion marker
 
-- B60. A client asks for a marker with `wait_for_marker` true in the subscribe payload. The server sends no marker without it. Only the `catalog` and `thread` streams send a marker. After the snapshot, the replay or both, and before live updates, the server sends a `marker` frame. A catalog marker after a replay carries `cursor` as the verified end sequence. A catalog marker after a snapshot carries no `cursor`. A thread marker carries no `cursor`. A resume at the cursor with nothing to replay gets a bare marker. Catch up is complete at the marker.
+- B139. A client asks for a marker with `wait_for_marker` true in the subscribe payload.
+- B140. The server sends no marker without that request.
+- B141. Only the `catalog` and `thread` streams send a marker. The `access` stream sends no marker.
+- B142. After the snapshot, the replay or both, and before live updates, the server sends a `marker` frame.
+- B143. A catalog marker after a replay carries `cursor` equal to the verified end sequence.
+- B144. A catalog marker after a snapshot carries no `cursor`.
+- B145. A thread marker carries no `cursor`.
+- B146. A resume at the cursor with nothing to replay gets a bare marker.
+- B147. Catch up is complete at the marker.
 
 ## States and transitions
 
@@ -177,7 +270,7 @@ Subscription states are Idle, Catching Up, Live and Ended. Idle to Catching Up o
 - `startup_token`: string, required, secret, visible. The area 01 startup token.
 - `session_token`: string, required, secret, visible. The session credential. A local desktop session uses it as a Bearer credential. A remote session uses it with a proof token.
 - `scopes`: list of strings, required, visible. Granted scopes.
-- `expires_at`: timestamp, required, visible. Session or pass expiry.
+- `expires_at`: timestamp, required, visible. Invitation, local desktop session or pass expiry.
 - `pass`: string, required, secret, visible. Short-lived socket credential.
 
 ### Stream records
@@ -229,15 +322,18 @@ Raktar Code names every envelope, stream and error field. Domain areas name comm
 
 ### Slice 2: Remote sessions and access
 
-- Remote session start: client to server, HTTP POST `/v1/session/remote-start`, operation `remote-session-start`. See B39.
-- Session renewal: client to server, HTTP POST `/v1/session/renew`, operation `session-renewal`. See B47.
-- Own session read: client to server, HTTP GET `/v1/session/own`, operation `own-session-read`. See B58.
-- Access invitation create: client to server, HTTP POST `/v1/access/invitations`, operation `access-invitation-create`. See B52.
-- Access invitation revoke: client to server, HTTP POST `/v1/access/invitations/revoke`, operation `access-invitation-revoke`. See B54.
-- Access session revoke: client to server, HTTP POST `/v1/access/sessions/revoke`, operation `access-session-revoke`. See B55.
-- Other access sessions revoke: client to server, HTTP POST `/v1/access/sessions/revoke-others`, operation `other-access-sessions-revoke`. See B56.
-- Access stream: client to server, socket kind `subscribe` with subscription id and `access` in `name`. Payload is empty, any cursor ignored. See B59.
-- Proof tokens: DPoP (RFC 9449), https://www.rfc-editor.org/rfc/rfc9449. Raktar Code uses its own field names and paths. Proof transport is a build choice of Raktar Code.
+| Message | Method and path | Session needed | Scope | Content | Reply |
+|:---|:---|:---|:---|:---|:---|
+| Remote session start (`remote-session-start`) | HTTP POST `/v1/session/remote-start` | No | None | `invitation_code`, optional `scopes`, `label`, `device_kind`, `operating_system`, proof token | `session_token`, `scopes`, `token_expires_at` |
+| Session renewal (`session-renewal`) | HTTP POST `/v1/session/renew` | No | None | `session_token`, proof token, no `scopes` | new `session_token`, same `scopes`, `token_expires_at` |
+| Own session read (`own-session-read`) | HTTP GET `/v1/session/own` | No | None | Empty | `authenticated` and when true `access_session_id`, `scopes`, `token_expires_at` |
+| Access invitation create (`access-invitation-create`) | HTTP POST `/v1/access/invitations` | Yes | `sessions-manage` | optional `label`, optional `scopes` | `invitation_id`, `invitation_code`, `expires_at`, optional `label` |
+| Access invitation revoke (`access-invitation-revoke`) | HTTP POST `/v1/access/invitations/revoke` | Yes | `sessions-manage` | `invitation_id` | `revoked` |
+| Access session revoke (`access-session-revoke`) | HTTP POST `/v1/access/sessions/revoke` | Yes | `sessions-manage` | `access_session_id` | `revoked` |
+| Other access sessions revoke (`other-access-sessions-revoke`) | HTTP POST `/v1/access/sessions/revoke-others` | Yes | `sessions-manage` | Empty | `ended_count` |
+| Access stream (`access`) | WebSocket `/v1/socket` subscribe | Yes | `sessions-read` | Empty, no cursor | Access snapshot then updates |
+
+Every reply also carries an error envelope on failure. Proof tokens follow DPoP (RFC 9449) at https://www.rfc-editor.org/rfc/rfc9449. Raktar Code uses its own field names and paths. Proof token transport is a build choice of Raktar Code.
 
 Outside the DPoP proof token standard, this area uses no outside protocol. The Agent Client Protocol belongs to areas 05 and 06.
 
@@ -271,12 +367,12 @@ Edges:
 - E17. An empty environment catalog snapshot has empty lists and cursor 0.
 - E18. An idle disconnect keeps the session. Reconnect belongs to area 14.
 - E19. A pass request above the session limit gets `conflict` with `details.reason` of `too-many-passes`. The server issues no pass.
-- E20. An expired session token returns 401 `unauthenticated`, `expired-session`. A revoked token gets `revoked-access`. A missing or bad token gets `invalid-session`.
-- E21. A proof failure gets 401 `unauthenticated`. Missing proof gets `proof-required` (B40 for start). Bad syntax, signature, key, method, address or hash gets `wrong-proof`. Time outside 300 seconds gets `proof-time-window`. A repeated id gets `proof-replayed`. All preserve the code except the repeated id under B41.
-- E22. Remote start with an empty or invalid scope list gets 400 `invalid-request`, `bad-scope`. A request naming only ungranted scopes gets 400 `invalid-request`, `scope-outside-grant`. Both leave the code usable. An unknown, expired, used, revoked or wrong-key code gets 401 `unauthenticated`, `invalid-invitation`. A wrong key leaves a bound code usable by its key.
-- E23. Renewal with `scopes` gets 400 `invalid-request`, `bad-scope`. An unknown token, wrong key or local desktop token gets 401 `unauthenticated`, `invalid-session`. A revoked session gets `revoked-access`. An ended session gets `expired-session`. A repeated proof gets `proof-replayed` and no extension.
-- E24. Invitation create with a scope the caller lacks gets 403 `scope-denied` with `details.required_scope`. Empty, duplicate or unknown scopes get 400 `invalid-request`, `bad-scope`. Binding with no caller key gets 400 `invalid-request`, `caller-key-required`. Revoking an unknown, used, expired or revoked invitation returns 200, `revoked` false.
-- E25. Access session revoke of an unknown or ended session returns 200, `revoked` false. Revoking the caller session gets 409 `conflict`, `own-session`, and stays active.
+- E20. A protected call with an expired session token returns HTTP 401 `unauthenticated` with `details.reason` of `expired-session`. A revoked token gets `revoked-access`. A missing or other bad token gets `invalid-session`.
+- E21. A missing proof token gives `proof-required` on Remote session start, `wrong-proof` on a remote HTTP call or a socket open, and `invalid-session` on Session renewal. A malformed proof, wrong signature, wrong possession key, wrong method, wrong address or wrong token digest gets `wrong-proof`. A time outside 300 seconds gets `proof-time-window`. A repeated proof id gets `proof-replayed`. Every proof failure returns HTTP 401 `unauthenticated`. A failed proof leaves the code usable except a repeated id on start under B59.
+- E22. Remote session start with a present empty scope list or no valid scope name gets 400 `invalid-request` with `details.reason` of `bad-scope`. A request naming only scopes the invitation lacks gets 400 `invalid-request` with `details.reason` of `scope-outside-grant`. Both leave the code usable. An unknown, expired, used or revoked code gets 401 `unauthenticated` with `details.reason` of `invalid-invitation`.
+- E23. Session renewal with `scopes` gets 400 `invalid-request` with `details.reason` of `bad-scope`. An unknown token, wrong possession key or local desktop session token gets 401 `unauthenticated` with `details.reason` of `invalid-session`. A revoked session gets `revoked-access`. An ended session gets `expired-session`. A repeated proof gets `proof-replayed` and no extension. B83 and B84 cover the proof id cases.
+- E24. Access invitation create with a scope the caller lacks gets 403 `scope-denied` with `details.required_scope`. An empty, duplicate or unknown scope gets 400 `invalid-request` with `details.reason` of `bad-scope`. Revoking an unknown, used or revoked invitation returns HTTP 200 with `revoked` false. Revoking an expired invitation that nobody used returns HTTP 200 with `revoked` true.
+- E25. Access session revoke of an unknown or ended session returns HTTP 200 with `revoked` false. Revoking the session of the caller gets HTTP 409 `conflict` with `details.reason` of `own-session` and leaves the session active.
 - E26. Revoke other access sessions races a remote session start. The start creates no session and gets 401 `unauthenticated`, `revoked-access`. The code is spent.
 - E27. A remote socket open with a bad or missing proof gets 401 `unauthenticated` under E21 and opens no socket.
 - E28. A well-formed socket frame has a kind that the socket does not take, such as `command` or `reply`. The server sends an `error` frame with tag `invalid-request`, the same `id` and `name`, and keeps the socket open. Other subscriptions continue. This is a build choice of Raktar Code, not baseline behaviour.
@@ -297,15 +393,17 @@ Edges:
 - A12. (B34) Unsubscribe and force a stream error. Confirm no unsubscribe reply, error frame and open socket.
 - A13. (B36, E14, E15, E17, E18) Test history pages, an unknown thread event or activity item type, an empty catalog and an idle disconnect. Confirm errors, skip, cursor 0 and session life.
 - A14. (B37, E19) Open 64 live passes for one session and request one more. Confirm the last request gets `conflict` with `details.reason` of `too-many-passes` and no pass.
-- A15. (B38, B39, B40, B41, B42, B43, E20, E21, E22) Call a Network mode server. Try no-session calls and remote starts with good and bad proofs, scopes and codes. Check replies, order, code use, scopes and reasons.
-- A16. (B44, B45, E21, E27) Send proofs to start, renewal, HTTP calls and sockets. Check bindings, time window, replay, missing proof and no plain fallback.
-- A17. (B46, B47, B48, E23) Renew before and after token expiry. Check token and session ends, old token, socket, bad renewal and end.
-- A18. (B49, B50, B51, E27) Request passes and open sockets. Check five-minute pass, key binding, fresh proof, 401, addresses and logs.
-- A19. (B52, B53, B54, B55, B56, B57, E24, E25, E26) Create and revoke invitations and sessions. Check scopes, binding, fanout, sockets, stream updates, count, race and replies.
-- A20. (B58, B59) Read own session with and without a session. Subscribe to access stream. Check auth states, snapshot, updates, `current` and no secrets.
-- A21. (E28) Send a well-formed socket frame with a kind the socket does not take. Confirm `invalid-request`, same id and name, and an open socket.
-- A22. (B60) Subscribe to catalog and thread with and without `wait_for_marker`. Confirm no marker when absent and marker order, `cursor` and bare resume cases when present.
-- A23. (B30) Apply a catalog cursor only update. Confirm the cursor advances and no row changes.
+- A15. (B38, B39, B40, B41, E20) Call a Network mode server from another address. Try each no-session call. Try a protected call with no session, expired token, revoked token and bad token. Confirm reachability, results and 401 replies.
+- A16. (B42, B43, B44, B45, B46, B47, B48, B49, B50, B51, B52, B53, B54, B55, B56, B57, B58, B59, E21, E22) Check start rules. Try good and bad start inputs. Check reply fields and no session end. Check possession key binding and no session replacement. Try missing proof, empty scope list, scope intersection, no granted scope, bad code, bad proof and repeated proof. Confirm order, code spend, code preservation and replies.
+- A17. (B60, B61, B62, B63, B64, B65, B66, B67, B68, B69, B70, B71, E21) Check proof token rules. Send proofs to start, renewal, remote HTTP calls and socket opens. Check every binding, digest cases, time window and replay. Confirm missing proof replies and no plain token fallback. Check the private part of the possession key stays on the client.
+- A18. (B72, B73, B74, B75, B76, B77, B78, B79, B80, B81, B82, B83, B84, E23) Check session life and renewal. Renew before and after token expiry. Check one-hour token, 30-day end, no move on use and moved end on renewal. Check old token, local desktop rule, open socket, scopes field, bad renewal and proof id use.
+- A19. (B85, B86, B87, B88, B89, B90, B91, B92, B93, B94, B95, B96, B97, E27) Check pass, socket and secrets. Request passes and open sockets with a remote session. Check five-minute pass, possession key binding and fresh proof. Check multiple sockets on one pass, bad proof, request addresses, invitation link ownership, logs and issuing replies.
+- A20. (B98, B99, B100, B101, B102, B103, B104, B105, B106, B107, B108, B109, B110, E24) Check invitation calls. Create and revoke invitations. Check payload, reply, caller scope rules, default grant and bad scope replies. Try revoke of unknown, used, revoked and expired unused invitations. Check code use and access stream removal.
+- A21. (B111, B112, B113, B114, B115, B116, B117, B118, B119, B120, B121, B122, B123, B124, B125, B126, B127, E25, E26) Check revoke rules. Revoke one session and own session. Revoke a session for each possession key case. Check revoke all others, count, sockets, stream updates and next call reason. Check the race with a remote session start.
+- A22. (B128, B129, B130, B131, B132, B133, B134, B135, B136, B137, B138) Check own session read and access stream. Read own session with and without a valid session and with bad proof. Subscribe to the access stream with invitation and session changes. Check replies, snapshot, updates, `current` and no secrets.
+- A23. (B139, B140, B141, B142, B143, B144, B145, B146, B147) Check marker rules. Subscribe to catalog and thread with and without `wait_for_marker`. Check the access stream sends no marker. Confirm order, `cursor` cases, bare resume and completion at the marker.
+- A24. (B30) Apply a catalog cursor only update and a normal catalog row update. Check both forms, cursor advance, no row change on cursor only and no visible row change.
+- A25. (E28) Send a well-formed socket frame with a kind the socket does not take. Confirm `invalid-request`, same id and name, one open socket and other subscriptions continuing.
 
 ## Open questions
 

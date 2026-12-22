@@ -18,6 +18,7 @@
 
 mod action_queue;
 pub mod binding_rules;
+mod local_agent_settings;
 mod model_list;
 mod provider;
 mod server_settings;
@@ -35,6 +36,12 @@ pub use action_queue::{
     cancel_action, claim, enqueue, fail_unknown_kind, next_eligible_action, record_failure,
     record_success, retry_delay_ms, startup_recovery, stop_exception,
 };
+pub use local_agent_settings::{
+    ENVIRONMENT_NAME_MAX_CHARS, LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT,
+    LOCAL_PROVIDER_ID, LocalAgentSettingsDecision, PROVIDER_ID_MAX_CHARS, SaveLocalAgentSettings,
+    decode_local_agent_settings, is_valid_environment_name, is_valid_provider_id,
+    normalize_environment_name, normalize_local_agent_settings,
+};
 pub use model_list::{
     AgentModel, AgentModelOptions, AgentModels, DEFAULT_MODEL_ID, MODEL_ID_MAX_CHARS,
     MODEL_LIST_MAX_ENTRIES, MODEL_NAME_MAX_CHARS, build_model_list, client_model_choice,
@@ -43,10 +50,10 @@ pub use model_list::{
 pub use provider::{
     CHECK_CACHE_FEW_MODELS_BASE_MS, CHECK_CACHE_FEW_MODELS_MAX_MS, CHECK_CACHE_MANY_MODELS_MS,
     NO_CHECK_CACHE_MS, PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_DISABLED_MESSAGE,
-    PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_NOT_FOUND_MESSAGE, PROVIDER_RECORD_CHANGED_EVENT,
-    PROVIDER_RECORD_KIND, PROVIDER_SIGN_IN_REQUIRED_MESSAGE, PROVIDER_TIMEOUT_MESSAGE,
+    PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_NOT_FOUND_MESSAGE, PROVIDER_RECORD_KIND,
+    PROVIDER_RECORD_SAVED_EVENT, PROVIDER_SIGN_IN_REQUIRED_MESSAGE, PROVIDER_TIMEOUT_MESSAGE,
     ProviderCheckResult, ProviderDecision, RecordProviderCheck, check_cache_lifetime_ms,
-    record_provider_check,
+    decode_stored_provider_record, record_provider_check,
 };
 pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
@@ -58,12 +65,17 @@ pub use settings_file::{
 };
 pub use text::{cut_utf16, trim_white_space, utf16_length};
 
-use raktar_messages::{Event, MessageError, ProviderRecord, ReadModelChange, from_text};
+use raktar_messages::{
+    Event, LocalAgentSettings, MessageError, ProviderRecord, ReadModelChange, from_text,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreError {
     DisplayNameTooLong { units: usize, limit: usize },
     SettingsFileRejected(SettingsFileRejected),
+    UnreadableProviderRecord,
+    InvalidLocalAgentSettings,
+    InvalidProviderId,
     BindingRule(BindingRuleError),
     StreamPositionOverflow,
     UnknownEventType(String),
@@ -106,6 +118,7 @@ pub struct DecisionState {
     binding_rules: BindingState,
     environment_stream_position: u64,
     provider_records: Vec<(String, ProviderRecord)>,
+    local_agent_settings: Vec<(String, LocalAgentSettings)>,
     settings_file_rejected: bool,
 }
 
@@ -127,6 +140,13 @@ impl DecisionState {
             .iter()
             .find(|(stored_id, _)| stored_id.as_str() == provider_id)
             .map(|(_, record)| record)
+    }
+
+    pub fn local_agent_settings(&self, provider_id: &str) -> Option<&LocalAgentSettings> {
+        self.local_agent_settings
+            .iter()
+            .find(|(stored_id, _)| stored_id.as_str() == provider_id)
+            .map(|(_, settings)| settings)
     }
 
     pub fn settings_file_rejected(&self) -> bool {
@@ -158,10 +178,38 @@ impl DecisionState {
         if let Some(next_record) = incoming {
             records.push((provider_id, next_record));
         }
+        records.sort_by(|left, right| left.0.cmp(&right.0));
         self.provider_records = records;
         self.environment_stream_position = stream_position;
         self
     }
+
+    pub(crate) fn replace_local_agent_settings(
+        &mut self,
+        provider_id: String,
+        settings: LocalAgentSettings,
+        stream_position: u64,
+    ) {
+        if let Some((_, stored)) = self
+            .local_agent_settings
+            .iter_mut()
+            .find(|(stored_id, _)| stored_id.as_str() == provider_id.as_str())
+        {
+            *stored = settings;
+        } else {
+            self.local_agent_settings.push((provider_id, settings));
+        }
+        self.local_agent_settings
+            .sort_by(|left, right| left.0.cmp(&right.0));
+        self.environment_stream_position = stream_position;
+    }
+}
+
+pub fn decide_save_local_agent_settings(
+    state: &DecisionState,
+    command: &SaveLocalAgentSettings,
+) -> Result<LocalAgentSettingsDecision, CoreError> {
+    local_agent_settings::decide_save_local_agent_settings(state, command)
 }
 
 pub fn decide(state: &DecisionState, command: &Command) -> Result<Decision, CoreError> {
@@ -215,6 +263,9 @@ fn decide_binding_rule(
 pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreError> {
     match event.event_type.as_str() {
         DISPLAY_NAME_SET_EVENT => server_settings::apply_display_name_set(state, event),
+        LOCAL_AGENT_SETTINGS_SAVED_EVENT => {
+            local_agent_settings::apply_local_agent_settings_saved(state, event)
+        }
         BINDING_RULE_SAVED_EVENT | BINDING_RULE_RESET_EVENT => {
             let mut next = state;
             next.binding_rules =
@@ -222,9 +273,7 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
             next.environment_stream_position = event.stream_position;
             Ok(next)
         }
-        provider::PROVIDER_RECORD_CHANGED_EVENT => {
-            provider::apply_provider_record_changed(state, event)
-        }
+        PROVIDER_RECORD_SAVED_EVENT => provider::apply_provider_record_changed(state, event),
         _ => Err(CoreError::UnknownEventType(event.event_type.clone())),
     }
 }
@@ -240,7 +289,8 @@ pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
         // Spec 15 B171 to B174: setting events use the replay hook.
         // Spec 03 E12: every other unknown event type keeps the stop.
         if settings_file::is_setting_event_type(&event.event_type) {
-            let is_last = last_settings.get(event.event_type.as_str()) == Some(&index);
+            let key = setting_event_key(event, index);
+            let is_last = last_settings.get(&key) == Some(&index);
             let Some(next) = replay_setting_event(state, event, is_last) else {
                 return Err(CoreError::UnknownEventType(event.event_type.clone()));
             };
@@ -252,13 +302,36 @@ pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
     Ok(state)
 }
 
-// Spec 15 B174: only the last event of each known setting holds its stored value.
-fn last_setting_event_indexes(events: &[Event]) -> std::collections::HashMap<&str, usize> {
+// Spec 15 B174: only the last event of each setting holds its stored value.
+// For provider records and local agent settings one provider is one setting.
+fn last_setting_event_indexes(events: &[Event]) -> std::collections::HashMap<String, usize> {
     let mut last = std::collections::HashMap::new();
     for (index, event) in events.iter().enumerate() {
         if settings_file::is_known_setting_event_type(&event.event_type) {
-            last.insert(event.event_type.as_str(), index);
+            last.insert(setting_event_key(event, index), index);
         }
     }
     last
+}
+
+fn setting_event_key(event: &Event, index: usize) -> String {
+    match event.event_type.as_str() {
+        PROVIDER_RECORD_SAVED_EVENT | LOCAL_AGENT_SETTINGS_SAVED_EVENT => {
+            provider_setting_key(event, index)
+        }
+        other => other.to_string(),
+    }
+}
+
+fn provider_setting_key(event: &Event, index: usize) -> String {
+    let provider_id = raktar_messages::record_field(&event.payload, "provider_id")
+        .ok()
+        .and_then(|value| match value {
+            raktar_messages::Value::Text(text) => Some(text.as_str()),
+            _ => None,
+        });
+    match provider_id {
+        Some(provider_id) => format!("{}:{provider_id}", event.event_type),
+        None => format!("{}:bad-{index}", event.event_type),
+    }
 }

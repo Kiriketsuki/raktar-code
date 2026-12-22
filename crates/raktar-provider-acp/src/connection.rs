@@ -88,6 +88,7 @@ pub struct AcpConnection {
     pub(crate) turn: Option<crate::turn::TurnRuntime>,
     pub(crate) turn_setup: crate::turn_setup::TurnSetupState,
     pub(crate) next_item: u64,
+    session_config_generation: u64,
     read_failure: ReadFailure,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<Result<(), SdkError>>>,
@@ -140,6 +141,7 @@ impl AcpConnection {
                 turn: None,
                 turn_setup: crate::turn_setup::TurnSetupState::default(),
                 next_item: 1,
+                session_config_generation: 0,
                 read_failure,
                 shutdown: Some(shutdown_tx),
                 thread: Some(thread),
@@ -197,6 +199,7 @@ impl AcpConnection {
         self.shared.set_session_id(native_id.clone());
         self.shared
             .apply_response(response.modes.as_ref(), response.config_options.as_deref());
+        self.session_config_generation = self.shared.config_generation();
         self.turn_setup.reset_turn_setup();
         Ok(self.session_start(native_id, support))
     }
@@ -221,6 +224,7 @@ impl AcpConnection {
             Ok((modes, config_options)) => {
                 self.shared
                     .apply_load_response(modes.as_ref(), config_options.as_deref());
+                self.session_config_generation = self.shared.config_generation();
                 self.turn_setup.reset_turn_setup();
                 Ok(self.session_start(native_id.to_owned(), support))
             }
@@ -247,6 +251,32 @@ impl AcpConnection {
             Ok(Err(error)) => Err(self.map_error(&error)),
             Err(WaitError::Elapsed) => Err(AcpError::DeleteTimeout),
             Err(WaitError::TimerSpawnFailed) => Err(AcpError::Internal),
+        }
+    }
+
+    /// Spec 06 B15: wait for the first model update after the test session opens.
+    /// Returns the current models on timeout as well.
+    pub async fn wait_for_model_update(
+        &self,
+        initial_model_count: usize,
+        limit: Duration,
+    ) -> crate::ModelList {
+        let (generation, current, receiver) = self.shared.subscribe_config_updates();
+        if update_already_present(
+            initial_model_count,
+            generation,
+            self.session_config_generation,
+            &current,
+        ) {
+            return current;
+        }
+        let wait = async {
+            let _ = receiver.await;
+            self.shared.setup().models
+        };
+        match run_with_timeout(limit, wait).await {
+            Ok(models) => models,
+            Err(_) => self.shared.setup().models,
         }
     }
 
@@ -362,6 +392,15 @@ impl AcpConnection {
     }
 }
 
+fn update_already_present(
+    initial_model_count: usize,
+    generation: u64,
+    session_generation: u64,
+    current: &crate::ModelList,
+) -> bool {
+    initial_model_count > 1 || generation > session_generation || current.models.len() > 1
+}
+
 impl Drop for AcpConnection {
     fn drop(&mut self) {
         // Drop cannot return the cancel error. The connection may already be closed.
@@ -442,5 +481,31 @@ fn validated_session_id(session_id: &SessionId) -> Result<String, AcpError> {
         Err(AcpError::MalformedFrame)
     } else {
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::update_already_present;
+    use crate::{Model, ModelList};
+
+    fn models(count: usize) -> ModelList {
+        ModelList {
+            models: (0..count)
+                .map(|index| Model {
+                    id: format!("m{index}"),
+                    name: format!("Model {index}"),
+                })
+                .collect(),
+            current: Some("m0".to_string()),
+        }
+    }
+
+    #[test]
+    fn b15_an_update_before_the_subscription_skips_the_wait() {
+        assert!(update_already_present(1, 1, 0, &models(1)));
+        assert!(!update_already_present(1, 0, 0, &models(1)));
+        assert!(update_already_present(0, 0, 0, &models(2)));
+        assert!(update_already_present(2, 0, 0, &models(2)));
     }
 }

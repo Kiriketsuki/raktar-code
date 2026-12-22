@@ -40,6 +40,20 @@ fn spawn_test_server(home: &TempHome) -> (common::ServerProcess, u16, String) {
     (process, port, token)
 }
 
+fn latest_sequence(home: &TempHome) -> u64 {
+    let connection =
+        rusqlite::Connection::open(state_home::database_path(&home.path)).expect("raw db");
+    connection
+        .busy_timeout(Duration::from_secs(10))
+        .expect("busy timeout");
+    let latest: i64 = connection
+        .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
+            row.get(0)
+        })
+        .expect("latest event sequence");
+    u64::try_from(latest).expect("latest sequence")
+}
+
 fn start_token(port: u16, startup_token: &str) -> String {
     let response = start_session(port, startup_token);
     assert_eq!(response.status, 200);
@@ -171,12 +185,13 @@ fn assert_catalog_snapshot(envelope: &Envelope, id: &str, cursor: u64) {
 fn a9_catalog_snapshot_is_empty_and_thread_subscription_gets_unknown_thread() {
     let home = TempHome::new("socket-a9");
     let (process, port, startup_token) = spawn_test_server(&home);
+    let base = latest_sequence(&home);
     let session = start_token(port, &startup_token);
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
     send_catalog_subscribe(&mut client, "sub-catalog", json!({}));
     let snapshot = expect_frame(&mut client, FRAME_TIMEOUT);
-    assert_catalog_snapshot(&snapshot, "sub-catalog", 0);
+    assert_catalog_snapshot(&snapshot, "sub-catalog", base);
     send_thread_subscribe(&mut client, "sub-thread", "missing-thread", None);
     let error = expect_frame(&mut client, FRAME_TIMEOUT);
     assert_error(
@@ -188,7 +203,7 @@ fn a9_catalog_snapshot_is_empty_and_thread_subscription_gets_unknown_thread() {
         Some("unknown-thread"),
     );
     send_catalog_subscribe(&mut client, "sub-after", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-after", 0);
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-after", base);
     let _ = process.finish();
 }
 
@@ -196,11 +211,12 @@ fn a9_catalog_snapshot_is_empty_and_thread_subscription_gets_unknown_thread() {
 fn a6_replacement_closes_the_bound_socket_and_refuses_the_old_token() {
     let home = TempHome::new("socket-a6");
     let (process, port, startup_token) = spawn_test_server(&home);
+    let base = latest_sequence(&home);
     let first = start_token(port, &startup_token);
     let pass = pass_for(port, &first);
     let mut client = open_socket(port, &pass);
     send_catalog_subscribe(&mut client, "sub-first", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-first", 0);
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-first", base);
 
     let replacement = start_session(port, &startup_token);
     assert_eq!(replacement.status, 200);
@@ -218,14 +234,15 @@ fn a6_replacement_closes_the_bound_socket_and_refuses_the_old_token() {
 fn a7_one_pass_opens_two_sockets_and_bad_or_missing_passes_get_401() {
     let home = TempHome::new("socket-a7");
     let (process, port, startup_token) = spawn_test_server(&home);
+    let base = latest_sequence(&home);
     let session = start_token(port, &startup_token);
     let pass = pass_for(port, &session);
     let mut first = open_socket(port, &pass);
     let mut second = open_socket(port, &pass);
     send_catalog_subscribe(&mut first, "sub-one", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut first, FRAME_TIMEOUT), "sub-one", 0);
+    assert_catalog_snapshot(&expect_frame(&mut first, FRAME_TIMEOUT), "sub-one", base);
     send_catalog_subscribe(&mut second, "sub-two", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut second, FRAME_TIMEOUT), "sub-two", 0);
+    assert_catalog_snapshot(&expect_frame(&mut second, FRAME_TIMEOUT), "sub-two", base);
 
     for path in ["/v1/socket?pass=wrong-pass", "/v1/socket"] {
         match connect(port, path) {
@@ -243,7 +260,7 @@ fn a7_one_pass_opens_two_sockets_and_bad_or_missing_passes_get_401() {
     assert_eq!(issue_pass(port, "wrong-session-token").status, 401);
     drop(first);
     send_catalog_subscribe(&mut second, "sub-three", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut second, FRAME_TIMEOUT), "sub-three", 0);
+    assert_catalog_snapshot(&expect_frame(&mut second, FRAME_TIMEOUT), "sub-three", base);
     let _ = process.finish();
 }
 
@@ -251,26 +268,27 @@ fn a7_one_pass_opens_two_sockets_and_bad_or_missing_passes_get_401() {
 fn a11_resume_replays_missing_updates_without_gap_or_duplicate() {
     let home = TempHome::new("socket-a11");
     let (process, port, startup_token) = spawn_test_server(&home);
+    let base = latest_sequence(&home);
     let session = start_token(port, &startup_token);
-    assert_eq!(set_display_name(port, &session, "cmd-1", "One"), 1);
-    assert_eq!(set_display_name(port, &session, "cmd-2", "Two"), 2);
+    assert_eq!(set_display_name(port, &session, "cmd-1", "One"), base + 1);
+    assert_eq!(set_display_name(port, &session, "cmd-2", "Two"), base + 2);
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
 
-    send_catalog_subscribe(&mut client, "old", json!({"cursor": 0}));
-    assert_catalog_update(&expect_frame(&mut client, FRAME_TIMEOUT), "old", 1);
-    assert_catalog_update(&expect_frame(&mut client, FRAME_TIMEOUT), "old", 2);
-    send_catalog_subscribe(&mut client, "mid", json!({"cursor": 1}));
-    assert_catalog_update(&expect_frame(&mut client, FRAME_TIMEOUT), "mid", 2);
-    send_catalog_subscribe(&mut client, "last", json!({"cursor": 2}));
+    send_catalog_subscribe(&mut client, "old", json!({"cursor": base}));
+    assert_catalog_update(&expect_frame(&mut client, FRAME_TIMEOUT), "old", base + 1);
+    assert_catalog_update(&expect_frame(&mut client, FRAME_TIMEOUT), "old", base + 2);
+    send_catalog_subscribe(&mut client, "mid", json!({"cursor": base + 1}));
+    assert_catalog_update(&expect_frame(&mut client, FRAME_TIMEOUT), "mid", base + 2);
+    send_catalog_subscribe(&mut client, "last", json!({"cursor": base + 2}));
     expect_timeout(&mut client, QUIET_WAIT);
 
-    assert_eq!(set_display_name(port, &session, "cmd-3", "Three"), 3);
+    assert_eq!(set_display_name(port, &session, "cmd-3", "Three"), base + 3);
     let mut ids = Vec::new();
     for _ in 0..3 {
         let frame = expect_frame(&mut client, FRAME_TIMEOUT);
         assert_eq!(frame.kind, EnvelopeKind::Update);
-        assert_eq!(frame.payload["cursor"], 3);
+        assert_eq!(frame.payload["cursor"], base + 3);
         ids.push(frame.id.expect("subscription id"));
     }
     ids.sort();
@@ -282,12 +300,16 @@ fn a11_resume_replays_missing_updates_without_gap_or_duplicate() {
 fn a11_ahead_and_malformed_cursors_get_snapshot_or_invalid_request() {
     let home = TempHome::new("socket-a11-cursor");
     let (process, port, startup_token) = spawn_test_server(&home);
+    let base = latest_sequence(&home);
     let session = start_token(port, &startup_token);
-    assert_eq!(set_display_name(port, &session, "cmd-warm", "Warm"), 1);
+    assert_eq!(
+        set_display_name(port, &session, "cmd-warm", "Warm"),
+        base + 1
+    );
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
     send_catalog_subscribe(&mut client, "ahead", json!({"cursor": 99}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "ahead", 1);
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "ahead", base + 1);
     send_catalog_subscribe(&mut client, "bad", json!({"cursor": "bad"}));
     let error = expect_frame(&mut client, FRAME_TIMEOUT);
     assert_error(
@@ -299,7 +321,7 @@ fn a11_ahead_and_malformed_cursors_get_snapshot_or_invalid_request() {
         Some("invalid-cursor"),
     );
     send_catalog_subscribe(&mut client, "after", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "after", 1);
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "after", base + 1);
     let _ = process.finish();
 }
 
@@ -361,11 +383,11 @@ fn a11_old_cursor_beyond_the_event_replay_bound_gets_a_fresh_snapshot() {
     let home = TempHome::new("socket-a11-bound");
     seed_display_name_events(&home, CATALOG_REPLAY_MAX_EVENTS + 1);
     let (process, port, startup_token) = spawn_test_server(&home);
+    let latest = latest_sequence(&home);
     let session = start_token(port, &startup_token);
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
     send_catalog_subscribe(&mut client, "old", json!({"cursor": 0}));
-    let latest = u64::try_from(CATALOG_REPLAY_MAX_EVENTS + 1).expect("latest");
     assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "old", latest);
     let _ = process.finish();
 }
@@ -374,14 +396,15 @@ fn a11_old_cursor_beyond_the_event_replay_bound_gets_a_fresh_snapshot() {
 fn a12_unsubscribe_has_no_reply_and_stream_error_keeps_socket_open() {
     let home = TempHome::new("socket-a12");
     let (process, port, startup_token) = spawn_test_server(&home);
+    let base = latest_sequence(&home);
     let session = start_token(port, &startup_token);
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
     send_catalog_subscribe(&mut client, "sub-one", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-one", 0);
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-one", base);
     send_unsubscribe(&mut client, "sub-one", "catalog");
     expect_timeout(&mut client, QUIET_WAIT);
-    assert_eq!(set_display_name(port, &session, "cmd-1", "Desk"), 1);
+    assert_eq!(set_display_name(port, &session, "cmd-1", "Desk"), base + 1);
     expect_timeout(&mut client, QUIET_WAIT);
 
     send_thread_subscribe(&mut client, "bad-sub", "unknown-thread", None);
@@ -395,7 +418,11 @@ fn a12_unsubscribe_has_no_reply_and_stream_error_keeps_socket_open() {
         Some("unknown-thread"),
     );
     send_catalog_subscribe(&mut client, "sub-after", json!({}));
-    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-after", 1);
+    assert_catalog_snapshot(
+        &expect_frame(&mut client, FRAME_TIMEOUT),
+        "sub-after",
+        base + 1,
+    );
     let _ = process.finish();
 }
 

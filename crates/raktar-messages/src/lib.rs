@@ -47,11 +47,13 @@
 //! The nesting limit is 64 lists, records and variants.
 
 mod codec;
+mod local_agent;
 mod messages;
 mod provider;
 mod value;
 
 pub use codec::{Decoded, FORMAT_VERSION, MAX_DEPTH, read, read_bytes, write};
+pub use local_agent::{LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved};
 pub use messages::{
     ActionRequest, ActionStatus, ActionTimes, CommandRecordResult, CommandStatus, CommitBatch,
     Event, MessageError, ReadModelChange, VALUE_VERSION, from_text, to_text,

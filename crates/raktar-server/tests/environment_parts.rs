@@ -1,15 +1,20 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::http::{Response, send_command, start_session};
 use common::rig::{Rig, TestClock, token_for_seconds};
 use raktar_core::binding_rules::{
     BINDING_RULE_KIND, BindingRule as CoreBindingRule, decode_saved_binding_rule,
 };
+use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID};
+use raktar_messages::{LocalAgentEnvironmentVariable, LocalAgentSettings, to_text};
 use raktar_server::environment_parts::{
-    KeyboardBindingRuleRecord, KeyboardBindingsRecord, read_keyboard_bindings, read_server_settings,
+    KeyboardBindingRuleRecord, KeyboardBindingsRecord, local_agent_settings,
+    read_keyboard_bindings, read_server_settings,
 };
+use raktar_server::state_home;
 use raktar_wire::{KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, SERVER_SETTINGS_SAVE};
 use serde_json::{Value, json};
 
@@ -293,5 +298,62 @@ async fn issue_164_reset_keeps_rows_and_state_agree() {
         .await
         .expect("rows");
     assert_eq!(rows.len(), 1);
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b162_b163_local_agent_settings_read_redacts_sensitive_values() {
+    let rig = spawn_rig("environment-parts-agent-settings").await;
+    let store = rig.system.store_handle();
+    let initial = local_agent_settings(&store)
+        .await
+        .expect("default settings");
+    assert!(initial.is_empty());
+    let settings = LocalAgentSettings {
+        enabled: true,
+        executable: "  agent  ".to_string(),
+        arguments: vec!["--models".to_string(), "a=Alpha".to_string()],
+        environment: vec![
+            LocalAgentEnvironmentVariable {
+                name: "PLAIN".to_string(),
+                value: "visible".to_string(),
+                sensitive: false,
+            },
+            LocalAgentEnvironmentVariable {
+                name: "SECRET".to_string(),
+                value: "hidden".to_string(),
+                sensitive: true,
+            },
+        ],
+    };
+    let text = to_text(&settings).expect("encode settings");
+    let connection =
+        rusqlite::Connection::open(state_home::database_path(&rig.home.path)).expect("raw db");
+    connection
+        .busy_timeout(Duration::from_secs(10))
+        .expect("busy timeout");
+    connection
+        .execute(
+            "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3) ON CONFLICT(kind, \"key\") DO UPDATE SET record_text = excluded.record_text",
+            rusqlite::params![LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, text],
+        )
+        .expect("seed local agent settings");
+    drop(connection);
+    let saved = local_agent_settings(&store)
+        .await
+        .expect("saved local agent settings");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].provider_id, LOCAL_PROVIDER_ID);
+    assert!(saved[0].enabled);
+    assert_eq!(saved[0].executable, "agent");
+    assert_eq!(saved[0].arguments, vec!["--models", "a=Alpha"]);
+    assert_eq!(saved[0].environment_variables.len(), 2);
+    assert_eq!(saved[0].environment_variables[0].name, "PLAIN");
+    assert_eq!(
+        saved[0].environment_variables[0].value.as_deref(),
+        Some("visible")
+    );
+    assert_eq!(saved[0].environment_variables[1].name, "SECRET");
+    assert_eq!(saved[0].environment_variables[1].value, None);
     rig.shutdown().await;
 }

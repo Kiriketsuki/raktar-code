@@ -59,6 +59,12 @@ pub struct CommandReply {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsSaveOutcome {
+    Saved(raktar_messages::LocalAgentSettings),
+    Rejected(Rejection),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveEvent {
     pub sequence: i64,
     pub event: Event,
@@ -179,6 +185,9 @@ impl CommandTaskError {
             Self::StateApply { error, .. } => match error {
                 CoreError::DisplayNameTooLong { .. } => "display-name-too-long",
                 CoreError::SettingsFileRejected(_) => raktar_wire::SETTINGS_FILE_REJECTED,
+                CoreError::UnreadableProviderRecord => "unreadable-provider-record",
+                CoreError::InvalidLocalAgentSettings => "invalid-local-agent-settings",
+                CoreError::InvalidProviderId => "invalid-provider-id",
                 CoreError::BindingRule(error) => binding_rule_error_kind(error),
                 CoreError::StreamPositionOverflow => "stream-position-overflow",
                 CoreError::UnknownEventType(_) => "unknown-event-type",

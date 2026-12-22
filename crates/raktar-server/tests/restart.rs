@@ -2,7 +2,7 @@ mod common;
 
 use common::{TempHome, WAIT_TIMEOUT, free_loopback_port, spawn_ready};
 use raktar_core::binding_rules::{BINDING_RULE_SAVED_EVENT, BindingRule};
-use raktar_core::{DISPLAY_NAME_SET_EVENT, DecisionState, Reply};
+use raktar_core::{DISPLAY_NAME_SET_EVENT, DecisionState, LOCAL_PROVIDER_ID, Reply};
 use raktar_server::command_task::{CommandHandle, CommandOutcome, CommandSystem};
 use raktar_server::environment_parts::read_keyboard_bindings;
 use raktar_server::profile::{EnvironmentProfile, build_environment_profile_with_display_name};
@@ -116,12 +116,21 @@ fn commit_initial_state(home: &TempHome, identity: &str) -> (DecisionState, Envi
 }
 
 fn verify_binary_runs(home: &TempHome, before_profile: &EnvironmentProfile) {
-    for _ in 0..2 {
+    let mut previous_position = 2;
+    for run_index in 0..2 {
         let port = free_loopback_port("127.0.0.1");
         let process = spawn_ready(&home.path, "127.0.0.1", port);
         let replay_log = process.wait_for_stderr_line("state_replayed", WAIT_TIMEOUT);
         let log: serde_json::Value = serde_json::from_str(&replay_log).expect("replay log");
-        assert_eq!(log["environment_stream_position"], 2);
+        let position = log["environment_stream_position"]
+            .as_i64()
+            .expect("stream position");
+        assert!(position >= previous_position);
+        // The second start sees provider record events from the first start.
+        if run_index == 1 {
+            assert!(position > previous_position);
+        }
+        previous_position = position;
         let profile = build_environment_profile_with_display_name(&home.path, Some(DISPLAY_NAME))
             .expect("profile after binary");
         assert_eq!(profile.display_name, before_profile.display_name);
@@ -148,7 +157,12 @@ fn assert_restart_state(
             .await
             .expect("state timeout")
             .expect("restarted decision state");
-        assert_eq!(&state, before_state);
+        assert_eq!(state.display_name(), before_state.display_name());
+        assert_eq!(
+            state.saved_binding_rules(),
+            before_state.saved_binding_rules()
+        );
+        assert!(state.provider_record(LOCAL_PROVIDER_ID).is_some());
         let stored =
             tokio::time::timeout(WAIT_TIMEOUT, read_keyboard_bindings(&system.store_handle()))
                 .await

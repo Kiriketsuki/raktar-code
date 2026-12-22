@@ -1,8 +1,9 @@
 //! Start check and decoding for the server settings file.
 
 use raktar_core::{
-    DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, ENVIRONMENT_SETTING_KIND, SettingsFileRejected,
-    trim_white_space, utf16_length,
+    DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, ENVIRONMENT_SETTING_KIND, LOCAL_AGENT_SETTINGS_KIND,
+    PROVIDER_RECORD_KIND, SettingsFileRejected, decode_local_agent_settings,
+    decode_stored_provider_record, is_valid_provider_id, trim_white_space, utf16_length,
 };
 use raktar_messages::{VALUE_VERSION, Value, read, record_field};
 use raktar_store::{Store, StoreError};
@@ -22,6 +23,8 @@ pub(crate) fn settings_file_value_results(
     if let Some(result) = display_name_value_result(store)? {
         results.push(result);
     }
+    results.extend(provider_record_value_results(store)?);
+    results.extend(local_agent_settings_value_results(store)?);
     Ok(results)
 }
 
@@ -38,6 +41,38 @@ fn display_name_value_result(
         return Ok(None);
     };
     Ok(Some(decode_display_name(&record_text).map(|_| ())))
+}
+
+fn provider_record_value_results(
+    store: &Store,
+) -> Result<Vec<Result<(), SettingsFileRejected>>, StoreError> {
+    let rows = store.read_model_rows(PROVIDER_RECORD_KIND)?;
+    let mut results = Vec::with_capacity(rows.len());
+    for row in rows {
+        let result = if !is_valid_provider_id(&row.key) {
+            Err(SettingsFileRejected)
+        } else {
+            decode_stored_provider_record(&row.record_text).map(|_| ())
+        };
+        results.push(result);
+    }
+    Ok(results)
+}
+
+fn local_agent_settings_value_results(
+    store: &Store,
+) -> Result<Vec<Result<(), SettingsFileRejected>>, StoreError> {
+    let rows = store.read_model_rows(LOCAL_AGENT_SETTINGS_KIND)?;
+    let mut results = Vec::with_capacity(rows.len());
+    for row in rows {
+        let result = if !is_valid_provider_id(&row.key) {
+            Err(SettingsFileRejected)
+        } else {
+            decode_local_agent_settings(&row.record_text).map(|_| ())
+        };
+        results.push(result);
+    }
+    Ok(results)
 }
 
 pub(crate) fn decode_display_name(record_text: &str) -> Result<String, SettingsFileRejected> {

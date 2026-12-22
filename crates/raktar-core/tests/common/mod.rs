@@ -42,8 +42,15 @@ pub fn choice(options: AgentModelOptions, current: Option<&str>) -> AgentModels 
 }
 
 pub fn success(version: &str, models: Option<AgentModels>) -> ProviderCheckResult {
+    success_with_optional_version(Some(version), models)
+}
+
+pub fn success_with_optional_version(
+    version: Option<&str>,
+    models: Option<AgentModels>,
+) -> ProviderCheckResult {
     ProviderCheckResult::CheckSuccess {
-        agent_version: version.to_string(),
+        agent_version: version.map(str::to_string),
         models,
     }
 }

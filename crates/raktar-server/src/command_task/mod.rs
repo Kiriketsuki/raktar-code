@@ -1,5 +1,6 @@
 mod commit;
 mod live;
+mod provider;
 mod system;
 mod task_loop;
 mod types;
@@ -7,7 +8,7 @@ mod types;
 pub use system::{CommandHandle, CommandSystem};
 pub use types::{
     CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, FollowUpOutcome, FollowUpResult, LiveEvent, Rejection,
+    CommandTaskError, FollowUpOutcome, FollowUpResult, LiveEvent, Rejection, SettingsSaveOutcome,
 };
 
 pub const COMMAND_INBOX_CAPACITY: usize = 64;

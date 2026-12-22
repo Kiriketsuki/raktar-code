@@ -1,6 +1,8 @@
 use raktar_messages::Event;
 
 use crate::DecisionState;
+use crate::local_agent_settings::LOCAL_AGENT_SETTINGS_SAVED_EVENT;
+use crate::provider::PROVIDER_RECORD_SAVED_EVENT;
 use crate::server_settings::DISPLAY_NAME_SET_EVENT;
 
 /// Spec 15 B172: every setting event starts with this prefix.
@@ -27,6 +29,8 @@ pub fn reject_settings_file(state: DecisionState) -> DecisionState {
     let mut next = state;
     next.settings_file_rejected = true;
     next.display_name = None;
+    next.local_agent_settings.clear();
+    next.provider_records.clear();
     next
 }
 
@@ -38,7 +42,10 @@ pub fn is_setting_event_type(event_type: &str) -> bool {
 /// Spec 15 B171 and B174: true when this version can apply the setting event type.
 /// Add each new settings event type here.
 pub fn is_known_setting_event_type(event_type: &str) -> bool {
-    matches!(event_type, DISPLAY_NAME_SET_EVENT)
+    matches!(
+        event_type,
+        DISPLAY_NAME_SET_EVENT | PROVIDER_RECORD_SAVED_EVENT | LOCAL_AGENT_SETTINGS_SAVED_EVENT
+    )
 }
 
 /// Replay hook for one stored event during start replay.

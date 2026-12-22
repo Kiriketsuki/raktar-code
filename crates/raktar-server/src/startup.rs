@@ -8,15 +8,18 @@ mod write_access;
 
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use raktar_launch::read_launch_message;
 use tokio::net::TcpListener;
 
+use crate::command_task::CommandSystem;
 use crate::error::EXIT_STARTUP_FAILURE;
 use crate::http::{HttpServer, HttpState};
 use crate::identity;
 use crate::lock::{self, LockError, StateHomeLock};
 use crate::logging::{self, COMPONENT};
+use crate::provider_ready::ReadyCheckHandle;
 use crate::runtime::RuntimeState;
 use crate::timestamp::SystemClock;
 
@@ -28,6 +31,8 @@ use state_open::open_state;
 use stop::wait_for_stop;
 
 pub(super) const UNKNOWN_IDENTITY: &str = "unknown";
+const READY_CHECK_START_WAIT: Duration = Duration::from_secs(2);
+const READY_CHECK_START_POLL: Duration = Duration::from_millis(5);
 
 pub fn run() -> ExitCode {
     if logging::init().is_err() {
@@ -100,6 +105,12 @@ async fn run_ready_server(
             }
         };
     http_state.mark_ready(command_system.handle());
+    let fresh_home = !has_stored_provider_rows(&command_system).await;
+    let ready_handle =
+        command_system.start_ready_check(crate::provider_ready::ReadyCheckConfig::default());
+    if fresh_home {
+        wait_for_first_check(&ready_handle).await;
+    }
     if let Err(code) = send_readiness(&config, &identity) {
         http_server.shutdown().await;
         command_system.shutdown().await;
@@ -123,6 +134,40 @@ async fn run_ready_server(
         http_server,
     )
     .await
+}
+
+async fn has_stored_provider_rows(command_system: &CommandSystem) -> bool {
+    let store = command_system.store_handle();
+    if store.settings_file_rejected() {
+        // The start check publishes no record while the file stays rejected.
+        return true;
+    }
+    let record = store
+        .read_model_row(
+            raktar_core::PROVIDER_RECORD_KIND,
+            raktar_core::LOCAL_PROVIDER_ID,
+        )
+        .await;
+    if matches!(record, Ok(Some(_))) {
+        return true;
+    }
+    let settings = store
+        .read_model_row(
+            raktar_core::LOCAL_AGENT_SETTINGS_KIND,
+            raktar_core::LOCAL_PROVIDER_ID,
+        )
+        .await;
+    matches!(settings, Ok(Some(_)))
+}
+
+async fn wait_for_first_check(handle: &ReadyCheckHandle) {
+    let deadline = tokio::time::Instant::now() + READY_CHECK_START_WAIT;
+    while handle.status().last_check_finished_ms.is_none() {
+        if tokio::time::Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(READY_CHECK_START_POLL).await;
+    }
 }
 
 fn spawn_http(

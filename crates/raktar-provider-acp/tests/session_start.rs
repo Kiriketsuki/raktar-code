@@ -109,6 +109,37 @@ fn open_session_returns_native_id_and_models() {
 }
 
 #[test]
+fn b15_wait_for_model_update_sees_an_update_before_subscription() {
+    let script = ScriptOptions {
+        post_new_session_config: flat_model_options(
+            "model-b",
+            &[("model-a", "Alpha"), ("model-b", "Beta")],
+        ),
+        ..ScriptOptions::default()
+    };
+    let folder = scripted_folder();
+    let (models, _log) = run_scripted_scenario(script, AcpOptions::default(), {
+        let folder = folder.clone();
+        async move |connection| {
+            let mut connection = connection.expect("connection");
+            let _initialize = connection.initialize().await.expect("initialize");
+            let session = connection
+                .open_session(&folder)
+                .await
+                .expect("open session");
+            let initial_count = session.models.models.len();
+            let models = connection
+                .wait_for_model_update(initial_count, Duration::from_secs(2))
+                .await;
+            connection.close().expect("close");
+            models
+        }
+    });
+    assert_eq!(models.models.len(), 2);
+    assert_eq!(models.current.as_deref(), Some("model-b"));
+}
+
+#[test]
 fn open_session_reads_grouped_model_options_in_order() {
     let script = ScriptOptions {
         config_options: grouped_model_options(

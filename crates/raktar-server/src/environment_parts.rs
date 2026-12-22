@@ -4,7 +4,11 @@ use raktar_core::binding_rules::{
     BINDING_RULE_KIND, BindingRule, EffectiveBindings, decode_saved_binding_rule,
     effective_bindings,
 };
-use raktar_core::{DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND};
+use raktar_core::{
+    DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID,
+    PROVIDER_RECORD_KIND, decode_local_agent_settings, decode_stored_provider_record,
+};
+use raktar_messages::{ProviderRecord, ProviderStatus, SignInStatus};
 use raktar_wire::SETTINGS_FILE_REJECTED;
 use serde::{Deserialize, Serialize};
 
@@ -232,18 +236,44 @@ fn log_binding_problems(effective: &EffectiveBindings) {
     }
 }
 
-/// Engine issue #94 replaces this stub body.
+/// Spec 02 B157: read every provider record in configured provider id order.
 pub async fn provider_records(
-    _store: &StoreHandle,
+    store: &StoreHandle,
 ) -> Result<Vec<ProviderRecordView>, EnvironmentPartsError> {
-    Ok(Vec::new())
+    if store.settings_file_rejected() {
+        return Ok(Vec::new());
+    }
+    let mut rows = store
+        .read_model_rows(PROVIDER_RECORD_KIND)
+        .await
+        .map_err(EnvironmentPartsError::Store)?;
+    rows.sort_by(|left, right| left.key.cmp(&right.key));
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        let record = decode_stored_provider_record(&row.record_text)
+            .map_err(|_| EnvironmentPartsError::Decode)?;
+        records.push(provider_record_view(row.key, record));
+    }
+    Ok(records)
 }
 
-/// Engine issue #94 replaces this stub body.
+/// Spec 02 B162 and B163: redact each sensitive environment value to its name.
 pub async fn local_agent_settings(
-    _store: &StoreHandle,
+    store: &StoreHandle,
 ) -> Result<Vec<LocalAgentSettingsView>, EnvironmentPartsError> {
-    Ok(Vec::new())
+    if store.settings_file_rejected() {
+        return Ok(Vec::new());
+    }
+    let row = store
+        .read_model_row(LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID)
+        .await
+        .map_err(EnvironmentPartsError::Store)?;
+    let Some(record_text) = row else {
+        return Ok(Vec::new());
+    };
+    let settings =
+        decode_local_agent_settings(&record_text).map_err(|_| EnvironmentPartsError::Decode)?;
+    Ok(vec![local_agent_settings_view(settings)])
 }
 
 /// Engine issue #94 agrees the stub. Engine issue #104 replaces this stub body.
@@ -251,4 +281,61 @@ pub async fn startup_report(
     _store: &StoreHandle,
 ) -> Result<Option<StartupReportView>, EnvironmentPartsError> {
     Ok(None)
+}
+
+fn provider_record_view(provider_id: String, record: ProviderRecord) -> ProviderRecordView {
+    ProviderRecordView {
+        provider_id,
+        status: provider_status_text(record.status).to_string(),
+        found: record.found,
+        version: record.version,
+        sign_in_status: sign_in_status_text(record.sign_in_status).to_string(),
+        message: record.message,
+        checked_at: record.checked_at,
+        models: record
+            .models
+            .into_iter()
+            .map(|entry| ProviderModelView {
+                id: entry.id,
+                name: entry.name,
+                default_flag: Some(entry.default_flag),
+            })
+            .collect(),
+    }
+}
+
+fn provider_status_text(status: ProviderStatus) -> &'static str {
+    match status {
+        ProviderStatus::Ready => "ready",
+        ProviderStatus::Warning => "warning",
+        ProviderStatus::Error => "error",
+        ProviderStatus::Disabled => "disabled",
+    }
+}
+
+fn sign_in_status_text(status: SignInStatus) -> &'static str {
+    match status {
+        SignInStatus::Unknown => "unknown",
+        SignInStatus::Unauthenticated => "unauthenticated",
+        SignInStatus::Authenticated => "authenticated",
+    }
+}
+
+fn local_agent_settings_view(
+    settings: raktar_messages::LocalAgentSettings,
+) -> LocalAgentSettingsView {
+    LocalAgentSettingsView {
+        provider_id: LOCAL_PROVIDER_ID.to_string(),
+        enabled: settings.enabled,
+        executable: settings.executable,
+        arguments: settings.arguments,
+        environment_variables: settings
+            .environment
+            .into_iter()
+            .map(|variable| LocalAgentVariableView {
+                name: variable.name,
+                value: (!variable.sensitive).then_some(variable.value),
+            })
+            .collect(),
+    }
 }

@@ -68,6 +68,21 @@ fn set_name(
     )
 }
 
+fn baseline_cursor(port: u16, session: &str) -> i64 {
+    // The server start commits provider ready records, so read its cursor first.
+    let response = send_command(
+        port,
+        session,
+        "cmd-baseline",
+        SERVER_SETTINGS_SAVE,
+        json!({}),
+    );
+    assert_eq!(response.status, 200);
+    response.json()["payload"]["cursor"]
+        .as_i64()
+        .expect("baseline cursor")
+}
+
 fn assert_error_tag(response: &common::http::Response, tag: &str) -> Value {
     let envelope = response.json();
     assert_eq!(envelope["version"], 1);
@@ -87,6 +102,7 @@ fn a3_set_display_name_reply_repeat_and_card_update() {
     let home = TempHome::new("command-a3");
     let (process, port, startup_token) = spawn_test_server(&home);
     let session = start_http_session(port, &startup_token);
+    let base = baseline_cursor(port, &session);
     let body = json!({"display_name": "  Work Desk  ", "future_field": true});
     let response = send_command(port, &session, "cmd-1", SERVER_SETTINGS_SAVE, body);
     assert_eq!(response.status, 200);
@@ -97,7 +113,7 @@ fn a3_set_display_name_reply_repeat_and_card_update() {
     assert_eq!(envelope["name"], SERVER_SETTINGS_SAVE);
     assert_eq!(
         envelope["payload"],
-        json!({"cursor": 1, "settings": {"display_name": "Work Desk"}})
+        json!({"cursor": base + 1, "settings": {"display_name": "Work Desk"}})
     );
     assert_eq!(card_display_name(port), "Work Desk");
 
@@ -110,7 +126,7 @@ fn a3_set_display_name_reply_repeat_and_card_update() {
     assert_eq!(second.status, 200);
     assert_eq!(
         second.json()["payload"],
-        json!({"cursor": 2, "settings": {"display_name": "Studio Desk"}})
+        json!({"cursor": base + 2, "settings": {"display_name": "Studio Desk"}})
     );
     assert_eq!(card_display_name(port), "Studio Desk");
     let _ = process.finish();
@@ -221,6 +237,7 @@ fn a22_omitted_display_name_keeps_saved_value_and_refused_changes_nothing() {
     let home = TempHome::new("command-a22-omit");
     let (process, port, startup_token) = spawn_test_server(&home);
     let session = start_http_session(port, &startup_token);
+    let base = baseline_cursor(port, &session);
     let saved = set_name(port, &session, "cmd-1", "  Work Desk  ");
     assert_eq!(saved.status, 200);
     let omitted = send_command(
@@ -233,7 +250,7 @@ fn a22_omitted_display_name_keeps_saved_value_and_refused_changes_nothing() {
     assert_eq!(omitted.status, 200);
     assert_eq!(
         omitted.json()["payload"],
-        json!({"cursor": 1, "settings": {"display_name": "Work Desk"}})
+        json!({"cursor": base + 1, "settings": {"display_name": "Work Desk"}})
     );
     let too_long = "a".repeat(raktar_core::DISPLAY_NAME_LIMIT + 1);
     let refused = send_command(
@@ -249,7 +266,7 @@ fn a22_omitted_display_name_keeps_saved_value_and_refused_changes_nothing() {
     assert_eq!(after.status, 200);
     assert_eq!(
         after.json()["payload"],
-        json!({"cursor": 1, "settings": {"display_name": "Work Desk"}})
+        json!({"cursor": base + 1, "settings": {"display_name": "Work Desk"}})
     );
     assert_eq!(card_display_name(port), "Work Desk");
     let _ = process.finish();
@@ -337,6 +354,7 @@ fn keyboard_binding_save_replace_over_the_commands_route() {
     let home = TempHome::new("command-keyboard-save");
     let (process, port, startup_token) = spawn_test_server(&home);
     let session = start_http_session(port, &startup_token);
+    let base = baseline_cursor(port, &session);
     let default = binding_rule(PRIMARY_CHORD);
     let secondary = binding_rule(SECONDARY_CHORD);
     let binding = binding_rule(OTHER_CHORD);
@@ -349,7 +367,7 @@ fn keyboard_binding_save_replace_over_the_commands_route() {
     );
     assert_binding_reply_ok(
         &response,
-        1,
+        base + 1,
         6,
         &[binding.clone(), secondary.clone()],
         std::slice::from_ref(&default),
@@ -364,7 +382,7 @@ fn keyboard_binding_save_replace_over_the_commands_route() {
     );
     assert_binding_reply_ok(
         &response,
-        2,
+        base + 2,
         6,
         &[replacement.clone(), secondary.clone()],
         &[binding, default.clone()],
@@ -377,6 +395,7 @@ fn keyboard_binding_reset_and_invalid_save_over_the_commands_route() {
     let home = TempHome::new("command-keyboard-reset");
     let (process, port, startup_token) = spawn_test_server(&home);
     let session = start_http_session(port, &startup_token);
+    let base = baseline_cursor(port, &session);
     let default = binding_rule(PRIMARY_CHORD);
     let secondary = binding_rule(SECONDARY_CHORD);
     let binding = binding_rule(OTHER_CHORD);
@@ -400,7 +419,7 @@ fn keyboard_binding_reset_and_invalid_save_over_the_commands_route() {
     );
     assert_binding_reply_ok(
         &response,
-        3,
+        base + 3,
         6,
         &[default.clone(), secondary],
         &[replacement],

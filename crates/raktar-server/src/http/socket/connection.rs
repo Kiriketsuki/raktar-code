@@ -1,8 +1,10 @@
-//! Socket connection task, inbound frame handling and session close checks.
+//! Socket connection task with concurrent read, write and session watch.
 
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
+use futures::stream::{SplitSink, SplitStream};
+use futures::{SinkExt, StreamExt};
 use raktar_wire::{
     Envelope, EnvelopeKind, ErrorPayload, ErrorTag, MAX_SOCKET_FRAME_BYTES, WireFailure,
     decode_socket,
@@ -20,8 +22,21 @@ const SESSION_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const UNSUPPORTED_KIND_MESSAGE: &str = "the socket frame kind is not supported";
 const BINARY_FRAME_MESSAGE: &str = "socket frames must be text";
 
+type SocketSender = SplitSink<WebSocket, Message>;
+type SocketReceiver = SplitStream<WebSocket>;
+
+enum SocketEnd {
+    Closed,
+    ProtocolError(ErrorPayload),
+}
+
+enum ReadStep {
+    Continue,
+    End(SocketEnd),
+}
+
 pub(super) async fn run_socket(
-    mut socket: WebSocket,
+    socket: WebSocket,
     state: HttpState,
     commands: CommandHandle,
     binding: SocketAccess,
@@ -39,19 +54,21 @@ pub(super) async fn run_socket(
         commands,
         events,
         control_rx,
-        outbound_tx,
+        outbound_tx.clone(),
     ));
     connection_loop(
-        &mut socket,
+        socket,
         &state,
         generation,
         &access,
         close,
         &control_tx,
+        &outbound_tx,
         outbound_rx,
     )
     .await;
     drop(control_tx);
+    drop(outbound_tx);
     state.sessions.release_socket(id).await;
     if stream_task.await.is_err() {
         tracing::warn!(
@@ -63,25 +80,77 @@ pub(super) async fn run_socket(
 }
 
 async fn connection_loop(
-    socket: &mut WebSocket,
+    socket: WebSocket,
     state: &HttpState,
     generation: u64,
     access: &SessionAccess,
-    mut close: oneshot::Receiver<()>,
+    close: oneshot::Receiver<()>,
     control: &mpsc::Sender<StreamCommand>,
-    mut outbound: mpsc::Receiver<Envelope>,
+    outbound: &mpsc::Sender<Envelope>,
+    outbound_rx: mpsc::Receiver<Envelope>,
 ) {
+    let (mut sender, mut receiver) = socket.split();
+    let end = tokio::select! {
+        end = read_loop(&mut receiver, access, control, outbound) => end,
+        _ = write_loop(&mut sender, outbound_rx) => SocketEnd::Closed,
+        _ = watch_loop(close, state, generation) => SocketEnd::Closed,
+    };
+    finish_socket(&mut sender, end).await;
+}
+
+async fn finish_socket(sender: &mut SocketSender, end: SocketEnd) {
+    if let SocketEnd::ProtocolError(payload) = end {
+        send_frame_error(sender, payload).await;
+    }
+}
+
+async fn read_loop(
+    receiver: &mut SocketReceiver,
+    access: &SessionAccess,
+    control: &mpsc::Sender<StreamCommand>,
+    outbound: &mpsc::Sender<Envelope>,
+) -> SocketEnd {
+    loop {
+        let Some(incoming) = receiver.next().await else {
+            return SocketEnd::Closed;
+        };
+        let message = match incoming {
+            Ok(message) => message,
+            Err(_) => {
+                tracing::debug!(
+                    component = COMPONENT,
+                    event = "socket_read_failed",
+                    message = "socket frame read failed"
+                );
+                return SocketEnd::Closed;
+            }
+        };
+        match handle_message(message, access, control, outbound).await {
+            ReadStep::Continue => {}
+            ReadStep::End(end) => return end,
+        }
+    }
+}
+
+async fn write_loop(sender: &mut SocketSender, mut outbound: mpsc::Receiver<Envelope>) {
+    while let Some(envelope) = outbound.recv().await {
+        if !send_envelope(sender, &envelope).await {
+            return;
+        }
+    }
+}
+
+async fn watch_loop(mut close: oneshot::Receiver<()>, state: &HttpState, generation: u64) {
     let mut ticker = tokio::time::interval(SESSION_CHECK_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        let keep_open = tokio::select! {
-            _ = &mut close => false,
-            _ = ticker.tick() => session_is_current(state, generation).await,
-            incoming = socket.recv() => handle_incoming(incoming, socket, access, control).await,
-            outgoing = outbound.recv() => send_outbound(socket, outgoing).await,
-        };
-        if !keep_open {
-            break;
+        tokio::select! {
+            _ = &mut close => return,
+            _ = ticker.tick() => {
+                if !session_is_current(state, generation).await {
+                    return;
+                }
+            }
         }
     }
 }
@@ -106,63 +175,42 @@ async fn session_is_current(state: &HttpState, generation: u64) -> bool {
     }
 }
 
-async fn handle_incoming(
-    incoming: Option<Result<Message, axum::Error>>,
-    socket: &mut WebSocket,
-    access: &SessionAccess,
-    control: &mpsc::Sender<StreamCommand>,
-) -> bool {
-    match incoming {
-        None => false,
-        Some(Ok(message)) => handle_message(message, socket, access, control).await,
-        Some(Err(_)) => {
-            tracing::debug!(
-                component = COMPONENT,
-                event = "socket_read_failed",
-                message = "socket frame read failed"
-            );
-            false
-        }
-    }
-}
-
 async fn handle_message(
     message: Message,
-    socket: &mut WebSocket,
     access: &SessionAccess,
     control: &mpsc::Sender<StreamCommand>,
-) -> bool {
+    outbound: &mpsc::Sender<Envelope>,
+) -> ReadStep {
     match message {
-        Message::Text(text) => handle_text(text.as_str(), socket, access, control).await,
+        Message::Text(text) => handle_text(text.as_str(), access, control, outbound).await,
         Message::Binary(bytes) => {
             let payload = if bytes.len() > MAX_SOCKET_FRAME_BYTES {
                 WireFailure::TooLarge.error_payload()
             } else {
                 ErrorPayload::new(ErrorTag::InvalidRequest, BINARY_FRAME_MESSAGE)
             };
-            send_frame_error(socket, payload).await;
-            false
+            ReadStep::End(SocketEnd::ProtocolError(payload))
         }
-        Message::Close(_) => false,
-        Message::Ping(_) | Message::Pong(_) => true,
+        Message::Close(_) => ReadStep::End(SocketEnd::Closed),
+        Message::Ping(_) | Message::Pong(_) => ReadStep::Continue,
     }
 }
 
 async fn handle_text(
     text: &str,
-    socket: &mut WebSocket,
     access: &SessionAccess,
     control: &mpsc::Sender<StreamCommand>,
-) -> bool {
+    outbound: &mpsc::Sender<Envelope>,
+) -> ReadStep {
     if text.len() > MAX_SOCKET_FRAME_BYTES {
-        send_frame_error(socket, WireFailure::TooLarge.error_payload()).await;
-        return false;
+        return ReadStep::End(SocketEnd::ProtocolError(
+            WireFailure::TooLarge.error_payload(),
+        ));
     }
     let envelope = match decode_socket(text.as_bytes()) {
         Ok(envelope) => envelope,
         Err(failure) => {
-            send_frame_error(socket, failure.error_payload()).await;
-            return false;
+            return ReadStep::End(SocketEnd::ProtocolError(failure.error_payload()));
         }
     };
     match envelope.kind {
@@ -170,7 +218,7 @@ async fn handle_text(
         EnvelopeKind::Unsubscribe => forward_unsubscribe(envelope, control).await,
         _ => {
             let payload = ErrorPayload::new(ErrorTag::InvalidRequest, UNSUPPORTED_KIND_MESSAGE);
-            send_error_direct(socket, envelope.id, &envelope.name, payload).await
+            send_outbound_error(outbound, envelope.id, &envelope.name, payload).await
         }
     }
 }
@@ -179,28 +227,63 @@ async fn forward_subscribe(
     envelope: Envelope,
     access: &SessionAccess,
     control: &mpsc::Sender<StreamCommand>,
-) -> bool {
+) -> ReadStep {
     let request = SubscribeRequest {
         id: envelope.id,
         name: envelope.name,
         payload: envelope.payload,
         access: access.clone(),
     };
-    control
+    let sent = control
         .send(StreamCommand::Subscribe(request))
         .await
-        .is_ok()
+        .is_ok();
+    if sent {
+        ReadStep::Continue
+    } else {
+        ReadStep::End(SocketEnd::Closed)
+    }
 }
 
-async fn forward_unsubscribe(envelope: Envelope, control: &mpsc::Sender<StreamCommand>) -> bool {
-    control
+async fn forward_unsubscribe(
+    envelope: Envelope,
+    control: &mpsc::Sender<StreamCommand>,
+) -> ReadStep {
+    let sent = control
         .send(StreamCommand::Unsubscribe { id: envelope.id })
         .await
-        .is_ok()
+        .is_ok();
+    if sent {
+        ReadStep::Continue
+    } else {
+        ReadStep::End(SocketEnd::Closed)
+    }
 }
 
-async fn send_frame_error(socket: &mut WebSocket, payload: ErrorPayload) {
-    if !send_error_direct(socket, None, SOCKET_NAME, payload).await {
+async fn send_outbound_error(
+    outbound: &mpsc::Sender<Envelope>,
+    id: Option<String>,
+    name: &str,
+    payload: ErrorPayload,
+) -> ReadStep {
+    let Some(frame) = frames::error_frame(id, name, &payload) else {
+        tracing::error!(
+            component = COMPONENT,
+            event = "socket_error_encode_failed",
+            error_tag = "internal-error",
+            message = "could not encode an error frame"
+        );
+        return ReadStep::End(SocketEnd::Closed);
+    };
+    if outbound.send(frame).await.is_ok() {
+        ReadStep::Continue
+    } else {
+        ReadStep::End(SocketEnd::Closed)
+    }
+}
+
+async fn send_frame_error(sender: &mut SocketSender, payload: ErrorPayload) {
+    if !send_error_direct(sender, None, SOCKET_NAME, payload).await {
         tracing::debug!(
             component = COMPONENT,
             event = "socket_error_frame_dropped",
@@ -210,7 +293,7 @@ async fn send_frame_error(socket: &mut WebSocket, payload: ErrorPayload) {
 }
 
 async fn send_error_direct(
-    socket: &mut WebSocket,
+    sender: &mut SocketSender,
     id: Option<String>,
     name: &str,
     payload: ErrorPayload,
@@ -224,12 +307,12 @@ async fn send_error_direct(
         );
         return false;
     };
-    send_envelope(socket, &frame).await
+    send_envelope(sender, &frame).await
 }
 
-async fn send_envelope(socket: &mut WebSocket, envelope: &Envelope) -> bool {
+async fn send_envelope(sender: &mut SocketSender, envelope: &Envelope) -> bool {
     match frames::encode_message(envelope) {
-        Ok(message) => match socket.send(message).await {
+        Ok(message) => match sender.send(message).await {
             Ok(()) => true,
             Err(_) => {
                 tracing::debug!(
@@ -250,11 +333,4 @@ async fn send_envelope(socket: &mut WebSocket, envelope: &Envelope) -> bool {
             false
         }
     }
-}
-
-async fn send_outbound(socket: &mut WebSocket, outgoing: Option<Envelope>) -> bool {
-    let Some(envelope) = outgoing else {
-        return false;
-    };
-    send_envelope(socket, &envelope).await
 }

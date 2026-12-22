@@ -1,9 +1,6 @@
-//! Model list values read from ACP session setup.
+//! Model list values read from bounded ACP session setup options.
 
-use agent_client_protocol::v1::schema::{
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect,
-    SessionConfigSelectOptions,
-};
+use crate::session::{ConfigOption, ConfigOptionKind, MODEL_CATEGORY};
 
 /// One model offered by the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,52 +21,38 @@ pub(crate) struct ModelRead {
     pub config_id: Option<String>,
 }
 
-pub(crate) fn read_models(options: Option<&[SessionConfigOption]>) -> ModelRead {
+pub(crate) fn read_models(options: Option<&[ConfigOption]>) -> ModelRead {
     let Some(options) = options else {
-        return ModelRead {
-            models: ModelList::default(),
-            config_id: None,
-        };
+        return empty_read();
     };
     for option in options {
-        if option.category != Some(SessionConfigOptionCategory::Model) {
+        if option.category.as_deref() != Some(MODEL_CATEGORY) {
             continue;
         }
-        let SessionConfigKind::Select(select) = &option.kind else {
+        let ConfigOptionKind::Select { current, choices } = &option.kind else {
             continue;
         };
+        let models = choices
+            .iter()
+            .map(|choice| Model {
+                id: choice.value.clone(),
+                name: choice.name.clone(),
+            })
+            .collect();
         return ModelRead {
-            models: model_list(select),
-            config_id: Some(option.id.to_string()),
+            models: ModelList {
+                models,
+                current: Some(current.clone()),
+            },
+            config_id: Some(option.id.clone()),
         };
     }
+    empty_read()
+}
+
+fn empty_read() -> ModelRead {
     ModelRead {
         models: ModelList::default(),
         config_id: None,
-    }
-}
-
-fn model_list(select: &SessionConfigSelect) -> ModelList {
-    ModelList {
-        models: select_models(&select.options),
-        current: Some(select.current_value.to_string()),
-    }
-}
-
-fn select_models(options: &SessionConfigSelectOptions) -> Vec<Model> {
-    match options {
-        SessionConfigSelectOptions::Ungrouped(options) => options.iter().map(model_from).collect(),
-        SessionConfigSelectOptions::Grouped(groups) => groups
-            .iter()
-            .flat_map(|group| group.options.iter().map(model_from))
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn model_from(option: &agent_client_protocol::v1::schema::SessionConfigSelectOption) -> Model {
-    Model {
-        id: option.value.to_string(),
-        name: option.name.clone(),
     }
 }

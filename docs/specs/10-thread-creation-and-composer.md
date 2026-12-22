@@ -92,7 +92,7 @@ It adds these local terms.
 - B21. The app clears the composer text after a send starts.
 - B22. While a thread has an in-flight run, send uses the steer choice through area 04. Area 04 B16 and B22 own the steer and queue fallback rules.
 - B23. Queued messages show above the composer with the queued count. Area 13 owns edit and remove of a queued message.
-- B24. Text over 120,000 characters shows a notice with the excess count and sends nothing. The app trims outer white space first and then counts UTF-16 code units. The excess count uses the same unit.
+- B24. Text over 120,000 characters shows a notice with the excess count and sends nothing. The app trims outer white space first and then counts UTF-16 code units. The excess count uses the same unit. The baseline counts the larger of two lengths. They are the trimmed text, and the trimmed text with each citation written out in full. Citations wait for `11-conversation-timeline.md`.
 - B25. When a send fails before server acceptance, an empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
 
 ### Stop

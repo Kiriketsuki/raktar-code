@@ -1,3 +1,7 @@
+/// Maximum length of a client supplied id in UTF-16 code units after the trim.
+/// Spec 02 B189.
+pub const ID_MAX_LENGTH: usize = 256;
+
 /// Trim the ECMAScript white space and line terminator set at both ends.
 pub fn trim_white_space(text: &str) -> &str {
     text.trim_matches(|character| {
@@ -26,6 +30,14 @@ pub fn trim_white_space(text: &str) -> &str {
 /// Count the UTF-16 code units of the text.
 pub fn utf16_length(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+/// Check one client supplied id against the limit after the trim.
+/// Spec 02 B189 and spec 07 B33.
+pub fn id_within_limit(id: &str) -> bool {
+    let trimmed = trim_white_space(id);
+    let units = utf16_length(trimmed);
+    (1..=ID_MAX_LENGTH).contains(&units)
 }
 
 /// Cut the text at a limit in UTF-16 code units.

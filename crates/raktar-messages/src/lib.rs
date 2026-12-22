@@ -49,6 +49,7 @@
 mod codec;
 mod local_agent;
 mod messages;
+mod project;
 mod provider;
 mod value;
 
@@ -58,6 +59,7 @@ pub use messages::{
     ActionRequest, ActionStatus, ActionTimes, CommandRecordResult, CommandStatus, CommitBatch,
     Event, MessageError, ReadModelChange, VALUE_VERSION, from_text, to_text,
 };
+pub use project::ProjectRecord;
 pub use provider::{
     ModelEntry, ProviderRecord, ProviderRecordChanged, ProviderStatus, SignInStatus,
 };

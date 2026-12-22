@@ -170,6 +170,8 @@ fn accepted_response(id: Option<String>, name: &str, reply: Reply, cursor: i64) 
             });
             respond::reply_response(id, name, payload)
         }
+        // Spec 07: the project create HTTP route arrives in its own issue.
+        Reply::ProjectCreated { .. } => respond::internal_error_response(id, name),
     }
 }
 

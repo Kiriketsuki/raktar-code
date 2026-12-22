@@ -24,6 +24,7 @@ mod logging;
 pub mod owner;
 pub mod profile;
 pub mod provider_ready;
+mod project_folder;
 pub mod runtime;
 mod settings_file;
 mod startup;

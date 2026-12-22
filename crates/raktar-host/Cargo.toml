@@ -1,0 +1,17 @@
+[package]
+name = "raktar-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.55.0", features = ["io-util", "process", "rt", "sync", "time"] }
+
+[dev-dependencies]
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

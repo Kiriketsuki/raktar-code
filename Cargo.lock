@@ -3994,6 +3994,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "raktar-host"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "raktar-launch"
 version = "0.1.0"
 dependencies = [

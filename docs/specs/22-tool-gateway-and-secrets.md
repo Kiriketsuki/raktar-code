@@ -52,7 +52,7 @@ Other areas own these parts:
 - Tool caller. Agent thread of this environment that calls a tool of the tool endpoint.
 - Agent. Provider worker process for the thread of the tool caller.
 - Server. One process for one environment. It owns the tool endpoint and the session tool credential records.
-- Orchestration core. Server part that runs the thread commands behind the thread tools.
+- Orchestration core. Server part that runs the thread commands behind the tools for threads.
 - Provider engine. Server part that injects the session tool credential into an agent. It belongs to `05-provider-engine.md`.
 - Tool helper process. Local process that an agent may start for a standard input and output entry. It belongs to `05-provider-engine.md`.
 - Person. User of the environment who reads thread state and answers approval requests.
@@ -75,12 +75,12 @@ It adds these local terms:
 ### Tool endpoint and transport
 
 - B1. The tool endpoint is at path `/mcp` on the HTTP listener of the server. It uses the Streamable HTTP transport of the Model Context Protocol. Docs: https://modelcontextprotocol.io/specification
-- B2. The endpoint takes HTTP POST for JSON-RPC messages, GET for a server stream and DELETE to end a protocol session. A request with a DELETE method needs a protocol session id.
-- B3. The endpoint speaks Model Context Protocol versions `2025-06-18` and `2026-07-28`.
-- B4. Version `2025-06-18` is stateful. A call to `initialize` without a session header returns HTTP 200 with a session id header. The reply body holds the negotiated version. Later calls carry the session id header and the version header.
+- B2. The endpoint takes HTTP POST for JSON-RPC messages and HTTP DELETE to end a protocol session. A DELETE request needs a protocol session id. GET and every other method get HTTP 405 with the header `Allow: POST, DELETE`.
+- B3. The endpoint speaks Model Context Protocol versions `2025-06-18` and `2026-07-28`. For each case that this spec does not name, the public text of the protocol version leads.
+- B4. Version `2025-06-18` is stateful. A call to `initialize` without an `Mcp-Session-Id` header returns HTTP 200 with an `Mcp-Session-Id` header and an `MCP-Protocol-Version` header. The reply body holds the negotiated version. Later calls carry the `Mcp-Session-Id` header and the `MCP-Protocol-Version` header.
 - B5. Version `2025-06-18` falls back to that version when `initialize` offers an unknown version. The reply names `2025-06-18`.
-- B6. Version `2026-07-28` is stateless. It uses no protocol session id and each request carries the version and method metadata of that protocol. A tool call also carries the tool name header. A `server/discover` call lists both supported versions.
-- B7. A protocol session has no idle time limit. It ends on DELETE, on server restart, or when the server drops the oldest idle session at its limit of 10,000 stored sessions.
+- B6. Version `2026-07-28` is stateless. It uses no `Mcp-Session-Id` header. A request carries the `MCP-Protocol-Version` and `Mcp-Method` headers. A request with a name or URI target also carries the `Mcp-Name` header. The `params._meta` object carries `io.modelcontextprotocol/protocolVersion`, `io.modelcontextprotocol/clientCapabilities` and `io.modelcontextprotocol/clientInfo`. A `server/discover` call lists both supported versions.
+- B7. A protocol session has no idle time limit. It ends on DELETE and on a server restart. When the server holds 10,000 sessions and a new one starts, it drops the session with the oldest last use. It never drops a session with a request in work, so the count can pass 10,000 for a time.
 - B8. Ending a protocol session does not revoke the session tool credential. The credential follows its own life in this spec.
 - B9. The server serves the endpoint on the bind host of the listener in Loopback mode and in Network mode. Area 01 owns the bind host. In Network mode a caller on another machine can reach the path.
 - B10. A request with an `Origin` header gets HTTP 403 with an empty body. The server checks this before the credential.
@@ -114,13 +114,13 @@ It adds these local terms:
 ### Tool list and access levels
 
 - B31. The tool list of this slice names exactly nine tools. The names are `show_projects`, `show_project`, `show_models`, `show_threads`, `show_thread`, `begin_thread`, `write_to_thread`, `wait_on_thread` and `halt_thread`.
-- B32. The tool list returns the input schema, hints and description of each tool of the list. It returns no tool outside this list. In the baseline the read hint of the tool that reads a thread is false. A read can mark the result of a child task as delivered. That part waits with child tasks.
-- B33. A tool has one Tool access level of `read` or `change`. Read tools are `show_projects`, `show_project`, `show_models`, `show_threads`, `show_thread` and `wait_on_thread`. Change tools are `begin_thread`, `write_to_thread` and `halt_thread`.
+- B32. The tool list returns the input schema, hints and description of each tool of the list. It returns no tool outside this list. The hint of `show_thread` says that it is no read-only tool, as in the baseline. A read there can mark the result of a child task as delivered. Child tasks wait, and the hint stays as it is.
+- B33. A tool has one Tool access level of `read` or `change`. Tools with the level `read` are `show_projects`, `show_project`, `show_models`, `show_threads`, `show_thread` and `wait_on_thread`. Tools with the level `change` are `begin_thread`, `write_to_thread` and `halt_thread`.
 - B34. The baseline has more access levels, for tools that wait. Each tool of this slice keeps the checks that it has in the baseline.
-- B35. A read tool needs a valid session tool credential and an existing caller thread. It does not need an active run on the caller thread. It keeps working after the run of the caller ends while its credential stays live.
-- B36. A change tool needs an active run on the thread of the tool caller. That run must use the configured provider of the session tool credential.
-- B37. A change tool with no active run on the configured provider of its credential fails with label `caller-inactive`. The message says only that the tool caller has no active run on its configured provider. It changes nothing.
-- B38. A call whose tool caller thread is missing or deleted fails with label `absent-thread`. It changes nothing.
+- B35. A tool with the level `read` needs a valid session tool credential. It needs no active run on the thread of the tool caller. It keeps working after the run of that thread ends, while its credential stays live.
+- B36. A tool with the level `change` needs an active run on the thread of the tool caller. That run must use the configured provider of the session tool credential.
+- B37. A tool with the level `change` with no active run on the configured provider of its credential fails with label `caller-inactive`. The message says only that the tool caller has no active run on its configured provider. It changes nothing.
+- B38. `show_projects`, `show_project` and each tool with the level `change` fail with label `absent-thread` when the thread of the tool caller is missing or deleted. They change nothing. The other tools make no such check, as in the baseline.
 - B39. No tool of this slice takes an environment target field or reaches another environment. Environment targeting waits for a later part of this area.
 
 ### Permission limit
@@ -139,7 +139,7 @@ It adds these local terms:
 ### Tool project results
 
 - B50. `show_projects` lists active projects in pages. The list leaves out deleted projects. The order is oldest `created_at` first, then `project_id` ascending.
-- B51. `show_projects` returns entry fields of the Project record under `03-durable-state.md` and `07-projects-workspaces.md`. The fields are `project_id`, `title`, `workspace_root`, `created_at` and `updated_at`.
+- B51. `show_projects` returns entry fields of the Project record under `03-durable-state.md` and `07-projects-workspaces.md`. The fields are `project_id`, `title`, `workspace_root`, `created_at` and `updated_at`. A listed project is never deleted, so the entry holds no deletion time.
 - B52. `show_project` returns the Project entry of one project. An unknown or deleted project fails with label `invalid-call` and changes nothing.
 
 ### Tool model results
@@ -210,13 +210,13 @@ It adds these local terms:
 ### Wait for a thread
 
 - B106. `wait_on_thread` takes a thread id, an optional run id and an optional `wait_limit_ms`. The default `wait_limit_ms` is 30,000. The shortest is 1. The longest is 45,000. Another value fails with label `invalid-call` and changes nothing.
-- B107. Without a run id, `wait_on_thread` picks the newest run of the thread that is not a held queued run. With no such run it returns at once with `run_id` null, `status` `idle` and `timed_out` false. When a wait with no run id picks a cancelled run and an earlier unheld run exists, it moves to that earlier run. The reply names that earlier run.
+- B107. Without a run id, `wait_on_thread` picks the newest run of the thread. It skips a queued run that Stop holds. It also skips a run that someone cancelled before its start while an earlier run was at work. With no run left, it returns at once with `run_id` null, `status` `idle` and `timed_out` false. When someone cancels the picked run in this way during the wait, the wait moves to the newest run that remains. The reply names that run.
 - B108. A named run id that does not exist on the thread fails with label `absent-run` and changes nothing.
 - B109. A wait ends when the chosen run reaches `completed`, `failed`, `interrupted` or `cancelled`. It returns immediately when the run already has one of those statuses.
-- B110. A wait ends at the time limit. It returns `timed_out` true and the run status at that time. The wait does not stop the run or change the thread.
+- B110. At the time limit, the server reads the run once more. When the run has ended by then, the reply has `timed_out` false and that status. Otherwise the reply has `timed_out` true and the run status at that time. The wait does not stop the run and does not change the thread.
 - B111. A pending question or approval request does not end a wait for a tool caller. The wait continues until the run ends or the time is over. The baseline also tells an outside client which questions are pending. That client type waits for a later part of this area. The tool caller sees the pending request in `needs_answer` of `show_threads` and in `requests_pending` of `show_thread`. A person answers it.
 - B112. The reply of `wait_on_thread` has `thread_id`, `run_id`, `status` and `timed_out`. `status` is `idle` or a run status value of `13-thread-operations-and-status.md`.
-- B113. The wait has no effect on the target thread. The server stops waiting when the connection of the request closes or the caller thread stops. It sends no reply in that case. The target run continues.
+- B113. The wait has no effect on the target thread. When the connection of the request closes, the server stops waiting and sends no reply. The target run continues. A stop of the tool caller ends the wait only when it closes this connection.
 - B114. When the target thread reaches the deleted state during a wait, the wait fails with label `absent-thread`. It changes nothing.
 
 ### Result and failure forms
@@ -224,13 +224,13 @@ It adds these local terms:
 - B115. A successful tool call returns a Model Context Protocol call result with `isError` false. The field `structuredContent` holds the reply object. The field `content` holds one text block with the same object as JSON text.
 - B116. A tool failure returns a call result with `isError` true and no `structuredContent`. Its one text block holds JSON text with `code` and `message`. `code` is one of the failure labels of this spec. `message` is safe text.
 - B117. A protocol failure returns a JSON-RPC error object with `code`, `message` and optional `data`. It is not a call result with `isError` true.
-- B118. Malformed JSON gets the protocol parse code. A schema violation gets JSON-RPC code -32602. A schema violation is an unknown method, an unknown argument or a missing required field. It is also a wrong field type, a bad enum value, a non-positive count or a text over its declared limit. No tool runs and nothing changes.
+- B118. Malformed JSON gets the protocol parse code. A schema violation gets JSON-RPC code -32602. A schema violation is an unknown argument or a missing required field. It is also a wrong field type, a bad enum value, a non-positive count or a text over its declared limit. No tool runs and nothing changes. An unknown method gets JSON-RPC code -32601. Version `2026-07-28` also gives it HTTP 404.
 - B119. A call to a tool name that is not in the tool list returns a protocol failure with JSON-RPC code -32602. The message says that the tool was not found.
 - B120. The failure labels of this spec are `invalid-call`, `caller-inactive`, `permission-above-limit`, `work-style-above-limit`, `absent-thread`, `absent-run`, `provider-not-usable`, `model-not-offered`, `cannot-steer`, `repeat-conflict` and `endpoint-fault`.
 - B121. The message of a protocol failure that names an unknown argument lists the accepted arguments. A validation message names the condition that failed.
-- B122. The message of `invalid-call` names the invalid field or value rule and tells how to correct it. The message of `model-not-offered` names the provider and lists up to 8 offered model ids, with the count of more when there are more. The message of `provider-not-usable` names the configured provider and the reason.
-- B123. The message of `permission-above-limit`, `work-style-above-limit` or `cannot-steer` states the next step where one exists. A mode refusal says to pick a narrower mode or ask the user. A steer refusal says to use `automatic` or `queue`. A `repeat-conflict` message says to use the original target or a new repeat id.
-- B124. A `endpoint-fault` holds safe text only. It holds no internal path, stack, provider output or credential.
+- B122. The message of `invalid-call` names the field and the rule that it breaks. For an unknown project it says that the project was not found. The message of `model-not-offered` names the configured provider and up to 8 model ids that it offers. The message of `provider-not-usable` names the configured provider and the reason.
+- B123. The message of a mode refusal, of `cannot-steer` and of `repeat-conflict` also names the next step that the tool caller can take. The words of each message are a build choice. The next step is a rule of Raktar Code, not baseline behaviour. In the baseline, some of these messages name no next step.
+- B124. `endpoint-fault` also covers an unexpected fault inside the server, and it has the form of every other tool failure. In the baseline, such a fault gives a fixed text with no label. The label is a rule of Raktar Code, not baseline behaviour. The message holds safe text only. It holds no internal path, no stack, no provider output and no credential.
 
 ### Limits of the endpoint
 
@@ -255,7 +255,8 @@ Protocol sessions under version `2025-06-18`:
 Transitions:
 
 - New to Active on a successful `initialize` call.
-- Active to Ended on DELETE, on server restart, or on eviction of the oldest idle session at the server limit of 10,000 stored sessions.
+- Active to Ended on DELETE and on server restart.
+- When the server holds 10,000 sessions and a new one starts, it drops the session with the oldest last use. It never drops a session with a request in work, so the count can pass 10,000 for a time.
 - Active stays Active with no idle time limit while the server runs.
 
 Version `2026-07-28` has no protocol session state.
@@ -294,6 +295,23 @@ Fields are internal and not visible to a client.
 - Last live mark: two timestamps, required. Wall time and monotonic time of the latest renewing use.
 - Plain secret: secret text, held in memory only. It is not stored in the record. It appears only in the injection entry of `05-provider-engine.md` or in the environment of the tool helper process.
 
+### Protocol rejections
+
+| Case | HTTP status | JSON-RPC code |
+|:---|:---|:---|
+| `Accept` header does not list both `application/json` and `text/event-stream` | 406 | -32600 |
+| `Content-Type` is missing or is not `application/json` | 415 | -32600 |
+| Malformed JSON body with valid media headers and no session error | 200 | -32700 |
+| Stateful POST without `Mcp-Session-Id` and not `initialize` | 400 | -32600 |
+| DELETE without `Mcp-Session-Id` | 400 | None, empty body |
+| Unknown or ended `Mcp-Session-Id` | 404 | -32600 |
+| `MCP-Protocol-Version` is a version that the endpoint does not speak | 400 | -32022 |
+| A header does not match the body or the request metadata | 400 | -32020 |
+| Required request metadata is missing on a method that the version defines | 400 | -32602 |
+| Unknown method on `2025-06-18` | 200 | -32601 |
+| Unknown method on `2026-07-28` | 404 | -32601 |
+| `GET` or another unsupported method, with empty body and `Allow: POST, DELETE` | 405 | None |
+
 ### Tool display table
 
 Each tool has one display label and the same tool endpoint icon for its timeline item. The icon is the tool endpoint mark.
@@ -304,7 +322,7 @@ Each tool has one display label and the same tool endpoint icon for its timeline
 | `show_project` | Read one project | `read` | Read project | true | false | false | true |
 | `show_models` | List providers, models and modes | `read` | List providers and models | true | false | true | true |
 | `show_threads` | List threads | `read` | List threads | true | false | true | true |
-| `show_thread` | Read one thread timeline | `read` | Read thread | true | false | true | true |
+| `show_thread` | Read one thread timeline | `read` | Read thread | false | false | true | true |
 | `begin_thread` | Create a thread | `change` | Create thread | false | true | false | true |
 | `write_to_thread` | Send to a thread | `change` | Send to thread | false | true | false | true |
 | `wait_on_thread` | Wait for a thread run | `read` | Wait for thread | true | false | true | true |
@@ -352,7 +370,7 @@ All fields are visible. A field that breaks its declared rule fails as a protoco
 `begin_thread`:
 
 - `project_id`: text, optional. Default is the project of the thread of the tool caller. Nonblank after trim.
-- `title`: text, required. Trimmed at both ends with white space. Nonblank after trim. At most 512 UTF-16 code units.
+- `title`: text, required. Trimmed at both ends with white space. Nonblank after trim.
 - `permission_mode`: text, optional. One permission mode of area 04. Default is the mode of the thread of the tool caller.
 - `work_style`: text, optional. One work style of area 04. Default is the work style of the thread of the tool caller.
 - `provider`: text, optional. Nonblank after trim. It counts together with `model` or not at all.
@@ -522,8 +540,7 @@ Tool failure payload.
 ### Performance limits
 
 - History reads: at most 2 calls of `show_threads` or `show_thread` run at the same time in the whole server. This is a limit of the server.
-- Thread reply size: at most 30,000 UTF-8 bytes of JSON for one thread list reply or one thread read reply. This is a limit of one call.
-- Read item budget floor: at least 15,000 bytes of JSON for the items of one thread read reply. This is a limit of one call.
+- Thread reply size: a list stops adding rows at 30,000 UTF-8 bytes of JSON, and it always returns the first row. The items of one read reply get 30,000 bytes minus the rest of the reply, and at least 15,000 bytes. So one reply can be larger than 30,000 bytes.
 - Wait time: default 30,000 milliseconds, shortest 1 millisecond and longest 45,000 milliseconds for one `wait_on_thread` call. This is a limit of one call.
 
 ## Messages and protocols
@@ -542,9 +559,9 @@ Model Context Protocol exchanges:
 
 Internal exchanges:
 
-- Create thread from a tool caller: tool endpoint to orchestration core. Content: the fields of `begin_thread` and the caller thread and configured provider. Reply: the thread created reply or a failure. Follow `04-orchestration-core.md`.
-- Send message from a tool caller: tool endpoint to orchestration core. Content: the fields of `write_to_thread` and the caller thread and configured provider. Reply: the message sent reply or a failure. Follow `04-orchestration-core.md`.
-- Stop thread from a tool caller: tool endpoint to orchestration core. Content: the fields of `halt_thread` and the caller thread and configured provider. Reply: the thread stopped reply or a failure. Follow `04-orchestration-core.md`.
+- Create thread from a tool caller: tool endpoint to orchestration core. Content: the fields of `begin_thread` and the thread of the tool caller and configured provider. Reply: the thread created reply or a failure. Follow `04-orchestration-core.md`.
+- Send message from a tool caller: tool endpoint to orchestration core. Content: the fields of `write_to_thread` and the thread of the tool caller and configured provider. Reply: the message sent reply or a failure. Follow `04-orchestration-core.md`.
+- Stop thread from a tool caller: tool endpoint to orchestration core. Content: the fields of `halt_thread` and the thread of the tool caller and configured provider. Reply: the thread stopped reply or a failure. Follow `04-orchestration-core.md`.
 - Thread read: tool endpoint to the projections of `03-durable-state.md` and the services of `04-orchestration-core.md`, `07-projects-workspaces.md` and `13-thread-operations-and-status.md`. Content: the filter or target of the tool. Reply: the records of the reply.
 - Credential issue and revoke: provider engine to the credential records of this area. Follow `05-provider-engine.md`.
 - The transport of each internal exchange between two parts of Raktar Code is a build choice of Raktar Code. Its content and reply follow this spec.
@@ -556,15 +573,15 @@ Internal exchanges:
 - E3. A call carries the token of a local desktop session or a remote session. It gets the HTTP 401 reply of B14. No tool runs.
 - E4. A wire protocol call of area 02 carries a session tool credential. Area 02 refuses it as a bad access session token. No wire call runs.
 - E5. A request carries an `Origin` header. It gets HTTP 403 with an empty body before the credential check.
-- E6. A request has malformed JSON, an unknown method, a bad version header or an unknown protocol session id. It gets the protocol failure of the Model Context Protocol. No tool runs.
+- E6. A request matches a case of the Protocol rejections table. It gets the HTTP status and JSON-RPC code of that row. No tool runs.
 - E7. A second machine reaches the endpoint in Network mode without a session tool credential. It gets the HTTP 401 reply of B13. The server issues no credential to another machine in this slice.
-- E8. A call uses a protocol session id after DELETE, after restart or after eviction. It gets the protocol failure for an unknown session. The client starts a new session with `initialize`.
+- E8. A call uses a protocol session id that falls in the unknown or ended session row of the Protocol rejections table. The client starts a new session with `initialize`.
 - E9. A caller ends a protocol session with DELETE. The credential stays live under B8.
 - E10. A credential has no renewing use for 24 hours. Its next request gets the HTTP 401 reply of B14. It stays expired. The next turn of its thread gets a new credential under `05-provider-engine.md`.
 - E11. The provider engine revokes a credential or the server restarts. Its next request gets the HTTP 401 reply of B14.
 - E12. A call names a tool outside the nine tools, or a tool hidden from this caller. It gets a protocol failure with code -32602 and a message that the tool was not found.
 - E13. Input violates its declared schema. This covers an unknown argument, a missing required field, a wrong type, a bad enum and a non-positive count. It also covers a required text that is blank after trim and text over a declared limit. It gets a protocol failure with code -32602. No tool runs.
-- E14. A repeat id is blank after trim or over 256 UTF-16 code units. It fails schema validation under E13 and changes nothing.
+- E14. A repeat id is blank after trim or over 256 UTF-16 code units. It fails schema validation under E13 and changes nothing. A repeat id with half of a surrogate pair fails in the same way.
 - E15. `begin_thread` names an unknown or deleted project. It fails with `invalid-call` and creates nothing.
 - E16. `begin_thread` names only a configured provider or only a model. It fails with `invalid-call` and creates nothing.
 - E17. `begin_thread` names a model outside the model list of the chosen configured provider or in another letter case. It fails with `model-not-offered` and creates nothing.
@@ -580,16 +597,16 @@ Internal exchanges:
 - E27. `halt_thread` names an unknown or deleted thread. It fails with `absent-thread` and changes nothing.
 - E28. `halt_thread` finds no run in flight. It succeeds with `status` `none` and `run_id` null. No run status changes.
 - E29. A repeat of `halt_thread` names another target thread. It fails with `repeat-conflict` and changes nothing.
-- E30. A change tool call has no active run on the configured provider of its credential. It fails with `caller-inactive` and changes nothing.
-- E31. A change tool call names a target thread with wider permission mode or work style. It fails with the label of B45 and changes nothing.
+- E30. A call of a tool with the level `change` has no active run on the configured provider of its credential. It fails with `caller-inactive` and changes nothing.
+- E31. A call of a tool with the level `change` names a target thread with wider permission mode or work style. It fails with the label of B45 and changes nothing.
 - E32. A person raises the target modes between the check and commit of B46. The call fails with the label of B45 at commit and changes nothing. The server stores no rejection, so a later try checks again.
-- E33. A change tool call has a missing or deleted caller thread. It fails with `absent-thread` and changes nothing.
+- E33. A tool of B38 finds the thread of the tool caller missing or deleted. It fails with `absent-thread` and changes nothing.
 - E34. `wait_on_thread` timeout is below 1 or above 45,000. It fails with `invalid-call` and changes nothing.
 - E35. `wait_on_thread` names a run id not on the thread. It fails with `absent-run` and changes nothing.
 - E36. `wait_on_thread` finds no run. It returns at once with `run_id` null, `status` `idle` and `timed_out` false.
-- E37. `wait_on_thread` reaches its time limit. It returns `timed_out` true and the current run status. The run continues.
+- E37. The wait reaches its time limit. The reply has `timed_out` false and the end status when the run ended. Otherwise it has `timed_out` true and the run status at that time. The run continues.
 - E38. The target thread reaches the deleted state during a wait. The wait fails with `absent-thread` and changes nothing.
-- E39. The caller connection closes or the caller thread stops during a wait. The server stops waiting and sends no reply. The target run continues.
+- E39. The connection of the request closes during a wait. The server stops waiting and sends no reply. The target run continues.
 - E40. `show_project` names an unknown or deleted project. It fails with `invalid-call`.
 - E41. `show_threads` names an unknown or deleted project. It fails with `invalid-call`.
 - E42. `show_threads` returns a page limited by its byte budget. The `next_cursor` points to the first thread left out. A later call continues from there.
@@ -604,12 +621,12 @@ Internal exchanges:
 
 ## Acceptance criteria
 
-- A1. (B1, B2, B3, B4, B5, B10, B11, E5, E8) Check path, methods, versions, stateful start, fallback, Origin and notification.
+- A1. (B1, B2, B3, B4, B5, B10, B11, E5, E8) Check path, POST, DELETE, 405 Allow, versions, stateful start, fallback, Origin and notification.
 - A2. (B6, B7, B8, B9, E6, E7, E9) Check stateless headers, discovery, session life, DELETE, restart, eviction and Network mode.
 - A3. (B12, B13, B14, B15, B16, B17, B18, E1, E2, E3) Check bearer rules, 401 status, headers, body, no secret echo and cross tokens.
 - A4. (B19, B20, B21, B22, B23, B24, B25, B26, E4, E10) Check record, digest, secret hiding, binding, idle 24 hours, clock rule and expiry.
 - A5. (B27, B28, B29, B30, E11) Check revoke cases, one credential per thread, restart discard and rejection after end.
-- A6. (B31, B32, B33, B34, B35, B36, B37, B38, B39, E12) Check tool list, levels, read without run, change needs run and missing caller.
+- A6. (B31, B32, B33, B34, B35, B36, B37, B38, B39, E12) Check tool list, hints, levels, read without run, change needs run and missing caller.
 - A7. (B40, B41, B42, B43, B44, B45, B47, B48, B49, E30) Check limit order, defaults, refusals, messages, no approval request and read without limit.
 - A8. (B46, E31, E32) Check limit before command and at commit, target raise, refusal and no stored rejection.
 - A9. (B50, B51, B52, B70, E40) Check project page, record fields, deleted exclusion, unknown project and entry fields.
@@ -624,7 +641,7 @@ Internal exchanges:
 - A18. (B100, B101, B102, B103, B104, B105, E27, E28, E29, E33) Check stop form, states, marks, repeat and missing caller.
 - A19. (B106, B107, B108, B109, B110, E34, E35, E36) Check timeout range, run choice, idle reply, terminal ends, timeout and missing run.
 - A20. (B111, B112, B113, B114, E37, E38, E39) Check pending request, reply fields, timeout state, connection loss and deleted thread.
-- A21. (B116, B117, B118, B119, B120, B121, B122, B123, B124, E13) Check failure forms, schema errors, unknown tool, labels, messages and safe server error.
+- A21. (B116, B117, B118, B119, B120, B121, B122, B123, B124, E13) Check failure forms, schema errors, unknown tool, labels, messages and unexpected endpoint fault.
 - A22. (B125, B126, B127, E14, E49, E50) Check history concurrency, reply bytes, wait limits, repeat id, queued history calls and closed tools.
 - A23. (B128, B129, B130, B131) Check credential warning, trace span, stop failure warning and no secret in logs.
 

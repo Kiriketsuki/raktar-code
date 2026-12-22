@@ -33,6 +33,7 @@ Waiting after Slice 1:
 - Environment list, exposure and invitations: `18-environments-and-access.md`. Version data: `01-environment-runtime.md` and `02-wire-protocol.md`.
 - Other subscriptions: settings and providers (`05-provider-engine.md`, `15-settings-and-preferences.md`). Clones (`07-projects-workspaces.md`). Repository and worktrees (`19-git-and-checkpoints.md`). Terminals and previews (`17-terminals-and-previews.md`). Pull requests (`20-pull-requests-and-issues.md`). Workflows and attention queues (`23-scheduling-and-workflows.md`). Resource data (`25-observability-and-policy.md`).
 - Other local interface state: this area and feature areas. Windows and navigation: `08-desktop-shell-and-frame.md`. Search history: `09-sidebar-and-threads.md`. Parked prompt and composer extras: `10-thread-creation-and-composer.md`. Settings and themes: `15-settings-and-preferences.md`. Work panel: `16-work-panel-and-files.md`. Terminals and previews: `17-terminals-and-previews.md`. Closed views and popouts: this area after Slice 1.
+- The thread update channel of a running local thread that no view shows: this area after Slice 2. The baseline app keeps it open, so that a switch to the thread is instant.
 
 Out of scope for this area:
 
@@ -247,7 +248,7 @@ Saved local interface state:
 - B132. The app blocks send whenever the environment of the thread is not Connected, even before the banner shows. When the person tries to send, the app shows a notice that the message was not sent.
 - B133. A working thread in an away environment shows connection status instead of work status.
 - B134. A thread is at work while it has an in-flight run or a queued run.
-- B135. The thread row shows Connecting, Reconnecting or Offline. Offline covers Failed, Not connected and an off environment entry.
+- B135. The thread row shows Connecting, Reconnecting or Offline. Offline covers the Failed state. An off entry has no rows in the sidebar, as in `09-sidebar-and-threads.md`.
 - B136. A pending approval mark stays before the connection status.
 - B137. Other thread rows keep their work status, time or unread label. Connected environment rows keep work status.
 - B138. The local connection does not depend on the store of environment entries. When the app cannot read the store file, the local connection still opens and the app shows a notice. This is a rule of Raktar Code, not baseline behaviour. In the baseline, no connection opens and the person sees no error.

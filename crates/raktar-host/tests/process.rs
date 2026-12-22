@@ -96,6 +96,7 @@ fn start_request(
         program: command.program,
         arguments: command.arguments,
         environment,
+        remove_environment: vec!["RAKTAR_HOST_REMOVED".to_string()],
         working_folder: working_folder.to_string_lossy().into_owned(),
     })
 }
@@ -194,14 +195,20 @@ async fn process_spawns_with_environment_folder_arguments_and_exit_code() {
     let folder = std::env::current_dir().expect("current dir");
     let mut host = spawn_host(host_config(TEST_WAIT_TIMEOUT_MS));
     let script = if cfg!(windows) {
-        r"echo %RAKTAR_HOST_TEST_VALUE% & cd & exit /b 7"
+        r"echo %RAKTAR_HOST_TEST_VALUE% & echo [%RAKTAR_HOST_REMOVED%] & cd & exit /b 7"
     } else {
-        r#"printf '%s\n' "$RAKTAR_HOST_TEST_VALUE"; pwd; exit 7"#
+        r#"printf '%s\n' "$RAKTAR_HOST_TEST_VALUE"; printf '[%s]\n' "$RAKTAR_HOST_REMOVED"; pwd; exit 7"#
     };
-    let environment = vec![EnvironmentVariable {
-        name: "RAKTAR_HOST_TEST_VALUE".to_string(),
-        value: "hello-env".to_string(),
-    }];
+    let environment = vec![
+        EnvironmentVariable {
+            name: "RAKTAR_HOST_TEST_VALUE".to_string(),
+            value: "hello-env".to_string(),
+        },
+        EnvironmentVariable {
+            name: "RAKTAR_HOST_REMOVED".to_string(),
+            value: "secret-value".to_string(),
+        },
+    ];
     let process_id = started(
         &host.handle,
         start_request(shell(script), &folder, environment),
@@ -213,6 +220,7 @@ async fn process_spawns_with_environment_folder_arguments_and_exit_code() {
     assert_eq!(exit, Some(Some(7)));
     let text = String::from_utf8_lossy(&stdout);
     assert!(text.contains("hello-env"), "{text}");
+    assert!(!text.contains("secret-value"), "{text}");
     let folder_name = folder
         .file_name()
         .expect("folder name")
@@ -428,6 +436,7 @@ async fn a3_start_accepts_absolute_program_and_working_folder_only() {
             program: relative_program.to_string(),
             arguments: arguments.clone(),
             environment: Vec::new(),
+            remove_environment: Vec::new(),
             working_folder: folder.to_string_lossy().into_owned(),
         }),
     )
@@ -442,6 +451,7 @@ async fn a3_start_accepts_absolute_program_and_working_folder_only() {
             program: absolute_program,
             arguments,
             environment: Vec::new(),
+            remove_environment: Vec::new(),
             working_folder: "relative-folder".to_string(),
         }),
     )
@@ -467,6 +477,7 @@ async fn a3_start_refuses_windows_batch_files() {
                 program: path.to_string_lossy().into_owned(),
                 arguments: Vec::new(),
                 environment: Vec::new(),
+                remove_environment: Vec::new(),
                 working_folder: folder.to_string_lossy().into_owned(),
             }),
         )

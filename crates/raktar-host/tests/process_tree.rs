@@ -49,6 +49,7 @@ fn start_request(
         program: command.program,
         arguments: command.arguments,
         environment,
+        remove_environment: Vec::new(),
         working_folder: working_folder.to_string_lossy().into_owned(),
     })
 }

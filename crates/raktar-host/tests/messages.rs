@@ -1,8 +1,9 @@
 use std::fmt::Debug;
 
 use raktar_host::{
-    DEFAULT_STOP_GRACE_MS, EnvironmentVariable, HostCall, HostError, HostErrorTag as Tag,
-    HostEvent, HostReply, OutputStream, ProcessId, StartProcess,
+    ChangedFile, DEFAULT_STOP_GRACE_MS, EnvironmentVariable, FileChange, FileChangeKind, FileDiff,
+    FileDiffRequest, HostCall, HostError, HostErrorTag as Tag, HostEvent, HostReply, OutputStream,
+    ProcessId, RepositoryState, RepositoryStateRequest, StartProcess,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -33,6 +34,7 @@ fn check_calls() {
                 name: "PATH".to_string(),
                 value: "/bin".to_string(),
             }],
+            remove_environment: vec!["GIT_DIR".to_string()],
             working_folder: "/work".to_string(),
         }),
         HostCall::WriteInput {
@@ -45,6 +47,21 @@ fn check_calls() {
             grace_ms: DEFAULT_STOP_GRACE_MS,
         },
         HostCall::WaitForExit { process_id },
+        HostCall::ReadRepositoryState(RepositoryStateRequest {
+            folder: "/work".to_string(),
+        }),
+        HostCall::ReadFileDiff(FileDiffRequest {
+            folder: "/work".to_string(),
+            file_path: "src/main.rs".to_string(),
+            previous_path: Some("src/old.rs".to_string()),
+            ignore_white_space: true,
+        }),
+        HostCall::ReadFileDiff(FileDiffRequest {
+            folder: "/work".to_string(),
+            file_path: "src/main.rs".to_string(),
+            previous_path: None,
+            ignore_white_space: false,
+        }),
     ];
     for call in &calls {
         assert_round_trip(call);
@@ -62,6 +79,34 @@ fn check_replies() {
         HostReply::ProcessExited { exit_code: None },
         HostReply::Error {
             error: HostError::new(Tag::ProcessWaitTimeout),
+        },
+        HostReply::RepositoryState {
+            state: RepositoryState {
+                is_repository: true,
+                repository_root: Some("/work".to_string()),
+                branch_name: Some("main".to_string()),
+                has_working_tree_changes: true,
+                changed_files: vec![ChangedFile {
+                    path: "src/main.rs".to_string(),
+                    added_lines: 3,
+                    removed_lines: 1,
+                }],
+                added_lines: 3,
+                removed_lines: 1,
+            },
+        },
+        HostReply::FileDiff {
+            diff: FileDiff {
+                file_change: Some(FileChange {
+                    path: "src/new.rs".to_string(),
+                    previous_path: Some("src/old.rs".to_string()),
+                    change_kind: FileChangeKind::Renamed,
+                    added_lines: 2,
+                    removed_lines: 1,
+                }),
+                patch: "diff --git a/src/old.rs b/src/new.rs\n".to_string(),
+                is_truncated: false,
+            },
         },
     ];
     for reply in &replies {
@@ -117,6 +162,8 @@ fn host_error_tags_are_stable_kebab_case_values() {
         (Tag::ExecutableNotRunnable, "executable-not-runnable"),
         (Tag::BatchFileUnsupported, "batch-file-unsupported"),
         (Tag::ExecutableCheckFailed, "executable-check-failed"),
+        (Tag::IndexLocked, "index-locked"),
+        (Tag::GitError, "git-error"),
     ];
     for (tag, expected) in cases {
         assert_eq!(tag.as_str(), expected);
@@ -141,6 +188,7 @@ fn debug_text_redacts_environment_values() {
         program: "agent".to_string(),
         arguments: vec!["--flag".to_string()],
         environment: vec![variable.clone()],
+        remove_environment: vec![],
         working_folder: "/work".to_string(),
     };
     let call = HostCall::StartProcess(request.clone());
@@ -164,4 +212,21 @@ fn debug_text_redacts_environment_values() {
     assert!(text.contains("StandardOutput"), "{text}");
     assert!(text.contains(&OUTPUT.len().to_string()), "{text}");
     assert!(!text.contains("secret-tool-output-bytes"), "{text}");
+    let diff = raktar_host::FileDiff {
+        file_change: None,
+        patch: "secret-patch-text".to_string(),
+        is_truncated: false,
+    };
+    let text = format!("{diff:?}");
+    assert!(text.contains("patch_bytes"), "{text}");
+    assert!(!text.contains("secret-patch-text"), "{text}");
+}
+
+#[test]
+fn file_diff_request_defaults_optional_fields() {
+    let request: raktar_host::FileDiffRequest =
+        serde_json::from_str(r#"{"folder":"/work","file_path":"src/main.rs"}"#)
+            .expect("deserialize request");
+    assert_eq!(request.previous_path, None);
+    assert!(!request.ignore_white_space);
 }

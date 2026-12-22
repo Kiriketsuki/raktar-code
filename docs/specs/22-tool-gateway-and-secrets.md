@@ -214,7 +214,7 @@ It adds these local terms:
 - B108. A named run id that does not exist on the thread fails with label `absent-run` and changes nothing.
 - B109. A wait ends when the chosen run reaches `completed`, `failed`, `interrupted` or `cancelled`. It returns immediately when the run already has one of those statuses.
 - B110. A wait ends at the time limit. It returns `timed_out` true and the run status at that time. The wait does not stop the run or change the thread.
-- B111. A pending question or approval request does not end a wait for a tool caller. The wait continues until the run ends or the time is over. Only an outside client with the question cursor of the baseline receives pending question ids. That client type waits for a later part of this area. The tool caller sees the pending request in `needs_answer` of `show_threads` and in `requests_pending` of `show_thread`. A person answers it.
+- B111. A pending question or approval request does not end a wait for a tool caller. The wait continues until the run ends or the time is over. The baseline also tells an outside client which questions are pending. That client type waits for a later part of this area. The tool caller sees the pending request in `needs_answer` of `show_threads` and in `requests_pending` of `show_thread`. A person answers it.
 - B112. The reply of `wait_on_thread` has `thread_id`, `run_id`, `status` and `timed_out`. `status` is `idle` or a run status value of `13-thread-operations-and-status.md`.
 - B113. The wait has no effect on the target thread. The server stops waiting when the connection of the request closes or the caller thread stops. It sends no reply in that case. The target run continues.
 - B114. When the target thread reaches the deleted state during a wait, the wait fails with label `absent-thread`. It changes nothing.
@@ -630,4 +630,4 @@ Internal exchanges:
 
 ## Open questions
 
-This part has no open question. The rules stay as the baseline states them. The Owner has both weak points in access rules for a decision.
+None. Each rule of this part follows the baseline or carries a mark as a rule of Raktar Code.

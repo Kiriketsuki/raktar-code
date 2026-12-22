@@ -67,7 +67,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B4. Clients ignore unknown fields.
 - B5. HTTP bodies are at most 1 MiB and socket frames at most 8 MiB. Oversize gets tag `payload-too-large`, HTTP 413 or a closed socket. The close follows B3.
 - B6. Malformed JSON gets tag `invalid-request`. A malformed socket frame closes the socket. The close follows B3.
-- B7. Each subscription has its own output window of at most 1,000 waiting items and 8 MiB of serialized item bytes. The limits cover one subscription, not the whole socket. An item counts from when the server queues it for that subscription until the socket takes its frame. The baseline counts an item until the client has taken it. This protocol has no such reply, so the end point is a build choice of Raktar Code. An item that would put waiting items above 1,000 or waiting bytes above 8 MiB fails that subscription with a resumable error. The item that would overflow is not sent. A newer catalog row for the same project or thread replaces an older waiting row for it. The older row stops counting, and an older row never replaces a newer one. The socket stays open and other subscriptions continue.
+- B7. Each subscription has its own output window of at most 1,000 waiting items and 8 MiB of serialized item bytes. The limits cover one subscription. B171 to B177 limit the sum for the whole socket and state the error. An item counts from when the server queues it for that subscription until the socket takes its frame. The baseline counts an item until the client has taken it. This protocol has no such reply, so the end point is a build choice of Raktar Code. An item that would put waiting items above 1,000 or waiting bytes above 8 MiB fails that subscription with a resumable error. The item that would overflow is not sent. A newer catalog row for the same project or thread replaces an older waiting row for it. The older row stops counting, and an older row never replaces a newer one. The socket stays open and other subscriptions continue.
 - B8. Commands and reads use HTTP. Subscriptions, snapshots and updates use the WebSocket channel.
 - B9. A state-changing command is HTTP POST `/v1/commands` with kind `command`. Its envelope `id` is its command id.
 - B10. A command gets one reply or error with the same `id` and `name`. A reply carries the cursor after commit.
@@ -268,6 +268,24 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B169. The server sends a frame on its own when it has written nothing for 20 seconds.
 - B170. The form of a ping and a pong is a build choice of Raktar Code. Raktar Code uses the ping and pong frames of the WebSocket protocol. The standard is RFC 6455 at https://www.rfc-editor.org/rfc/rfc6455. A ping frame and a pong frame each count as a frame. A ping frame and a pong frame carry no envelope. The baseline uses small messages of its own socket protocol in their place.
 
+### Slice 2: Limit of the waiting data of one socket
+
+- B171. The waiting items of all subscriptions of one socket hold at most 64 MiB together. This is 67,108,864 bytes of serialized item bytes. An item counts as in B7. This is a rule of Raktar Code, not baseline behaviour. The baseline has no limit for this sum.
+- B172. The limits of B7 for one subscription hold at the same time, and the server checks them first. Eight full windows of 8 MiB fit into the sum. So a socket with eight subscriptions or fewer never reaches the limit of B171.
+- B173. An item that would put the sum above 64 MiB ends the subscription of this item. The server does not send the item. No other subscription ends.
+- B174. When a subscription ends under B7 or B173, the server drops its waiting items. They no longer count. The client loses nothing, because it goes on from the last item that it got. This is a build choice of Raktar Code.
+- B175. The subscription ends with an error frame of tag `internal-error`, and `retryable` is true. Its `details.reason` is `window-full` under B7 and `socket-window-full` under B173.
+- B176. An error frame, a marker, a ping and a pong are no items. They do not count for B7 and B171, so an error frame always goes out.
+- B177. The socket and all other subscriptions stay open. The client subscribes again and resumes from its cursor under B33. On a stream with no cursor it gets a fresh snapshot.
+
+### Slice 2: Limit of the open sockets of one session
+
+- B178. One session has at most 32 open sockets. This holds for the local desktop session and for a remote session. This is a rule of Raktar Code, not baseline behaviour. The baseline has no such limit. The app opens one socket for each connection, so a person does not reach the limit in normal use.
+- B179. The server checks this limit at the socket open, after the checks of the pass, the session and the proof token. A socket open above the limit gets HTTP 409 `conflict` with `details.reason` of `too-many-sockets`. The reply comes before the upgrade, so no socket opens.
+- B180. The other sockets of the session stay open. The pass stays valid until its own end. A remote session needs a fresh proof token for the next try, because the refused open used up the proof.
+- B181. A socket holds its place from the accepted open until it ends. The place becomes free at the moment when the server closes the socket or notices the end of its connection. A client can then open a new socket at once.
+- B182. A client that disappears without a close holds its place until the network of the server machine reports the end. This can take some minutes.
+
 ## States and transitions
 
 Local desktop session states are Active, Replaced and Expired. Active works. Replaced and Expired revoke the session. New to Active on a successful start. Active to Replaced on a new session. Active to Expired at expiry. Replaced or Expired ends bound sockets.
@@ -395,7 +413,7 @@ Edges:
 - E13. A subscription or history page for an unknown thread gets `not-found` with `details.reason` of `unknown-thread`.
 - E14. An invalid older page token gets `invalid-request` with `details.reason` of `invalid-cursor`.
 - E15. The client skips an unknown thread event or activity item type and advances its cursor. Later updates still apply.
-- E16. A slow subscription stalls or fails with a resumable error at the B7 overflow point. Other subscriptions on the socket continue. The socket stays open.
+- E16. A slow subscription stalls or fails with a resumable error at the B7 overflow point. Other subscriptions on the socket continue. The socket stays open. B174 to B177 state the error and what stays open.
 - E17. An empty environment catalog snapshot has empty lists and cursor 0.
 - E18. An idle disconnect keeps the session. Reconnect belongs to area 14.
 - E19. A pass request above the session limit gets `conflict` with `details.reason` of `too-many-passes`. The server issues no pass.
@@ -408,6 +426,8 @@ Edges:
 - E26. Revoke other access sessions races a remote session start. The start creates no session and gets 401 `unauthenticated`, `revoked-access`. The code is spent.
 - E27. A remote socket open with a bad or missing proof gets 401 `unauthenticated` under E21 and opens no socket.
 - E28. A well-formed socket frame has a kind that the socket does not take, such as `command` or `reply`. The server sends an `error` frame with tag `invalid-request`, the same `id` and `name`, and keeps the socket open. Other subscriptions continue. This is a build choice of Raktar Code, not baseline behaviour.
+- E29. An item would put the waiting items of one socket above 64 MiB. The subscription of this item ends with `internal-error` and `details.reason` of `socket-window-full`. The socket and the other subscriptions stay open.
+- E30. A session with 32 open sockets opens another one. The open gets HTTP 409 `conflict` with `details.reason` of `too-many-sockets` and no upgrade. The 32 sockets stay open.
 
 ## Acceptance criteria
 
@@ -444,6 +464,8 @@ Edges:
 - A31. (B168) Send a ping on an open socket. Check the server answers at once with a pong.
 - A32. (B169) Write nothing on an open socket for 20 seconds. Check the server sends a frame on its own. Write a frame before 20 seconds and check the server waits.
 - A33. (B170) Use the wire form in the section. Check ping and pong are RFC 6455 control frames that carry no envelope. Check both count as a frame for B3.
+- A34. (B171, B172, B173, B174, B175, B176, B177, E29): nine subscriptions on one socket, and a client that stops reading. Eight windows hold exactly 8 MiB each. No subscription ends at a sum of exactly 64 MiB. One more item on the ninth subscription ends only this one, with its tag and reason. After the client reads again, the other eight deliver all their items, and the ninth resumes with no gap. Also fill one window alone and check the reason `window-full`.
+- A35. (B178, B179, B180, B181, B182, E30): 32 sockets open, the 33rd gets the reply with no upgrade. A second session can open a socket at that time. After one close, the next open works at once, with the same pass. For a remote session, the same proof token fails on the second try, and a fresh one works.
 
 ## Open questions
 

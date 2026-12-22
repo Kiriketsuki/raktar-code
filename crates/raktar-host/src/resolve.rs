@@ -127,12 +127,12 @@ fn search_path(
 }
 
 fn path_entries(path_value: &str) -> impl Iterator<Item = &str> {
-    // The current folder of the server can be a project checkout.
-    // An empty PATH entry never means the current folder.
-    path_value
-        .split(PATH_SEPARATOR)
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
+    // The user chose to follow the baseline on Linux and macOS for empty PATH entries.
+    // The spec lane states the Windows case later.
+    let entries = path_value.split(PATH_SEPARATOR).map(str::trim);
+    #[cfg(windows)]
+    let entries = entries.filter(|entry| !entry.is_empty());
+    entries
 }
 
 fn check_candidates(base: &Path, extensions: &[String]) -> Result<PathBuf, HostError> {

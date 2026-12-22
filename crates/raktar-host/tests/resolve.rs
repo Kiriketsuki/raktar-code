@@ -219,15 +219,35 @@ fn a5_home_marker_forms_and_user_name() {
     same_file(&resolved, &relative_target);
 }
 
+#[cfg(unix)]
 #[test]
-fn a5_empty_path_entries_skip_current_folder() {
+fn a5_empty_path_entry_searches_current_folder_in_order() {
     let dir = TempDir::new("empty-path");
-    let file_name = if cfg!(windows) { "agent.exe" } else { "agent" };
-    write_runnable(&dir.path.join(file_name));
-    let separator = if cfg!(windows) { ';' } else { ':' };
-    let path_value = format!("{separator}{separator}");
-    let error = resolve_executable("agent", &path_value, &[], &dir.path, &dir.path)
-        .expect_err("empty PATH entries must not search current folder");
+    let bin = dir.path.join("bin");
+    fs::create_dir_all(&bin).expect("create bin");
+    let current_executable = dir.path.join("agent");
+    let other_executable = bin.join("agent");
+    write_runnable(&current_executable);
+    write_runnable(&other_executable);
+    let current_first = format!(":{}", bin.display());
+    let resolved = resolve_executable("agent", &current_first, &[], &dir.path, &dir.path)
+        .expect("empty first entry finds current folder");
+    assert!(resolved.is_absolute());
+    same_file(&resolved, &current_executable);
+    let other_first = format!("{}:", bin.display());
+    let resolved = resolve_executable("agent", &other_first, &[], &dir.path, &dir.path)
+        .expect("non-empty entry keeps its place");
+    same_file(&resolved, &other_executable);
+}
+
+#[cfg(windows)]
+#[test]
+fn a5_empty_path_entry_skips_current_folder_on_windows() {
+    let dir = TempDir::new("empty-path");
+    let executable = dir.path.join("agent.exe");
+    write_runnable(&executable);
+    let error = resolve_executable("agent", ";;", &[], &dir.path, &dir.path)
+        .expect_err("Windows skips empty PATH entries");
     assert_eq!(error.tag(), HostErrorTag::ExecutableNotFound);
 }
 

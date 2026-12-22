@@ -193,12 +193,12 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 
 ### Slice 2: Expired credential and error output
 
-- B114. An expired session tool credential stays expired. When the next turn of its thread starts, the engine revokes it and issues a new credential. This is a rule of Raktar Code, not baseline behaviour. In the baseline, the turn makes the old credential valid again.
+- B114. An expired session tool credential stays expired. When the next turn of its thread starts, the engine revokes it and issues a new credential, except in the case of B116. This is a rule of Raktar Code, not baseline behaviour. In the baseline, the turn makes the old credential valid again.
 - B115. The running agent process holds only the old credential. So the engine ends this process as in an orderly close and starts a new agent process under the same worker. The new process gets the entry with the new credential. It reactivates the conversation by B83, and then the turn starts.
 - B116. An agent that advertises neither `session/load` nor `session/resume` cannot reactivate the conversation. For this agent the engine keeps the running process and issues no new credential. The turn runs, and each tool endpoint call of the agent gets HTTP 401 until a new worker opens. This is a rule of Raktar Code.
 - B117. When the new agent process does not start, the turn fails with an error item under E2 or E3. When it cannot load the conversation, the turn fails under the reload error of B16. The turn also fails under E12 when the agent refuses the injected entry.
 - B118. The engine removes the exact value of the session tool credential from the error output of an agent. It does this before it stores, logs or shows any part of that output. It also finds a value that arrives in two parts, and it removes the value before it cuts the output to a shorter excerpt. This is a rule of Raktar Code, not baseline behaviour. The baseline removes only values with a known form, such as a value after the word Bearer.
-- B119. The engine keeps the last 4,096 characters of agent standard error as the error output of a failed agent process. This excerpt enters the process exit error and its message. The server log records the process exit error. A person or client sees only a safe error item and the Last error field of the Provider worker record. Both name the process exit and point to the server log. The kept error output is not in an error item, an activity item or a client-visible record.
+- B119. The engine keeps the last 4,096 characters of the error output of an agent. When the agent process fails, the server writes this excerpt to its log. A person or client sees only that the process ended and that the server log has the details. The excerpt appears in no error item, no activity item and no client-visible record.
 
 ### Slice 1 clarification: Startup calls
 
@@ -264,7 +264,7 @@ Turn states: running, completed, failed, interrupted and cancelled. The engine a
 
 Approval request states: pending, resolved, cancelled and expired. An agent ask creates a pending request. The request flow resolves a request when it accepts an answer. Area 12 owns which answers count. A stop or an agent exit cancels a pending request. An orderly close cancels pending approval requests. A failed worker connection or a server restart expires pending approval requests.
 
-Session tool credential states: live, expired and revoked. A new credential is live. No successful request or provider turn for 24 hours moves it to expired. An expired credential moves to revoked when the next turn of its thread starts. A worker close, a thread revoke or a server restart revokes it. Only a live credential authenticates a request.
+Session tool credential states: live, expired and revoked. A new credential is live. No successful request or provider turn for 24 hours moves it to expired. An expired credential moves to revoked when the engine issues a new one under B114. Under B116 it stays expired until a new worker opens. A worker close, a thread revoke or a server restart revokes it. Only a live credential authenticates a request.
 
 ## Data
 
@@ -367,7 +367,7 @@ Model Context Protocol exchange:
 - E11. The engine ignores an undecodable ACP session update and the turn continues.
 - E12. An agent refuses `session/new`, `session/load` or `session/resume` because of the injected tool endpoint entry. The conversation does not open or resume. The start and turn fail with an error item. The engine sends no retry without the entry. It revokes a session tool credential issued for that attempt.
 - E13. A call to the tool endpoint has a missing, malformed, unknown, expired or revoked credential. The tool endpoint returns HTTP 401 under `22-tool-gateway-and-secrets.md` and includes no credential value.
-- E14. A credential has no successful request or provider turn for 24 hours. Its next tool endpoint request fails with HTTP 401 and the credential stays expired. The next turn of its thread gets a new credential by B114.
+- E14. A credential has no successful request or provider turn for 24 hours. Its next tool endpoint request fails with HTTP 401 and the credential stays expired. The next turn of its thread gets a new credential by B114, except in the case of B116.
 - E15. The tool helper cannot reach the tool endpoint or gets a non-success HTTP status for a request. For a request it writes JSON-RPC error code -32603 to the agent with a short reason. A notification gets no answer. The helper stays running.
 - E16. The tool helper starts without the address or credential in its environment. It writes a message to standard error and exits with code 2.
 - E17. The tool helper reads a line that is not valid JSON. It writes JSON-RPC error code -32700 with a null id.

@@ -238,6 +238,8 @@ mod tests {
     use crate::MAX_AGENT_LINE_BYTES;
     use crate::error::AcpError;
 
+    const ABOVE_64_KIB: usize = 64 * 1024 + 1;
+
     fn response(result: &str) -> Vec<u8> {
         format!(r#"{{"jsonrpc":"2.0","id":"1","result":{result}}}"#).into_bytes()
     }
@@ -332,6 +334,39 @@ mod tests {
         let mut initialized = false;
         let output = normalize_line(b"log line", &mut initialized).expect("passthrough");
         assert!(output.is_none());
+        assert!(!initialized);
+    }
+
+    fn response_padded_to(result: &str, length: usize) -> Vec<u8> {
+        let mut line = response(result);
+        assert!(line.len() <= length);
+        line.resize(length, b' ');
+        line
+    }
+
+    #[test]
+    fn b88_b90_initialize_reply_above_64_kib_is_rewritten() {
+        let input = response_padded_to(
+            r#"{"protocolVersion":2,"agentCapabilities":{},"agentInfo":{"name":"a","version":"1"}}"#,
+            ABOVE_64_KIB,
+        );
+        let mut initialized = false;
+        let output = normalize_line(&input, &mut initialized)
+            .expect("normalize")
+            .expect("changed line");
+        assert!(initialized);
+        assert_eq!(protocol_version(&output), 1);
+    }
+
+    #[test]
+    fn b89_b92_initialize_reply_above_64_kib_version_2_mark_is_refused() {
+        let input = response_padded_to(
+            r#"{"protocolVersion":2,"info":{"name":"a","version":"1"}}"#,
+            ABOVE_64_KIB,
+        );
+        let mut initialized = false;
+        let error = normalize_line(&input, &mut initialized).expect_err("version 2 mark");
+        assert_eq!(error, AcpError::ProtocolVersion2);
         assert!(!initialized);
     }
 

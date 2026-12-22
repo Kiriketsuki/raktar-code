@@ -5,9 +5,11 @@ use agent_client_protocol::v1::schema::{
     SessionConfigSelectOptions, SessionModeState,
 };
 
+use crate::limits::trim_white_space;
 use crate::models::{ModelList, read_models};
 
 pub(crate) const MODE_CATEGORY: &str = "mode";
+const COLLABORATION_MODE_CATEGORY: &str = "collaboration_mode";
 
 /// Mode state advertised by the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -75,22 +77,42 @@ impl SessionSetupData {
         let read = read_models(Some(options));
         self.models = read.models;
         self.model_config_id = read.config_id;
-        self.config_options = options.iter().filter_map(read_config_option).collect();
-        if let Some(current) = mode_option_current(&self.config_options) {
-            self.modes.current = Some(current.to_owned());
+        self.config_options = options
+            .iter()
+            .filter(|option| !is_hidden_config_option(option))
+            .filter_map(read_config_option)
+            .collect();
+        let current = mode_option_current(&self.config_options).map(str::to_owned);
+        match current {
+            Some(current) if current.is_empty() => self.modes = SessionModes::default(),
+            Some(current) => self.modes.current = Some(current),
+            None => {}
         }
     }
 
     pub(crate) fn update_mode(&mut self, mode_id: &str) {
-        self.modes.current = Some(mode_id.to_owned());
+        let trimmed = trim_white_space(mode_id);
+        if trimmed.is_empty() {
+            self.modes = SessionModes::default();
+            return;
+        }
+        self.modes.current = Some(trimmed.to_owned());
         for option in &mut self.config_options {
             if option.category.as_deref() != Some(MODE_CATEGORY) {
                 continue;
             }
             if let ConfigOptionKind::Select { current, .. } = &mut option.kind {
-                *current = mode_id.to_owned();
+                *current = trimmed.to_owned();
             }
         }
+    }
+}
+
+fn is_hidden_config_option(option: &SessionConfigOption) -> bool {
+    match &option.category {
+        Some(SessionConfigOptionCategory::Model) => true,
+        Some(SessionConfigOptionCategory::Other(name)) => name == COLLABORATION_MODE_CATEGORY,
+        _ => false,
     }
 }
 
@@ -110,26 +132,51 @@ pub(crate) fn read_modes(mode_state: Option<&SessionModeState>) -> SessionModes 
     let Some(state) = mode_state else {
         return SessionModes::default();
     };
-    SessionModes {
-        current: Some(state.current_mode_id.to_string()),
-        available: state
-            .available_modes
-            .iter()
-            .map(|mode| SessionMode {
-                id: mode.id.to_string(),
-                name: mode.name.clone(),
+    let current_raw = state.current_mode_id.to_string();
+    let current = trim_white_space(&current_raw).to_owned();
+    if current.is_empty() {
+        return SessionModes::default();
+    }
+    let modes: Vec<SessionMode> = state
+        .available_modes
+        .iter()
+        .filter_map(|mode| {
+            let id_raw = mode.id.to_string();
+            let id = trim_white_space(&id_raw).to_owned();
+            let name = trim_white_space(&mode.name).to_owned();
+            if id.is_empty() || name.is_empty() {
+                return None;
+            }
+            Some(SessionMode {
+                id,
+                name,
                 description: mode.description.clone(),
             })
-            .collect(),
+        })
+        .collect();
+    if modes.is_empty() {
+        return SessionModes::default();
+    }
+    SessionModes {
+        available: modes,
+        current: Some(current),
     }
 }
 
 fn read_config_option(option: &SessionConfigOption) -> Option<ConfigOption> {
     let kind = match &option.kind {
-        SessionConfigKind::Select(select) => ConfigOptionKind::Select {
-            current: select.current_value.to_string(),
-            choices: select_choices(&select.options),
-        },
+        SessionConfigKind::Select(select) => {
+            let raw_current = select.current_value.to_string();
+            let current = if option.category == Some(SessionConfigOptionCategory::Mode) {
+                trim_white_space(&raw_current).to_owned()
+            } else {
+                raw_current
+            };
+            ConfigOptionKind::Select {
+                current,
+                choices: select_choices(&select.options),
+            }
+        }
         SessionConfigKind::Boolean(boolean) => ConfigOptionKind::Boolean {
             current: boolean.current_value,
         },

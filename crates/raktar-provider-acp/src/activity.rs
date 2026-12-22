@@ -5,6 +5,8 @@ use agent_client_protocol::v1::schema::{
     SessionUpdate, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 
+use crate::content::render_content_block;
+use crate::limits::{MAX_MESSAGE_CHUNK_CODE_UNITS, cut_utf16, trim_white_space};
 use crate::turn::TurnStatus;
 
 const LEGACY_PLAN_KEY: &str = "legacy-plan";
@@ -145,10 +147,16 @@ impl ActivityMapper {
                 self.text_chunk(TextSource::Reasoning, chunk)
             }
             SessionUpdate::ToolCall(call) => {
-                self.after_closing_texts(|this| this.upsert_tool(call))
+                let Some(call_id) = normalized_id(&call.tool_call_id.to_string()) else {
+                    return Vec::new();
+                };
+                self.after_closing_texts(|this| this.upsert_tool(call_id, call))
             }
             SessionUpdate::ToolCallUpdate(update) => {
-                self.after_closing_texts(|this| this.update_tool(update))
+                let Some(call_id) = normalized_id(&update.tool_call_id.to_string()) else {
+                    return Vec::new();
+                };
+                self.after_closing_texts(|this| this.update_tool(call_id, update))
             }
             SessionUpdate::Plan(plan) => {
                 let steps = plan_steps(&plan.entries);
@@ -162,10 +170,19 @@ impl ActivityMapper {
                 })
             }
             SessionUpdate::PlanUpdate(update) => {
-                self.after_closing_texts(|this| this.apply_plan_update(update))
+                let Some(plan_id) = plan_update_id(update) else {
+                    return Vec::new();
+                };
+                let Some(plan_id) = normalized_id(&plan_id) else {
+                    return Vec::new();
+                };
+                self.after_closing_texts(|this| this.apply_plan_update(update, &plan_id))
             }
             SessionUpdate::PlanRemoved(removed) => {
-                self.after_closing_texts(|this| this.remove_plan(&removed.plan_id.to_string()))
+                let Some(plan_id) = normalized_id(&removed.plan_id.to_string()) else {
+                    return Vec::new();
+                };
+                self.after_closing_texts(|this| this.remove_plan(&plan_id))
             }
             _ => Vec::new(),
         }
@@ -217,10 +234,26 @@ impl ActivityMapper {
     }
 
     fn text_chunk(&mut self, source: TextSource, chunk: &ContentChunk) -> Vec<ActivityItemChange> {
-        let mut out = self.close_other_texts(source);
-        let Some(text) = text_content(&chunk.content) else {
-            return out;
+        let text = match source {
+            TextSource::AgentMessage => {
+                let rendered = render_content_block(&chunk.content);
+                let cut = cut_utf16(&rendered, MAX_MESSAGE_CHUNK_CODE_UNITS);
+                if cut.is_empty() {
+                    return Vec::new();
+                }
+                cut.to_owned()
+            }
+            TextSource::Reasoning | TextSource::UserMessage => {
+                let Some(text) = text_content(&chunk.content) else {
+                    return Vec::new();
+                };
+                if source == TextSource::Reasoning && text.is_empty() {
+                    return Vec::new();
+                }
+                text.to_owned()
+            }
         };
+        let mut out = self.close_other_texts(source);
         let message_id = chunk.message_id.as_ref().map(|id| id.to_string());
         if let Some(index) = self
             .open_texts
@@ -229,7 +262,7 @@ impl ActivityMapper {
         {
             if same_message(&self.open_texts[index].message_id, &message_id) {
                 let open = &mut self.open_texts[index];
-                open.text.push_str(text);
+                open.text.push_str(&text);
                 out.push(text_change(open, ActivityStatus::Running, true));
                 return out;
             }
@@ -245,7 +278,7 @@ impl ActivityMapper {
             kind,
             source,
             message_id,
-            text: text.to_owned(),
+            text,
         };
         out.push(text_change(&open, ActivityStatus::Running, true));
         self.open_texts.push(open);
@@ -272,8 +305,7 @@ impl ActivityMapper {
             .collect()
     }
 
-    fn upsert_tool(&mut self, call: &ToolCall) -> Option<ActivityItemChange> {
-        let call_id = call.tool_call_id.to_string();
+    fn upsert_tool(&mut self, call_id: String, call: &ToolCall) -> Option<ActivityItemChange> {
         let index = self
             .tools
             .iter()
@@ -302,8 +334,11 @@ impl ActivityMapper {
         Some(change)
     }
 
-    fn update_tool(&mut self, update: &ToolCallUpdate) -> Option<ActivityItemChange> {
-        let call_id = update.tool_call_id.to_string();
+    fn update_tool(
+        &mut self,
+        call_id: String,
+        update: &ToolCallUpdate,
+    ) -> Option<ActivityItemChange> {
         let fields = &update.fields;
         if let Some(index) = self
             .tools
@@ -338,26 +373,24 @@ impl ActivityMapper {
         Some(change)
     }
 
-    fn apply_plan_update(&mut self, update: &PlanUpdate) -> Option<ActivityItemChange> {
+    fn apply_plan_update(&mut self, update: &PlanUpdate, key: &str) -> Option<ActivityItemChange> {
         match &update.plan {
             PlanUpdateContent::Items(items) => {
-                let key = items.plan_id.to_string();
                 let steps = plan_steps(&items.entries);
                 Some(self.upsert_plan(
-                    &key,
+                    key,
                     ActivityKind::Plan,
                     ActivityBody::Plan { steps },
                     ActivityStatus::Running,
                 ))
             }
             PlanUpdateContent::Markdown(markdown) => {
-                let key = markdown.plan_id.to_string();
                 let path = markdown
                     .path
                     .as_ref()
                     .map(|path| path.display().to_string());
                 Some(self.upsert_plan(
-                    &key,
+                    key,
                     ActivityKind::ProposedPlan,
                     ActivityBody::ProposedPlan {
                         text: markdown.content.clone(),
@@ -439,6 +472,37 @@ fn text_content(content: &ContentBlock) -> Option<&str> {
         _ => None,
     }
 }
+fn tool_output(content: &[ToolCallContent], raw_output: Option<String>) -> Option<String> {
+    let mut texts = Vec::new();
+    for entry in content {
+        if let ToolCallContent::Content(inner) = entry
+            && let ContentBlock::Text(text) = &inner.content
+        {
+            texts.push(text.text.clone());
+        }
+    }
+    if texts.is_empty() {
+        raw_output
+    } else {
+        Some(texts.join("\n"))
+    }
+}
+fn normalized_id(value: &str) -> Option<String> {
+    let trimmed = trim_white_space(value);
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn plan_update_id(update: &PlanUpdate) -> Option<String> {
+    match &update.plan {
+        PlanUpdateContent::Items(items) => Some(items.plan_id.to_string()),
+        PlanUpdateContent::Markdown(markdown) => Some(markdown.plan_id.to_string()),
+        _ => None,
+    }
+}
 
 fn same_message(left: &Option<String>, right: &Option<String>) -> bool {
     match (left, right) {
@@ -504,38 +568,24 @@ fn tool_status(status: ToolCallStatus) -> ActivityStatus {
     }
 }
 
-fn tool_output(content: &[ToolCallContent], raw_output: Option<String>) -> Option<String> {
-    let mut texts = Vec::new();
-    for entry in content {
-        if let ToolCallContent::Content(inner) = entry
-            && let ContentBlock::Text(text) = &inner.content
-        {
-            texts.push(text.text.clone());
-        }
-    }
-    if texts.is_empty() {
-        raw_output
-    } else {
-        Some(texts.join("\n"))
-    }
-}
-
 fn plan_steps(entries: &[PlanEntry]) -> Vec<PlanStep> {
-    entries
-        .iter()
-        .filter_map(|entry| {
-            let state = match entry.status {
-                PlanEntryStatus::Pending => PlanStepState::Pending,
-                PlanEntryStatus::InProgress => PlanStepState::InProgress,
-                PlanEntryStatus::Completed => PlanStepState::Completed,
-                _ => return None,
-            };
-            Some(PlanStep {
-                text: entry.content.clone(),
-                state,
-            })
-        })
-        .collect()
+    let mut steps: Vec<PlanStep> = Vec::new();
+    for entry in entries {
+        let state = match entry.status {
+            PlanEntryStatus::Pending => PlanStepState::Pending,
+            PlanEntryStatus::InProgress => PlanStepState::InProgress,
+            PlanEntryStatus::Completed => PlanStepState::Completed,
+            _ => continue,
+        };
+        let trimmed = trim_white_space(&entry.content);
+        let text = if trimmed.is_empty() {
+            format!("Step {}", steps.len() + 1)
+        } else {
+            trimmed.to_owned()
+        };
+        steps.push(PlanStep { text, state });
+    }
+    steps
 }
 
 pub(crate) fn activity_status(status: TurnStatus) -> ActivityStatus {

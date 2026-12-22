@@ -6,7 +6,9 @@ mod activity;
 mod approval;
 mod capabilities;
 mod connection;
+mod content;
 mod error;
+mod limits;
 mod models;
 mod read_path;
 mod session;
@@ -28,6 +30,11 @@ pub use capabilities::{
 };
 pub use connection::{AcpConnection, AcpOptions, AgentIdentity, InitializeOutcome};
 pub use error::AcpError;
+pub use limits::{
+    MAX_ADDRESS_CODE_UNITS, MAX_LINK_DESCRIPTION_CODE_UNITS, MAX_MEDIA_TYPE_CODE_UNITS,
+    MAX_MESSAGE_CHUNK_CODE_UNITS, MAX_RESOURCE_TEXT_CODE_UNITS, MAX_TITLE_OR_NAME_CODE_UNITS,
+    MAX_UNKNOWN_KIND_CODE_UNITS, cut_utf16, trim_white_space, utf16_length,
+};
 pub use models::{Model, ModelList};
 pub use session::{
     ConfigChoice, ConfigOption, ConfigOptionKind, SessionMode, SessionModes, SessionStart,

@@ -5,6 +5,8 @@ use agent_client_protocol::v1::schema::{
     SessionConfigSelectOptions,
 };
 
+use crate::limits::trim_white_space;
+
 /// One model offered by the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
@@ -24,6 +26,12 @@ pub(crate) struct ModelRead {
     pub config_id: Option<String>,
 }
 
+pub(crate) fn is_model_option(option: &SessionConfigOption) -> bool {
+    option.category == Some(SessionConfigOptionCategory::Model)
+        && matches!(option.kind, SessionConfigKind::Select(_))
+        && !trim_white_space(&option.id.to_string()).is_empty()
+}
+
 pub(crate) fn read_models(options: Option<&[SessionConfigOption]>) -> ModelRead {
     let Some(options) = options else {
         return ModelRead {
@@ -32,7 +40,7 @@ pub(crate) fn read_models(options: Option<&[SessionConfigOption]>) -> ModelRead 
         };
     };
     for option in options {
-        if option.category != Some(SessionConfigOptionCategory::Model) {
+        if !is_model_option(option) {
             continue;
         }
         let SessionConfigKind::Select(select) = &option.kind else {

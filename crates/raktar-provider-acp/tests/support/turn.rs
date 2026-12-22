@@ -165,14 +165,17 @@ fn run_permission(cx: &ConnectionTo<Client>, log: &SharedLog, run: PermissionRun
 pub(super) fn script_set_config(
     request: SetSessionConfigOptionRequest,
     responder: Responder<SetSessionConfigOptionResponse>,
-    _options: &ScriptOptions,
+    options: &ScriptOptions,
     log: &SharedLog,
 ) -> Result<()> {
     let config_options = {
         let mut log = log.lock().expect("script log lock");
         log.set_config_requests.push(request.clone());
         update_script_config(&mut log, &request);
-        log.agent_config_options.clone().unwrap_or_default()
+        options
+            .config_reply_options
+            .clone()
+            .unwrap_or_else(|| log.agent_config_options.clone().unwrap_or_default())
     };
     responder.respond(SetSessionConfigOptionResponse::new(config_options))
 }

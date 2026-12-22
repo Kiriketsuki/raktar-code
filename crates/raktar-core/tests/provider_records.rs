@@ -1,0 +1,354 @@
+mod common;
+
+use common::{
+    OTHER_PROVIDER_ID, PROVIDER_ID, STREAM, TIME_1, TIME_2, assert_default_only, entry, input,
+    list, model, run, success,
+};
+use raktar_core::{
+    DEFAULT_MODEL_ID, DecisionState, PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_DISABLED_MESSAGE,
+    PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_NOT_FOUND_MESSAGE, PROVIDER_RECORD_CHANGED_EVENT,
+    PROVIDER_RECORD_KIND, PROVIDER_SIGN_IN_REQUIRED_MESSAGE, PROVIDER_TIMEOUT_MESSAGE,
+    ProviderCheckResult, apply, rebuild, record_provider_check,
+};
+use raktar_messages::{
+    ProviderRecordChanged, ProviderStatus, ReadModelChange, SignInStatus, ToValue, to_text,
+};
+
+#[test]
+fn a1_b7_e1_not_configured_record_and_default_entry() {
+    let state = DecisionState::default();
+    let command = input(PROVIDER_ID, ProviderCheckResult::NotConfigured, TIME_1, 1);
+    let decision = record_provider_check(&state, &command).expect("record not configured");
+    let record = &decision.record;
+    assert_eq!(record.status, ProviderStatus::Warning);
+    assert!(!record.found);
+    assert_eq!(record.version, None);
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(
+        record.message.as_deref(),
+        Some(PROVIDER_NOT_CONFIGURED_MESSAGE)
+    );
+    assert_eq!(record.checked_at, TIME_1);
+    assert_default_only(&record.models);
+    let event = &decision.event;
+    assert_eq!(event.event_type, PROVIDER_RECORD_CHANGED_EVENT);
+    assert_eq!(event.stream_position, 1);
+    assert_eq!(event.event_id, "evt-1");
+    assert_eq!(event.command_id.as_deref(), Some("cmd-1"));
+    assert_eq!(event.stream, STREAM);
+    assert_eq!(event.occurred_at, TIME_1);
+    assert_eq!(event.run_id, None);
+    assert_eq!(event.turn_step_id, None);
+    let payload = ProviderRecordChanged {
+        provider_id: PROVIDER_ID.to_string(),
+        record: record.clone(),
+    };
+    assert_eq!(event.payload, payload.to_value());
+    assert_eq!(
+        decision.read_model_change,
+        ReadModelChange::Put {
+            kind: PROVIDER_RECORD_KIND.to_string(),
+            key: PROVIDER_ID.to_string(),
+            record_text: to_text(record).expect("encode record"),
+        }
+    );
+    let next = apply(state, event).expect("apply event");
+    assert_eq!(next.provider_record(PROVIDER_ID), Some(record));
+    assert_eq!(next.environment_stream_position(), 1);
+}
+
+#[test]
+fn a3_b9_disabled_record_keeps_version_and_default_entry() {
+    let models = Some(list(
+        vec![model("a", "Alpha"), model("b", "Beta")],
+        Some("a"),
+    ));
+    let (state, _) = run(
+        DecisionState::default(),
+        success("1.2.3", models),
+        TIME_1,
+        1,
+    );
+    let (state, decision) = run(state, ProviderCheckResult::Disabled, TIME_2, 2);
+    let record = &decision.record;
+    assert_eq!(record.status, ProviderStatus::Disabled);
+    assert!(!record.found);
+    assert_eq!(record.version.as_deref(), Some("1.2.3"));
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(record.message.as_deref(), Some(PROVIDER_DISABLED_MESSAGE));
+    assert_eq!(record.checked_at, TIME_2);
+    assert_default_only(&record.models);
+    assert_eq!(state.provider_record(PROVIDER_ID), Some(record));
+    assert_eq!(decision.event.stream_position, 2);
+}
+
+#[test]
+fn a2_b8_e2_not_found_record_has_error_status_and_path_message() {
+    let (_, decision) = run(
+        DecisionState::default(),
+        ProviderCheckResult::NotFound,
+        TIME_1,
+        1,
+    );
+    let record = &decision.record;
+    assert_eq!(record.status, ProviderStatus::Error);
+    assert!(!record.found);
+    assert_eq!(record.version, None);
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(record.message.as_deref(), Some(PROVIDER_NOT_FOUND_MESSAGE));
+    assert_eq!(record.checked_at, TIME_1);
+    assert_default_only(&record.models);
+}
+
+#[test]
+fn a6_b18_b19_check_success_sets_ready_version_and_unknown_sign_in() {
+    let models = list(vec![model("a", "Alpha"), model("b", "Beta")], Some("b"));
+    let (state, decision) = run(
+        DecisionState::default(),
+        success("2.0.0", Some(models)),
+        TIME_1,
+        1,
+    );
+    let record = &decision.record;
+    assert_eq!(record.status, ProviderStatus::Ready);
+    assert!(record.found);
+    assert_eq!(record.version.as_deref(), Some("2.0.0"));
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(record.message, None);
+    assert_eq!(record.checked_at, TIME_1);
+    assert_eq!(
+        record.models,
+        vec![entry("a", "Alpha", false), entry("b", "Beta", true)]
+    );
+    assert_eq!(state.provider_record(PROVIDER_ID), Some(record));
+}
+
+#[test]
+fn a6_b22_e3_broken_detection_and_test_session_failures() {
+    let models = Some(list(
+        vec![model("a", "Alpha"), model("b", "Beta")],
+        Some("a"),
+    ));
+    let (state, _) = run(
+        DecisionState::default(),
+        success("1.0.0", models),
+        TIME_1,
+        1,
+    );
+    let (state, failed) = run(state, ProviderCheckResult::CheckFailed, TIME_2, 2);
+    let record = &failed.record;
+    assert_eq!(record.status, ProviderStatus::Warning);
+    assert!(record.found);
+    assert_eq!(record.version.as_deref(), Some("1.0.0"));
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(
+        record.message.as_deref(),
+        Some(PROVIDER_CHECK_FAILED_MESSAGE)
+    );
+    assert_eq!(
+        record.models,
+        vec![entry("a", "Alpha", true), entry("b", "Beta", false)]
+    );
+    let detection = ProviderCheckResult::DetectionError {
+        message: "permission denied".to_string(),
+    };
+    let (state, detection) = run(state, detection, TIME_2, 3);
+    let record = &detection.record;
+    assert_eq!(record.status, ProviderStatus::Error);
+    assert!(!record.found);
+    assert_eq!(record.version.as_deref(), Some("1.0.0"));
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(record.message.as_deref(), Some("permission denied"));
+    assert_default_only(&record.models);
+    assert_eq!(state.provider_record(PROVIDER_ID), Some(record));
+}
+
+#[test]
+fn a6_e5_timeout_record_mentions_retry_and_keeps_models() {
+    let models = Some(list(
+        vec![model("a", "Alpha"), model("b", "Beta")],
+        Some("a"),
+    ));
+    let (state, _) = run(
+        DecisionState::default(),
+        success("1.0.0", models),
+        TIME_1,
+        1,
+    );
+    let (state, decision) = run(state, ProviderCheckResult::Timeout, TIME_2, 2);
+    let record = &decision.record;
+    assert_eq!(record.status, ProviderStatus::Warning);
+    assert!(record.found);
+    assert_eq!(record.version.as_deref(), Some("1.0.0"));
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(record.message.as_deref(), Some(PROVIDER_TIMEOUT_MESSAGE));
+    assert_eq!(
+        record.models,
+        vec![entry("a", "Alpha", true), entry("b", "Beta", false)]
+    );
+    assert_eq!(state.provider_record(PROVIDER_ID), Some(record));
+}
+
+#[test]
+fn a7_b20_e4_sign_in_failure_names_method_and_keeps_models_beside_default() {
+    let models = Some(list(
+        vec![model("a", "Alpha"), model("b", "Beta")],
+        Some("a"),
+    ));
+    let (state, _) = run(
+        DecisionState::default(),
+        success("1.0.0", models),
+        TIME_1,
+        1,
+    );
+    let result = ProviderCheckResult::SignInRequired {
+        methods: vec!["browser".to_string(), "device".to_string()],
+    };
+    let (state, decision) = run(state, result, TIME_2, 2);
+    let record = &decision.record;
+    assert_eq!(record.status, ProviderStatus::Warning);
+    assert!(record.found);
+    assert_eq!(record.version.as_deref(), Some("1.0.0"));
+    assert_eq!(record.sign_in_status, SignInStatus::Unauthenticated);
+    assert_eq!(
+        record.message.as_deref(),
+        Some("Sign-in is required with browser.")
+    );
+    assert_eq!(record.checked_at, TIME_2);
+    let expected_models = vec![
+        entry(DEFAULT_MODEL_ID, DEFAULT_MODEL_ID, true),
+        entry("a", "Alpha", true),
+        entry("b", "Beta", false),
+    ];
+    assert_eq!(record.models, expected_models);
+    let no_method = ProviderCheckResult::SignInRequired {
+        methods: Vec::new(),
+    };
+    let (_state, no_method) = run(state, no_method, TIME_2, 3);
+    assert_eq!(
+        no_method.record.message.as_deref(),
+        Some(PROVIDER_SIGN_IN_REQUIRED_MESSAGE)
+    );
+    assert_eq!(no_method.record.models, expected_models);
+    let (state, first) = run(
+        DecisionState::default(),
+        ProviderCheckResult::SignInRequired {
+            methods: Vec::new(),
+        },
+        TIME_1,
+        1,
+    );
+    assert_default_only(&first.record.models);
+    assert_eq!(state.provider_record(PROVIDER_ID), Some(&first.record));
+}
+
+#[test]
+fn a7_b21_other_failure_keeps_only_accepted_list() {
+    let accepted = Some(list(
+        vec![model("a", "Alpha"), model("b", "Beta")],
+        Some("b"),
+    ));
+    let (state, _) = run(
+        DecisionState::default(),
+        success("1.0.0", accepted),
+        TIME_1,
+        1,
+    );
+    let (state, failed) = run(state, ProviderCheckResult::CheckFailed, TIME_2, 2);
+    assert_eq!(failed.record.status, ProviderStatus::Warning);
+    assert!(failed.record.found);
+    assert_eq!(failed.record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(
+        failed.record.message.as_deref(),
+        Some(PROVIDER_CHECK_FAILED_MESSAGE)
+    );
+    assert_eq!(
+        failed.record.models,
+        vec![entry("a", "Alpha", false), entry("b", "Beta", true)]
+    );
+    let single = Some(list(vec![model("solo", "Solo")], Some("solo")));
+    let (single_state, _) = run(
+        DecisionState::default(),
+        success("1.0.0", single),
+        TIME_1,
+        1,
+    );
+    let (single_state, failed_single) =
+        run(single_state, ProviderCheckResult::CheckFailed, TIME_2, 2);
+    assert_default_only(&failed_single.record.models);
+    let (empty_state, failed_empty) = run(
+        DecisionState::default(),
+        ProviderCheckResult::CheckFailed,
+        TIME_1,
+        1,
+    );
+    assert_default_only(&failed_empty.record.models);
+    assert_eq!(state.provider_record(PROVIDER_ID), Some(&failed.record));
+    assert_eq!(
+        single_state.provider_record(PROVIDER_ID),
+        Some(&failed_single.record)
+    );
+    assert_eq!(
+        empty_state.provider_record(PROVIDER_ID),
+        Some(&failed_empty.record)
+    );
+}
+
+#[test]
+fn a13_b36_e8_rebuild_from_event_text_equals_incremental_state() {
+    let mut incremental = DecisionState::default();
+    let mut event_texts = Vec::new();
+    let sequence = [
+        (
+            PROVIDER_ID,
+            success(
+                "1.0.0",
+                Some(list(
+                    vec![model("a", "Alpha"), model("b", "Beta")],
+                    Some("a"),
+                )),
+            ),
+            TIME_1,
+        ),
+        (PROVIDER_ID, ProviderCheckResult::CheckFailed, TIME_2),
+        (
+            PROVIDER_ID,
+            ProviderCheckResult::SignInRequired {
+                methods: vec!["browser".to_string()],
+            },
+            TIME_2,
+        ),
+        (
+            OTHER_PROVIDER_ID,
+            success("3.0.0", Some(list(vec![model("z", "Zed")], Some("z")))),
+            TIME_2,
+        ),
+        (PROVIDER_ID, ProviderCheckResult::Timeout, TIME_2),
+    ];
+    for (index, (provider, result, time)) in sequence.into_iter().enumerate() {
+        let seq = u32::try_from(index + 1).expect("sequence");
+        let command = input(provider, result, time, seq);
+        let decision = record_provider_check(&incremental, &command).expect("record check");
+        incremental = apply(incremental, &decision.event).expect("apply event");
+        event_texts.push(to_text(&decision.event).expect("encode event"));
+    }
+    let rebuilt = rebuild(&event_texts).expect("rebuild state");
+    assert_eq!(rebuilt, incremental);
+    assert_eq!(rebuilt.environment_stream_position(), 5);
+    let record = rebuilt
+        .provider_record(PROVIDER_ID)
+        .expect("provider record");
+    assert_eq!(
+        record.models,
+        vec![
+            entry(DEFAULT_MODEL_ID, DEFAULT_MODEL_ID, true),
+            entry("a", "Alpha", true),
+            entry("b", "Beta", false),
+        ]
+    );
+    let other = rebuilt
+        .provider_record(OTHER_PROVIDER_ID)
+        .expect("other provider");
+    assert_eq!(other.version.as_deref(), Some("3.0.0"));
+    assert_eq!(incremental.provider_record(PROVIDER_ID), Some(record));
+}

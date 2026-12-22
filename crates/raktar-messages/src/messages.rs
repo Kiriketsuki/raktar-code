@@ -29,15 +29,15 @@ pub fn from_text<T: FromValue>(text: &str) -> Result<T, MessageError> {
     T::from_value(decoded.value).map_err(MessageError::Value)
 }
 
-fn wrong_kind() -> ValueError {
+pub(crate) fn wrong_kind() -> ValueError {
     ValueError::new(ErrorKind::WrongKind)
 }
 
-fn required<T: FromValue>(value: &Value, name: &str) -> Result<T, ValueError> {
+pub(crate) fn required<T: FromValue>(value: &Value, name: &str) -> Result<T, ValueError> {
     T::from_value(record_field(value, name)?.clone())
 }
 
-fn optional<T: FromValue>(value: &Value, name: &str) -> Result<Option<T>, ValueError> {
+pub(crate) fn optional<T: FromValue>(value: &Value, name: &str) -> Result<Option<T>, ValueError> {
     match record_field(value, name) {
         Ok(field) => T::from_value(field.clone()).map(Some),
         Err(error) if error.kind == ErrorKind::MissingField => Ok(None),
@@ -45,11 +45,15 @@ fn optional<T: FromValue>(value: &Value, name: &str) -> Result<Option<T>, ValueE
     }
 }
 
-fn push_text(fields: &mut Vec<(String, Value)>, name: &str, text: &str) {
+pub(crate) fn push_text(fields: &mut Vec<(String, Value)>, name: &str, text: &str) {
     fields.push((name.to_string(), Value::Text(text.to_string())));
 }
 
-fn push_optional_text(fields: &mut Vec<(String, Value)>, name: &str, text: &Option<String>) {
+pub(crate) fn push_optional_text(
+    fields: &mut Vec<(String, Value)>,
+    name: &str,
+    text: &Option<String>,
+) {
     if let Some(inner) = text {
         push_text(fields, name, inner);
     }
@@ -409,7 +413,7 @@ impl FromValue for CommitBatch {
     }
 }
 
-fn list_field<T: FromValue>(value: &Value, name: &str) -> Result<Vec<T>, ValueError> {
+pub(crate) fn list_field<T: FromValue>(value: &Value, name: &str) -> Result<Vec<T>, ValueError> {
     match record_field(value, name)?.clone() {
         Value::List(items) => items.into_iter().map(T::from_value).collect(),
         _ => Err(wrong_kind()),

@@ -1,8 +1,8 @@
 use raktar_core::{
     ActionQueue, ActionQueueError, MAX_ACTION_ATTEMPTS, PROCESS_ENDED_REASON, QueueKinds,
-    QueuedAction, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, cancel_action, claim, enqueue,
-    fail_unknown_kind, next_eligible_action, record_failure, record_success, retry_delay_ms,
-    startup_recovery, stop_exception,
+    QueuedAction, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, STEER_ACTION_KIND, STOP_ACTION_KIND,
+    cancel_action, claim, enqueue, fail_unknown_kind, next_eligible_action, record_failure,
+    record_success, retry_delay_ms, startup_recovery, stop_exception,
 };
 use raktar_messages::{ActionStatus, Value};
 
@@ -11,8 +11,8 @@ const OTHER_THREAD: &str = "thread-2";
 const NOW: i64 = 10_000;
 const WORKER: &str = "worker-1";
 const OTHER_WORKER: &str = "worker-2";
-const STOP_KIND: &str = "test.stop";
-const STEER_KIND: &str = "test.steer";
+const STOP_KIND: &str = STOP_ACTION_KIND;
+const STEER_KIND: &str = STEER_ACTION_KIND;
 const START_RUN_KIND: &str = "test.start_run";
 const PROCESS_BOUND_KIND: &str = "test.process_bound";
 const ORDINARY_KIND: &str = "test.ordinary";
@@ -20,6 +20,7 @@ const ORDINARY_KIND: &str = "test.ordinary";
 fn kinds() -> QueueKinds {
     QueueKinds::default()
         .with_stop(STOP_KIND)
+        .with_steer(STEER_KIND)
         .with_start_run(START_RUN_KIND)
         .with_process_bound(PROCESS_BOUND_KIND)
 }
@@ -108,31 +109,83 @@ fn a10_b23_delayed_stop_holds_back_ready_steer() {
 }
 
 #[test]
-fn a10_b23_stop_exception_runs_ahead_of_pending_steer() {
+fn a10_b23_stop_waits_for_earlier_ordinary_action() {
     let state = queue(vec![
         action("steer", STEER_KIND, NOW),
         action("other", ORDINARY_KIND, NOW + 1),
         action("stop", STOP_KIND, NOW + 2),
     ]);
     let (state, stop) = stop_exception(state.clone(), THREAD, NOW + 3);
-    assert_eq!(stop.expect("stop action").action_id, "stop");
-    let (_state, next) = next_eligible_action(state, THREAD, NOW + 3);
-    assert_eq!(next.expect("next action").action_id, "stop");
+    assert_eq!(stop, None);
+    let (state, next) = next_eligible_action(state, THREAD, NOW + 3);
+    assert_eq!(next.expect("earliest pending action").action_id, "steer");
 
-    let state = claim_ok(
-        queue(vec![
-            action("steer", STEER_KIND, NOW),
-            action("other", ORDINARY_KIND, NOW + 1),
-            action("stop", STOP_KIND, NOW + 2),
-        ]),
-        "stop",
-        WORKER,
-        NOW + 4,
-    );
-    let (state, result) = record_success(state, "stop", WORKER, NOW + 4);
-    result.expect("stop success");
-    let (_state, next) = next_eligible_action(state, THREAD, NOW + 4);
-    assert_eq!(next.expect("steer action").action_id, "steer");
+    let state = claim_ok(state, "steer", WORKER, NOW + 4);
+    let (state, result) = record_success(state, "steer", WORKER, NOW + 4);
+    result.expect("steer success");
+    let (state, next) = next_eligible_action(state, THREAD, NOW + 4);
+    assert_eq!(next.expect("ordinary action").action_id, "other");
+
+    let state = claim_ok(state, "other", WORKER, NOW + 5);
+    let (state, result) = record_success(state, "other", WORKER, NOW + 5);
+    result.expect("other success");
+    let (_state, next) = next_eligible_action(state, THREAD, NOW + 5);
+    assert_eq!(next.expect("stop action").action_id, "stop");
+}
+
+#[test]
+fn a10_b22_b23_stop_passes_steer_and_waits_for_other_actions() {
+    // Queue two actions for one thread, then a stop action while the steer is pending.
+    let state = queue(vec![
+        action("other", ORDINARY_KIND, NOW),
+        action("steer", STEER_KIND, NOW + 1),
+        action("stop", STOP_KIND, NOW + 2),
+    ]);
+    let (_state, blocked_stop) = stop_exception(state.clone(), THREAD, NOW + 3);
+    assert_eq!(blocked_stop, None);
+    let (state, first) = next_eligible_action(state, THREAD, NOW + 3);
+    assert_eq!(first.expect("earlier ordinary action").action_id, "other");
+    let state = claim_ok(state, "other", WORKER, NOW + 3);
+    let (state, result) = record_success(state, "other", WORKER, NOW + 4);
+    result.expect("success");
+    let (state, stop) = stop_exception(state.clone(), THREAD, NOW + 4);
+    assert_eq!(stop.expect("stop exception").action_id, "stop");
+    let (state, next) = next_eligible_action(state, THREAD, NOW + 4);
+    assert_eq!(next.expect("stop passes pending steer").action_id, "stop");
+    let state = claim_ok(state, "stop", WORKER, NOW + 4);
+    let (state, result) = record_success(state, "stop", WORKER, NOW + 5);
+    result.expect("success");
+    let (_state, next) = next_eligible_action(state, THREAD, NOW + 5);
+    assert_eq!(next.expect("steer after stop").action_id, "steer");
+
+    // A stop action passes a running steer action of the same thread.
+    let state = queue(vec![
+        action("steer", STEER_KIND, NOW),
+        action("stop", STOP_KIND, NOW + 1),
+    ]);
+    let state = claim_ok(state, "steer", WORKER, NOW + 2);
+    let (_state, stop) = stop_exception(state.clone(), THREAD, NOW + 3);
+    assert_eq!(stop.expect("stop passes running steer").action_id, "stop");
+    let (_state, next) = next_eligible_action(state.clone(), THREAD, NOW + 3);
+    assert_eq!(next.expect("stop while steer runs").action_id, "stop");
+    let (_state, result) = claim(state, "stop", OTHER_WORKER, NOW + 3);
+    result.expect("claim stop while steer runs");
+
+    // Queue a stop action in its retry delay, then a ready steer action after it.
+    let state = queue(vec![
+        action("stop", STOP_KIND, NOW),
+        action("steer", STEER_KIND, NOW + 1),
+    ]);
+    let state = claim_ok(state, "stop", WORKER, NOW + 2);
+    let (state, result) = record_failure(state, "stop", WORKER, "retry", NOW + 2);
+    result.expect("failure");
+    let stop = state.action("stop").expect("stop action").clone();
+    assert_eq!(stop.status, ActionStatus::Pending);
+    assert_eq!(stop.available_at_ms, NOW + 2 + retry_delay_ms(1));
+    let (_state, next) = next_eligible_action(state.clone(), THREAD, NOW + 3);
+    assert_eq!(next, None);
+    let (_state, next) = next_eligible_action(state, THREAD, stop.available_at_ms);
+    assert_eq!(next.expect("stop after delay").action_id, "stop");
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This area owns the local draft, the provider and model chooser and the basic permission mode control. It also owns plain text entry, send, stop, queue while a run is active and first send.
+This area owns the local draft, the provider and model chooser and the basic permission mode control. It also owns plain text entry, send, stop, queue while a run is active and first send. In Slice 2 it also owns the draft project picker and the environment of the draft or thread.
 
 ## Scope and out of scope
 
@@ -13,6 +13,16 @@ In scope for Slice 1:
 - Permission mode control and its Slice 1 default.
 - Plain text entry, send, stop, queue while a run is active and first send.
 
+In scope for Slice 2:
+
+- The draft project picker over the projects of every switched-on environment, with the environment mark of `09-sidebar-and-threads.md`.
+- A draft move to another project in any switched-on environment.
+- Provider and model chooser for the environment of the draft.
+- The environment mark in the composer for a draft or thread on another machine.
+- Send, stop, queue and steer for the environment of the draft or thread.
+- Draft and thread rules when the environment is away, switched off or removed.
+- First send repeat after a lost connection.
+
 Waiting after Slice 1:
 
 - Attachments, files and images: later parts of this area and `16-work-panel-and-files.md`.
@@ -22,10 +32,18 @@ Waiting after Slice 1:
 - Composer banners: later parts of this area and areas 05, 06, 12, 13, 21 and 24. The connection banner belongs to `14-interface-state-and-sync.md`.
 - Model change in an existing thread: `13-thread-operations-and-status.md` and `05-provider-engine.md`.
 - Default permission mode setting and project overrides: a later part of `15-settings-and-preferences.md`.
-- Draft project picker, draft move to another project and draft discard action: later parts of this area, `07-projects-workspaces.md` and `09-sidebar-and-threads.md`.
-- Draft workspace and branch pickers: `07-projects-workspaces.md` and `19-git-and-checkpoints.md`.
+- Draft discard action: later parts of this area and `09-sidebar-and-threads.md`.
+- Draft workspace and branch pickers, and the reset of their choices on a draft move: `07-projects-workspaces.md` and `19-git-and-checkpoints.md`.
 - Permission mode limits per provider or folder, and the policy cap: `05-provider-engine.md` and `25-observability-and-policy.md`.
 - Provider and model chooser extras such as search and favorites: later parts of this area, `06-provider-onboarding.md` and `15-settings-and-preferences.md`.
+- Project groups in the picker and the environment choice for one project that several environments hold: later parts of this area and `18-environments-and-access.md`.
+- The automatic choice of an environment by load: a later part of this area and `18-environments-and-access.md`.
+- A draft with no project and thread groups in a draft: later parts of this area, `07-projects-workspaces.md` and `09-sidebar-and-threads.md`.
+- Project pin control and pin shortcut in the picker: `07-projects-workspaces.md` and `09-sidebar-and-threads.md`.
+- Adding a project on another environment from the picker: `07-projects-workspaces.md` and `18-environments-and-access.md`.
+- The setting that keeps the composer strip in active threads: a later part of `15-settings-and-preferences.md`.
+- The choice among several enabled providers: a later part of this area and `06-provider-onboarding.md`.
+- The setting for the project order, with its order by creation time and its manual order: later parts of `15-settings-and-preferences.md` and `09-sidebar-and-threads.md`. This slice has the default order of B40.
 
 Outside this area:
 
@@ -44,35 +62,36 @@ Outside this area:
 
 - Person. Desktop app user who writes drafts, chooses a model and sends or stops messages.
 - Desktop app. Client that draws the draft route, composer, chooser and controls.
-- Server. Local process that owns threads, runs and replies through area 04.
-- Configured provider. One configured local ACP agent whose provider record the chooser reads.
+- Server. Process of one environment that owns threads, runs and replies through area 04.
+- Configured provider. One configured ACP agent whose provider record the chooser reads for the environment of the draft.
 - The Agent Client Protocol belongs to areas 05 and 06. Docs: https://agentclientprotocol.com/.
 
 ## Terms
 
-This spec uses the terms of [00-overview.md](00-overview.md) and of `04-orchestration-core.md`, `08-desktop-shell-and-frame.md` and `14-interface-state-and-sync.md`.
+This spec uses the terms of [00-overview.md](00-overview.md) and of `04-orchestration-core.md`, `06-provider-onboarding.md`, `08-desktop-shell-and-frame.md`, `09-sidebar-and-threads.md`, `14-interface-state-and-sync.md` and `15-settings-and-preferences.md`.
 It adds these local terms.
 
 - Provider and model chooser. Composer control that shows the configured provider and selects a model from its provider record.
 - Permission mode control. Composer control that selects the permission mode for a draft or thread.
+- Draft project picker. Draft heading control that lists the projects of switched-on environments.
 
 ## Behaviour
 
 ### Draft
 
-- B1. A new thread starts as a local draft. The draft names one project and has no server thread until first send.
+- B1. A new thread starts as a local draft. The draft names one project and has no server thread until first send. B33 names the environment of a draft in Slice 2.
 - B2. The draft route names one draft id and shows the sidebar and the draft content.
-- B3. The top bar shows a new thread label as the draft title. The draft heading names the draft project.
+- B3. The top bar shows a new thread label as the draft title. The draft heading names the draft project. B34 makes the project name the control that opens the draft project picker in Slice 2.
 - B4. A draft keeps its draft id, environment, project, created time, text, configured provider, model, permission mode and promotion target. Area 14 stores these fields.
 - B5. A saved draft returns after a reload or restart on the same device.
 
 ### Provider and model chooser
 
-- B6. The provider and model chooser shows the configured provider name, its status and the model names from the provider record.
+- B6. The provider and model chooser shows the configured provider name, its status and the model names from the provider record. B56 takes the provider records of the environment of the draft in Slice 2.
 - B7. Each model entry shows its name. The app picks the model with the default flag first and the first model otherwise.
 - B8. Choosing a model stores the draft model choice. The first send uses that model.
 - B9. A started thread keeps its provider and model. Slice 1 changes no model in an existing thread.
-- B10. When no enabled provider is available, the composer shows a provider settings control and disables send. A setup-capable provider lets the control open the providers page of area 15. Otherwise the control stays disabled.
+- B10. When no enabled provider is available, the composer shows a provider settings control and disables send. A setup-capable provider lets the control open the providers page of area 15. Otherwise the control stays disabled. B58 gives the rule for the environment of the draft in Slice 2.
 - B11. A provider record update changes the model list in the chooser.
 
 ### Permission mode
@@ -88,7 +107,7 @@ It adds these local terms.
 - B17. Text is nonblank when it holds a non-whitespace character. A send with no nonblank text does nothing.
 - B18. The send shortcut in the composer starts a send when text is nonblank. Area 08 owns shortcut and line break keys. Area 15 owns the send shortcut setting.
 - B19. With no in-flight run, send sends one message with automatic choice through area 04.
-- B20. Send needs an enabled provider and a ready local connection. A draft send also needs an available project.
+- B20. Send needs an enabled provider and a ready local connection. A draft send also needs an available project. B60 gives the connection rule for the environment of the draft or thread in Slice 2.
 - B21. The app clears the composer text after a send starts.
 - B22. While a thread has an in-flight run, send uses the steer choice through area 04. Area 04 B16 and B22 own the steer and queue fallback rules.
 - B23. Queued messages show above the composer with the queued count. Area 13 owns edit and remove of a queued message.
@@ -107,6 +126,58 @@ It adds these local terms.
 - B30. The app moves to the new thread route without remounting the composer.
 - B31. First send moves the draft to Promoting. The app removes the saved record when the thread shows the message or a run.
 - B32. On a first send failure before server ownership, the draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
+
+### Slice 2: Draft project picker
+
+- B33. A new draft belongs to one switched-on environment. Its project is a project of that environment.
+- B34. The draft heading names the project of the draft. The project name is the control that opens the draft project picker.
+- B35. The draft project picker lists one entry for each project of every switched-on environment. An environment entry that the person switched off adds no entry.
+- B36. Each switched-on environment offers the projects of its held catalog view while its connection is away.
+- B37. Each project of each environment has an entry of its own. The picker merges no projects that share a repository or a folder path.
+- B38. Each entry shows the project icon and the project display name.
+- B39. An entry for a project on another environment shows the environment mark of `09-sidebar-and-threads.md` with the environment name. It shows the mark and name when the picker lists projects of more than one environment. An entry for the local environment shows no environment mark. The baseline shows only an icon with the name as its hint. The form is a build choice of Raktar Code.
+- B40. The entry for the project of the draft comes first. The other entries sort by time, with the newest first. The time of an entry is the newest time among its threads. A thread counts with the time of the newest message that a person wrote in it. A thread with no such message counts with its creation time. An entry with no thread counts with the update time of its project. Equal times sort by project title, then by environment id and project workspace root.
+- B41. The picker has a search field that filters entries by project display name. The search trims outer white space and ignores letter case and accent composition.
+- B42. While the search field has nonblank text, the picker hides the add-project entry.
+- B43. When no entry matches the search, the picker shows an empty note.
+- B44. The entry for the project of the draft starts highlighted when the picker opens. Up and Down move the highlight.
+- B45. Enter selects the highlighted entry. Escape closes the picker and clears the search text.
+- B46. Selecting an entry closes the picker and clears the search text. Selecting the current entry changes nothing.
+- B47. The picker ends with an add-project entry. The entry opens the add-project flow of `07-projects-workspaces.md` for a local folder.
+- B48. When no switched-on environment has a project, the draft heading shows an add-project control instead of the picker. The control opens the add-project flow of `07-projects-workspaces.md` for a local folder.
+
+### Slice 2: Move a draft to another project
+
+- B49. Selecting another project moves the draft to the selected project when the draft has nonblank text and its first send is not in progress. The draft keeps its id, route, text and permission mode. It takes the selected project and its environment.
+- B50. A draft whose provider or model the person chose keeps that choice when it moves. Otherwise the draft takes the provider and model choice of a new draft in the selected project.
+- B51. The environment of the selected project can lack the configured provider of the draft. Then the chooser takes the enabled provider of that environment and a model by B7. When the provider is there and lacks only the chosen model, the draft keeps its model choice. The chooser then shows that model as unavailable. A choice of the default model entry of `06-provider-onboarding.md` B28 is the exception and takes a model by B7. The first send uses the choice that the chooser shows.
+- B52. When the draft has no nonblank text, selecting another project opens the draft of that project. The app reuses an empty draft of that project or creates one. The current draft stays.
+- B53. When a draft replaces the draft of the selected project, the app removes the old empty draft. An old draft with text stays saved.
+- B54. When the first send is in progress, selecting another project opens a draft of that project. The sending draft keeps its Promoting state and its link to its new thread.
+- B55. The permission modes of B12 to B15 apply the same in every environment. A draft with no chosen permission mode uses the default mode of B13 in every environment.
+
+### Slice 2: Environment of the draft and chooser
+
+- B56. The provider and model chooser reads the provider records of the environment of the draft. When a draft moves to another environment, the chooser reads the provider records of that environment. A provider record update from another environment changes no choice of the draft.
+- B57. While the provider records of the environment of the draft load, the chooser shows a disabled control with no provider and no model.
+- B58. When the environment of the draft has no enabled provider, B10 and E4 apply to that environment. A setup-capable provider opens the providers page of `15-settings-and-preferences.md` for the environment of the draft.
+
+### Slice 2: Send and connection
+
+- B59. The Create thread command goes to the environment of the draft. The Send message command goes to the environment of the thread.
+- B60. Send needs the connection of the environment of the draft or thread in the Connected state. A draft send also needs an available project and an enabled provider of that environment.
+- B61. Send needs the `state-operate` scope on the session of the environment of the draft or thread. Without it the app disables send and sends no command.
+- B62. When the connection of the environment breaks before the reply to Create thread, the app repeats the same command id after reconnect. This follows the retry rule of area 14 B144. It repeats at most two more times. The draft stays in Promoting while the reply waits. The 60 second limit of B144 applies to Send message only in the baseline. Area 02 B11 returns the stored reply for the repeated command id and creates no second thread.
+- B63. B22 and B26 to B27 apply unchanged to a thread of another environment. Their commands go to the environment of the thread.
+
+### Slice 2: Draft heading, top bar and environment changes
+
+- B64. The draft heading and the top bar show no environment mark and no environment name. The composer shows the environment mark under B65.
+- B65. When the draft has an available project in a switched-on environment on another machine, the composer shows the environment mark of `09-sidebar-and-threads.md`. For the local environment and for a switched-off environment the composer shows no mark.
+- B66. A started thread shows no environment mark at the composer. The baseline has a setting that shows it there. That setting waits for `15-settings-and-preferences.md`.
+- B67. The project of the draft is unavailable when it is gone from the catalog of its environment. The draft heading shows the project picker or the add-project control. The top bar shows only the draft title.
+- B68. Removing the environment of a draft removes the draft under `14-interface-state-and-sync.md` B118. An open draft route returns to the home route and replaces history.
+- B69. Switching off the environment of a draft keeps the draft on screen with its text and choices. The composer shows the banner of area 14 B127 to B130 and blocks send under B132.
 
 ## States and transitions
 
@@ -140,7 +211,7 @@ Allowed transitions:
 - Steer to Stop when the text becomes blank during the run.
 - Stop to Disabled when the run ends with blank text.
 - Stop or Steer to Send when the run ends with nonblank text.
-- Send and Steer to Disabled when no enabled provider or ready local connection is present. Stop stays while a run is in flight.
+- Send and Steer to Disabled when no enabled provider or ready local connection is present. Stop stays while a run is in flight. In Slice 2 the connection of the environment of the draft or thread replaces the ready local connection.
 
 ## Data
 
@@ -155,6 +226,10 @@ This area adds no stored record. It changes these fields of the Saved draft reco
 
 The chooser reads model entry Id, Name and Default flag from area 06. The send commands use the fields of area 04 B2 and B7.
 
+### Slice 2: Environment of the draft
+
+In Slice 2 the Environment id field of the Saved draft record names the environment of the draft. The provider and model choices come from the provider records of that environment.
+
 ## Messages and protocols
 
 This area adds no server message and no wire field. The desktop app uses these commands of other areas. Raktar Code names their fields.
@@ -166,6 +241,13 @@ This area adds no server message and no wire field. The desktop app uses these c
 - Provider record read and update. Client to server and server to client under area 06. Content: provider records with model lists.
 - No outside protocol runs in this area. The Agent Client Protocol belongs to areas 05 and 06. Docs: https://agentclientprotocol.com/.
 
+### Slice 2: Commands and provider records
+
+- The Create thread command and the Send message command go to the environment of the draft or thread. Area 04 owns content and reply. Area 02 owns encoding, scope and repeat safety.
+- A lost reply to Create thread repeats the same command id under B62.
+- Provider record read and provider record update of the environment of the draft follow area 06. The update arrives on the environment profile stream of `02-wire-protocol.md`.
+- The app and the server are both ours. The transport of these commands is a build choice of Raktar Code.
+
 ## Errors and edge cases
 
 - E1. Text is empty or only white space with no in-flight run. Send is disabled and text stays in the composer.
@@ -176,13 +258,25 @@ This area adds no server message and no wire field. The desktop app uses these c
 - E6. A draft route names an unknown draft id. The app returns to the home route and replaces history.
 - E7. The first send fails before server ownership. The draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
 - E8. A send in a thread fails before the server accepts it. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
-- E9. The local connection is not ready. The composer shows the connection banner of area 14 and blocks send. The draft text stays.
+- E9. The local connection is not ready. The composer shows the connection banner of area 14 and blocks send. The draft text stays. E16 and area 14 B127 to B132 give the rule for the environment of the draft or thread in Slice 2.
 - E10. The model list has no default flag. The app uses the first model entry.
 - E11. The agent lists no model. The provider record holds one default model entry. The chooser shows that entry.
 - E12. Stop gets no confirmation within ten seconds. Area 13 shows the unanswered stop notice and Emergency stop. The composer makes Stop usable again.
 - E13. A Stop command arrives with no in-flight run. Area 13 E6 handles it and no run status changes.
 - E14. The person changes the permission mode during an in-flight run. The active run keeps its mode and the next send uses the new mode.
 - E15. The first message text is longer than 50 characters. The thread title holds up to 50 characters and three dots.
+- E16. The environment of the draft or thread is not Connected. Area 14 B132 blocks the send and shows its notice. The draft text stays.
+- E17. The session of the environment lacks `state-operate`. Send is disabled and sends no command. A send already preparing fails with an error that the session lacks permission to change threads.
+- E18. The selected project has no enabled provider in its environment. B10 and E4 apply for that environment and send stays disabled.
+- E19. The connection breaks before the reply to the first send and every repeat fails. B32 and E7 apply and the draft returns to Saved.
+- E20. The person selects another project while the draft has no nonblank text. The current draft stays and the app opens a draft of the selected project.
+- E21. The person removes the environment of a draft. The draft goes under area 14 B118. An open draft route applies E6.
+- E22. The person switches off the environment of a draft. It is no longer a switched-on environment. The draft stays on screen. The project entries of that environment leave the picker and the composer shows the banner of area 14 B127 to B130.
+- E23. The person selects another project while the first send is in progress. The app opens a draft of that project and the sending draft stays Promoting.
+- E24. The project of the draft is gone from the catalog of its environment. The draft heading shows the project picker or the add-project control. The top bar shows only the draft title.
+- E25. The search field matches no project. The picker shows an empty note and hides the add-project entry.
+- E26. The person selects the entry of the current project. The picker closes and changes nothing.
+- E27. No switched-on environment has a project. The draft heading shows the add-project control instead of the picker.
 
 ## Acceptance criteria
 
@@ -194,6 +288,14 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A6. (B16, B17, B18, B19, B20, B21, B22, B23, B24, B25, E1, E2, E3, E5, E8, E9) Type plain text and use the send shortcut. Try blank text, over-limit text, missing project, no connection and failed sends with empty and filled composer. Test a text over the limit only because of outer white space. Send while idle and while a run is active. Check plain text, automatic and steer choice, cleared composer, queue rows, copy notice, restored text and blocks.
 - A7. (B26, B27, E12, E13) Use Stop with empty and with filled composer during a run. Check the composer Stop, Stop command, pending state, repeat guard, ten second notice and Stop with no run.
 - A8. (B31, B32, E7) Wait for the thread to show the message or a run. Check draft removal. Force a first send failure and check Saved.
+- A9. (B33, B34, B35, B36, B37, B38, B39) Open a draft picker with three switched-on environments, two entries and the local one. Add an away entry and a switched-off entry. Check entries, icon, name, mark, hint and no merging.
+- A10. (B40, B41, B42, B43, B44, B45, B46, E25, E26) Test order with person messages, agent-only messages, no-message threads, no threads and equal times. Check search, letters, accents, keys, selection, the current entry, empty note and hidden add entry.
+- A11. (B47, B48, E20, E27) Test the add-project entry, no switched-on environment, a no-text draft move and no picker. Check the add flow and kept draft.
+- A12. (B49, B50, B51, B52, B53, B54, E23) Move drafts with and without text and with an existing draft. Try a missing provider, a provider that lacks only the chosen model and a choice of the default model entry. Try first send in progress too. Check the shown choice, the first send choice and the kept drafts.
+- A13. (B55, B56, B57, B58, E18) Check permission mode default, provider records by environment, loading state, no provider and settings page.
+- A14. (B59, B60, B61, B62, B63, E16, E17, E19) Check send destination, connection states, scope, lost reply repeat, failure and stop, queue and steer. Check the away notice, disabled send and thread error.
+- A15. (B64, B67, B68, B69, E21, E22, E24) Check heading, top bar, unavailable project, environment removal and switch off. Check the home return, banner and blocked send.
+- A16. (B65, B66) Open a draft and a started thread on another machine and the local environment. Check the composer mark for the draft and no mark for the started thread. Switch off the environment of the draft. Check that the mark goes.
 
 ## Open questions
 

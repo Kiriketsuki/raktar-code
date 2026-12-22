@@ -6,11 +6,17 @@ use agent_client_protocol::v1::schema::{
 };
 
 const MODELS_FLAG: &str = "--models";
+const UPDATE_MODELS_FLAG: &str = "--update-models";
+const MODEL_UPDATE_DELAY_FLAG: &str = "--model-update-delay-ms";
 const LOAD_SESSION_FLAG: &str = "--load-session";
 const DELETE_SESSION_FLAG: &str = "--delete-session";
+const DELETE_MARKER_FLAG: &str = "--delete-marker";
 const SLOW_HANDSHAKE_FLAG: &str = "--slow-handshake-ms";
 const REQUIRE_SIGN_IN_FLAG: &str = "--require-sign-in";
+const FAIL_SESSION_FLAG: &str = "--fail-session";
 const TURN_SCRIPT_FLAG: &str = "--turn-script";
+const RUN_COUNTER_FLAG: &str = "--run-counter";
+const STRICT_READY_CHECK_FLAG: &str = "--strict-ready-check";
 const MODEL_CONFIG_ID: &str = "model";
 const MODEL_CONFIG_NAME: &str = "Model";
 
@@ -60,11 +66,17 @@ pub struct ModelEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScriptOptions {
     pub models: Vec<ModelEntry>,
+    pub update_models: Vec<ModelEntry>,
+    pub model_update_delay: Option<Duration>,
     pub load_session: bool,
     pub delete_session: bool,
+    pub delete_marker: Option<String>,
     pub slow_handshake: Option<Duration>,
     pub sign_in_method: Option<String>,
+    pub fail_session: bool,
     pub turn_script: TurnScript,
+    pub run_counter: Option<String>,
+    pub strict_ready_check: bool,
 }
 
 impl ScriptOptions {
@@ -74,8 +86,17 @@ impl ScriptOptions {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 MODELS_FLAG => parse_models_arg(&mut options, args.next())?,
+                UPDATE_MODELS_FLAG => {
+                    parse_models_arg_into(&mut options.update_models, args.next())?;
+                }
+                MODEL_UPDATE_DELAY_FLAG => {
+                    options.model_update_delay = Some(parse_millis_arg(args.next())?);
+                }
                 LOAD_SESSION_FLAG => options.load_session = true,
                 DELETE_SESSION_FLAG => options.delete_session = true,
+                DELETE_MARKER_FLAG => {
+                    options.delete_marker = Some(parse_text_arg(DELETE_MARKER_FLAG, args.next())?);
+                }
                 SLOW_HANDSHAKE_FLAG => {
                     options.slow_handshake = Some(parse_millis_arg(args.next())?);
                 }
@@ -83,10 +104,15 @@ impl ScriptOptions {
                     options.sign_in_method =
                         Some(parse_text_arg(REQUIRE_SIGN_IN_FLAG, args.next())?);
                 }
+                FAIL_SESSION_FLAG => options.fail_session = true,
                 TURN_SCRIPT_FLAG => {
                     let value = parse_text_arg(TURN_SCRIPT_FLAG, args.next())?;
                     options.turn_script = TurnScript::parse(&value)?;
                 }
+                RUN_COUNTER_FLAG => {
+                    options.run_counter = Some(parse_text_arg(RUN_COUNTER_FLAG, args.next())?);
+                }
+                STRICT_READY_CHECK_FLAG => options.strict_ready_check = true,
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
@@ -94,9 +120,12 @@ impl ScriptOptions {
     }
 
     pub fn model_config_options(&self) -> Option<Vec<SessionConfigOption>> {
-        let current = self.models.first()?.id.clone();
-        let choices = self
-            .models
+        Self::config_options_for(&self.models)
+    }
+
+    pub fn config_options_for(models: &[ModelEntry]) -> Option<Vec<SessionConfigOption>> {
+        let current = models.first()?.id.clone();
+        let choices = models
             .iter()
             .map(|model| SessionConfigSelectOption::new(model.id.clone(), model.name.clone()))
             .collect::<Vec<_>>();
@@ -109,9 +138,20 @@ impl ScriptOptions {
         .category(SessionConfigOptionCategory::Model);
         Some(vec![option])
     }
+
+    pub fn update_model_config_options(&self) -> Option<Vec<SessionConfigOption>> {
+        Self::config_options_for(&self.update_models)
+    }
 }
 
 fn parse_models_arg(options: &mut ScriptOptions, value: Option<String>) -> Result<(), String> {
+    parse_models_arg_into(&mut options.models, value)
+}
+
+fn parse_models_arg_into(
+    target: &mut Vec<ModelEntry>,
+    value: Option<String>,
+) -> Result<(), String> {
     let value = value.ok_or_else(|| format!("missing value for {MODELS_FLAG}"))?;
     for item in value.split(',') {
         let Some((id, name)) = item.split_once('=') else {
@@ -120,7 +160,7 @@ fn parse_models_arg(options: &mut ScriptOptions, value: Option<String>) -> Resul
         if id.is_empty() || name.is_empty() {
             return Err(format!("invalid model entry: {item}"));
         }
-        options.models.push(ModelEntry {
+        target.push(ModelEntry {
             id: id.to_owned(),
             name: name.to_owned(),
         });

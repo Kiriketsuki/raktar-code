@@ -184,7 +184,10 @@ fn hand_off_queued_actions(context: &CommandContext, actions: &[ActionRecord]) {
     }
 }
 
-fn apply_events(state: DecisionState, events: &[Event]) -> Result<DecisionState, CoreError> {
+pub(super) fn apply_events(
+    state: DecisionState,
+    events: &[Event],
+) -> Result<DecisionState, CoreError> {
     let mut current = state;
     for event in events {
         current = apply(current, event)?;
@@ -267,7 +270,7 @@ fn build_rejected_commit(
     }
 }
 
-fn encode_event(event: &Event, occurred_at: i64) -> Result<NewEvent, CommandError> {
+pub(super) fn encode_event(event: &Event, occurred_at: i64) -> Result<NewEvent, CommandError> {
     let payload =
         to_text(event).map_err(|error| CommandError::Encode(MessageError::Write(error)))?;
     let stream_position =
@@ -286,7 +289,7 @@ fn encode_event(event: &Event, occurred_at: i64) -> Result<NewEvent, CommandErro
     })
 }
 
-fn convert_read_model_change(change: &MessageReadModelChange) -> StoreReadModelChange {
+pub(super) fn convert_read_model_change(change: &MessageReadModelChange) -> StoreReadModelChange {
     match change {
         MessageReadModelChange::Put {
             kind,

@@ -9,9 +9,7 @@ use raktar_core::binding_rules::{
     BINDING_RULE_KIND, BindingRule as CoreBindingRule, decode_saved_binding_rule,
 };
 use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID};
-use raktar_messages::{
-    LocalAgentEnvironmentVariable, LocalAgentSettings, to_text,
-};
+use raktar_messages::{LocalAgentEnvironmentVariable, LocalAgentSettings, to_text};
 use raktar_server::environment_parts::{
     KeyboardBindingRuleRecord, KeyboardBindingsRecord, local_agent_settings,
     read_keyboard_bindings, read_server_settings,

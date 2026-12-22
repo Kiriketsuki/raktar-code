@@ -3,8 +3,8 @@ mod options;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, AuthMethod, AuthMethodAgent, Content, ContentBlock, ContentChunk,
-    DeleteSessionRequest, DeleteSessionResponse, Implementation, InitializeRequest,
+    AgentCapabilities, AuthMethod, AuthMethodAgent, ConfigOptionUpdate, Content, ContentBlock,
+    ContentChunk, DeleteSessionRequest, DeleteSessionResponse, Implementation, InitializeRequest,
     InitializeResponse, LoadSessionRequest, LoadSessionResponse, MessageId, NewSessionRequest,
     NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
     PlanEntryStatus, PlanMarkdown, PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest,
@@ -42,7 +42,19 @@ const PROMPT_ERROR_MESSAGE: &str = "The scripted prompt failed.";
 async fn main() -> Result<()> {
     let options = ScriptOptions::from_args(std::env::args().skip(1))
         .map_err(|message| Error::invalid_params().data(message))?;
+    if let Some(path) = &options.run_counter {
+        append_run_counter(path).map_err(|_| Error::invalid_params().data("run counter failed"))?;
+    }
     build_agent(options).connect_to(Stdio::new()).await
+}
+
+fn append_run_counter(path: &str) -> Result<(), std::io::Error> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(file, "run")
 }
 
 macro_rules! on_request {
@@ -122,6 +134,11 @@ async fn handle_initialize(
     if let Some(delay) = options.slow_handshake {
         tokio::time::sleep(delay).await;
     }
+    if options.strict_ready_check && !ready_check_capabilities_ok(&initialize) {
+        return responder.respond_with_error(
+            Error::invalid_params().data("ready check capabilities are wrong"),
+        );
+    }
     let mut session = SessionCapabilities::new();
     if options.delete_session {
         session = session.delete(SessionDeleteCapabilities::new());
@@ -148,16 +165,46 @@ async fn handle_initialize(
 }
 
 async fn handle_new_session(
-    _request: NewSessionRequest,
+    request: NewSessionRequest,
     responder: Responder<NewSessionResponse>,
-    _cx: ConnectionTo<Client>,
+    cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
     if options.sign_in_method.is_some() {
         return responder.respond_with_error(Error::auth_required());
     }
-    responder
-        .respond(NewSessionResponse::new(SESSION_ID).config_options(options.model_config_options()))
+    if options.fail_session {
+        return responder.respond_with_error(Error::new(
+            ErrorCode::INTERNAL_ERROR,
+            "scripted session failure",
+        ));
+    }
+    if options.strict_ready_check && !request.mcp_servers.is_empty() {
+        return responder
+            .respond_with_error(Error::invalid_params().data("ready check passed a tool server"));
+    }
+    responder.respond(
+        NewSessionResponse::new(SESSION_ID).config_options(options.model_config_options()),
+    )?;
+    schedule_model_update(cx, options)
+}
+
+fn ready_check_capabilities_ok(initialize: &InitializeRequest) -> bool {
+    let capabilities = &initialize.client_capabilities;
+    !capabilities.fs.read_text_file && !capabilities.fs.write_text_file && !capabilities.terminal
+}
+
+fn schedule_model_update(cx: ConnectionTo<Client>, options: &ScriptOptions) -> Result<()> {
+    let Some(config_options) = options.update_model_config_options() else {
+        return Ok(());
+    };
+    let delay = options.model_update_delay.unwrap_or_default();
+    let task_cx = cx.clone();
+    cx.spawn(async move {
+        tokio::time::sleep(delay).await;
+        let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(config_options));
+        task_cx.send_notification(SessionNotification::new(SESSION_ID, update))
+    })
 }
 
 async fn handle_load_session(
@@ -183,6 +230,11 @@ async fn handle_delete_session(
 ) -> Result<()> {
     if !options.delete_session {
         return responder.respond_with_error(Error::method_not_found());
+    }
+    if let Some(path) = &options.delete_marker
+        && std::fs::write(path, b"deleted").is_err()
+    {
+        return responder.respond_with_error(Error::invalid_params().data("delete marker failed"));
     }
     responder.respond(DeleteSessionResponse::new())
 }

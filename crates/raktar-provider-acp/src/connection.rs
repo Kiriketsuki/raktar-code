@@ -250,6 +250,27 @@ impl AcpConnection {
         }
     }
 
+    /// Spec 06 B15: wait for the first model update after the test session opens.
+    /// Returns the current models on timeout as well.
+    pub async fn wait_for_model_update(
+        &self,
+        initial_model_count: usize,
+        limit: Duration,
+    ) -> crate::ModelList {
+        let (_generation, current, receiver) = self.shared.subscribe_config_updates();
+        if initial_model_count <= 1 && current.models.len() > 1 {
+            return current;
+        }
+        let wait = async {
+            let _ = receiver.await;
+            self.shared.setup().models
+        };
+        match run_with_timeout(limit, wait).await {
+            Ok(models) => models,
+            Err(_) => self.shared.setup().models,
+        }
+    }
+
     /// Close the connection and wait for its driver thread to end.
     ///
     /// This joins the driver thread and blocks the caller.

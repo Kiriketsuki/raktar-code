@@ -106,6 +106,11 @@ async fn run_ready_server(
         cleanup_owner_record(&config.home_path, &identity);
         return code;
     }
+    let ready_config = crate::provider_ready::ReadyCheckConfig {
+        always_run_initial_check: false,
+        ..crate::provider_ready::ReadyCheckConfig::default()
+    };
+    command_system.start_ready_check(ready_config);
     tracing::info!(
         component = COMPONENT,
         event = "server_ready",

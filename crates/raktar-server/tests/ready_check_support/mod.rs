@@ -1,0 +1,251 @@
+#![allow(dead_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::common::{TempHome, unique_name};
+use raktar_core::{LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE};
+use raktar_messages::{LocalAgentSettings, ProviderRecord, ProviderStatus, SignInStatus};
+use raktar_server::command_task::{CommandSystem, SettingsSaveOutcome};
+use raktar_server::environment_parts::{ProviderRecordEntry, provider_records};
+use raktar_server::follow_up_task::FollowUpConfig;
+use raktar_server::identity::load_or_create_environment_identity;
+use raktar_server::provider_ready::{ReadyCheckConfig, ReadyCheckHandle};
+use raktar_server::state_home;
+use raktar_server::test_actions::{TestActionExecutor, test_queue_kinds};
+use raktar_server::timestamp::{Clock, ClockError, ServerTime};
+use raktar_store::Store;
+
+pub const BASE_MILLIS: i64 = 1_798_761_600_000;
+pub const WAIT: Duration = Duration::from_secs(10);
+pub const POLL: Duration = Duration::from_millis(5);
+pub const SLOW_HANDSHAKE_MS: &str = "400";
+pub const UPSERT_SETTING_ROW: &str = "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3) ON CONFLICT(kind, \"key\") DO UPDATE SET record_text = excluded.record_text";
+
+pub struct AdvanceClock {
+    millis: AtomicI64,
+}
+
+impl AdvanceClock {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            millis: AtomicI64::new(BASE_MILLIS),
+        })
+    }
+
+    pub fn set_millis(&self, millis: i64) {
+        self.millis.store(millis, Ordering::SeqCst);
+    }
+
+    pub fn advance_seconds(&self, seconds: i64) {
+        let current = self.millis.load(Ordering::SeqCst);
+        self.set_millis(current + seconds * 1_000);
+    }
+}
+
+impl Clock for AdvanceClock {
+    fn now(&self) -> Result<ServerTime, ClockError> {
+        let unix_millis = self.millis.load(Ordering::SeqCst);
+        let unix_seconds = unix_millis / 1_000;
+        let second = unix_seconds.rem_euclid(60);
+        Ok(ServerTime {
+            unix_seconds,
+            unix_millis,
+            timestamp: format!("2027-01-01T00:00:{second:02}Z"),
+        })
+    }
+}
+
+pub struct ReadyRig {
+    pub home: TempHome,
+    pub system: CommandSystem,
+    pub clock: Arc<AdvanceClock>,
+    pub handle: ReadyCheckHandle,
+}
+
+pub fn base_config(clock: Arc<AdvanceClock>) -> ReadyCheckConfig {
+    ReadyCheckConfig {
+        clock,
+        check_timeout: Duration::from_secs(3),
+        model_update_wait: Duration::from_millis(300),
+        periodic_interval: Duration::from_secs(300),
+        periodic_retry_interval: Duration::from_secs(30),
+        session_delete_limit: Duration::from_secs(2),
+        always_run_initial_check: true,
+    }
+}
+
+pub fn follow_up(clock: Arc<AdvanceClock>) -> FollowUpConfig {
+    FollowUpConfig {
+        clock,
+        executor: Arc::new(TestActionExecutor),
+        kinds: test_queue_kinds(),
+        owner_id: unique_name("ready-follow-up"),
+    }
+}
+
+pub async fn start_rig(name: &str, clock: Arc<AdvanceClock>, config: ReadyCheckConfig) -> ReadyRig {
+    let home = TempHome::new(name);
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&home.path)).expect("store");
+    let mut system = CommandSystem::start_with_follow_up(store, identity, follow_up(clock.clone()))
+        .expect("command system");
+    let handle = system.start_ready_check(config);
+    ReadyRig {
+        home,
+        system,
+        clock,
+        handle,
+    }
+}
+
+pub async fn start_default(name: &str) -> ReadyRig {
+    let clock = AdvanceClock::new();
+    let config = base_config(clock.clone());
+    let rig = start_rig(name, clock, config).await;
+    wait_initial_record(&rig).await;
+    rig
+}
+
+pub async fn stop_rig(mut rig: ReadyRig) {
+    rig.system.shutdown().await;
+}
+
+pub fn fake_agent_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("RAKTAR_FAKE_AGENT_BIN") {
+        return PathBuf::from(path);
+    }
+    let current = std::env::current_exe().expect("current exe");
+    let names = if cfg!(windows) {
+        ["raktar-fake-agent.exe".to_string()]
+    } else {
+        ["raktar-fake-agent".to_string()]
+    };
+    let mut folder = current.parent();
+    while let Some(ancestor) = folder {
+        for name in &names {
+            let candidate = ancestor.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        folder = ancestor.parent();
+    }
+    panic!("raktar-fake-agent binary was not found");
+}
+
+pub fn agent_settings(executable: &Path, arguments: &[&str]) -> LocalAgentSettings {
+    LocalAgentSettings {
+        enabled: true,
+        executable: executable.to_string_lossy().into_owned(),
+        arguments: arguments.iter().map(|arg| (*arg).to_string()).collect(),
+        environment: Vec::new(),
+    }
+}
+
+pub async fn save_agent(rig: &ReadyRig, command_id: &str, settings: LocalAgentSettings) {
+    let outcome = rig
+        .system
+        .handle()
+        .save_local_agent_settings(command_id, settings)
+        .await
+        .expect("save local agent settings");
+    assert!(
+        matches!(outcome, SettingsSaveOutcome::Saved(_)),
+        "settings save must be accepted: {outcome:?}"
+    );
+}
+
+pub async fn current_records(rig: &ReadyRig) -> Vec<ProviderRecordEntry> {
+    provider_records(&rig.system.store_handle())
+        .await
+        .expect("provider records")
+}
+
+pub async fn wait_for_record<F>(rig: &ReadyRig, predicate: F) -> ProviderRecord
+where
+    F: Fn(&ProviderRecord) -> bool,
+{
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(entry) = current_records(rig)
+            .await
+            .into_iter()
+            .find(|entry| entry.provider_id == LOCAL_PROVIDER_ID)
+            && predicate(&entry.record)
+        {
+            return entry.record;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the provider record"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+pub async fn wait_initial_record(rig: &ReadyRig) {
+    let record = wait_for_record(rig, |record| {
+        record.status == ProviderStatus::Warning
+            && !record.found
+            && record.message.as_deref() == Some(PROVIDER_NOT_CONFIGURED_MESSAGE)
+    })
+    .await;
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+}
+
+pub async fn wait_status<F>(rig: &ReadyRig, predicate: F)
+where
+    F: Fn(&raktar_server::provider_ready::ReadyCheckStatus) -> bool,
+{
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if predicate(&rig.handle.status()) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for status");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+pub async fn wait_ready(rig: &ReadyRig) -> ProviderRecord {
+    wait_for_record(rig, |record| record.status == ProviderStatus::Ready).await
+}
+
+pub fn entry<'a>(models: &'a [(String, String, bool)], id: &str) -> &'a (String, String, bool) {
+    models
+        .iter()
+        .find(|(model_id, _, _)| model_id == id)
+        .expect("model entry")
+}
+
+pub fn model_pairs(record: &ProviderRecord) -> Vec<(String, String, bool)> {
+    record
+        .models
+        .iter()
+        .map(|entry| (entry.id.clone(), entry.name.clone(), entry.default_flag))
+        .collect()
+}
+
+pub fn counter_lines(path: &Path) -> usize {
+    fs::read_to_string(path)
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+}
+
+pub async fn wait_counter(path: &Path, expected: usize) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if counter_lines(path) >= expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for run counter"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}

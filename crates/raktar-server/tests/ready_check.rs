@@ -1,0 +1,231 @@
+mod common;
+mod ready_check_support;
+
+use std::fs;
+use std::time::{Duration, Instant};
+
+use raktar_core::{PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_TIMEOUT_MESSAGE};
+use raktar_messages::{ProviderStatus, SignInStatus};
+use ready_check_support::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a4_ready_check_uses_stdio_arguments_no_tool_server_and_no_capabilities() {
+    let rig = start_default("ready-a4").await;
+    let binary = fake_agent_path();
+    let settings = agent_settings(
+        &binary,
+        &["--strict-ready-check", "--models", "a=Model A,b=Model B"],
+    );
+    save_agent(&rig, "cmd-a4", settings).await;
+    let record = wait_ready(&rig).await;
+    assert!(record.found);
+    assert!(
+        record
+            .version
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+    );
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(record.message, None);
+    assert!(!record.checked_at.is_empty());
+    let pairs = model_pairs(&record);
+    assert_eq!(
+        entry(&pairs, "a"),
+        &("a".to_string(), "Model A".to_string(), true)
+    );
+    assert_eq!(
+        entry(&pairs, "b"),
+        &("b".to_string(), "Model B".to_string(), false)
+    );
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a5_b15_slow_model_update_is_read_within_the_wait_limit() {
+    let rig = start_default("ready-a5-update").await;
+    let binary = fake_agent_path();
+    let settings = agent_settings(
+        &binary,
+        &[
+            "--update-models",
+            "a=Alpha,b=Beta",
+            "--model-update-delay-ms",
+            "30",
+        ],
+    );
+    save_agent(&rig, "cmd-a5-update", settings).await;
+    let record = wait_ready(&rig).await;
+    let pairs = model_pairs(&record);
+    assert_eq!(pairs.len(), 2);
+    assert!(entry(&pairs, "a").2);
+    assert!(!entry(&pairs, "b").2);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a5_b15_model_update_wait_stops_at_its_limit() {
+    let clock = AdvanceClock::new();
+    let mut config = base_config(clock.clone());
+    config.model_update_wait = Duration::from_millis(25);
+    let rig = start_rig("ready-a5-wait", clock, config).await;
+    wait_initial_record(&rig).await;
+    let binary = fake_agent_path();
+    let settings = agent_settings(
+        &binary,
+        &[
+            "--update-models",
+            "a=Alpha,b=Beta",
+            "--model-update-delay-ms",
+            "1000",
+        ],
+    );
+    let started = Instant::now();
+    save_agent(&rig, "cmd-a5-wait", settings).await;
+    let record = wait_ready(&rig).await;
+    assert!(started.elapsed() < Duration::from_millis(600));
+    assert_eq!(record.models.len(), 1);
+    assert_eq!(record.models[0].id, "default");
+    assert!(record.models[0].default_flag);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a5_b16_e5_timeout_records_warning_and_message() {
+    let clock = AdvanceClock::new();
+    let mut config = base_config(clock.clone());
+    config.check_timeout = Duration::from_millis(80);
+    let rig = start_rig("ready-a5-timeout", clock, config).await;
+    wait_initial_record(&rig).await;
+    let binary = fake_agent_path();
+    let settings = agent_settings(
+        &binary,
+        &["--models", "a=Alpha,b=Beta", "--slow-handshake-ms", "500"],
+    );
+    save_agent(&rig, "cmd-a5-timeout", settings).await;
+    let record = wait_for_record(&rig, |record| {
+        record.message.as_deref() == Some(PROVIDER_TIMEOUT_MESSAGE)
+    })
+    .await;
+    assert_eq!(record.status, ProviderStatus::Warning);
+    assert!(record.found);
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a5_b17_session_delete_runs_when_the_agent_advertises_it() {
+    let rig = start_default("ready-a5-delete").await;
+    let binary = fake_agent_path();
+    let marker = rig.home.path.join("delete-marker.txt");
+    let marker_text = marker.to_string_lossy().into_owned();
+    let settings = agent_settings(
+        &binary,
+        &[
+            "--models",
+            "a=Alpha,b=Beta",
+            "--delete-session",
+            "--delete-marker",
+            &marker_text,
+        ],
+    );
+    save_agent(&rig, "cmd-a5-delete", settings).await;
+    wait_ready(&rig).await;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if fs::read_to_string(&marker).ok().as_deref() == Some("deleted") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "test session was not deleted");
+        tokio::time::sleep(POLL).await;
+    }
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a7_b20_b21_e4_sign_in_and_other_failure_records() {
+    let rig = start_default("ready-a7").await;
+    let binary = fake_agent_path();
+    let listed = ["--models", "a=Alpha,b=Beta"];
+    save_agent(&rig, "cmd-a7-ready", agent_settings(&binary, &listed)).await;
+    wait_ready(&rig).await;
+    let sign_in_args = ["--models", "a=Alpha,b=Beta", "--require-sign-in", "browser"];
+    save_agent(
+        &rig,
+        "cmd-a7-sign-in",
+        agent_settings(&binary, &sign_in_args),
+    )
+    .await;
+    let sign_in = wait_for_record(&rig, |record| {
+        record.sign_in_status == SignInStatus::Unauthenticated
+    })
+    .await;
+    assert_eq!(sign_in.status, ProviderStatus::Warning);
+    assert!(sign_in.found);
+    assert_eq!(
+        sign_in.message.as_deref(),
+        Some("Sign-in is required with browser.")
+    );
+    let sign_in_pairs = model_pairs(&sign_in);
+    assert_eq!(sign_in_pairs[0].0, "default");
+    assert_eq!(sign_in_pairs.len(), 3);
+    save_agent(&rig, "cmd-a7-ready-2", agent_settings(&binary, &listed)).await;
+    wait_ready(&rig).await;
+    let fail_args = ["--models", "a=Alpha,b=Beta", "--fail-session"];
+    save_agent(&rig, "cmd-a7-fail", agent_settings(&binary, &fail_args)).await;
+    let failed = wait_for_record(&rig, |record| {
+        record.message.as_deref() == Some(PROVIDER_CHECK_FAILED_MESSAGE)
+    })
+    .await;
+    assert_eq!(failed.status, ProviderStatus::Warning);
+    assert!(failed.found);
+    assert_eq!(failed.sign_in_status, SignInStatus::Unknown);
+    let failed_pairs = model_pairs(&failed);
+    assert!(entry(&failed_pairs, "a").2);
+    assert!(!entry(&failed_pairs, "b").2);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a11_b30_failed_check_keeps_the_accepted_model_list() {
+    let rig = start_default("ready-a11-kept").await;
+    let binary = fake_agent_path();
+    let listed = ["--models", "a=Alpha,b=Beta"];
+    save_agent(&rig, "cmd-a11-ready", agent_settings(&binary, &listed)).await;
+    let ready = wait_ready(&rig).await;
+    assert_eq!(ready.models.len(), 2);
+    let fail_args = ["--models", "a=Alpha,b=Beta", "--fail-session"];
+    save_agent(&rig, "cmd-a11-fail", agent_settings(&binary, &fail_args)).await;
+    let failed = wait_for_record(&rig, |record| {
+        record.message.as_deref() == Some(PROVIDER_CHECK_FAILED_MESSAGE)
+    })
+    .await;
+    assert_eq!(failed.models, ready.models);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a11_b33_b34_cache_is_reused_until_expiry_and_check_request_bypasses_it() {
+    let clock = AdvanceClock::new();
+    let mut config = base_config(clock.clone());
+    config.periodic_interval = Duration::from_millis(20);
+    let rig = start_rig("ready-a11-cache", clock.clone(), config).await;
+    wait_initial_record(&rig).await;
+    let binary = fake_agent_path();
+    let counter = rig.home.path.join("runs.txt");
+    let counter_text = counter.to_string_lossy().into_owned();
+    let settings = agent_settings(
+        &binary,
+        &["--models", "a=Alpha,b=Beta", "--run-counter", &counter_text],
+    );
+    save_agent(&rig, "cmd-a11-cache", settings).await;
+    wait_ready(&rig).await;
+    wait_counter(&counter, 1).await;
+    wait_status(&rig, |status| status.cache_lifetime_ms == 900_000).await;
+    wait_status(&rig, |status| status.periodic_ticks >= 3).await;
+    assert_eq!(counter_lines(&counter), 1);
+    clock.advance_seconds(901);
+    wait_counter(&counter, 2).await;
+    rig.handle.request_check(None).await.expect("check request");
+    wait_counter(&counter, 3).await;
+    stop_rig(rig).await;
+}

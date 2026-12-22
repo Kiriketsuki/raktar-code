@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use raktar_core::binding_rules::BindingRule;
-use raktar_core::{DecisionState, reject_settings_file};
+use raktar_core::{DecisionState, LOCAL_PROVIDER_ID, RecordProviderCheck, reject_settings_file};
+use raktar_messages::{LocalAgentSettings, ProviderRecord};
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
 use raktar_store::{EventFilter, Store, StoredEvent, TargetKind};
@@ -14,10 +15,11 @@ use super::super::store_task::StoreHandle;
 use super::task_loop::{rebuild_decision_state, run_command_task};
 use super::types::{
     CommandError, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, FollowUpResult, LiveEvent,
+    CommandTaskError, FollowUpResult, LiveEvent, SettingsSaveOutcome,
 };
 use super::{COMMAND_INBOX_CAPACITY, ENVIRONMENT_TARGET_KIND, LIVE_SUBSCRIBER_CAPACITY};
 use crate::follow_up_task::{FollowUpConfig, FollowUpHandle, FollowUpSystem, prepare_queue};
+use crate::provider_ready::{ReadyCheckConfig, ReadyCheckHandle, ReadyCheckSystem};
 use crate::settings_file;
 use crate::timestamp::Clock;
 
@@ -47,6 +49,16 @@ pub(super) enum CommandMessage {
         result: FollowUpResult,
         reply: oneshot::Sender<()>,
     },
+    SaveLocalAgentSettings {
+        command_id: String,
+        provider_id: String,
+        settings: LocalAgentSettings,
+        reply: oneshot::Sender<Result<SettingsSaveOutcome, CommandError>>,
+    },
+    RecordProviderCheck {
+        input: RecordProviderCheck,
+        reply: oneshot::Sender<Result<ProviderRecord, CommandError>>,
+    },
     #[cfg(feature = "test-support")]
     CommitTestActions {
         command_id: String,
@@ -61,12 +73,14 @@ pub(super) struct CommandContext {
     pub(super) live: broadcast::Sender<LiveEvent>,
     pub(super) clock: Arc<dyn Clock>,
     pub(super) follow_up: FollowUpHandle,
+    pub(super) environment_id: String,
 }
 
 pub struct CommandSystem {
     commands: CommandHandle,
     store_handle: StoreHandle,
     follow_up_handle: FollowUpHandle,
+    ready_check: Option<ReadyCheckSystem>,
     shutdown: Option<oneshot::Sender<()>>,
     command_join: Option<JoinHandle<Result<(), CommandTaskError>>>,
     store_join: Option<JoinHandle<()>>,
@@ -93,7 +107,7 @@ impl CommandSystem {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let environment_target = EnvironmentTarget {
             kind: ENVIRONMENT_TARGET_KIND,
-            id: environment_identity,
+            id: environment_identity.clone(),
         };
         let commands = CommandHandle {
             inbox: inbox_tx,
@@ -114,12 +128,14 @@ impl CommandSystem {
             live: live.clone(),
             clock: context_clock,
             follow_up: follow_up_handle.clone(),
+            environment_id: environment_identity,
         };
         let command_join = tokio::spawn(run_command_task(inbox_rx, context, state, shutdown_rx));
         Ok(Self {
             commands,
             store_handle,
             follow_up_handle,
+            ready_check: None,
             shutdown: Some(shutdown_tx),
             command_join: Some(command_join),
             store_join: Some(store_join),
@@ -139,7 +155,21 @@ impl CommandSystem {
         self.store_handle.clone()
     }
 
+    pub fn start_ready_check(&mut self, config: ReadyCheckConfig) -> ReadyCheckHandle {
+        if let Some(system) = &self.ready_check {
+            return system.handle();
+        }
+        let system =
+            ReadyCheckSystem::start(self.commands.clone(), self.store_handle.clone(), config);
+        let handle = system.handle();
+        self.ready_check = Some(system);
+        handle
+    }
+
     pub async fn shutdown(&mut self) {
+        if let Some(ready_check) = self.ready_check.take() {
+            ready_check.shutdown().await;
+        }
         if let Some(mut follow_up) = self.follow_up.take() {
             follow_up.shutdown().await;
         }
@@ -269,6 +299,37 @@ impl CommandHandle {
             },
         );
         self.submit(request).await
+    }
+
+    pub async fn save_local_agent_settings(
+        &self,
+        command_id: &str,
+        settings: LocalAgentSettings,
+    ) -> Result<SettingsSaveOutcome, CommandError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::SaveLocalAgentSettings {
+                command_id: command_id.to_string(),
+                provider_id: LOCAL_PROVIDER_ID.to_string(),
+                settings,
+                reply,
+            })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
+    }
+
+    pub async fn record_provider_check(
+        &self,
+        mut input: RecordProviderCheck,
+    ) -> Result<ProviderRecord, CommandError> {
+        input.stream = super::task_loop::environment_stream(&self.environment_target.id);
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::RecordProviderCheck { input, reply })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
     }
 
     fn environment_request(

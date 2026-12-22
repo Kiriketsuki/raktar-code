@@ -94,8 +94,71 @@ async fn process_message(
             handle_test_action_commit(context, command_id, thread_id, actions, reply).await;
             Ok(state)
         }
+        CommandMessage::SaveLocalAgentSettings {
+            command_id,
+            provider_id,
+            settings,
+            reply,
+        } => {
+            handle_local_agent_settings_save(
+                state,
+                context,
+                command_id,
+                provider_id,
+                settings,
+                reply,
+            )
+            .await
+        }
+        CommandMessage::RecordProviderCheck { input, reply } => {
+            handle_record_provider_check(state, context, input, reply).await
+        }
         CommandMessage::DecisionState { reply } => Ok(handle_decision_state(state, reply)),
     }
+}
+
+async fn handle_local_agent_settings_save(
+    state: DecisionState,
+    context: &CommandContext,
+    command_id: String,
+    provider_id: String,
+    settings: raktar_messages::LocalAgentSettings,
+    reply: oneshot::Sender<Result<super::types::SettingsSaveOutcome, CommandError>>,
+) -> Result<DecisionState, CommandTaskError> {
+    let (next_state, result) = super::provider::save_local_agent_settings(
+        state,
+        context,
+        command_id,
+        provider_id,
+        settings,
+    )
+    .await?;
+    if reply.send(result).is_err() {
+        tracing::debug!(
+            component = COMPONENT,
+            event = "local_agent_settings_reply_dropped",
+            message = "local agent settings reply receiver dropped"
+        );
+    }
+    Ok(next_state)
+}
+
+async fn handle_record_provider_check(
+    state: DecisionState,
+    context: &CommandContext,
+    input: raktar_core::RecordProviderCheck,
+    reply: oneshot::Sender<Result<raktar_messages::ProviderRecord, CommandError>>,
+) -> Result<DecisionState, CommandTaskError> {
+    let (next_state, result) =
+        super::provider::record_provider_check(state, context, input).await?;
+    if reply.send(result).is_err() {
+        tracing::debug!(
+            component = COMPONENT,
+            event = "provider_record_reply_dropped",
+            message = "provider record reply receiver dropped"
+        );
+    }
+    Ok(next_state)
 }
 
 async fn handle_submit_message(

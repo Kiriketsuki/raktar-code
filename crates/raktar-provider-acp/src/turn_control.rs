@@ -2,7 +2,7 @@
 
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, PromptRequest, PromptResponse, SessionConfigOptionValue,
-    SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason, TextContent,
+    SessionId, SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason, TextContent,
 };
 use agent_client_protocol::{
     Error as SdkError, JsonRpcRequest, is_connection_terminated, is_incoming_transport_closed,
@@ -14,11 +14,10 @@ use futures::future::Either;
 use crate::activity::{ActivityMapper, activity_status};
 use crate::connection::AcpConnection;
 use crate::error::{AcpError, from_protocol_error};
-use crate::session::find_plan_mode;
+use crate::session::SessionSetupData;
 use crate::timeout::{WaitError, run_with_timeout};
-use crate::turn::{
-    TurnEnd, TurnEvent, TurnRequest, TurnRuntime, TurnSignal, TurnStatus, WorkStyle,
-};
+use crate::turn::{TurnEnd, TurnEvent, TurnRequest, TurnRuntime, TurnSignal, TurnStatus};
+use crate::turn_setup::{ModeSelection, SetupPlan, is_copilot_cli, plan_turn_setup};
 
 const TAG_MAX_TOKENS: &str = "max-tokens";
 const TAG_MAX_TURN_REQUESTS: &str = "max-turn-requests";
@@ -40,7 +39,11 @@ impl AcpConnection {
             return Err(AcpError::TurnAlreadyActive);
         }
         let session_id = self.session_id.clone().ok_or(AcpError::NotInitialized)?;
-        self.apply_turn_setup(&session_id, &request).await?;
+        let setup = self.shared.setup();
+        let copilot_cli = is_copilot_cli(self.options.agent_program.as_deref());
+        let plan = plan_turn_setup(&setup, &request, &self.turn_setup, copilot_cli)?;
+        self.apply_turn_setup(&session_id, &setup, &plan).await?;
+        self.turn_setup = plan.next_state;
         let (tx, rx) = mpsc::unbounded();
         self.shared.start_turn(tx.clone())?;
         let prompt = PromptRequest::new(
@@ -110,24 +113,16 @@ impl AcpConnection {
 
     async fn apply_turn_setup(
         &mut self,
-        session_id: &agent_client_protocol::v1::schema::SessionId,
-        request: &TurnRequest,
+        session_id: &SessionId,
+        setup: &SessionSetupData,
+        plan: &SetupPlan,
     ) -> Result<(), AcpError> {
-        let setup = self.shared.setup();
-        if setup.model_config_id.is_some()
-            && !setup
-                .models
-                .models
-                .iter()
-                .any(|model| model.id == request.model)
-        {
-            return Err(AcpError::ModelNotAdvertised);
-        }
-        if let Some(config_id) = setup.model_config_id.as_ref() {
+        if let Some(model) = &plan.model {
+            let config_id = setup.model_config_id.as_ref().ok_or(AcpError::Internal)?;
             let change = SetSessionConfigOptionRequest::new(
                 session_id.clone(),
                 config_id.clone(),
-                SessionConfigOptionValue::value_id(request.model.clone()),
+                SessionConfigOptionValue::value_id(model.clone()),
             );
             let response = self.send_setup_request(change).await?;
             if !response.config_options.is_empty() {
@@ -135,12 +130,36 @@ impl AcpConnection {
                     .apply_response(None, Some(&response.config_options));
             }
         }
-        if request.work_style == WorkStyle::PlanOnly
-            && let Some(mode_id) = find_plan_mode(&setup.modes).map(|mode| mode.id.clone())
-        {
-            let change = SetSessionModeRequest::new(session_id.clone(), mode_id.clone());
-            let _response = self.send_setup_request(change).await?;
-            self.shared.set_current_mode(&mode_id);
+        if let Some(mode) = &plan.mode {
+            self.apply_mode_selection(session_id, mode).await?;
+        }
+        Ok(())
+    }
+
+    async fn apply_mode_selection(
+        &mut self,
+        session_id: &SessionId,
+        mode: &ModeSelection,
+    ) -> Result<(), AcpError> {
+        match mode {
+            ModeSelection::ConfigOption { option_id, mode_id } => {
+                let change = SetSessionConfigOptionRequest::new(
+                    session_id.clone(),
+                    option_id.clone(),
+                    SessionConfigOptionValue::value_id(mode_id.clone()),
+                );
+                let response = self.send_setup_request(change).await?;
+                if !response.config_options.is_empty() {
+                    self.shared
+                        .apply_response(None, Some(&response.config_options));
+                }
+                self.shared.set_current_mode(mode_id);
+            }
+            ModeSelection::SessionMode { mode_id } => {
+                let change = SetSessionModeRequest::new(session_id.clone(), mode_id.clone());
+                let _response = self.send_setup_request(change).await?;
+                self.shared.set_current_mode(mode_id);
+            }
         }
         Ok(())
     }

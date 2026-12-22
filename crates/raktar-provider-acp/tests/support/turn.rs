@@ -1,15 +1,16 @@
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, PromptRequest, PromptResponse, SessionId, SessionNotification,
-    SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
-    SetSessionModeRequest, SetSessionModeResponse, StopReason, TextContent,
+    ContentBlock, ContentChunk, PromptRequest, PromptResponse, SessionConfigKind,
+    SessionConfigOptionCategory, SessionId, SessionModeId, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
+    SetSessionModeResponse, StopReason, TextContent,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, Result};
 use futures::channel::oneshot;
 
-use super::scripted::{ScriptOptions, SharedLog, run_scripted_scenario_with_limit};
+use super::scripted::{ScriptLog, ScriptOptions, SharedLog, run_scripted_scenario_with_limit};
 use super::timeout::{TEST_TIMEOUT, TestTimeout};
 use super::transport::{PipeEnd, extract_id, extract_method, write_line};
 
@@ -86,16 +87,38 @@ pub(super) fn script_prompt(
 pub(super) fn script_set_config(
     request: SetSessionConfigOptionRequest,
     responder: Responder<SetSessionConfigOptionResponse>,
-    options: &ScriptOptions,
+    _options: &ScriptOptions,
     log: &SharedLog,
 ) -> Result<()> {
-    log.lock()
-        .expect("script log lock")
-        .set_config_requests
-        .push(request);
-    responder.respond(SetSessionConfigOptionResponse::new(
-        options.config_options.clone().unwrap_or_default(),
-    ))
+    let config_options = {
+        let mut log = log.lock().expect("script log lock");
+        log.set_config_requests.push(request.clone());
+        update_script_config(&mut log, &request);
+        log.agent_config_options.clone().unwrap_or_default()
+    };
+    responder.respond(SetSessionConfigOptionResponse::new(config_options))
+}
+
+fn update_script_config(log: &mut ScriptLog, request: &SetSessionConfigOptionRequest) {
+    let Some(value) = request.value.as_value_id() else {
+        return;
+    };
+    let Some(options) = log.agent_config_options.as_mut() else {
+        return;
+    };
+    let Some(option) = options
+        .iter_mut()
+        .find(|option| option.id == request.config_id)
+    else {
+        return;
+    };
+    if let SessionConfigKind::Select(select) = &mut option.kind {
+        select.current_value = value.clone();
+    }
+    let is_mode = option.category.as_ref() == Some(&SessionConfigOptionCategory::Mode);
+    if is_mode && let Some(modes) = log.agent_modes.as_mut() {
+        modes.current_mode_id = SessionModeId::new(value.to_string());
+    }
 }
 
 pub(super) fn script_set_mode(
@@ -103,10 +126,11 @@ pub(super) fn script_set_mode(
     responder: Responder<SetSessionModeResponse>,
     log: &SharedLog,
 ) -> Result<()> {
-    log.lock()
-        .expect("script log lock")
-        .set_mode_requests
-        .push(request);
+    let mut log = log.lock().expect("script log lock");
+    log.set_mode_requests.push(request.clone());
+    if let Some(modes) = log.agent_modes.as_mut() {
+        modes.current_mode_id = request.mode_id;
+    }
     responder.respond(SetSessionModeResponse::new())
 }
 

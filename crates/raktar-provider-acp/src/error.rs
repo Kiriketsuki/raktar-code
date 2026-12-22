@@ -20,7 +20,7 @@ pub enum AcpError {
     RejectedRequest,
     MalformedFrame,
     TransportClosed,
-    ModelNotAdvertised,
+    ModelNotAdvertised { model: String },
     TurnAlreadyActive,
     NoActiveTurn,
     InvalidFolder,
@@ -45,7 +45,7 @@ impl AcpError {
             Self::RejectedRequest => "request-rejected",
             Self::MalformedFrame => "malformed-frame",
             Self::TransportClosed => "transport-closed",
-            Self::ModelNotAdvertised => "model-not-advertised",
+            Self::ModelNotAdvertised { .. } => "model-not-advertised",
             Self::TurnAlreadyActive => "turn-already-active",
             Self::NoActiveTurn => "no-active-turn",
             Self::InvalidFolder => "invalid-folder",
@@ -57,7 +57,16 @@ impl AcpError {
     }
 
     /// Safe message with no secret, path or prompt text.
-    pub const fn message(&self) -> &'static str {
+    pub fn message(&self) -> String {
+        match self {
+            Self::ModelNotAdvertised { model } => {
+                format!("The agent does not offer model {model}. Choose another model.")
+            }
+            _ => self.static_message().to_owned(),
+        }
+    }
+
+    const fn static_message(&self) -> &'static str {
         match self {
             Self::InitializeTimeout => "agent did not answer initialize in time",
             Self::SessionNewTimeout => "agent did not answer session new in time",
@@ -72,7 +81,7 @@ impl AcpError {
             Self::RejectedRequest => "agent rejected the request",
             Self::MalformedFrame => "agent sent a malformed frame",
             Self::TransportClosed => "agent connection closed",
-            Self::ModelNotAdvertised => "model is not in the agent model list",
+            Self::ModelNotAdvertised { .. } => "model is not in the agent model list",
             Self::TurnAlreadyActive => "a turn is already active",
             Self::NoActiveTurn => "no turn is active",
             Self::InvalidFolder => "folder must be an absolute path",
@@ -94,7 +103,7 @@ impl AcpError {
 
 impl fmt::Display for AcpError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.message())
+        formatter.write_str(&self.message())
     }
 }
 

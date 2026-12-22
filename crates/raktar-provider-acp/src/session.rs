@@ -7,6 +7,8 @@ use agent_client_protocol::v1::schema::{
 
 use crate::models::{ModelList, read_models};
 
+pub(crate) const MODE_CATEGORY: &str = "mode";
+
 /// Mode state advertised by the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SessionModes {
@@ -74,11 +76,34 @@ impl SessionSetupData {
         self.models = read.models;
         self.model_config_id = read.config_id;
         self.config_options = options.iter().filter_map(read_config_option).collect();
+        if let Some(current) = mode_option_current(&self.config_options) {
+            self.modes.current = Some(current.to_owned());
+        }
     }
 
     pub(crate) fn update_mode(&mut self, mode_id: &str) {
         self.modes.current = Some(mode_id.to_owned());
+        for option in &mut self.config_options {
+            if option.category.as_deref() != Some(MODE_CATEGORY) {
+                continue;
+            }
+            if let ConfigOptionKind::Select { current, .. } = &mut option.kind {
+                *current = mode_id.to_owned();
+            }
+        }
     }
+}
+
+fn mode_option_current(options: &[ConfigOption]) -> Option<&str> {
+    options.iter().find_map(|option| {
+        if option.category.as_deref() != Some(MODE_CATEGORY) {
+            return None;
+        }
+        match &option.kind {
+            ConfigOptionKind::Select { current, .. } => Some(current.as_str()),
+            _ => None,
+        }
+    })
 }
 
 pub(crate) fn read_modes(mode_state: Option<&SessionModeState>) -> SessionModes {
@@ -120,7 +145,7 @@ fn read_config_option(option: &SessionConfigOption) -> Option<ConfigOption> {
 
 fn read_category(category: &SessionConfigOptionCategory) -> Option<String> {
     match category {
-        SessionConfigOptionCategory::Mode => Some("mode".to_owned()),
+        SessionConfigOptionCategory::Mode => Some(MODE_CATEGORY.to_owned()),
         SessionConfigOptionCategory::Model => Some("model".to_owned()),
         SessionConfigOptionCategory::ModelConfig => Some("model_config".to_owned()),
         SessionConfigOptionCategory::Speed => Some("speed".to_owned()),
@@ -148,11 +173,4 @@ fn read_choice(
         value: option.value.to_string(),
         name: option.name.clone(),
     }
-}
-
-pub(crate) fn find_plan_mode(modes: &SessionModes) -> Option<&SessionMode> {
-    modes
-        .available
-        .iter()
-        .find(|mode| mode.id.eq_ignore_ascii_case("plan") || mode.name.eq_ignore_ascii_case("plan"))
 }

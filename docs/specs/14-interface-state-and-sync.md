@@ -559,7 +559,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A38. (B140) Receive frames of each kind, including a pong. Check each one resets the 15 seconds of B3.
 - A39. (B141, E47) Send no frame and suppress pong. Check the app waits at least 5 seconds after its first ping before close. Check after a late wake up it still waits.
 - A40. (B142, B148) Slow each remote call past 10 seconds and slow Own session read past 6 seconds. Check each call ends at its limit. Check each retry doubles the limit up to 60 seconds.
-- A41. (B143) Return 503 from the local server. Check the app retries Session start every 500 milliseconds and stops at 15 seconds.
+- A41. (B143) Let the local server answer Session start with status 503. Check that the app tries it again every 500 milliseconds and stops at 15 seconds. Then let the server close each connection with no answer. Check the same tries and the same end.
 - A42. (B144, E46) Hold the Send message answer. Check the 60 second limit and the notice. Break the connection before the answer and check that the app sends the same command id at most two more times. Check that a new try after a break starts a new 60 second limit.
 - A43. (B145) Run another command with no limit while connected. Check it ends only at an answer, B3 close or drop. Check the build choice note.
 - A44. (B146) Slow local setup past 15 seconds and slow the first snapshot past 75 seconds. Check each limit ends the attempt.

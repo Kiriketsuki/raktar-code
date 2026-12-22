@@ -178,8 +178,6 @@ impl CommandTaskError {
         match self {
             Self::StateApply { error, .. } => match error {
                 CoreError::DisplayNameTooLong { .. } => "display-name-too-long",
-                CoreError::KeyboardBindingActionEmpty => "keyboard-binding-action-empty",
-                CoreError::KeyboardBindingChordEmpty => "keyboard-binding-chord-empty",
                 CoreError::BindingRule(error) => binding_rule_error_kind(error),
                 CoreError::StreamPositionOverflow => "stream-position-overflow",
                 CoreError::UnknownEventType(_) => "unknown-event-type",

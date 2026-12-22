@@ -15,11 +15,10 @@ use super::{
     BINDING_RULE_INVALID_MESSAGE, BINDING_RULE_INVALID_TAG, BINDING_RULE_PROBLEMS_FIELD,
     BINDING_RULE_RESET_REPLY_TAG, BINDING_RULE_SAVED_REPLY_TAG, CORE_REJECTION_TAG,
     DEFAULT_REJECTION_MESSAGE, DEFAULT_REJECTION_TAG, DISPLAY_NAME_FIELD,
-    DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG, KEYBOARD_BINDING_RESET_REPLY_TAG,
-    KEYBOARD_BINDING_SAVED_REPLY_TAG, SERVER_SETTINGS_SAVED_REPLY_TAG,
+    DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG, SERVER_SETTINGS_SAVED_REPLY_TAG,
 };
 use raktar_core::binding_rules::{BindingProblem, BindingRule, BindingRuleError};
-use raktar_core::{CoreError, Decision, DecisionState, KeyboardBindingRule, Reply, apply};
+use raktar_core::{CoreError, Decision, DecisionState, Reply, apply};
 use raktar_messages::{
     ErrorKind, Event, FromValue, MessageError, ReadModelChange as MessageReadModelChange,
     VALUE_VERSION, Value, read, record_field, to_text, write,
@@ -313,14 +312,6 @@ fn encode_reply(reply: &Reply) -> Result<String, CommandError> {
                 Value::Text(display_name.clone()),
             )])),
         },
-        Reply::KeyboardBindingSaved { binding } => Value::Variant {
-            tag: KEYBOARD_BINDING_SAVED_REPLY_TAG.to_string(),
-            value: Box::new(encode_legacy_binding_rule(binding)),
-        },
-        Reply::KeyboardBindingReset { binding } => Value::Variant {
-            tag: KEYBOARD_BINDING_RESET_REPLY_TAG.to_string(),
-            value: Box::new(encode_legacy_binding_rule(binding)),
-        },
         Reply::BindingRuleSaved {
             effective,
             problems,
@@ -337,14 +328,6 @@ fn encode_reply(reply: &Reply) -> Result<String, CommandError> {
         },
     };
     write(&value, VALUE_VERSION).map_err(|error| CommandError::Encode(MessageError::Write(error)))
-}
-
-fn encode_legacy_binding_rule(binding: &KeyboardBindingRule) -> Value {
-    encode_binding_rule(&BindingRule {
-        action: binding.action.clone(),
-        chord: binding.chord.clone(),
-        condition: binding.condition.clone(),
-    })
 }
 
 fn encode_binding_lists(effective: &[BindingRule], problems: &[BindingProblem]) -> Value {
@@ -407,27 +390,12 @@ fn decode_reply(text: &str) -> Result<Reply, CommandError> {
     match &decoded.value {
         Value::Variant { tag, value } => match tag.as_str() {
             SERVER_SETTINGS_SAVED_REPLY_TAG => decode_server_settings_reply(value),
-            KEYBOARD_BINDING_SAVED_REPLY_TAG => Ok(Reply::KeyboardBindingSaved {
-                binding: decode_legacy_binding_rule(value)?,
-            }),
-            KEYBOARD_BINDING_RESET_REPLY_TAG => Ok(Reply::KeyboardBindingReset {
-                binding: decode_legacy_binding_rule(value)?,
-            }),
             BINDING_RULE_SAVED_REPLY_TAG => decode_binding_reply(value, false),
             BINDING_RULE_RESET_REPLY_TAG => decode_binding_reply(value, true),
             _ => Err(CommandError::UnknownStoredReply),
         },
         _ => Err(CommandError::UnknownStoredReply),
     }
-}
-
-fn decode_legacy_binding_rule(payload: &Value) -> Result<KeyboardBindingRule, CommandError> {
-    let rule = decode_binding_rule(payload)?;
-    Ok(KeyboardBindingRule {
-        action: rule.action,
-        chord: rule.chord,
-        condition: rule.condition,
-    })
 }
 
 fn decode_server_settings_reply(payload: &Value) -> Result<Reply, CommandError> {
@@ -537,9 +505,7 @@ fn log_decision_warnings(decision: &Decision) {
                 );
             }
         }
-        Reply::ServerSettingsSaved { .. }
-        | Reply::KeyboardBindingSaved { .. }
-        | Reply::KeyboardBindingReset { .. } => {}
+        Reply::ServerSettingsSaved { .. } => {}
     }
 }
 

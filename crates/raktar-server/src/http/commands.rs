@@ -155,16 +155,6 @@ fn accepted_response(id: Option<String>, name: &str, reply: Reply, cursor: i64) 
             name,
             json!({"cursor": cursor, "settings": {"display_name": display_name}}),
         ),
-        Reply::KeyboardBindingSaved { binding } => respond::reply_response(
-            id,
-            name,
-            json!({"cursor": cursor, "binding": legacy_rule_json(&binding)}),
-        ),
-        Reply::KeyboardBindingReset { binding } => respond::reply_response(
-            id,
-            name,
-            json!({"cursor": cursor, "binding": legacy_rule_json(&binding)}),
-        ),
         Reply::BindingRuleSaved {
             effective,
             problems,
@@ -181,14 +171,6 @@ fn accepted_response(id: Option<String>, name: &str, reply: Reply, cursor: i64) 
             respond::reply_response(id, name, payload)
         }
     }
-}
-
-fn legacy_rule_json(binding: &raktar_core::KeyboardBindingRule) -> Value {
-    rule_json(&BindingRule {
-        action: binding.action.clone(),
-        chord: binding.chord.clone(),
-        condition: binding.condition.clone(),
-    })
 }
 
 fn rejected_response(id: Option<String>, name: &str, rejection: Rejection) -> Response {

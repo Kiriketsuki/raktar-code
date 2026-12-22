@@ -47,16 +47,18 @@ pub struct KeyboardBindingsRecord {
     pub problems: Vec<KeyboardBindingProblemRecord>,
 }
 
+/// Engine issue #94 view of one provider model entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderModelRecord {
+pub struct ProviderModelView {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_flag: Option<bool>,
 }
 
+/// Engine issue #94 view of one provider record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderRecord {
+pub struct ProviderRecordView {
     pub provider_id: String,
     pub status: String,
     pub found: bool,
@@ -65,27 +67,30 @@ pub struct ProviderRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     pub checked_at: String,
-    pub models: Vec<ProviderModelRecord>,
+    pub models: Vec<ProviderModelView>,
 }
 
+/// Engine issue #94 view of one local agent environment variable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LocalAgentVariable {
+pub struct LocalAgentVariableView {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
 }
 
+/// Engine issue #94 view of one local agent settings record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LocalAgentSettings {
+pub struct LocalAgentSettingsView {
     pub provider_id: String,
     pub enabled: bool,
     pub executable: String,
     pub arguments: Vec<String>,
-    pub environment_variables: Vec<LocalAgentVariable>,
+    pub environment_variables: Vec<LocalAgentVariableView>,
 }
 
+/// Engine issue #94 interface view of the startup report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StartupReport {
+pub struct StartupReportView {
     pub start_folder: String,
     pub start_folder_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -230,20 +235,20 @@ fn log_binding_problems(effective: &EffectiveBindings) {
 /// Engine issue #94 replaces this stub body.
 pub async fn provider_records(
     _store: &StoreHandle,
-) -> Result<Vec<ProviderRecord>, EnvironmentPartsError> {
+) -> Result<Vec<ProviderRecordView>, EnvironmentPartsError> {
     Ok(Vec::new())
 }
 
 /// Engine issue #94 replaces this stub body.
 pub async fn local_agent_settings(
     _store: &StoreHandle,
-) -> Result<Vec<LocalAgentSettings>, EnvironmentPartsError> {
+) -> Result<Vec<LocalAgentSettingsView>, EnvironmentPartsError> {
     Ok(Vec::new())
 }
 
 /// Engine issue #94 agrees the stub. Engine issue #104 replaces this stub body.
 pub async fn startup_report(
     _store: &StoreHandle,
-) -> Result<Option<StartupReport>, EnvironmentPartsError> {
+) -> Result<Option<StartupReportView>, EnvironmentPartsError> {
     Ok(None)
 }

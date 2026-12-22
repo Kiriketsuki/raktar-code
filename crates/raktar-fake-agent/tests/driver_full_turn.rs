@@ -10,7 +10,8 @@ use futures::channel::mpsc;
 use futures::io::{AsyncRead, AsyncWrite};
 use raktar_provider_acp::{
     AcpConnection, AcpOptions, ActivityBody, ActivityItemChange, ActivityKind, ActivityStatus,
-    PermissionMode, TurnEvent, TurnRequest, TurnStatus, WorkStyle,
+    ApprovalDecision, ApprovalKind, ApprovalRequest, PermissionMode, TurnEvent, TurnRequest,
+    TurnStatus, WorkStyle,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -72,8 +73,13 @@ where
         .await?;
 
     let mut events = Vec::new();
+    let mut approvals = Vec::new();
     loop {
         let event = connection.next_turn_event().await?;
+        if let TurnEvent::ApprovalRequest(request) = &event {
+            approvals.push(request.clone());
+            connection.answer_approval(&request.request_id, ApprovalDecision::Approve)?;
+        }
         let is_end = matches!(event, TurnEvent::End(_));
         events.push(event);
         if is_end {
@@ -81,7 +87,7 @@ where
         }
     }
     connection.close()?;
-    assert_full_turn(&events);
+    assert_full_turn(&events, &approvals);
     Ok(())
 }
 
@@ -177,7 +183,10 @@ impl AsyncRead for ChildReader {
     }
 }
 
-fn assert_full_turn(events: &[TurnEvent]) {
+fn assert_full_turn(events: &[TurnEvent], approvals: &[ApprovalRequest]) {
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].kind, ApprovalKind::Command);
+    assert_eq!(approvals[0].prompt, "Run scripted tool");
     assert_end(events);
     assert_streamed_text(events);
     assert_tool(events);
@@ -228,6 +237,11 @@ fn assert_streamed_text(events: &[TurnEvent]) {
         .expect("completed streamed text");
     assert_eq!(message_end.status, ActivityStatus::Completed);
     assert!(messages.iter().any(|change| text(change) == "Done."));
+    assert!(
+        messages
+            .iter()
+            .any(|change| text(change) == "Permission choice: allow-once")
+    );
 }
 
 fn assert_tool(events: &[TurnEvent]) {

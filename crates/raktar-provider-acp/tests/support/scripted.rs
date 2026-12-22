@@ -4,11 +4,12 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, CancelNotification, DeleteSessionRequest, DeleteSessionResponse,
     Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
-    NewSessionRequest, NewSessionResponse, PromptRequest, ResumeSessionRequest,
-    ResumeSessionResponse, SessionCapabilities, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOption, SessionConfigSelectOptions, SessionDeleteCapabilities,
-    SessionForkCapabilities, SessionMode, SessionModeState, SessionNotification,
-    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    NewSessionRequest, NewSessionResponse, PromptRequest, RequestPermissionOutcome,
+    RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
+    SessionConfigSelectOptions, SessionDeleteCapabilities, SessionForkCapabilities, SessionMode,
+    SessionModeState, SessionNotification, SessionResumeCapabilities, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionModeRequest,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, ByteStreams, Client, Error, Result};
@@ -64,6 +65,8 @@ pub struct ScriptLog {
     pub set_config_requests: Vec<SetSessionConfigOptionRequest>,
     pub set_mode_requests: Vec<SetSessionModeRequest>,
     pub prompt_requests: Vec<PromptRequest>,
+    pub permission_requests: Vec<RequestPermissionRequest>,
+    pub permission_outcomes: Vec<RequestPermissionOutcome>,
     pub cancel_notifications: usize,
     pub agent_config_options: Option<Vec<SessionConfigOption>>,
     pub agent_modes: Option<SessionModeState>,
@@ -415,4 +418,46 @@ where
         block_on_with_limit(futures::future::join(agent_future, body_future), limit)?;
     agent_result.expect("scripted agent connection");
     Ok((body_result, log))
+}
+
+pub fn run_scripted_scenario_lenient<F, T>(
+    options: ScriptOptions,
+    acp_options: raktar_provider_acp::AcpOptions,
+    body: F,
+) -> (T, SharedLog)
+where
+    F: AsyncFnOnce(Result<raktar_provider_acp::AcpConnection, raktar_provider_acp::AcpError>) -> T,
+{
+    let (client_pipe, agent_pipe) = memory_pipe();
+    let initial_log = ScriptLog {
+        agent_config_options: options.config_options.clone(),
+        agent_modes: options.modes.clone(),
+        ..ScriptLog::default()
+    };
+    let log: SharedLog = Arc::new(Mutex::new(initial_log));
+    let agent_log = Arc::clone(&log);
+    let agent_future = run_scripted_agent(agent_pipe, options, agent_log);
+    let body_future = async move {
+        let connection = raktar_provider_acp::AcpConnection::open(
+            client_pipe.writer,
+            client_pipe.reader,
+            acp_options,
+        )
+        .await;
+        body(connection).await
+    };
+    match block_on_with_limit(
+        futures::future::join(agent_future, body_future),
+        TEST_TIMEOUT,
+    ) {
+        Ok((agent_result, body_result)) => {
+            if let Err(error) = agent_result
+                && !error.to_string().contains("memory pipe closed")
+            {
+                panic!("scripted agent connection failed: {error}");
+            }
+            (body_result, log)
+        }
+        Err(TestTimeout) => panic!("test timed out after {TEST_TIMEOUT:?}"),
+    }
 }

@@ -1,18 +1,36 @@
 //! Shared connection state updated by ACP callbacks and read by driver methods.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use agent_client_protocol::Error as SdkError;
+use agent_client_protocol::v1::Responder;
 use agent_client_protocol::v1::schema::{
-    SessionConfigOption, SessionModeState, SessionNotification, SessionUpdate,
+    PermissionOption, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, SessionConfigOption, SessionModeState, SessionNotification,
+    SessionUpdate,
 };
 use futures::channel::mpsc;
 
+use crate::approval::{
+    ApprovalDecision, ApprovalRequest, kind_for_tool, prompt_for_update, response_for,
+};
 use crate::error::AcpError;
 use crate::session::SessionSetupData;
 use crate::turn::TurnSignal;
 
 pub(crate) struct SharedState {
     inner: Mutex<SharedInner>,
+}
+
+struct ActiveTurnShared {
+    tx: mpsc::UnboundedSender<TurnSignal>,
+    pending: HashMap<String, PendingApproval>,
+}
+
+struct PendingApproval {
+    options: Vec<PermissionOption>,
+    responder: Responder<RequestPermissionResponse>,
 }
 
 #[derive(Default)]
@@ -22,7 +40,8 @@ struct SharedInner {
     setup: SessionSetupData,
     load_mode_update: Option<String>,
     load_config_options: Option<Vec<SessionConfigOption>>,
-    active_turn: Option<mpsc::UnboundedSender<TurnSignal>>,
+    active_turn: Option<ActiveTurnShared>,
+    next_request: u64,
 }
 
 impl SharedState {
@@ -112,12 +131,107 @@ impl SharedState {
         if inner.active_turn.is_some() {
             return Err(AcpError::TurnAlreadyActive);
         }
-        inner.active_turn = Some(tx);
+        inner.active_turn = Some(ActiveTurnShared {
+            tx,
+            pending: HashMap::new(),
+        });
         Ok(())
     }
 
     pub(crate) fn end_turn(&self) {
         self.lock().active_turn = None;
+    }
+
+    pub(crate) fn cancel_pending(&self) -> Result<(), AcpError> {
+        let pending = {
+            let mut inner = self.lock();
+            inner
+                .active_turn
+                .as_mut()
+                .map(|turn| std::mem::take(&mut turn.pending))
+                .unwrap_or_default()
+        };
+        let mut first_error = None;
+        for (_, approval) in pending {
+            let response = RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
+            if let Err(error) = approval.responder.respond(response)
+                && first_error.is_none()
+            {
+                first_error = Some(crate::error::from_protocol_error(&error, &[]));
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn answer_request(
+        &self,
+        request_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<(), AcpError> {
+        let approval = {
+            let mut inner = self.lock();
+            let Some(turn) = inner.active_turn.as_mut() else {
+                return Err(AcpError::RequestNotFound);
+            };
+            let Some(approval) = turn.pending.remove(request_id) else {
+                return Err(AcpError::RequestNotFound);
+            };
+            approval
+        };
+        approval
+            .responder
+            .respond(response_for(decision, &approval.options))
+            .map_err(|error| crate::error::from_protocol_error(&error, &[]))
+    }
+
+    pub(crate) fn handle_permission(
+        &self,
+        request: RequestPermissionRequest,
+        responder: Responder<RequestPermissionResponse>,
+    ) -> Result<(), SdkError> {
+        let mut inner = self.lock();
+        let session_matches = inner
+            .session_id
+            .as_ref()
+            .is_none_or(|id| *id == request.session_id.to_string());
+        if inner.loading_session || !session_matches || inner.active_turn.is_none() {
+            drop(inner);
+            return respond_cancelled(responder);
+        }
+        let Some(next) = inner.next_request.checked_add(1) else {
+            drop(inner);
+            return respond_cancelled(responder);
+        };
+        inner.next_request = next;
+        let request_id = format!("request-{next}");
+        let approval = ApprovalRequest {
+            request_id: request_id.clone(),
+            kind: kind_for_tool(request.tool_call.fields.kind.unwrap_or_default()),
+            prompt: prompt_for_update(&request.tool_call),
+        };
+        let Some(turn) = inner.active_turn.as_mut() else {
+            drop(inner);
+            return respond_cancelled(responder);
+        };
+        turn.pending.insert(
+            request_id.clone(),
+            PendingApproval {
+                options: request.options,
+                responder,
+            },
+        );
+        let tx = turn.tx.clone();
+        if tx.unbounded_send(TurnSignal::Approval(approval)).is_err() {
+            let removed = turn.pending.remove(&request_id);
+            drop(inner);
+            if let Some(removed) = removed {
+                return respond_cancelled(removed.responder);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn handle_notification(&self, notification: &SessionNotification) {
@@ -150,10 +264,11 @@ impl SharedState {
                 if inner.loading_session {
                     return;
                 }
-                let Some(tx) = inner.active_turn.as_ref() else {
+                let Some(turn) = inner.active_turn.as_ref() else {
                     return;
                 };
-                if tx
+                if turn
+                    .tx
                     .unbounded_send(TurnSignal::Update(Box::new(notification.clone())))
                     .is_err()
                 {
@@ -170,4 +285,10 @@ impl SharedState {
             Err(poisoned) => poisoned.into_inner(),
         }
     }
+}
+
+fn respond_cancelled(responder: Responder<RequestPermissionResponse>) -> Result<(), SdkError> {
+    responder.respond(RequestPermissionResponse::new(
+        RequestPermissionOutcome::Cancelled,
+    ))
 }

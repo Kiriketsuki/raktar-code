@@ -1,10 +1,12 @@
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, PromptRequest, PromptResponse, SessionConfigKind,
+    ContentBlock, ContentChunk, PermissionOption, PermissionOptionKind, PromptRequest,
+    PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionConfigKind,
     SessionConfigOptionCategory, SessionId, SessionModeId, SessionNotification, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
-    SetSessionModeResponse, StopReason, TextContent,
+    SetSessionModeResponse, StopReason, TextContent, ToolCallId, ToolCallUpdate,
+    ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, Result};
@@ -14,6 +16,15 @@ use super::scripted::{ScriptLog, ScriptOptions, SharedLog, run_scripted_scenario
 use super::timeout::{TEST_TIMEOUT, TestTimeout};
 use super::transport::{PipeEnd, extract_id, extract_method, write_line};
 
+const PERMISSION_TOOL_CALL_ID: &str = "scripted-tool";
+
+#[derive(Clone)]
+pub struct PermissionScript {
+    pub title: String,
+    pub kind: ToolKind,
+    pub options: Vec<PermissionOption>,
+}
+
 #[derive(Clone)]
 pub enum TurnScript {
     Updates {
@@ -21,6 +32,12 @@ pub enum TurnScript {
         stop_reason: StopReason,
     },
     PromptError(String),
+    Permission {
+        before: Vec<SessionUpdate>,
+        permission: PermissionScript,
+        after: Vec<SessionUpdate>,
+        stop_reason: StopReason,
+    },
     WaitCancel {
         before: Vec<SessionUpdate>,
         after: Vec<SessionUpdate>,
@@ -62,6 +79,23 @@ pub(super) fn script_prompt(
         TurnScript::PromptError(message) => {
             responder.respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, message.clone()))
         }
+        TurnScript::Permission {
+            before,
+            permission,
+            after,
+            stop_reason,
+        } => run_permission(
+            &cx,
+            log,
+            PermissionRun {
+                responder,
+                session_id,
+                before: before.clone(),
+                permission: permission.clone(),
+                after: after.clone(),
+                stop_reason: *stop_reason,
+            },
+        ),
         TurnScript::WaitCancel {
             before,
             after,
@@ -82,6 +116,50 @@ pub(super) fn script_prompt(
             log,
         ),
     }
+}
+
+struct PermissionRun {
+    responder: Responder<PromptResponse>,
+    session_id: SessionId,
+    before: Vec<SessionUpdate>,
+    permission: PermissionScript,
+    after: Vec<SessionUpdate>,
+    stop_reason: StopReason,
+}
+
+fn run_permission(cx: &ConnectionTo<Client>, log: &SharedLog, run: PermissionRun) -> Result<()> {
+    let PermissionRun {
+        responder,
+        session_id,
+        before,
+        permission,
+        after,
+        stop_reason,
+    } = run;
+    send_updates(cx, &session_id, &before)?;
+    let tool_call = ToolCallUpdate::new(
+        ToolCallId::new(PERMISSION_TOOL_CALL_ID),
+        ToolCallUpdateFields::new()
+            .title(permission.title.clone())
+            .kind(permission.kind),
+    );
+    let request = RequestPermissionRequest::new(session_id.clone(), tool_call, permission.options);
+    log.lock()
+        .expect("script log lock")
+        .permission_requests
+        .push(request.clone());
+    let task_cx = cx.clone();
+    let task_log = std::sync::Arc::clone(log);
+    cx.spawn(async move {
+        let response = task_cx.send_request(request).block_task().await?;
+        task_log
+            .lock()
+            .expect("script log lock")
+            .permission_outcomes
+            .push(response.outcome);
+        send_updates(&task_cx, &session_id, &after)?;
+        responder.respond(PromptResponse::new(stop_reason))
+    })
 }
 
 pub(super) fn script_set_config(
@@ -211,6 +289,17 @@ pub fn thought_chunk(text: &str) -> SessionUpdate {
     SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
         text,
     ))))
+}
+
+pub fn permission_option(id: &str, kind: PermissionOptionKind) -> PermissionOption {
+    PermissionOption::new(id.to_owned(), id.to_owned(), kind)
+}
+
+pub fn selected_option(outcome: &RequestPermissionOutcome) -> Option<String> {
+    match outcome {
+        RequestPermissionOutcome::Selected(selected) => Some(selected.option_id.to_string()),
+        _ => None,
+    }
 }
 
 pub fn run_turn_scenario<F, T>(
@@ -388,4 +477,39 @@ pub async fn raw_exit_during_turn_peer(peer: PipeEnd) {
         close_after: true,
     };
     raw_turn_peer(peer, script).await;
+}
+
+pub async fn raw_permission_failure_peer(mut peer: PipeEnd, close_rx: oneshot::Receiver<()>) {
+    let initialize = r#"{"jsonrpc":"2.0","id":"__ID__","result":{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"raw-agent","version":"1.0.0"}}}"#;
+    let permission = r#"{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"native-perm","toolCall":{"toolCallId":"tool-1","title":"Run tool","kind":"execute","status":"pending"},"options":[{"optionId":"allow-1","name":"Allow","kind":"allow_once"},{"optionId":"reject-1","name":"Reject","kind":"reject_once"}]}}"#;
+    while let Some(line) = peer.reader.next_line().await {
+        let (Some(method), Some(id)) = (extract_method(&line), extract_id(&line)) else {
+            continue;
+        };
+        match method {
+            "initialize" => {
+                write_line(&mut peer.writer, &initialize.replace("__ID__", id))
+                    .await
+                    .expect("write initialize response");
+            }
+            "session/new" => {
+                let response = format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":\"{id}\",\"result\":{{\"sessionId\":\"native-perm\"}}}}"
+                );
+                write_line(&mut peer.writer, &response)
+                    .await
+                    .expect("write session response");
+            }
+            "session/prompt" => {
+                write_line(&mut peer.writer, permission)
+                    .await
+                    .expect("write permission request");
+                let _ = close_rx.await;
+                peer.writer.close();
+                while peer.reader.next_line().await.is_some() {}
+                return;
+            }
+            _ => {}
+        }
+    }
 }

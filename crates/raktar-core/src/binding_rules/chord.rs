@@ -62,7 +62,7 @@ pub(crate) fn parse_chord(text: &str) -> Option<ParsedChord> {
         tokens.push(token);
     }
     let (key_token, modifier_tokens) = tokens.split_last()?;
-    let key = key_token.to_ascii_lowercase();
+    let key = key_token.to_lowercase();
     if ChordModifier::from_token(&key).is_some() {
         return None;
     }

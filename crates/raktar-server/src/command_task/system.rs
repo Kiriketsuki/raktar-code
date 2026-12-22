@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use raktar_core::{DecisionState, KeyboardBindingRule};
+use raktar_core::DecisionState;
+use raktar_core::binding_rules::BindingRule;
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
 use raktar_store::{EventFilter, Store, StoredEvent, TargetKind};
@@ -216,13 +217,13 @@ impl CommandHandle {
     pub async fn save_keyboard_binding(
         &self,
         command_id: &str,
-        binding: KeyboardBindingRule,
-        replaced_binding: Option<KeyboardBindingRule>,
+        binding: BindingRule,
+        replaced_binding: Option<BindingRule>,
     ) -> Result<CommandReply, CommandError> {
         let request = self.environment_request(
             command_id,
             KEYBOARD_BINDING_SAVE,
-            CommandPayload::SaveKeyboardBinding {
+            CommandPayload::SaveBindingRule {
                 binding,
                 replaced_binding,
             },
@@ -233,13 +234,13 @@ impl CommandHandle {
     pub async fn reset_keyboard_binding(
         &self,
         command_id: &str,
-        default_binding: KeyboardBindingRule,
-        replaced_binding: KeyboardBindingRule,
+        default_binding: BindingRule,
+        replaced_binding: BindingRule,
     ) -> Result<CommandReply, CommandError> {
         let request = self.environment_request(
             command_id,
             KEYBOARD_BINDING_RESET,
-            CommandPayload::ResetKeyboardBinding {
+            CommandPayload::ResetBindingRule {
                 default_binding,
                 replaced_binding,
             },

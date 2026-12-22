@@ -70,8 +70,8 @@ fn a3_identity_survives_port_and_host_change() {
     assert_eq!(first_record["port"], port1);
     let _ = first.finish();
 
-    let port2 = free_loopback_port("127.0.0.2");
-    let second = spawn_ready(&home.path, "127.0.0.2", port2);
+    let port2 = free_loopback_port("127.0.0.1");
+    let second = spawn_ready(&home.path, "localhost", port2);
     assert_eq!(read_identity(&home.path), identity);
     let second_record = owner_record(&home.path);
     assert_eq!(second_record["port"], port2);
@@ -280,7 +280,13 @@ fn a20_refuses_non_loopback_bind_host() {
 
 #[test]
 fn a20_accepts_each_loopback_bind_host() {
-    for host in ["127.0.0.1", "127.0.0.2", "::1", "localhost"] {
+    // macOS does not route 127.0.0.2 to loopback without an interface alias.
+    let hosts: &[&str] = if cfg!(target_os = "macos") {
+        &["127.0.0.1", "::1", "localhost"]
+    } else {
+        &["127.0.0.1", "127.0.0.2", "::1", "localhost"]
+    };
+    for &host in hosts {
         let home = TempHome::new("loopback");
         let endpoint = if host == "::1" { "::1" } else { host };
         let port = free_loopback_port(endpoint);

@@ -11,8 +11,81 @@ use raktar_core::{
     ProviderCheckResult, apply, rebuild, record_provider_check,
 };
 use raktar_messages::{
-    ProviderRecordChanged, ProviderStatus, ReadModelChange, SignInStatus, ToValue, to_text,
+    ModelEntry, ProviderRecord, ProviderRecordChanged, ProviderStatus, ReadModelChange,
+    SignInStatus, ToValue, to_text,
 };
+
+fn sign_in_result(methods: &[&str]) -> ProviderCheckResult {
+    ProviderCheckResult::SignInRequired {
+        methods: methods.iter().map(|method| method.to_string()).collect(),
+    }
+}
+
+fn expected_sign_in_models() -> Vec<ModelEntry> {
+    vec![
+        entry(DEFAULT_MODEL_ID, DEFAULT_MODEL_ID, true),
+        entry("a", "Alpha", true),
+        entry("b", "Beta", false),
+    ]
+}
+
+fn assert_sign_in_record(record: &ProviderRecord, message: &str, expected_models: &[ModelEntry]) {
+    assert_eq!(record.status, ProviderStatus::Warning);
+    assert!(record.found);
+    assert_eq!(record.version.as_deref(), Some("1.0.0"));
+    assert_eq!(record.sign_in_status, SignInStatus::Unauthenticated);
+    assert_eq!(record.message.as_deref(), Some(message));
+    assert_eq!(record.checked_at, TIME_2);
+    assert_eq!(record.models.as_slice(), expected_models);
+}
+
+fn rebuild_sequence() -> [(&'static str, ProviderCheckResult, &'static str); 5] {
+    [
+        (
+            PROVIDER_ID,
+            success(
+                "1.0.0",
+                Some(list(
+                    vec![model("a", "Alpha"), model("b", "Beta")],
+                    Some("a"),
+                )),
+            ),
+            TIME_1,
+        ),
+        (PROVIDER_ID, ProviderCheckResult::CheckFailed, TIME_2),
+        (
+            PROVIDER_ID,
+            ProviderCheckResult::SignInRequired {
+                methods: vec!["browser".to_string()],
+            },
+            TIME_2,
+        ),
+        (
+            OTHER_PROVIDER_ID,
+            success("3.0.0", Some(list(vec![model("z", "Zed")], Some("z")))),
+            TIME_2,
+        ),
+        (PROVIDER_ID, ProviderCheckResult::Timeout, TIME_2),
+    ]
+}
+
+fn assert_rebuilt_records(rebuilt: &DecisionState) {
+    let record = rebuilt
+        .provider_record(PROVIDER_ID)
+        .expect("provider record");
+    assert_eq!(
+        record.models,
+        vec![
+            entry(DEFAULT_MODEL_ID, DEFAULT_MODEL_ID, true),
+            entry("a", "Alpha", true),
+            entry("b", "Beta", false),
+        ]
+    );
+    let other = rebuilt
+        .provider_record(OTHER_PROVIDER_ID)
+        .expect("other provider");
+    assert_eq!(other.version.as_deref(), Some("3.0.0"));
+}
 
 #[test]
 fn a1_b7_e1_not_configured_record_and_default_entry() {
@@ -201,43 +274,21 @@ fn a7_b20_e4_sign_in_failure_names_method_and_keeps_models_beside_default() {
         TIME_1,
         1,
     );
-    let result = ProviderCheckResult::SignInRequired {
-        methods: vec!["browser".to_string(), "device".to_string()],
-    };
-    let (state, decision) = run(state, result, TIME_2, 2);
-    let record = &decision.record;
-    assert_eq!(record.status, ProviderStatus::Warning);
-    assert!(record.found);
-    assert_eq!(record.version.as_deref(), Some("1.0.0"));
-    assert_eq!(record.sign_in_status, SignInStatus::Unauthenticated);
-    assert_eq!(
-        record.message.as_deref(),
-        Some("Sign-in is required with browser.")
+    let (state, decision) = run(state, sign_in_result(&["browser", "device"]), TIME_2, 2);
+    let expected_models = expected_sign_in_models();
+    assert_sign_in_record(
+        &decision.record,
+        "Sign-in is required with browser.",
+        &expected_models,
     );
-    assert_eq!(record.checked_at, TIME_2);
-    let expected_models = vec![
-        entry(DEFAULT_MODEL_ID, DEFAULT_MODEL_ID, true),
-        entry("a", "Alpha", true),
-        entry("b", "Beta", false),
-    ];
-    assert_eq!(record.models, expected_models);
-    let no_method = ProviderCheckResult::SignInRequired {
-        methods: Vec::new(),
-    };
+    let no_method = sign_in_result(&[]);
     let (_state, no_method) = run(state, no_method, TIME_2, 3);
     assert_eq!(
         no_method.record.message.as_deref(),
         Some(PROVIDER_SIGN_IN_REQUIRED_MESSAGE)
     );
     assert_eq!(no_method.record.models, expected_models);
-    let (state, first) = run(
-        DecisionState::default(),
-        ProviderCheckResult::SignInRequired {
-            methods: Vec::new(),
-        },
-        TIME_1,
-        1,
-    );
+    let (state, first) = run(DecisionState::default(), sign_in_result(&[]), TIME_1, 1);
     assert_default_only(&first.record.models);
     assert_eq!(state.provider_record(PROVIDER_ID), Some(&first.record));
 }
@@ -298,34 +349,7 @@ fn a7_b21_other_failure_keeps_only_accepted_list() {
 fn a13_b36_e8_rebuild_from_event_text_equals_incremental_state() {
     let mut incremental = DecisionState::default();
     let mut event_texts = Vec::new();
-    let sequence = [
-        (
-            PROVIDER_ID,
-            success(
-                "1.0.0",
-                Some(list(
-                    vec![model("a", "Alpha"), model("b", "Beta")],
-                    Some("a"),
-                )),
-            ),
-            TIME_1,
-        ),
-        (PROVIDER_ID, ProviderCheckResult::CheckFailed, TIME_2),
-        (
-            PROVIDER_ID,
-            ProviderCheckResult::SignInRequired {
-                methods: vec!["browser".to_string()],
-            },
-            TIME_2,
-        ),
-        (
-            OTHER_PROVIDER_ID,
-            success("3.0.0", Some(list(vec![model("z", "Zed")], Some("z")))),
-            TIME_2,
-        ),
-        (PROVIDER_ID, ProviderCheckResult::Timeout, TIME_2),
-    ];
-    for (index, (provider, result, time)) in sequence.into_iter().enumerate() {
+    for (index, (provider, result, time)) in rebuild_sequence().into_iter().enumerate() {
         let seq = u32::try_from(index + 1).expect("sequence");
         let command = input(provider, result, time, seq);
         let decision = record_provider_check(&incremental, &command).expect("record check");
@@ -335,20 +359,9 @@ fn a13_b36_e8_rebuild_from_event_text_equals_incremental_state() {
     let rebuilt = rebuild(&event_texts).expect("rebuild state");
     assert_eq!(rebuilt, incremental);
     assert_eq!(rebuilt.environment_stream_position(), 5);
-    let record = rebuilt
-        .provider_record(PROVIDER_ID)
-        .expect("provider record");
+    assert_rebuilt_records(&rebuilt);
     assert_eq!(
-        record.models,
-        vec![
-            entry(DEFAULT_MODEL_ID, DEFAULT_MODEL_ID, true),
-            entry("a", "Alpha", true),
-            entry("b", "Beta", false),
-        ]
+        incremental.provider_record(PROVIDER_ID),
+        rebuilt.provider_record(PROVIDER_ID)
     );
-    let other = rebuilt
-        .provider_record(OTHER_PROVIDER_ID)
-        .expect("other provider");
-    assert_eq!(other.version.as_deref(), Some("3.0.0"));
-    assert_eq!(incremental.provider_record(PROVIDER_ID), Some(record));
 }

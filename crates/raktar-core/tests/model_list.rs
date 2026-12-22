@@ -9,6 +9,17 @@ use raktar_core::{
 };
 use raktar_messages::{ProviderRecord, ProviderStatus, SignInStatus};
 
+fn numbered_models(count: usize) -> Vec<AgentModel> {
+    (0..count)
+        .map(|index| model(&format!("m{index}"), &format!("Model {index}")))
+        .collect()
+}
+
+fn model_record(count: usize, current: &str) -> ProviderRecord {
+    let result = success("1.0.0", Some(list(numbered_models(count), Some(current))));
+    run(DecisionState::default(), result, TIME_1, 1).1.record
+}
+
 #[test]
 fn a8_b23_b24_b25_b26_flat_models_trim_duplicates_and_caps() {
     let id_128 = "é".repeat(MODEL_ID_MAX_CHARS);
@@ -56,6 +67,17 @@ fn a8_b23_b24_b25_b26_flat_models_trim_duplicates_and_caps() {
     let capped_padded = record.models.get(6).expect("padded long name");
     assert_eq!(capped_padded.name.chars().count(), MODEL_NAME_MAX_CHARS);
     assert!(capped_padded.name.chars().all(|ch| ch == 'p'));
+}
+
+#[test]
+fn a8_b26_name_of_exactly_160_chars_stays_unchanged() {
+    let name = "n".repeat(MODEL_NAME_MAX_CHARS);
+    assert_eq!(name.chars().count(), MODEL_NAME_MAX_CHARS);
+    let result = success("1.0.0", Some(list(vec![model("m", &name)], Some("m"))));
+    let record = run(DecisionState::default(), result, TIME_1, 1).1.record;
+    let stored = record.models.first().expect("model");
+    assert_eq!(stored.name, name);
+    assert_eq!(stored.name.chars().count(), MODEL_NAME_MAX_CHARS);
 }
 
 #[test]
@@ -117,6 +139,31 @@ fn a9_b27_e6_cap_keeps_current_model_past_limit() {
             .count(),
         1
     );
+}
+
+#[test]
+fn a9_b27_e6_cap_keeps_exactly_256_models() {
+    let record = model_record(MODEL_LIST_MAX_ENTRIES, "m10");
+    assert_eq!(record.models.len(), MODEL_LIST_MAX_ENTRIES);
+    assert_eq!(record.models.first().expect("first").id, "m0");
+    let last = record.models.last().expect("last");
+    assert_eq!(last.id, "m255");
+    assert_eq!(last.name, "Model 255");
+    assert!(!last.default_flag);
+    assert!(record.models.get(10).expect("current").default_flag);
+}
+
+#[test]
+fn a9_b27_e6_cap_truncates_257_models_with_current_inside_limit() {
+    let record = model_record(MODEL_LIST_MAX_ENTRIES + 1, "m10");
+    assert_eq!(record.models.len(), MODEL_LIST_MAX_ENTRIES);
+    assert_eq!(record.models.first().expect("first").id, "m0");
+    let last = record.models.last().expect("last");
+    assert_eq!(last.id, "m255");
+    assert!(record.models.iter().all(|item| item.id != "m256"));
+    let current = record.models.get(10).expect("current");
+    assert_eq!(current.id, "m10");
+    assert!(current.default_flag);
 }
 
 #[test]

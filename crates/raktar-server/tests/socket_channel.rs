@@ -1,6 +1,5 @@
 mod common;
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::http::{issue_pass, request, send_command, start_session};
@@ -11,19 +10,26 @@ use common::{
     unique_secret,
 };
 use raktar_messages::{Event, VALUE_VERSION, Value, to_text};
+use raktar_server::command_task::LiveEvent;
 use raktar_server::state_home;
 use raktar_store::{CommandStatus, CommitRequest, NewEvent, Store, TargetKind};
 use raktar_wire::{
-    CATALOG_REPLAY_MAX_EVENTS, Envelope, EnvelopeKind, HISTORY_PAGE, MAX_SOCKET_FRAME_BYTES,
-    SERVER_SETTINGS_SAVE, SOCKET_LABEL,
+    CATALOG_CHANGE_THREAD_CHANGED, CATALOG_REPLAY_MAX_EVENTS, Envelope, EnvelopeKind, HISTORY_PAGE,
+    MAX_SOCKET_FRAME_BYTES, SERVER_SETTINGS_SAVE, SOCKET_LABEL,
 };
 use serde_json::{Value as JsonValue, json};
 
 const HOST: &str = "127.0.0.1";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const BASE_SECONDS: i64 = 1_798_761_600;
-const BIG_SUBSCRIPTION_ID_BYTES: usize = 4_500_000;
-const SLOW_COMMANDS: usize = 20;
+/// Catalog rows carry no record until issue #146, so the test pads event_type.
+/// One row frame is about 16 KiB, so the 8 MiB window holds about 508 rows.
+const LARGE_ROW_BYTES: usize = 16 * 1024;
+const FIRST_BATCH_ROWS: usize = 440;
+const SECOND_BATCH_ROWS: usize = 160;
+const TOTAL_ROWS: usize = FIRST_BATCH_ROWS + SECOND_BATCH_ROWS;
+const SUBSCRIBE_SETTLE_WAIT: Duration = Duration::from_millis(250);
+const PROCESS_SETTLE_WAIT: Duration = Duration::from_millis(500);
 const TEXT_OPCODE: u8 = 0x1;
 
 fn spawn_test_server(home: &TempHome) -> (common::ServerProcess, u16, String) {
@@ -443,40 +449,115 @@ fn a2_malformed_wrong_version_and_large_socket_frames_close_the_socket() {
     let _ = process.finish();
 }
 
-fn send_big_and_small_subscriptions(client: &mut WebSocketClient) -> String {
-    let big_id = format!("big-{}", "x".repeat(BIG_SUBSCRIPTION_ID_BYTES));
-    send_catalog_subscribe(client, &big_id, json!({}));
+fn large_row_event(index: usize, sequence: u64) -> Event {
+    let padding = "x".repeat(LARGE_ROW_BYTES);
+    Event {
+        event_sequence: sequence,
+        event_id: format!("large-row-event-{index}"),
+        command_id: None,
+        stream: "thread:large-row".to_string(),
+        stream_position: u64::try_from(index + 1).expect("position"),
+        event_type: format!("{CATALOG_CHANGE_THREAD_CHANGED}-{padding}"),
+        occurred_at: "2027-01-01T00:00:00Z".to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload: Value::Record(Vec::new()),
+    }
+}
+
+fn new_large_row_event(event: &Event) -> NewEvent {
+    NewEvent {
+        event_id: event.event_id.clone(),
+        stream: event.stream.clone(),
+        stream_position: i64::try_from(event.stream_position).expect("position fits"),
+        event_type: event.event_type.clone(),
+        occurred_at: 1,
+        run_id: None,
+        turn_step_id: None,
+        payload: to_text(event).expect("event text"),
+        schema_version: i64::try_from(VALUE_VERSION).expect("version fits"),
+    }
+}
+
+async fn seed_large_rows(rig: &Rig, first_index: usize, count: usize) -> Vec<LiveEvent> {
+    let events: Vec<Event> = (0..count)
+        .map(|offset| large_row_event(first_index + offset, 0))
+        .collect();
+    let request = CommitRequest {
+        command_id: format!("seed-large-rows-{first_index}"),
+        target_kind: TargetKind::Project,
+        target: "seed".to_string(),
+        target_stream: "thread:large-row".to_string(),
+        command_name: "seed".to_string(),
+        accepted_at: 1,
+        status: CommandStatus::Accepted,
+        error: None,
+        reply_text: None,
+        events: events.iter().map(new_large_row_event).collect(),
+        read_model_changes: Vec::new(),
+        queued_actions: Vec::new(),
+    };
+    let result = rig
+        .system
+        .store_handle()
+        .commit(request)
+        .await
+        .expect("seed commit");
+    let count_i64 = i64::try_from(count).expect("count");
+    let first_sequence = result
+        .outcome_sequence
+        .checked_sub(count_i64 - 1)
+        .expect("first sequence");
+    events
+        .into_iter()
+        .enumerate()
+        .map(|(offset, mut event)| {
+            let sequence = first_sequence + i64::try_from(offset).expect("offset");
+            event.event_sequence = u64::try_from(sequence).expect("sequence");
+            LiveEvent { sequence, event }
+        })
+        .collect()
+}
+
+fn broadcast_large_rows(rig: &Rig, rows: Vec<LiveEvent>) {
+    let handle = rig.system.handle();
+    for row in rows {
+        assert!(handle.broadcast_live_for_test(row));
+    }
+}
+
+async fn spawn_big_window_rig(home: TempHome) -> (Rig, String, WebSocketClient) {
+    let clock = TestClock::new(BASE_SECONDS);
+    let rig = Rig::spawn_in(home, clock).await.ready().await;
+    let startup_token = token_for_seconds(BASE_SECONDS);
+    let response = start_session(rig.port, &startup_token);
+    assert_eq!(response.status, 200);
+    let session = response.json()["payload"]["session_token"]
+        .as_str()
+        .expect("session token")
+        .to_string();
+    let pass = pass_for(rig.port, &session);
+    let client = open_socket(rig.port, &pass);
+    (rig, session, client)
+}
+
+fn subscribe_big_and_read_snapshot(client: &mut WebSocketClient) {
+    send_catalog_subscribe(client, "big", json!({}));
+    let snapshot = expect_frame(client, FRAME_TIMEOUT);
+    assert_catalog_snapshot(&snapshot, "big", 0);
+}
+
+async fn subscribe_healthy_after_first_batch(rig: &Rig, client: &mut WebSocketClient) {
+    let first = seed_large_rows(rig, 0, FIRST_BATCH_ROWS).await;
+    broadcast_large_rows(rig, first);
     send_catalog_subscribe(client, "small", json!({}));
-    big_id
+    std::thread::sleep(SUBSCRIBE_SETTLE_WAIT);
 }
 
-fn await_initial_snapshots(client: &mut WebSocketClient, big_id: &str) {
-    let mut big_seen = false;
-    let mut small_seen = false;
-    while !big_seen || !small_seen {
-        let frame = expect_frame(client, WAIT_TIMEOUT);
-        let id = frame.id.as_deref().expect("snapshot id");
-        assert_catalog_snapshot(&frame, id, 0);
-        if id == "small" {
-            small_seen = true;
-        } else if id == big_id {
-            big_seen = true;
-        } else {
-            panic!("unexpected snapshot id");
-        }
-    }
-}
-
-fn run_slow_commands(port: u16, session: &str) -> u64 {
-    for index in 0..SLOW_COMMANDS {
-        let command_id = format!("slow-cmd-{index}");
-        let name = format!("Slow {index}");
-        assert_eq!(
-            set_display_name(port, session, &command_id, &name),
-            u64::try_from(index + 1).expect("cursor")
-        );
-    }
-    u64::try_from(SLOW_COMMANDS).expect("cursor")
+async fn queue_second_batch(rig: &Rig) {
+    let second = seed_large_rows(rig, FIRST_BATCH_ROWS, SECOND_BATCH_ROWS).await;
+    broadcast_large_rows(rig, second);
+    std::thread::sleep(PROCESS_SETTLE_WAIT);
 }
 
 struct SlowOutcome {
@@ -537,29 +618,25 @@ fn expect_small_frame(client: &mut WebSocketClient, id: &str) -> Envelope {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a2_b7_e16_byte_limit_fails_one_subscription_and_keeps_a_healthy_second() {
     let home = TempHome::new("socket-b7-bytes");
-    let clock = TestClock::new(BASE_SECONDS);
-    let rig = Rig::spawn_in(home, Arc::clone(&clock)).await.ready().await;
-    let startup_token = token_for_seconds(BASE_SECONDS);
-    let response = start_session(rig.port, &startup_token);
-    assert_eq!(response.status, 200);
-    let session = response.json()["payload"]["session_token"]
-        .as_str()
-        .expect("session token")
-        .to_string();
-    let pass = pass_for(rig.port, &session);
-    let mut client = open_socket(rig.port, &pass);
-    let big_id = send_big_and_small_subscriptions(&mut client);
-    await_initial_snapshots(&mut client, &big_id);
-    let target = run_slow_commands(rig.port, &session);
-    let outcome = read_slow_outcome(&mut client, &big_id, target);
+    let (rig, session, mut client) = spawn_big_window_rig(home).await;
+    subscribe_big_and_read_snapshot(&mut client);
+    subscribe_healthy_after_first_batch(&rig, &mut client).await;
+    queue_second_batch(&rig).await;
+    let target = u64::try_from(TOTAL_ROWS).expect("target");
+    let outcome = read_slow_outcome(&mut client, "big", target);
 
     let error = outcome.big_error.as_ref().expect("big subscription error");
     assert_eq!(error.kind, EnvelopeKind::Error);
     assert_eq!(error.name, "catalog");
     assert_eq!(error.payload["tag"], "internal-error");
     assert_eq!(error.payload["retryable"], true);
+    assert_eq!(error.payload["details"]["reason"], "window-full");
     assert!(outcome.big_cursors.iter().all(|&cursor| cursor < target));
-    assert_eq!(outcome.small_cursors, (1..=target).collect::<Vec<u64>>());
+    let healthy_snapshot = u64::try_from(FIRST_BATCH_ROWS).expect("healthy snapshot");
+    assert_eq!(
+        outcome.small_cursors,
+        (healthy_snapshot..=target).collect::<Vec<u64>>()
+    );
 
     let next = set_display_name(rig.port, &session, "slow-cmd-extra", "Slow Extra");
     assert_eq!(next, target + 1);

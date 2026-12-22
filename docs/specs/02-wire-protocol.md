@@ -26,6 +26,7 @@ Waiting for later specs and areas:
 - Sign-in for outside tool clients, OAuth for outside clients and the tool endpoint wait for `22-tool-gateway-and-secrets.md`.
 - Later area scopes and operations wait for `17-terminals-and-previews.md`, `19-git-and-checkpoints.md`, `20-pull-requests-and-issues.md`, `23-scheduling-and-workflows.md`, `24-usage-accounting.md` and `25-observability-and-policy.md`.
 - HTTP snapshots, conditional caching, compact payloads and deferred history windows wait for a later part of this area.
+- An update that carries only the changes of the provider records waits for a later part of this area.
 - Client cursor handling, reconnect, cache and local state wait for `14-interface-state-and-sync.md`.
 
 Out of scope for this area:
@@ -99,7 +100,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 ### Streams and cursors
 
-- B28. Subscribe carries a unique subscription id, stream name and optional cursor. The streams are `catalog` and `thread`, and `thread` carries a thread id. Slice 2 adds the `access` stream under B132. A Slice 1 clarification adds the `environment` stream under B148.
+- B28. Subscribe carries a unique subscription id, stream name and optional cursor. The streams are `catalog` and `thread`, and `thread` carries a thread id. Slice 2 adds the `access` stream under B132. A Slice 1 clarification adds the environment profile stream named `environment` under B148.
 - B29. A snapshot comes first, then updates in ascending cursor order. Cursor equals the last event sequence in the message. The `access` stream uses a revision instead of a cursor under B132.
 - B30. Catalog snapshot has cursor, projects, active threads and retired threads. The list is present and empty in Slice 1. Updates report project or thread change or removal with location. A catalog update may have no change. When a change moves the cursor but changes no visible row field, the server may send a cursor only update in place of the row. The choice between the two forms is a build choice, and a client accepts both.
 - B31. Thread snapshot has cursor, projection, optional older_page_token and has_older_items. Thread updates carry one committed thread event.
@@ -230,7 +231,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - B139. A client asks for a marker with `wait_for_marker` true in the subscribe payload.
 - B140. The server sends no marker without that request.
-- B141. Only the `catalog` and `thread` streams send a marker. The `access` and `environment` streams send no marker.
+- B141. Only the `catalog` and `thread` streams send a marker. The `access` stream sends no marker. The environment profile stream named `environment` sends no marker.
 - B142. After the snapshot, the replay or both, and before live updates, the server sends a `marker` frame.
 - B143. A catalog marker after a replay carries `cursor` equal to the verified end sequence.
 - B144. A catalog marker after a snapshot carries no `cursor`.
@@ -257,7 +258,9 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B162. In the environment profile snapshot and update, a sensitive environment variable in the local agent settings shows its name only. Its value is secret and redacted.
 - B163. In the environment profile snapshot and update, a plain environment variable in the local agent settings keeps its visible value.
 - B164. The output window of B7 holds for the environment profile stream. This is a rule of Raktar Code, not baseline behaviour.
-- B165. A change of the display name sends an update for the server settings and one for the environment profile. The baseline sends only the first one, so the second one is a build choice of Raktar Code.
+- B165. A change of the display name sends an update for the server settings and one for the environment profile. The baseline sends a fresh snapshot instead, so these two updates are a build choice of Raktar Code.
+- B166. The environment profile stream also carries the startup report of area 07. It is in the snapshot when the server has made it, and it arrives as an update when the server makes it later.
+- B167. The baseline sends the startup report on a stream of its own, so its place on this stream is a build choice of Raktar Code.
 
 ## States and transitions
 
@@ -304,8 +307,8 @@ Subscription states are Idle, Catching Up, Live and Ended. Idle to Catching Up o
 - `text_chunk` extras: `final` boolean marks the last chunk. `updated_at` timestamp and `pair_updated_at` timestamp mark updates for the target and its paired activity item. Optional and visible.
 - History page reply: `items`, `next_cursor` and `has_older_items`. Required and visible.
 - Marker record: optional `cursor` integer. Visible. Present on a catalog marker after replay. Absent on a snapshot marker and a thread marker.
-- Environment profile snapshot: the environment profile of area 01 and, in Slice 2, reported addresses of area 18. It also carries server settings and keyboard bindings of area 15, provider records and local agent settings of area 06. Required and visible. Field names belong to those areas.
-- Environment profile update: a part name and the new value of that part. Required and visible. The part is environment profile, server settings, keyboard bindings, provider records, local agent settings or reported addresses. The form is a build choice of Raktar Code.
+- Environment profile snapshot: the environment profile of area 01 and, in Slice 2, reported addresses of area 18. It also carries server settings and keyboard bindings of area 15, provider records and local agent settings of area 06. It also carries the optional startup report of area 07 when the server has made it. Required and visible. Field names belong to those areas.
+- Environment profile update: a part name and the new value of that part. Required and visible. The part is environment profile, server settings, keyboard bindings, provider records, local agent settings, startup report or reported addresses. The form is a build choice of Raktar Code.
 
 ### Slice 2: Remote session and access records
 
@@ -341,7 +344,7 @@ Raktar Code names every envelope, stream and error field. Domain areas name comm
 - History page: client to server, HTTP GET `/v1/threads/{thread_id}/history` with `cursor`. Reply carries `items`, `next_cursor` and `has_older_items`.
 - Subscribe: client to server, socket kind `subscribe`, subscription id in `id` and `catalog`, `thread`, `access` or `environment` in `name`. Payload has optional `cursor`, `thread_id`, `stream_text` and `wait_for_marker`. Reply is a snapshot, update, marker or error frame.
 - Unsubscribe: client to server, socket kind `unsubscribe` with the subscription id. No reply.
-- Snapshot, update, marker and error: server to client, socket kinds `snapshot`, `update`, `marker` and `error` with subscription id and stream name. Snapshot carries a stream record. Update carries a change. Marker carries its record. Error carries the error record. The `environment` stream uses snapshot and update frames.
+- Snapshot, update, marker and error: server to client, socket kinds `snapshot`, `update`, `marker` and `error` with subscription id and stream name. Snapshot carries a stream record. Update carries a change. Marker carries its record. Error carries the error record. The environment profile stream uses snapshot and update frames.
 
 ### Slice 2: Remote sessions and access
 
@@ -424,13 +427,13 @@ Edges:
 - A20. (B98, B99, B100, B101, B102, B103, B104, B105, B106, B107, B108, B109, B110, E24) Check invitation calls. Create and revoke invitations. Check payload, reply, caller scope rules, default grant and bad scope replies. Try revoke of unknown, used, revoked and expired unused invitations. Check code use and access stream removal.
 - A21. (B111, B112, B113, B114, B115, B116, B117, B118, B119, B120, B121, B122, B123, B124, B125, B126, B127, E25, E26) Check revoke rules. Revoke one session and own session. Revoke a session for each possession key case. Check revoke all others, count, sockets, stream updates and next call reason. Check the race with a remote session start.
 - A22. (B128, B129, B130, B131, B132, B133, B134, B135, B136, B137, B138) Check own session read and access stream. Read own session with and without a valid session and with bad proof. Subscribe to the access stream with invitation and session changes. Check replies, snapshot, updates, `current` and no secrets.
-- A23. (B139, B140, B141, B142, B143, B144, B145, B146, B147) Check marker rules. Subscribe to catalog and thread with and without `wait_for_marker`. Check the access and environment streams send no marker. Confirm order, `cursor` cases, bare resume and completion at the marker.
+- A23. (B139, B140, B141, B142, B143, B144, B145, B146, B147) Check marker rules. Subscribe to catalog and thread with and without `wait_for_marker`. Check the access stream and the environment profile stream send no marker. Confirm order, `cursor` cases, bare resume and completion at the marker.
 - A24. (B30) Apply a catalog cursor only update and a normal catalog row update. Check both forms, cursor advance, no row change on cursor only and no visible row change.
 - A25. (E28) Send a well-formed socket frame with a kind the socket does not take. Confirm `invalid-request`, same id and name, one open socket and other subscriptions continuing.
-- A26. (B148, B149, B150, B151, B152, B153, B154) Check the environment stream name and scope. Subscribe to it and check the snapshot first. Check all snapshot parts, provider records, local agent settings and reported addresses in Slice 2.
+- A26. (B148, B149, B150, B151, B152, B153, B154, B166, B167) Check the environment profile stream name `environment` and scope `state-read`. Subscribe to it and check the snapshot first. Check all snapshot parts, provider records, local agent settings and reported addresses in Slice 2. Subscribe before and after the server has made the startup report and check it arrives once in each case.
 - A27. (B155, B156, B157, B158, B164, B165) Check live updates. Change each part, including the local agent settings, and check the part name and new value. Check provider updates carry all records. Check the update form and the output window of B7. Change the display name and check both updates.
 - A28. (B159, B160) Check no cursor and no replay. Reconnect, subscribe again and check a fresh snapshot.
-- A29. (B161) Check the environment stream sends no completion marker.
+- A29. (B161) Check the environment profile stream sends no completion marker.
 - A30. (B162, B163) Check sensitive and plain environment variables in the local agent settings in the snapshot and update.
 
 ## Open questions

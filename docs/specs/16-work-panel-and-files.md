@@ -23,6 +23,7 @@ Waiting for a later part of `16-work-panel-and-files.md`:
 - Review comments, annotations and line selection.
 - Attachments, uploads, previews, assets and signed asset URLs.
 - Documents, extraction and extra formats: image and document previews, audio, video, PDF, office, EPUB, notebooks, fonts, archives, tables and rendered Markdown.
+- Preview of files that are not UTF-8 text, including legacy text encodings and binary data.
 
 Waiting for another spec or area:
 
@@ -93,7 +94,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 
 - B24. A client reads file contents with the File content read request. It names `folder` and `file path` and needs `files-read`.
 - B25. The reply returns `file path`, `contents`, `size in bytes`, `is truncated` and optional `is read only`.
-- B26. `folder` is an Allowed workspace folder. A relative `file path` resolves against it. A link that resolves to a local host file outside `folder` reads it with `is read only` true.
+- B26. `folder` is an Allowed workspace folder. A relative `file path` resolves against it. A link that resolves to a local host file outside `folder` reads it with `is read only` true when the read succeeds.
 - B27. A `file path` may be an absolute host path or home marker path. The read uses that host file.
 - B28. `contents` holds up to 1 MiB of UTF-8 text. `is truncated` is true past 1 MiB and `size in bytes` is the full size.
 - B29. The read changes no file and returns no text for a directory, special file, binary file or failed read.
@@ -177,7 +178,7 @@ All fields are visible.
 - `contents`: string, required. UTF-8 text up to first 1 MiB.
 - `size in bytes`: integer, required. File size. Full size with truncation.
 - `is truncated`: boolean, required. True above 1 MiB.
-- `is read only`: boolean, optional. True when a workspace-relative link resolves to a local host file outside the folder.
+- `is read only`: boolean, optional. True when a workspace-relative link resolves to a local host file outside the folder when the read succeeds.
 
 ### One-file diff view data
 
@@ -196,7 +197,7 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 
 - E1. The file path is missing, the read fails or takes over 10 seconds. It fails with `file-access-failed` and no data. Preview shows reason, attempted path and folder path for a workspace path.
 - E2. A path reference names a directory or special file. The baseline opens the folder browser. The folder browser waits for a later part of this area.
-- E3. The file has a NUL byte or invalid UTF-8. The read fails with `unreadable-as-text`. The baseline opens a document or media preview for a binary file. A text-like binary file shows a notice that it holds binary data or is not UTF-8 text. Image and document previews wait for a later part of this area.
+- E3. The server reads a file that is not UTF-8 text and returns `unreadable-as-text`. The preview of such a file waits for a later part of this area.
 - E4. The file is over 1 MiB. Read returns first 1 MiB, `is truncated` true and full `size in bytes`. Preview shows limited notice, no copy contents.
 - E5. The file is empty. Read returns empty `contents`, size 0 and `is truncated` false. Preview shows empty view, no error.
 - E6. Relative `file path` leaves `folder`, hits a network path outside `folder` or a server internal path. Fails with `path-outside-folder`, no data. The error view shows the reason and no attempted path.
@@ -213,7 +214,7 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - E17. No tabs and panel open. It shows empty state. Toggle or last tab close hides it.
 - E18. Empty text hides copy contents. Truncated text waits for large-file copy and save actions.
 - E19. A path longer than 4096 characters fails validation and returns no data.
-- E20. A workspace-relative link resolves to a local host file outside the folder. The read returns the contents with `is read only` true. No error occurs.
+- E20. A workspace-relative link resolves to a local host file outside the folder. The read returns the contents with `is read only` true when the read succeeds. No error occurs.
 
 ## Acceptance criteria
 
@@ -221,7 +222,7 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - A2. (B6, B7, B8, B9, B10, B11, B12, B13, E16, E17) Two file tabs and one diff tab. Check titles, close, active tab, last close, hide, reopen, empty state, close shortcut, terminal focus.
 - A3. (B14, B15, B16, B17, B18, B19, B22, E9) Path references: two paths, repeat, line target, no line first open, past end. Panel, one tab per path, loading, source view, lines, highlight, wrap, centering, mark, top, clamp.
 - A4. (B20, B21, E4, E5, E18) Empty, large and normal file: empty view, truncation, notice, copy contents, copy result.
-- A5. (B23, E1, E2, E3) Missing file and failed read: error view. Folder reference: folder browser waits. Binary file: binary fallback. Image and document previews wait.
+- A5. (B23, E1, E2, E3) Missing file and failed read: error view. Folder reference: folder browser waits. Image and document previews wait.
 - A6. (B24, B25, B26, B27, B28, B29, E6, E7, E8, E19, E20) Reads. Check relative, absolute, home, large, same-host link outside folder, outside folder, network, server internal, missing scope, long path. Check scope, fields, size, truncation, no change, reasons.
 - A7. (B30, B31, B32, B33, B34, B35, B37, E10, E12, E13, E14) Diff rendering. Loading, header, rename, counts, copy path, hunks, lines, layout, wrap, collapse, truncation, binary, raw fallback, error.
 - A8. (B36, B38, E11) White-space change with toggle off and on: request field, default, no net changes note, diff.

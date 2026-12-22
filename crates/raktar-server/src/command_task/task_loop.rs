@@ -1,7 +1,5 @@
 use raktar_core::binding_rules::{ResetBindingRule, SaveBindingRule};
-use raktar_core::{
-    Command as CoreCommand, CoreError, Decision, DecisionState, SaveServerSettings, decide, rebuild,
-};
+use raktar_core::{Command as CoreCommand, DecisionState, SaveServerSettings, decide, rebuild};
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
 use raktar_store::{EventFilter, Store};
@@ -15,7 +13,7 @@ use super::commit::{commit_decision, rejection_for_core, submit_rejection};
 use super::system::{CommandContext, CommandMessage};
 use super::types::{
     CommandError, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, FollowUpOutcome, FollowUpResult,
+    CommandTaskError, FollowUpOutcome, FollowUpResult, Rejection,
 };
 use super::{FOLLOW_UP_FAILED_TAG, FOLLOW_UP_UNREADABLE_TAG};
 
@@ -240,7 +238,15 @@ async fn handle_submit(
         Ok(time) => time,
         Err(error) => return Ok((state, Err(CommandError::Clock(error)))),
     };
-    match decide_command(&state, &request, &time) {
+    let command = match build_core_command(&state, &request, &time) {
+        Ok(command) => command,
+        Err(rejection) => {
+            let result =
+                submit_rejection(state, context, &request, rejection, time.unix_seconds).await;
+            return Ok(result);
+        }
+    };
+    match decide(&state, &command) {
         Ok(decision) => commit_decision(state, context, &request, decision, &time).await,
         Err(error) => {
             let rejection = rejection_for_core(&error);
@@ -290,20 +296,31 @@ fn follow_up_outcome_tag(outcome: &FollowUpOutcome) -> &'static str {
     }
 }
 
-fn decide_command(
+fn build_core_command(
     state: &DecisionState,
     request: &CommandRequest,
     time: &ServerTime,
-) -> Result<Decision, CoreError> {
-    decide(state, &build_core_command(request, time))
-}
-
-fn build_core_command(request: &CommandRequest, time: &ServerTime) -> CoreCommand {
+) -> Result<CoreCommand, Rejection> {
     let command_id = request.command_id.clone();
     let event_id = Uuid::new_v4().to_string();
     let stream = environment_stream(&request.target);
     let occurred_at = time.timestamp.clone();
-    match &request.payload {
+    let command = match &request.payload {
+        CommandPayload::CreateProject {
+            title,
+            workspace_root,
+            create_folder,
+        } => {
+            return super::project_create::build_create_project_command(
+                state,
+                request,
+                title,
+                workspace_root,
+                *create_folder,
+                event_id,
+                occurred_at,
+            );
+        }
         CommandPayload::SaveServerSettings { display_name } => {
             CoreCommand::SaveServerSettings(SaveServerSettings {
                 command_id,
@@ -335,7 +352,8 @@ fn build_core_command(request: &CommandRequest, time: &ServerTime) -> CoreComman
             default_binding: default_binding.clone(),
             replaced_binding: replaced_binding.clone(),
         }),
-    }
+    };
+    Ok(command)
 }
 
 pub(super) fn environment_stream(target: &str) -> String {

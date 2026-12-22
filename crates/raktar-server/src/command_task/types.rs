@@ -20,6 +20,11 @@ pub enum CommandPayload {
         default_binding: BindingRule,
         replaced_binding: BindingRule,
     },
+    CreateProject {
+        title: String,
+        workspace_root: String,
+        create_folder: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +194,7 @@ impl CommandTaskError {
                 CoreError::InvalidLocalAgentSettings => "invalid-local-agent-settings",
                 CoreError::InvalidProviderId => "invalid-provider-id",
                 CoreError::BindingRule(error) => binding_rule_error_kind(error),
+                CoreError::Project(_) => "project-error",
                 CoreError::StreamPositionOverflow => "stream-position-overflow",
                 CoreError::UnknownEventType(_) => "unknown-event-type",
                 CoreError::Message(_) => "message-error",

@@ -7,6 +7,9 @@ use serde::Serialize;
 pub(super) const SOCKET_NAME: &str = "socket";
 pub(super) const CATALOG_STREAM: &str = "catalog";
 pub(super) const THREAD_STREAM: &str = "thread";
+/// Frames queued from the stream task to the socket writer of one socket.
+/// 8 frames keep the memory of one socket small while its writer drains the window.
+/// A full window waits up to the subscription stall limit before it fails a subscription.
 pub(super) const SOCKET_OUTBOUND_CAPACITY: usize = 8;
 pub(super) const STREAM_COMMAND_CAPACITY: usize = 16;
 

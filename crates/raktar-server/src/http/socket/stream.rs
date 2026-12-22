@@ -207,6 +207,7 @@ fn log_lagged(skipped: u64) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::frames::SOCKET_OUTBOUND_CAPACITY;
     use super::CatalogSubscription;
     use super::catalog::{ReplayError, build_catalog_replay};
     use super::live::{dispatch_live_event, resync_with_cursor};
@@ -312,5 +313,45 @@ mod tests {
         let update = frames.recv().await.expect("update frame");
         assert_eq!(update.kind, EnvelopeKind::Update);
         assert_eq!(update.payload["cursor"], 6);
+    }
+
+    #[tokio::test]
+    async fn b1_commit_more_events_than_window_keeps_a_healthy_subscription() {
+        let events = SOCKET_OUTBOUND_CAPACITY + 1;
+        let (outbound, mut receiver) = mpsc::channel(SOCKET_OUTBOUND_CAPACITY);
+        let reader = tokio::spawn(async move {
+            let mut frames = Vec::new();
+            while let Some(frame) = receiver.recv().await {
+                frames.push(frame);
+            }
+            frames
+        });
+        let mut subscriptions = vec![CatalogSubscription {
+            id: "sub".to_string(),
+            cursor: 0,
+        }];
+        for sequence in 1..=events {
+            let live = catalog_live(i64::try_from(sequence).expect("sequence"));
+            let (next, alive) = dispatch_live_event(&outbound, subscriptions, live).await;
+            subscriptions = next;
+            assert!(alive);
+            assert_eq!(
+                subscriptions.len(),
+                1,
+                "healthy subscription failed at event {sequence}"
+            );
+        }
+        drop(outbound);
+        let frames = reader.await.expect("reader task");
+        assert_eq!(frames.len(), events);
+        assert!(
+            frames
+                .iter()
+                .all(|frame| frame.kind == EnvelopeKind::Update)
+        );
+        assert_eq!(
+            subscriptions[0].cursor,
+            u64::try_from(events).expect("cursor")
+        );
     }
 }

@@ -152,7 +152,7 @@ All fields below are visible to clients. The check cache lives in server memory 
 
 - Agent check exchange. The server speaks the Agent Client Protocol with the local ACP agent over standard input and output. It sends `initialize`, `session/new` and, when the agent advertises deletion, `session/delete`. ACP names the fields. Docs: https://agentclientprotocol.com/.
 - Provider record read. Client to server. Reply: the provider record list.
-- Provider record update. Server to subscribed clients. Content: changed provider records. It follows a check or settings change that alters a record. The update arrives on the environment profile stream of `02-wire-protocol.md`.
+- Provider record update. Server to subscribed clients. Content: all provider records of the environment. It follows a check or settings change that alters a record. The update arrives on the environment profile stream of `02-wire-protocol.md`.
 - Check request. Client to server. Content: optional configured provider id. It asks for a fresh check and model list. Reply: updated provider records.
 - Local agent settings update. Client to server. Content: enabled flag, executable, arguments and environment variables. Reply: saved settings and a new ready check.
 

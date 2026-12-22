@@ -204,7 +204,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B88. The server trims white space at both ends of a repeat id. It must be nonblank and at most 256 characters. A bad repeat id fails validation and changes nothing.
 - B89. The server keys a repeat id by the session tool credential of the tool caller and the call kind. Two credentials or two call kinds may use the same id without conflict.
 - B90. With no repeat id, every call is a new call and no repeat result returns.
-- B91. A repeat with the same repeat id, call kind and target returns the first result. It does no second work, except for the case of B93.
+- B91. A repeat with the same repeat id, call kind and target returns the first result and does no second work. B93 holds the one exception.
 - B92. A repeat of Send message or Stop thread with the same repeat id and a changed target thread fails as a conflict and changes nothing.
 - B93. A repeat of Create thread with the same repeat id and another project fails and creates nothing. Other changed fields return the first result after B95. One case does more. When the first call carried no first message and the repeat carries one, the server commits that message and starts a run. The reply then names the new run.
 - B94. A repeat of Send message or Stop thread with the same repeat id and other changed fields returns the first result after B95. The server ignores the changed fields.

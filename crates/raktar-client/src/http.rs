@@ -1,6 +1,7 @@
 //! HTTP calls of the wire protocol under `/v1/`.
 
 use std::net::IpAddr;
+use std::time::Duration;
 
 use raktar_wire::{
     CONNECTION_PASS, ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, ErrorPayload,
@@ -15,6 +16,9 @@ use serde_json::{Map, Value};
 use crate::error::ClientError;
 
 const CARD_PATH: &str = "/v1/environment/card";
+/// Time limit of one public environment card read. Spec 14 B156.
+pub const ENVIRONMENT_CARD_TIME_LIMIT: Duration = Duration::from_secs(3);
+const CARD_TIME_LIMIT_MESSAGE: &str = "the environment card request reached its time limit";
 const SESSION_START_PATH: &str = "/v1/session/start";
 const SESSION_PASS_PATH: &str = "/v1/session/pass";
 const COMMANDS_PATH: &str = "/v1/commands";
@@ -45,13 +49,15 @@ impl HttpClient {
     }
 
     pub async fn environment_card(&self) -> Result<Value, ClientError> {
-        let response = self
-            .client
-            .get(self.url(CARD_PATH)?)
-            .send()
-            .await
-            .map_err(map_reqwest)?;
-        let written = read_response(response).await?;
+        let url = self.url(CARD_PATH)?;
+        let read = async {
+            let response = self.client.get(url).send().await.map_err(map_reqwest)?;
+            read_response(response).await
+        };
+        let written = match tokio::time::timeout(ENVIRONMENT_CARD_TIME_LIMIT, read).await {
+            Ok(result) => result?,
+            Err(_) => return Err(ClientError::transport(CARD_TIME_LIMIT_MESSAGE)),
+        };
         Ok(decode_response(written, None, ENVIRONMENT_CARD_REQUEST)?.payload)
     }
 

@@ -14,8 +14,8 @@ use raktar_client::{
     ConnectionClient, ConnectionConfig, ConnectionState, ConnectionUpdate, KeepAliveTiming,
 };
 use raktar_wire::{
-    Envelope, EnvelopeKind, ErrorPayload, ErrorTag, StartupToken, UNKNOWN_LABEL, decode_http,
-    encode_http, encode_socket,
+    ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, StartupToken,
+    UNKNOWN_LABEL, decode_http, encode_http, encode_socket,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -156,6 +156,7 @@ fn reply_for(request: &Request, payload: Value) -> Vec<u8> {
 fn handle_http(mut stream: TcpStream) {
     let request = read_http_request(&mut stream);
     let (status, response) = match request.target.as_str() {
+        "/v1/environment/card" => ("200 OK", environment_card_reply()),
         "/v1/session/start" => (
             "200 OK",
             reply_for(
@@ -180,6 +181,17 @@ fn handle_http(mut stream: TcpStream) {
         ),
     };
     write_http(&mut stream, status, &response);
+}
+
+fn environment_card_reply() -> Vec<u8> {
+    let reply = Envelope::new(
+        EnvelopeKind::Reply,
+        None,
+        ENVIRONMENT_CARD_REQUEST,
+        json!({"environment_identity": "env-1"}),
+    )
+    .expect("card reply");
+    encode_http(&reply).expect("encode card reply")
 }
 
 fn spawn_keep_alive_server<F>(handler: F) -> (String, Receiver<ServerEvent>)

@@ -45,7 +45,7 @@ async fn blocked_connection(
     let connection = ConnectionLoop {
         base_url,
         startup_token_source: Arc::new(|| Ok(StartupToken::new("token"))),
-        expected_environment_identity: None,
+        kept_identity: Arc::new(Mutex::new(None)),
         http,
         updates: update_tx,
         controls: control_rx,

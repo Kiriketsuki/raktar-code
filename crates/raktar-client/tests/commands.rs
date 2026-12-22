@@ -10,8 +10,8 @@ mod common;
 
 use common::{
     PASS_TEXT, SESSION_TEXT, TIMESTAMP_TEXT, WAIT, accept_environment_handshake, accept_websocket,
-    peek_request_line, read_http_request, reply_for, spawn_scripted, start_client, wait_connected,
-    write_http,
+    answer_environment_card, peek_request_line, read_http_request, reply_for, spawn_scripted,
+    start_client, wait_connected, write_http,
 };
 use raktar_client::ClientErrorKind;
 use raktar_wire::{Envelope, SEND_MESSAGE, SERVER_SETTINGS_SAVE};
@@ -75,6 +75,9 @@ fn spawn_retry_server(state: Arc<RetryState>) -> String {
 fn serve_retry_connection(mut stream: TcpStream, state: Arc<RetryState>) {
     if peek_request_line(&stream).starts_with("GET /v1/socket") {
         serve_retry_socket(stream, &state);
+        return;
+    }
+    if answer_environment_card(&mut stream, "env-1") {
         return;
     }
     let request = read_http_request(&mut stream);
@@ -165,6 +168,9 @@ fn spawn_drop_server(state: Arc<DropState>) -> String {
 fn serve_drop_connection(mut stream: TcpStream, state: Arc<DropState>) {
     if peek_request_line(&stream).starts_with("GET /v1/socket") {
         serve_drop_socket(stream, &state);
+        return;
+    }
+    if answer_environment_card(&mut stream, "env-1") {
         return;
     }
     let request = read_http_request(&mut stream);

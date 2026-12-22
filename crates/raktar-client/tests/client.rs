@@ -20,9 +20,9 @@ use raktar_client::{
 };
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_wire::{
-    ConnectionPass, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, SERVER_SETTINGS_SAVE,
-    SESSION_START, SOCKET_LABEL, SessionToken, StartupToken, UNKNOWN_LABEL, decode_http,
-    decode_socket, encode_http, encode_socket,
+    ConnectionPass, ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, ErrorPayload, ErrorTag,
+    SERVER_SETTINGS_SAVE, SESSION_START, SOCKET_LABEL, SessionToken, StartupToken, UNKNOWN_LABEL,
+    decode_http, decode_socket, encode_http, encode_socket,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -158,6 +158,17 @@ fn error_body(name: &str, tag: ErrorTag, message: &str) -> Vec<u8> {
     encode_http(&envelope).expect("encode envelope")
 }
 
+fn environment_card_reply() -> Vec<u8> {
+    let reply = Envelope::new(
+        EnvelopeKind::Reply,
+        None,
+        ENVIRONMENT_CARD_REQUEST,
+        json!({"environment_identity": "env-1"}),
+    )
+    .expect("card reply");
+    encode_http(&reply).expect("encode card reply")
+}
+
 fn reply_for(request: &Request, payload: Value) -> Vec<u8> {
     let envelope = decode_http(&request.body).expect("request envelope");
     let reply = Envelope::new(EnvelopeKind::Reply, envelope.id, envelope.name, payload)
@@ -214,6 +225,7 @@ fn handle_http(mut stream: TcpStream, tokens: mpsc::Sender<StartupToken>) {
         .find(|(name, _)| name == "authorization")
         .map(|(_, value)| value.as_str());
     let (status, response) = match request.target.as_str() {
+        "/v1/environment/card" => ("200 OK", environment_card_reply()),
         "/v1/session/start" => {
             let envelope = decode_http(&request.body).expect("request envelope");
             let token: StartupToken =
@@ -473,7 +485,12 @@ fn connection_client_reconnects_after_a_live_drop() {
 #[test]
 fn b146_connection_client_reports_a_time_limit_when_the_server_stays_silent() {
     let base_url = spawn_scripted(|mut stream| {
-        let _request = read_http_request(&mut stream);
+        let request = read_http_request(&mut stream);
+        if request.target == "/v1/environment/card" {
+            let response = environment_card_reply();
+            write_http(&mut stream, "200 OK", &response);
+            return;
+        }
         thread::sleep(Duration::from_secs(30));
     });
     let (client, updates) = start_connection_client(base_url);
@@ -521,6 +538,10 @@ fn b143_connection_client_retries_a_session_start_that_answers_unavailable() {
         }
         let request = read_http_request(&mut stream);
         match request.target.as_str() {
+            "/v1/environment/card" => {
+                let response = environment_card_reply();
+                write_http(&mut stream, "200 OK", &response);
+            }
             "/v1/session/start" => {
                 let index = starts.fetch_add(1, Ordering::SeqCst);
                 times.lock().expect("times").push(Instant::now());

@@ -9,7 +9,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use common::{WAIT, answer_http, peek_request_line, read_http_request, spawn_scripted, write_http};
+use common::{
+    PASS_TEXT, SESSION_TEXT, TIMESTAMP_TEXT, WAIT, accept_environment_handshake_for,
+    accept_websocket, answer_environment_card, answer_http, peek_request_line, read_http_request,
+    reply_for, spawn_scripted, write_http,
+};
 use raktar_client::{
     ClientError, ConnectionClient, ConnectionConfig, ConnectionState, ConnectionUpdate, HttpClient,
     KeepAliveTiming,
@@ -19,6 +23,7 @@ use raktar_wire::{
     StartupToken, encode_http,
 };
 use serde_json::json;
+use tokio_tungstenite::tungstenite::Message;
 
 const QUIET: Duration = Duration::from_millis(400);
 
@@ -48,11 +53,20 @@ fn start_client_with_source(
     ready: bool,
     source: impl Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static,
 ) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
+    start_client_full(base_url, ready, None, source)
+}
+
+fn start_client_full(
+    base_url: String,
+    ready: bool,
+    expected: Option<&str>,
+    source: impl Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static,
+) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
     let config = ConnectionConfig {
         base_url,
         startup_token_source: Box::new(source),
         keep_alive: KeepAliveTiming::default(),
-        expected_environment_identity: None,
+        expected_environment_identity: expected.map(str::to_string),
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
     if ready {
@@ -80,8 +94,42 @@ fn recv_until(
     }
 }
 
+fn spawn_ready_server(identity: &'static str) -> (String, Arc<AtomicUsize>) {
+    let contacts = Arc::new(AtomicUsize::new(0));
+    let server_contacts = Arc::clone(&contacts);
+    let base = spawn_scripted(move |mut stream| {
+        if peek_request_line(&stream).starts_with("GET /v1/socket") {
+            let mut ws = accept_websocket(stream);
+            let _ = accept_environment_handshake_for(&mut ws, identity);
+            loop {
+                match ws.read() {
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            return;
+        }
+        server_contacts.fetch_add(1, Ordering::SeqCst);
+        if answer_environment_card(&mut stream, identity) {
+            return;
+        }
+        let request = read_http_request(&mut stream);
+        let payload = if request.name == SESSION_START {
+            json!({
+                "session_token": SESSION_TEXT,
+                "scopes": ["state-read"],
+                "expires_at": TIMESTAMP_TEXT,
+            })
+        } else {
+            json!({"pass": PASS_TEXT, "expires_at": TIMESTAMP_TEXT})
+        };
+        write_http(&mut stream, &reply_for(&request, payload));
+    });
+    (base, contacts)
+}
+
 #[test]
-fn b154_environment_card_read_sends_no_authorization_header() {
+fn a51_b163_environment_card_read_sends_no_authorization_header() {
     let (head_tx, head_rx) = mpsc::channel();
     let base = spawn_scripted(move |mut stream| {
         let _ = head_tx.send(read_http_head(&mut stream));
@@ -112,7 +160,7 @@ fn b154_environment_card_read_sends_no_authorization_header() {
 }
 
 #[test]
-fn b154_no_attempt_and_no_token_while_readiness_is_off() {
+fn b164_b165_no_attempt_and_no_token_while_readiness_is_off() {
     let requests = Arc::new(AtomicUsize::new(0));
     let server_requests = Arc::clone(&requests);
     let base = spawn_scripted(move |mut stream| {
@@ -140,7 +188,7 @@ fn b154_no_attempt_and_no_token_while_readiness_is_off() {
 }
 
 #[test]
-fn b154_turning_readiness_off_stops_the_attempt_at_once() {
+fn b165_turning_readiness_off_stops_the_attempt_at_once() {
     let (request_tx, request_rx) = mpsc::channel();
     let requests = Arc::new(AtomicUsize::new(0));
     let server_requests = Arc::clone(&requests);
@@ -149,6 +197,9 @@ fn b154_turning_readiness_off_stops_the_attempt_at_once() {
             return;
         }
         server_requests.fetch_add(1, Ordering::SeqCst);
+        if answer_environment_card(&mut stream, "env-1") {
+            return;
+        }
         let request = read_http_request(&mut stream);
         let _ = request_tx.send(request.name.clone());
         let payload =
@@ -175,7 +226,8 @@ fn b154_turning_readiness_off_stops_the_attempt_at_once() {
         update.state == ConnectionState::Reconnecting
     });
     let retry_delay = reconnecting.retry_delay.expect("retry delay");
-    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    let contacts = requests.load(Ordering::SeqCst);
+    assert_eq!(contacts, 2);
     assert_eq!(token_calls.load(Ordering::SeqCst), 1);
     let started = Instant::now();
     client.set_server_ready(false).expect("turn readiness off");
@@ -186,7 +238,7 @@ fn b154_turning_readiness_off_stops_the_attempt_at_once() {
         updates.recv_timeout(retry_delay + QUIET).is_err(),
         "attempt ran while readiness was off"
     );
-    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(requests.load(Ordering::SeqCst), contacts);
     assert_eq!(token_calls.load(Ordering::SeqCst), 1);
     block_on_shutdown(client);
 }
@@ -206,10 +258,13 @@ fn serve_failed_session_start(mut stream: TcpStream, request_tx: Sender<Instant>
 }
 
 #[test]
-fn b154_turning_readiness_on_starts_an_attempt_at_once() {
+fn b165_turning_readiness_on_starts_an_attempt_at_once() {
     let (request_tx, request_rx) = mpsc::channel();
-    let base = spawn_scripted(move |stream| {
+    let base = spawn_scripted(move |mut stream| {
         if peek_request_line(&stream).starts_with("GET /v1/socket") {
+            return;
+        }
+        if answer_environment_card(&mut stream, "env-1") {
             return;
         }
         serve_failed_session_start(stream, request_tx.clone());
@@ -228,5 +283,138 @@ fn b154_turning_readiness_on_starts_an_attempt_at_once() {
     let request_at = request_rx.recv_timeout(WAIT).expect("attempt request");
     assert!(request_at.saturating_duration_since(started) < Duration::from_secs(1));
     assert_eq!(token_calls.load(Ordering::SeqCst), 1);
+    block_on_shutdown(client);
+}
+
+#[test]
+fn a52_b164_b165_server_end_waits_for_next_report() {
+    let (base, contacts) = spawn_ready_server("env-1");
+    let token_calls = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&token_calls);
+    let (client, updates) = start_client_with_source(base, true, move || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(StartupToken::new("startup-token"))
+    });
+    let connected = recv_until(&updates, |update| {
+        update.state == ConnectionState::Connected
+    });
+    assert!(connected.failure.is_none());
+    let connected_contacts = contacts.load(Ordering::SeqCst);
+    assert_eq!(connected_contacts, 3);
+    assert_eq!(token_calls.load(Ordering::SeqCst), 1);
+    client.set_server_ready(false).expect("turn readiness off");
+    let waiting = recv_until(&updates, |update| {
+        update.state == ConnectionState::Reconnecting
+    });
+    assert!(waiting.failure.is_none());
+    assert!(updates.recv_timeout(QUIET).is_err());
+    assert_eq!(contacts.load(Ordering::SeqCst), connected_contacts);
+    client.retry().expect("retry while off");
+    assert!(updates.recv_timeout(QUIET).is_err());
+    assert_eq!(contacts.load(Ordering::SeqCst), connected_contacts);
+    assert_eq!(token_calls.load(Ordering::SeqCst), 1);
+    client.set_server_ready(true).expect("turn readiness on");
+    let connected_again = recv_until(&updates, |update| {
+        update.state == ConnectionState::Connected
+    });
+    assert!(connected_again.failure.is_none());
+    assert!(contacts.load(Ordering::SeqCst) > connected_contacts);
+    assert_eq!(token_calls.load(Ordering::SeqCst), 2);
+    block_on_shutdown(client);
+}
+
+#[test]
+fn b165_failed_state_new_report_at_same_address_starts_no_attempt() {
+    let (base, contacts) = spawn_ready_server("env-other");
+    let token_calls = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&token_calls);
+    let (client, updates) = start_client_full(base, true, Some("env-1"), move || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(StartupToken::new("startup-token"))
+    });
+    let failed = recv_until(&updates, |update| update.state == ConnectionState::Failed);
+    assert!(
+        failed
+            .failure
+            .as_ref()
+            .is_some_and(|error| error.message().contains("environment mismatch"))
+    );
+    assert_eq!(contacts.load(Ordering::SeqCst), 1);
+    assert_eq!(token_calls.load(Ordering::SeqCst), 0);
+    client.set_server_ready(false).expect("turn readiness off");
+    client.set_server_ready(true).expect("turn readiness on");
+    assert!(updates.recv_timeout(QUIET).is_err(), "state changed");
+    assert_eq!(contacts.load(Ordering::SeqCst), 1);
+    assert_eq!(token_calls.load(Ordering::SeqCst), 0);
+    client.retry().expect("retry from failed");
+    let failed_again = recv_until(&updates, |update| update.state == ConnectionState::Failed);
+    assert!(
+        failed_again
+            .failure
+            .as_ref()
+            .is_some_and(|error| error.message().contains("environment mismatch"))
+    );
+    assert_eq!(contacts.load(Ordering::SeqCst), 2);
+    assert_eq!(token_calls.load(Ordering::SeqCst), 0);
+    block_on_shutdown(client);
+}
+
+#[test]
+fn b165_manual_retry_waits_for_readiness_report() {
+    let (session_tx, session_rx) = mpsc::channel();
+    let contacts = Arc::new(AtomicUsize::new(0));
+    let server_contacts = Arc::clone(&contacts);
+    let base = spawn_scripted(move |mut stream| {
+        if peek_request_line(&stream).starts_with("GET /v1/socket") {
+            let mut ws = accept_websocket(stream);
+            let _ = accept_environment_handshake_for(&mut ws, "env-1");
+            loop {
+                match ws.read() {
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            return;
+        }
+        server_contacts.fetch_add(1, Ordering::SeqCst);
+        if answer_environment_card(&mut stream, "env-1") {
+            return;
+        }
+        let request = read_http_request(&mut stream);
+        let _ = session_tx.send(());
+        let payload =
+            serde_json::to_value(ErrorPayload::new(ErrorTag::InternalError, "server error"))
+                .expect("error payload");
+        let envelope = Envelope::new(EnvelopeKind::Error, None, request.name.clone(), payload)
+            .expect("error envelope");
+        let body = encode_http(&envelope).expect("encode error reply");
+        write_http(&mut stream, &body);
+    });
+    let token_calls = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&token_calls);
+    let (client, updates) = start_client_with_source(base, true, move || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(StartupToken::new("startup-token"))
+    });
+    let _first = updates.recv_timeout(WAIT).expect("first update");
+    session_rx.recv_timeout(WAIT).expect("first session start");
+    let _reconnecting = recv_until(&updates, |update| {
+        update.state == ConnectionState::Reconnecting
+    });
+    let contacts_before = contacts.load(Ordering::SeqCst);
+    client.set_server_ready(false).expect("turn readiness off");
+    let _ = recv_until(&updates, |update| {
+        update.state == ConnectionState::Reconnecting && update.retry_delay.is_none()
+    });
+    client.retry().expect("retry while off");
+    let _ = recv_until(&updates, |update| {
+        update.state == ConnectionState::Reconnecting && update.failure.is_none()
+    });
+    assert!(updates.recv_timeout(QUIET).is_err());
+    assert_eq!(contacts.load(Ordering::SeqCst), contacts_before);
+    assert!(session_rx.try_recv().is_err());
+    client.set_server_ready(true).expect("turn readiness on");
+    session_rx.recv_timeout(WAIT).expect("attempt after report");
+    assert!(contacts.load(Ordering::SeqCst) > contacts_before);
     block_on_shutdown(client);
 }

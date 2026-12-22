@@ -32,7 +32,7 @@ pub use connection::{
     SESSION_START_RETRY_DELAY, StartupTokenSource,
 };
 pub use error::{ClientError, ClientErrorKind};
-pub use http::HttpClient;
+pub use http::{ENVIRONMENT_CARD_TIME_LIMIT, HttpClient};
 pub use settings::{BindingProblem, BindingReply, BindingRule};
 pub use socket::{CatchUp, Socket, SocketMessage};
 pub use streams::{CatalogStreamEvent, EnvironmentStreamEvent, Subscription, ThreadStreamEvent};

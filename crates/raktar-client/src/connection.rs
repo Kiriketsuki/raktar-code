@@ -4,9 +4,9 @@ use std::collections::hash_map::RandomState;
 use std::fmt;
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
-use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use raktar_wire::{
@@ -38,6 +38,7 @@ const PING_TIME_LIMIT_MESSAGE: &str = "the socket ping reached its time limit";
 const SOCKET_WRITE_TIME_LIMIT_MESSAGE: &str = "the socket write reached its time limit";
 const NO_CREDENTIAL_MESSAGE: &str = "no credential";
 const ENVIRONMENT_MISMATCH_MESSAGE: &str = "environment mismatch";
+const CARD_IDENTITY_MESSAGE: &str = "the environment card identity is not valid";
 const ENVIRONMENT_CONNECTION_ID: &str = "environment";
 /// Time limit of one local connection attempt. Spec 14 B74.
 pub const ATTEMPT_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -50,6 +51,7 @@ pub const SESSION_START_RETRY_DELAY: std::time::Duration = std::time::Duration::
 pub type StartupTokenSource =
     Box<dyn Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static>;
 type SharedTokenSource = Arc<dyn Fn() -> Result<StartupToken, ClientError> + Send + Sync>;
+type KeptIdentity = Arc<Mutex<Option<String>>>;
 
 /// Values needed to open the local connection.
 pub struct ConnectionConfig {
@@ -85,6 +87,7 @@ pub(crate) enum ClientControl {
     Retry,
     Shutdown,
     ServerReady(bool),
+    ServerAddress { base_url: String, http: HttpClient },
     Command(CommandRequest),
     Subscribe(SubscriptionEntry),
     Unsubscribe { id: String },
@@ -142,6 +145,17 @@ impl ConnectionClient {
             .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
     }
 
+    /// Set the current address of the local server.
+    pub fn set_server_address(&self, base_url: &str) -> Result<(), ClientError> {
+        let http = HttpClient::new(base_url)?;
+        self.controls
+            .send(ClientControl::ServerAddress {
+                base_url: base_url.to_string(),
+                http,
+            })
+            .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
+    }
+
     /// Stop the background thread and wait for it to exit.
     pub fn shutdown(mut self) -> Result<(), ClientError> {
         let sent = self.controls.send(ClientControl::Shutdown);
@@ -156,7 +170,7 @@ impl ConnectionClient {
 struct ConnectionLoop {
     base_url: String,
     startup_token_source: SharedTokenSource,
-    expected_environment_identity: Option<String>,
+    kept_identity: KeptIdentity,
     http: HttpClient,
     updates: Sender<ConnectionUpdate>,
     controls: UnboundedReceiver<ClientControl>,
@@ -187,10 +201,11 @@ impl ConnectionLoop {
             expected_environment_identity,
         } = config;
         let startup_token_source: SharedTokenSource = Arc::from(startup_token_source);
+        let kept_identity = Arc::new(Mutex::new(expected_environment_identity));
         Self {
             base_url,
             startup_token_source,
-            expected_environment_identity,
+            kept_identity,
             http,
             updates,
             controls,
@@ -215,7 +230,7 @@ impl ConnectionLoop {
                 &self.base_url,
                 Arc::clone(&self.startup_token_source),
                 None,
-                self.expected_environment_identity.clone(),
+                Arc::clone(&self.kept_identity),
             ));
         }
         while self.alive {
@@ -279,6 +294,9 @@ impl ConnectionLoop {
         match control {
             Some(ClientControl::Retry) => self.on_retry(),
             Some(ClientControl::ServerReady(ready)) => self.on_server_ready(ready),
+            Some(ClientControl::ServerAddress { base_url, http }) => {
+                self.on_server_address(base_url, http);
+            }
             Some(ClientControl::Shutdown) | None => self.alive = false,
             Some(ClientControl::Command(request)) => self.on_command(request),
             Some(ClientControl::Subscribe(entry)) => self.on_subscribe(entry).await,
@@ -340,24 +358,20 @@ impl ConnectionLoop {
     }
 
     fn on_retry(&mut self) {
-        if !self.server_ready {
-            return;
-        }
         let previous = self.supervisor.state();
         let (next, effect) = self.supervisor.clone().on_manual_retry(Instant::now());
-        if effect != SupervisorEffect::StartAttempt {
-            return;
-        }
-        if let Some(handle) = self.attempt.take() {
-            handle.abort();
-        }
-        self.socket = None;
-        close_all_subscriptions(&mut self.subscriptions);
-        if previous == ConnectionState::Failed {
-            self.session = None;
-        }
         self.supervisor = next;
-        self.start_attempt();
+        if effect == SupervisorEffect::StartAttempt {
+            if let Some(handle) = self.attempt.take() {
+                handle.abort();
+            }
+            self.socket = None;
+            close_all_subscriptions(&mut self.subscriptions);
+            if previous == ConnectionState::Failed {
+                self.session = None;
+            }
+            self.start_attempt();
+        }
         self.publish();
     }
 
@@ -370,7 +384,7 @@ impl ConnectionLoop {
             &self.base_url,
             Arc::clone(&self.startup_token_source),
             self.session.clone(),
-            self.expected_environment_identity.clone(),
+            Arc::clone(&self.kept_identity),
         ));
     }
 
@@ -397,6 +411,26 @@ impl ConnectionLoop {
             }
             self.socket = None;
             close_all_subscriptions(&mut self.subscriptions);
+            self.start_attempt();
+        }
+        self.publish();
+    }
+
+    fn on_server_address(&mut self, base_url: String, http: HttpClient) {
+        if self.base_url == base_url {
+            return;
+        }
+        self.base_url = base_url;
+        self.http = http;
+        if let Some(handle) = self.attempt.take() {
+            handle.abort();
+        }
+        self.kept_identity = Arc::new(Mutex::new(None));
+        self.socket = None;
+        self.session = None;
+        close_all_subscriptions(&mut self.subscriptions);
+        self.supervisor = self.supervisor.clone().on_address_change();
+        if self.server_ready {
             self.start_attempt();
         }
         self.publish();
@@ -591,14 +625,14 @@ fn spawn_attempt(
     base_url: &str,
     startup_token_source: SharedTokenSource,
     session: Option<SessionToken>,
-    expected_environment_identity: Option<String>,
+    kept_identity: KeptIdentity,
 ) -> JoinHandle<AttemptResult> {
     tokio::spawn(attempt_connection(
         http.clone(),
         base_url.to_string(),
         startup_token_source,
         session,
-        expected_environment_identity,
+        kept_identity,
     ))
 }
 
@@ -607,18 +641,17 @@ async fn attempt_connection(
     base_url: String,
     startup_token_source: SharedTokenSource,
     session: Option<SessionToken>,
-    expected_environment_identity: Option<String>,
+    kept_identity: KeptIdentity,
 ) -> AttemptResult {
     let limit = AttemptLimit::start(ATTEMPT_TIME_LIMIT);
-    let setup = setup_connection(http, base_url, startup_token_source, session);
-    let (mut socket, session) = match limit.run(setup).await {
+    let setup = setup_connection(http, base_url, startup_token_source, session, kept_identity);
+    let (mut socket, session, identity) = match limit.run(setup).await {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => return Err(error),
         Err(_) => return Err(ClientError::transport(TIME_LIMIT_MESSAGE)),
     };
     let live_limit = AttemptLimit::start(FIRST_LIVE_TIME_LIMIT);
-    let snapshot =
-        first_environment_snapshot(&mut socket, expected_environment_identity.as_deref());
+    let snapshot = first_environment_snapshot(&mut socket, &identity);
     match live_limit.run(snapshot).await {
         Ok(Ok(())) => Ok(ReadyConnection { socket, session }),
         Ok(Err(error)) => Err(error),
@@ -648,19 +681,48 @@ async fn setup_connection(
     base_url: String,
     startup_token_source: SharedTokenSource,
     session: Option<SessionToken>,
-) -> Result<(Socket, SessionToken), ClientError> {
+    kept_identity: KeptIdentity,
+) -> Result<(Socket, SessionToken, String), ClientError> {
+    let identity = read_card_identity(&http, &kept_identity).await?;
     let session = match session {
         Some(token) => token,
         None => start_session_with_retry(&http, &startup_token_source).await?,
     };
     let pass = http.request_pass(&session).await?.pass;
     let socket = Socket::open(&base_url, &pass).await?;
-    Ok((socket, session))
+    Ok((socket, session, identity))
+}
+
+async fn read_card_identity(
+    http: &HttpClient,
+    kept_identity: &KeptIdentity,
+) -> Result<String, ClientError> {
+    let card = http.environment_card().await?;
+    let identity = card
+        .get("environment_identity")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ClientError::protocol(CARD_IDENTITY_MESSAGE))?
+        .to_string();
+    let mut kept = kept_identity
+        .lock()
+        .map_err(|_| ClientError::runtime("the kept identity lock is poisoned"))?;
+    let existing = kept.clone();
+    match existing {
+        Some(expected) if expected != identity => {
+            Err(ClientError::protocol(ENVIRONMENT_MISMATCH_MESSAGE))
+        }
+        Some(_) => Ok(identity),
+        None => {
+            *kept = Some(identity.clone());
+            Ok(identity)
+        }
+    }
 }
 
 async fn first_environment_snapshot(
     socket: &mut Socket,
-    expected_identity: Option<&str>,
+    expected_identity: &str,
 ) -> Result<(), ClientError> {
     let request = SubscribeRequest::default();
     socket
@@ -669,9 +731,7 @@ async fn first_environment_snapshot(
     let snapshot = socket
         .receive_environment_snapshot(ENVIRONMENT_CONNECTION_ID)
         .await?;
-    if let Some(expected) = expected_identity
-        && snapshot.environment_identity() != Some(expected)
-    {
+    if snapshot.environment_identity() != Some(expected_identity) {
         return Err(ClientError::protocol(ENVIRONMENT_MISMATCH_MESSAGE));
     }
     let unsubscribe = Envelope::new(
@@ -693,7 +753,7 @@ async fn start_session_with_retry(
             startup_token_source().map_err(|_| ClientError::input(NO_CREDENTIAL_MESSAGE))?;
         match http.start_session(&startup_token).await {
             Ok(reply) => return Ok(reply.session_token),
-            Err(error) if is_unavailable(&error) => {
+            Err(error) if retries_session_start(&error) => {
                 tokio::time::sleep(SESSION_START_RETRY_DELAY).await;
             }
             Err(error) => return Err(error),
@@ -701,11 +761,11 @@ async fn start_session_with_retry(
     }
 }
 
-fn is_unavailable(error: &ClientError) -> bool {
+fn retries_session_start(error: &ClientError) -> bool {
     matches!(
         error.kind(),
         ClientErrorKind::Server(payload) if payload.tag == ErrorTag::Unavailable
-    )
+    ) || matches!(error.kind(), ClientErrorKind::Transport)
 }
 
 // Backoff jitter needs spread, not secrecy.

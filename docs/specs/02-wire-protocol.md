@@ -245,18 +245,19 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B150. The environment profile stream sends a snapshot first.
 - B151. The snapshot carries the environment profile of area 01.
 - B152. The snapshot carries the server settings and keyboard bindings of area 15.
-- B153. The snapshot carries the provider records of area 06.
+- B153. The snapshot carries the provider records and the local agent settings of area 06.
 - B154. In Slice 2 the snapshot also carries the reported addresses of area 18.
 - B155. After the snapshot, the server sends an update when one of these parts changes.
 - B156. The update names the part and carries its new value.
-- B157. For provider records, the baseline sends all provider records, not only the changed ones.
+- B157. An update of the provider records carries all provider records of the environment, not only the changed ones.
 - B158. The form of an environment profile update is a build choice of Raktar Code.
 - B159. The environment profile stream has no cursor and no replay.
 - B160. After a reconnect, the client subscribes again and gets a fresh snapshot.
 - B161. The environment profile stream sends no completion marker.
-- B162. In the environment profile snapshot and update, a sensitive environment variable of a provider shows its name only. Its value is secret and redacted.
-- B163. In the environment profile snapshot and update, a plain environment variable of a provider keeps its visible value.
-- B164. The output window of B7 holds for the environment profile stream.
+- B162. In the environment profile snapshot and update, a sensitive environment variable in the local agent settings shows its name only. Its value is secret and redacted.
+- B163. In the environment profile snapshot and update, a plain environment variable in the local agent settings keeps its visible value.
+- B164. The output window of B7 holds for the environment profile stream. This is a rule of Raktar Code, not baseline behaviour.
+- B165. A change of the display name sends an update for the server settings and one for the environment profile. The baseline sends only the first one, so the second one is a build choice of Raktar Code.
 
 ## States and transitions
 
@@ -303,8 +304,8 @@ Subscription states are Idle, Catching Up, Live and Ended. Idle to Catching Up o
 - `text_chunk` extras: `final` boolean marks the last chunk. `updated_at` timestamp and `pair_updated_at` timestamp mark updates for the target and its paired activity item. Optional and visible.
 - History page reply: `items`, `next_cursor` and `has_older_items`. Required and visible.
 - Marker record: optional `cursor` integer. Visible. Present on a catalog marker after replay. Absent on a snapshot marker and a thread marker.
-- Environment profile snapshot: the environment profile of area 01 and, in Slice 2, reported addresses of area 18. It also carries server settings and keyboard bindings of area 15 and provider records of area 06. Required and visible. Field names belong to those areas.
-- Environment profile update: a part name and the new value of that part. Required and visible. The part is environment profile, server settings, keyboard bindings, provider records or reported addresses. The form is a build choice of Raktar Code.
+- Environment profile snapshot: the environment profile of area 01 and, in Slice 2, reported addresses of area 18. It also carries server settings and keyboard bindings of area 15, provider records and local agent settings of area 06. Required and visible. Field names belong to those areas.
+- Environment profile update: a part name and the new value of that part. Required and visible. The part is environment profile, server settings, keyboard bindings, provider records, local agent settings or reported addresses. The form is a build choice of Raktar Code.
 
 ### Slice 2: Remote session and access records
 
@@ -426,11 +427,11 @@ Edges:
 - A23. (B139, B140, B141, B142, B143, B144, B145, B146, B147) Check marker rules. Subscribe to catalog and thread with and without `wait_for_marker`. Check the access and environment streams send no marker. Confirm order, `cursor` cases, bare resume and completion at the marker.
 - A24. (B30) Apply a catalog cursor only update and a normal catalog row update. Check both forms, cursor advance, no row change on cursor only and no visible row change.
 - A25. (E28) Send a well-formed socket frame with a kind the socket does not take. Confirm `invalid-request`, same id and name, one open socket and other subscriptions continuing.
-- A26. (B148, B149, B150, B151, B152, B153, B154) Check the environment stream name and scope. Subscribe to it and check the snapshot first. Check all snapshot parts and reported addresses in Slice 2.
-- A27. (B155, B156, B157, B158, B164) Check live updates. Change each part and check the part name and new value. Check provider updates carry all records. Check the update form and the output window of B7.
+- A26. (B148, B149, B150, B151, B152, B153, B154) Check the environment stream name and scope. Subscribe to it and check the snapshot first. Check all snapshot parts, provider records, local agent settings and reported addresses in Slice 2.
+- A27. (B155, B156, B157, B158, B164, B165) Check live updates. Change each part, including the local agent settings, and check the part name and new value. Check provider updates carry all records. Check the update form and the output window of B7. Change the display name and check both updates.
 - A28. (B159, B160) Check no cursor and no replay. Reconnect, subscribe again and check a fresh snapshot.
 - A29. (B161) Check the environment stream sends no completion marker.
-- A30. (B162, B163) Check sensitive and plain provider environment variables in the snapshot and update.
+- A30. (B162, B163) Check sensitive and plain environment variables in the local agent settings in the snapshot and update.
 
 ## Open questions
 

@@ -1,5 +1,7 @@
 //! Local desktop session and connection pass state.
 
+use std::fmt;
+
 pub const SESSION_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
 pub const PASS_LIFETIME_SECONDS: i64 = 5 * 60;
 pub const SCOPE_STATE_READ: &str = "state-read";
@@ -18,6 +20,7 @@ pub const LOCAL_DESKTOP_SCOPES: [&str; 5] = [
 
 const SECRET_TOKEN_BYTES: usize = 32;
 const SECRET_TOKEN_TEXT_LENGTH: usize = SECRET_TOKEN_BYTES * 2;
+const REDACTED: &str = "[redacted]";
 
 /// Failure while handling a session or connection pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +32,7 @@ pub enum SessionError {
 }
 
 /// Issued local desktop session secret and its visible fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct SessionGrant {
     pub token: String,
     pub scopes: Vec<String>,
@@ -37,10 +40,31 @@ pub struct SessionGrant {
 }
 
 /// Issued connection pass secret and its expiry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct IssuedPass {
     pub pass: String,
     pub expires_at: i64,
+}
+
+impl fmt::Debug for SessionGrant {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SessionGrant")
+            .field("token", &REDACTED)
+            .field("scopes", &self.scopes)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+impl fmt::Debug for IssuedPass {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("IssuedPass")
+            .field("pass", &REDACTED)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// Session view used for scope checks.
@@ -55,25 +79,57 @@ impl SessionAccess {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct SessionRecord {
     token: String,
     scopes: Vec<String>,
     expires_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct PassRecord {
     pass: String,
     session_token: String,
     expires_at: i64,
 }
 
+impl fmt::Debug for SessionRecord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SessionRecord")
+            .field("token", &REDACTED)
+            .field("scopes", &self.scopes)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+impl fmt::Debug for PassRecord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PassRecord")
+            .field("pass", &REDACTED)
+            .field("session_token", &REDACTED)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 /// In-memory sessions and passes. One session is active at a time.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, Default)]
 pub struct SessionRegistry {
     active: Option<SessionRecord>,
     passes: Vec<PassRecord>,
+}
+
+impl fmt::Debug for SessionRegistry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SessionRegistry")
+            .field("active", &self.active)
+            .field("passes", &self.passes)
+            .finish()
+    }
 }
 
 /// Owner of the in-memory session state.
@@ -321,7 +377,50 @@ mod tests {
         );
         assert!(
             authenticate_session(&registry, "session-one", NOW + SESSION_LIFETIME_SECONDS)
-                .is_none()
+            .is_none()
         );
+    }
+
+    #[test]
+    fn owner_hardening_credential_records_redact_debug_text() {
+        use super::{PassRecord, SessionRecord};
+
+        let session_secret = "session-secret-debug-check";
+        let pass_secret = "pass-secret-debug-check";
+        let (registry, result) = start_session(
+            SessionRegistry::default(),
+            session_secret.to_string(),
+            local_desktop_scopes(),
+            NOW,
+        );
+        let grant = result.expect("session grant");
+        let (registry, result) = issue_pass(registry, session_secret, pass_secret.to_string(), NOW);
+        let issued = result.expect("issued pass");
+        let record = SessionRecord {
+            token: session_secret.to_string(),
+            scopes: local_desktop_scopes(),
+            expires_at: NOW,
+        };
+        let pass = PassRecord {
+            pass: pass_secret.to_string(),
+            session_token: session_secret.to_string(),
+            expires_at: NOW,
+        };
+        for (label, text) in [
+            ("SessionGrant", format!("{grant:?}")),
+            ("IssuedPass", format!("{issued:?}")),
+            ("SessionRecord", format!("{record:?}")),
+            ("PassRecord", format!("{pass:?}")),
+            ("SessionRegistry", format!("{registry:?}")),
+        ] {
+            assert!(
+                !text.contains(session_secret) && !text.contains(pass_secret),
+                "{label} debug leaked a credential: {text}"
+            );
+            assert!(
+                text.contains("redacted"),
+                "{label} debug must mark the credential redacted: {text}"
+            );
+        }
     }
 }

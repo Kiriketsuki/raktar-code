@@ -2,14 +2,14 @@
 
 This file lists the planned behaviour specs for Raktar Code. Each area becomes one spec file with the name shown here. The file name follows the scheme in [README.md](README.md). All names follow [00-overview.md](00-overview.md).
 
-This order lets Slice 1 start early. Slice 1 is one agent session with one provider, visible in the desktop app. Areas 01 to 16 and 19 have a marked Slice 1 part. Areas 17, 18 and 20 to 25 come after the slice. Later areas at the end are out of scope for now.
+This order lets Slice 1 start early. Slice 1 is one agent session with one provider, visible in the desktop app. Slice 2 adds a second machine and agent threads that drive the product through the tool endpoint. Areas 01 to 16 and 19 have a marked Slice 1 part. Areas 01, 02, 04, 05, 14, 15, 18 and 22 have a marked Slice 2 part. Areas 17, 20, 21 and 23 to 25 come after Slice 2. Later areas at the end are out of scope for now.
 
 ## Reading the table
 
-- Priority is `Slice 1`, `High`, `Medium`, `Low` or `Later`.
+- Priority is `Slice 1`, `Slice 2`, `High`, `Medium`, `Low` or `Later`.
 - Size is `S`, `M`, `L` or `XL`.
 - The `Depends on` column lists area numbers.
-- A Slice 1 area says what the slice needs and what waits in the next section.
+- A Slice 1 or Slice 2 area says what the slice needs and what waits in its slice scope section.
 - Shared contracts and read models live in base areas 01, 02 and 03.
 
 ## Area list
@@ -33,11 +33,11 @@ This order lets Slice 1 start early. Slice 1 is one agent session with one provi
 | 15 | `15-settings-and-preferences.md` | Settings and preferences | Slice 1 | L | 02, 03, 14 | Settings screen, scopes, inheritance, pages, themes, typography, keyboard bindings, archive, version and legal views, experimental features and provider onboarding entry. Area 06 owns provider onboarding logic. |
 | 16 | `16-work-panel-and-files.md` | Work panel and files | Slice 1 | XL | 07, 14, 19 | Work panel tabs, diff view rendering, file access, file tree, preview, editor, attachments, assets and document extraction. Area 19 computes repository changes and diff data. |
 | 17 | `17-terminals-and-previews.md` | Terminals and previews | High | XL | 07, 15 | Host terminals, terminal drawer, preview processes, local server discovery and browser preview host. |
-| 18 | `18-environments-and-access.md` | Environments and access | High | XL | 01, 02, 14, 15 | Environment list, remote routes, exposure, access invitations, device approval, partner environment links, partner threads, environment moves, CLI and services. |
+| 18 | `18-environments-and-access.md` | Environments and access | Slice 2 | XL | 01, 02, 14, 15 | Environment list, remote routes, exposure, access invitations, device approval, partner environment links, partner threads, environment moves, CLI and services. |
 | 19 | `19-git-and-checkpoints.md` | Git and checkpoints | Slice 1 | L | 01, 03 | Git status, branch, commit, push, chained Git commands, hooks, repository change and diff computation, capturing, comparing and restoring checkpoints, and worktree sweep. |
 | 20 | `20-pull-requests-and-issues.md` | Pull requests and issues | High | L | 04, 05, 07, 19 | Source host links, pull request and issue lists, detail, reviews, checks, guided code tours, linked local threads and host writes. |
 | 21 | `21-conversation-context.md` | Conversation context | Medium | M | 04, 05, 07, 19 | Compaction, fork, provider switch, switch briefings, merge into parent, context move log and conversation rollback. |
-| 22 | `22-tool-gateway-and-secrets.md` | Tool gateway and secrets | Medium | L | 02, 04, 05, 12, 18 | Tool endpoint, outside tool clients, partner tools, agent tool config, secret store, secret asks and owner-only files. |
+| 22 | `22-tool-gateway-and-secrets.md` | Tool gateway and secrets | Slice 2 | L | 02, 04, 05, 12, 18 | Tool endpoint, outside tool clients, partner tools, agent tool config, secret store, secret asks and owner-only files. |
 | 23 | `23-scheduling-and-workflows.md` | Scheduling and workflows | Medium | L | 04, 05, 15, 18 | Timed prompts, webhooks, attention queues, state change notices, workflows, phases, steps, hooks and run answers. State change notices reach outside tool clients only, through the tool endpoint by poll, stream or webhook. |
 | 24 | `24-usage-accounting.md` | Usage accounting | Medium | M | 05, 06 | Token and cost accounting, custom pricing, quota feeds, quota refills, quota windows and the usage screen. |
 | 25 | `25-observability-and-policy.md` | Observability and policy | Low | M | 01, 02, 05, 15, 18 | Logs, traces, metrics, resource use, diagnostics, administrator rules, background gating and sleep hold. |
@@ -86,6 +86,23 @@ Status: answered
 Owner lane: Owner
 
 Affects: `05-provider-engine.md` and `06-provider-onboarding.md` slice work.
+
+## Slice 2 scope
+
+Slice 2 needs these parts. Each part stays narrow. All other behavior in the area waits.
+
+- `01-environment-runtime.md`: needs the exposure modes and the bind host rule for each mode. Waits for tunnels, remote and WSL servers, updates, launcher and deep links.
+- `02-wire-protocol.md`: needs access invitations, proof tokens, remote routes and the scopes they carry. It also needs the calls to list and revoke access sessions. Waits for device approval, OAuth for outside clients, other session methods, HTTP snapshots, conditional caching, compact payloads and deferred history windows.
+- `04-orchestration-core.md`: needs commands from a tool caller, their repeat safety and their permission and work style limits. Waits for fork, subagents, companion threads, automatic retirement rules, queue reorder, complex follow-up actions, retry, provider recovery, provider switch and automatic continuation after restart.
+- `05-provider-engine.md`: needs tool injection into the provider worker session for the tool endpoint. Waits for user tool servers, the gateway to other tool servers, tool search, deferral and dynamic callbacks. It also waits for more providers, subagents, checkpoints, short text tasks and closing provider workers after idle time.
+- `14-interface-state-and-sync.md`: needs more than one environment connection, route choice and fallback over saved and server-reported direct routes. Waits for offline pause, version checks, shared cache, multi tab sync, client commands and other subscriptions.
+- `15-settings-and-preferences.md`: needs the settings page for environments and access. It covers the environment list, network exposure controls, access invitations, authorized clients and revoke actions. Waits for tunnel and SSH settings, linked environments and relay settings. It also waits for project and shared scopes, remaining pages, appearance editor, custom themes and conflict UI. It waits for typography, archive, maintenance, sharing, experimental features and legal views.
+- `18-environments-and-access.md`: needs an environment list saved on a client and direct routes on loopback, LAN and tailnet addresses. It also needs the direct endpoints a server reports, network exposure of the server, access invitations, access session list and revoke. Waits for device approval, SSH launch, tunnels, hosted relay, partner environment links, partner threads, environment moves, CLI and services.
+- `22-tool-gateway-and-secrets.md`: needs the tool endpoint for agent threads of this environment and its per-session credential. It also needs the access level of each tool and the permission limit on calls from a thread. It also needs the thread tools for list, read, create, send, stop and status. Waits for outside tool clients and their sign-in, partner tools, worktree, pull request, issue and timed prompt tools. It waits for the gateway to other tool servers, the secret store, secret asks and owner-only files.
+
+## Slice 2 start order
+
+Start with `01`. Add `02`. Add `14`. Next add `15`. Next add `05` and `18`. Add `04`. Finish the slice with `22`. The order follows dependencies and keeps each early step runnable.
 
 ## Later areas
 

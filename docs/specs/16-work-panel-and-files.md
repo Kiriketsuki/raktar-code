@@ -15,6 +15,10 @@ In scope for Slice 1:
 - Rendering one File diff record from 19 in a read-only one-file diff.
 - Empty, loading and error views.
 
+In scope for Slice 2:
+
+- The files that a remote session can read and the errors for a refused path.
+
 Waiting for a later part of `16-work-panel-and-files.md`:
 
 - Other panel tabs and actions: reorder, close others, reopen, move to main view, maximize, resize, narrow sheet, tab chooser and empty panel actions.
@@ -94,8 +98,8 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 
 - B24. A client reads file contents with the File content read request. It names `folder` and `file path` and needs `files-read`.
 - B25. The reply returns `file path`, `contents`, `size in bytes`, `is truncated` and optional `is read only`.
-- B26. `folder` is an Allowed workspace folder. A relative `file path` resolves against it. A link that resolves to a local host file outside `folder` reads it with `is read only` true when the read succeeds.
-- B27. A `file path` may be an absolute host path or home marker path. The read uses that host file.
+- B26. `folder` is an Allowed workspace folder. A relative `file path` resolves against it. A link that resolves to a local host file outside `folder` reads it with `is read only` true when the read succeeds. In Slice 2, B43 to B50 limit this rule for a remote session.
+- B27. A `file path` may be an absolute host path or home marker path. The read uses that host file. In Slice 2, B43 to B50 limit this rule for a remote session.
 - B28. `contents` holds up to 1 MiB of UTF-8 text. `is truncated` is true past 1 MiB and `size in bytes` is the full size.
 - B29. The read changes no file and returns no text for a directory, special file, binary file or failed read.
 
@@ -114,6 +118,18 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B40. A binary file has zero line counts and a binary-file notice in `patch`, with no hunks. The view shows it.
 - B41. When the view cannot parse `patch`, it shows raw text and a format note. The note says the patch has an unsupported format or a parse failure.
 - B42. The diff view allows no edit, comment or annotation control.
+
+### Slice 2: Files that a remote session can read
+
+- B43. A remote session reads a file only inside the Allowed workspace folders. This is a rule of Raktar Code, not baseline behaviour. In the baseline a remote session with this scope reads every text file that the account of the server can read. The baseline refuses a server internal path and a network path outside the folder. E6 and E7 state these two cases.
+- B44. For a remote session, the start folder of the server is no Allowed workspace folder by itself. It can be the home folder of the person. It counts when it is also the workspace root of a project. `07-projects-workspaces.md` B28 says which server can create a startup project.
+- B45. The server resolves each link in the path before the check. The resolved file must lie inside an Allowed workspace folder. This can be another folder than the `folder` of the request.
+- B46. The limit holds for each form of `file path`: a relative path, an absolute host path and a home marker path.
+- B47. For a remote session, the `folder` of the request must be an Allowed workspace folder. The local desktop session has no such check, as in the baseline.
+- B48. The limit holds for the file that the server opens. A link that changes between the check and the read gives no file outside the folders.
+- B49. The reply to a refused path does not tell if the file exists. It names no resolved path and no target of a link. A link to a missing file outside the folders gets the reply of E22 too.
+- B50. The kind of the session counts, not the address of the client. A remote session on the server machine has the same limit.
+- B51. The local desktop session keeps B24 to B29 without a change.
 
 ## States and transitions
 
@@ -167,7 +183,7 @@ Local interface state for one thread. Area 14 owns its storage.
 
 ### File content read request
 
-- `folder`: absolute path string, required. An Allowed workspace folder.
+- `folder`: absolute path string, required. An Allowed workspace folder. For a remote session, the server checks that it is an Allowed workspace folder, as B47 states.
 - `file path`: path string, required, at most 4096 characters. Workspace-relative, absolute host or home marker path.
 
 ### File content result
@@ -214,7 +230,10 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - E17. No tabs and panel open. It shows empty state. Toggle or last tab close hides it.
 - E18. Empty text hides copy contents. Truncated text waits for large-file copy and save actions.
 - E19. A path longer than 4096 characters fails validation and returns no data.
-- E20. A workspace-relative link resolves to a local host file outside the folder. The read returns the contents with `is read only` true when the read succeeds. No error occurs.
+- E20. A workspace-relative link resolves to a local host file outside the folder. The read returns the contents with `is read only` true when the read succeeds. No error occurs. In Slice 2, E22 replaces this result for a remote session.
+- E21. A remote session names an absolute host path or a home marker path outside the Allowed workspace folders. The read fails with `path-outside-folder` and returns no data. The error view shows the reason and no attempted path.
+- E22. A remote session names a path with a link that resolves outside the Allowed workspace folders. The read fails with `path-resolves-outside-folder` and returns no data. The error view shows the reason and no attempted path.
+- E23. A remote session names a `folder` outside the Allowed workspace folders. The read fails with `folder-not-allowed` and returns no data.
 
 ## Acceptance criteria
 
@@ -227,10 +246,15 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - A7. (B30, B31, B32, B33, B34, B35, B37, E10, E12, E13, E14) Diff rendering. Loading, header, rename, counts, copy path, hunks, lines, layout, wrap, collapse, truncation, binary, raw fallback, error.
 - A8. (B36, B38, E11) White-space change with toggle off and on: request field, default, no net changes note, diff.
 - A9. (B39, B40, B41, B42, E12, E13, E14) Truncated, binary and unparsed diff: notices, raw text, read-only controls.
+- A10. (B43, B44, B50, E21) A remote session reads a private text file in the home folder by its full path. Try once with the scopes of the read only preset and once with the standard preset. It gets `path-outside-folder`. Repeat with a server that started in the home folder. Repeat with a client on the server machine.
+- A11. (B51) The same read from the local desktop session returns the contents. A read through a link that leads outside the folder returns the contents too.
+- A12. (B45, B48, E22) A link inside a project to a text file outside every project gets the error. A link to a file of another project returns the contents with `is read only` true. Change the link during the read and check that no content from outside arrives.
+- A13. (B46) The home marker form of the path of A10 gets the same error as the full path.
+- A14. (B47, B49, E23) A `folder` outside the folders gets the error. A file that exists outside and one that does not exist get equal replies. The same holds for two links, one with a target and one without.
 
 ## Open questions
 
-- Q1. Should the File content read reject a folder outside the Allowed workspace folders? Owner lane: spec, areas 16 and 07. Blocking requirement: B26. Current default: no extra check. Status: open.
+- Q1. Should the File content read reject a folder outside the Allowed workspace folders? Owner lane: spec, areas 16 and 07. Blocking requirement: B26. Current default: no extra check. Status: answered. Answer: yes for a remote session, under B43 to B50. The local desktop session has no extra check, as in the baseline.
 - Q2. Which control opens a one-file diff tab in Slice 1? Owner lane: spec, areas 16 and 11. Blocking requirement: B30. Current default: a client action names one file path. Status: open.
 - Q3. Should Slice 1 show the first 1 MiB with a limited notice for a truncated file? Owner lane: spec, area 16. Blocking requirement: B20. Current default: yes. Status: open.
 - Q4. Should Slice 1 keep diff files collapsed by default? Owner lane: spec, area 16. Blocking requirement: B37. Current default: collapsed, as baseline. Status: open.

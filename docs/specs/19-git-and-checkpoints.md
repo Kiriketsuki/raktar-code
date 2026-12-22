@@ -12,6 +12,11 @@ In scope for Slice 1:
 - The change and diff data for one file with uncommitted changes.
 - Errors for a folder that is not a repository and for a folder outside allowed workspace folders.
 
+In scope for Slice 2:
+
+- Repository state and file diff reads for a remote session.
+- Errors for a folder or file outside the Allowed workspace folders.
+
 Waiting for a later part of `19-git-and-checkpoints.md`:
 
 - Branch creation and switch, commit, push and pull.
@@ -113,6 +118,13 @@ File diff:
 - B41. The previous path follows B40 too.
 - B42. A File diff record holds one file. So a file path that names a folder gives the result of E3. The baseline returns every changed file below the folder. The app sends no such path. This is a rule of Raktar Code, not baseline behaviour.
 
+### Slice 2: Git reads of a remote session
+
+- B44. A remote session reads repository state only for a folder inside an Allowed workspace folder. This is a rule of Raktar Code, not baseline behaviour. The baseline makes no check of the folder for this read.
+- B45. The repository can be larger than the Allowed workspace folder. The changed files of repository state then also name files outside this folder, with their line counts. They hold no file content.
+- B46. A remote session reads a file diff only for a file inside an Allowed workspace folder. The server joins the file path to the repository root and removes dot segments before the check. The previous path follows the same rule. This is a rule of Raktar Code, not baseline behaviour. The baseline checks the folder of the request and not the file path.
+- B47. `16-work-panel-and-files.md` B44 says how the start folder of the server counts for a remote session.
+
 ## States and transitions
 
 This area stores no durable object in Slice 1. Each read computes a fresh result from the folder. These states describe what Git reports at read time.
@@ -190,6 +202,8 @@ These reads send no command and write no event.
 - E9. Repository state read fails with reason `git-error` when Git is missing or a required Git query fails. It returns no data. B26 states the bounds and the time limit.
 - E10. File diff treats missing Git as no change. It returns file change null, an empty patch and the truncation flag false. No error occurs. An untracked scan failure gives a partial result with the truncation flag true. B28 and B29 state this partial result.
 - E11. A query of File diff fails under B27, or Git reports an error for it. The read fails with reason `git-error` and returns no data. The diff view of `16-work-panel-and-files.md` shows the error message and no diff, as in E10 there.
+- E12. A remote session asks for repository state of a folder outside the Allowed workspace folders. The read fails with reason `folder-not-allowed` and returns no data. This check comes before E1 and before any Git query, so the reply does not tell if the folder exists.
+- E13. A remote session names a file path or a previous path outside the Allowed workspace folders for a file diff. The read fails with reason `path-outside-folder` and returns no data. The reply does not tell if the file exists or has a change.
 
 ## Acceptance criteria
 
@@ -209,10 +223,12 @@ These reads send no command and write no event.
 - A14. (B30, B31, B32, B33, B34, B35, B36) Set repository settings that name a program for external diff, text conversion and the file system monitor. Let each program write a mark file when it runs. Run both reads. Read the patch and the line counts of the file diff. Check that neither read runs any of the programs. Plant a bare repository inside the project folder and check that Git does not open it. Record the environment of each query and check `safe.bareRepository` is `explicit`. Set `GIT_DIR` and `GIT_WORK_TREE` for the server to another repository. Check that both reads use the folder of the request. Record the environment of each query and check `GIT_OPTIONAL_LOCKS` is 0. Check that no query takes an optional lock. Do not hold the index lock here, because E8 covers that case.
 - A15. (B37, B38, B39, B43) Set `color.ui` to always, `diff.noprefix` to true, `diff.mnemonicPrefix` to true, `diff.suppressBlankEmpty` to true, `diff.submodule` to log and `diff.renames` to false. Set a clean filter that writes a mark file. Change a file with a blank context line, a submodule and a rename. Check that the patch has no color and has `a/` and `b/` prefixes. Check that it keeps the leading space of a blank context line and shows the submodule in the short form. Check that it finds the rename. Check that the clean filter ran. Set `status.showUntrackedFiles` to `no`. Check that repository state lists an untracked file and one path for an untracked folder. Set it to `all` and check one path for each file of the folder.
 - A16. (B40, B41, B42, E3) Change the files `b[1].txt` and `b1.txt` and read a diff of `b[1].txt`. Check that the result holds only `b[1].txt`. On systems that allow the names, add files with `*`, `?` and a leading `:` and check each path reads as one literal path. Rename a file with a special sign and pass its previous path. Check that the previous path follows B40. Read a diff for a folder with two changed files. Check that it returns the result of E3 with no change. On Windows leave out names that Windows does not allow.
+- A17. (B44, B45, B46, E12, E13) Use a project in a subfolder of a larger repository. Read repository state of the project folder from a remote session. Confirm changed files outside the subfolder give line counts and no content. Ask for a file diff of a changed file and of an untracked file outside the subfolder. Confirm both get `path-outside-folder` and no data. Repeat both diffs from the local desktop session and confirm the contents. Ask for repository state of a folder outside every project from the remote session. Confirm `folder-not-allowed` and no data.
+- A18. (B47) Start the server in the home folder with no project for it. Ask for repository state of the start folder from a remote session. Confirm `folder-not-allowed` and no data. Ask for a file diff in the start folder and confirm `folder-not-allowed`. Add a project with the start folder as its workspace root. Repeat both reads from the remote session and confirm they succeed.
 
 ## Open questions
 
 - Q1. Should Slice 1 include the ignore white space request field? Owner lane: spec, area 16. Blocking requirements: B10 and B15. Current default: include the optional field with default false. Status: open.
 - Q2. Does area 16 need to tell a pure rename from a rename with edits? Owner lane: spec, area 16. Blocking requirements: B12 and B13. Current default: one renamed kind with line counts. Status: open.
-- Q3. Which folders count as workspace folders for a read? Owner lane: spec, area 07. Blocking requirement: B1. Current default: the allowed workspace folders of projects and worktrees. Status: open.
+- Q3. Which folders count as workspace folders for a read? Owner lane: spec, area 07. Blocking requirement: B1. Current default: the allowed workspace folders of projects and worktrees. Status: answered. Answer: the baseline makes no check of the folder for repository state. For the local desktop session a check is a build choice, because the app names no other folder. A remote session follows B44. E2 holds for File diff.
 - Q4. Should Slice 1 cap the changed file list size? Owner lane: build, area 19. Blocking requirement: B6. Current default: return the full list in Slice 1. Status: answered. Answer: Slice 1 has no limit on the number of files. B18 and B19 bound the output.

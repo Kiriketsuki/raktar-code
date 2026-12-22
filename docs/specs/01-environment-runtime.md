@@ -82,7 +82,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B10. An unknown newer migration or a divergent migration history makes the server refuse to start with exit code 11.
 - B11. Known pending migrations run during startup before the server reports ready.
 - B12. During early startup, HTTP requests receive status 503 with a retry-after value of one second.
-- B13. The environment profile is a live record of identity, display name, platform, versions and capabilities.
+- B13. The environment profile is a live record of identity, display name, platform, versions and capabilities. A connected client gets it live on the environment profile stream of `02-wire-protocol.md`.
 - B14. The server builds the environment profile on each read from current storage and current settings.
 - B15. The environment card returns the current environment profile over a public HTTP GET with no access session.
 - B16. The desktop shell chooses a free loopback port when no port is configured.

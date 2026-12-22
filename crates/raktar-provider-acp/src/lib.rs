@@ -12,6 +12,7 @@ mod state;
 mod timeout;
 mod turn;
 mod turn_control;
+mod turn_setup;
 
 pub use activity::{
     ActivityBody, ActivityItemChange, ActivityKind, ActivityStatus, PlanStep, PlanStepState,
@@ -28,7 +29,7 @@ pub use models::{Model, ModelList};
 pub use session::{
     ConfigChoice, ConfigOption, ConfigOptionKind, SessionMode, SessionModes, SessionStart,
 };
-pub use turn::{TurnEnd, TurnEvent, TurnRequest, TurnStatus, WorkStyle};
+pub use turn::{PermissionMode, TurnEnd, TurnEvent, TurnRequest, TurnStatus, WorkStyle};
 
 /// Default wait for the ACP initialize reply.
 pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(90);

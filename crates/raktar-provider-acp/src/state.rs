@@ -97,13 +97,13 @@ impl SharedState {
         if let Some(modes) = modes {
             inner.setup.modes = crate::session::read_modes(Some(modes));
         }
-        if let Some(mode_id) = inner.load_mode_update.take() {
-            inner.setup.update_mode(&mode_id);
-        }
         if let Some(options) = inner.load_config_options.take() {
             inner.setup.update_config_options(&options);
         } else if let Some(options) = config_options {
             inner.setup.update_config_options(options);
+        }
+        if let Some(mode_id) = inner.load_mode_update.take() {
+            inner.setup.update_mode(&mode_id);
         }
     }
 

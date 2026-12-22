@@ -32,8 +32,8 @@ const CLIENT_NAME: &str = "raktar-code";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONNECTION_THREAD_NAME: &str = "raktar-acp-connection";
 
-/// Timeouts and limits of one driver connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Timeouts, limits and agent program of one driver connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcpOptions {
     pub initialize_timeout: Duration,
     pub new_session_timeout: Duration,
@@ -42,6 +42,7 @@ pub struct AcpOptions {
     pub delete_timeout: Duration,
     pub stop_confirmation_timeout: Duration,
     pub cancelled_stop_wait: Duration,
+    pub agent_program: Option<String>,
 }
 
 impl Default for AcpOptions {
@@ -54,6 +55,7 @@ impl Default for AcpOptions {
             delete_timeout: SESSION_DELETE_TIMEOUT,
             stop_confirmation_timeout: STOP_CONFIRMATION_TIMEOUT,
             cancelled_stop_wait: CANCELLED_STOP_WAIT,
+            agent_program: None,
         }
     }
 }
@@ -82,6 +84,7 @@ pub struct AcpConnection {
     pub(crate) shared: Arc<SharedState>,
     pub(crate) session_id: Option<SessionId>,
     pub(crate) turn: Option<crate::turn::TurnRuntime>,
+    pub(crate) turn_setup: crate::turn_setup::TurnSetupState,
     pub(crate) next_item: u64,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<Result<(), SdkError>>>,
@@ -127,6 +130,7 @@ impl AcpConnection {
                 shared,
                 session_id: None,
                 turn: None,
+                turn_setup: crate::turn_setup::TurnSetupState::default(),
                 next_item: 1,
                 shutdown: Some(shutdown_tx),
                 thread: Some(thread),
@@ -182,6 +186,7 @@ impl AcpConnection {
         self.shared.set_session_id(native_id.clone());
         self.shared
             .apply_response(response.modes.as_ref(), response.config_options.as_deref());
+        self.turn_setup.reset_turn_setup();
         Ok(self.session_start(native_id, support))
     }
 
@@ -205,6 +210,7 @@ impl AcpConnection {
             Ok((modes, config_options)) => {
                 self.shared
                     .apply_load_response(modes.as_ref(), config_options.as_deref());
+                self.turn_setup.reset_turn_setup();
                 Ok(self.session_start(native_id.to_owned(), support))
             }
             Err(error) => {

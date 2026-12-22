@@ -4,7 +4,7 @@ use std::time::Duration;
 use agent_client_protocol::{AcpAgent, AcpAgentConfig};
 use raktar_provider_acp::{
     AcpConnection, AcpOptions, ActivityBody, ActivityItemChange, ActivityKind, ActivityStatus,
-    TurnEvent, TurnRequest, TurnStatus, WorkStyle,
+    PermissionMode, TurnEvent, TurnRequest, TurnStatus, WorkStyle,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -34,6 +34,7 @@ async fn run_full_turn() -> Result<(), Box<dyn std::error::Error>> {
         .start_turn(TurnRequest {
             message: "Run the full scripted turn".to_owned(),
             model: "model-a".to_owned(),
+            permission_mode: PermissionMode::Unrestricted,
             work_style: WorkStyle::Normal,
         })
         .await?;

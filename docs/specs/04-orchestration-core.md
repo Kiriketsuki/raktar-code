@@ -229,6 +229,12 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B105. The agent of the target thread gets a mark line before the message text. The mark line names the sending thread and says an agent sent it, not the user. A blank line separates the mark line and the text.
 - B106. A command must stay at the start of the text. So the agent gets the text alone, with no mark line, in two cases. In the first case the text starts with a slash. In the second case it starts with a currency sign, such as `$`, and a name follows at once. The name holds letters, digits, colons, hyphens or underscores, and at least one letter. White space before the slash or the sign does not count.
 
+### Slice 1 clarification: Limits of the inputs
+
+- B112. The table of input limits in Data gives the bounds of this area that no other rule states. A length counts UTF-16 code units.
+- B113. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
+- B114. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. The server takes every length that `02-wire-protocol.md` B5 allows for an HTTP body.
+
 ## States and transitions
 
 Thread states:
@@ -300,6 +306,16 @@ These fields are visible to clients. A tool caller sets the maker to agent.
 
 - Maker. Text, required, visible. One of `user`, `agent` or `system`. The thread and the message carry this field.
 - Sending thread id. Text, optional, visible. The id of the thread that sent a tool caller message. A tool caller message carries this field. A run carries this mark through its user message.
+
+### Slice 1 clarification: Input limits
+
+| Input | From | Bound | Outside the bound |
+|:---|:---|:---|:---|
+| Create thread, Send message, Stop thread and Retire thread: each thread id, project id and message id | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
+| Create thread: title | Client | No maximum length. Nonblank after the trim. The server does not cut the title. | Blank text fails under E4. |
+| Create thread: configured provider | Client | After the trim, 1 to 64 characters. The first character is a letter. Others are letters, digits, underscores or hyphens. | Fails validation with `invalid-request` under `02-wire-protocol.md` E6. |
+| Create thread: model | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
+| Number of queued messages of one thread and number of threads of one project | Client | None | No refusal. |
 
 ## Messages and protocols
 
@@ -385,6 +401,8 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A24. (B93, B94, B95, B96, B97, B98, E30) Check project conflict, changed fields, checks on repeat, concurrent repeat, failed repeat and restart scope. Check that a repeat that adds a first message starts one run and names it in the reply.
 - A25. (B99, B100) Check committed command stays after caller run ends, caller thread stop, retire or delete, and credential end during call.
 - A26. (B107, B108, B109, B110, B111, E32) Make the modes of the thread of the tool caller narrower between the two checks. Do this for a named mode, for an inherited mode and for a repeat that adds a first message. Check that the server creates nothing and starts no run. Check that the refusal names the modes of the new thread and the permission limit. Check that a later try works with the new limit. Do the same for Send message and Stop thread.
+- A27. (B112, B113) For each row with a size, a length, a count or a character set, send two values. Send one at the bound and one a step outside it. Check that the first one passes. Check that the second one has the result of its row and that nothing else changes.
+- A28. (B114) Send a long value that `02-wire-protocol.md` B5 allows. Check that the server takes it. Add many queued messages to one thread and many threads to one project. Check that the server takes them.
 
 ## Open questions
 

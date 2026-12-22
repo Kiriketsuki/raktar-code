@@ -84,6 +84,13 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 - B17. When a pending request has no live answer path, the card hides the Approve and Decline actions. It shows a stale notice that the agent connection is gone and the run must stop or restart before the person can answer.
 - B18. When a request ends as cancelled or expired before an answer, the pending card goes away. The request row stays in the timeline as a normal activity row with its prompt.
 
+### Slice 1 clarification: Limits of the inputs
+
+- B19. The table of input limits in Data gives the bounds of this area that no other rule states.
+- B20. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
+- B21. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. The server takes every length that `02-wire-protocol.md` B5 allows for an HTTP body. For a message of the agent, `05-provider-engine.md` B112 still bounds the line.
+- B22. The server waits for the answer with no time limit, as in the baseline. An answer ends the wait. Stop, an agent exit and an orderly close cancel the request.
+
 ## States and transitions
 
 Approval request states are pending, resolved, cancelled and expired.
@@ -134,6 +141,14 @@ All fields below are visible to clients.
 - Kind. Text, required. `command` or `file change`.
 - Created at. Timestamp, required. When the request became pending.
 
+### Slice 1 clarification: Input limits
+
+| Input | From | Bound | Outside the bound |
+|:---|:---|:---|:---|
+| Answer approval request: thread id and request id | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
+| Approval card: detail and reason | Agent | No maximum length. An empty value is absent. | No refusal. |
+| Pending approval request: wait for the answer | Person | None | The wait has no time limit of its own. |
+
 ## Messages and protocols
 
 This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) and adds one command. Field names belong to Raktar Code.
@@ -169,6 +184,8 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - A7. (E1, E2, E3, E4, E5) Send answers with an unknown id, an ended request, no live path, a bad decision and no scope. Check each error and no change.
 - A8. (E6) Repeat one answer command id. Check the stored reply and a single resolution.
 - A9. (E11) Send an answer with no decision. Check the resolved request, completed row and error row for unconfirmed delivery.
+- A10. (B19, B21) Send a long value that `02-wire-protocol.md` B5 allows. Check that the server takes it. Check that the agent prompt fields have no bound of their own beyond `05-provider-engine.md` B112.
+- A11. (B20, B22) Leave the approval request unanswered and let no stop, agent exit or orderly close occur. Check that the wait has no time limit of its own and the run stays open. Then answer, stop, let the agent exit or close in order. Check each ends the wait.
 
 ## Open questions
 

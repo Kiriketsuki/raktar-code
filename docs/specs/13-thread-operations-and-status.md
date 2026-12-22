@@ -116,6 +116,14 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B39. A visit at or after a run finish time clears unread. The desktop app records a visit while the thread is open in a focused window.
 - B40. A person can mark a thread unread when the presented run ended completed or failed. Mark thread unread sets last visit time to one millisecond before the presented run finish time.
 
+### Slice 1 clarification: Limits of the inputs
+
+- B41. The table of input limits in Data gives the bounds of this area that no other rule states.
+- B42. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
+- B43. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. The server takes every length that `02-wire-protocol.md` B5 allows for an HTTP body.
+- B44. An accepted edit stores the text as sent. When the queued run starts, the server applies the text limit of `04-orchestration-core.md` B8. Text over this limit fails the run with an error item and sends no prompt.
+- B45. On Emergency stop the server waits at most 10 seconds for the provider worker of the thread to end. Past that limit the reply has the outcome releasing, or killed when the server killed the agent process. The rest ends in the background.
+
 ## States and transitions
 
 Thread status states:
@@ -185,6 +193,16 @@ Held queue transitions:
 
 The desktop app derives unread state. The server stores none of it. It is visible in the thread list and thread header. It uses thread status, presented run finish time and last visit time. The run finish time comes from `03-durable-state.md` and `04-orchestration-core.md`.
 
+### Slice 1 clarification: Input limits
+
+| Input | From | Bound | Outside the bound |
+|:---|:---|:---|:---|
+| Emergency stop: thread id and optional run id | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
+| Emergency stop: wait for the provider worker to end | Agent process | 10 seconds. | The outcome of B45. |
+| Edit queued message, Remove queued message, Visit thread and Mark thread unread: each thread id and queued run id | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
+| Edit queued message: text | Client | None | Blank text fails under E1. The server stores the text as sent. A later run start applies B44. |
+| Visit thread: visit time | Client | A valid timestamp. No maximum length. | Invalid syntax fails under E12. |
+
 ## Messages and protocols
 
 Scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Raktar Code. Each command below needs the `state-operate` scope.
@@ -232,6 +250,9 @@ Scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Rak
 - A8. (B35, B36, B37, B38, B39, B40, E11, E12, E13, E14) Record visits, finish runs and mark unread. Check forward visit, first message water mark, unread kinds and failures.
 - A9. (E15) Repeat one command id. Check stored reply and no second change.
 - A10. (E17) Run offline. Check that the app sends no command and shows connection state.
+- A11. (B41, B42, B43) Send a long value that `02-wire-protocol.md` B5 allows. Check that the server takes it.
+- A12. (B41, B42, B44) Edit a queued message to 120,000 characters and to 120,001 characters. Check that the edit accepts both. Check that the first run starts and the second fails with an error item and sends no prompt.
+- A13. (B45) For each wait with a time limit, let the other side stay silent. Check the end of the wait and the result of its row.
 
 ## Open questions
 

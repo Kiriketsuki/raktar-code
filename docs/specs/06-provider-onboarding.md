@@ -98,6 +98,13 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 - B38. The desktop app shows the record state, message, version and sign-in status where provider onboarding appears.
 - B39. Clients use the model list in the provider record for model choice. A client picks the model with the default flag first and the first model otherwise.
 
+### Slice 1 clarification: Limits of the inputs
+
+- B40. The table of input limits in Data gives the bounds of this area that no other rule states. A length counts UTF-16 code units.
+- B41. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
+- B42. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. The server takes every length that `02-wire-protocol.md` B5 allows for an HTTP body.
+- B43. Where the table says cut, the server keeps the first part and drops the rest. How a cut treats a character of two code units at its edge is a build choice.
+
 ## States and transitions
 
 Provider record states:
@@ -148,6 +155,20 @@ All fields below are visible to clients. The check cache lives in server memory 
 - Name. String. Required. Name shown to the person.
 - Default flag. Boolean, optional. It marks the current model, the default entry, or a model with an earlier default flag for the same id.
 
+### Slice 1 clarification: Input limits
+
+| Input | From | Bound | Outside the bound |
+|:---|:---|:---|:---|
+| Local agent settings: executable | Stored settings | No maximum length. Trimmed at both ends. | No refusal. |
+| Local agent settings: arguments | Stored settings | No maximum length or count. | No refusal. |
+| Local agent settings: environment variable names | Stored settings | Trimmed at both ends, then nonblank and at most 128 code units. The first character is a letter or an underscore. Others are letters, digits or underscores. | Fails validation with `invalid-request` under `02-wire-protocol.md` E6. At the next start a stored bad value follows E11. |
+| Local agent settings: environment variable values | Stored settings | No maximum length. | No refusal. |
+| Local agent settings: number of environment variables | Stored settings | None | No refusal. |
+| Check request: configured provider id | Client | Bound in `04-orchestration-core.md` input limits, row Create thread: configured provider. | Fails validation with `invalid-request` under `02-wire-protocol.md` E6. |
+| Agent check exchange: agent version | Agent | Trimmed at both ends, then at most 128 code units. The server ignores a blank value. | The server cuts it to 128 code units. |
+| Provider record saved on disk: number of models | Stored state | None | A readable saved record returns as saved. An unreadable record starts Checking under E8. The server does not check the bounds of B25 to B27 on load. |
+| Provider record saved on disk: text fields and model entries | Stored state | No maximum length. Nonblank after the trim. | Blank or missing data makes the record unreadable under E8. |
+
 ## Messages and protocols
 
 - Agent check exchange. The server speaks the Agent Client Protocol with the local ACP agent over standard input and output. It sends `initialize`, `session/new` and, when the agent advertises deletion, `session/delete`. ACP names the fields. Docs: https://agentclientprotocol.com/.
@@ -170,6 +191,7 @@ This area names provider record, check request and settings fields. Transport, s
 - E8. A saved provider record is missing or unreadable at server start. The record starts in Checking and a new check runs.
 - E9. A periodic detection check fails for a ready agent. The server keeps the record and repeats the check after 30 seconds. A second failure shows the error.
 - E10. The environment has no network access. The ready check needs no network and gives the same result.
+- E11. A stored local agent setting is outside its bound at the next start. The server rejects the whole settings file, uses default settings and keeps the file. It logs a warning.
 
 ## Acceptance criteria
 
@@ -187,6 +209,8 @@ This area names provider record, check request and settings fields. Transport, s
 - A12. (B31, B32, B35, E9) Test start, settings change, interval and periodic failure. Check timing, default, retry and error.
 - A13. (B36, B37, B38, E8, E10) Test restart, missing saved record, record change and display. Check saved display, Checking, update and fields.
 - A14. (B5) Run the PATH search with an empty entry and an empty whole PATH on each platform. Check the current folder on Linux and macOS, the skip on Windows and no folder search.
+- A15. (B40, B41, B43, E11) For each row with a size, a length, a count or a character set, send two values. Send one at the bound and one a step outside it. Check that the first one passes and that the second has the result of its row. Check that nothing else changes, including after a restart for stored settings.
+- A16. (B42) Send a long value that `02-wire-protocol.md` B5 allows. Check that the server takes it.
 
 ## Open questions
 

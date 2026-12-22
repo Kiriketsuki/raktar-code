@@ -1,38 +1,29 @@
 //! Live event fan out, lag resync and subscription error frames.
 
-use std::time::Duration;
+use raktar_wire::{ErrorPayload, ErrorTag};
 
-use raktar_wire::{Envelope, ErrorPayload, ErrorTag};
-use tokio::sync::mpsc;
-
-use super::super::frames::{self, CATALOG_STREAM};
+use super::super::frames::CATALOG_STREAM;
+use super::super::window::WindowPush;
 use super::catalog::{
-    catalog_change_envelope, cursor_only_update_envelope, is_catalog_event, latest_sequence,
-    send_catalog_snapshot,
+    catalog_change_envelope, catalog_snapshot_frame, cursor_only_update_envelope, is_catalog_event,
+    latest_sequence,
 };
-use super::{CatalogSubscription, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ, ERROR_UPDATE_ENCODE};
+use super::{
+    CatalogSubscription, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ, ERROR_UPDATE_ENCODE,
+    StreamState, error_frame,
+};
 use crate::command_task::{CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
 
-const SUBSCRIPTION_STALL_LIMIT: Duration = Duration::from_millis(100);
-
-enum ForwardOutcome {
-    Sent,
-    Full,
-    Closed,
-}
+const ERROR_FRAME_OVERFLOW_MESSAGE: &str = "the subscription error frame exceeds the output window";
 
 enum LiveStep {
-    Sent,
-    Failed,
+    Sent(CatalogSubscription),
+    Failed(CatalogSubscription),
     Closed,
 }
 
-pub(super) async fn dispatch_live_event(
-    outbound: &mpsc::Sender<Envelope>,
-    subscriptions: Vec<CatalogSubscription>,
-    live: LiveEvent,
-) -> (Vec<CatalogSubscription>, bool) {
+pub(super) fn dispatch_live_event(mut state: StreamState, live: LiveEvent) -> (StreamState, bool) {
     let Ok(sequence) = u64::try_from(live.sequence) else {
         tracing::error!(
             component = COMPONENT,
@@ -40,29 +31,29 @@ pub(super) async fn dispatch_live_event(
             error_tag = "internal-error",
             message = "committed event sequence is out of range"
         );
-        return (subscriptions, false);
+        return (state, false);
     };
+    let subscriptions = std::mem::take(&mut state.subscriptions);
     let mut kept = Vec::with_capacity(subscriptions.len());
     for subscription in subscriptions {
-        if sequence <= subscription.cursor {
+        if !subscription.active || sequence <= subscription.cursor {
             kept.push(subscription);
             continue;
         }
-        match forward_live_update(outbound, &subscription, sequence, &live).await {
-            LiveStep::Sent => kept.push(CatalogSubscription {
-                id: subscription.id,
-                cursor: sequence,
-            }),
-            LiveStep::Failed => {}
-            LiveStep::Closed => return (kept, false),
+        match forward_live_update(subscription, sequence, &live) {
+            LiveStep::Sent(next) | LiveStep::Failed(next) => kept.push(next),
+            LiveStep::Closed => {
+                state.subscriptions = kept;
+                return (state, false);
+            }
         }
     }
-    (kept, true)
+    state.subscriptions = kept;
+    (state, true)
 }
 
-async fn forward_live_update(
-    outbound: &mpsc::Sender<Envelope>,
-    subscription: &CatalogSubscription,
+fn forward_live_update(
+    mut subscription: CatalogSubscription,
     sequence: u64,
     live: &LiveEvent,
 ) -> LiveStep {
@@ -72,50 +63,47 @@ async fn forward_live_update(
         cursor_only_update_envelope(&subscription.id, sequence)
     };
     let Ok(frame) = frame_result else {
-        return fail_subscription(outbound, &subscription.id, ERROR_UPDATE_ENCODE).await;
+        return fail_live_subscription(subscription, ERROR_UPDATE_ENCODE);
     };
-    match forward_frame(outbound, frame).await {
-        ForwardOutcome::Sent => LiveStep::Sent,
-        ForwardOutcome::Closed => LiveStep::Closed,
-        ForwardOutcome::Full => {
-            fail_subscription(outbound, &subscription.id, ERROR_OUTPUT_WINDOW_FULL).await
+    match subscription.window.push(frame) {
+        WindowPush::Queued | WindowPush::StaleRow => {
+            subscription.cursor = sequence;
+            LiveStep::Sent(subscription)
         }
+        WindowPush::Overflow => fail_live_subscription(subscription, ERROR_OUTPUT_WINDOW_FULL),
     }
 }
 
-async fn forward_frame(outbound: &mpsc::Sender<Envelope>, frame: Envelope) -> ForwardOutcome {
-    match outbound.try_send(frame) {
-        Ok(()) => ForwardOutcome::Sent,
-        Err(mpsc::error::TrySendError::Closed(_)) => ForwardOutcome::Closed,
-        Err(mpsc::error::TrySendError::Full(frame)) => {
-            match tokio::time::timeout(SUBSCRIPTION_STALL_LIMIT, outbound.send(frame)).await {
-                Ok(Ok(())) => ForwardOutcome::Sent,
-                Ok(Err(_)) => ForwardOutcome::Closed,
-                Err(_) => ForwardOutcome::Full,
-            }
-        }
-    }
-}
-
-async fn fail_subscription(
-    outbound: &mpsc::Sender<Envelope>,
-    id: &str,
+fn fail_live_subscription(
+    mut subscription: CatalogSubscription,
     message: &'static str,
 ) -> LiveStep {
     let payload = internal_error(message);
-    let alive = send_error_to(outbound, Some(id.to_string()), CATALOG_STREAM, payload).await;
-    if alive {
-        LiveStep::Failed
-    } else {
-        LiveStep::Closed
+    let Some(frame) = error_frame(Some(subscription.id.clone()), CATALOG_STREAM, &payload) else {
+        return LiveStep::Closed;
+    };
+    subscription.window.clear();
+    match subscription.window.push(frame) {
+        WindowPush::Queued | WindowPush::StaleRow => {
+            subscription.active = false;
+            LiveStep::Failed(subscription)
+        }
+        WindowPush::Overflow => {
+            tracing::error!(
+                component = COMPONENT,
+                event = "subscription_error_frame_dropped",
+                error_tag = "internal-error",
+                message = ERROR_FRAME_OVERFLOW_MESSAGE
+            );
+            LiveStep::Closed
+        }
     }
 }
 
 pub(super) async fn resync_catalog(
     commands: &CommandHandle,
-    outbound: &mpsc::Sender<Envelope>,
-    subscriptions: Vec<CatalogSubscription>,
-) -> (Vec<CatalogSubscription>, bool) {
+    state: StreamState,
+) -> (StreamState, bool) {
     let cursor = match latest_sequence(commands).await {
         Ok(cursor) => cursor,
         Err(()) => {
@@ -125,46 +113,44 @@ pub(super) async fn resync_catalog(
                 error_tag = "internal-error",
                 message = ERROR_STORE_READ
             );
-            return (subscriptions, false);
+            return (state, false);
         }
     };
-    resync_with_cursor(outbound, subscriptions, cursor).await
+    resync_with_cursor(state, cursor)
 }
 
-pub(super) async fn resync_with_cursor(
-    outbound: &mpsc::Sender<Envelope>,
-    subscriptions: Vec<CatalogSubscription>,
-    cursor: u64,
-) -> (Vec<CatalogSubscription>, bool) {
+pub(super) fn resync_with_cursor(mut state: StreamState, cursor: u64) -> (StreamState, bool) {
+    let subscriptions = std::mem::take(&mut state.subscriptions);
     let mut kept = Vec::with_capacity(subscriptions.len());
     for subscription in subscriptions {
-        if !send_catalog_snapshot(outbound, &subscription.id, cursor).await {
-            return (kept, false);
+        if !subscription.active {
+            kept.push(subscription);
+            continue;
         }
-        kept.push(CatalogSubscription {
-            id: subscription.id,
-            cursor,
-        });
+        match resync_subscription(subscription, cursor) {
+            LiveStep::Sent(next) | LiveStep::Failed(next) => kept.push(next),
+            LiveStep::Closed => {
+                state.subscriptions = kept;
+                return (state, false);
+            }
+        }
     }
-    (kept, true)
+    state.subscriptions = kept;
+    (state, true)
 }
 
-pub(super) async fn send_error_to(
-    outbound: &mpsc::Sender<Envelope>,
-    id: Option<String>,
-    name: &str,
-    payload: ErrorPayload,
-) -> bool {
-    let Some(frame) = frames::error_frame(id, name, &payload) else {
-        tracing::error!(
-            component = COMPONENT,
-            event = "socket_error_encode_failed",
-            error_tag = "internal-error",
-            message = "could not encode an error frame"
-        );
-        return false;
+fn resync_subscription(mut subscription: CatalogSubscription, cursor: u64) -> LiveStep {
+    let Some(frame) = catalog_snapshot_frame(&subscription.id, cursor) else {
+        return fail_live_subscription(subscription, ERROR_UPDATE_ENCODE);
     };
-    outbound.send(frame).await.is_ok()
+    subscription.window.clear();
+    match subscription.window.push(frame) {
+        WindowPush::Queued | WindowPush::StaleRow => {
+            subscription.cursor = cursor;
+            LiveStep::Sent(subscription)
+        }
+        WindowPush::Overflow => fail_live_subscription(subscription, ERROR_OUTPUT_WINDOW_FULL),
+    }
 }
 
 pub(super) fn internal_error(message: &'static str) -> ErrorPayload {

@@ -9,13 +9,16 @@ use super::types::{
     CommandError, CommandOutcome, CommandReply, CommandRequest, CommandTaskError, Rejection,
 };
 use super::{
-    CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE, DEFAULT_REJECTION_TAG, DISPLAY_NAME_FIELD,
-    DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG, KEYBOARD_BINDING_FIELD_ACTION,
-    KEYBOARD_BINDING_FIELD_CHORD, KEYBOARD_BINDING_FIELD_CONDITION,
-    KEYBOARD_BINDING_INVALID_MESSAGE, KEYBOARD_BINDING_INVALID_TAG,
-    KEYBOARD_BINDING_RESET_REPLY_TAG, KEYBOARD_BINDING_SAVED_REPLY_TAG,
-    SERVER_SETTINGS_SAVED_REPLY_TAG,
+    BINDING_LIST_FULL_MESSAGE, BINDING_LIST_FULL_TAG, BINDING_PROBLEM_FIELD_KIND,
+    BINDING_PROBLEM_FIELD_MESSAGE, BINDING_PROBLEM_FIELD_PLACE, BINDING_RULE_EFFECTIVE_FIELD,
+    BINDING_RULE_FIELD_ACTION, BINDING_RULE_FIELD_CHORD, BINDING_RULE_FIELD_CONDITION,
+    BINDING_RULE_INVALID_MESSAGE, BINDING_RULE_INVALID_TAG, BINDING_RULE_PROBLEMS_FIELD,
+    BINDING_RULE_RESET_REPLY_TAG, BINDING_RULE_SAVED_REPLY_TAG, CORE_REJECTION_TAG,
+    DEFAULT_REJECTION_MESSAGE, DEFAULT_REJECTION_TAG, DISPLAY_NAME_FIELD,
+    DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG, KEYBOARD_BINDING_RESET_REPLY_TAG,
+    KEYBOARD_BINDING_SAVED_REPLY_TAG, SERVER_SETTINGS_SAVED_REPLY_TAG,
 };
+use raktar_core::binding_rules::{BindingProblem, BindingRule, BindingRuleError};
 use raktar_core::{CoreError, Decision, DecisionState, KeyboardBindingRule, Reply, apply};
 use raktar_messages::{
     ErrorKind, Event, FromValue, MessageError, ReadModelChange as MessageReadModelChange,
@@ -104,6 +107,7 @@ fn finish_new_commit(
             });
         }
     };
+    log_decision_warnings(&decision);
     let live_events = match live_events_for(
         request.target_kind,
         result.outcome_sequence,
@@ -311,34 +315,83 @@ fn encode_reply(reply: &Reply) -> Result<String, CommandError> {
         },
         Reply::KeyboardBindingSaved { binding } => Value::Variant {
             tag: KEYBOARD_BINDING_SAVED_REPLY_TAG.to_string(),
-            value: Box::new(encode_binding_rule(binding)),
+            value: Box::new(encode_legacy_binding_rule(binding)),
         },
         Reply::KeyboardBindingReset { binding } => Value::Variant {
             tag: KEYBOARD_BINDING_RESET_REPLY_TAG.to_string(),
-            value: Box::new(encode_binding_rule(binding)),
+            value: Box::new(encode_legacy_binding_rule(binding)),
+        },
+        Reply::BindingRuleSaved {
+            effective,
+            problems,
+        } => Value::Variant {
+            tag: BINDING_RULE_SAVED_REPLY_TAG.to_string(),
+            value: Box::new(encode_binding_lists(effective, problems)),
+        },
+        Reply::BindingRuleReset {
+            effective,
+            problems,
+        } => Value::Variant {
+            tag: BINDING_RULE_RESET_REPLY_TAG.to_string(),
+            value: Box::new(encode_binding_lists(effective, problems)),
         },
     };
     write(&value, VALUE_VERSION).map_err(|error| CommandError::Encode(MessageError::Write(error)))
 }
 
-fn encode_binding_rule(binding: &KeyboardBindingRule) -> Value {
+fn encode_legacy_binding_rule(binding: &KeyboardBindingRule) -> Value {
+    encode_binding_rule(&BindingRule {
+        action: binding.action.clone(),
+        chord: binding.chord.clone(),
+        condition: binding.condition.clone(),
+    })
+}
+
+fn encode_binding_lists(effective: &[BindingRule], problems: &[BindingProblem]) -> Value {
+    let rules = effective.iter().map(encode_binding_rule).collect();
+    let problems = problems.iter().map(encode_binding_problem).collect();
+    Value::Record(vec![
+        (BINDING_RULE_EFFECTIVE_FIELD.to_string(), Value::List(rules)),
+        (
+            BINDING_RULE_PROBLEMS_FIELD.to_string(),
+            Value::List(problems),
+        ),
+    ])
+}
+
+fn encode_binding_rule(binding: &BindingRule) -> Value {
     let mut fields = vec![
         (
-            KEYBOARD_BINDING_FIELD_ACTION.to_string(),
+            BINDING_RULE_FIELD_ACTION.to_string(),
             Value::Text(binding.action.clone()),
         ),
         (
-            KEYBOARD_BINDING_FIELD_CHORD.to_string(),
+            BINDING_RULE_FIELD_CHORD.to_string(),
             Value::Text(binding.chord.clone()),
         ),
     ];
     if let Some(condition) = &binding.condition {
         fields.push((
-            KEYBOARD_BINDING_FIELD_CONDITION.to_string(),
+            BINDING_RULE_FIELD_CONDITION.to_string(),
             Value::Text(condition.clone()),
         ));
     }
     Value::Record(fields)
+}
+
+fn encode_binding_problem(problem: &BindingProblem) -> Value {
+    let place = u64::try_from(problem.place).unwrap_or(u64::MAX);
+    Value::Record(vec![
+        (
+            BINDING_PROBLEM_FIELD_KIND.to_string(),
+            Value::Text(problem.kind.clone()),
+        ),
+        (BINDING_PROBLEM_FIELD_PLACE.to_string(), Value::U64(place)),
+        (
+            BINDING_PROBLEM_FIELD_MESSAGE.to_string(),
+            Value::Text(problem.message.clone()),
+        ),
+    ])
 }
 
 fn decode_reply(text: &str) -> Result<Reply, CommandError> {
@@ -355,15 +408,26 @@ fn decode_reply(text: &str) -> Result<Reply, CommandError> {
         Value::Variant { tag, value } => match tag.as_str() {
             SERVER_SETTINGS_SAVED_REPLY_TAG => decode_server_settings_reply(value),
             KEYBOARD_BINDING_SAVED_REPLY_TAG => Ok(Reply::KeyboardBindingSaved {
-                binding: decode_binding_rule(value)?,
+                binding: decode_legacy_binding_rule(value)?,
             }),
             KEYBOARD_BINDING_RESET_REPLY_TAG => Ok(Reply::KeyboardBindingReset {
-                binding: decode_binding_rule(value)?,
+                binding: decode_legacy_binding_rule(value)?,
             }),
+            BINDING_RULE_SAVED_REPLY_TAG => decode_binding_reply(value, false),
+            BINDING_RULE_RESET_REPLY_TAG => decode_binding_reply(value, true),
             _ => Err(CommandError::UnknownStoredReply),
         },
         _ => Err(CommandError::UnknownStoredReply),
     }
+}
+
+fn decode_legacy_binding_rule(payload: &Value) -> Result<KeyboardBindingRule, CommandError> {
+    let rule = decode_binding_rule(payload)?;
+    Ok(KeyboardBindingRule {
+        action: rule.action,
+        chord: rule.chord,
+        condition: rule.condition,
+    })
 }
 
 fn decode_server_settings_reply(payload: &Value) -> Result<Reply, CommandError> {
@@ -374,16 +438,70 @@ fn decode_server_settings_reply(payload: &Value) -> Result<Reply, CommandError> 
     Ok(Reply::ServerSettingsSaved { display_name })
 }
 
-fn decode_binding_rule(payload: &Value) -> Result<KeyboardBindingRule, CommandError> {
-    let action_field = record_field(payload, KEYBOARD_BINDING_FIELD_ACTION)
+fn decode_binding_reply(payload: &Value, is_reset: bool) -> Result<Reply, CommandError> {
+    let effective = decode_list_field(payload, BINDING_RULE_EFFECTIVE_FIELD)?;
+    let problems = decode_list_field(payload, BINDING_RULE_PROBLEMS_FIELD)?;
+    let mut rules = Vec::with_capacity(effective.len());
+    for item in effective {
+        rules.push(decode_binding_rule(item)?);
+    }
+    let mut decoded_problems = Vec::with_capacity(problems.len());
+    for item in problems {
+        decoded_problems.push(decode_binding_problem(item)?);
+    }
+    if is_reset {
+        Ok(Reply::BindingRuleReset {
+            effective: rules,
+            problems: decoded_problems,
+        })
+    } else {
+        Ok(Reply::BindingRuleSaved {
+            effective: rules,
+            problems: decoded_problems,
+        })
+    }
+}
+
+fn decode_list_field<'a>(payload: &'a Value, field: &str) -> Result<&'a [Value], CommandError> {
+    match record_field(payload, field) {
+        Ok(Value::List(items)) => Ok(items.as_slice()),
+        Ok(_) => Err(CommandError::UnknownStoredReply),
+        Err(error) => Err(CommandError::Decode(MessageError::Value(error))),
+    }
+}
+
+fn decode_binding_problem(payload: &Value) -> Result<BindingProblem, CommandError> {
+    let kind = decode_text_field(payload, BINDING_PROBLEM_FIELD_KIND)?;
+    let place_field = record_field(payload, BINDING_PROBLEM_FIELD_PLACE)
+        .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
+    let place_u64 = u64::from_value(place_field.clone())
+        .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
+    let place = usize::try_from(place_u64).map_err(|_| CommandError::NumberRange)?;
+    let message = decode_text_field(payload, BINDING_PROBLEM_FIELD_MESSAGE)?;
+    Ok(BindingProblem {
+        kind,
+        place,
+        message,
+    })
+}
+
+fn decode_text_field(payload: &Value, field: &str) -> Result<String, CommandError> {
+    let value = record_field(payload, field)
+        .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
+    String::from_value(value.clone())
+        .map_err(|error| CommandError::Decode(MessageError::Value(error)))
+}
+
+fn decode_binding_rule(payload: &Value) -> Result<BindingRule, CommandError> {
+    let action_field = record_field(payload, BINDING_RULE_FIELD_ACTION)
         .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
     let action = String::from_value(action_field.clone())
         .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
-    let chord_field = record_field(payload, KEYBOARD_BINDING_FIELD_CHORD)
+    let chord_field = record_field(payload, BINDING_RULE_FIELD_CHORD)
         .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
     let chord = String::from_value(chord_field.clone())
         .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
-    let condition = match record_field(payload, KEYBOARD_BINDING_FIELD_CONDITION) {
+    let condition = match record_field(payload, BINDING_RULE_FIELD_CONDITION) {
         Ok(field) => Some(
             String::from_value(field.clone())
                 .map_err(|error| CommandError::Decode(MessageError::Value(error)))?,
@@ -391,11 +509,38 @@ fn decode_binding_rule(payload: &Value) -> Result<KeyboardBindingRule, CommandEr
         Err(error) if error.kind == ErrorKind::MissingField => None,
         Err(error) => return Err(CommandError::Decode(MessageError::Value(error))),
     };
-    Ok(KeyboardBindingRule {
+    Ok(BindingRule {
         action,
         chord,
         condition,
     })
+}
+
+fn log_decision_warnings(decision: &Decision) {
+    if decision.dropped_rule_count > 0 {
+        tracing::warn!(
+            component = super::super::logging::COMPONENT,
+            event = "binding_rule_dropped",
+            dropped_rule_count = decision.dropped_rule_count,
+            message = "keyboard binding save dropped the oldest saved rules"
+        );
+    }
+    match &decision.reply {
+        Reply::BindingRuleSaved { problems, .. } | Reply::BindingRuleReset { problems, .. } => {
+            for problem in problems {
+                tracing::warn!(
+                    component = super::super::logging::COMPONENT,
+                    event = "binding_rule_unreadable",
+                    kind = problem.kind.as_str(),
+                    place = problem.place,
+                    message = problem.message.as_str()
+                );
+            }
+        }
+        Reply::ServerSettingsSaved { .. }
+        | Reply::KeyboardBindingSaved { .. }
+        | Reply::KeyboardBindingReset { .. } => {}
+    }
 }
 
 pub(super) fn rejection_for_core(error: &CoreError) -> Rejection {
@@ -403,19 +548,29 @@ pub(super) fn rejection_for_core(error: &CoreError) -> Rejection {
         CoreError::DisplayNameTooLong { .. } => {
             (DISPLAY_NAME_TOO_LONG_TAG, DISPLAY_NAME_TOO_LONG_MESSAGE)
         }
-        CoreError::KeyboardBindingActionEmpty | CoreError::KeyboardBindingChordEmpty => (
-            KEYBOARD_BINDING_INVALID_TAG,
-            KEYBOARD_BINDING_INVALID_MESSAGE,
-        ),
+        CoreError::BindingRule(error) => binding_rejection(error),
         _ => (CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE),
     };
     Rejection::new(tag, message)
 }
 
+fn binding_rejection(error: &BindingRuleError) -> (&'static str, &'static str) {
+    match error {
+        BindingRuleError::BindingListFull => (BINDING_LIST_FULL_TAG, BINDING_LIST_FULL_MESSAGE),
+        BindingRuleError::ChordOutOfRange { .. }
+        | BindingRuleError::ConditionOutOfRange { .. }
+        | BindingRuleError::UnknownAction { .. } => {
+            (BINDING_RULE_INVALID_TAG, BINDING_RULE_INVALID_MESSAGE)
+        }
+        _ => (CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE),
+    }
+}
+
 fn rejection_from_stored(tag: &str) -> Rejection {
     match tag {
         DISPLAY_NAME_TOO_LONG_TAG => Rejection::new(tag, DISPLAY_NAME_TOO_LONG_MESSAGE),
-        KEYBOARD_BINDING_INVALID_TAG => Rejection::new(tag, KEYBOARD_BINDING_INVALID_MESSAGE),
+        BINDING_RULE_INVALID_TAG => Rejection::new(tag, BINDING_RULE_INVALID_MESSAGE),
+        BINDING_LIST_FULL_TAG => Rejection::new(tag, BINDING_LIST_FULL_MESSAGE),
         other => Rejection::new(other, DEFAULT_REJECTION_MESSAGE),
     }
 }

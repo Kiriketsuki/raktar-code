@@ -1,7 +1,8 @@
 //! Command operation mapping for the HTTP command route.
 
 use axum::response::Response;
-use raktar_core::{KeyboardBindingRule, Reply};
+use raktar_core::Reply;
+use raktar_core::binding_rules::{BINDING_LIST_FULL_REASON, BindingProblem, BindingRule};
 use raktar_wire::{
     ErrorPayload, ErrorTag, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, PAYLOAD_FIELD_ACTION,
     PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION,
@@ -12,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use super::respond;
 use super::session::SCOPE_SETTINGS_UPDATE;
-use crate::command_task::CommandOutcome;
+use crate::command_task::{CommandOutcome, Rejection};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CommandOperation {
@@ -20,12 +21,12 @@ pub(super) enum CommandOperation {
         display_name: Option<String>,
     },
     SaveKeyboardBinding {
-        binding: KeyboardBindingRule,
-        replaced_binding: Option<KeyboardBindingRule>,
+        binding: BindingRule,
+        replaced_binding: Option<BindingRule>,
     },
     ResetKeyboardBinding {
-        default_binding: KeyboardBindingRule,
-        replaced_binding: KeyboardBindingRule,
+        default_binding: BindingRule,
+        replaced_binding: BindingRule,
     },
 }
 
@@ -98,9 +99,9 @@ fn payload_object(payload: &Value) -> Result<&Map<String, Value>, CommandParseEr
     payload.as_object().ok_or(CommandParseError::InvalidPayload)
 }
 
-fn parse_binding_rule(value: &Value) -> Result<KeyboardBindingRule, CommandParseError> {
+fn parse_binding_rule(value: &Value) -> Result<BindingRule, CommandParseError> {
     let object = payload_object(value)?;
-    Ok(KeyboardBindingRule {
+    Ok(BindingRule {
         action: required_string(object, PAYLOAD_FIELD_ACTION)?,
         chord: required_string(object, PAYLOAD_FIELD_CHORD)?,
         condition: optional_string(object, PAYLOAD_FIELD_CONDITION)?,
@@ -110,7 +111,7 @@ fn parse_binding_rule(value: &Value) -> Result<KeyboardBindingRule, CommandParse
 fn optional_binding_rule(
     object: &Map<String, Value>,
     name: &str,
-) -> Result<Option<KeyboardBindingRule>, CommandParseError> {
+) -> Result<Option<BindingRule>, CommandParseError> {
     match object.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => parse_binding_rule(value).map(Some),
@@ -142,41 +143,71 @@ pub(super) fn outcome_response(
     outcome: CommandOutcome,
 ) -> Response {
     match outcome {
-        CommandOutcome::Accepted {
-            reply: Reply::ServerSettingsSaved { display_name },
-            cursor,
-        } => respond::reply_response(
+        CommandOutcome::Accepted { reply, cursor } => accepted_response(id, name, reply, cursor),
+        CommandOutcome::Rejected { rejection, .. } => rejected_response(id, name, rejection),
+    }
+}
+
+fn accepted_response(id: Option<String>, name: &str, reply: Reply, cursor: i64) -> Response {
+    match reply {
+        Reply::ServerSettingsSaved { display_name } => respond::reply_response(
             id,
             name,
             json!({"cursor": cursor, "settings": {"display_name": display_name}}),
         ),
-        CommandOutcome::Accepted {
-            reply: Reply::KeyboardBindingSaved { binding },
-            cursor,
-        } => respond::reply_response(
+        Reply::KeyboardBindingSaved { binding } => respond::reply_response(
             id,
             name,
-            json!({"cursor": cursor, "binding": binding_json(&binding)}),
+            json!({"cursor": cursor, "binding": legacy_rule_json(&binding)}),
         ),
-        CommandOutcome::Accepted {
-            reply: Reply::KeyboardBindingReset { binding },
-            cursor,
-        } => respond::reply_response(
+        Reply::KeyboardBindingReset { binding } => respond::reply_response(
             id,
             name,
-            json!({"cursor": cursor, "binding": binding_json(&binding)}),
+            json!({"cursor": cursor, "binding": legacy_rule_json(&binding)}),
         ),
-        CommandOutcome::Rejected { rejection, .. } => {
-            let mut details = Map::new();
-            details.insert("reason".to_string(), Value::String(rejection.tag));
-            let payload = ErrorPayload::new(ErrorTag::InvalidRequest, rejection.message)
-                .with_details(details);
-            respond::error_response(id, name, payload)
+        Reply::BindingRuleSaved {
+            effective,
+            problems,
+        }
+        | Reply::BindingRuleReset {
+            effective,
+            problems,
+        } => {
+            let payload = json!({
+                "cursor": cursor,
+                "effective": effective.iter().map(rule_json).collect::<Vec<_>>(),
+                "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),
+            });
+            respond::reply_response(id, name, payload)
         }
     }
 }
 
-fn binding_json(binding: &KeyboardBindingRule) -> Value {
+fn legacy_rule_json(binding: &raktar_core::KeyboardBindingRule) -> Value {
+    rule_json(&BindingRule {
+        action: binding.action.clone(),
+        chord: binding.chord.clone(),
+        condition: binding.condition.clone(),
+    })
+}
+
+fn rejected_response(id: Option<String>, name: &str, rejection: Rejection) -> Response {
+    if rejection.tag == BINDING_LIST_FULL_REASON {
+        return respond::conflict_with_reason(
+            id,
+            name,
+            BINDING_LIST_FULL_REASON,
+            &rejection.message,
+        );
+    }
+    let mut details = Map::new();
+    details.insert("reason".to_string(), Value::String(rejection.tag));
+    let payload =
+        ErrorPayload::new(ErrorTag::InvalidRequest, rejection.message).with_details(details);
+    respond::error_response(id, name, payload)
+}
+
+fn rule_json(binding: &BindingRule) -> Value {
     let mut map = Map::new();
     map.insert(
         PAYLOAD_FIELD_ACTION.to_string(),
@@ -193,6 +224,14 @@ fn binding_json(binding: &KeyboardBindingRule) -> Value {
         );
     }
     Value::Object(map)
+}
+
+fn problem_json(problem: &BindingProblem) -> Value {
+    json!({
+        "kind": problem.kind.as_str(),
+        "place": problem.place,
+        "message": problem.message.as_str(),
+    })
 }
 
 /// Build the conflict response for a command id owned by another target.

@@ -1,7 +1,16 @@
 mod common;
 
+use std::sync::Arc;
+
 use common::http::{request, send_command, start_session};
-use common::{TempHome, derive_token, free_loopback_port, spawn_ready_with_token, unique_secret};
+use common::rig::{Rig, TestClock, token_for_seconds};
+use common::{
+    TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, spawn_ready_with_token, unique_secret,
+};
+use raktar_core::binding_rules::{
+    BINDING_LIST_LIMIT, BINDING_RULE_KIND, BindingRule, CHORD_LENGTH_LIMIT, STOP_WORK_ACTION,
+    STOP_WORK_DEFAULT_CHORD, STOP_WORK_DEFAULT_CONDITION,
+};
 use raktar_server::state_home;
 use raktar_store::{CommandStatus, CommitRequest, Store, TargetKind};
 use raktar_wire::{KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, SERVER_SETTINGS_SAVE};
@@ -9,11 +18,14 @@ use serde_json::{Value, json};
 
 const HOST: &str = "127.0.0.1";
 const CARD_PATH: &str = "/v1/environment/card";
-const NEW_THREAD_ACTION: &str = "new_thread";
-const NEW_THREAD_PRIMARY_CHORD: &str = "primary+n";
-const NEW_THREAD_OTHER_CHORD: &str = "primary+m";
-const NEW_THREAD_THIRD_CHORD: &str = "primary+k";
-const NEW_THREAD_CONDITION: &str = "terminal_not_focused";
+const THREAD_ACTION: &str = "new_thread";
+const PRIMARY_CHORD: &str = "primary+n";
+const SECONDARY_CHORD: &str = "primary+shift+o";
+const OTHER_CHORD: &str = "primary+m";
+const THIRD_CHORD: &str = "primary+k";
+const THREAD_CONDITION: &str = "terminal_not_focused";
+const BASE_SECONDS: i64 = 1_798_761_600;
+const SEEDED_STOP_RULES: usize = BINDING_LIST_LIMIT - 1;
 
 fn spawn_test_server(home: &TempHome) -> (common::ServerProcess, u16, String) {
     let port = free_loopback_port(HOST);
@@ -243,71 +255,281 @@ fn a22_omitted_display_name_keeps_saved_value_and_refused_changes_nothing() {
     let _ = process.finish();
 }
 
+fn save_payload(binding: Value, replaced: Option<Value>) -> Value {
+    match replaced {
+        Some(replaced) => json!({"binding": binding, "replaced_binding": replaced}),
+        None => json!({"binding": binding}),
+    }
+}
+
+fn reset_payload(default: Value, replaced: Value) -> Value {
+    json!({"default_binding": default, "replaced_binding": replaced})
+}
+
+fn assert_binding_reply(
+    payload: &Value,
+    cursor: i64,
+    len: usize,
+    present: &[Value],
+    absent: &[Value],
+) {
+    assert_eq!(payload["cursor"], cursor);
+    let effective = payload["effective"].as_array().expect("effective list");
+    assert_eq!(effective.len(), len);
+    assert!(payload["problems"].as_array().expect("problems").is_empty());
+    for rule in present {
+        assert!(effective.contains(rule), "missing {rule}");
+    }
+    for rule in absent {
+        assert!(!effective.contains(rule), "unexpected {rule}");
+    }
+}
+
 #[test]
 fn keyboard_binding_save_replace_reset_over_the_commands_route() {
     let home = TempHome::new("command-keyboard");
     let (process, port, startup_token) = spawn_test_server(&home);
     let session = start_http_session(port, &startup_token);
-    let default_rule = rule(
-        NEW_THREAD_ACTION,
-        NEW_THREAD_PRIMARY_CHORD,
-        NEW_THREAD_CONDITION,
-    );
-    let binding = rule(
-        NEW_THREAD_ACTION,
-        NEW_THREAD_OTHER_CHORD,
-        NEW_THREAD_CONDITION,
-    );
+    let default = rule(THREAD_ACTION, PRIMARY_CHORD, THREAD_CONDITION);
+    let secondary = rule(THREAD_ACTION, SECONDARY_CHORD, THREAD_CONDITION);
+    let binding = rule(THREAD_ACTION, OTHER_CHORD, THREAD_CONDITION);
     let response = send_command(
         port,
         &session,
         "cmd-k1",
         KEYBOARD_BINDING_SAVE,
-        json!({"binding": binding, "replaced_binding": default_rule}),
+        save_payload(binding.clone(), Some(default.clone())),
     );
     assert_eq!(response.status, 200);
-    assert_eq!(
-        response.json()["payload"],
-        json!({"cursor": 1, "binding": binding})
+    assert_binding_reply(
+        &response.json()["payload"],
+        1,
+        6,
+        &[binding.clone(), secondary.clone()],
+        std::slice::from_ref(&default),
     );
-    let replacement = rule(
-        NEW_THREAD_ACTION,
-        NEW_THREAD_THIRD_CHORD,
-        NEW_THREAD_CONDITION,
-    );
+    let replacement = rule(THREAD_ACTION, THIRD_CHORD, THREAD_CONDITION);
     let response = send_command(
         port,
         &session,
         "cmd-k2",
         KEYBOARD_BINDING_SAVE,
-        json!({"binding": replacement, "replaced_binding": binding}),
+        save_payload(replacement.clone(), Some(binding.clone())),
     );
     assert_eq!(response.status, 200);
-    assert_eq!(
-        response.json()["payload"],
-        json!({"cursor": 2, "binding": replacement})
+    assert_binding_reply(
+        &response.json()["payload"],
+        2,
+        6,
+        &[replacement.clone(), secondary.clone()],
+        &[binding, default.clone()],
     );
     let response = send_command(
         port,
         &session,
         "cmd-k3",
         KEYBOARD_BINDING_RESET,
-        json!({"default_binding": default_rule, "replaced_binding": replacement}),
+        reset_payload(default.clone(), replacement.clone()),
     );
     assert_eq!(response.status, 200);
-    assert_eq!(
-        response.json()["payload"],
-        json!({"cursor": 3, "binding": default_rule})
+    assert_binding_reply(
+        &response.json()["payload"],
+        3,
+        6,
+        &[default.clone(), secondary],
+        &[replacement],
     );
-    let invalid = rule(NEW_THREAD_ACTION, "", NEW_THREAD_CONDITION);
+    let invalid = rule(THREAD_ACTION, "", THREAD_CONDITION);
     let refused = send_command(
         port,
         &session,
         "cmd-k4",
         KEYBOARD_BINDING_SAVE,
-        json!({"binding": invalid}),
+        save_payload(invalid, None),
     );
     assert_eq!(refused.status, 400);
     assert_error_tag(&refused, "invalid-request");
     let _ = process.finish();
+}
+
+fn rig_session(rig: &Rig) -> String {
+    let response = start_session(rig.port, &token_for_seconds(BASE_SECONDS));
+    assert_eq!(response.status, 200);
+    response.json()["payload"]["session_token"]
+        .as_str()
+        .expect("session token")
+        .to_string()
+}
+
+fn assert_invalid_response(response: &common::http::Response) {
+    assert_eq!(response.status, 400);
+    let envelope = assert_error_tag(response, "invalid-request");
+    let reason = envelope["payload"]["details"]["reason"]
+        .as_str()
+        .expect("reason");
+    assert!(!reason.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e21_invalid_binding_save_and_reset_return_400_and_change_nothing() {
+    let clock = TestClock::new(BASE_SECONDS);
+    let rig = Rig::spawn("http-e21", Arc::clone(&clock))
+        .await
+        .ready()
+        .await;
+    let session = rig_session(&rig);
+    let before = rig.system.handle().decision_state().await.expect("before");
+    let long_chord = "a".repeat(CHORD_LENGTH_LIMIT + 1);
+    let long_rule = rule(THREAD_ACTION, &long_chord, THREAD_CONDITION);
+    let good = rule(THREAD_ACTION, OTHER_CHORD, THREAD_CONDITION);
+    let cases = [
+        (KEYBOARD_BINDING_SAVE, save_payload(long_rule.clone(), None)),
+        (
+            KEYBOARD_BINDING_SAVE,
+            save_payload(rule("unknown_action", "primary+k", THREAD_CONDITION), None),
+        ),
+        (
+            KEYBOARD_BINDING_SAVE,
+            save_payload(rule(THREAD_ACTION, "   ", THREAD_CONDITION), None),
+        ),
+        (KEYBOARD_BINDING_SAVE, save_payload(good, Some(long_rule))),
+        (
+            KEYBOARD_BINDING_RESET,
+            reset_payload(
+                rule(THREAD_ACTION, PRIMARY_CHORD, THREAD_CONDITION),
+                rule(THREAD_ACTION, "", THREAD_CONDITION),
+            ),
+        ),
+    ];
+    for (index, (name, payload)) in cases.into_iter().enumerate() {
+        let command_id = format!("cmd-bad-{index}");
+        let response = send_command(rig.port, &session, &command_id, name, payload);
+        assert_invalid_response(&response);
+    }
+    assert_eq!(
+        rig.system.handle().decision_state().await.expect("after"),
+        before
+    );
+    let rows = rig
+        .system
+        .store_handle()
+        .read_model_rows(BINDING_RULE_KIND)
+        .await
+        .expect("rows");
+    assert!(rows.is_empty());
+    rig.shutdown().await;
+}
+
+async fn seed_stop_rules(rig: &Rig, count: usize) {
+    let handle = rig.system.handle();
+    let default = BindingRule {
+        action: STOP_WORK_ACTION.to_string(),
+        chord: STOP_WORK_DEFAULT_CHORD.to_string(),
+        condition: Some(STOP_WORK_DEFAULT_CONDITION.to_string()),
+    };
+    for index in 0..count {
+        let binding = BindingRule {
+            action: STOP_WORK_ACTION.to_string(),
+            chord: format!("primary+f{index}"),
+            condition: None,
+        };
+        let replaced = if index == 0 {
+            Some(default.clone())
+        } else {
+            None
+        };
+        let command_id = format!("cmd-seed-{index}");
+        handle
+            .save_keyboard_binding(&command_id, binding, replaced)
+            .await
+            .expect("seed stop rule");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e22_full_binding_list_returns_409_conflict_with_reason() {
+    let clock = TestClock::new(BASE_SECONDS);
+    let rig = Rig::spawn("http-e22", Arc::clone(&clock))
+        .await
+        .ready()
+        .await;
+    let session = rig_session(&rig);
+    tokio::time::timeout(WAIT_TIMEOUT, seed_stop_rules(&rig, SEEDED_STOP_RULES))
+        .await
+        .expect("seed timeout");
+    let before = rig.system.handle().decision_state().await.expect("before");
+    let payload = save_payload(
+        rule(THREAD_ACTION, THIRD_CHORD, THREAD_CONDITION),
+        Some(rule(THREAD_ACTION, PRIMARY_CHORD, THREAD_CONDITION)),
+    );
+    let response = send_command(
+        rig.port,
+        &session,
+        "cmd-full",
+        KEYBOARD_BINDING_SAVE,
+        payload,
+    );
+    assert_eq!(response.status, 409);
+    let envelope = assert_error_tag(&response, "conflict");
+    assert_eq!(
+        envelope["payload"]["details"]["reason"],
+        "binding-list-full"
+    );
+    assert_eq!(
+        rig.system.handle().decision_state().await.expect("after"),
+        before
+    );
+    rig.shutdown().await;
+}
+
+fn assert_unreadable_problem(payload: &Value, place: usize) {
+    let problems = payload["problems"].as_array().expect("problems");
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0]["kind"], "unreadable-rule");
+    assert_eq!(problems[0]["place"], place);
+    let message = problems[0]["message"].as_str().expect("message");
+    assert!(message.contains(THREAD_ACTION));
+    assert!(message.contains("primary+n+o"));
+    assert!(message.contains("chord"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binding_save_and_reset_replies_carry_effective_list_and_problems() {
+    let clock = TestClock::new(BASE_SECONDS);
+    let rig = Rig::spawn("http-problems", Arc::clone(&clock))
+        .await
+        .ready()
+        .await;
+    let session = rig_session(&rig);
+    let unreadable = rule(THREAD_ACTION, "primary+n+o", THREAD_CONDITION);
+    let save = send_command(
+        rig.port,
+        &session,
+        "cmd-1",
+        KEYBOARD_BINDING_SAVE,
+        save_payload(unreadable.clone(), None),
+    );
+    assert_eq!(save.status, 200);
+    let payload = save.json()["payload"].clone();
+    assert_eq!(payload["cursor"], 1);
+    assert_unreadable_problem(&payload, 0);
+    let effective = payload["effective"].as_array().expect("effective");
+    assert!(effective.contains(&rule(THREAD_ACTION, PRIMARY_CHORD, THREAD_CONDITION)));
+    let reset = send_command(
+        rig.port,
+        &session,
+        "cmd-2",
+        KEYBOARD_BINDING_RESET,
+        reset_payload(
+            rule(THREAD_ACTION, PRIMARY_CHORD, THREAD_CONDITION),
+            unreadable,
+        ),
+    );
+    assert_eq!(reset.status, 200);
+    let payload = reset.json()["payload"].clone();
+    assert_eq!(payload["cursor"], 2);
+    assert_unreadable_problem(&payload, 1);
+    let effective = payload["effective"].as_array().expect("effective");
+    assert!(effective.contains(&rule(THREAD_ACTION, PRIMARY_CHORD, THREAD_CONDITION)));
+    rig.shutdown().await;
 }

@@ -142,6 +142,7 @@ pub(crate) fn decide_save_keyboard_binding(
         reply: Reply::KeyboardBindingSaved {
             binding: command.binding.clone(),
         },
+        dropped_rule_count: 0,
     })
 }
 
@@ -175,6 +176,7 @@ pub(crate) fn decide_reset_keyboard_binding(
         reply: Reply::KeyboardBindingReset {
             binding: command.default_binding.clone(),
         },
+        dropped_rule_count: 0,
     })
 }
 

@@ -1,6 +1,6 @@
+use raktar_core::binding_rules::{ResetBindingRule, SaveBindingRule};
 use raktar_core::{
-    Command as CoreCommand, CoreError, Decision, DecisionState, ResetKeyboardBinding,
-    SaveKeyboardBinding, SaveServerSettings, decide, rebuild,
+    Command as CoreCommand, CoreError, Decision, DecisionState, SaveServerSettings, decide, rebuild,
 };
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
@@ -250,10 +250,10 @@ fn build_core_command(request: &CommandRequest, time: &ServerTime) -> CoreComman
                 display_name: display_name.clone(),
             })
         }
-        CommandPayload::SaveKeyboardBinding {
+        CommandPayload::SaveBindingRule {
             binding,
             replaced_binding,
-        } => CoreCommand::SaveKeyboardBinding(SaveKeyboardBinding {
+        } => CoreCommand::SaveBindingRule(SaveBindingRule {
             command_id,
             event_id,
             stream,
@@ -261,10 +261,10 @@ fn build_core_command(request: &CommandRequest, time: &ServerTime) -> CoreComman
             binding: binding.clone(),
             replaced_binding: replaced_binding.clone(),
         }),
-        CommandPayload::ResetKeyboardBinding {
+        CommandPayload::ResetBindingRule {
             default_binding,
             replaced_binding,
-        } => CoreCommand::ResetKeyboardBinding(ResetKeyboardBinding {
+        } => CoreCommand::ResetBindingRule(ResetBindingRule {
             command_id,
             event_id,
             stream,

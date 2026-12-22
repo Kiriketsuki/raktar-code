@@ -24,6 +24,11 @@ mod provider;
 mod server_settings;
 pub mod text;
 
+use binding_rules::{
+    BINDING_RULE_RESET_EVENT, BINDING_RULE_SAVED_EVENT, BindingCommand, BindingProblem,
+    BindingReply, BindingRule, BindingRuleError, BindingState, ResetBindingRule, SaveBindingRule,
+};
+
 pub use action_queue::{
     ActionQueue, ActionQueueError, MAX_ACTION_ATTEMPTS, PROCESS_ENDED_REASON, QueueKinds,
     QueuedAction, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, STEER_ACTION_KIND, STOP_ACTION_KIND,
@@ -63,6 +68,7 @@ pub enum CoreError {
     DisplayNameTooLong { units: usize, limit: usize },
     KeyboardBindingActionEmpty,
     KeyboardBindingChordEmpty,
+    BindingRule(BindingRuleError),
     StreamPositionOverflow,
     UnknownEventType(String),
     Message(MessageError),
@@ -73,6 +79,8 @@ pub enum Command {
     SaveServerSettings(SaveServerSettings),
     SaveKeyboardBinding(SaveKeyboardBinding),
     ResetKeyboardBinding(ResetKeyboardBinding),
+    SaveBindingRule(SaveBindingRule),
+    ResetBindingRule(ResetBindingRule),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,19 +88,35 @@ pub struct Decision {
     pub events: Vec<Event>,
     pub read_model_changes: Vec<ReadModelChange>,
     pub reply: Reply,
+    pub dropped_rule_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
-    ServerSettingsSaved { display_name: String },
-    KeyboardBindingSaved { binding: KeyboardBindingRule },
-    KeyboardBindingReset { binding: KeyboardBindingRule },
+    ServerSettingsSaved {
+        display_name: String,
+    },
+    KeyboardBindingSaved {
+        binding: KeyboardBindingRule,
+    },
+    KeyboardBindingReset {
+        binding: KeyboardBindingRule,
+    },
+    BindingRuleSaved {
+        effective: Vec<BindingRule>,
+        problems: Vec<BindingProblem>,
+    },
+    BindingRuleReset {
+        effective: Vec<BindingRule>,
+        problems: Vec<BindingProblem>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DecisionState {
     display_name: Option<String>,
     keyboard_bindings: Vec<SavedKeyboardBinding>,
+    binding_rules: BindingState,
     environment_stream_position: u64,
     provider_records: Vec<(String, ProviderRecord)>,
 }
@@ -100,6 +124,10 @@ pub struct DecisionState {
 impl DecisionState {
     pub fn display_name(&self) -> Option<&str> {
         self.display_name.as_deref()
+    }
+
+    pub fn saved_binding_rules(&self) -> &[BindingRule] {
+        self.binding_rules.saved()
     }
 
     pub fn saved_keyboard_bindings(&self) -> &[SavedKeyboardBinding] {
@@ -154,14 +182,68 @@ pub fn decide(state: &DecisionState, command: &Command) -> Result<Decision, Core
         Command::ResetKeyboardBinding(command) => {
             keyboard::decide_reset_keyboard_binding(state, command)
         }
+        Command::SaveBindingRule(command) => {
+            decide_binding_rule(state, &BindingCommand::Save(command.clone()))
+        }
+        Command::ResetBindingRule(command) => {
+            decide_binding_rule(state, &BindingCommand::Reset(command.clone()))
+        }
     }
+}
+
+fn decide_binding_rule(
+    state: &DecisionState,
+    command: &BindingCommand,
+) -> Result<Decision, CoreError> {
+    let stream_position = state
+        .environment_stream_position
+        .checked_add(1)
+        .ok_or(CoreError::StreamPositionOverflow)?;
+    let decision = binding_rules::decide(&state.binding_rules, command, stream_position)
+        .map_err(CoreError::BindingRule)?;
+    let reply = match decision.reply {
+        BindingReply::Saved {
+            effective,
+            problems,
+        } => Reply::BindingRuleSaved {
+            effective,
+            problems,
+        },
+        BindingReply::Reset {
+            effective,
+            problems,
+        } => Reply::BindingRuleReset {
+            effective,
+            problems,
+        },
+    };
+    Ok(Decision {
+        events: decision.events,
+        read_model_changes: decision.read_model_changes,
+        reply,
+        dropped_rule_count: decision.dropped_rule_count,
+    })
 }
 
 pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreError> {
     match event.event_type.as_str() {
         DISPLAY_NAME_SET_EVENT => server_settings::apply_display_name_set(state, event),
-        KEYBOARD_BINDING_SAVED_EVENT => keyboard::apply_keyboard_binding_saved(state, event),
-        KEYBOARD_BINDING_RESET_EVENT => keyboard::apply_keyboard_binding_reset(state, event),
+        KEYBOARD_BINDING_SAVED_EVENT | KEYBOARD_BINDING_RESET_EVENT => {
+            let mut next = if event.event_type == KEYBOARD_BINDING_SAVED_EVENT {
+                keyboard::apply_keyboard_binding_saved(state, event)?
+            } else {
+                keyboard::apply_keyboard_binding_reset(state, event)?
+            };
+            next.environment_stream_position = event.stream_position;
+            Ok(next)
+        }
+        BINDING_RULE_SAVED_EVENT | BINDING_RULE_RESET_EVENT => {
+            let mut next = state;
+            next.binding_rules =
+                binding_rules::apply(next.binding_rules, event).map_err(CoreError::BindingRule)?;
+            next.environment_stream_position = event.stream_position;
+            Ok(next)
+        }
         provider::PROVIDER_RECORD_CHANGED_EVENT => {
             provider::apply_provider_record_changed(state, event)
         }

@@ -52,8 +52,8 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 - B1. A client reads one provider record for the configured local ACP agent.
 - B2. The configured local ACP agent has an enabled flag, executable, arguments and environment settings.
 - B3. The server trims white space at both ends of the executable value, with the character set of B42 in `15-settings-and-preferences.md`. An empty value means the agent is not configured.
-- B4. The server expands a leading home marker in the executable to the user home folder.
-- B5. The server resolves an executable name on the server PATH with the configured provider environment. It checks a value with a path separator as a path.
+- B4. The server expands the exact home marker in the executable to the user home folder. The marker is `~` alone, or `~` followed by `/` or `\`. Both separators count on every operating system. The server leaves a form with a user name unchanged.
+- B5. The server resolves an executable name on the server PATH with the configured provider environment. It checks a value with `/` as a path on every platform. A value with `\` is a path on Windows only. The server checks a relative path against its own process folder. It makes the found path absolute before the start. The server skips a PATH entry that it cannot read. The server skips a file that cannot run and continues the search. On Linux and macOS, an empty PATH entry means the current folder of the server. On Windows, the server skips an empty PATH entry. When the whole PATH is empty, the server searches no folder.
 - B6. The server marks the agent as found when the executable resolves to a runnable file.
 - B7. When the executable is empty, the provider record has status warning, found false and a message that asks for a local executable.
 - B8. When the executable does not resolve, the provider record has status error and found false. Its message says the executable is not available on the PATH.
@@ -174,7 +174,7 @@ This area names provider record, check request and settings fields. Transport, s
 ## Acceptance criteria
 
 - A1. (B1, B2, B3, B7, E1) Empty executable. Check fields, warning, found false, message and default entry.
-- A2. (B4, B5, B6, B8, E2) Test name, path, home marker and batch file. Check lookup, found and errors.
+- A2. (B4, B5, B6, B8, E2) Test `~`, `~/x`, `~\x` and `~user/x` home forms. Test `/` and `\` path forms, a relative path and an absolute path before start. Test a PATH entry that the server cannot read and a file that cannot run. Check expansion, lookup, found, errors and skip rules.
 - A3. (B9) Disable the provider. Check disabled status, found false, message and no check.
 - A4. (B10, B11, B12, B13, B14) Run a ready check. Check launch, stdio ACP, no tool server, capability or sign-in.
 - A5. (B15, B16, B17, E5) Test slow model update, timeout and session deletion. Check waits, limit and warning.
@@ -186,6 +186,7 @@ This area names provider record, check request and settings fields. Transport, s
 - A11. (B30, B33, B34) Test kept list, cache expiry and check request. Check list, cache lifetimes and fresh check.
 - A12. (B31, B32, B35, E9) Test start, settings change, interval and periodic failure. Check timing, default, retry and error.
 - A13. (B36, B37, B38, E8, E10) Test restart, missing saved record, record change and display. Check saved display, Checking, update and fields.
+- A14. (B5) Run the PATH search with an empty entry and an empty whole PATH on each platform. Check the current folder on Linux and macOS, the skip on Windows and no folder search.
 
 ## Open questions
 

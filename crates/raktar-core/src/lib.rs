@@ -52,7 +52,10 @@ pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
     SaveServerSettings,
 };
-pub use settings_file::{SettingsFileRejected, reject_settings_file, settings_file_guard};
+pub use settings_file::{
+    SETTING_EVENT_PREFIX, SettingsFileRejected, reject_settings_file, replay_setting_event,
+    settings_file_guard,
+};
 pub use text::{cut_utf16, trim_white_space, utf16_length};
 
 use raktar_messages::{Event, MessageError, ProviderRecord, ReadModelChange, from_text};
@@ -128,6 +131,11 @@ impl DecisionState {
 
     pub fn settings_file_rejected(&self) -> bool {
         self.settings_file_rejected
+    }
+
+    pub(crate) fn with_stream_position(mut self, stream_position: u64) -> Self {
+        self.environment_stream_position = stream_position;
+        self
     }
 
     pub(crate) fn replace_provider_record(
@@ -222,10 +230,32 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
 }
 
 pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
-    let mut state = DecisionState::default();
+    let mut events = Vec::with_capacity(event_texts.len());
     for text in event_texts {
-        let event: Event = from_text(text).map_err(CoreError::Message)?;
-        state = apply(state, &event)?;
+        events.push(from_text(text).map_err(CoreError::Message)?);
+    }
+    let last_settings = last_setting_event_indexes(&events);
+    let mut state = DecisionState::default();
+    for (index, event) in events.iter().enumerate() {
+        if settings_file::is_setting_event_type(&event.event_type) {
+            let is_last = last_settings.get(event.event_type.as_str()) == Some(&index);
+            let Some(next) = replay_setting_event(state, event, is_last) else {
+                return Err(CoreError::UnknownEventType(event.event_type.clone()));
+            };
+            state = next;
+        } else {
+            state = apply(state, event)?;
+        }
     }
     Ok(state)
+}
+
+fn last_setting_event_indexes(events: &[Event]) -> std::collections::HashMap<&str, usize> {
+    let mut last = std::collections::HashMap::new();
+    for (index, event) in events.iter().enumerate() {
+        if settings_file::is_known_setting_event_type(&event.event_type) {
+            last.insert(event.event_type.as_str(), index);
+        }
+    }
+    last
 }

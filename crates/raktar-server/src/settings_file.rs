@@ -1,6 +1,9 @@
 //! Start check and decoding for the server settings file.
 
-use raktar_core::{DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, SettingsFileRejected};
+use raktar_core::{
+    DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, ENVIRONMENT_SETTING_KIND, SettingsFileRejected,
+    trim_white_space, utf16_length,
+};
 use raktar_messages::{VALUE_VERSION, Value, read, record_field};
 use raktar_store::{Store, StoreError};
 
@@ -43,9 +46,17 @@ pub(crate) fn decode_display_name(record_text: &str) -> Result<String, SettingsF
     }
     let field = record_field(&decoded.value, DISPLAY_NAME_KEY).map_err(|_| SettingsFileRejected)?;
     match field {
-        Value::Text(display_name) => Ok(display_name.clone()),
+        Value::Text(display_name) => normalize_stored_display_name(display_name),
         _ => Err(SettingsFileRejected),
     }
+}
+
+fn normalize_stored_display_name(name: &str) -> Result<String, SettingsFileRejected> {
+    let trimmed = trim_white_space(name);
+    if utf16_length(trimmed) > DISPLAY_NAME_LIMIT {
+        return Err(SettingsFileRejected);
+    }
+    Ok(trimmed.to_string())
 }
 
 pub(crate) fn log_settings_file_rejected(identity: &str) {

@@ -18,7 +18,7 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const LAG_EVENTS: usize = LIVE_SUBSCRIBER_CAPACITY * 2 + 1;
 const OVERFLOW_EVENTS: usize = 1_001;
 const SEED_STREAM: &str = "environment:seed";
-const SEED_EVENT_TYPE: &str = "environment.display_name_set";
+const SEED_EVENT_TYPE: &str = "setting.display_name_set";
 
 fn seed_event(index: usize) -> NewEvent {
     let event_id = format!("seed-event-{index}");

@@ -1,9 +1,9 @@
 use raktar_core::binding_rules::{BindingRule, SaveBindingRule};
 use raktar_core::{
     Command, CoreError, DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT,
-    DecisionState, ENVIRONMENT_SETTING_KIND, Reply, SaveServerSettings, SettingsFileRejected,
-    apply, cut_utf16, decide, rebuild, reject_settings_file, settings_file_guard, trim_white_space,
-    utf16_length,
+    DecisionState, ENVIRONMENT_SETTING_KIND, Reply, SETTING_EVENT_PREFIX, SaveServerSettings,
+    SettingsFileRejected, apply, cut_utf16, decide, rebuild, reject_settings_file,
+    settings_file_guard, trim_white_space, utf16_length,
 };
 use raktar_messages::{Event, ReadModelChange, VALUE_VERSION, Value, to_text, write};
 
@@ -403,4 +403,119 @@ fn a45_rejected_settings_file_still_allows_keyboard_binding_saves() {
     assert_eq!(decision.events.len(), 1);
     let next = apply(state, &decision.events[0]).expect("apply keyboard binding");
     assert!(next.settings_file_rejected());
+}
+
+fn display_name_event_text(name: &str, stream_position: u64) -> String {
+    let event = Event {
+        event_sequence: 0,
+        event_id: format!("evt-{stream_position}"),
+        command_id: Some(format!("cmd-{stream_position}")),
+        stream: "environment:env-1".to_string(),
+        stream_position,
+        event_type: DISPLAY_NAME_SET_EVENT.to_string(),
+        occurred_at: "2026-12-21T16:00:00Z".to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload: display_name_payload(name),
+    };
+    to_text(&event).expect("encode display name event")
+}
+
+fn binding_event_text(chord: &str, stream_position: u64) -> String {
+    let decision = decide(
+        &DecisionState::default(),
+        &save_new_thread_binding("cmd-binding", "evt-binding", chord),
+    )
+    .expect("save binding decision");
+    let mut event = decision.events[0].clone();
+    event.stream_position = stream_position;
+    to_text(&event).expect("encode binding event")
+}
+
+fn raw_event_text(event_type: &str, stream_position: u64) -> String {
+    let event = Event {
+        event_sequence: 0,
+        event_id: "evt-unknown".to_string(),
+        command_id: None,
+        stream: "environment:env-1".to_string(),
+        stream_position,
+        event_type: event_type.to_string(),
+        occurred_at: "2026-12-21T16:00:00Z".to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload: Value::Record(Vec::new()),
+    };
+    to_text(&event).expect("encode raw event")
+}
+
+#[test]
+fn b160_rebuild_rejects_bad_last_display_name_event_and_replays_later_events() {
+    let over_limit = "a".repeat(DISPLAY_NAME_LIMIT + 1);
+    let texts = vec![
+        display_name_event_text(&over_limit, 1),
+        binding_event_text("primary+k", 2),
+    ];
+    let state = rebuild(&texts).expect("replay continues after settings failure");
+    assert!(state.settings_file_rejected());
+    assert_eq!(state.display_name(), None);
+    assert_eq!(state.environment_stream_position(), 2);
+    assert!(
+        state
+            .saved_binding_rules()
+            .iter()
+            .any(|rule| rule.chord == "primary+k")
+    );
+}
+
+#[test]
+fn b160_rebuild_uses_last_display_name_event_when_late_value_is_good() {
+    let over_limit = "a".repeat(DISPLAY_NAME_LIMIT + 1);
+    let texts = vec![
+        display_name_event_text(&over_limit, 1),
+        display_name_event_text("Work Desk", 2),
+    ];
+    let state = rebuild(&texts).expect("replay uses the last display name value");
+    assert!(!state.settings_file_rejected());
+    assert_eq!(state.display_name(), Some("Work Desk"));
+    assert_eq!(state.environment_stream_position(), 2);
+}
+
+#[test]
+fn b160_rebuild_rejects_file_when_last_display_name_event_is_bad() {
+    let over_limit = "a".repeat(DISPLAY_NAME_LIMIT + 1);
+    let texts = vec![
+        display_name_event_text("Work Desk", 1),
+        display_name_event_text(&over_limit, 2),
+    ];
+    let state = rebuild(&texts).expect("replay judges the last display name value");
+    assert!(state.settings_file_rejected());
+    assert_eq!(state.display_name(), None);
+    assert_eq!(state.environment_stream_position(), 2);
+}
+
+#[test]
+fn b160_rebuild_ignores_unknown_setting_event_and_keeps_value() {
+    let unknown_type = format!("{SETTING_EVENT_PREFIX}future_value");
+    let texts = vec![
+        display_name_event_text("Work Desk", 1),
+        raw_event_text(&unknown_type, 2),
+    ];
+    let state = rebuild(&texts).expect("unknown setting event ignored");
+    assert!(!state.settings_file_rejected());
+    assert_eq!(state.display_name(), Some("Work Desk"));
+    assert_eq!(state.environment_stream_position(), 2);
+}
+
+#[test]
+fn b160_rebuild_still_stops_at_failure_of_other_event_type() {
+    let over_limit = "a".repeat(DISPLAY_NAME_LIMIT + 1);
+    let texts = vec![
+        display_name_event_text(&over_limit, 1),
+        raw_event_text("environment.unknown", 2),
+    ];
+    let error = rebuild(&texts).expect_err("unknown event type stops replay");
+    assert_eq!(
+        error,
+        CoreError::UnknownEventType("environment.unknown".to_string())
+    );
 }

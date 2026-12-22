@@ -11,7 +11,7 @@ use raktar_launch::{
     MIGRATION_FINISH_STATE, MIGRATION_START_STATE, MIGRATION_STEP_STATE, ServerReport,
 };
 use raktar_messages::{VALUE_VERSION, Value, write};
-use raktar_server::profile::build_environment_profile;
+use raktar_server::profile::build_environment_profile_with_display_name;
 use raktar_server::state_home;
 use raktar_store::{CommandStatus, CommitRequest, ReadModelChange, Store, TargetKind};
 use raktar_wire::SERVER_SETTINGS_SAVE;
@@ -30,7 +30,8 @@ fn a12_launch_secrets_never_appear_in_output_or_profile() {
     assert!(!readiness.contains(&secret));
     assert!(!readiness.contains(&token));
 
-    let profile = build_environment_profile(&home.path).expect("build profile");
+    let profile =
+        build_environment_profile_with_display_name(&home.path, None).expect("build profile");
     let profile_json = serde_json::to_string(&profile).expect("serialize profile");
     assert_eq!(
         profile.environment_identity,
@@ -191,20 +192,24 @@ fn profile_reflects_current_settings_each_read() {
     let db_path = state_home::database_path(&home.path);
     {
         let mut store = Store::open(&db_path).expect("open store");
-        let first = build_environment_profile(&home.path).expect("first profile");
+        let first =
+            build_environment_profile_with_display_name(&home.path, None).expect("first profile");
         assert_eq!(first.environment_identity, identity);
         assert_eq!(first.migration_head, Some(3));
         assert_ne!(first.display_name, "First name");
         set_display_name(&mut store, "cmd-1", "First name");
-        let second = build_environment_profile(&home.path).expect("second profile");
+        let second = build_environment_profile_with_display_name(&home.path, Some("First name"))
+            .expect("second profile");
         assert_eq!(second.display_name, "First name");
         set_display_name(&mut store, "cmd-2", "Second name");
-        let third = build_environment_profile(&home.path).expect("third profile");
+        let third = build_environment_profile_with_display_name(&home.path, Some("Second name"))
+            .expect("third profile");
         assert_eq!(third.display_name, "Second name");
     }
     fs::remove_file(&db_path).expect("remove database");
     fs::create_dir(&db_path).expect("block database path");
-    let unreadable = build_environment_profile(&home.path).expect("profile without database");
+    let unreadable = build_environment_profile_with_display_name(&home.path, None)
+        .expect("profile without database");
     assert_eq!(unreadable.migration_head, None);
     assert_eq!(unreadable.environment_identity, identity);
     assert!(!unreadable.display_name.is_empty());

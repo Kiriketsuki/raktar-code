@@ -95,7 +95,7 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 
 ### Streaming text
 
-- B23. Assistant and reasoning text streams in place in its row as chunks arrive.
+- B23. Assistant and reasoning text grows in place in its row with each step of `05-provider-engine.md` B133 to B141.
 - B24. Streaming assistant text shows partial Markdown and no time. Completion clears the streaming flag, keeps the text and shows the time.
 
 ### Follow

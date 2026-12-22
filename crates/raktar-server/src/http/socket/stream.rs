@@ -1,26 +1,32 @@
 //! Per socket stream task for subscriptions, replay and live updates.
 
+use std::collections::VecDeque;
+
 use raktar_wire::{Envelope, ErrorPayload, ErrorTag};
 use serde_json::Value;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::super::respond::{self, REASON_INVALID_CURSOR, REASON_UNKNOWN_THREAD};
 use super::super::session::{SCOPE_STATE_READ, SessionAccess};
-use super::frames::{CATALOG_STREAM, THREAD_STREAM};
+use super::frames::{self, CATALOG_STREAM, THREAD_STREAM};
+use super::window::OutputWindow;
 use crate::command_task::{CommandHandle, LiveEvent};
+use crate::logging::COMPONENT;
 
 mod catalog;
 mod live;
 
 use catalog::subscribe_catalog;
-use live::{dispatch_live_event, resync_catalog, send_error_to};
+use live::{dispatch_live_event, resync_catalog};
 
 const ERROR_STORE_READ: &str = "the subscription could not read the event log";
 const ERROR_UPDATE_ENCODE: &str = "could not encode a subscription update";
 const ERROR_OUTPUT_WINDOW_FULL: &str = "the subscription output window is full";
 const UNKNOWN_THREAD_MESSAGE: &str = "the thread was not found";
+const UNSUPPORTED_KIND_MESSAGE: &str = "the socket frame kind is not supported";
+const ERROR_FRAME_ENCODE_MESSAGE: &str = "could not encode an error frame";
 const REPLAY_COUNT_EXTRA: usize = 1;
-const SUBSCRIPTION_VEC_EXTRA: usize = 1;
+const DIRECT_FRAME_CAPACITY: usize = 16;
 
 pub(super) struct SubscribeRequest {
     pub(super) id: Option<String>,
@@ -32,78 +38,182 @@ pub(super) struct SubscribeRequest {
 pub(super) enum StreamCommand {
     Subscribe(SubscribeRequest),
     Unsubscribe { id: Option<String> },
+    UnsupportedKind { id: Option<String>, name: String },
 }
 
-struct CatalogSubscription {
-    id: String,
-    cursor: u64,
+pub(super) struct CatalogSubscription {
+    pub(super) id: String,
+    pub(super) cursor: u64,
+    pub(super) window: OutputWindow,
+    pub(super) active: bool,
 }
 
-enum SubscriptionPlan {
-    Catalog { id: String, cursor: Option<u64> },
-    UnknownThread,
+impl CatalogSubscription {
+    pub(super) fn new(id: String, cursor: u64) -> Self {
+        Self {
+            id,
+            cursor,
+            window: OutputWindow::new(),
+            active: true,
+        }
+    }
+}
+
+pub(super) struct StreamState {
+    pub(super) subscriptions: Vec<CatalogSubscription>,
+    direct: VecDeque<Envelope>,
+    next_window: usize,
+}
+
+impl StreamState {
+    pub(super) fn new() -> Self {
+        Self {
+            subscriptions: Vec::new(),
+            direct: VecDeque::new(),
+            next_window: 0,
+        }
+    }
+
+    pub(super) fn can_accept_control(&self) -> bool {
+        self.direct.len() < DIRECT_FRAME_CAPACITY
+    }
+
+    pub(super) fn push_direct(&mut self, frame: Envelope) {
+        self.direct.push_back(frame);
+    }
+
+    pub(super) fn prune(&mut self) {
+        self.subscriptions
+            .retain(|subscription| subscription.active || !subscription.window.is_empty());
+        if self.next_window >= self.subscriptions.len() {
+            self.next_window = 0;
+        }
+    }
+
+    pub(super) fn next_frame(&mut self) -> Option<Envelope> {
+        if let Some(frame) = self.direct.pop_front() {
+            return Some(frame);
+        }
+        let count = self.subscriptions.len();
+        for offset in 0..count {
+            let index = (self.next_window + offset) % count;
+            let Some(subscription) = self.subscriptions.get_mut(index) else {
+                continue;
+            };
+            if let Some(frame) = subscription.window.pop_front() {
+                self.next_window = index.saturating_add(1);
+                self.prune();
+                return Some(frame);
+            }
+        }
+        self.prune();
+        None
+    }
+
+    pub(super) fn remove_subscription(&mut self, id: Option<String>) {
+        self.subscriptions
+            .retain(|subscription| Some(subscription.id.as_str()) != id.as_deref());
+        self.prune();
+    }
 }
 
 pub(super) async fn run_stream_task(
     commands: CommandHandle,
     mut events: broadcast::Receiver<LiveEvent>,
     mut control: mpsc::Receiver<StreamCommand>,
-    outbound: mpsc::Sender<Envelope>,
+    mut frame_requests: mpsc::Receiver<oneshot::Sender<Envelope>>,
 ) {
-    let mut subscriptions: Vec<CatalogSubscription> = Vec::new();
+    let mut state = StreamState::new();
+    let mut pending_reply: Option<oneshot::Sender<Envelope>> = None;
     loop {
-        let (next, alive) = tokio::select! {
-            command = control.recv() => match command {
-                Some(command) => handle_control(&commands, &outbound, subscriptions, command).await,
-                None => return,
+        let (next_state, alive) = deliver_pending_frame(state, &mut pending_reply);
+        state = next_state;
+        if !alive {
+            return;
+        }
+        let can_accept_request = pending_reply.is_none();
+        let can_accept_control = state.can_accept_control();
+        let (next_state, alive) = tokio::select! {
+            request = frame_requests.recv(), if can_accept_request => match request {
+                Some(reply) => {
+                    pending_reply = Some(reply);
+                    (state, true)
+                }
+                None => (state, false),
+            },
+            command = control.recv(), if can_accept_control => match command {
+                Some(command) => handle_control(&commands, state, command).await,
+                None => (state, false),
             },
             event = events.recv() => match event {
-                Ok(live) => dispatch_live_event(&outbound, subscriptions, live).await,
+                Ok(live) => dispatch_live_event(state, live),
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     log_lagged(skipped);
-                    resync_catalog(&commands, &outbound, subscriptions).await
+                    resync_catalog(&commands, state).await
                 }
-                Err(broadcast::error::RecvError::Closed) => return,
+                Err(broadcast::error::RecvError::Closed) => (state, false),
             },
         };
-        subscriptions = next;
+        state = next_state;
         if !alive {
             return;
         }
     }
 }
 
+fn deliver_pending_frame(
+    mut state: StreamState,
+    pending_reply: &mut Option<oneshot::Sender<Envelope>>,
+) -> (StreamState, bool) {
+    let Some(reply) = pending_reply.take() else {
+        return (state, true);
+    };
+    match state.next_frame() {
+        Some(frame) => {
+            if reply.send(frame).is_err() {
+                tracing::debug!(
+                    component = COMPONENT,
+                    event = "socket_frame_reply_dropped",
+                    message = "socket writer dropped a frame request"
+                );
+                return (state, false);
+            }
+        }
+        None => *pending_reply = Some(reply),
+    }
+    (state, true)
+}
+
 async fn handle_control(
     commands: &CommandHandle,
-    outbound: &mpsc::Sender<Envelope>,
-    subscriptions: Vec<CatalogSubscription>,
+    mut state: StreamState,
     command: StreamCommand,
-) -> (Vec<CatalogSubscription>, bool) {
+) -> (StreamState, bool) {
+    state.prune();
     match command {
-        StreamCommand::Subscribe(request) => {
-            handle_subscribe(commands, outbound, subscriptions, request).await
-        }
+        StreamCommand::Subscribe(request) => handle_subscribe(commands, state, request).await,
         StreamCommand::Unsubscribe { id } => {
-            let next = subscriptions
-                .into_iter()
-                .filter(|subscription| Some(subscription.id.as_str()) != id.as_deref())
-                .collect();
-            (next, true)
+            state.remove_subscription(id);
+            (state, true)
+        }
+        StreamCommand::UnsupportedKind { id, name } => {
+            let payload = ErrorPayload::new(ErrorTag::InvalidRequest, UNSUPPORTED_KIND_MESSAGE);
+            let alive = queue_error(&mut state, id, &name, payload);
+            (state, alive)
         }
     }
 }
 
 async fn handle_subscribe(
     commands: &CommandHandle,
-    outbound: &mpsc::Sender<Envelope>,
-    subscriptions: Vec<CatalogSubscription>,
+    mut state: StreamState,
     request: SubscribeRequest,
-) -> (Vec<CatalogSubscription>, bool) {
-    let plan = match plan_subscription(&request, &subscriptions) {
+) -> (StreamState, bool) {
+    let plan = match plan_subscription(&request, &state.subscriptions) {
         Ok(plan) => plan,
         Err(payload) => {
-            let alive = send_error_to(outbound, request.id, &request.name, payload).await;
-            return (subscriptions, alive);
+            let alive = queue_error(&mut state, request.id, &request.name, payload);
+            return (state, alive);
         }
     };
     match plan {
@@ -113,13 +223,18 @@ async fn handle_subscribe(
                 UNKNOWN_THREAD_MESSAGE,
                 REASON_UNKNOWN_THREAD,
             );
-            let alive = send_error_to(outbound, request.id, &request.name, payload).await;
-            (subscriptions, alive)
+            let alive = queue_error(&mut state, request.id, &request.name, payload);
+            (state, alive)
         }
         SubscriptionPlan::Catalog { id, cursor } => {
-            subscribe_catalog(commands, outbound, subscriptions, id, cursor).await
+            subscribe_catalog(commands, state, id, cursor).await
         }
     }
+}
+
+enum SubscriptionPlan {
+    Catalog { id: String, cursor: Option<u64> },
+    UnknownThread,
 }
 
 fn plan_subscription(
@@ -205,18 +320,47 @@ fn log_lagged(skipped: u64) {
     live::log_lagged(skipped);
 }
 
+pub(super) fn error_frame(
+    id: Option<String>,
+    name: &str,
+    payload: &ErrorPayload,
+) -> Option<Envelope> {
+    let frame = frames::error_frame(id, name, payload);
+    if frame.is_none() {
+        tracing::error!(
+            component = COMPONENT,
+            event = "socket_error_encode_failed",
+            error_tag = "internal-error",
+            message = ERROR_FRAME_ENCODE_MESSAGE
+        );
+    }
+    frame
+}
+
+pub(super) fn queue_error(
+    state: &mut StreamState,
+    id: Option<String>,
+    name: &str,
+    payload: ErrorPayload,
+) -> bool {
+    let Some(frame) = error_frame(id, name, &payload) else {
+        return false;
+    };
+    state.push_direct(frame);
+    true
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::frames::SOCKET_OUTBOUND_CAPACITY;
-    use super::CatalogSubscription;
-    use super::catalog::{ReplayError, build_catalog_replay};
+    use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
+    use super::catalog::{ReplayError, build_catalog_replay, cursor_only_update_envelope};
     use super::live::{dispatch_live_event, resync_with_cursor};
+    use super::{CatalogSubscription, StreamState};
     use crate::command_task::LiveEvent;
     use raktar_messages::{Event, Value};
     use raktar_store::StoredEvent;
     use raktar_wire::{CATALOG_REPLAY_MAX_BYTES, EnvelopeKind};
     use serde_json::json;
-    use tokio::sync::mpsc;
 
     const NON_CATALOG_STREAM: &str = "environment:test";
     const CATALOG_STREAM: &str = "thread:test";
@@ -257,6 +401,19 @@ mod tests {
         }
     }
 
+    fn full_subscription(id: &str) -> CatalogSubscription {
+        let mut subscription = CatalogSubscription::new(id.to_string(), 0);
+        let limit = u64::try_from(SUBSCRIPTION_WINDOW_MAX_ITEMS).expect("limit");
+        for cursor in 1..=limit {
+            let frame = cursor_only_update_envelope(id, cursor).expect("frame");
+            assert!(!matches!(
+                subscription.window.push(frame),
+                WindowPush::Overflow
+            ));
+        }
+        subscription
+    }
+
     #[test]
     fn non_catalog_event_replays_as_a_cursor_only_update() {
         let events = [stored(4, NON_CATALOG_STREAM, NON_CATALOG_TYPE.to_string())];
@@ -282,76 +439,69 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn resync_after_lag_uses_latest_cursor_without_duplicate_update() {
-        let (outbound, mut frames) = mpsc::channel(4);
-        let subscriptions = vec![CatalogSubscription {
-            id: "sub".to_string(),
-            cursor: 2,
-        }];
-        let (subscriptions, alive) = resync_with_cursor(&outbound, subscriptions, 5).await;
+    #[test]
+    fn resync_after_lag_uses_latest_cursor_without_duplicate_update() {
+        let mut state = StreamState::new();
+        state.subscriptions = vec![CatalogSubscription::new("sub".to_string(), 2)];
+        let (mut state, alive) = resync_with_cursor(state, 5);
         assert!(alive);
-        let snapshot = frames.recv().await.expect("snapshot frame");
+        let snapshot = state.next_frame().expect("snapshot frame");
         assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
         assert_eq!(
             snapshot.payload,
             json!({"cursor": 5, "projects": [], "threads": [], "retired_threads": []})
         );
-        assert_eq!(subscriptions[0].cursor, 5);
+        assert_eq!(state.subscriptions[0].cursor, 5);
 
-        let (subscriptions, alive) =
-            dispatch_live_event(&outbound, subscriptions, catalog_live(5)).await;
+        let (mut state, alive) = dispatch_live_event(state, catalog_live(5));
         assert!(alive);
-        assert!(matches!(
-            frames.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
-        ));
-        assert_eq!(subscriptions[0].cursor, 5);
+        assert!(state.next_frame().is_none());
+        assert_eq!(state.subscriptions[0].cursor, 5);
 
-        let (_, alive) = dispatch_live_event(&outbound, subscriptions, catalog_live(6)).await;
+        let (mut state, alive) = dispatch_live_event(state, catalog_live(6));
         assert!(alive);
-        let update = frames.recv().await.expect("update frame");
+        let update = state.next_frame().expect("update frame");
         assert_eq!(update.kind, EnvelopeKind::Update);
         assert_eq!(update.payload["cursor"], 6);
     }
 
-    #[tokio::test]
-    async fn b1_commit_more_events_than_window_keeps_a_healthy_subscription() {
-        let events = SOCKET_OUTBOUND_CAPACITY + 1;
-        let (outbound, mut receiver) = mpsc::channel(SOCKET_OUTBOUND_CAPACITY);
-        let reader = tokio::spawn(async move {
-            let mut frames = Vec::new();
-            while let Some(frame) = receiver.recv().await {
-                frames.push(frame);
-            }
-            frames
-        });
-        let mut subscriptions = vec![CatalogSubscription {
-            id: "sub".to_string(),
-            cursor: 0,
-        }];
-        for sequence in 1..=events {
-            let live = catalog_live(i64::try_from(sequence).expect("sequence"));
-            let (next, alive) = dispatch_live_event(&outbound, subscriptions, live).await;
-            subscriptions = next;
-            assert!(alive);
-            assert_eq!(
-                subscriptions.len(),
-                1,
-                "healthy subscription failed at event {sequence}"
-            );
-        }
-        drop(outbound);
-        let frames = reader.await.expect("reader task");
-        assert_eq!(frames.len(), events);
-        assert!(
-            frames
-                .iter()
-                .all(|frame| frame.kind == EnvelopeKind::Update)
-        );
+    #[test]
+    fn b7_e16_overflow_fails_only_the_full_subscription_and_keeps_the_other() {
+        let mut state = StreamState::new();
+        state.subscriptions = vec![
+            full_subscription("full"),
+            CatalogSubscription::new("healthy".to_string(), 0),
+        ];
+        let (mut state, alive) = dispatch_live_event(state, catalog_live(1_001));
+        assert!(alive);
+        let frames: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
+        assert!(frames.iter().any(|frame| {
+            frame.id.as_deref() == Some("healthy")
+                && frame.kind == EnvelopeKind::Update
+                && frame.payload["cursor"] == 1_001
+        }));
+        assert!(!frames.iter().any(|frame| {
+            frame.id.as_deref() == Some("full")
+                && frame.kind == EnvelopeKind::Update
+                && frame.payload["cursor"] == 1_001
+        }));
+        let error = frames
+            .iter()
+            .find(|frame| frame.id.as_deref() == Some("full") && frame.kind == EnvelopeKind::Error)
+            .expect("full subscription error");
+        assert_eq!(error.name, "catalog");
+        assert_eq!(error.payload["tag"], "internal-error");
+        assert_eq!(error.payload["retryable"], true);
+
+        let (mut state, alive) = dispatch_live_event(state, catalog_live(1_002));
+        assert!(alive);
+        let frames: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].id.as_deref(), Some("healthy"));
+        assert_eq!(frames[0].payload["cursor"], 1_002);
         assert_eq!(
-            subscriptions[0].cursor,
-            u64::try_from(events).expect("cursor")
+            state.subscriptions.first().map(|sub| sub.id.as_str()),
+            Some("healthy")
         );
     }
 }

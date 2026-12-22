@@ -13,18 +13,18 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::super::session::{SessionAccess, SocketAccess};
 use super::super::state::HttpState;
-use super::frames::{self, SOCKET_OUTBOUND_CAPACITY, STREAM_COMMAND_CAPACITY};
+use super::frames::{self, FRAME_REQUEST_CAPACITY, STREAM_COMMAND_CAPACITY};
 use super::stream::{self, StreamCommand, SubscribeRequest};
 use crate::command_task::CommandHandle;
 use crate::logging::COMPONENT;
 
 const SESSION_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const CLOSE_FRAME_WAIT: Duration = Duration::from_millis(250);
-const UNSUPPORTED_KIND_MESSAGE: &str = "the socket frame kind is not supported";
 const BINARY_FRAME_MESSAGE: &str = "socket frames must be text";
 
 type SocketSender = SplitSink<WebSocket, Message>;
 type SocketReceiver = SplitStream<WebSocket>;
+type FrameRequests = mpsc::Sender<oneshot::Sender<Envelope>>;
 
 enum SocketEnd {
     Closed,
@@ -54,31 +54,19 @@ pub(super) async fn run_socket(
         close,
         binding: binding_guard,
     } = binding;
-    let (outbound_tx, outbound_rx) = mpsc::channel(SOCKET_OUTBOUND_CAPACITY);
     let (control_tx, control_rx) = mpsc::channel(STREAM_COMMAND_CAPACITY);
+    let (frame_tx, frame_rx) = mpsc::channel(FRAME_REQUEST_CAPACITY);
     let events = commands.subscribe();
     let stream_task = tokio::spawn(stream::run_stream_task(
-        commands,
-        events,
-        control_rx,
-        outbound_tx.clone(),
+        commands, events, control_rx, frame_rx,
     ));
     let context = ConnectionContext {
         state: &state,
         generation,
         access: &access,
     };
-    connection_loop(
-        socket,
-        &context,
-        close,
-        &control_tx,
-        &outbound_tx,
-        outbound_rx,
-    )
-    .await;
+    connection_loop(socket, &context, close, &control_tx, frame_tx).await;
     drop(control_tx);
-    drop(outbound_tx);
     drop(binding_guard);
     if stream_task.await.is_err() {
         tracing::warn!(
@@ -94,13 +82,12 @@ async fn connection_loop(
     context: &ConnectionContext<'_>,
     close: oneshot::Receiver<()>,
     control: &mpsc::Sender<StreamCommand>,
-    outbound: &mpsc::Sender<Envelope>,
-    outbound_rx: mpsc::Receiver<Envelope>,
+    frame_requests: FrameRequests,
 ) {
     let (mut sender, mut receiver) = socket.split();
     let end = tokio::select! {
-        end = read_loop(&mut receiver, context.access, control, outbound) => end,
-        _ = write_loop(&mut sender, outbound_rx) => SocketEnd::Closed,
+        end = read_loop(&mut receiver, context.access, control) => end,
+        _ = write_loop(&mut sender, frame_requests) => SocketEnd::Closed,
         _ = watch_loop(close, context.state, context.generation) => SocketEnd::Closed,
     };
     finish_socket(&mut sender, &mut receiver, end).await;
@@ -147,7 +134,6 @@ async fn read_loop(
     receiver: &mut SocketReceiver,
     access: &SessionAccess,
     control: &mpsc::Sender<StreamCommand>,
-    outbound: &mpsc::Sender<Envelope>,
 ) -> SocketEnd {
     loop {
         let Some(incoming) = receiver.next().await else {
@@ -164,19 +150,27 @@ async fn read_loop(
                 return SocketEnd::Closed;
             }
         };
-        match handle_message(message, access, control, outbound).await {
+        match handle_message(message, access, control).await {
             ReadStep::Continue => {}
             ReadStep::End(end) => return end,
         }
     }
 }
 
-async fn write_loop(sender: &mut SocketSender, mut outbound: mpsc::Receiver<Envelope>) {
-    while let Some(envelope) = outbound.recv().await {
+async fn write_loop(sender: &mut SocketSender, mut frame_requests: FrameRequests) {
+    while let Some(envelope) = request_envelope(&mut frame_requests).await {
         if !send_envelope(sender, &envelope).await {
             return;
         }
     }
+}
+
+async fn request_envelope(frame_requests: &mut FrameRequests) -> Option<Envelope> {
+    let (reply_tx, reply_rx) = oneshot::channel();
+    if frame_requests.send(reply_tx).await.is_err() {
+        return None;
+    }
+    reply_rx.await.ok()
 }
 
 async fn watch_loop(mut close: oneshot::Receiver<()>, state: &HttpState, generation: u64) {
@@ -218,10 +212,9 @@ async fn handle_message(
     message: Message,
     access: &SessionAccess,
     control: &mpsc::Sender<StreamCommand>,
-    outbound: &mpsc::Sender<Envelope>,
 ) -> ReadStep {
     match message {
-        Message::Text(text) => handle_text(text.as_str(), access, control, outbound).await,
+        Message::Text(text) => handle_text(text.as_str(), access, control).await,
         Message::Binary(bytes) => {
             let payload = if bytes.len() > MAX_SOCKET_FRAME_BYTES {
                 WireFailure::TooLarge.error_payload()
@@ -239,7 +232,6 @@ async fn handle_text(
     text: &str,
     access: &SessionAccess,
     control: &mpsc::Sender<StreamCommand>,
-    outbound: &mpsc::Sender<Envelope>,
 ) -> ReadStep {
     if text.len() > MAX_SOCKET_FRAME_BYTES {
         return ReadStep::End(SocketEnd::ProtocolError(
@@ -255,10 +247,7 @@ async fn handle_text(
     match envelope.kind {
         EnvelopeKind::Subscribe => forward_subscribe(envelope, access, control).await,
         EnvelopeKind::Unsubscribe => forward_unsubscribe(envelope, control).await,
-        _ => {
-            let payload = ErrorPayload::new(ErrorTag::InvalidRequest, UNSUPPORTED_KIND_MESSAGE);
-            send_outbound_error(outbound, envelope.id, &envelope.name, payload).await
-        }
+        _ => forward_unsupported(envelope, control).await,
     }
 }
 
@@ -273,48 +262,35 @@ async fn forward_subscribe(
         payload: envelope.payload,
         access: access.clone(),
     };
-    let sent = control
-        .send(StreamCommand::Subscribe(request))
-        .await
-        .is_ok();
-    if sent {
-        ReadStep::Continue
-    } else {
-        ReadStep::End(SocketEnd::Closed)
-    }
+    forward_control(control, StreamCommand::Subscribe(request)).await
 }
 
 async fn forward_unsubscribe(
     envelope: Envelope,
     control: &mpsc::Sender<StreamCommand>,
 ) -> ReadStep {
-    let sent = control
-        .send(StreamCommand::Unsubscribe { id: envelope.id })
-        .await
-        .is_ok();
-    if sent {
-        ReadStep::Continue
-    } else {
-        ReadStep::End(SocketEnd::Closed)
-    }
+    forward_control(control, StreamCommand::Unsubscribe { id: envelope.id }).await
 }
 
-async fn send_outbound_error(
-    outbound: &mpsc::Sender<Envelope>,
-    id: Option<String>,
-    name: &str,
-    payload: ErrorPayload,
+async fn forward_unsupported(
+    envelope: Envelope,
+    control: &mpsc::Sender<StreamCommand>,
 ) -> ReadStep {
-    let Some(frame) = frames::error_frame(id, name, &payload) else {
-        tracing::error!(
-            component = COMPONENT,
-            event = "socket_error_encode_failed",
-            error_tag = "internal-error",
-            message = "could not encode an error frame"
-        );
-        return ReadStep::End(SocketEnd::Closed);
-    };
-    if outbound.send(frame).await.is_ok() {
+    forward_control(
+        control,
+        StreamCommand::UnsupportedKind {
+            id: envelope.id,
+            name: envelope.name,
+        },
+    )
+    .await
+}
+
+async fn forward_control(
+    control: &mpsc::Sender<StreamCommand>,
+    command: StreamCommand,
+) -> ReadStep {
+    if control.send(command).await.is_ok() {
         ReadStep::Continue
     } else {
         ReadStep::End(SocketEnd::Closed)
@@ -337,13 +313,7 @@ async fn send_error_direct(
     name: &str,
     payload: ErrorPayload,
 ) -> bool {
-    let Some(frame) = frames::error_frame(id, name, &payload) else {
-        tracing::error!(
-            component = COMPONENT,
-            event = "socket_error_encode_failed",
-            error_tag = "internal-error",
-            message = "could not encode an error frame"
-        );
+    let Some(frame) = stream::error_frame(id, name, &payload) else {
         return false;
     };
     send_envelope(sender, &frame).await

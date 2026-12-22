@@ -99,7 +99,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 ### Streams and cursors
 
-- B28. Subscribe carries a unique subscription id, stream name and optional cursor. The streams are `catalog` and `thread`, and `thread` carries a thread id. Slice 2 adds the `access` stream under B132.
+- B28. Subscribe carries a unique subscription id, stream name and optional cursor. The streams are `catalog` and `thread`, and `thread` carries a thread id. Slice 2 adds the `access` stream under B132. A Slice 1 clarification adds the `environment` stream under B148.
 - B29. A snapshot comes first, then updates in ascending cursor order. Cursor equals the last event sequence in the message. The `access` stream uses a revision instead of a cursor under B132.
 - B30. Catalog snapshot has cursor, projects, active threads and retired threads. The list is present and empty in Slice 1. Updates report project or thread change or removal with location. A catalog update may have no change. When a change moves the cursor but changes no visible row field, the server may send a cursor only update in place of the row. The choice between the two forms is a build choice, and a client accepts both.
 - B31. Thread snapshot has cursor, projection, optional older_page_token and has_older_items. Thread updates carry one committed thread event.
@@ -114,7 +114,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - B38. In Network mode the server accepts calls from any client that can reach a network address of the environment. Area 01 owns the bind host.
 - B39. Call rights and scope rights do not depend on the caller address.
-- B40. Environment card, Session start, Remote session start, Session renewal and Own session read need no valid session.
+- B40. Environment card request, Session start, Remote session start, Session renewal and Own session read need no valid session.
 - B41. Every other call without a valid session gets HTTP 401 `unauthenticated`.
 
 ### Slice 2: Remote session start
@@ -226,17 +226,37 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B137. Access updates report an invitation added or removed, and an access session added, changed or removed.
 - B138. No access snapshot, update or record carries an invitation code, session token, pass, proof token or possession key.
 
-### Slice 2: Stream completion marker
+### Slice 1 clarification: Stream completion marker
 
 - B139. A client asks for a marker with `wait_for_marker` true in the subscribe payload.
 - B140. The server sends no marker without that request.
-- B141. Only the `catalog` and `thread` streams send a marker. The `access` stream sends no marker.
+- B141. Only the `catalog` and `thread` streams send a marker. The `access` and `environment` streams send no marker.
 - B142. After the snapshot, the replay or both, and before live updates, the server sends a `marker` frame.
 - B143. A catalog marker after a replay carries `cursor` equal to the verified end sequence.
 - B144. A catalog marker after a snapshot carries no `cursor`.
 - B145. A thread marker carries no `cursor`.
 - B146. A resume at the cursor with nothing to replay gets a bare marker.
 - B147. Catch up is complete at the marker.
+
+### Slice 1 clarification: Environment profile stream
+
+- B148. The environment profile stream has the stream name `environment`.
+- B149. The environment profile stream needs the scope `state-read`.
+- B150. The environment profile stream sends a snapshot first.
+- B151. The snapshot carries the environment profile of area 01.
+- B152. The snapshot carries the server settings and keyboard bindings of area 15.
+- B153. The snapshot carries the provider records of area 06.
+- B154. In Slice 2 the snapshot also carries the reported addresses of area 18.
+- B155. After the snapshot, the server sends an update when one of these parts changes.
+- B156. The update names the part and carries its new value.
+- B157. For provider records, the baseline sends all provider records, not only the changed ones.
+- B158. The form of an environment profile update is a build choice of Raktar Code.
+- B159. The environment profile stream has no cursor and no replay.
+- B160. After a reconnect, the client subscribes again and gets a fresh snapshot.
+- B161. The environment profile stream sends no completion marker.
+- B162. In the environment profile snapshot and update, a sensitive environment variable of a provider shows its name only. Its value is secret and redacted.
+- B163. In the environment profile snapshot and update, a plain environment variable of a provider keeps its visible value.
+- B164. The output window of B7 holds for the environment profile stream.
 
 ## States and transitions
 
@@ -255,7 +275,7 @@ Subscription states are Idle, Catching Up, Live and Ended. Idle to Catching Up o
 - `version`: integer, required, visible. Always 1.
 - `kind`: string, required, visible. `command`, `reply`, `error`, `subscribe`, `unsubscribe`, `snapshot`, `update` or `marker`.
 - `id`: string or null, required, visible. Request id, command id or subscription id.
-- `name`: string, required, visible. Operation or stream name. For an operation, the name is the kebab-case form of the message name in the spec. The operation name comes from the spec of the area that owns the message. A last word `command` in a message name is not part of the operation name. Examples are `create-thread`, `send-message`, `stop-thread` and `rename-thread`. This naming rule is a build choice of Raktar Code, not baseline behaviour.
+- `name`: string, required, visible. Operation or stream name. For an operation, the name is the kebab-case form of the message name in the spec. The operation name comes from the spec of the area that owns the message. A last word `command` in a message name is not part of the operation name. Examples are `create-thread`, `send-message`, `stop-thread` and `rename-thread`. This naming rule is a build choice of Raktar Code, not baseline behaviour. The four fixed routes of Slice 1 carry such a name too: `environment-card-request`, `session-start`, `connection-pass` and `history-page`. This is a build choice of Raktar Code. Three values label an error that has no operation. The value `commands` labels an error on the command route before the server reads the operation name. The value `unknown` labels an error for an unknown route. The value `socket` labels a frame error on the socket. These values are a build choice of Raktar Code.
 - `payload`: object, required, visible. Message body.
 
 ### Error payload
@@ -283,6 +303,8 @@ Subscription states are Idle, Catching Up, Live and Ended. Idle to Catching Up o
 - `text_chunk` extras: `final` boolean marks the last chunk. `updated_at` timestamp and `pair_updated_at` timestamp mark updates for the target and its paired activity item. Optional and visible.
 - History page reply: `items`, `next_cursor` and `has_older_items`. Required and visible.
 - Marker record: optional `cursor` integer. Visible. Present on a catalog marker after replay. Absent on a snapshot marker and a thread marker.
+- Environment profile snapshot: the environment profile of area 01 and, in Slice 2, reported addresses of area 18. It also carries server settings and keyboard bindings of area 15 and provider records of area 06. Required and visible. Field names belong to those areas.
+- Environment profile update: a part name and the new value of that part. Required and visible. The part is environment profile, server settings, keyboard bindings, provider records or reported addresses. The form is a build choice of Raktar Code.
 
 ### Slice 2: Remote session and access records
 
@@ -310,15 +332,15 @@ Domain record fields come from area specs. Internal storage rows never appear in
 
 Raktar Code names every envelope, stream and error field. Domain areas name command payload fields. Encoding is UTF-8 JSON with content type `application/json`.
 
-- Environment card: client to server, HTTP GET `/v1/environment/card`. Reply is status 200 with a reply envelope, early 503 with `Retry-After: 1` or an error envelope.
+- Environment card request: client to server, HTTP GET `/v1/environment/card`. Reply is status 200 with a reply envelope, early 503 with `Retry-After: 1` or an error envelope.
 - Session start: client to server, HTTP POST `/v1/session/start` with kind `command` and `startup_token`. Reply carries `session_token`, `scopes` and `expires_at`, or an error.
 - Connection pass: client to server, HTTP POST `/v1/session/pass` with `Authorization: Bearer`. Reply carries `pass` and `expires_at`, or an error.
 - Socket open: client to server, WebSocket upgrade `/v1/socket` with the `pass` query parameter. Server binds the socket or returns 401 with an error.
 - Command: client to server, HTTP POST `/v1/commands` with kind `command`, command id in `id` and operation in `name`. Reply carries the same id and name and a `cursor`, or an error.
 - History page: client to server, HTTP GET `/v1/threads/{thread_id}/history` with `cursor`. Reply carries `items`, `next_cursor` and `has_older_items`.
-- Subscribe: client to server, socket kind `subscribe`, subscription id in `id` and `catalog`, `thread` or `access` in `name`. Payload has optional `cursor`, `thread_id`, `stream_text` and `wait_for_marker`. Reply is a snapshot, update, marker or error frame.
+- Subscribe: client to server, socket kind `subscribe`, subscription id in `id` and `catalog`, `thread`, `access` or `environment` in `name`. Payload has optional `cursor`, `thread_id`, `stream_text` and `wait_for_marker`. Reply is a snapshot, update, marker or error frame.
 - Unsubscribe: client to server, socket kind `unsubscribe` with the subscription id. No reply.
-- Snapshot, update, marker and error: server to client, socket kinds `snapshot`, `update`, `marker` and `error` with subscription id and stream name. Snapshot carries a stream record. Update carries a change. Marker carries its record. Error carries the error record.
+- Snapshot, update, marker and error: server to client, socket kinds `snapshot`, `update`, `marker` and `error` with subscription id and stream name. Snapshot carries a stream record. Update carries a change. Marker carries its record. Error carries the error record. The `environment` stream uses snapshot and update frames.
 
 ### Slice 2: Remote sessions and access
 
@@ -382,7 +404,7 @@ Edges:
 - A1. (B1, B2, B3, B4, E9) Test path prefix, envelope, unknown fields and wrong version. Confirm status 426 and a closed socket.
 - A2. (B5, B6, B7, E7, E8, E16) Test large bodies, large frames, malformed JSON and a slow subscription. Confirm tags, 413, closed sockets, a stalled or failed subscription and an open socket.
 - A3. (B8, B9, B10, B11, B12, E6, E11, E12) Send HTTP commands and inspect replies. Confirm cursor, stored reply, stored rejection, queue-start repeat, conflict and domain errors.
-- A4. (B13, B14) Read the card before and after readiness. Confirm 503 with retry-after one and 200 with the card.
+- A4. (B13, B14) Send an Environment card request before and after readiness. Confirm 503 with retry-after one and 200 with the environment card.
 - A5. (B15, B16, B17, E1) Start sessions with good and bad startup tokens. Confirm one session, scopes, expiry and 401.
 - A6. (B18, B19, B23, E4) Start a second session with the first socket open. Confirm old token fails and old socket closes.
 - A7. (B20, B21, B22, E2, E3) Open two sockets with one pass. Try bad passes and tokens. Confirm lifetime, binding and 401.
@@ -393,7 +415,7 @@ Edges:
 - A12. (B34) Unsubscribe and force a stream error. Confirm no unsubscribe reply, error frame and open socket.
 - A13. (B36, E14, E15, E17, E18) Test history pages, an unknown thread event or activity item type, an empty catalog and an idle disconnect. Confirm errors, skip, cursor 0 and session life.
 - A14. (B37, E19) Open 64 live passes for one session and request one more. Confirm the last request gets `conflict` with `details.reason` of `too-many-passes` and no pass.
-- A15. (B38, B39, B40, B41, E20) Call a Network mode server from another address. Try each no-session call. Try a protected call with no session, expired token, revoked token and bad token. Confirm reachability, results and 401 replies.
+- A15. (B38, B39, B40, B41, E20) Call a Network mode server from another address. Try an Environment card request and each other no-session call. Try a protected call with no session, expired token, revoked token and bad token. Confirm reachability, results and 401 replies.
 - A16. (B42, B43, B44, B45, B46, B47, B48, B49, B50, B51, B52, B53, B54, B55, B56, B57, B58, B59, E21, E22) Check start rules. Try good and bad start inputs. Check reply fields and no session end. Check possession key binding and no session replacement. Try missing proof, empty scope list, scope intersection, no granted scope, bad code, bad proof and repeated proof. Confirm order, code spend, code preservation and replies.
 - A17. (B60, B61, B62, B63, B64, B65, B66, B67, B68, B69, B70, B71, E21) Check proof token rules. Send proofs to start, renewal, remote HTTP calls and socket opens. Check every binding, digest cases, time window and replay. Confirm missing proof replies and no plain token fallback. Check the private part of the possession key stays on the client. Call the server from a local desktop session with its Bearer token and no proof token. Check that the call works.
 - A18. (B72, B73, B74, B75, B76, B77, B78, B79, B80, B81, B82, B83, B84, E23) Check session life and renewal. Renew before and after token expiry. Check one-hour token, 30-day end, no move on use and moved end on renewal. Check old token, local desktop rule, open socket, scopes field, bad renewal and proof id use.
@@ -401,9 +423,14 @@ Edges:
 - A20. (B98, B99, B100, B101, B102, B103, B104, B105, B106, B107, B108, B109, B110, E24) Check invitation calls. Create and revoke invitations. Check payload, reply, caller scope rules, default grant and bad scope replies. Try revoke of unknown, used, revoked and expired unused invitations. Check code use and access stream removal.
 - A21. (B111, B112, B113, B114, B115, B116, B117, B118, B119, B120, B121, B122, B123, B124, B125, B126, B127, E25, E26) Check revoke rules. Revoke one session and own session. Revoke a session for each possession key case. Check revoke all others, count, sockets, stream updates and next call reason. Check the race with a remote session start.
 - A22. (B128, B129, B130, B131, B132, B133, B134, B135, B136, B137, B138) Check own session read and access stream. Read own session with and without a valid session and with bad proof. Subscribe to the access stream with invitation and session changes. Check replies, snapshot, updates, `current` and no secrets.
-- A23. (B139, B140, B141, B142, B143, B144, B145, B146, B147) Check marker rules. Subscribe to catalog and thread with and without `wait_for_marker`. Check the access stream sends no marker. Confirm order, `cursor` cases, bare resume and completion at the marker.
+- A23. (B139, B140, B141, B142, B143, B144, B145, B146, B147) Check marker rules. Subscribe to catalog and thread with and without `wait_for_marker`. Check the access and environment streams send no marker. Confirm order, `cursor` cases, bare resume and completion at the marker.
 - A24. (B30) Apply a catalog cursor only update and a normal catalog row update. Check both forms, cursor advance, no row change on cursor only and no visible row change.
 - A25. (E28) Send a well-formed socket frame with a kind the socket does not take. Confirm `invalid-request`, same id and name, one open socket and other subscriptions continuing.
+- A26. (B148, B149, B150, B151, B152, B153, B154) Check the environment stream name and scope. Subscribe to it and check the snapshot first. Check all snapshot parts and reported addresses in Slice 2.
+- A27. (B155, B156, B157, B158, B164) Check live updates. Change each part and check the part name and new value. Check provider updates carry all records. Check the update form and the output window of B7.
+- A28. (B159, B160) Check no cursor and no replay. Reconnect, subscribe again and check a fresh snapshot.
+- A29. (B161) Check the environment stream sends no completion marker.
+- A30. (B162, B163) Check sensitive and plain provider environment variables in the snapshot and update.
 
 ## Open questions
 

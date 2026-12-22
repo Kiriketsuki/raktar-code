@@ -298,6 +298,16 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - B188. On the catalog stream and the thread update channel, a client gets each update in cursor order and with no gap. Otherwise the subscription ends with the error of B175. A snapshot in the middle of a subscription never comes from a lag inside the server. The way in which the server fills a lag is a build choice. For example, it reads the lost events from the event log, from the cursor of the subscription on. It sends them as live updates, and B187 holds for them.
 
+### Slice 1 clarification: Length of an id
+
+- B189. Each id that a client sends has at most 256 characters after the trim, counted as UTF-16 code units. This holds for an id in an envelope, a path, a query and a payload. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for these ids.
+- B190. A longer id fails under E6 with `invalid-request` and changes nothing. A configured provider id and a repeat id keep the bounds of their own areas. A cursor is no id.
+
+### Slice 1 clarification: Size of a snapshot
+
+- B191. The baseline budgets the first page of a thread snapshot that the app receives at 1,048,576 bytes of encoded rows. The row budget is 75 rows when the page has no user turn. With a user turn, the row budget is 500 rows and at most 10 user turns and 150 turn starts. The server always admits the newest row, even when that row alone is larger than the byte budget. One large row can therefore make the snapshot larger than 1 MiB. The rest of the projection has no byte bound. The server sends the snapshot as one WebSocket message. When the client asks for split frames, the server splits a message over 48 KiB into text frames of 48 KiB or less. The client joins the split frames before it reads the message. The server refuses no snapshot for its size.
+- B192. In the baseline, a catalog snapshot has no bound on its number of rows. It has no bound on any field of a row or on the whole message. It holds every active project and every active thread by default. The client can ask for a trim that drops idle subagent rows and settled rows older than the 25 newest. The server sends the snapshot as one WebSocket message. When the client asks for split frames, the server splits a message over 48 KiB into text frames of 48 KiB or less. The client joins the split frames before it reads the message. The server refuses no snapshot for its size.
+
 ## States and transitions
 
 Local desktop session states are Active, Replaced and Expired. Active works. Replaced and Expired revoke the session. New to Active on a successful start. Active to Replaced on a new session. Active to Expired at expiry. Replaced or Expired ends bound sockets.
@@ -482,6 +492,8 @@ Edges:
 - A37. (B185, B186) Resume the catalog with a gap of exactly 1,000 events, with a client that reads nothing at first. Commit two updates of a thread that has an older row in the replay. Check that the subscription stays open. Let the client read. Check the older row in the replay, then the marker, and then the newest row one time. Check that the cursor never goes back.
 - A38. (B187) Hold the first frames of a catalog subscription and commit updates of 1,001 different threads. Check that the subscription ends with tag `internal-error` and reason `window-full`. Check that the socket and the other subscriptions stay open. Let the client subscribe again with its last cursor. Check that it gets a fresh snapshot, because the gap is over the bound of B35. Do the same on the thread update channel with 1,001 events that replace no other one.
 - A39. (B188) Use a test feed that drops events when the sending task falls behind. Do this for the catalog and for a thread. Check that the client gets each update in cursor order, with no gap, no copy and no snapshot. Repeat it with more lost events than the window takes. Check the reason `window-full`.
+- A40. (B189, B190) Send a command id, a thread id, a project id, a message id, a run id and a request id. Use 256 characters and then 257 characters for each. Check that the bound itself passes this check. Check that each longer id gets `invalid-request` and changes nothing. Do the same with the thread id of a subscribe.
+- A41. (B191, B192) Use a thread with one row larger than the page budget and a catalog with many rows. Check the limits of B191 and the absent row limit of B192. Check that split frames have 48 KiB or less.
 
 ## Open questions
 
@@ -489,3 +501,4 @@ Edges:
 - Q2. Should the catalog snapshot include retired threads? Area 09 waits for the retired thread section. Owner lane: spec lane for area 09. Blocking requirement: B30. Current default: an empty list. Status: open.
 - Q3. Should the local desktop session use the 30 day lifetime? Owner lane: Owner. Blocking requirement: B18. Current default: 30 days. Status: answered.
 - Q4. Should the replay bounds keep these values? Owner lane: build. Blocking requirement: B35. Current default: 1,000 events and 8 MiB for catalog, 128 events and 1 MiB for thread. Status: open.
+- Q5. How does a catalog snapshot above 8 MiB reach the client? Owner lane: Owner. Blocking requirements: B5 and B184. Current default: the server splits it into several frames, and the client shows it after the last one. Status: open.

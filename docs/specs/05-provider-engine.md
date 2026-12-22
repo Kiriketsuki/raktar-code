@@ -306,13 +306,15 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 
 - B152. The table of input limits in Data gives the bounds of this area that no other rule states. A length counts UTF-16 code units.
 - B153. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
-- B154. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. For a message of the agent, B112 still bounds the line. It does not bound a line that the tool helper reads.
+- B154. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. For a message of the agent, B112 still bounds the line. B161 bounds a line that the tool helper reads.
 - B155. Where the table says cut, the server keeps the part within the bound and drops the rest. How a cut treats a character of two code units at its edge is a build choice.
 - B156. A tool call whose changed paths count as unknown is never approved by a folder check under Accept edits.
 - B157. The server waits for the prompt reply with no time limit, as the baseline does for a general agent. A reply, a stop, an agent exit or a failed connection ends the wait.
 - B158. The tool helper waits for the answer of the tool endpoint with no time limit, as in the baseline. An answer or a failed request ends the wait.
-- B159. A stored configured provider value outside its bound has its result at the next start. For the id, driver, display name or accent color, the server rejects the whole settings file, uses default settings and keeps the file. A bad driver configuration makes the provider unavailable with an error that names the invalid configuration.
+- B159. A stored configured provider value outside its bound has its result at the next start. For the id, driver, display name or accent color, the server rejects the whole settings file, uses default settings and keeps the file. A bad driver configuration makes the provider unavailable with an error that names the invalid configuration. `15-settings-and-preferences.md` B160 names these settings.
 - B160. A content block of an agent message or of a tool call that is not plain text shows as text. A resource that holds text shows its text. A resource link shows its title or name, its description and its address. Any other block shows its kind and the details that it has, such as its media type.
+- B161. One input line of the tool helper has at most 16 MiB, which is 16,777,216 bytes without the line end. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for this line.
+- B162. The tool helper reads a longer line to its end and keeps none of it. It answers with the parse error of B70 and goes on with the next line. This is a rule of Raktar Code too.
 
 ## States and transitions
 
@@ -413,7 +415,7 @@ The entry is visible to the agent only. It is not a client field.
 | Plan update: markdown text, file address and number of steps | Agent | None | No refusal. |
 | Plan update: step text | Agent | Trimmed at both ends. No maximum length. | A blank step gets a numbered text. |
 | Tool call changed paths | Agent | At most 256 paths. More paths, or any part the server cannot read, count as unknown. | The server counts the changed paths as unknown. |
-| Tool helper: standard input line | Agent | None | The helper answers a malformed line with the parse error of B70. |
+| Tool helper: standard input line | Agent | 16 MiB (16,777,216 bytes) without the line end. | The parse error of B70, as B162 states. |
 | Wait: prompt reply from the agent | Agent | None | The wait has no time limit of its own. |
 | Wait: answer of the tool endpoint to the tool helper | Tool endpoint | None | The wait has no time limit of its own. |
 
@@ -517,7 +519,8 @@ Model Context Protocol exchange:
 - A47. (B147, B148, B149, B150) On Windows, run an agent with a child process and with a second process whose parent has exited. Let the agent exit with code 0 and with code 1. Check that both processes end at once. Make the job object fail. Check that the agent starts and works, and that both processes stay after its exit. Check that an orderly close still ends the process tree. Check that no log line and no notice appears.
 - A48. (B152, B153, B155, B156, B159, B160) For each row with a size, a length, a count or a character set, send two values. Send one at the bound and one a step outside it. Check that the first one passes and that the second has the result of its row. Check that nothing else changes, including after a restart for stored settings. Send an image block and a resource link with a long title. Check the short text and the cut.
 - A49. (B153, B157, B158) Let the agent stay silent on a prompt and let the tool endpoint stay silent on a helper request. Check that each wait has no time limit of its own. Check the events that end each wait.
-- A50. (B154) Send a long value that the general limits allow. Check that the server takes it. Check that the tool helper takes a line that has no limit of its own.
+- A50. (B154) Send a tool call input and a plan update text from the agent as long as `05-provider-engine.md` B112 allows. Check that the server takes them.
+- A51. (B154, B161, B162) Send the tool helper a valid request line of exactly 16,777,216 bytes. Check that the helper sends it to the tool endpoint. Send a line with one byte more. Check the parse error with a null id. Check that the next request works and that the helper kept none of the long line.
 
 ## Open questions
 

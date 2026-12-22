@@ -191,7 +191,7 @@ This area names provider record, check request and settings fields. Transport, s
 - E8. A saved provider record is missing or unreadable at server start. The record starts in Checking and a new check runs.
 - E9. A periodic detection check fails for a ready agent. The server keeps the record and repeats the check after 30 seconds. A second failure shows the error.
 - E10. The environment has no network access. The ready check needs no network and gives the same result.
-- E11. A stored local agent setting is outside its bound at the next start. The server rejects the whole settings file, uses default settings and keeps the file. It logs a warning.
+- E11. A stored local agent setting is outside its bound at the next start. The server rejects the whole settings file, uses default settings and keeps the file. It logs a warning. `15-settings-and-preferences.md` B160 names these settings.
 
 ## Acceptance criteria
 

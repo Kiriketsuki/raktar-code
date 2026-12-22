@@ -60,7 +60,7 @@ Waiting for later parts of this area:
 - The appearance editor, custom themes and the theme library beyond the three appearance modes wait for a later part of this area.
 - Typography waits for a later part of this area.
 - Other keybinding commands, condition editing and unknown variable warnings wait for a later part of this area.
-- A control that removes an unreadable keyboard binding rule waits for a later part of this area. In the baseline a person removes it in a settings file.
+- A control that removes an unreadable keyboard binding rule waits for a later part of this area. In the baseline a person removes it from the stored keyboard binding rules.
 - The choice between chords with different keys that fit one key press waits for a later part of this area. It needs rules for keyboard layouts.
 - Confirmation preferences and quit shortcut options wait for a later part of this area. The quit action belongs to `08-desktop-shell-and-frame.md`.
 
@@ -93,6 +93,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 - Device preference. A setting kept on one client device and applied to that device.
 - Server setting. A setting kept on one environment server and shared by its clients.
+- Settings file. The stored record of the server settings of one environment. It holds the environment display name and the configured provider records with the local agent settings. The saved keyboard binding rules and the access records are not in it.
 - Appearance mode. The choice among System, Light and Dark.
 - Primary modifier. Command on macOS and Control on other operating systems.
 - Send shortcut. The setting that chooses which key combination sends a prompt.
@@ -304,6 +305,12 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B157. The server reports one keyboard binding problem for each unreadable rule. The keyboard bindings part of the environment profile stream carries the effective list and the list of problems. The reply to a save and to a reset carries both lists too.
 - B158. The server writes one warning to its log for each unreadable rule when it builds the effective list.
 - B159. When a snapshot or an update of the local environment carries a problem, the app shows a warning notice. The notice shows the message of the first problem. After a reconnect, a snapshot with the same message shows no second notice.
+
+### Slice 1 clarification: Rejected settings file
+
+- B160. When the server cannot read one value of the settings file at its start, it rejects the whole file. All settings of the file go back to their default values together. The display name is empty, and the local agent has its default settings.
+- B161. The server keeps a rejected settings file unchanged and writes a warning to its log. A later save of a server setting fails and changes nothing, so the old content stays. The app shows a save error and no startup notice.
+- B162. The form of the settings file is a build choice. A store with one record for each setting follows B160 too. One unreadable value then sends all settings of the file back to their default values.
 
 ## States and transitions
 
@@ -554,6 +561,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A42. (B151, B152, B153) Save a chord with all five modifiers and one key and check that it applies. Save a condition with and, or, not and brackets and check that it works. Save a chord with two keys and a chord with no key. Save a condition with one name inside 64 nested brackets and inside 65. Save a condition with 64 times not in a row and with 65. Check that each save succeeds. Check that the two bad chords, the 65 brackets and the 65 times not are unreadable. Check that all others are readable.
 - A43. (B157, B158, B159, E23) Hold two unreadable rules at the places 1 and 2. Check two problems in this order, with the kind `unreadable-rule` and the place. Check that each message names the action, the chord and the unreadable part. Check them in the snapshot, in an update and in the reply to a save and to a reset. Check two warnings in the log when the server builds the effective list. Check that the notice shows the message of the first problem. Reconnect with the same message and check no second notice. Check that the other bindings still work.
 - A44. (B141, B154, B155, B156) From an empty saved list, save an unreadable rule of the new thread action. Check that the saved list holds only this rule and that both default bindings of the action still apply. Save a readable rule of this action. Check the saved list. It holds both default bindings, then the unreadable rule and then the new rule. Check that the place of its problem changes from 0 to 2. Make a save and a reset that name the unreadable rule and check that it stays. Repeat the save of the unreadable rule and check a second copy at the end. Put it first in a list of 256 rules and save one more rule of an action with saved rules. Check that the unreadable rule drops and that 256 rules remain. Load a saved rule with an unknown action and check that it is unreadable. Load it in a version that knows the action and check that it applies.
+- A45. (B160, B161, B162) Save a display name and local agent settings. Change one stored value to a bad one and start again. Check all defaults, the warning in the log and the kept file. Then save one setting and check the result of B161. Do the same with a store that has one record for each setting and check the same defaults.
 
 ## Open questions
 

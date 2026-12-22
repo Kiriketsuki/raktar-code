@@ -14,8 +14,9 @@ use raktar_core::binding_rules::{
     SIDEBAR_SHOW_HIDE_DEFAULT_CHORD as SB_CHORD, SLICE_ONE_EDITABLE_ACTIONS as EDITABLE,
     STOP_WORK_ACTION as STOP, STOP_WORK_DEFAULT_CONDITION as STOP_COND,
     WORK_PANEL_SHOW_HIDE_ACTION as WORK, WORK_PANEL_SHOW_HIDE_DEFAULT_CHORD as WORK_CHORD,
-    binding_for_chord, decide, default_bindings, default_bindings_for_action, effective_bindings,
-    effective_bindings_with_actions,
+    binding_candidates_for_chord, binding_for_chord, decide, default_bindings,
+    default_bindings_for_action, effective_bindings, effective_bindings_with_actions,
+    evaluate_condition,
 };
 
 const OTHER: BindingPlatform = BindingPlatform::Other;
@@ -81,28 +82,69 @@ fn a37_last_matching_rule_and_windows_primary_control() {
     let second = rule(SB, "primary+x", None);
     let effective = effective_bindings(&[first.clone(), second.clone()]);
     assert_eq!(
-        binding_for_chord(&effective.bindings, "primary+x", OTHER),
+        binding_for_chord(&effective.bindings, "primary+x", OTHER, |_| true),
         Some(&second)
     );
     assert_eq!(
-        binding_for_chord(&[second, first.clone()], "PRIMARY+X", OTHER),
+        binding_for_chord(&[second, first.clone()], "PRIMARY+X", OTHER, |_| true),
         Some(&first)
     );
     let primary = rule(SB, "primary+n", None);
     let control = rule(WORK, "control+n", None);
     let effective = effective_bindings(&[primary.clone(), control.clone()]);
     assert_eq!(
-        binding_for_chord(&effective.bindings, "primary+n", OTHER),
+        binding_for_chord(&effective.bindings, "primary+n", OTHER, |_| true),
         Some(&control)
     );
     assert_eq!(
-        binding_for_chord(&effective.bindings, "control+n", OTHER),
+        binding_for_chord(&effective.bindings, "control+n", OTHER, |_| true),
         Some(&control)
     );
     assert_eq!(
-        binding_for_chord(&effective.bindings, "primary+n", MAC),
+        binding_for_chord(&effective.bindings, "primary+n", MAC, |_| true),
         Some(&primary)
     );
+}
+
+#[test]
+fn b150_binding_for_chord_respects_condition_and_candidates_stay_in_order() {
+    let first = rule(STOP, "primary+x", Some("alpha"));
+    let second = rule(SB, "primary+x", Some("beta"));
+    let third = rule(WORK, "primary+x", Some("gamma"));
+    let effective = [first.clone(), second.clone(), third.clone()];
+    let candidates = binding_candidates_for_chord(&effective, "primary+x", OTHER);
+    assert_eq!(candidates, vec![&first, &second, &third]);
+    let alpha = |condition: Option<&str>| {
+        condition.is_none_or(|text| evaluate_condition(text, |name| name == "alpha") == Some(true))
+    };
+    assert_eq!(
+        binding_for_chord(&effective, "primary+x", OTHER, alpha),
+        Some(&first)
+    );
+    let beta = |condition: Option<&str>| {
+        condition.is_none_or(|text| evaluate_condition(text, |name| name == "beta") == Some(true))
+    };
+    assert_eq!(
+        binding_for_chord(&effective, "primary+x", OTHER, beta),
+        Some(&second)
+    );
+    let gamma = |condition: Option<&str>| {
+        condition.is_none_or(|text| evaluate_condition(text, |name| name == "gamma") == Some(true))
+    };
+    assert_eq!(
+        binding_for_chord(&effective, "primary+x", OTHER, gamma),
+        Some(&third)
+    );
+    let none = |condition: Option<&str>| condition.is_none();
+    assert_eq!(
+        binding_for_chord(&effective, "primary+x", OTHER, none),
+        None
+    );
+    assert_eq!(
+        evaluate_condition("not (alpha and beta) or gamma", |name| name == "gamma"),
+        Some(true)
+    );
+    assert_eq!(evaluate_condition("not (alpha", |_| true), None);
 }
 
 #[test]
@@ -139,7 +181,7 @@ fn a43_unreadable_rules_problems_in_save_and_reset_replies() {
     assert!(problems[1].message.contains("primary+y"));
     assert!(problems[1].message.contains("condition"));
     let reset_default = rule(SB, "primary+b", None);
-    let decision = decide(&state, &reset_command(3, reset_default, bad_chord)).expect("reset");
+    let decision = decide(&state, &reset_command(3, reset_default, bad_chord), 4).expect("reset");
     let BindingReply::Reset { problems, .. } = &decision.reply else {
         panic!("reset reply expected");
     };

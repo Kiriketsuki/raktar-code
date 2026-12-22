@@ -57,6 +57,7 @@ fn a38_chord_limit_counts_utf16_code_units() {
     let error = decide(
         &BindingState::default(),
         &save_command(0, rule(STOP, chord_65.as_str(), None), Some(stop_default())),
+        1,
     )
     .expect_err("65 UTF-16 unit chord");
     assert_eq!(
@@ -87,6 +88,7 @@ fn a38_condition_limit_counts_utf16_code_units() {
             rule(STOP, "primary+m", Some(condition_257.as_str())),
             Some(stop_default()),
         ),
+        1,
     )
     .expect_err("257 UTF-16 unit condition");
     assert_eq!(
@@ -110,6 +112,7 @@ fn a38_trims_chord_and_condition_but_not_action() {
     let error = decide(
         &BindingState::default(),
         &save_command(1, rule(" new_thread", "primary+k", None), None),
+        1,
     )
     .expect_err("leading space action");
     assert_eq!(
@@ -121,6 +124,7 @@ fn a38_trims_chord_and_condition_but_not_action() {
     let error = decide(
         &BindingState::default(),
         &save_command(2, rule("new_thread ", "primary+k", None), None),
+        1,
     )
     .expect_err("trailing space action");
     assert!(matches!(error, Error::UnknownAction { .. }));
@@ -158,7 +162,8 @@ fn a38_refuses_blank_chord_unknown_action_and_action_case() {
         ),
     ];
     for (index, (binding, expected)) in cases.into_iter().enumerate() {
-        let error = decide(&state, &save_command(index, binding, None)).expect_err("refused save");
+        let error =
+            decide(&state, &save_command(index, binding, None), 1).expect_err("refused save");
         assert_eq!(error, expected);
     }
 }
@@ -194,6 +199,7 @@ fn a38_checks_replaced_rule_limits_and_action() {
         let error = decide(
             &BindingState::default(),
             &save_command(0, good.clone(), Some(replaced)),
+            1,
         )
         .expect_err("refused save");
         assert_eq!(error, expected);
@@ -204,7 +210,8 @@ fn a38_checks_replaced_rule_limits_and_action() {
 fn a38_length_check_runs_before_count_check() {
     let state = saved_stop_state(255);
     let overlong = rule(NT, &"a".repeat(CHORD_LIMIT + 1), Some(NTC));
-    let error = decide(&state, &save_command(0, overlong, Some(np()))).expect_err("length first");
+    let error =
+        decide(&state, &save_command(0, overlong, Some(np())), 1).expect_err("length first");
     assert_eq!(
         error,
         Error::ChordOutOfRange {
@@ -213,7 +220,7 @@ fn a38_length_check_runs_before_count_check() {
         }
     );
     let unknown = rule("unknown_action", "primary+k", Some(NTC));
-    let error = decide(&state, &save_command(1, unknown, Some(np()))).expect_err("action first");
+    let error = decide(&state, &save_command(1, unknown, Some(np())), 1).expect_err("action first");
     assert!(matches!(error, Error::UnknownAction { .. }));
 }
 
@@ -249,7 +256,7 @@ fn a42_readable_rules_and_unreadable_forms() {
     check_save_and_readability(full.clone(), true);
     let effective = effective_bindings(std::slice::from_ref(&full));
     assert_eq!(
-        binding_for_chord(&effective.bindings, chord, Platform::Other),
+        binding_for_chord(&effective.bindings, chord, Platform::Other, |_| true),
         Some(&full)
     );
     check_save_and_readability(rule(SB, "primary+n+o", None), false);
@@ -278,8 +285,10 @@ fn binding_rule_rebuild_from_event_text_equals_incremental_apply() {
     ];
     let mut state = BindingState::default();
     let mut event_texts = Vec::new();
+    let mut position = 0u64;
     for command in &commands {
-        let decision = decide(&state, command).expect("decide command");
+        position += 1;
+        let decision = decide(&state, command, position).expect("decide command");
         for event in &decision.events {
             assert!(
                 event.event_type == SAVED_EVENT || event.event_type == RESET_EVENT,
@@ -289,10 +298,13 @@ fn binding_rule_rebuild_from_event_text_equals_incremental_apply() {
             state = apply(state, event).expect("apply event");
             event_texts.push(to_text(event).expect("encode event"));
         }
+        assert_eq!(
+            decision.events.first().map(|event| event.stream_position),
+            Some(position)
+        );
     }
     let rebuilt = rebuild(&event_texts).expect("rebuild state");
     assert_eq!(rebuilt, state);
-    assert_eq!(rebuilt.environment_stream_position(), 4);
     assert!(
         rebuilt
             .saved()

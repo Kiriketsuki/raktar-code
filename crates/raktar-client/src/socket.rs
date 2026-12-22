@@ -2,8 +2,9 @@
 
 use futures::{SinkExt, StreamExt};
 use raktar_wire::{
-    ConnectionPass, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, Marker, SubscribeRequest,
-    decode_http, decode_socket, encode_socket,
+    ConnectionPass, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, Marker, SnapshotJoin,
+    SnapshotJoiner, SubscribeRequest, decode_http, decode_socket, encode_socket,
+    snapshot_part_from_payload,
 };
 use reqwest::Url;
 use tokio::net::TcpStream;
@@ -13,6 +14,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::error::ClientError;
 use crate::http::parse_base_url;
+use crate::streams::BAD_SNAPSHOT_MESSAGE;
 
 const SOCKET_PATH: &str = "/v1/socket";
 const SOCKET_SCHEME: &str = "ws";
@@ -164,21 +166,65 @@ impl Socket {
         subscription_id: &str,
     ) -> Result<CatchUp, ClientError> {
         let mut frames = Vec::new();
+        let mut joiner = SnapshotJoiner::new();
         loop {
             let envelope = self.receive().await?;
-            let matching = envelope.id.as_deref() == Some(subscription_id);
-            if matching && envelope.kind == EnvelopeKind::Marker {
+            if envelope.id.as_deref() != Some(subscription_id) {
+                frames.push(envelope);
+                continue;
+            }
+            let Some(envelope) = fold_snapshot_frame(&mut joiner, envelope)? else {
+                continue;
+            };
+            if envelope.kind == EnvelopeKind::Marker {
                 let marker: Marker = serde_json::from_value(envelope.payload)
                     .map_err(|_| ClientError::protocol("the marker record is not valid"))?;
                 return Ok(CatchUp { frames, marker });
             }
-            if matching && envelope.kind == EnvelopeKind::Error {
+            if envelope.kind == EnvelopeKind::Error {
                 let payload: ErrorPayload = serde_json::from_value(envelope.payload)
                     .map_err(|_| ClientError::protocol("the server error envelope is not valid"))?;
                 return Err(ClientError::server(payload));
             }
             frames.push(envelope);
         }
+    }
+}
+
+fn fold_snapshot_frame(
+    joiner: &mut SnapshotJoiner,
+    envelope: Envelope,
+) -> Result<Option<Envelope>, ClientError> {
+    if envelope.kind == EnvelopeKind::Snapshot {
+        return fold_snapshot_payload(joiner, envelope);
+    }
+    if joiner.is_joining() && envelope.kind != EnvelopeKind::Error {
+        return Err(ClientError::protocol(BAD_SNAPSHOT_MESSAGE));
+    }
+    Ok(Some(envelope))
+}
+
+fn fold_snapshot_payload(
+    joiner: &mut SnapshotJoiner,
+    mut envelope: Envelope,
+) -> Result<Option<Envelope>, ClientError> {
+    let part = match snapshot_part_from_payload(&envelope.payload) {
+        Ok(Some(part)) => part,
+        Ok(None) => {
+            if joiner.is_joining() {
+                return Err(ClientError::protocol(BAD_SNAPSHOT_MESSAGE));
+            }
+            return Ok(Some(envelope));
+        }
+        Err(_) => return Err(ClientError::protocol(BAD_SNAPSHOT_MESSAGE)),
+    };
+    match joiner.accept(part) {
+        Ok(SnapshotJoin::Pending) => Ok(None),
+        Ok(SnapshotJoin::Complete(payload)) => {
+            envelope.payload = payload;
+            Ok(Some(envelope))
+        }
+        Err(_) => Err(ClientError::protocol(BAD_SNAPSHOT_MESSAGE)),
     }
 }
 

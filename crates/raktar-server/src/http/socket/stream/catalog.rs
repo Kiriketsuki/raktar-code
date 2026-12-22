@@ -76,7 +76,9 @@ fn open_catalog_with_snapshot(
         None
     };
     let mut subscription = CatalogSubscription::new(id.clone(), cursor);
-    subscription.first.push(frame);
+    if subscription.first.push_snapshot(frame).is_err() {
+        return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE);
+    }
     if let Some(marker) = marker {
         subscription.first.push(marker);
     }
@@ -114,11 +116,15 @@ pub(super) fn catalog_snapshot_frame(id: &str, cursor: u64) -> Option<Envelope> 
         threads: Vec::new(),
         retired_threads: Vec::new(),
     };
+    catalog_snapshot_envelope(id, &snapshot)
+}
+
+pub(super) fn catalog_snapshot_envelope(id: &str, snapshot: &CatalogSnapshot) -> Option<Envelope> {
     let frame = frames::record_frame(
         EnvelopeKind::Snapshot,
         Some(id.to_string()),
         CATALOG_STREAM,
-        &snapshot,
+        snapshot,
     );
     if frame.is_none() {
         tracing::error!(

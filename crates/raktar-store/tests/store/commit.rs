@@ -143,13 +143,11 @@ fn a2_commit_failures_and_error_kinds() {
         store.commit(blocked).expect_err("read-only").kind(),
         ErrorKind::ReadOnly
     );
-    drop(store);
-    fs::set_permissions(&ro_path, original).expect("restore");
-    let store = Store::open(&ro_path).expect("reopen");
     assert_eq!(store.latest_sequence().expect("latest"), 1);
     assert_eq!(store.command_record("cmd-readonly").expect("record"), None);
     assert!(store.read_model_rows("threads").expect("rows").is_empty());
     drop(store);
+    fs::set_permissions(&ro_path, original).expect("restore");
     // An unopenable path returns io. A bad stored enum value returns corrupt row.
     let io_folder = TempFolder::new("a2-io");
     let missing = io_folder.path.join("absent").join("state.db");

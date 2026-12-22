@@ -1,0 +1,22 @@
+[package]
+name = "raktar-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+futures = { version = "0.3.34", default-features = false, features = ["std"] }
+raktar-wire = { path = "../raktar-wire" }
+reqwest = { version = "0.13.5", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["net", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
+
+[dev-dependencies]
+raktar-launch = { path = "../raktar-launch" }
+raktar-server = { path = "../raktar-server" }
+
+[lints]
+workspace = true

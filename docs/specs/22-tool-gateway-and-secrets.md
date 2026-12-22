@@ -31,6 +31,8 @@ Waiting after Slice 2, with the owner of each part:
 - Attachments: `16-work-panel-and-files.md` and a later part of this area.
 - Thread groups, pin, snooze, pull request fields, background tasks, child task filters and fields and title regeneration in thread results: `04-orchestration-core.md`, `09-sidebar-and-threads.md`, `13-thread-operations-and-status.md` and `20-pull-requests-and-issues.md`.
 - A thread lookup by a launch repeat id: a later part of `04-orchestration-core.md` and this area.
+- Retire thread by a tool: a later part of `04-orchestration-core.md` and this area.
+- The answer to a request by a tool: a later part of `04-orchestration-core.md` and `12-requests-and-approvals.md`.
 - Proposed plans in thread reads: `05-provider-engine.md` and `11-conversation-timeline.md`.
 - Model options, provider refresh, favorite and hidden models, legacy models and full model catalog listing: a later part of this area and `06-provider-onboarding.md`.
 
@@ -100,7 +102,7 @@ It adds these local terms:
 - B22. A request authenticates only when its secret digest matches a live record. The request acts as the thread and configured provider of that record. A credential of another environment does not authenticate.
 - B23. The idle window of a credential is 24 hours. A tool endpoint request that passes the credential check renews the live time, whatever the result of the tool. A provider turn of its thread renews it while it is live. A failed credential check does not renew it.
 - B24. The server measures idle time by the larger of elapsed wall time and elapsed monotonic time. A step back of the wall clock does not extend a live credential. Time that passes while the host sleeps counts.
-- B25. A live credential with no renewing use for more than 24 hours becomes expired. Its next tool endpoint request gets the HTTP 401 reply under B14.
+- B25. A live credential with no renewing use for 24 hours becomes expired. Its next tool endpoint request gets the HTTP 401 reply under B14.
 - B26. An expired credential stays expired. No tool endpoint request and no provider turn makes it live again. This is a rule of Raktar Code, not baseline behaviour. In the baseline a provider turn makes the expired credential live again. The next turn of its thread revokes the expired credential and issues a new one under `05-provider-engine.md`. The one exception is the case of `05-provider-engine.md` for an agent that cannot reactivate its conversation.
 - B27. A credential ends as revoked when the provider engine closes or releases its worker. It also ends when the engine revokes the credentials of its thread. It also ends when `05-provider-engine.md` replaces it at the next turn. Area 05 states the cases that keep a credential for another live worker or a worker about to start.
 - B28. A server restart discards every session tool credential. A later worker for the thread gets a new credential under `05-provider-engine.md`.
@@ -189,9 +191,9 @@ It adds these local terms:
 - B90. `begin_thread` with a nonblank first message commits the thread, message and first run together under `04-orchestration-core.md`. A first message with no nonblank text counts as no first message. Without a first message the thread is idle and has no run.
 - B91. A new thread from `begin_thread` has the mark that an agent made it under `04-orchestration-core.md`. A first message carries the mark that an agent sent it and the id of the sending thread.
 - B92. `begin_thread` returns `thread_id`, `link`, `project_id`, `provider`, `model`, `run_id` and `status`. `run_id` is null without a first message. `status` is null without a run. With a run, `status` is the run status at the reply time.
-- B93. `begin_thread`, `write_to_thread` and `halt_thread` take an optional repeat id. The server trims it with the set of B42 in `15-settings-and-preferences.md`. It must be nonblank after trim and at most 256 UTF-16 code units. `04-orchestration-core.md` owns its key, conflicts and stored results. A repeat of `begin_thread` with its repeat id names the same thread and run. A changed project fails with label `repeat-conflict` and creates nothing. Other changed fields return the first result. A repeat can add a first message to a thread created with none. The server then commits that message and starts one run. The reply names the new run.
+- B93. `begin_thread`, `write_to_thread` and `halt_thread` take an optional repeat id. The server trims it at both ends with white space. It must be nonblank after trim and at most 256 UTF-16 code units. `04-orchestration-core.md` owns its key, conflicts and stored results. Every repeat passes the caller and permission checks of `04-orchestration-core.md`. A repeat of `begin_thread` with its repeat id names the same thread and run. A changed project fails with label `repeat-conflict` and creates nothing. Other changed fields return the first result. A repeat can add a first message to a thread created with none. The server then commits that message and starts one run. The reply names the new run.
 - B94. A repeat of `begin_thread` reports the status of its run at the time of the repeat. It is not the status stored from the first call.
-- B95. `write_to_thread` sends to a thread as the Send message command from a tool caller of `04-orchestration-core.md`. It may target the own thread. The server trims white space at both ends of `text` with the character set of B42 in `15-settings-and-preferences.md`. A call with no nonblank text or text over 120,000 UTF-16 code units fails validation and changes nothing.
+- B95. `write_to_thread` sends to a thread as the Send message command from a tool caller of `04-orchestration-core.md`. It may target the own thread. The server trims white space at both ends of `text`. A call with no nonblank text or text over 120,000 UTF-16 code units fails validation and changes nothing.
 - B96. `write_to_thread` returns `thread_id`, `link`, `message_id`, `run_id`, `delivery` and `status`. `delivery` is `started`, `queued` or `steered`. `status` is the run status at the time of the reply.
 - B97. A valid `write_to_thread` to a retired thread returns it to the active list before the run starts. A pending approval request does not block the send by itself.
 - B98. `write_to_thread` with a `steer` choice needs a running provider turn on the target thread. With no running provider turn, or on a run that Stop reached, it fails with label `cannot-steer` and changes nothing. The message tells the caller to use `automatic` or `queue`.
@@ -262,7 +264,7 @@ Transitions:
 
 - A new credential starts `live` when the provider engine issues it.
 - `live` stays `live` when a passing tool request or a provider turn of its thread renews it.
-- `live` moves to `expired` after more than 24 hours with no passing tool request and no provider turn of its thread.
+- `live` moves to `expired` after 24 hours with no passing tool request and no provider turn of its thread.
 - `expired` stays `expired` on every tool request and provider turn. This is a rule of Raktar Code, not baseline behaviour.
 - `live` or `expired` moves to `revoked` when the provider engine revokes it under `05-provider-engine.md`.
 - `revoked` has no way back to `live` or `expired`.
@@ -308,7 +310,7 @@ Each tool has one display label and the same tool endpoint icon for its timeline
 
 ### Tool input fields
 
-All fields are visible. A field that breaks its declared rule fails as a protocol validation failure under E13. When the field is absent, the default applies.
+All fields are visible. A field that breaks its declared rule fails as a protocol validation failure under E13. A limit in characters uses the Length limit of `00-overview.md`. When the field is absent, the default applies.
 
 `show_projects`:
 
@@ -321,14 +323,14 @@ All fields are visible. A field that breaks its declared rule fails as a protoco
 
 `show_models`:
 
-- `search`: text, optional. Trimmed with the set of B42 in `15-settings-and-preferences.md`. Nonblank after trim. At most 200 UTF-16 code units.
+- `search`: text, optional. Trimmed at both ends with white space. Nonblank after trim. At most 200 UTF-16 code units.
 
 `show_threads`:
 
 - `project_id`: text, optional. Default is the project of the thread of the tool caller. Nonblank after trim.
 - `every_project`: boolean, optional, default false.
 - `statuses`: list of text, optional. At most 10 entries. Each entry is a thread status.
-- `title_has`: text, optional. Trimmed with the set of B42 in `15-settings-and-preferences.md`. Nonblank after trim. At most 256 UTF-16 code units.
+- `title_has`: text, optional. Trimmed at both ends with white space. Nonblank after trim. At most 256 UTF-16 code units.
 - `cursor`: integer, optional, default 0. Minimum 0.
 - `limit`: integer, optional, default 10. Minimum 1. Maximum 100. A value over 100 clamps to 100.
 
@@ -347,20 +349,20 @@ All fields are visible. A field that breaks its declared rule fails as a protoco
 `begin_thread`:
 
 - `project_id`: text, optional. Default is the project of the thread of the tool caller. Nonblank after trim.
-- `title`: text, required. Trimmed with the set of B42 in `15-settings-and-preferences.md`. Nonblank after trim. At most 512 UTF-16 code units.
+- `title`: text, required. Trimmed at both ends with white space. Nonblank after trim. At most 512 UTF-16 code units.
 - `permission_mode`: text, optional. One permission mode of area 04. Default is the mode of the thread of the tool caller.
 - `work_style`: text, optional. One work style of area 04. Default is the work style of the thread of the tool caller.
 - `provider`: text, optional. Nonblank after trim. It counts together with `model` or not at all.
 - `model`: text, optional. Nonblank after trim. It counts together with `provider` or not at all. Exact letter case counts.
 - `message`: text, optional. At most 120,000 UTF-16 code units. No nonblank text counts as no first message.
-- `repeat_id`: text, optional. Trimmed with the set of B42 in `15-settings-and-preferences.md`. Nonblank after trim. At most 256 UTF-16 code units.
+- `repeat_id`: text, optional. Trimmed at both ends with white space. Nonblank after trim. At most 256 UTF-16 code units.
 
 `write_to_thread`:
 
 - `thread_id`: text, required. Nonblank after trim.
-- `text`: text, required. Trimmed with the set of B42 in `15-settings-and-preferences.md`. Nonblank after trim. At most 120,000 UTF-16 code units.
+- `text`: text, required. Trimmed at both ends with white space. Nonblank after trim. At most 120,000 UTF-16 code units.
 - `delivery`: text, optional, default `automatic`. Values `automatic`, `queue` and `steer`.
-- `repeat_id`: text, optional. Trimmed with the set of B42 in `15-settings-and-preferences.md`. Nonblank after trim. At most 256 UTF-16 code units.
+- `repeat_id`: text, optional. Trimmed at both ends with white space. Nonblank after trim. At most 256 UTF-16 code units.
 
 `wait_on_thread`:
 
@@ -372,7 +374,7 @@ All fields are visible. A field that breaks its declared rule fails as a protoco
 
 - `thread_id`: text, required. Nonblank after trim.
 - `reason`: text, optional. At most 2,000 UTF-16 code units. The server keeps it as given.
-- `repeat_id`: text, optional. Trimmed with the set of B42 in `15-settings-and-preferences.md`. Nonblank after trim. At most 256 UTF-16 code units.
+- `repeat_id`: text, optional. Trimmed at both ends with white space. Nonblank after trim. At most 256 UTF-16 code units.
 
 ### Tool reply records
 

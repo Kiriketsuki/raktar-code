@@ -39,13 +39,15 @@ fn start_client_with_source(
     source: impl Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static,
 ) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
     let config = ConnectionConfig {
-        base_url,
+        base_url: base_url.clone(),
         startup_token_source: Box::new(source),
         keep_alive: KeepAliveTiming::default(),
         expected_environment_identity: expected.map(str::to_string),
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
-    client.set_server_ready(true).expect("set server ready");
+    client
+        .set_server_ready_at(&base_url)
+        .expect("set server ready");
     (client, updates)
 }
 
@@ -271,11 +273,11 @@ fn spawn_no_answer_server() -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<Instant>
 #[test]
 fn a48_b156_card_read_has_three_second_limit_and_next_attempt_reads_again() {
     let (base, card_rx) = spawn_card_timeout_server();
-    let (client, updates) = start_client_unready(base, None);
+    let (client, updates) = start_client_unready(base.clone(), None);
     let first = updates.recv_timeout(WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
     let started = Instant::now();
-    client.set_server_ready(true).expect("set server ready");
+    client.set_server_ready_at(&base).expect("set server ready");
     assert_eq!(card_rx.recv_timeout(WAIT).expect("first card"), 0);
     let reconnecting = recv_until(&updates, |update| {
         update.state == ConnectionState::Reconnecting
@@ -431,7 +433,9 @@ fn a49_local_identity_retry_and_app_restart() {
     });
     client.set_server_ready(false).expect("turn readiness off");
     *snapshot.lock().expect("snapshot identity") = "env-b".to_string();
-    client.set_server_ready(true).expect("turn readiness on");
+    client
+        .set_server_ready_at(&base)
+        .expect("turn readiness on");
     let failed = recv_until(&updates, |update| update.state == ConnectionState::Failed);
     assert_environment_mismatch(&failed);
     let cards = counts.cards.load(Ordering::SeqCst);
@@ -440,7 +444,9 @@ fn a49_local_identity_retry_and_app_restart() {
     let tokens = token_calls.load(Ordering::SeqCst);
     *card.lock().expect("card identity") = "env-b".to_string();
     client.set_server_ready(false).expect("turn readiness off");
-    client.set_server_ready(true).expect("turn readiness on");
+    client
+        .set_server_ready_at(&base)
+        .expect("turn readiness on");
     assert!(updates.recv_timeout(QUIET).is_err());
     assert_identity_counts(&counts, cards, sessions, sockets);
     client.retry().expect("retry from failed");

@@ -52,8 +52,7 @@ impl ConnectionLoop {
             expected_environment_identity,
         } = config;
         let startup_token_source: SharedTokenSource = Arc::from(startup_token_source);
-        let identity = expected_environment_identity.clone();
-        let kept_identity = Arc::new(std::sync::Mutex::new(expected_environment_identity));
+        let kept_identity = Arc::new(std::sync::Mutex::new(expected_environment_identity.clone()));
         Self {
             base_url,
             startup_token_source,
@@ -61,7 +60,9 @@ impl ConnectionLoop {
             http,
             updates,
             controls,
-            supervisor: Supervisor::start_with_timing(timing).with_server_ready(false),
+            supervisor: Supervisor::start_with_timing(timing)
+                .with_identity(expected_environment_identity)
+                .with_server_ready(false),
             last_update: None,
             session: None,
             socket: None,
@@ -71,7 +72,6 @@ impl ConnectionLoop {
             signal,
             alive: true,
             server_ready: false,
-            identity,
         }
     }
 
@@ -109,8 +109,7 @@ impl ConnectionLoop {
 
     fn publish(&mut self) {
         self.publish_signal();
-        let mut update = self.supervisor.update();
-        update.identity = self.identity.clone();
+        let update = self.supervisor.update();
         if self.last_update.as_ref() == Some(&update) {
             return;
         }
@@ -321,15 +320,13 @@ impl ConnectionLoop {
     }
 
     fn refresh_identity(&mut self) {
-        match self.kept_identity.lock() {
-            Ok(kept) => {
-                if let Some(identity) = kept.clone() {
-                    self.identity = Some(identity);
-                }
-            }
-            Err(_) => {
-                // The attempt reports a poisoned lock as its own error. Keep the last identity.
-            }
+        let identity = match self.kept_identity.lock() {
+            Ok(kept) => kept.clone(),
+            // The attempt reports a poisoned lock as its own error. Keep the last identity.
+            Err(_) => None,
+        };
+        if let Some(identity) = identity {
+            self.supervisor = self.supervisor.clone().with_identity(Some(identity));
         }
     }
 

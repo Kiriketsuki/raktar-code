@@ -86,7 +86,6 @@ struct ConnectionLoop {
     signal: watch::Sender<ConnectionSignal>,
     alive: bool,
     server_ready: bool,
-    identity: Option<String>,
 }
 
 impl ConnectionClient {
@@ -127,10 +126,13 @@ impl ConnectionClient {
             .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
     }
 
-    /// Set whether the local server holds the readiness report of its process.
+    /// Turn server readiness off. Use set_server_ready_at for a ready report.
     pub fn set_server_ready(&self, ready: bool) -> Result<(), ClientError> {
+        if ready {
+            return Ok(());
+        }
         self.controls
-            .send(ClientControl::ServerReady(ready))
+            .send(ClientControl::ServerReady(false))
             .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
     }
 

@@ -67,7 +67,6 @@ async fn blocked_connection(
         signal: signal_tx,
         alive: true,
         server_ready: true,
-        identity: None,
     };
     (connection, update_rx, server)
 }

@@ -222,13 +222,15 @@ fn start_client(
     keep_alive: KeepAliveTiming,
 ) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
     let config = ConnectionConfig {
-        base_url,
+        base_url: base_url.clone(),
         startup_token_source: Box::new(|| Ok(StartupToken::new("startup-token"))),
         keep_alive,
         expected_environment_identity: None,
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
-    client.set_server_ready(true).expect("set server ready");
+    client
+        .set_server_ready_at(&base_url)
+        .expect("set server ready");
     (client, updates)
 }
 

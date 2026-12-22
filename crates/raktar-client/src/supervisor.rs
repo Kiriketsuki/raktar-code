@@ -85,6 +85,7 @@ pub struct Supervisor {
     retry_delay: Option<Duration>,
     server_ready: bool,
     reported_once: bool,
+    identity: Option<String>,
 }
 
 impl Supervisor {
@@ -109,6 +110,7 @@ impl Supervisor {
             retry_delay: None,
             server_ready: true,
             reported_once: false,
+            identity: None,
         }
     }
 
@@ -121,8 +123,13 @@ impl Supervisor {
             state: self.state,
             failure: self.failure.clone(),
             retry_delay: self.retry_delay,
-            identity: None,
+            identity: self.identity.clone(),
         }
+    }
+
+    pub fn with_identity(mut self, identity: Option<String>) -> Self {
+        self.identity = identity;
+        self
     }
 
     pub fn with_server_ready(mut self, ready: bool) -> Self {
@@ -437,6 +444,7 @@ impl Supervisor {
             retry_delay: Some(delay),
             server_ready: self.server_ready,
             reported_once: self.reported_once,
+            identity: self.identity,
         }
     }
 }
@@ -497,6 +505,19 @@ mod tests {
         assert_eq!(connected.state(), ConnectionState::Connected);
         assert_eq!(connected.failure, None);
         assert_eq!(connected.next_deadline(), Some(t0 + PING_AFTER_SILENCE));
+    }
+
+    #[test]
+    fn b161_supervisor_keeps_the_held_identity_in_updates_and_transitions() {
+        let t0 = Instant::now();
+        let supervisor = Supervisor::start().with_identity(Some("env-a".to_string()));
+        assert_eq!(supervisor.update().identity.as_deref(), Some("env-a"));
+        let (waiting, _) = supervisor.on_attempt_failed(t0, temp_error(), 0);
+        assert_eq!(waiting.update().identity.as_deref(), Some("env-a"));
+        assert_eq!(
+            waiting.on_connected(t0).update().identity.as_deref(),
+            Some("env-a")
+        );
     }
 
     #[test]

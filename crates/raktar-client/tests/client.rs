@@ -399,13 +399,15 @@ where
     F: Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static,
 {
     let config = ConnectionConfig {
-        base_url,
+        base_url: base_url.clone(),
         startup_token_source: Box::new(startup_token_source),
         keep_alive: KeepAliveTiming::default(),
         expected_environment_identity: None,
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
-    client.set_server_ready(true).expect("set server ready");
+    client
+        .set_server_ready_at(&base_url)
+        .expect("set server ready");
     (client, updates)
 }
 
@@ -803,13 +805,15 @@ fn http_calls_work_against_the_real_server_on_loopback() {
 fn connection_client_fails_without_backoff_on_a_real_authentication_failure() {
     let (_server, base_url, _startup_token) = start_server("blocking");
     let config = ConnectionConfig {
-        base_url,
+        base_url: base_url.clone(),
         startup_token_source: Box::new(|| Ok(StartupToken::new("wrong-token"))),
         keep_alive: KeepAliveTiming::default(),
         expected_environment_identity: None,
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
-    client.set_server_ready(true).expect("set server ready");
+    client
+        .set_server_ready_at(&base_url)
+        .expect("set server ready");
     let first = updates.recv_timeout(WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
     let failed = recv_state(&updates, ConnectionState::Failed);

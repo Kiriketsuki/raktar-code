@@ -161,6 +161,8 @@ Out of scope for now:
 - Workflow. Named steps with phases, agents and hooks.
 - Tool. Action exposed to an agent or outside client.
 - Tool endpoint. Outside tool protocol surface on an environment.
+- Tool access level. What a tool may do: read, or change.
+- Session tool credential. The secret that lets one agent thread call the tool endpoint.
 - Outside tool client. Client that calls the tool endpoint.
 - Tool caller. An agent thread that calls a tool of the tool endpoint.
 - Repeat id. The id that a tool caller can send with a call, so that a second try returns the first result.

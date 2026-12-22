@@ -1,6 +1,7 @@
 //! ACP connection over caller-supplied byte streams and session start calls.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -9,19 +10,23 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     ClientCapabilities, DeleteSessionRequest, FileSystemCapabilities, Implementation,
     InitializeRequest, InitializeResponse, LoadSessionRequest, NewSessionRequest,
-    ResumeSessionRequest, SessionId,
+    ResumeSessionRequest, SessionConfigOption, SessionId, SessionModeState, SessionNotification,
 };
 use agent_client_protocol::{
-    Agent, ByteStreams, Client, Error as SdkError, ErrorCode, JsonRpcRequest, v1,
+    Agent, ByteStreams, Client, ConnectTo, Error as SdkError, ErrorCode, JsonRpcRequest,
 };
 use futures::channel::oneshot;
+use futures::future::Either;
 use futures::io::{AsyncRead, AsyncWrite};
 
 use crate::capabilities::{AgentSupport, CapabilityReport};
 use crate::error::{AcpError, from_protocol_error};
-use crate::models::{ModelList, read_models};
+use crate::state::SharedState;
 use crate::timeout::{WaitError, run_with_timeout};
-use crate::{INITIALIZE_TIMEOUT, SESSION_DELETE_TIMEOUT};
+use crate::{
+    CANCELLED_STOP_WAIT, INITIALIZE_TIMEOUT, SESSION_DELETE_TIMEOUT, SESSION_LOAD_TIMEOUT,
+    SESSION_NEW_TIMEOUT, SESSION_RESUME_TIMEOUT, STOP_CONFIRMATION_TIMEOUT,
+};
 
 const CLIENT_NAME: &str = "raktar-code";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -31,14 +36,24 @@ const CONNECTION_THREAD_NAME: &str = "raktar-acp-connection";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AcpOptions {
     pub initialize_timeout: Duration,
+    pub new_session_timeout: Duration,
+    pub load_session_timeout: Duration,
+    pub resume_session_timeout: Duration,
     pub delete_timeout: Duration,
+    pub stop_confirmation_timeout: Duration,
+    pub cancelled_stop_wait: Duration,
 }
 
 impl Default for AcpOptions {
     fn default() -> Self {
         Self {
             initialize_timeout: INITIALIZE_TIMEOUT,
+            new_session_timeout: SESSION_NEW_TIMEOUT,
+            load_session_timeout: SESSION_LOAD_TIMEOUT,
+            resume_session_timeout: SESSION_RESUME_TIMEOUT,
             delete_timeout: SESSION_DELETE_TIMEOUT,
+            stop_confirmation_timeout: STOP_CONFIRMATION_TIMEOUT,
+            cancelled_stop_wait: CANCELLED_STOP_WAIT,
         }
     }
 }
@@ -58,20 +73,16 @@ pub struct InitializeOutcome {
     pub capabilities: CapabilityReport,
 }
 
-/// Values returned when a session opens or reactivates.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionStart {
-    pub native_conversation_id: String,
-    pub models: ModelList,
-    pub capabilities: CapabilityReport,
-}
-
 /// One ACP connection driven on a background thread.
 pub struct AcpConnection {
-    cx: ConnectionTo<Agent>,
-    options: AcpOptions,
-    support: Option<AgentSupport>,
-    auth_methods: Vec<String>,
+    pub(crate) cx: ConnectionTo<Agent>,
+    pub(crate) options: AcpOptions,
+    pub(crate) support: Option<AgentSupport>,
+    pub(crate) auth_methods: Vec<String>,
+    pub(crate) shared: Arc<SharedState>,
+    pub(crate) session_id: Option<SessionId>,
+    pub(crate) turn: Option<crate::turn::TurnRuntime>,
+    pub(crate) next_item: u64,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<Result<(), SdkError>>>,
 }
@@ -83,14 +94,25 @@ impl AcpConnection {
         W: AsyncWrite + Send + 'static,
         R: AsyncRead + Send + 'static,
     {
+        Self::open_transport(ByteStreams::new(outgoing, incoming), options).await
+    }
+
+    /// Connect the driver to any ACP client transport.
+    pub async fn open_transport<T>(transport: T, options: AcpOptions) -> Result<Self, AcpError>
+    where
+        T: ConnectTo<Client> + 'static,
+    {
+        let shared = SharedState::new();
+        let handler_state = Arc::clone(&shared);
         let (ready_tx, ready_rx) = oneshot::channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        // Name the driver thread so a thread dump names the blocked driver.
         let thread = thread::Builder::new()
             .name(CONNECTION_THREAD_NAME.to_owned())
             .spawn(move || {
                 futures::executor::block_on(run_connection(
-                    outgoing,
-                    incoming,
+                    transport,
+                    handler_state,
                     ready_tx,
                     shutdown_rx,
                 ))
@@ -102,6 +124,10 @@ impl AcpConnection {
                 options,
                 support: None,
                 auth_methods: Vec::new(),
+                shared,
+                session_id: None,
+                turn: None,
+                next_item: 1,
                 shutdown: Some(shutdown_tx),
                 thread: Some(thread),
             }),
@@ -139,21 +165,24 @@ impl AcpConnection {
     }
 
     /// Open a new conversation with ACP session/new.
-    pub async fn open_session(&mut self, folder: &Path) -> Result<SessionStart, AcpError> {
+    pub async fn open_session(&mut self, folder: &Path) -> Result<crate::SessionStart, AcpError> {
         let support = self.support.ok_or(AcpError::NotInitialized)?;
         validate_folder(folder)?;
-        let request = NewSessionRequest::new(folder);
-        let response = self.request(request).await?;
-        let native_id = validated_session_id(&response.session_id)?;
-        let models = read_models(response.config_options.as_deref());
-        let capabilities = CapabilityReport::base()
-            .with_agent(support)
-            .with_session(models.offers_model_choice);
-        Ok(SessionStart {
-            native_conversation_id: native_id,
-            models: models.models,
-            capabilities,
-        })
+        self.shared.begin_new_session();
+        let response = self
+            .request_with_timeout(
+                NewSessionRequest::new(folder),
+                self.options.new_session_timeout,
+                AcpError::SessionNewTimeout,
+            )
+            .await?;
+        let session_id = response.session_id.clone();
+        let native_id = validated_session_id(&session_id)?;
+        self.session_id = Some(session_id);
+        self.shared.set_session_id(native_id.clone());
+        self.shared
+            .apply_response(response.modes.as_ref(), response.config_options.as_deref());
+        Ok(self.session_start(native_id, support))
     }
 
     /// Reactivate a conversation with session/load or session/resume.
@@ -161,28 +190,29 @@ impl AcpConnection {
         &mut self,
         native_id: &str,
         folder: &Path,
-    ) -> Result<SessionStart, AcpError> {
+    ) -> Result<crate::SessionStart, AcpError> {
         let support = self.support.ok_or(AcpError::NotInitialized)?;
         validate_folder(folder)?;
         validate_native_id(native_id)?;
-        let config_options = if support.load_session {
-            let request = LoadSessionRequest::new(native_id.to_owned(), folder);
-            self.request(request).await?.config_options
-        } else if support.resume {
-            let request = ResumeSessionRequest::new(native_id.to_owned(), folder);
-            self.request(request).await?.config_options
-        } else {
+        if !support.load_session && !support.resume {
             return Err(AcpError::ReactivationUnsupported);
-        };
-        let models = read_models(config_options.as_deref());
-        let capabilities = CapabilityReport::base()
-            .with_agent(support)
-            .with_session(models.offers_model_choice);
-        Ok(SessionStart {
-            native_conversation_id: native_id.to_owned(),
-            models: models.models,
-            capabilities,
-        })
+        }
+        self.session_id = Some(SessionId::new(native_id.to_owned()));
+        self.shared.begin_loading(native_id.to_owned());
+        let result = self.restore_session(native_id, folder, support).await;
+        self.shared.end_loading();
+        match result {
+            Ok((modes, config_options)) => {
+                self.shared
+                    .apply_load_response(modes.as_ref(), config_options.as_deref());
+                Ok(self.session_start(native_id.to_owned(), support))
+            }
+            Err(error) => {
+                self.shared.clear_session();
+                self.session_id = None;
+                Err(error)
+            }
+        }
     }
 
     /// Delete a session with session/delete when the agent advertises it.
@@ -204,15 +234,63 @@ impl AcpConnection {
     }
 
     /// Close the connection and wait for its driver thread to end.
+    ///
+    /// This joins the driver thread and blocks the caller.
+    /// Call it outside async worker threads.
     pub fn close(mut self) -> Result<(), AcpError> {
         self.signal_shutdown();
-        let Some(thread) = self.thread.take() else {
-            return Ok(());
-        };
-        match thread.join() {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(from_protocol_error(&error, &[])),
-            Err(_) => Err(AcpError::Internal),
+        match self.thread.take() {
+            Some(thread) => match thread.join() {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(from_protocol_error(&error, &[])),
+                Err(_) => Err(AcpError::Internal),
+            },
+            None => Ok(()),
+        }
+    }
+
+    async fn restore_session(
+        &self,
+        native_id: &str,
+        folder: &Path,
+        support: AgentSupport,
+    ) -> Result<(Option<SessionModeState>, Option<Vec<SessionConfigOption>>), AcpError> {
+        if support.load_session {
+            let request = LoadSessionRequest::new(native_id.to_owned(), folder);
+            let response = self
+                .request_with_timeout(
+                    request,
+                    self.options.load_session_timeout,
+                    AcpError::SessionLoadTimeout,
+                )
+                .await?;
+            return Ok((response.modes, response.config_options));
+        }
+        if support.resume {
+            let request = ResumeSessionRequest::new(native_id.to_owned(), folder);
+            let response = self
+                .request_with_timeout(
+                    request,
+                    self.options.resume_session_timeout,
+                    AcpError::SessionResumeTimeout,
+                )
+                .await?;
+            return Ok((response.modes, response.config_options));
+        }
+        Err(AcpError::ReactivationUnsupported)
+    }
+
+    fn session_start(&self, native_id: String, support: AgentSupport) -> crate::SessionStart {
+        let setup = self.shared.setup();
+        let capabilities = CapabilityReport::base()
+            .with_agent(support)
+            .with_session(setup.model_config_id.is_some());
+        crate::SessionStart {
+            native_conversation_id: native_id,
+            models: setup.models,
+            modes: setup.modes,
+            config_options: setup.config_options,
+            capabilities,
         }
     }
 
@@ -231,17 +309,6 @@ impl AcpConnection {
         };
         self.support = Some(support);
         support
-    }
-
-    async fn request<Req>(&self, request: Req) -> Result<Req::Response, AcpError>
-    where
-        Req: JsonRpcRequest,
-    {
-        self.cx
-            .send_request(request)
-            .block_task()
-            .await
-            .map_err(|error| from_protocol_error(&error, &self.auth_methods))
     }
 
     async fn request_with_timeout<Req>(
@@ -276,31 +343,36 @@ impl Drop for AcpConnection {
     }
 }
 
-async fn run_connection<W, R>(
-    outgoing: W,
-    incoming: R,
+async fn run_connection<T>(
+    transport: T,
+    shared: Arc<SharedState>,
     ready: oneshot::Sender<ConnectionTo<Agent>>,
     shutdown: oneshot::Receiver<()>,
 ) -> Result<(), SdkError>
 where
-    W: AsyncWrite + Send + 'static,
-    R: AsyncRead + Send + 'static,
+    T: ConnectTo<Client> + 'static,
 {
     Client
         .v1()
         .name(CLIENT_NAME)
-        .connect_with(
-            ByteStreams::new(outgoing, incoming),
-            async move |cx: v1::ConnectionTo<Agent>| {
-                if ready.send(cx.clone()).is_err() {
-                    return Ok(());
-                }
-                let closed = std::pin::pin!(cx.incoming_closed());
-                let shutdown = std::pin::pin!(shutdown);
-                let _ = futures::future::select(closed, shutdown).await;
+        .on_receive_notification(
+            async move |notification: SessionNotification, _cx| {
+                shared.handle_notification(&notification);
                 Ok(())
             },
+            agent_client_protocol::on_receive_notification!(),
         )
+        .connect_with(transport, async move |cx: ConnectionTo<Agent>| {
+            if ready.send(cx.clone()).is_err() {
+                return Ok(());
+            }
+            let closed = std::pin::pin!(cx.incoming_closed());
+            let shutdown = std::pin::pin!(shutdown);
+            match futures::future::select(closed, shutdown).await {
+                Either::Left(((), _)) => Ok(()),
+                Either::Right((_, _)) => Ok(()),
+            }
+        })
         .await
 }
 

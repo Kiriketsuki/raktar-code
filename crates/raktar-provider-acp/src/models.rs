@@ -21,14 +21,14 @@ pub struct ModelList {
 
 pub(crate) struct ModelRead {
     pub models: ModelList,
-    pub offers_model_choice: bool,
+    pub config_id: Option<String>,
 }
 
 pub(crate) fn read_models(options: Option<&[SessionConfigOption]>) -> ModelRead {
     let Some(options) = options else {
         return ModelRead {
             models: ModelList::default(),
-            offers_model_choice: false,
+            config_id: None,
         };
     };
     for option in options {
@@ -40,12 +40,12 @@ pub(crate) fn read_models(options: Option<&[SessionConfigOption]>) -> ModelRead 
         };
         return ModelRead {
             models: model_list(select),
-            offers_model_choice: true,
+            config_id: Some(option.id.to_string()),
         };
     }
     ModelRead {
         models: ModelList::default(),
-        offers_model_choice: false,
+        config_id: None,
     }
 }
 

@@ -1,0 +1,369 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use agent_client_protocol::v1::schema::{
+    AgentCapabilities, AuthMethod, CancelNotification, DeleteSessionRequest, DeleteSessionResponse,
+    Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
+    NewSessionRequest, NewSessionResponse, PromptRequest, ResumeSessionRequest,
+    ResumeSessionResponse, SessionCapabilities, SessionConfigOption, SessionDeleteCapabilities,
+    SessionForkCapabilities, SessionModeState, SessionNotification, SessionResumeCapabilities,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+};
+use agent_client_protocol::v1::{ConnectionTo, Responder};
+use agent_client_protocol::{Agent, ByteStreams, Client, Error, Result};
+use futures::channel::oneshot;
+
+use super::timeout::{TEST_TIMEOUT, TestTimeout, block_on_with_limit};
+use super::transport::{PipeEnd, memory_pipe};
+use super::turn::{self, script_prompt, script_set_config, script_set_mode};
+
+pub struct ScriptOptions {
+    pub agent_name: String,
+    pub agent_version: String,
+    pub load_session: bool,
+    pub resume: bool,
+    pub fork: bool,
+    pub delete: bool,
+    pub auth_methods: Vec<AuthMethod>,
+    pub require_sign_in: bool,
+    pub new_session_id: String,
+    pub config_options: Option<Vec<SessionConfigOption>>,
+    pub modes: Option<SessionModeState>,
+    pub replay_updates: Vec<SessionUpdate>,
+    pub turn: turn::TurnScript,
+}
+
+impl Default for ScriptOptions {
+    fn default() -> Self {
+        Self {
+            agent_name: "scripted-agent".to_owned(),
+            agent_version: "1.0.0".to_owned(),
+            load_session: false,
+            resume: false,
+            fork: false,
+            delete: false,
+            auth_methods: Vec::new(),
+            require_sign_in: false,
+            new_session_id: "scripted-session".to_owned(),
+            config_options: None,
+            modes: None,
+            replay_updates: Vec::new(),
+            turn: turn::TurnScript::default(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct ScriptLog {
+    pub initialize_requests: Vec<InitializeRequest>,
+    pub new_session_requests: Vec<NewSessionRequest>,
+    pub load_requests: Vec<LoadSessionRequest>,
+    pub resume_requests: Vec<ResumeSessionRequest>,
+    pub delete_requests: Vec<DeleteSessionRequest>,
+    pub set_config_requests: Vec<SetSessionConfigOptionRequest>,
+    pub set_mode_requests: Vec<SetSessionModeRequest>,
+    pub prompt_requests: Vec<PromptRequest>,
+    pub cancel_notifications: usize,
+    pub(crate) cancel_sender: Option<oneshot::Sender<()>>,
+    pub(crate) ignore_cancel: bool,
+}
+
+pub type SharedLog = Arc<Mutex<ScriptLog>>;
+
+pub async fn run_scripted_agent(
+    peer: PipeEnd,
+    options: ScriptOptions,
+    log: SharedLog,
+) -> Result<()> {
+    let shared = Arc::new((options, log));
+    let init = Arc::clone(&shared);
+    let new = Arc::clone(&shared);
+    let load = Arc::clone(&shared);
+    let resume = Arc::clone(&shared);
+    let delete = Arc::clone(&shared);
+    let config = Arc::clone(&shared);
+    let mode = Arc::clone(&shared);
+    let prompt = Arc::clone(&shared);
+    let cancel = shared;
+
+    Agent
+        .v1()
+        .name("raktar-scripted-agent")
+        .on_receive_request(
+            async move |request: InitializeRequest, responder, _cx| {
+                script_initialize(request, responder, &init.0, &init.1)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: NewSessionRequest, responder, _cx| {
+                script_new_session(request, responder, &new.0, &new.1)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: LoadSessionRequest, responder, cx| {
+                script_load(request, responder, &load.0, &load.1, cx)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: ResumeSessionRequest, responder, _cx| {
+                script_resume(request, responder, &resume.0, &resume.1)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: DeleteSessionRequest, responder, _cx| {
+                script_delete(request, responder, &delete.0, &delete.1)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: SetSessionConfigOptionRequest, responder, _cx| {
+                script_set_config(request, responder, &config.0, &config.1)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: SetSessionModeRequest, responder, _cx| {
+                script_set_mode(request, responder, &mode.1)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: PromptRequest, responder, cx| {
+                script_prompt(request, responder, cx, &prompt.0, &prompt.1)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_notification(
+            async move |_cancel: CancelNotification, _cx| {
+                let mut log = cancel.1.lock().expect("script log lock");
+                log.cancel_notifications += 1;
+                if !log.ignore_cancel
+                    && let Some(sender) = log.cancel_sender.take()
+                {
+                    // The prompt task may have already stopped waiting.
+                    let _ = sender.send(());
+                }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .connect_to(ByteStreams::new(peer.writer, peer.reader))
+        .await
+}
+
+fn script_initialize(
+    request: InitializeRequest,
+    responder: Responder<InitializeResponse>,
+    options: &ScriptOptions,
+    log: &SharedLog,
+) -> Result<()> {
+    log.lock()
+        .expect("script log lock")
+        .initialize_requests
+        .push(request.clone());
+    let mut session = SessionCapabilities::new();
+    if options.delete {
+        session = session.delete(SessionDeleteCapabilities::new());
+    }
+    if options.resume {
+        session = session.resume(SessionResumeCapabilities::new());
+    }
+    if options.fork {
+        session = session.fork(SessionForkCapabilities::new());
+    }
+    let capabilities = AgentCapabilities::new()
+        .load_session(options.load_session)
+        .session_capabilities(session);
+    responder.respond(
+        InitializeResponse::new(request.protocol_version)
+            .agent_capabilities(capabilities)
+            .auth_methods(options.auth_methods.clone())
+            .agent_info(Implementation::new(
+                options.agent_name.clone(),
+                options.agent_version.clone(),
+            )),
+    )
+}
+
+fn script_new_session(
+    request: NewSessionRequest,
+    responder: Responder<NewSessionResponse>,
+    options: &ScriptOptions,
+    log: &SharedLog,
+) -> Result<()> {
+    log.lock()
+        .expect("script log lock")
+        .new_session_requests
+        .push(request);
+    if options.require_sign_in {
+        return responder.respond_with_error(Error::auth_required());
+    }
+    responder.respond(
+        NewSessionResponse::new(options.new_session_id.clone())
+            .config_options(options.config_options.clone())
+            .modes(options.modes.clone()),
+    )
+}
+
+fn script_load(
+    request: LoadSessionRequest,
+    responder: Responder<LoadSessionResponse>,
+    options: &ScriptOptions,
+    log: &SharedLog,
+    cx: ConnectionTo<Client>,
+) -> Result<()> {
+    if !options.load_session {
+        return responder.respond_with_error(Error::method_not_found());
+    }
+    let session_id = request.session_id.clone();
+    log.lock()
+        .expect("script log lock")
+        .load_requests
+        .push(request);
+    if options.require_sign_in {
+        return responder.respond_with_error(Error::auth_required());
+    }
+    for update in &options.replay_updates {
+        cx.send_notification(SessionNotification::new(session_id.clone(), update.clone()))?;
+    }
+    responder.respond(
+        LoadSessionResponse::new()
+            .config_options(options.config_options.clone())
+            .modes(options.modes.clone()),
+    )
+}
+
+fn script_resume(
+    request: ResumeSessionRequest,
+    responder: Responder<ResumeSessionResponse>,
+    options: &ScriptOptions,
+    log: &SharedLog,
+) -> Result<()> {
+    if !options.resume {
+        return responder.respond_with_error(Error::method_not_found());
+    }
+    log.lock()
+        .expect("script log lock")
+        .resume_requests
+        .push(request);
+    if options.require_sign_in {
+        return responder.respond_with_error(Error::auth_required());
+    }
+    responder.respond(ResumeSessionResponse::new().config_options(options.config_options.clone()))
+}
+
+fn script_delete(
+    request: DeleteSessionRequest,
+    responder: Responder<DeleteSessionResponse>,
+    options: &ScriptOptions,
+    log: &SharedLog,
+) -> Result<()> {
+    if !options.delete {
+        return responder.respond_with_error(Error::method_not_found());
+    }
+    log.lock()
+        .expect("script log lock")
+        .delete_requests
+        .push(request);
+    responder.respond(DeleteSessionResponse::new())
+}
+
+pub fn flat_model_options(
+    current: &str,
+    models: &[(&str, &str)],
+) -> Option<Vec<SessionConfigOption>> {
+    use agent_client_protocol::v1::schema::{
+        SessionConfigOptionCategory, SessionConfigSelectOption, SessionConfigSelectOptions,
+    };
+    let options = models
+        .iter()
+        .map(|(id, name)| SessionConfigSelectOption::new((*id).to_owned(), *name))
+        .collect::<Vec<_>>();
+    Some(vec![
+        SessionConfigOption::select(
+            "model",
+            "Model",
+            current.to_owned(),
+            SessionConfigSelectOptions::Ungrouped(options),
+        )
+        .category(SessionConfigOptionCategory::Model),
+    ])
+}
+
+pub type ModelChoice<'a> = (&'a str, &'a str);
+pub type ModelGroup<'a> = (&'a str, &'a str, &'a [ModelChoice<'a>]);
+
+pub fn grouped_model_options(
+    current: &str,
+    groups: &[ModelGroup<'_>],
+) -> Option<Vec<SessionConfigOption>> {
+    use agent_client_protocol::v1::schema::{
+        SessionConfigOptionCategory, SessionConfigSelectGroup, SessionConfigSelectOption,
+        SessionConfigSelectOptions,
+    };
+    let groups = groups
+        .iter()
+        .map(|(group_id, group_name, models)| {
+            let options = models
+                .iter()
+                .map(|(id, name)| SessionConfigSelectOption::new((*id).to_owned(), *name))
+                .collect::<Vec<_>>();
+            SessionConfigSelectGroup::new((*group_id).to_owned(), *group_name, options)
+        })
+        .collect::<Vec<_>>();
+    Some(vec![
+        SessionConfigOption::select(
+            "model",
+            "Model",
+            current.to_owned(),
+            SessionConfigSelectOptions::Grouped(groups),
+        )
+        .category(SessionConfigOptionCategory::Model),
+    ])
+}
+
+pub fn run_scripted_scenario<F, T>(
+    options: ScriptOptions,
+    acp_options: raktar_provider_acp::AcpOptions,
+    body: F,
+) -> (T, SharedLog)
+where
+    F: AsyncFnOnce(Result<raktar_provider_acp::AcpConnection, raktar_provider_acp::AcpError>) -> T,
+{
+    match run_scripted_scenario_with_limit(options, acp_options, TEST_TIMEOUT, body) {
+        Ok(result) => result,
+        Err(TestTimeout) => panic!("test timed out after {TEST_TIMEOUT:?}"),
+    }
+}
+
+pub fn run_scripted_scenario_with_limit<F, T>(
+    options: ScriptOptions,
+    acp_options: raktar_provider_acp::AcpOptions,
+    limit: Duration,
+    body: F,
+) -> Result<(T, SharedLog), TestTimeout>
+where
+    F: AsyncFnOnce(Result<raktar_provider_acp::AcpConnection, raktar_provider_acp::AcpError>) -> T,
+{
+    let (client_pipe, agent_pipe) = memory_pipe();
+    let log: SharedLog = Arc::new(Mutex::new(ScriptLog::default()));
+    let agent_log = Arc::clone(&log);
+    let agent_future = run_scripted_agent(agent_pipe, options, agent_log);
+    let body_future = async move {
+        let connection = raktar_provider_acp::AcpConnection::open(
+            client_pipe.writer,
+            client_pipe.reader,
+            acp_options,
+        )
+        .await;
+        body(connection).await
+    };
+    let (agent_result, body_result) =
+        block_on_with_limit(futures::future::join(agent_future, body_future), limit)?;
+    agent_result.expect("scripted agent connection");
+    Ok((body_result, log))
+}

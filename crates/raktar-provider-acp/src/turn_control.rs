@@ -1,0 +1,310 @@
+//! Turn streaming and stop confirmation on one connection.
+
+use agent_client_protocol::v1::schema::{
+    CancelNotification, ContentBlock, PromptRequest, PromptResponse, SessionConfigOptionValue,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason, TextContent,
+};
+use agent_client_protocol::{
+    Error as SdkError, JsonRpcRequest, is_connection_terminated, is_incoming_transport_closed,
+};
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use futures::future::Either;
+
+use crate::activity::{ActivityMapper, activity_status};
+use crate::connection::AcpConnection;
+use crate::error::{AcpError, from_protocol_error};
+use crate::session::find_plan_mode;
+use crate::timeout::{WaitError, run_with_timeout};
+use crate::turn::{
+    TurnEnd, TurnEvent, TurnRequest, TurnRuntime, TurnSignal, TurnStatus, WorkStyle,
+};
+
+const TAG_MAX_TOKENS: &str = "max-tokens";
+const TAG_MAX_TURN_REQUESTS: &str = "max-turn-requests";
+const TAG_REFUSAL: &str = "refusal";
+const TAG_PROMPT_ERROR: &str = "prompt-error";
+const TAG_TRANSPORT_CLOSED: &str = "transport-closed";
+const TAG_UNKNOWN_STOP: &str = "unknown-stop-reason";
+const MSG_MAX_TOKENS: &str = "The agent reached the token limit.";
+const MSG_MAX_TURN_REQUESTS: &str = "The agent reached the request limit.";
+const MSG_REFUSAL: &str =
+    "The agent refused the prompt. The next turn excludes the message and reply.";
+const MSG_TRANSPORT_CLOSED: &str = "The agent connection closed.";
+const MSG_UNKNOWN_STOP: &str = "The agent stopped with an unknown reason.";
+
+impl AcpConnection {
+    /// Start one turn with a prompt and preflight model and mode setup.
+    pub async fn start_turn(&mut self, request: TurnRequest) -> Result<(), AcpError> {
+        if self.turn.is_some() {
+            return Err(AcpError::TurnAlreadyActive);
+        }
+        let session_id = self.session_id.clone().ok_or(AcpError::NotInitialized)?;
+        self.apply_turn_setup(&session_id, &request).await?;
+        let (tx, rx) = mpsc::unbounded();
+        self.shared.start_turn(tx.clone())?;
+        let prompt = PromptRequest::new(
+            session_id,
+            vec![ContentBlock::Text(TextContent::new(request.message))],
+        );
+        let sent = self.cx.send_request(prompt);
+        let fail_state = self.shared.clone();
+        if let Err(error) = self.cx.spawn(async move {
+            let result = sent.block_task().await;
+            if tx
+                .unbounded_send(TurnSignal::PromptResponse(result))
+                .is_err()
+            {
+                // The turn receiver is closed, so no reader needs the result.
+            }
+            Ok(())
+        }) {
+            fail_state.end_turn();
+            return Err(from_protocol_error(&error, &self.auth_methods));
+        }
+        self.turn = Some(TurnRuntime {
+            rx,
+            mapper: ActivityMapper::new(self.next_item),
+            stop_requested: false,
+            pending_events: Default::default(),
+            prompt_received: false,
+        });
+        Ok(())
+    }
+
+    /// Read the next plain turn event.
+    pub async fn next_turn_event(&mut self) -> Result<TurnEvent, AcpError> {
+        loop {
+            if let Some(event) = self.pop_queued_event() {
+                return Ok(event);
+            }
+            if self.turn.is_none() {
+                return Err(AcpError::NoActiveTurn);
+            }
+            let signal = self.receive_signal().await?;
+            self.process_signal(signal).await?;
+        }
+    }
+
+    /// Ask the agent to cancel the current turn and wait for confirmation.
+    pub async fn stop_turn(&mut self) -> Result<(), AcpError> {
+        let active = self.turn.as_ref().is_some_and(|turn| !turn.prompt_received);
+        if !active {
+            return Err(AcpError::NoActiveTurn);
+        }
+        let session_id = self.session_id.clone().ok_or(AcpError::NoActiveTurn)?;
+        if let Some(turn) = self.turn.as_mut() {
+            turn.stop_requested = true;
+        }
+        self.cx
+            .send_notification(CancelNotification::new(session_id))
+            .map_err(|error| from_protocol_error(&error, &self.auth_methods))?;
+        let limit = self.options.stop_confirmation_timeout;
+        let future = self.wait_for_stop();
+        match run_with_timeout(limit, future).await {
+            Ok(result) => result,
+            Err(WaitError::Elapsed) => Err(AcpError::StopTimeout),
+            Err(WaitError::TimerSpawnFailed) => Err(AcpError::Internal),
+        }
+    }
+
+    async fn apply_turn_setup(
+        &mut self,
+        session_id: &agent_client_protocol::v1::schema::SessionId,
+        request: &TurnRequest,
+    ) -> Result<(), AcpError> {
+        let setup = self.shared.setup();
+        if setup.model_config_id.is_some()
+            && !setup
+                .models
+                .models
+                .iter()
+                .any(|model| model.id == request.model)
+        {
+            return Err(AcpError::ModelNotAdvertised);
+        }
+        if let Some(config_id) = setup.model_config_id.as_ref() {
+            let change = SetSessionConfigOptionRequest::new(
+                session_id.clone(),
+                config_id.clone(),
+                SessionConfigOptionValue::value_id(request.model.clone()),
+            );
+            let response = self.send_setup_request(change).await?;
+            if !response.config_options.is_empty() {
+                self.shared
+                    .apply_response(None, Some(&response.config_options));
+            }
+        }
+        if request.work_style == WorkStyle::PlanOnly
+            && let Some(mode_id) = find_plan_mode(&setup.modes).map(|mode| mode.id.clone())
+        {
+            let change = SetSessionModeRequest::new(session_id.clone(), mode_id.clone());
+            let _response = self.send_setup_request(change).await?;
+            self.shared.set_current_mode(&mode_id);
+        }
+        Ok(())
+    }
+
+    async fn send_setup_request<Req>(&self, request: Req) -> Result<Req::Response, AcpError>
+    where
+        Req: JsonRpcRequest,
+    {
+        self.cx
+            .send_request(request)
+            .block_task()
+            .await
+            .map_err(|error| from_protocol_error(&error, &self.auth_methods))
+    }
+
+    fn pop_queued_event(&mut self) -> Option<TurnEvent> {
+        let event = self.turn.as_mut()?.pending_events.pop_front()?;
+        let is_end = matches!(event, TurnEvent::End(_));
+        if is_end {
+            if let Some(turn) = self.turn.as_ref() {
+                self.next_item = turn.mapper.next_item;
+            }
+            self.turn = None;
+        }
+        Some(event)
+    }
+
+    async fn receive_signal(&mut self) -> Result<TurnSignal, AcpError> {
+        let AcpConnection { turn, cx, .. } = self;
+        let turn = turn.as_mut().ok_or(AcpError::NoActiveTurn)?;
+        let next = turn.rx.next();
+        let closed = cx.terminated();
+        futures::pin_mut!(next, closed);
+        match futures::future::select(next, closed).await {
+            Either::Left((Some(signal), _)) => Ok(signal),
+            Either::Left((None, _)) | Either::Right((_, _)) => Ok(TurnSignal::TransportClosed),
+        }
+    }
+
+    async fn process_signal(&mut self, signal: TurnSignal) -> Result<(), AcpError> {
+        match signal {
+            TurnSignal::Update(notification) => self.queue_activity_update(&notification.update),
+            TurnSignal::PromptResponse(Ok(response)) => self.finish_prompt_ok(response).await?,
+            TurnSignal::PromptResponse(Err(error)) => self.finish_prompt_error(&error),
+            TurnSignal::TransportClosed => self.finish_transport_closed(),
+        }
+        Ok(())
+    }
+
+    fn queue_activity_update(&mut self, update: &agent_client_protocol::v1::schema::SessionUpdate) {
+        if let Some(turn) = self.turn.as_mut() {
+            let changes = turn.mapper.apply_update(update);
+            for change in changes {
+                turn.pending_events.push_back(TurnEvent::Activity(change));
+            }
+        }
+    }
+
+    async fn finish_prompt_ok(&mut self, response: PromptResponse) -> Result<(), AcpError> {
+        let outcome = match response.stop_reason {
+            StopReason::EndTurn => Ok((TurnStatus::Completed, None)),
+            StopReason::MaxTokens => Ok((
+                TurnStatus::Failed,
+                Some((TAG_MAX_TOKENS, MSG_MAX_TOKENS.to_owned())),
+            )),
+            StopReason::MaxTurnRequests => Ok((
+                TurnStatus::Failed,
+                Some((TAG_MAX_TURN_REQUESTS, MSG_MAX_TURN_REQUESTS.to_owned())),
+            )),
+            StopReason::Refusal => Ok((
+                TurnStatus::Failed,
+                Some((TAG_REFUSAL, MSG_REFUSAL.to_owned())),
+            )),
+            StopReason::Cancelled => self.cancelled_outcome().await,
+            _ => Ok((
+                TurnStatus::Failed,
+                Some((TAG_UNKNOWN_STOP, MSG_UNKNOWN_STOP.to_owned())),
+            )),
+        };
+        let (status, error) = outcome?;
+        self.finish_turn(status, error);
+        Ok(())
+    }
+
+    async fn cancelled_outcome(
+        &self,
+    ) -> Result<(TurnStatus, Option<(&'static str, String)>), AcpError> {
+        if self.turn.as_ref().is_some_and(|turn| turn.stop_requested) {
+            return Ok((TurnStatus::Interrupted, None));
+        }
+        if self.wait_for_cancelled_exit().await? {
+            return Ok((
+                TurnStatus::Failed,
+                Some((TAG_TRANSPORT_CLOSED, MSG_TRANSPORT_CLOSED.to_owned())),
+            ));
+        }
+        Ok((TurnStatus::Cancelled, None))
+    }
+
+    async fn wait_for_cancelled_exit(&self) -> Result<bool, AcpError> {
+        let limit = self.options.cancelled_stop_wait;
+        let terminated = self.cx.terminated();
+        match run_with_timeout(limit, terminated).await {
+            Ok(_) => Ok(true),
+            Err(WaitError::Elapsed) => Ok(false),
+            Err(WaitError::TimerSpawnFailed) => Err(AcpError::Internal),
+        }
+    }
+
+    fn finish_prompt_error(&mut self, error: &SdkError) {
+        if is_incoming_transport_closed(error) || is_connection_terminated(error) {
+            self.finish_transport_closed();
+            return;
+        }
+        let message = safe_agent_message(error);
+        self.finish_turn(TurnStatus::Failed, Some((TAG_PROMPT_ERROR, message)));
+    }
+
+    fn finish_transport_closed(&mut self) {
+        self.finish_turn(
+            TurnStatus::Failed,
+            Some((TAG_TRANSPORT_CLOSED, MSG_TRANSPORT_CLOSED.to_owned())),
+        );
+    }
+
+    fn finish_turn(&mut self, status: TurnStatus, error: Option<(&'static str, String)>) {
+        self.shared.end_turn();
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        turn.prompt_received = true;
+        let changes = turn.mapper.finish(activity_status(status));
+        for change in changes {
+            turn.pending_events.push_back(TurnEvent::Activity(change));
+        }
+        let error_item = match error {
+            Some((tag, message)) => Some(turn.mapper.error_item(tag, &message)),
+            None => None,
+        };
+        turn.pending_events
+            .push_back(TurnEvent::End(TurnEnd { status, error_item }));
+    }
+
+    async fn wait_for_stop(&mut self) -> Result<(), AcpError> {
+        loop {
+            let signal = self.receive_signal().await?;
+            let prompt = matches!(signal, TurnSignal::PromptResponse(_));
+            let transport = matches!(signal, TurnSignal::TransportClosed);
+            self.process_signal(signal).await?;
+            if prompt {
+                return Ok(());
+            }
+            if transport {
+                return Err(AcpError::TransportClosed);
+            }
+        }
+    }
+}
+
+fn safe_agent_message(error: &SdkError) -> String {
+    let message = error.message.trim();
+    if message.is_empty() {
+        "The agent rejected the prompt.".to_owned()
+    } else {
+        message.to_owned()
+    }
+}

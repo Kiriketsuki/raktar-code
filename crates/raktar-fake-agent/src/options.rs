@@ -10,8 +10,46 @@ const LOAD_SESSION_FLAG: &str = "--load-session";
 const DELETE_SESSION_FLAG: &str = "--delete-session";
 const SLOW_HANDSHAKE_FLAG: &str = "--slow-handshake-ms";
 const REQUIRE_SIGN_IN_FLAG: &str = "--require-sign-in";
+const TURN_SCRIPT_FLAG: &str = "--turn-script";
 const MODEL_CONFIG_ID: &str = "model";
 const MODEL_CONFIG_NAME: &str = "Model";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TurnScript {
+    #[default]
+    Legacy,
+    Full,
+    EndTurn,
+    Reasoning,
+    Plan,
+    ToolFailure,
+    ExitDuringTurn,
+    MaxTokens,
+    MaxTurnRequests,
+    Refusal,
+    Cancelled,
+    PromptError,
+}
+
+impl TurnScript {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "legacy" => Ok(Self::Legacy),
+            "full" => Ok(Self::Full),
+            "end-turn" => Ok(Self::EndTurn),
+            "reasoning" => Ok(Self::Reasoning),
+            "plan" => Ok(Self::Plan),
+            "tool-failure" => Ok(Self::ToolFailure),
+            "exit-during-turn" => Ok(Self::ExitDuringTurn),
+            "max-tokens" => Ok(Self::MaxTokens),
+            "max-turn-requests" => Ok(Self::MaxTurnRequests),
+            "refusal" => Ok(Self::Refusal),
+            "cancelled" => Ok(Self::Cancelled),
+            "prompt-error" => Ok(Self::PromptError),
+            other => Err(format!("unknown turn script: {other}")),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelEntry {
@@ -26,6 +64,7 @@ pub struct ScriptOptions {
     pub delete_session: bool,
     pub slow_handshake: Option<Duration>,
     pub sign_in_method: Option<String>,
+    pub turn_script: TurnScript,
 }
 
 impl ScriptOptions {
@@ -43,6 +82,10 @@ impl ScriptOptions {
                 REQUIRE_SIGN_IN_FLAG => {
                     options.sign_in_method =
                         Some(parse_text_arg(REQUIRE_SIGN_IN_FLAG, args.next())?);
+                }
+                TURN_SCRIPT_FLAG => {
+                    let value = parse_text_arg(TURN_SCRIPT_FLAG, args.next())?;
+                    options.turn_script = TurnScript::parse(&value)?;
                 }
                 other => return Err(format!("unknown argument: {other}")),
             }

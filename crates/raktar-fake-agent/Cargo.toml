@@ -11,11 +11,12 @@ name = "raktar-fake-agent"
 path = "src/main.rs"
 
 [dependencies]
-agent-client-protocol = { version = "5.9.0", default-features = false, features = ["stdio"] }
+agent-client-protocol = { version = "=5.9.0", default-features = false, features = ["stdio"] }
 tokio = { version = "1.55.0", features = ["macros", "rt", "time"] }
 
 [dev-dependencies]
-agent-client-protocol = { version = "5.9.0", default-features = false, features = ["process", "stdio"] }
+agent-client-protocol = { version = "=5.9.0", default-features = false, features = ["process", "stdio"] }
+raktar-provider-acp = { path = "../raktar-provider-acp" }
 tokio = { version = "1.55.0", features = ["macros", "rt", "time"] }
 
 [lints]

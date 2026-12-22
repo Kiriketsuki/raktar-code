@@ -62,7 +62,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Transport and envelope
 
 - B1. The server serves HTTP/1.1 and WebSocket on one loopback listener under `/v1/`. Slice 2 extends the listener to Network mode under B38.
-- B2. Each HTTP body and WebSocket text frame holds one UTF-8 JSON envelope with `version`, `kind`, `id`, `name` and `payload`.
+- B2. Each HTTP body and WebSocket text frame holds one UTF-8 JSON envelope with `version`, `kind`, `id`, `name` and `payload`. The form of the frames of a split snapshot under B184 is a build choice.
 - B3. Version is 1. Another version gets tag `version-unsupported`, HTTP 426 and a closed socket. A close frame carries no code or reason that a client acts on. It has no meaning beyond the error frame.
 - B4. Clients ignore unknown fields.
 - B5. HTTP bodies are at most 1 MiB and socket frames at most 8 MiB. Oversize gets tag `payload-too-large`, HTTP 413 or a closed socket. The close follows B3.
@@ -494,8 +494,8 @@ Edges:
 - A38. (B187) Hold the first frames of a catalog subscription and commit updates of 1,001 different threads. Check that the subscription ends with tag `internal-error` and reason `window-full`. Check that the socket and the other subscriptions stay open. Let the client subscribe again with its last cursor. Check that it gets a fresh snapshot, because the gap is over the bound of B35. Do the same on the thread update channel with 1,001 events that replace no other one.
 - A39. (B188) Use a test feed that drops events when the sending task falls behind. Do this for the catalog and for a thread. Check that the client gets each update in cursor order, with no gap, no copy and no snapshot. Repeat it with more lost events than the window takes. Check the reason `window-full`.
 - A40. (B189, B190) Send a command id, a thread id, a project id, a message id, a run id and a request id. Use 256 characters and then 257 characters for each. Check that the bound itself passes this check. Check that each longer id gets `invalid-request` and changes nothing. Do the same with the thread id of a subscribe.
-- A41. (B191, B192) Read a thread with many rows of 100 KiB. Check that the first page holds the newest rows and at most 1 MiB of rows. Read a thread whose newest row is larger than 1 MiB. Check that the first page holds this row. Check that runs and plans arrive in both cases. Read a catalog with many threads and long titles. Check that every active thread arrives.
-- A42. (B171, B172, B173, B184, B193) Subscribe to a catalog whose snapshot is larger than 8 MiB and ask for a marker. Use a client that reads slowly. Check that the client gets the snapshot complete and in order, and the marker after its last frame. Check that never more than one frame of it waits. Do the same with a snapshot larger than 64 MiB. Check that the subscription stays open.
+- A41. (B191, B192) Read a thread with many rows of 100 KiB. Check that the first page holds the newest rows and at most 1 MiB of rows. Read a thread whose newest row is larger than 1 MiB. Check that the first page holds this row. Check that runs and plans arrive in both cases. Read a catalog with many active projects, many active threads and long titles. Check that every active project and every active thread arrives with its full title.
+- A42. (B171, B172, B173, B184, B193) Subscribe to a catalog whose snapshot is larger than 8 MiB and ask for a marker. Use a client that reads slowly. Check that the client gets the snapshot complete and in order, and the marker after its last frame. Check that never more than one frame of it waits. Do the same with a thread snapshot larger than 8 MiB and with a catalog snapshot larger than 64 MiB. Check that the subscription stays open.
 
 ## Open questions
 

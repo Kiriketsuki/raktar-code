@@ -16,6 +16,7 @@ use raktar_wire::{
 use serde_json::Value;
 
 use super::commands::{self, CommandOperation};
+use super::id_limit::{ID_TOO_LONG_MESSAGE, id_within_limit};
 use super::respond;
 use super::session::{self, IssuedPass, SessionAccess, SessionError, SessionGrant};
 use super::state::HttpState;
@@ -93,6 +94,9 @@ async fn session_start(State(state): State<HttpState>, headers: HeaderMap, body:
     };
     let id = envelope.id.clone();
     let name = envelope.name.clone();
+    if id.as_deref().is_some_and(|id| !id_within_limit(id)) {
+        return respond::invalid_request(id, &name, ID_TOO_LONG_MESSAGE);
+    }
     if envelope.kind != EnvelopeKind::Command || name != SESSION_START {
         return respond::invalid_request(id, &name, INVALID_ENVELOPE_MESSAGE);
     }
@@ -135,6 +139,9 @@ async fn session_pass(State(state): State<HttpState>, headers: HeaderMap, body: 
         Some(envelope) => {
             let id = envelope.id;
             let name = envelope.name;
+            if id.as_deref().is_some_and(|id| !id_within_limit(id)) {
+                return respond::invalid_request(id, &name, ID_TOO_LONG_MESSAGE);
+            }
             if envelope.kind != EnvelopeKind::Command || name != CONNECTION_PASS {
                 return respond::invalid_request(id, &name, INVALID_ENVELOPE_MESSAGE);
             }
@@ -174,6 +181,9 @@ async fn commands_route(
     };
     let id = envelope.id.clone();
     let name = envelope.name.clone();
+    if id.as_deref().is_some_and(|id| !id_within_limit(id)) {
+        return respond::invalid_request(id, &name, ID_TOO_LONG_MESSAGE);
+    }
     if envelope.kind != EnvelopeKind::Command {
         return respond::invalid_request(id, &name, INVALID_ENVELOPE_MESSAGE);
     }

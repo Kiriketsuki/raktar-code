@@ -183,11 +183,12 @@ This area owns no provider data or onboarding fields. The providers page holds t
 
 ## Messages and protocols
 
-- Server settings read: the client reads saved settings and keyboard bindings from streams of areas 01 and 02. Field names belong to Raktar Code.
+- Server settings read: no call from a client to the server exists for this. The client gets the server settings and the keyboard bindings on the environment profile stream of `02-wire-protocol.md`. They arrive first in the snapshot and then on each change. So this message has no operation name. Field names belong to Raktar Code.
 - Device preference read and save: the desktop app reads and stores device preferences through the device layer of area 14. No server message exists.
 - Keyboard binding save: a client sends the new binding and the optional binding it replaces. Each names its action, chord and optional condition. Area 02 owns the call encoding. Field names belong to Raktar Code.
+- Server settings save: a client sends the settings that change to the server and gets the saved settings in reply. The operation name is `server-settings-save`. It is one common message for server settings. Every setting it omits keeps its saved value. The server checks the scope `settings-update`. A value that a rule refuses gets an error reply with tag `invalid-request` and changes nothing. It carries the display name in Slice 1. Slice 2 adds no server setting. Keyboard bindings keep their own messages. Local agent settings keep the message of `06-provider-onboarding.md`. Area 02 owns the call encoding. The transport is a build choice. Field names belong to Raktar Code.
 - Keyboard binding reset: a client sends the default binding and the binding to replace. Each names its action, chord and optional condition.
-- Keyboard binding update: after a save or reset, every client of the environment shows the effective bindings.
+- Keyboard binding update: after a save or reset, every client of the environment shows the effective bindings. The update arrives on the environment profile stream of `02-wire-protocol.md`.
 - Provider onboarding entry action: the settings screen opens the provider onboarding flow of area 06. This area owns no fields.
 - This area speaks no outside protocol. Area 06 drives the local ACP agent over the Agent Client Protocol. Docs: https://agentclientprotocol.com/.
 
@@ -226,6 +227,7 @@ This area owns no provider data or onboarding fields. The providers page holds t
 - A19. (E8) Clear the binding chord. Check that Save is disabled and the client sends no request.
 - A20. (B39, B40) Change a device preference and use restore device defaults. Check the confirmation list and restored values.
 - A21. (B41, B42, B43, B44, B45, E9) Check the empty default display name. Check that padded values store trimmed. Check that 64 code units save and a longer value fails with a validation error. Check that the card and profile show the new name on the next read. Check that an empty value shows the host-derived name.
+- A22. (B41, B42, B43, B44, B45, E9) Save the display name with Server settings save. Check the operation name, the changed setting only, the saved reply and the `settings-update` scope. Check that another setting keeps its value. Check that a refused value gets `invalid-request` and no change.
 
 ## Open questions
 

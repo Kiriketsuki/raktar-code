@@ -1,4 +1,4 @@
-//! Pure catalog view of spec 14 B11 to B16.
+//! Pure catalog view of spec 14 B11 to B16, B152 and B153.
 
 use std::time::{Duration, Instant};
 
@@ -253,6 +253,7 @@ impl CatalogView {
         now.saturating_duration_since(stamp.loaded_at) < SNAPSHOT_RESUME_MAX_AGE
     }
 
+    /// A failed replay keeps the rows and loads a fresh snapshot. Spec 14 B16.
     fn on_replay_failed(&mut self) -> CatalogAction {
         self.awaiting_snapshot = true;
         self.phase = CatalogPhase::Synchronizing;
@@ -281,18 +282,21 @@ impl CatalogView {
     fn apply_change(&mut self, change: CatalogChange) {
         match change.change_type.as_str() {
             CATALOG_CHANGE_PROJECT_CHANGED => self.upsert_project(&change),
+            // Spec 14 B153: a removal of an unknown project changes no row.
             CATALOG_CHANGE_PROJECT_REMOVED => {
                 if let Some(id) = row_id(&change) {
                     remove_row(&mut self.projects, &id);
                 }
             }
             CATALOG_CHANGE_THREAD_CHANGED => self.upsert_thread(&change),
+            // Spec 14 B153: a removal of an unknown thread changes no row.
             CATALOG_CHANGE_THREAD_REMOVED => {
                 if let Some(id) = row_id(&change) {
                     remove_row(&mut self.threads, &id);
                     remove_row(&mut self.retired_threads, &id);
                 }
             }
+            // An unknown change type advances the cursor and changes no row.
             _ => {}
         }
     }
@@ -304,6 +308,7 @@ impl CatalogView {
         let Some(id) = row_id(change) else {
             return;
         };
+        // Spec 14 B152: a full row of a missing project inserts it.
         replace_or_push(&mut self.projects, &id, record.clone());
     }
 
@@ -315,6 +320,7 @@ impl CatalogView {
             return;
         };
         if change.location == Some(CatalogLocation::Archived) {
+            // Spec 14 B153: an unknown archived thread changes no row.
             let known = row_position(&self.threads, &id).is_some()
                 || row_position(&self.retired_threads, &id).is_some();
             remove_row(&mut self.threads, &id);
@@ -323,6 +329,7 @@ impl CatalogView {
             }
             return;
         }
+        // Spec 14 B152: a full row of a missing thread inserts it.
         remove_row(&mut self.retired_threads, &id);
         replace_or_push(&mut self.threads, &id, record.clone());
     }

@@ -68,7 +68,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - Reported address. A reported address is one address that a server reports.
 - Reported route. A reported route is a route that the app makes from a reported address.
 - Token entry. A token entry holds one session token and its expiry.
-- Environment profile stream. The environment profile stream is the stream of `18-environments-and-access.md` with the stream name `environment`.
+- Environment profile stream. The environment profile stream is the stream of `02-wire-protocol.md` with the stream name `environment`.
 - Last used route. The last used route is the route that connected most recently for an environment entry.
 - Away environment. An away environment is an environment entry whose connection is not in the Connected state.
 - Off entry. An off entry is an environment entry that the person switched off.
@@ -175,7 +175,7 @@ Saved local interface state:
 
 ### Slice 2: Reported addresses
 
-- B81. A connected remote connection receives reported addresses on the environment profile stream of `18-environments-and-access.md`.
+- B81. A connected remote connection receives reported addresses on the environment profile stream of `02-wire-protocol.md`. Area 18 owns the records of the reported addresses.
 - B82. The app skips a reported address that is a loopback address.
 - B83. The app skips a reported address that already belongs to a stored route.
 - B84. The app skips a reported address when the route would break the credential rule.
@@ -214,13 +214,13 @@ Saved local interface state:
 ### Slice 2: Environment entries
 
 - B107. The app saves each environment entry with the fields of Slice 2 Data.
-- B108. The saved display name follows the display name that the environment profile stream reports.
+- B108. The saved display name follows the display name on the environment profile stream of `02-wire-protocol.md`.
 - B109. The desktop shell encrypts the store of environment entries with system secure storage.
 - B110. The app keeps the possession key on the device. The private part of the possession key never leaves the device. The place of the possession key is a build choice.
 - B111. A session token never appears in a view, an error or a log. The server sends it only in the replies to Remote session start and Session renewal.
 - B112. Without secure storage, the app reads and writes no store of environment entries.
 - B113. When the store of environment entries does not exist, the app starts with no entries.
-- B114. When the app cannot read the environment entry store file, loading the environment entries fails. The app shows no error about the store to the person. The local environment does not connect. The app does not write over the store file during the failed load. A later save keeps a copy of the unreadable file before it replaces it.
+- B114. When the app cannot read the store file, it starts with no environment entries and does not write over the file. A later save keeps a copy of the file before it replaces it.
 - B115. When the environment entry store holds damaged content, the app starts with no entries. It keeps a copy of the old content before it replaces the store.
 - B116. Removing one route deletes that stored route, its token entry and every reported route that uses the token entry of that route.
 - B117. Removing the last route removes the environment entry.
@@ -250,6 +250,7 @@ Saved local interface state:
 - B135. The thread row shows Connecting, Reconnecting or Offline. Offline covers Failed, Not connected and an off environment entry.
 - B136. A pending approval mark stays before the connection status.
 - B137. Other thread rows keep their work status, time or unread label. Connected environment rows keep work status.
+- B138. The local connection does not depend on the store of environment entries. When the app cannot read the store file, the local connection still opens and the app shows a notice. This is a rule of Raktar Code, not baseline behaviour. In the baseline, no connection opens and the person sees no error.
 
 ## States and transitions
 
@@ -415,10 +416,10 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 
 ### Slice 2: Remote connection calls
 
-- Environment card read. App to server. Reply: environment card of area 01. No content.
+- Environment card request. App to server. Area 01 owns this call. Reply: environment card of area 01. No content.
 - Remote session start. App to server. Fields belong to area 02. The app stores the session token and its expiry in a token entry.
 - Session renewal. App to server. Fields belong to area 02. The app replaces the session token and its expiry in the token entry.
-- Environment profile stream. Server to app. Area 18 owns this stream. The stream name is `environment`. It carries environment identity, display name and reported addresses.
+- Environment profile stream. Server to app. Area 02 owns this stream. The stream name is `environment`. It carries environment identity, display name and reported addresses. Area 18 owns the records of the reported addresses.
 - Stream marker request. App to server. The app sets `wait_for_marker` on the catalog stream and on the thread update channel. Area 02 owns the field.
 - Area 02 owns the transport and the fields of these calls.
 
@@ -460,7 +461,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E34. A new entry card matches an existing environment entry at another address. The app stops before the invitation code and adds no route.
 - E35. The first environment profile update reports another identity. The app rejects the connection and writes no row or cache.
 - E36. The environment entry store does not exist. The app starts with no entries.
-- E37. The app cannot read the environment entry store file. Loading the environment entries fails. The app shows no error about the store to the person. The local environment does not connect. The app does not write over the store file during the failed load. A later save keeps a copy of the unreadable file before it replaces it.
+- E37. The app cannot read the store file. It starts with no environment entries and does not write over the file. A later save keeps a copy before replacement. The local connection still opens and the app shows a notice. In the baseline, no connection opens and the person sees no error. This is a rule of Raktar Code, not baseline behaviour.
 - E38. The environment entry store holds damaged content. The app starts with no entries and keeps a copy before it replaces the store.
 - E39. Secure storage is unavailable. The app reads and writes no environment entry store.
 - E40. The person removes an environment entry or its last route. The connection closes and the app deletes the record, routes, token entries, cache and drafts.
@@ -502,7 +503,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A28. (B94, B95, E34) Add a new environment entry from an invitation and match an existing entry at another address. Check card identity, display name and stop before the invitation code.
 - A29. (B96, B97, B98, B99, B100, B101, E31) Try tokens from each allowed origin on each route class. Check allowed and refused routes.
 - A30. (B102, B103, B104, B105, B106, E41, E42) Renew near expiry, refuse renewal, fail for a time and end the renewal period. Check timing, stopped renewals, open socket and the next Failed reason.
-- A31. (B107, B108, B109, B110, B111, B112, B113, B114, B115, E36, E37, E38, E39) Run the save, restart and store failure checks. Check the saved fields, display name, encryption, key and token replies. Check failed read, no store error, stopped local environment and no overwrite. Check empty start and kept copy on a later save.
+- A31. (B107, B108, B109, B110, B111, B112, B113, B114, B115, B138, E36, E37, E38, E39) Run the save, restart and store failure checks. Check the saved fields, display name, encryption, key and token replies. Make the store file unreadable and check that the local connection opens and the notice shows. Check no overwrite, empty start and kept copy on a later save.
 - A32. (B116, B117, E40) Remove one route and the last route. Check stored route, token entry, reported routes and environment entry.
 - A33. (B119, B120, E45) Open the catalog stream and the thread update channel. Check `wait_for_marker` and the state waiting for the marker.
 - A34. (B121, B122, B123, B124, B125, B126) Use two environments, stale cursors and an away environment. Check separate state, sidebar keys, drafts and held content.

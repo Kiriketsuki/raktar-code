@@ -157,6 +157,64 @@ fn b112_line_at_the_bound_passes() {
 }
 
 #[test]
+fn b112_crlf_line_at_the_bound_passes_through_open() {
+    run_raw_scenario(
+        |peer| {
+            raw_initialize_peer(
+                peer,
+                |id| {
+                    format!(
+                        "{}\r",
+                        version_one_reply_of_length(id, MAX_AGENT_LINE_BYTES)
+                    )
+                },
+                None,
+            )
+        },
+        AcpOptions::default(),
+        async |connection| {
+            let mut connection = connection.expect("connection");
+            let outcome = connection
+                .initialize()
+                .await
+                .expect("initialize at bound with crlf");
+            assert_eq!(outcome.agent.version.as_deref(), Some("1.0.0"));
+            connection.close().expect("close");
+        },
+    );
+}
+
+#[test]
+fn b112_b113_e18_crlf_line_over_bound_fails_through_open() {
+    run_raw_scenario(
+        |peer| {
+            raw_initialize_peer(
+                peer,
+                |id| {
+                    format!(
+                        "{}\r\r",
+                        version_one_reply_of_length(id, MAX_AGENT_LINE_BYTES)
+                    )
+                },
+                None,
+            )
+        },
+        AcpOptions::default(),
+        async |connection| {
+            let mut connection = connection.expect("connection");
+            let error = connection
+                .initialize()
+                .await
+                .expect_err("crlf line over bound");
+            assert_eq!(error, AcpError::TransportClosed);
+            assert_eq!(error.tag(), "transport-closed");
+            let close_error = connection.close().expect_err("close");
+            assert_eq!(close_error.tag(), "transport-closed");
+        },
+    );
+}
+
+#[test]
 fn b112_b113_e18_line_one_byte_over_bound_fails_start_with_transport_error() {
     run_raw_scenario(
         |peer| {

@@ -96,7 +96,7 @@ raktar-server -> raktar-provider-acp
 ```
 
 The topological order is messages, core, launch, wire, store, host, provider-acp, fake-agent, server, client, app.
-Tests of `raktar-fake-agent` use `raktar-provider-acp`, `raktar-server` and `raktar-client` as dev dependencies.
+Tests of `raktar-fake-agent` use `raktar-provider-acp`, `futures`, `raktar-server` and `raktar-client` as dev dependencies.
 Tests of `raktar-server` use `raktar-client` as a dev dependency.
 Tests of `raktar-client` use a scripted server inside that crate.
 No test edge forms a cycle.

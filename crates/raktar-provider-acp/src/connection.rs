@@ -104,14 +104,6 @@ impl AcpConnection {
         Self::connect(ByteStreams::new(outgoing, incoming), options, read_failure).await
     }
 
-    /// Connect the driver to any ACP client transport.
-    pub async fn open_transport<T>(transport: T, options: AcpOptions) -> Result<Self, AcpError>
-    where
-        T: ConnectTo<Client> + 'static,
-    {
-        Self::connect(transport, options, ReadFailure::new()).await
-    }
-
     async fn connect<T>(
         transport: T,
         options: AcpOptions,

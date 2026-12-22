@@ -95,7 +95,7 @@ impl<R: AsyncRead> AsyncRead for ReadPath<R> {
                 if this.line.is_empty() {
                     return Poll::Ready(Ok(0));
                 }
-                if let Err(error) = this.finish_line() {
+                if let Err(error) = this.finish_line(false) {
                     return this.reject(error);
                 }
                 continue;
@@ -144,7 +144,7 @@ impl<R> ReadPath<R> {
     fn feed(&mut self, bytes: &[u8]) -> Result<(), AcpError> {
         for (index, byte) in bytes.iter().copied().enumerate() {
             if byte == b'\n' {
-                self.finish_line()?;
+                self.finish_line(true)?;
                 self.carry.extend_from_slice(&bytes[index + 1..]);
                 return Ok(());
             }
@@ -155,20 +155,18 @@ impl<R> ReadPath<R> {
 
     fn push_byte(&mut self, byte: u8) -> Result<(), AcpError> {
         self.line.push(byte);
-        let counted = if byte == b'\r' {
-            self.line.len() - 1
-        } else {
-            self.line.len()
-        };
-        if counted > MAX_AGENT_LINE_BYTES {
+        let len = self.line.len();
+        let within_bound =
+            len <= MAX_AGENT_LINE_BYTES || (len == MAX_AGENT_LINE_BYTES + 1 && byte == b'\r');
+        if !within_bound {
             return Err(AcpError::TransportClosed);
         }
         Ok(())
     }
 
-    fn finish_line(&mut self) -> Result<(), AcpError> {
+    fn finish_line(&mut self, terminated_by_newline: bool) -> Result<(), AcpError> {
         let raw = std::mem::take(&mut self.line);
-        let content_len = if raw.last() == Some(&b'\r') {
+        let content_len = if terminated_by_newline && raw.last() == Some(&b'\r') {
             raw.len() - 1
         } else {
             raw.len()
@@ -371,5 +369,81 @@ mod tests {
         let poll = path.as_mut().poll_read(&mut cx, &mut buf);
         assert!(matches!(poll, Poll::Ready(Err(_))));
         assert_eq!(failure.error(), Some(AcpError::TransportClosed));
+    }
+
+    struct BytesReader {
+        bytes: Vec<u8>,
+        position: usize,
+    }
+
+    impl BytesReader {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self { bytes, position: 0 }
+        }
+    }
+
+    impl AsyncRead for BytesReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            let remaining = self.bytes.len() - self.position;
+            if remaining == 0 {
+                return Poll::Ready(Ok(0));
+            }
+            let count = remaining.min(buf.len());
+            let start = self.position;
+            buf[..count].copy_from_slice(&self.bytes[start..start + count]);
+            self.position += count;
+            Poll::Ready(Ok(count))
+        }
+    }
+
+    fn read_all(bytes: Vec<u8>) -> Result<Vec<u8>, AcpError> {
+        let failure = ReadFailure::new();
+        let mut path = ReadPath::new(BytesReader::new(bytes), failure.clone());
+        let mut output = Vec::new();
+        let result = futures::executor::block_on(futures::io::AsyncReadExt::read_to_end(
+            &mut path,
+            &mut output,
+        ));
+        match result {
+            Ok(_) => Ok(output),
+            Err(_) => Err(failure.error().unwrap_or(AcpError::Internal)),
+        }
+    }
+
+    #[test]
+    fn b112_crlf_line_at_bound_passes() {
+        let mut line = vec![b'a'; MAX_AGENT_LINE_BYTES];
+        line.extend_from_slice(b"\r\n");
+        let output = read_all(line).expect("line at bound with crlf");
+        assert_eq!(output.len(), MAX_AGENT_LINE_BYTES + 2);
+        assert!(output.ends_with(b"\r\n"));
+    }
+
+    #[test]
+    fn b112_crlf_line_one_byte_over_bound_fails() {
+        let mut line = vec![b'a'; MAX_AGENT_LINE_BYTES + 1];
+        line.extend_from_slice(b"\r\n");
+        let error = read_all(line).expect_err("line over bound with crlf");
+        assert_eq!(error, AcpError::TransportClosed);
+    }
+
+    #[test]
+    fn b112_only_the_trailing_crlf_carriage_return_is_excluded() {
+        let mut line = vec![b'a'; MAX_AGENT_LINE_BYTES];
+        line.extend_from_slice(b"\r\r\n");
+        let error = read_all(line).expect_err("two carriage returns before line end");
+        assert_eq!(error, AcpError::TransportClosed);
+    }
+
+    #[test]
+    fn b112_carriage_returns_inside_the_line_count_toward_bound() {
+        let mut line = vec![b'\r'; MAX_AGENT_LINE_BYTES + 2];
+        line.push(b'\n');
+        let error = read_all(line).expect_err("carriage returns over bound");
+        assert_eq!(error, AcpError::TransportClosed);
     }
 }

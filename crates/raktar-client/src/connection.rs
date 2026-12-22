@@ -5,16 +5,23 @@ use std::fmt;
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use raktar_wire::{ErrorTag, SessionToken, StartupToken};
+use raktar_wire::{Envelope, EnvelopeKind, ErrorTag, SessionToken, StartupToken};
+use serde_json::{Map, Value};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::commands::{CommandRequest, ConnectionSignal, SEND_MESSAGE_TIME_LIMIT, run_command};
 use crate::error::{ClientError, ClientErrorKind};
 use crate::http::HttpClient;
 use crate::socket::{Socket, SocketMessage};
+use crate::streams::{
+    SubscriptionEntry, close_all_subscriptions, close_sink, route_envelope, take_subscription,
+};
 use crate::supervisor::{
     ConnectionState, ConnectionUpdate, KeepAliveTiming, Supervisor, SupervisorEffect,
 };
@@ -53,13 +60,17 @@ impl fmt::Debug for ConnectionConfig {
 
 /// Handle that controls the background client connection.
 pub struct ConnectionClient {
-    controls: UnboundedSender<ClientControl>,
+    pub(crate) controls: UnboundedSender<ClientControl>,
+    pub(crate) next_subscription: AtomicU64,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
-enum ClientControl {
+pub(crate) enum ClientControl {
     Retry,
     Shutdown,
+    Command(CommandRequest),
+    Subscribe(SubscriptionEntry),
+    Unsubscribe { id: String },
 }
 
 type AttemptResult = Result<ReadyConnection, ClientError>;
@@ -81,6 +92,7 @@ impl ConnectionClient {
             .map_err(|_| ClientError::runtime("could not start the client runtime"))?;
         let (control_tx, control_rx) = unbounded_channel();
         let (update_tx, update_rx) = std::sync::mpsc::channel();
+        let (signal_tx, _signal_rx) = watch::channel(ConnectionSignal::initial());
         let startup_token_source: Arc<dyn Fn() -> StartupToken + Send + Sync> =
             Arc::from(config.startup_token_source);
         let join = std::thread::Builder::new()
@@ -93,6 +105,7 @@ impl ConnectionClient {
                     update_tx,
                     control_rx,
                     config.keep_alive,
+                    signal_tx,
                 );
                 runtime.block_on(connection.run());
             })
@@ -100,6 +113,7 @@ impl ConnectionClient {
         Ok((
             Self {
                 controls: control_tx,
+                next_subscription: AtomicU64::new(0),
                 join: Some(join),
             },
             update_rx,
@@ -136,6 +150,8 @@ struct ConnectionLoop {
     socket: Option<Socket>,
     attempt: Option<JoinHandle<AttemptResult>>,
     timing: KeepAliveTiming,
+    subscriptions: Vec<SubscriptionEntry>,
+    signal: watch::Sender<ConnectionSignal>,
     alive: bool,
 }
 
@@ -147,6 +163,7 @@ impl ConnectionLoop {
         updates: Sender<ConnectionUpdate>,
         controls: UnboundedReceiver<ClientControl>,
         timing: KeepAliveTiming,
+        signal: watch::Sender<ConnectionSignal>,
     ) -> Self {
         Self {
             base_url,
@@ -160,6 +177,8 @@ impl ConnectionLoop {
             socket: None,
             attempt: None,
             timing,
+            subscriptions: Vec::new(),
+            signal,
             alive: true,
         }
     }
@@ -187,8 +206,8 @@ impl ConnectionLoop {
             )
             .await;
             match event {
-                LoopEvent::Control(control) => self.on_control(control),
-                LoopEvent::AttemptFinished(result) => self.on_attempt_finished(*result),
+                LoopEvent::Control(control) => self.on_control(control).await,
+                LoopEvent::AttemptFinished(result) => self.on_attempt_finished(*result).await,
                 LoopEvent::Frame(result) => self.on_frame(result),
                 LoopEvent::Deadline => self.on_deadline().await,
             }
@@ -196,6 +215,7 @@ impl ConnectionLoop {
     }
 
     fn publish(&mut self) {
+        self.publish_signal();
         let update = self.supervisor.update();
         if self.last_update.as_ref() == Some(&update) {
             return;
@@ -207,11 +227,96 @@ impl ConnectionLoop {
         self.last_update = Some(update);
     }
 
-    fn on_control(&mut self, control: Option<ClientControl>) {
+    fn publish_signal(&mut self) {
+        let ready = self.supervisor.state() == ConnectionState::Connected
+            && self.socket.is_some()
+            && self.session.is_some();
+        let session = if ready { self.session.clone() } else { None };
+        let failure = if self.supervisor.state() == ConnectionState::Failed {
+            self.supervisor.update().failure
+        } else {
+            None
+        };
+        let current = self.signal.borrow().clone();
+        if current.ready == ready && current.session == session && current.failure == failure {
+            return;
+        }
+        let next = ConnectionSignal {
+            ready,
+            generation: current.generation.saturating_add(1),
+            session,
+            failure,
+        };
+        let _ = self.signal.send_replace(next);
+    }
+
+    async fn on_control(&mut self, control: Option<ClientControl>) {
         match control {
             Some(ClientControl::Retry) => self.on_retry(),
             Some(ClientControl::Shutdown) | None => self.alive = false,
+            Some(ClientControl::Command(request)) => self.on_command(request),
+            Some(ClientControl::Subscribe(entry)) => self.on_subscribe(entry).await,
+            Some(ClientControl::Unsubscribe { id }) => self.on_unsubscribe(&id).await,
         }
+    }
+
+    fn on_command(&mut self, request: CommandRequest) {
+        let http = self.http.clone();
+        let signals = self.signal.subscribe();
+        tokio::spawn(run_command(http, request, signals, SEND_MESSAGE_TIME_LIMIT));
+    }
+
+    async fn on_subscribe(&mut self, entry: SubscriptionEntry) {
+        if self.socket.is_none() {
+            if self.supervisor.state() == ConnectionState::Failed || !self.alive {
+                close_sink(entry.sink);
+                return;
+            }
+            self.subscriptions.push(entry);
+            return;
+        }
+        let id = entry.id.clone();
+        let name = entry.stream_name();
+        let request = entry.request();
+        self.subscriptions.push(entry);
+        let result = match self.socket.as_mut() {
+            Some(socket) => socket.subscribe(&id, name, &request).await,
+            None => Ok(()),
+        };
+        if let Err(error) = result {
+            self.drop_socket_and_subscriptions(error);
+            self.publish();
+        }
+    }
+
+    async fn on_unsubscribe(&mut self, id: &str) {
+        let Some(entry) = take_subscription(&mut self.subscriptions, id) else {
+            return;
+        };
+        let name = entry.stream_name();
+        let payload = Value::Object(Map::new());
+        let Ok(envelope) = Envelope::new(
+            EnvelopeKind::Unsubscribe,
+            Some(id.to_string()),
+            name,
+            payload,
+        ) else {
+            return;
+        };
+        let result = match self.socket.as_mut() {
+            Some(socket) => socket.send(&envelope).await,
+            None => Ok(()),
+        };
+        if let Err(error) = result {
+            self.drop_socket_and_subscriptions(error);
+            self.publish();
+        }
+    }
+
+    fn drop_socket_and_subscriptions(&mut self, error: ClientError) {
+        self.socket = None;
+        close_all_subscriptions(&mut self.subscriptions);
+        self.drop_socket(error);
     }
 
     fn on_retry(&mut self) {
@@ -224,6 +329,7 @@ impl ConnectionLoop {
             handle.abort();
         }
         self.socket = None;
+        close_all_subscriptions(&mut self.subscriptions);
         if previous == ConnectionState::Failed {
             self.session = None;
         }
@@ -241,18 +347,43 @@ impl ConnectionLoop {
         ));
     }
 
-    fn on_attempt_finished(&mut self, result: Result<AttemptResult, tokio::task::JoinError>) {
+    async fn on_attempt_finished(&mut self, result: Result<AttemptResult, tokio::task::JoinError>) {
         self.attempt = None;
         match result {
             Ok(Ok(ready)) => {
                 self.session = Some(ready.session);
                 self.socket = Some(ready.socket);
                 self.supervisor = self.supervisor.clone().on_connected(Instant::now());
+                self.send_subscription_frames().await;
             }
-            Ok(Err(error)) => self.fail_attempt(error),
-            Err(_) => self.fail_attempt(ClientError::runtime(ATTEMPT_STOPPED_MESSAGE)),
+            Ok(Err(error)) => {
+                self.fail_attempt(error);
+                close_all_subscriptions(&mut self.subscriptions);
+            }
+            Err(_) => {
+                self.fail_attempt(ClientError::runtime(ATTEMPT_STOPPED_MESSAGE));
+                close_all_subscriptions(&mut self.subscriptions);
+            }
         }
         self.publish();
+    }
+
+    async fn send_subscription_frames(&mut self) {
+        let frames: Vec<(String, &'static str, raktar_wire::SubscribeRequest)> = self
+            .subscriptions
+            .iter()
+            .map(|entry| (entry.id.clone(), entry.stream_name(), entry.request()))
+            .collect();
+        for (id, name, request) in frames {
+            let result = match self.socket.as_mut() {
+                Some(socket) => socket.subscribe(&id, name, &request).await,
+                None => return,
+            };
+            if let Err(error) = result {
+                self.drop_socket_and_subscriptions(error);
+                return;
+            }
+        }
     }
 
     fn fail_attempt(&mut self, error: ClientError) {
@@ -265,16 +396,19 @@ impl ConnectionLoop {
 
     fn on_frame(&mut self, result: Result<SocketMessage, ClientError>) {
         match result {
-            Ok(SocketMessage::Envelope(_)) | Ok(SocketMessage::Ping) | Ok(SocketMessage::Pong) => {
+            Ok(SocketMessage::Envelope(envelope)) => {
+                self.supervisor = self.supervisor.clone().on_frame(Instant::now());
+                route_envelope(&mut self.subscriptions, envelope);
+            }
+            Ok(SocketMessage::Ping) | Ok(SocketMessage::Pong) => {
                 self.supervisor = self.supervisor.clone().on_frame(Instant::now());
             }
             Ok(SocketMessage::Close) => {
                 self.socket = None;
-                self.drop_socket(ClientError::transport(SOCKET_CLOSED_MESSAGE));
+                self.drop_socket_and_subscriptions(ClientError::transport(SOCKET_CLOSED_MESSAGE));
             }
             Err(error) => {
-                self.socket = None;
-                self.drop_socket(error);
+                self.drop_socket_and_subscriptions(error);
             }
         }
         self.publish();
@@ -304,6 +438,7 @@ impl ConnectionLoop {
         {
             // The idle close shuts the socket before the next attempt.
             self.socket = None;
+            close_all_subscriptions(&mut self.subscriptions);
         }
         self.publish();
     }
@@ -320,7 +455,7 @@ impl ConnectionLoop {
         };
         if let Err(error) = result {
             self.socket = None;
-            self.drop_socket(error);
+            self.drop_socket_and_subscriptions(error);
         }
     }
 }
@@ -507,6 +642,7 @@ mod tests {
             };
             let (_control_tx, control_rx) = unbounded_channel();
             let (update_tx, update_rx) = std::sync::mpsc::channel();
+            let (signal_tx, _signal_rx) = watch::channel(ConnectionSignal::initial());
             let http = HttpClient::new(&base_url).expect("http client");
             let mut connection = ConnectionLoop {
                 base_url,
@@ -520,6 +656,8 @@ mod tests {
                 socket: Some(socket),
                 attempt: None,
                 timing,
+                subscriptions: Vec::new(),
+                signal: signal_tx,
                 alive: true,
             };
             tokio::time::sleep(TEST_PING_AFTER + Duration::from_millis(20)).await;

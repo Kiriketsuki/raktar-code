@@ -60,6 +60,8 @@ Waiting for later parts of this area:
 - The appearance editor, custom themes and the theme library beyond the three appearance modes wait for a later part of this area.
 - Typography waits for a later part of this area.
 - Other keybinding commands, condition editing and unknown variable warnings wait for a later part of this area.
+- A control that removes an unreadable keyboard binding rule waits for a later part of this area. In the baseline a person removes it in a settings file.
+- The choice between chords with different keys that fit one key press waits for a later part of this area. It needs rules for keyboard layouts.
 - Confirmation preferences and quit shortcut options wait for a later part of this area. The quit action belongs to `08-desktop-shell-and-frame.md`.
 
 Outside this area:
@@ -257,6 +259,52 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B127. While the access stream loads, the expanded list shows no rows and no empty message.
 - B128. When the person expands a snapshot with no invitations and no sessions, the list shows an empty message.
 
+### Slice 1 clarification: Actions of a keyboard binding
+
+- B129. The server knows a closed list of actions. In Slice 1 it has five actions. The table of keyboard actions in Data gives their names and default bindings.
+- B130. The keyboard bindings page of Slice 1 edits the new thread action only. The other four actions wait in that page, as the scope part says.
+
+### Slice 1 clarification: Checks of a keyboard binding save
+
+- B131. A keyboard binding save goes through four checks. The order is the trim, the lengths, the action and the count. The scope check of `02-wire-protocol.md` B24 comes before them.
+- B132. The server trims white space at both ends of the chord and of the condition. It does not trim the action.
+- B133. After the trim, a chord has 1 to 64 characters. A condition has 1 to 256 characters when it is present.
+- B134. The action must be in the list of B129 with exact letter case.
+- B135. The checks of B132 to B134 also hold for the rule that the save replaces.
+
+### Slice 1 clarification: Saved list of keyboard binding rules
+
+- B136. The server keeps the saved rules of one environment in one ordered list. A new rule goes to the end of the list.
+- B137. A save first takes the rule that it replaces out of the list. It also takes out a saved rule that is equal to the new one. So a repeat of a save moves the rule to the end and adds no second copy.
+- B138. Two rules are equal when their action is the same and their chord and condition have the same parts. Letter case in a chord, the order of modifiers and extra brackets in a condition make no difference. The order of the names in a condition makes one.
+- B139. The saved list holds at most 256 rules. When B142 gives no default binding and a save would go over this number, the server drops rules from the start of the list. The save succeeds, and the server writes a warning to its log.
+- B140. The oldest rule under B139 is the first rule of the list. The time of the save does not count.
+- B141. A saved rule of an action takes the place of all default bindings of that action in the effective list. So the first saved rule of an action also saves the other default bindings of that action. The server puts them at the start of the list in their default order. In this way a separate default binding stays under B34.
+- B142. The other default bindings of B141 are the ones that are in the effective list before the save. The default binding that the save replaces is not one of them. A default binding that is equal to the new rule is not one of them either.
+- B143. When B142 gives a default binding, the saved rules, these default bindings and the new rule must fit into 256 rules together. When they do not fit, the save fails under E22 and changes nothing. The server drops no rule in this case. When B142 gives no default binding, B139 holds and the save succeeds.
+- B144. A reset is a save of a default binding that replaces the edited rule. All rules of a save hold for it. So the edited rule leaves the list, and the default binding goes to its end. The default bindings that an earlier save added stay in the list.
+- B145. An edited rule does not record which default binding it replaced. For a reset, the app takes the first default binding of the action that is not in the effective list. The order is the order of the table in Data. When every default binding of the action is there, the app takes the first one.
+- B146. The server saves no default binding on its own, so the default bindings do not count in the 256 rules. The baseline saves all its default bindings at the first start of its server, and they count there. A person sees the same bindings in both forms. The form of the saved list is a build choice of Raktar Code.
+- B147. The default bindings of the running version of the app apply. When a later version changes a default binding, the new one applies to each action with no saved rule. A saved rule stays as it is. This is a rule of Raktar Code, not baseline behaviour. In the baseline a saved default binding stays, apart from a few named changes of a later version.
+
+### Slice 1 clarification: Effective list of keyboard bindings
+
+- B148. The effective list starts with the default bindings of each action that has no saved rule. The saved rules follow in the order of the saved list.
+- B149. The effective list holds at most 256 bindings. When it is longer, the bindings at its start fall away. So default bindings fall away before saved rules.
+- B150. When several bindings with the same key fit one key press, the last one in the effective list applies. The names of their modifiers can differ, for example the primary modifier and Control on Windows. The choice between chords with different keys, such as a brace and its bracket, waits for a later part of this area.
+
+### Slice 1 clarification: Unreadable keyboard binding rule
+
+- B151. The server can read a chord with exactly one key and any number of modifiers. The modifiers are the primary modifier, Command, Control, Shift and Alt.
+- B152. The server can read a condition that joins names with and, or, not and brackets. It reads at most 64 nested brackets and at most 64 times not in a row. The text form of a chord and of a condition is a build choice of Raktar Code.
+- B153. A save does not check the form of B151 and B152. The server stores a rule that it cannot read, and the save succeeds.
+- B154. The server leaves an unreadable rule out of the effective list. It does not count as a saved rule of its action, so the default bindings of the action still apply within B149. A save of an unreadable rule adds no default binding under B141.
+- B155. An unreadable rule stays in the saved list and counts in the 256 rules. A save or a reset that names it does not take it out, so a repeat of its save adds a second copy. Its place can change, because a save can take out a rule before it or add default bindings at the start. It can drop from the start of the list under B139.
+- B156. A saved rule with an action that the running version does not know is unreadable too. It works again when a later version knows the action.
+- B157. The server reports one keyboard binding problem for each unreadable rule. The keyboard bindings part of the environment profile stream carries the effective list and the list of problems. The reply to a save and to a reset carries both lists too.
+- B158. The server writes one warning to its log for each unreadable rule when it builds the effective list.
+- B159. When a snapshot or an update of the local environment carries a problem, the app shows a warning notice. The notice shows the message of the first problem. After a reconnect, a snapshot with the same message shows no second notice.
+
 ## States and transitions
 
 Settings screen:
@@ -379,10 +427,32 @@ Device preferences live on the device.
 The server stores keyboard binding rules for one environment.
 
 - Action: name of the action the binding runs. Required. Visible.
-- Chord: key with optional modifiers. Required. Visible.
-- Condition: optional expression that limits when the binding applies. Optional. Visible.
+- Chord: key with optional modifiers. 1 to 64 characters. Required. Visible.
+- Condition: optional expression that limits when the binding applies. 1 to 256 characters. Optional. Visible.
 
-Raktar Code provides the default bindings. Saved rules replace or add to them. The client shows effective bindings as the defaults plus saved overrides.
+Raktar Code provides the default bindings. Saved rules replace or add to them. The client shows the effective list of B148.
+
+### Slice 1 clarification: Keyboard actions
+
+| Name | Purpose | Default chords | Condition | Area |
+|:---|:---|:---|:---|:---|
+| `sidebar_show_hide` | Show and hide the sidebar | primary modifier plus B | None | 08 |
+| `work_panel_show_hide` | Show and hide the work panel | primary modifier plus Alt plus B | None | 16 |
+| `close_panel_tab` | Close the active panel tab | primary modifier plus W | No terminal has focus | 16 |
+| `stop_work` | Stop | Escape | Neither a terminal nor a preview has focus. Focus is outside an editable field, or it is in the empty composer. | 08 |
+| `new_thread` | New thread | primary modifier plus N, primary modifier plus Shift plus O | No terminal has focus | 08 |
+
+The send shortcut is a device preference and is not an action of this list.
+
+### Slice 1 clarification: Keyboard binding problem
+
+The server reports one keyboard binding problem for each unreadable rule.
+
+- Kind: value `unreadable-rule`. Required. Visible.
+- Place: whole number. The place of the rule in the saved list, starting at 0. Required. Visible.
+- Message: safe text. It names the action and the chord, and it says which part the server cannot read. Required. Visible.
+
+The content of the message is a rule of Raktar Code, not baseline behaviour. The baseline sends the detail of its parser. The words are a build choice.
 
 ### Provider onboarding entry
 
@@ -402,10 +472,10 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 
 - Server settings read: no call from a client to the server exists for this. The client gets the server settings and the keyboard bindings on the environment profile stream of `02-wire-protocol.md`. They arrive first in the snapshot and then on each change. So this message has no operation name. Field names belong to Raktar Code.
 - Device preference read and save: the desktop app reads and stores device preferences through the device layer of area 14. No server message exists.
-- Keyboard binding save: a client sends the new binding and the optional binding it replaces. Each names its action, chord and optional condition. Area 02 owns the call encoding. Field names belong to Raktar Code.
+- Keyboard binding save: a client sends the new binding and the optional binding it replaces. Each names its action, chord and optional condition. Area 02 owns the call encoding. Field names belong to Raktar Code. The reply carries the effective list and the list of problems. The transport is a build choice.
 - Server settings save: a client sends the settings that change to the server and gets the saved settings in reply. The operation name is `server-settings-save`. It is one common message for server settings. Every setting it omits keeps its saved value. The server checks the scope `settings-update`. A value that a rule refuses gets an error reply with tag `invalid-request` and changes nothing. It carries the display name in Slice 1. Slice 2 adds no server setting. Keyboard bindings keep their own messages. Local agent settings keep the message of `06-provider-onboarding.md`. Area 02 owns the call encoding. The transport is a build choice. Field names belong to Raktar Code.
-- Keyboard binding reset: a client sends the default binding and the binding to replace. Each names its action, chord and optional condition.
-- Keyboard binding update: after a save or reset, every client of the environment shows the effective bindings. The update arrives on the environment profile stream of `02-wire-protocol.md`.
+- Keyboard binding reset: a client sends the default binding and the binding to replace. Each names its action, chord and optional condition. The reply carries the effective list and the list of problems. The transport is a build choice.
+- Keyboard binding update: after a save or reset, every client of the environment shows the effective list. The update arrives on the environment profile stream of `02-wire-protocol.md`. The update carries the effective list and the list of problems. The transport is a build choice.
 - Provider onboarding entry action: the settings screen opens the provider onboarding flow of area 06. This area owns no fields.
 - Access page reads and changes: the page reads the access stream. The page reads the scopes of its own session through Own session read of `02-wire-protocol.md`. The page sends Access invitation create, Access invitation revoke, Access session revoke and Other access sessions revoke. Area 02 owns the encoding, scopes and errors. This area adds no message.
 - Default link address read and save: the desktop app reads and saves the default link address through the device layer of area 14. No server message exists. Field names belong to Raktar Code. The transport is a build choice.
@@ -434,6 +504,9 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - E18. A call that revokes other access sessions fails. An error line appears above the list and an error notice shows the cause. The control is enabled again.
 - E19. A copy action fails. The app opens a reveal dialog with the full value and shows an error notice.
 - E20. The access stream fails. An error line appears at the top of the expanded list. When no snapshot arrived before the failure, the list also shows the empty message.
+- E21. A keyboard binding save or reset breaks a rule of B132 to B135. The server replies with HTTP 400 `invalid-request` and changes nothing. The app shows the notice of E3.
+- E22. The saved list has no room under B143. The server replies with HTTP 409 `conflict` with `details.reason` of `binding-list-full` and changes nothing. The app shows the notice of E3.
+- E23. The saved list holds an unreadable rule. The rule does not apply, and the clients get the problem of B157. The other bindings work.
 
 ## Acceptance criteria
 
@@ -473,6 +546,14 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A34. (B114, B115, B116, B117, B118, B119) Open the access lists with current, connected and other sessions. Check order, row layout, marks, tooltips, scope count and revoke placement.
 - A35. (B120, B121, B122, B123, B124, E16, E17, E18) Use each revoke action with permission. Check no confirmation, control order, disabled and busy states, success notice and failures.
 - A36. (B125, B126, B127, B128, E20) Open the access lists before and after a snapshot from another client. Check live update, summary count, loading state, empty message and failure.
+- A37. (B129, B130, B148, B149, B150) Read the effective list with no saved rule. Check the five actions and their default bindings against the table. Open the keyboard bindings page and check that it edits the new thread action only. Read the list with one saved rule. With 253 saved rules of the stop action, check that three default bindings remain. They are primary modifier plus W, primary modifier plus N and primary modifier plus Shift plus O. At 256 stop rules, no default binding remains. Press one chord that two saved rules share and check that the last one applies. On Windows, save one rule with the primary modifier and one with Control and the same key. Check that the last one applies.
+- A38. (B131, B132, B133, B134, B135, E21) Save a chord of 64 characters and a chord of 65 characters. Save a condition of 256 characters and a condition of 257 characters. Use a character of two UTF-16 code units at each limit and check that it counts as two. Save a chord and a condition with spaces around them and check the trimmed values. Save a chord of spaces only, an unknown action and a known action in another letter case. Save a good rule with a replaced rule that breaks a limit. Check that each refused save returns HTTP 400 `invalid-request`, changes nothing and shows the notice of E3. Save a chord of 65 characters while the saved list is full and check the same reply. Send a bad chord without the scope `settings-update` and check `scope-denied`.
+- A39. (B136, B137, B138, B139, B140) Save two rules and check their order. Save the same rule twice and check one copy at the end. Save a replacement for one saved rule and check that the replaced rule is gone. Save a rule again with another letter case, another order of modifiers and extra brackets, and check one copy. Swap the two names of a condition and check two rules. With 255 saved rules of one action, save a new rule of that action. Check 256 rules and no drop. With 256 saved rules of one action, save a new rule of that action. Check that the first rule drops, that 256 rules remain and that the server logs one warning.
+- A40. (B141, B142, B143, E22) From an empty saved list, save a new rule of the new thread action with no replaced rule. Check that both default bindings come first in the order of the table and that the new rule comes last. Start again with 254 saved rules of the stop action. Change primary modifier plus N to use primary modifier plus K instead. Check 256 rules, with primary modifier plus Shift plus O first and the new rule last. Make the same save at 255 saved rules of the stop action. Check HTTP 409 `conflict` with `details.reason` of `binding-list-full`, no change and the notice of E3. Make the same save at 256 saved rules of the stop action. Check that it succeeds, adds no default binding and drops the first rule. The list still has 256 rules.
+- A41. (B144, B145, B146, B147) With no saved rule, check that no default binding is in the saved list. Edit primary modifier plus N to primary modifier plus K. Check the saved list. It holds primary modifier plus Shift plus O first and primary modifier plus K second. Edit primary modifier plus Shift plus O to primary modifier plus L. Check the saved list. It holds primary modifier plus K first and primary modifier plus L second. Reset primary modifier plus K. Check the saved list. It holds primary modifier plus L first and primary modifier plus N second. Reset primary modifier plus L. Check the saved list. It holds primary modifier plus N first and primary modifier plus Shift plus O second. Save both default bindings and a third rule of the new thread action. Reset the third rule. Check the saved list. It holds primary modifier plus Shift plus O first and primary modifier plus N second. In a build with another default binding, check that the new one applies to each action with no saved rule. Check that a saved rule stays.
+- A42. (B151, B152, B153) Save a chord with all five modifiers and one key and check that it applies. Save a condition with and, or, not and brackets and check that it works. Save a chord with two keys and a chord with no key. Save a condition with one name inside 64 nested brackets and inside 65. Save a condition with 64 times not in a row and with 65. Check that each save succeeds. Check that the two bad chords, the 65 brackets and the 65 times not are unreadable. Check that all others are readable.
+- A43. (B157, B158, B159, E23) Hold two unreadable rules at the places 1 and 2. Check two problems in this order, with the kind `unreadable-rule` and the place. Check that each message names the action, the chord and the unreadable part. Check them in the snapshot, in an update and in the reply to a save and to a reset. Check two warnings in the log when the server builds the effective list. Check that the notice shows the message of the first problem. Reconnect with the same message and check no second notice. Check that the other bindings still work.
+- A44. (B141, B154, B155, B156) From an empty saved list, save an unreadable rule of the new thread action. Check that the saved list holds only this rule and that both default bindings of the action still apply. Save a readable rule of this action. Check the saved list. It holds both default bindings, then the unreadable rule and then the new rule. Check that the place of its problem changes from 0 to 2. Make a save and a reset that name the unreadable rule and check that it stays. Repeat the save of the unreadable rule and check a second copy at the end. Put it first in a list of 256 rules and save one more rule of an action with saved rules. Check that the unreadable rule drops and that 256 rules remain. Load a saved rule with an unknown action and check that it is unreadable. Load it in a version that knows the action and check that it applies.
 
 ## Open questions
 

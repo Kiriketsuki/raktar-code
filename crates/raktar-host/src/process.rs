@@ -76,7 +76,7 @@ struct WaiterChannels {
 pub(crate) fn spawn_process(
     request: &StartProcess,
     process_id: ProcessId,
-    config: HostConfig,
+    config: &HostConfig,
     events: mpsc::Sender<HostEvent>,
     notices: mpsc::Sender<HostNotice>,
 ) -> Result<ProcessEntry, HostError> {

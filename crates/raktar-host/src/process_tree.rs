@@ -1,4 +1,5 @@
 use std::io::Error as IoError;
+use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use crate::error::HostErrorTag;
+use crate::error::{HostError, HostErrorTag};
 use crate::messages::{HostReply, StartProcess};
 use crate::process::{ControlMessage, send_stop_reply};
 use crate::task::DEFAULT_STOP_GRACE_MS;
@@ -117,19 +118,60 @@ fn is_group_gone(error: &IoError) -> bool {
 
 fn base_command(request: &StartProcess) -> Command {
     let mut command = Command::new(&request.program);
+    command.args(&request.arguments).envs(
+        request
+            .environment
+            .iter()
+            .map(|variable| (variable.name.as_str(), variable.value.as_str())),
+    );
+    for name in &request.remove_environment {
+        command.env_remove(name);
+    }
     command
-        .args(&request.arguments)
-        .envs(
-            request
-                .environment
-                .iter()
-                .map(|variable| (variable.name.as_str(), variable.value.as_str())),
-        )
         .current_dir(&request.working_folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     command
+}
+
+pub(crate) fn validate_start_process(request: &StartProcess) -> Result<(), HostError> {
+    let program = Path::new(&request.program);
+    if request.program.trim().is_empty() || request.program.contains('\0') || !program.is_absolute()
+    {
+        return Err(HostError::new(HostErrorTag::InvalidProgram));
+    }
+    #[cfg(windows)]
+    if crate::resolve::is_batch_file(program) {
+        return Err(HostError::new(HostErrorTag::BatchFileUnsupported));
+    }
+    if request
+        .arguments
+        .iter()
+        .any(|argument| argument.contains('\0'))
+    {
+        return Err(HostError::new(HostErrorTag::InvalidArgument));
+    }
+    let folder = Path::new(&request.working_folder);
+    if request.working_folder.trim().is_empty()
+        || request.working_folder.contains('\0')
+        || !folder.is_absolute()
+    {
+        return Err(HostError::new(HostErrorTag::InvalidWorkingFolder));
+    }
+    let bad_environment = request.environment.iter().any(|variable| {
+        variable.name.is_empty()
+            || variable.name.contains('=')
+            || variable.name.contains('\0')
+            || variable.value.contains('\0')
+    }) || request
+        .remove_environment
+        .iter()
+        .any(|name| name.is_empty() || name.contains('=') || name.contains('\0'));
+    if bad_environment {
+        return Err(HostError::new(HostErrorTag::InvalidEnvironment));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

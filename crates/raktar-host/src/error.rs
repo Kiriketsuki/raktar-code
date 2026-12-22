@@ -21,6 +21,8 @@ pub enum HostErrorTag {
     ExecutableNotRunnable,
     BatchFileUnsupported,
     ExecutableCheckFailed,
+    IndexLocked,
+    GitError,
 }
 
 impl HostErrorTag {
@@ -44,6 +46,8 @@ impl HostErrorTag {
             Self::ExecutableNotRunnable => "executable-not-runnable",
             Self::BatchFileUnsupported => "batch-file-unsupported",
             Self::ExecutableCheckFailed => "executable-check-failed",
+            Self::IndexLocked => "index-locked",
+            Self::GitError => "git-error",
         }
     }
 
@@ -69,6 +73,8 @@ impl HostErrorTag {
                 "batch file is not supported. Use the underlying executable"
             }
             Self::ExecutableCheckFailed => "executable file check failed",
+            Self::IndexLocked => "git index is locked",
+            Self::GitError => "git query failed",
         }
     }
 }

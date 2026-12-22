@@ -280,7 +280,8 @@ fn deliver_envelope(entry: &SubscriptionEntry, envelope: Envelope) -> bool {
                     | CatalogStreamEvent::Update(_)
                     | CatalogStreamEvent::Marker(_)
             );
-            !terminal && sink.send(event).is_ok()
+            let delivered = sink.send(event).is_ok();
+            !terminal && delivered
         }
         SubscriptionSink::Thread(sink) => {
             let event = decode_thread(envelope);
@@ -290,7 +291,8 @@ fn deliver_envelope(entry: &SubscriptionEntry, envelope: Envelope) -> bool {
                     | ThreadStreamEvent::Update(_)
                     | ThreadStreamEvent::Marker
             );
-            !terminal && sink.send(event).is_ok()
+            let delivered = sink.send(event).is_ok();
+            !terminal && delivered
         }
     }
 }
@@ -380,12 +382,14 @@ fn parse<T: serde::de::DeserializeOwned>(payload: Value) -> Option<T> {
 
 #[cfg(test)]
 mod tests {
-    use raktar_wire::{CatalogSnapshot, Envelope, EnvelopeKind, SnapshotSplitter};
+    use raktar_wire::{
+        CatalogSnapshot, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, SnapshotSplitter,
+    };
     use serde_json::json;
     use tokio::sync::mpsc::error::TryRecvError;
     use tokio::sync::mpsc::unbounded_channel;
 
-    use super::{CatalogStreamEvent, SubscriptionEntry, route_envelope};
+    use super::{CatalogStreamEvent, SubscriptionEntry, ThreadStreamEvent, route_envelope};
 
     const SUBSCRIPTION_ID: &str = "sub";
     const SNAPSHOT_TEXT_BYTES: usize = 9 * 1024 * 1024;
@@ -466,6 +470,92 @@ mod tests {
             json!({"snapshot_part": {"index": 1, "count": 2, "chunk": "{}"}}),
         )
         .expect("malformed part");
+        route_envelope(&mut entries, malformed);
+        let event = receiver.try_recv().expect("failed event");
+        assert!(matches!(event, CatalogStreamEvent::Failed(_)));
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn r1_catalog_error_frame_reaches_sink_and_removes_entry() {
+        let (sender, mut receiver) = unbounded_channel();
+        let mut entries = vec![SubscriptionEntry::catalog(
+            SUBSCRIPTION_ID.to_string(),
+            None,
+            sender,
+        )];
+        let payload = json!({
+            "tag": "internal-error",
+            "message": "the subscription output window is full",
+            "retryable": true,
+            "details": {"reason": "window-full"}
+        });
+        let envelope = Envelope::new(
+            EnvelopeKind::Error,
+            Some(SUBSCRIPTION_ID.to_string()),
+            "catalog",
+            payload,
+        )
+        .expect("error envelope");
+        route_envelope(&mut entries, envelope);
+        let event = receiver.try_recv().expect("error event");
+        let CatalogStreamEvent::Error(error) = event else {
+            panic!("expected catalog error event");
+        };
+        assert_eq!(error.tag, ErrorTag::InternalError);
+        assert_eq!(
+            error
+                .details
+                .as_ref()
+                .and_then(|details| details.get("reason"))
+                .and_then(|value| value.as_str()),
+            Some("window-full")
+        );
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn r1_thread_error_frame_reaches_sink_and_removes_entry() {
+        let (sender, mut receiver) = unbounded_channel();
+        let mut entries = vec![SubscriptionEntry::thread(
+            SUBSCRIPTION_ID.to_string(),
+            "thread-1".to_string(),
+            None,
+            false,
+            sender,
+        )];
+        let payload = ErrorPayload::new(ErrorTag::NotFound, "the thread was not found");
+        let envelope = Envelope::new(
+            EnvelopeKind::Error,
+            Some(SUBSCRIPTION_ID.to_string()),
+            "thread",
+            serde_json::to_value(payload).expect("error payload"),
+        )
+        .expect("error envelope");
+        route_envelope(&mut entries, envelope);
+        let event = receiver.try_recv().expect("error event");
+        let ThreadStreamEvent::Error(error) = event else {
+            panic!("expected thread error event");
+        };
+        assert_eq!(error.tag, ErrorTag::NotFound);
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn r1_record_that_does_not_decode_reaches_sink_as_failed() {
+        let (sender, mut receiver) = unbounded_channel();
+        let mut entries = vec![SubscriptionEntry::catalog(
+            SUBSCRIPTION_ID.to_string(),
+            None,
+            sender,
+        )];
+        let malformed = Envelope::new(
+            EnvelopeKind::Snapshot,
+            Some(SUBSCRIPTION_ID.to_string()),
+            "catalog",
+            json!({"cursor": "bad"}),
+        )
+        .expect("malformed snapshot");
         route_envelope(&mut entries, malformed);
         let event = receiver.try_recv().expect("failed event");
         assert!(matches!(event, CatalogStreamEvent::Failed(_)));

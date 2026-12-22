@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 agent-client-protocol = { version = "5.9.0", default-features = false, features = ["stdio"] }
-tokio = { version = "1.55.0", features = ["macros", "rt"] }
+tokio = { version = "1.55.0", features = ["macros", "rt", "time"] }
 
 [dev-dependencies]
 agent-client-protocol = { version = "5.9.0", default-features = false, features = ["process", "stdio"] }

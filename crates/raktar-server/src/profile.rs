@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use raktar_core::{DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, ENVIRONMENT_SETTING_KIND};
+use raktar_core::{
+    DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, ENVIRONMENT_SETTING_KIND, trim_white_space, utf16_length,
+};
 use raktar_messages::{VALUE_VERSION, Value, read, record_field};
 use raktar_store::Store;
 use serde::Serialize;
@@ -73,8 +75,8 @@ fn decode_display_name(record_text: &str) -> Option<String> {
     let Value::Text(name) = field else {
         return None;
     };
-    let trimmed = name.trim();
-    let valid = !trimmed.is_empty() && trimmed.encode_utf16().count() <= DISPLAY_NAME_LIMIT;
+    let trimmed = trim_white_space(name);
+    let valid = !trimmed.is_empty() && utf16_length(trimmed) <= DISPLAY_NAME_LIMIT;
     if valid {
         Some(trimmed.to_string())
     } else {

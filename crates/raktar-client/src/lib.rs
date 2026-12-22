@@ -14,6 +14,7 @@
 mod connection;
 mod error;
 mod http;
+mod settings;
 mod socket;
 mod supervisor;
 
@@ -23,6 +24,7 @@ pub use connection::{
 };
 pub use error::{ClientError, ClientErrorKind};
 pub use http::HttpClient;
+pub use settings::KeyboardBindingRule;
 pub use socket::{Socket, SocketMessage};
 pub use supervisor::{
     AFTER_LIVE_DROP_MAX, AFTER_LIVE_DROP_MIN, ConnectionState, ConnectionUpdate, FIRST_FAILURE_MAX,

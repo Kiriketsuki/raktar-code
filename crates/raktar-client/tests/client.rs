@@ -734,7 +734,10 @@ async fn assert_calls(client: &HttpClient, startup_token: &StartupToken) {
         .send_command(&session, "cmd-1", SERVER_SETTINGS_SAVE, payload)
         .await
         .expect("command");
-    assert_eq!(command, json!({"cursor": 1, "display_name": "Work Desk"}));
+    assert_eq!(
+        command,
+        json!({"cursor": 1, "settings": {"display_name": "Work Desk"}})
+    );
     let payload = json!({"display_name": "Other"});
     let repeated = client
         .send_command(&session, "cmd-1", SERVER_SETTINGS_SAVE, payload)

@@ -17,8 +17,30 @@ pub const AFTER_LIVE_DROP_MAX: Duration = Duration::from_secs(4);
 pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
 /// Uptime that resets the backoff delay.
 pub const STABLE_CONNECTION: Duration = Duration::from_secs(30);
-/// Silence that closes a connection.
+/// Silence before the app sends one ping. Spec 14 B139.
+pub const PING_AFTER_SILENCE: Duration = Duration::from_secs(10);
+/// Silence that closes a connection. Spec 14 B140.
 pub const IDLE_CLOSE: Duration = Duration::from_secs(15);
+/// Wait after the first ping before the app may close the connection. Spec 14 B141.
+pub const PING_CLOSE_GUARD: Duration = Duration::from_secs(5);
+
+/// Intervals of the socket keep-alive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeepAliveTiming {
+    pub ping_after: Duration,
+    pub idle_close: Duration,
+    pub ping_guard: Duration,
+}
+
+impl Default for KeepAliveTiming {
+    fn default() -> Self {
+        Self {
+            ping_after: PING_AFTER_SILENCE,
+            idle_close: IDLE_CLOSE,
+            ping_guard: PING_CLOSE_GUARD,
+        }
+    }
+}
 
 /// State shown by the app for the local connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +64,7 @@ pub struct ConnectionUpdate {
 pub enum SupervisorEffect {
     None,
     StartAttempt,
+    SendPing,
 }
 
 /// Pure connection state machine. Times and random samples are injected.
@@ -52,6 +75,8 @@ pub struct Supervisor {
     failure_level: u32,
     connected_at: Option<Instant>,
     last_activity_at: Option<Instant>,
+    ping_sent_at: Option<Instant>,
+    timing: KeepAliveTiming,
     stable: bool,
     after_live_drop: bool,
     retry_at: Option<Instant>,
@@ -61,12 +86,19 @@ pub struct Supervisor {
 impl Supervisor {
     /// Start the first connection attempt.
     pub fn start() -> Self {
+        Self::start_with_timing(KeepAliveTiming::default())
+    }
+
+    /// Start the first connection attempt with given keep-alive intervals.
+    pub fn start_with_timing(timing: KeepAliveTiming) -> Self {
         Self {
             state: ConnectionState::Connecting,
             failure: None,
             failure_level: 0,
             connected_at: None,
             last_activity_at: None,
+            ping_sent_at: None,
+            timing,
             stable: false,
             after_live_drop: false,
             retry_at: None,
@@ -91,16 +123,20 @@ impl Supervisor {
         match self.state {
             ConnectionState::Reconnecting => self.retry_at,
             ConnectionState::Connected => {
-                let idle = self
-                    .last_activity_at
-                    .and_then(|at| at.checked_add(IDLE_CLOSE));
+                let ping = if self.ping_sent_at.is_none() {
+                    self.last_activity_at
+                        .and_then(|at| at.checked_add(self.timing.ping_after))
+                } else {
+                    None
+                };
+                let close = self.close_deadline();
                 let stable = if self.stable {
                     None
                 } else {
                     self.connected_at
                         .and_then(|at| at.checked_add(STABLE_CONNECTION))
                 };
-                min_instant(idle, stable)
+                min_instant(min_instant(ping, close), stable)
             }
             ConnectionState::Connecting | ConnectionState::Failed => None,
         }
@@ -112,6 +148,7 @@ impl Supervisor {
             failure: None,
             connected_at: Some(now),
             last_activity_at: Some(now),
+            ping_sent_at: None,
             stable: false,
             after_live_drop: false,
             retry_at: None,
@@ -126,6 +163,7 @@ impl Supervisor {
         }
         Self {
             last_activity_at: Some(now),
+            ping_sent_at: None,
             ..self
         }
     }
@@ -151,7 +189,7 @@ impl Supervisor {
                 Self {
                     state: ConnectionState::Failed,
                     failure: Some(error),
-                    ..Supervisor::start()
+                    ..Supervisor::start_with_timing(self.timing)
                 },
                 SupervisorEffect::None,
             );
@@ -193,7 +231,7 @@ impl Supervisor {
         (
             Self {
                 state: ConnectionState::Connecting,
-                ..Supervisor::start()
+                ..Supervisor::start_with_timing(self.timing)
             },
             SupervisorEffect::StartAttempt,
         )
@@ -208,14 +246,37 @@ impl Supervisor {
             next.stable = true;
             next.failure_level = 0;
         }
+        let silent = next
+            .last_activity_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= next.timing.ping_after);
+        if silent && next.ping_sent_at.is_none() {
+            next.ping_sent_at = Some(now);
+            return (next, SupervisorEffect::SendPing);
+        }
         let idle = next
             .last_activity_at
-            .is_none_or(|at| now.saturating_duration_since(at) >= IDLE_CLOSE);
-        if idle {
+            .is_some_and(|at| now.saturating_duration_since(at) >= next.timing.idle_close);
+        let guard_elapsed = next
+            .ping_sent_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= next.timing.ping_guard);
+        if idle && guard_elapsed {
             let error = ClientError::transport("the connection had no frame for the idle window");
             return (next.on_drop(now, error, random), SupervisorEffect::None);
         }
         (next, SupervisorEffect::None)
+    }
+
+    fn close_deadline(&self) -> Option<Instant> {
+        let idle = self
+            .last_activity_at
+            .and_then(|at| at.checked_add(self.timing.idle_close))?;
+        let guarded = self
+            .ping_sent_at
+            .and_then(|at| at.checked_add(self.timing.ping_guard));
+        Some(match guarded {
+            Some(guard) => idle.max(guard),
+            None => idle,
+        })
     }
 
     fn waiting(
@@ -232,6 +293,8 @@ impl Supervisor {
             failure_level,
             connected_at: None,
             last_activity_at: None,
+            ping_sent_at: None,
+            timing: self.timing,
             stable: false,
             after_live_drop,
             retry_at: now.checked_add(delay),
@@ -295,7 +358,7 @@ mod tests {
         let connected = supervisor.on_connected(t0);
         assert_eq!(connected.state(), ConnectionState::Connected);
         assert_eq!(connected.failure, None);
-        assert_eq!(connected.next_deadline(), Some(t0 + IDLE_CLOSE));
+        assert_eq!(connected.next_deadline(), Some(t0 + PING_AFTER_SILENCE));
     }
 
     #[test]
@@ -361,24 +424,93 @@ mod tests {
     }
 
     #[test]
-    fn b3_idle_close_drops_after_15_seconds_without_a_frame_and_a_frame_resets_it() {
+    fn b3_b139_b140_b141_idle_close_follows_one_ping_and_a_frame_resets_it() {
         let t0 = Instant::now();
         let connected = Supervisor::start().on_connected(t0);
-        let (idle, effect) = connected.clone().on_tick(t0 + IDLE_CLOSE, 0);
-        assert_eq!(idle.state(), ConnectionState::Reconnecting);
+        assert_eq!(connected.next_deadline(), Some(t0 + PING_AFTER_SILENCE));
+        let (quiet, effect) = connected.clone().on_tick(t0 + seconds(9), 0);
+        assert_eq!(quiet.state(), ConnectionState::Connected);
         assert_eq!(effect, SupervisorEffect::None);
-        assert!(idle.failure.is_some());
-        assert_eq!(idle.retry_delay, Some(LIVE_DROP_MIN));
+
+        let (pinged, effect) = connected.clone().on_tick(t0 + PING_AFTER_SILENCE, 0);
+        assert_eq!(pinged.state(), ConnectionState::Connected);
+        assert_eq!(effect, SupervisorEffect::SendPing);
+        assert_eq!(pinged.next_deadline(), Some(t0 + IDLE_CLOSE));
+        let (still_waiting, effect) = pinged.clone().on_tick(t0 + seconds(14), 0);
+        assert_eq!(still_waiting.state(), ConnectionState::Connected);
+        assert_eq!(effect, SupervisorEffect::None);
+
+        let (dropped, effect) = pinged.on_tick(t0 + IDLE_CLOSE, 0);
+        assert_eq!(dropped.state(), ConnectionState::Reconnecting);
+        assert_eq!(effect, SupervisorEffect::None);
+        assert!(dropped.failure.is_some());
+        assert_eq!(dropped.retry_delay, Some(LIVE_DROP_MIN));
         assert_eq!(
-            idle.next_deadline(),
+            dropped.next_deadline(),
             (t0 + IDLE_CLOSE).checked_add(LIVE_DROP_MIN)
         );
+
         let seen = connected.on_frame(t0 + seconds(14));
-        assert_eq!(seen.next_deadline(), Some(t0 + seconds(29)));
-        let (still, _) = seen.clone().on_tick(t0 + seconds(28), 0);
+        assert_eq!(seen.next_deadline(), Some(t0 + seconds(24)));
+        let (still, _) = seen.clone().on_tick(t0 + seconds(23), 0);
         assert_eq!(still.state(), ConnectionState::Connected);
-        let (dropped, _) = seen.on_tick(t0 + seconds(29), 0);
+        let (pinged_again, effect) = seen.clone().on_tick(t0 + seconds(24), 0);
+        assert_eq!(pinged_again.state(), ConnectionState::Connected);
+        assert_eq!(effect, SupervisorEffect::SendPing);
+        let (dropped, _) = pinged_again.on_tick(t0 + seconds(29), 0);
         assert_eq!(dropped.state(), ConnectionState::Reconnecting);
+    }
+
+    #[test]
+    fn b139_a_frame_after_a_ping_restarts_the_ping_wait() {
+        let t0 = Instant::now();
+        let connected = Supervisor::start().on_connected(t0);
+        let (pinged, effect) = connected.on_tick(t0 + PING_AFTER_SILENCE, 0);
+        assert_eq!(effect, SupervisorEffect::SendPing);
+        let (seen, _) = pinged.clone().on_tick(t0 + seconds(11), 0);
+        assert_eq!(seen.state(), ConnectionState::Connected);
+        let seen = seen.on_frame(t0 + seconds(12));
+        assert_eq!(
+            seen.next_deadline(),
+            Some(t0 + seconds(12) + PING_AFTER_SILENCE)
+        );
+        let (second, effect) = seen.on_tick(t0 + seconds(22), 0);
+        assert_eq!(second.state(), ConnectionState::Connected);
+        assert_eq!(effect, SupervisorEffect::SendPing);
+    }
+
+    #[test]
+    fn b141_a39_late_wake_sends_a_ping_and_then_waits_the_guard() {
+        let t0 = Instant::now();
+        let connected = Supervisor::start().on_connected(t0);
+        let (woke, effect) = connected.on_tick(t0 + seconds(30), 0);
+        assert_eq!(woke.state(), ConnectionState::Connected);
+        assert_eq!(effect, SupervisorEffect::SendPing);
+        assert_eq!(woke.next_deadline(), Some(t0 + seconds(35)));
+        let (still, effect) = woke.clone().on_tick(t0 + seconds(34), 0);
+        assert_eq!(still.state(), ConnectionState::Connected);
+        assert_eq!(effect, SupervisorEffect::None);
+        let (dropped, effect) = woke.on_tick(t0 + seconds(35), 0);
+        assert_eq!(dropped.state(), ConnectionState::Reconnecting);
+        assert_eq!(effect, SupervisorEffect::None);
+    }
+
+    #[test]
+    fn e47_no_answer_sends_no_second_ping_and_reconnects_after_the_guard() {
+        let t0 = Instant::now();
+        let connected = Supervisor::start().on_connected(t0);
+        let (pinged, effect) = connected.on_tick(t0 + PING_AFTER_SILENCE, 0);
+        assert_eq!(effect, SupervisorEffect::SendPing);
+        let (waiting, effect) = pinged.clone().on_tick(t0 + seconds(13), 0);
+        assert_eq!(waiting.state(), ConnectionState::Connected);
+        assert_eq!(effect, SupervisorEffect::None);
+        let (reconnecting, effect) = pinged.on_tick(t0 + IDLE_CLOSE, 0);
+        assert_eq!(reconnecting.state(), ConnectionState::Reconnecting);
+        assert_eq!(effect, SupervisorEffect::None);
+        let retry_at = reconnecting.next_deadline().expect("retry deadline");
+        let (retrying, effect) = reconnecting.on_tick(retry_at, 0);
+        assert_eq!(retrying.state(), ConnectionState::Reconnecting);
+        assert_eq!(effect, SupervisorEffect::StartAttempt);
     }
 
     #[test]
@@ -395,7 +527,7 @@ mod tests {
         assert_eq!(early_failure.retry_delay, Some(AFTER_LIVE_DROP_MIN));
         let (stable, effect) = connected
             .clone()
-            .on_frame(t0 + seconds(20))
+            .on_frame(t0 + seconds(21))
             .on_tick(t0 + STABLE_CONNECTION, 0);
         assert_eq!(stable.state(), ConnectionState::Connected);
         assert_eq!(effect, SupervisorEffect::None);

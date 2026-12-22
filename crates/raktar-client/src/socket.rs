@@ -62,6 +62,14 @@ impl Socket {
             .map_err(|_| ClientError::transport("the socket frame could not be sent"))
     }
 
+    /// Send one WebSocket ping frame.
+    pub async fn send_ping(&mut self) -> Result<(), ClientError> {
+        self.stream
+            .send(Message::Ping(Vec::new().into()))
+            .await
+            .map_err(|_| ClientError::transport("the socket ping could not be sent"))
+    }
+
     /// Read the next raw message from the socket.
     pub async fn next_message(&mut self) -> Result<SocketMessage, ClientError> {
         match self.stream.next().await {
@@ -90,6 +98,15 @@ impl Socket {
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fill_send_buffer(&mut self) {
+        let MaybeTlsStream::Plain(stream) = self.stream.get_mut() else {
+            panic!("the test socket is a plain loopback stream");
+        };
+        let chunk = [0_u8; 16 * 1024];
+        while stream.try_write(&chunk).is_ok() {}
     }
 }
 

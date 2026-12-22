@@ -28,6 +28,6 @@ pub use settings::KeyboardBindingRule;
 pub use socket::{Socket, SocketMessage};
 pub use supervisor::{
     AFTER_LIVE_DROP_MAX, AFTER_LIVE_DROP_MIN, ConnectionState, ConnectionUpdate, FIRST_FAILURE_MAX,
-    FIRST_FAILURE_MIN, IDLE_CLOSE, LIVE_DROP_MAX, LIVE_DROP_MIN, MAX_RETRY_DELAY,
-    STABLE_CONNECTION, Supervisor, SupervisorEffect,
+    FIRST_FAILURE_MIN, IDLE_CLOSE, KeepAliveTiming, LIVE_DROP_MAX, LIVE_DROP_MIN, MAX_RETRY_DELAY,
+    PING_AFTER_SILENCE, PING_CLOSE_GUARD, STABLE_CONNECTION, Supervisor, SupervisorEffect,
 };

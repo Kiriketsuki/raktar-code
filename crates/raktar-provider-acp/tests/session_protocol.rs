@@ -37,6 +37,16 @@ fn speed_config(current: &str) -> Option<Vec<SessionConfigOption>> {
     ])
 }
 
+fn speed_and_model_config(
+    speed: &str,
+    model: &str,
+    models: &[(&str, &str)],
+) -> Option<Vec<SessionConfigOption>> {
+    let mut options = flat_model_options(model, models)?;
+    options.extend(speed_config(speed)?);
+    Some(options)
+}
+
 fn run_load(script: ScriptOptions, native_id: &str) -> raktar_provider_acp::SessionStart {
     let folder = scripted_folder();
     let native_id = native_id.to_owned();
@@ -189,18 +199,32 @@ fn b86_load_keeps_last_mode_and_config_updates() {
             SessionMode::new("plan", "Plan"),
         ],
     );
-    let first_config = speed_config("slow").expect("config");
-    let last_config = speed_config("fast").expect("config");
+    let first_config = speed_and_model_config(
+        "slow",
+        "model-a",
+        &[("model-a", "Alpha"), ("model-b", "Beta")],
+    )
+    .expect("config");
+    let last_config = speed_and_model_config(
+        "fast",
+        "model-b",
+        &[
+            ("model-a", "Alpha"),
+            ("model-b", "Beta"),
+            ("model-c", "Gamma"),
+        ],
+    )
+    .expect("config");
     let replay_updates = vec![
         SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("code")),
-        SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(first_config)),
+        SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(first_config.clone())),
         SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("plan")),
         SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(last_config)),
     ];
     let script = ScriptOptions {
         load_session: true,
         modes: Some(modes),
-        config_options: speed_config("slow"),
+        config_options: Some(first_config),
         replay_updates,
         ..ScriptOptions::default()
     };
@@ -213,4 +237,12 @@ fn b86_load_keeps_last_mode_and_config_updates() {
         ConfigOptionKind::Select { current, .. } => assert_eq!(current, "fast"),
         other => panic!("expected select option, got {other:?}"),
     }
+    assert_eq!(session.models.current.as_deref(), Some("model-b"));
+    let model_ids: Vec<&str> = session
+        .models
+        .models
+        .iter()
+        .map(|model| model.id.as_str())
+        .collect();
+    assert_eq!(model_ids, ["model-a", "model-b", "model-c"]);
 }

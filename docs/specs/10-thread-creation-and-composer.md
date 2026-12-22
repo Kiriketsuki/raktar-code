@@ -103,7 +103,7 @@ It adds these local terms.
 ### First send promotion
 
 - B28. The first send uses the Create thread command of area 04 with a first message. The command carries the draft project, configured provider, model, permission mode, Normal work style and first message.
-- B29. The thread title comes from the first message text. The app collapses white space and cuts longer text to up to 50 characters and three dots. The app trims outer white space first. It writes the title in the composed Unicode form NFC. This limit counts Unicode code points, not UTF-16 code units. The cut never splits an extended grapheme cluster of Unicode Standard Annex 29. White space at the end of the cut text goes away before the dots. Docs: https://www.unicode.org/reports/tr29/.
+- B29. The thread title comes from the first message text. The app collapses white space and cuts longer text to up to 50 characters and three dots. The app trims outer white space first. It writes the title in the composed Unicode form NFC. This limit counts Unicode code points, not UTF-16 code units. E15 uses the same count. The cut never splits an extended grapheme cluster of Unicode Standard Annex 29. White space at the end of the cut text goes away before the dots. Docs: https://www.unicode.org/reports/tr29/.
 - B30. The app moves to the new thread route without remounting the composer.
 - B31. First send moves the draft to Promoting. The app removes the saved record when the thread shows the message or a run.
 - B32. On a first send failure before server ownership, the draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
@@ -182,7 +182,7 @@ This area adds no server message and no wire field. The desktop app uses these c
 - E12. Stop gets no confirmation within ten seconds. Area 13 shows the unanswered stop notice and Emergency stop. The composer makes Stop usable again.
 - E13. A Stop command arrives with no in-flight run. Area 13 E6 handles it and no run status changes.
 - E14. The person changes the permission mode during an in-flight run. The active run keeps its mode and the next send uses the new mode.
-- E15. The first message text is longer than 50 characters in the count of B29. The thread title holds up to 50 characters and three dots.
+- E15. The first message text is longer than 50 characters. The thread title holds up to 50 characters and three dots.
 
 ## Acceptance criteria
 

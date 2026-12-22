@@ -112,6 +112,12 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B25. The primary start action leaves the welcome gate and opens the home view.
 - B26. A provider record update from area 06 changes the welcome gate without a reload.
 
+### Slice 1 clarification: Limits of the inputs
+
+- B30. The table of input limits in Data gives the bounds of this area that no other rule states.
+- B31. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
+- B32. An input with the entry None has no bound of its own, as in the baseline. 02 B5 bounds each field of an HTTP body.
+
 ## States and transitions
 
 Project states in Slice 1:
@@ -166,6 +172,16 @@ All fields are visible to the desktop app.
 - Startup thread: thread id, optional. Present when the server has a startup thread.
 - Startup thread created: boolean, optional. Present with the startup thread.
 
+### Slice 1 clarification: Input limits
+
+| Input | From | Bound | Outside the bound |
+|:---|:---|:---|:---|
+| Project create: command id | Client | Bound in 03 input limits. | Fails validation with `invalid-request` under 02 E6 for blank text. The server takes a long value. 02 B5 bounds the body. |
+| Project create: project id | Client | No maximum length. Nonblank after the trim. | Fails validation with `invalid-request` under 02 E6 and changes nothing. The server takes a long value. 02 B5 bounds the body. |
+| Project create: title | Client | No maximum length. Nonblank after the trim. | Fails validation for blank text and changes nothing. The server takes a long title. 02 B5 bounds the body. |
+| Project create: workspace root | Client | No maximum length. Nonblank after the trim. | Fails validation for blank text and changes nothing. The server takes a long path. 02 B5 bounds the body. |
+| Project create: create folder flag | Client | One of true or false. | Fails validation for another value and changes nothing. |
+
 ## Messages and protocols
 
 - Project create command. Sender is a client and receiver is the server. Content: command id, project id, title, workspace root and an optional create folder flag with default false. Reply: the Project record or an error. The command needs the `state-operate` scope and follows repeat safety in `03-durable-state.md`.
@@ -209,6 +225,8 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - A11. (E13, E14) Fail the local settings read and delay startup evidence past four seconds. Confirm both recovery notices and their actions.
 - A12. (B28) Start the desktop app on a new state home. Check that the catalog holds no project and no thread. Check that the startup report names no startup project and no startup thread.
 - A13. (B14, B15, B29) Add a project with the root of a drive or of the file system as its workspace root. Start the server in another folder. Check that a file diff in this root and in a folder inside it fails with `folder-not-allowed`. Check that a file content read of a remote session fails the same way in both folders. Start the server at such a root and check that the local desktop session reads a file diff there. On Windows, use a directory junction in a project that leads to a folder outside as the folder of a file diff. Check that it fails with `folder-not-allowed`.
+- A14. (B30, B31, B32) Send a long value that the general limits allow. Check that the server takes it.
+- A15. (B30, B31) For each row with a size, a length, a count or a character set, send two values. Send one at the bound and one a step outside it. Check that the first one passes. Check that the second one has the result of its row and that nothing else changes.
 
 ## Open questions
 

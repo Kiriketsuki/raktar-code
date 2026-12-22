@@ -609,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn owner_hardening_pass_limit_refuses_an_extra_live_pass() {
+    fn a14_e19_pass_limit_refuses_an_extra_live_pass() {
         let mut registry = started_registry("session-limit");
         for index in 0..MAX_LIVE_PASSES_PER_SESSION {
             let (next, result) =

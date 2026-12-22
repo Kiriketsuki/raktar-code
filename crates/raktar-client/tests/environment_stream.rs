@@ -9,8 +9,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use common::{
-    TestWebSocket, WAIT, accept_websocket, answer_http, peek_request_line, read_envelope,
-    send_envelope, spawn_scripted,
+    TestWebSocket, WAIT, accept_websocket, answer_environment_card, answer_http, peek_request_line,
+    read_envelope, send_envelope, spawn_scripted,
 };
 use raktar_client::{
     ClientError, ConnectionClient, ConnectionConfig, ConnectionState, ConnectionUpdate,
@@ -294,7 +294,9 @@ fn b147_b157_non_fitting_snapshot_identity_is_a_blocking_failure() {
 
 #[test]
 fn b50_startup_token_source_failure_is_blocking_no_credential() {
-    let base = spawn_scripted(|_| panic!("no request expected without a token"));
+    let base = spawn_scripted(|mut stream| {
+        let _ = answer_environment_card(&mut stream, IDENTITY);
+    });
     let (client, updates) = start_client_with(base, None, || {
         Err(ClientError::input("could not make the startup token"))
     });

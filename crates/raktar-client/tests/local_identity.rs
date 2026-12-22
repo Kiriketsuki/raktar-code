@@ -119,10 +119,10 @@ fn spawn_identity_server(
             let mut ws = accept_websocket(stream);
             let identity = snapshot_identity.lock().expect("snapshot identity").clone();
             let _ = accept_environment_handshake_for(&mut ws, &identity);
-            if socket_index == FIRST_SOCKET_INDEX {
-                if let Some(next_card) = first_close_card {
-                    *card_identity.lock().expect("card identity") = next_card.to_string();
-                }
+            if socket_index == FIRST_SOCKET_INDEX
+                && let Some(next_card) = first_close_card
+            {
+                *card_identity.lock().expect("card identity") = next_card.to_string();
                 return;
             }
             loop {

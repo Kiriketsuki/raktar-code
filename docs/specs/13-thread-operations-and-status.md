@@ -121,8 +121,8 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B41. The table of input limits in Data gives the bounds of this area that no other rule states.
 - B42. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
 - B43. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. The server takes every length that `02-wire-protocol.md` B5 allows for an HTTP body.
-- B44. An accepted edit stores the text as sent. When the queued run starts, the server applies the text limit of `04-orchestration-core.md` B8. Text over 120,000 characters fails the run with an error item and sends no prompt.
-- B45. On Emergency stop the server waits at most 10 seconds for the agent process to end. Past that limit the reply has outcome releasing and the process ends in the background.
+- B44. An accepted edit stores the text as sent. When the queued run starts, the server applies the text limit of `04-orchestration-core.md` B8. Text over this limit fails the run with an error item and sends no prompt.
+- B45. On Emergency stop the server waits at most 10 seconds for the provider worker of the thread to end. Past that limit the reply has the outcome releasing, or killed when the server killed the agent process. The rest ends in the background.
 
 ## States and transitions
 
@@ -198,7 +198,7 @@ The desktop app derives unread state. The server stores none of it. It is visibl
 | Input | From | Bound | Outside the bound |
 |:---|:---|:---|:---|
 | Emergency stop: thread id and optional run id | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
-| Emergency stop: wait for the agent process to end | Agent process | 10 seconds. | The reply has outcome releasing. |
+| Emergency stop: wait for the provider worker to end | Agent process | 10 seconds. | The outcome of B45. |
 | Edit queued message, Remove queued message, Visit thread and Mark thread unread: each thread id and queued run id | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
 | Edit queued message: text | Client | None | Blank text fails under E1. The server stores the text as sent. A later run start applies B44. |
 | Visit thread: visit time | Client | A valid timestamp. No maximum length. | Invalid syntax fails under E12. |

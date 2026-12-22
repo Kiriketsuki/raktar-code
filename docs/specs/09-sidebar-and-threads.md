@@ -107,11 +107,11 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 ### Slice 2: List across environments
 
 - B31. A switched-on environment that is away keeps the rows it holds in the list under area 14 B126.
-- B32. An environment entry that the person switches off or removes shows no rows. A thread of a switched off entry that is open stays on screen under area 14 B127 to B129.
+- B32. An environment entry that the person switches off or removes shows no rows. A thread of a switched off entry that is open stays on screen under area 14 B126.
 - B33. A switched-on environment that has not connected since the app started shows the rows it holds under area 14. When it holds no row, it shows no rows.
 - B34. All active rows of all switched-on environments form one list and sort by B3.
 - B35. The times for B3 come from the server of the environment of each thread. The app does not correct a difference between the clocks of two servers.
-- B36. Rows with the same order time sort by thread id, then by environment id.
+- B36. Rows with the same order time sort by ascending thread id, then by ascending environment id. The sort compares ids as text.
 
 ### Slice 2: Project name and environment mark
 
@@ -121,7 +121,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B40. The row screen reader text names the title, status label and project name.
 - B41. Every row shows the environment mark. This includes the local environment and a single environment.
 - B42. The environment mark shows an environment icon and the display name of the environment.
-- B43. The screen reader text of the environment mark is the display name.
+- B43. The environment mark adds no screen reader text. The screen reader text of the row does not name the environment.
 - B44. A change of the display name updates the environment mark on every row without a reload.
 
 ### Slice 2: Row actions across environments
@@ -239,7 +239,7 @@ All fields below are visible to the client.
 
 - Rename thread command. Client to the server of the environment of the thread. Content, reply and validation follow the rule above. It needs the `state-operate` scope of the session of the app with that environment.
 - Delete thread command. Client to the server of the environment of the thread. Content, reply and repeat safety follow the rule above. It needs the `state-operate` scope of the session of the app with that environment.
-- Visit thread command. Client to the server of the environment of the thread. Content and reply follow `13-thread-operations-and-status.md` B35. The app keeps a visit pending while the environment connection is not ready.
+- Visit thread command. Client to the server of the environment of the thread. Content and reply follow the Visit thread command message of `13-thread-operations-and-status.md`. The app keeps a visit pending while the environment connection is not ready.
 - Catalog stream. Server of each environment to client. Fields and rules follow area 02 and the area 14 catalog view. This area adds no field.
 - Environment profile stream. Server of each environment to client. The display name in the environment mark comes from this stream under area 14 B108.
 
@@ -292,16 +292,17 @@ All fields below are visible to the client.
 - A20. (B27, E10, E11, E12) Delete open thread with another remaining and with none. Check fallback, home and navigation error.
 - A21. (B28, E8) Delete unknown thread and server failure. Check error notice and kept row.
 - A22. (B29, E9) Remote delete while listed and while open. Check row removal and return home.
-- A23. (B1, B31, B32, B33) Two environments with active threads, one away with rows it holds, one switched off, one removed and one never connected. Check rows shown.
+- A23. (B1, B31, B32, B33) Use the local environment, an away environment with rows, a switched-off environment whose thread is open and a removed environment. Add a never connected environment with held rows and one with none. Check the rows shown. Check that the open thread stays on screen.
 - A24. (B34, B35, B36) Threads across environments with different creation and revival times. Add rows with equal times. Check order, server times and tie order.
-- A25. (B39, B40, B41, B42, B43, B44) Rows of local and remote environments with and without a second environment. Check project name, row screen reader text, mark place, form, icon, mark screen reader text and name change.
+- A25. (B39, B40, B41, B42, B43, B44) Rows of local and remote environments with and without a second environment. Check project name, row screen reader text, mark place, form, icon and name change. Check that the row screen reader text does not name the environment.
 - A26. (B37, B38) Rows in several environments with a pending request. Check three lines, top line project name and status or time, middle title, bottom environment mark and pending mark at the top line end.
-- A27. (B45, B46, B47, B48, B49, B50, E16, E17, E21) Threads of another environment and of an away environment. Try open, rename and delete with and without scope. Check route, target server, scope source, disabled entries, lost scope, no command and `scope-denied`.
+- A27. (B45, B46, B50) Open, rename and delete threads of another environment and of an away environment. Check the opened thread, the target server and that no command goes to an away environment.
 - A28. (B51, E19) Delete an open thread beside a thread of the same project name in another environment. Check fallback stays in the same environment and project or opens home.
-- A29. (B17, B18, B52, B53, B54, B55, E18) New thread with thread open, draft open, neither, no project, away and switched-off environments. Check project, environment, default, disabled state and blocked send.
-- A30. (E15, B56, B57, B58, B59, E20) Empty list with projects, no projects, a connecting environment and removal of the only environment with rows. Check the empty note.
+- A29. (B17, B18, B52, B53, B54, B55, E18) New thread with thread open, draft open, neither, no project, away and switched-off environments. Check project, environment, default, disabled state and blocked send. Use several projects and a saved project order that omits one. Check that the first named project is the default. Check that the omitted project comes after the named ones, in the order of the project list.
+- A30. (E15, B56, B57, B58, B59, E20) Empty list with projects, no projects, a connecting environment and removal of the only environment with rows. Check the empty note. On removal, check that the rows, projects and drafts of the environment leave. Check the note for a remaining environment with a project and for one without a project.
 - A31. (B60, B61) Two environments with the same thread id, project name and repository. Check separate rows and keys.
 - A32. (B62, B63, B64, E22) Open and leave threads of another environment and of an away environment. Check visit target, pending visit, resend and unread state.
+- A33. (B47, B48, B49, E16, E17, E21) Use a session without `state-operate` for the other environment. Check the disabled menu entries. Press F2 and double click a title. Check that no field opens. Take the scope away during a rename. Check that the field closes and the old title stays. Send a delete with the scope lost. Check `scope-denied`.
 
 ## Open questions
 

@@ -96,8 +96,8 @@ Closing the window exits the process with code 0.
 
 The `Rust` workflow runs on pull requests to `main` and on pushes to `main`.
 It skips changes that touch only Markdown files or the `docs/` folder.
-The workflow has three jobs, `rust`, `rust-linux` and `rust-macos`.
-The jobs run on `windows-latest`, `ubuntu-latest` and `macos-latest` runners.
+The workflow has two jobs, `rust` and `rust-linux`.
+The jobs run on `windows-latest` and `ubuntu-latest` runners.
 Each job has a 45 minute limit. A new run cancels a superseded run of the same pull request.
 
 Each job checks out the repository and installs the toolchain from `rust-toolchain.toml`.
@@ -109,15 +109,27 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The `rust-linux` and `rust-macos` jobs run these checks in order:
+The `rust-linux` job runs these checks in order:
 
 ```sh
 cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
 cargo test --workspace --exclude raktar-app
 ```
 
-`raktar-app` stays out of the two Unix jobs. See issue #189 for the follow-up.
-The `rust-linux` and `rust-macos` jobs cover the `cfg(unix)` code and tests.
+`raktar-app` stays out of `rust-linux`. See issue #189 for the follow-up.
+The `rust-linux` job covers the `cfg(unix)` code and tests.
+
+The `Rust macOS` workflow runs on pushes to `main` and by manual dispatch.
+It has the same path filter, 45 minute limit and pinned actions as the `Rust` workflow.
+Its `rust-macos` job runs these checks in order on a `macos-latest` runner:
+
+```sh
+cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
+cargo test --workspace --exclude raktar-app
+```
+
+`raktar-app` stays out of `rust-macos`. See issue #189 for the follow-up.
+A pull request with `cfg(unix)` changes can run the macOS workflow by hand on its branch before hand-back.
 
 The `Swatinem/rust-cache` action caches the cargo registry and the `target` directory.
 The cache key includes the Rust version, `Cargo.lock` and the workspace `Cargo.toml` files.

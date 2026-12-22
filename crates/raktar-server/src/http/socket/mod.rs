@@ -12,7 +12,8 @@ pub(super) use handshake::socket_route;
 
 /// Interval without a server write before the server sends a keep-alive frame. Spec 02 B169.
 pub(super) const SERVER_KEEP_ALIVE: Duration = Duration::from_secs(20);
-/// Whole time limit of the error and close path after a protocol error. Owner finish path limit.
+/// Whole time limit of the error and close path after a protocol error.
+/// A build choice of Raktar Code.
 pub(super) const SOCKET_FINISH_LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy)]

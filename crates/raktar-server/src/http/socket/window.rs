@@ -1,4 +1,4 @@
-//! Per subscription output window with item and byte limits.
+//! Per subscription first frames and live output window.
 
 use std::collections::VecDeque;
 
@@ -46,6 +46,30 @@ pub(super) enum WindowPush {
     Overflow,
 }
 
+pub(super) struct FirstQueue {
+    frames: VecDeque<Envelope>,
+}
+
+impl FirstQueue {
+    pub(super) fn new() -> Self {
+        Self {
+            frames: VecDeque::new(),
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.frames.clear();
+    }
+
+    pub(super) fn push(&mut self, frame: Envelope) {
+        self.frames.push_back(frame);
+    }
+
+    pub(super) fn pop_front(&mut self) -> Option<Envelope> {
+        self.frames.pop_front()
+    }
+}
+
 pub(super) struct OutputWindow {
     items: VecDeque<WindowItem>,
     bytes: usize,
@@ -57,10 +81,6 @@ impl OutputWindow {
             items: VecDeque::new(),
             bytes: 0,
         }
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.items.is_empty()
     }
 
     pub(super) fn clear(&mut self) {
@@ -182,7 +202,8 @@ fn row_id(change: &serde_json::Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        OutputWindow, SUBSCRIPTION_WINDOW_MAX_BYTES, SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush,
+        FirstQueue, OutputWindow, SUBSCRIPTION_WINDOW_MAX_BYTES, SUBSCRIPTION_WINDOW_MAX_ITEMS,
+        WindowPush,
     };
     use raktar_wire::{Envelope, EnvelopeKind, encode_socket};
     use serde_json::json;
@@ -291,38 +312,22 @@ mod tests {
     }
 
     #[test]
-    fn a23_b7_marker_is_not_dropped_by_catalog_row_replacement() {
+    fn a37_b185_b186_first_frames_stay_before_live_and_live_row_replaces_live_row() {
+        let mut first = FirstQueue::new();
+        first.push(thread_row_frame(1, THREAD_ROW_ID, 0));
+        first.push(marker_frame(SUBSCRIPTION_ID));
         let mut window = OutputWindow::new();
-        window.push(thread_row_frame(1, THREAD_ROW_ID, 0));
-        window.push(marker_frame(SUBSCRIPTION_ID));
         assert!(queued(
             &mut window,
-            thread_row_frame(3, THREAD_ROW_ID, BIG_ROW_PADDING)
+            thread_row_frame(2, THREAD_ROW_ID, BIG_ROW_PADDING)
         ));
-        assert_eq!(window.item_count(), 2);
-        let frames: Vec<_> = std::iter::from_fn(|| window.pop_front()).collect();
-        assert_eq!(frames[0].kind, EnvelopeKind::Marker);
-        assert_eq!(frames[1].payload["cursor"], 3);
-    }
-
-    #[test]
-    fn a23_b7_marker_fits_when_window_has_room_and_overflows_when_full() {
-        let limit = u64::try_from(SUBSCRIPTION_WINDOW_MAX_ITEMS).expect("limit");
-        let mut room = OutputWindow::new();
-        for cursor in 0..limit - 1 {
-            assert!(queued(&mut room, update_frame(SUBSCRIPTION_ID, cursor)));
-        }
-        assert!(queued(&mut room, marker_frame(SUBSCRIPTION_ID)));
-        assert_eq!(room.item_count(), SUBSCRIPTION_WINDOW_MAX_ITEMS);
-
-        let mut full = OutputWindow::new();
-        for cursor in 0..limit {
-            assert!(queued(&mut full, update_frame(SUBSCRIPTION_ID, cursor)));
-        }
-        assert!(matches!(
-            full.push(marker_frame(SUBSCRIPTION_ID)),
-            WindowPush::Overflow
-        ));
-        assert_eq!(full.item_count(), SUBSCRIPTION_WINDOW_MAX_ITEMS);
+        assert!(queued(&mut window, thread_row_frame(3, THREAD_ROW_ID, 0)));
+        assert_eq!(window.item_count(), 1);
+        let frames: Vec<_> =
+            std::iter::from_fn(|| first.pop_front().or_else(|| window.pop_front())).collect();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0].payload["cursor"], 1);
+        assert_eq!(frames[1].kind, EnvelopeKind::Marker);
+        assert_eq!(frames[2].payload["cursor"], 3);
     }
 }

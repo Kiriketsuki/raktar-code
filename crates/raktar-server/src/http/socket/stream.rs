@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use super::super::respond::{self, REASON_INVALID_CURSOR, REASON_UNKNOWN_THREAD};
 use super::super::session::{SCOPE_STATE_READ, SessionAccess};
 use super::frames::{self, CATALOG_STREAM, THREAD_STREAM};
-use super::window::OutputWindow;
+use super::window::{FirstQueue, OutputWindow};
 use crate::command_task::{CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
 
@@ -17,7 +17,7 @@ mod catalog;
 mod live;
 
 use catalog::subscribe_catalog;
-use live::{dispatch_live_event, resync_catalog};
+use live::{dispatch_live_event, fill_lag, log_lagged};
 
 const ERROR_STORE_READ: &str = "the subscription could not read the event log";
 const ERROR_UPDATE_ENCODE: &str = "could not encode a subscription update";
@@ -45,20 +45,22 @@ pub(super) enum StreamCommand {
 pub(super) struct CatalogSubscription {
     pub(super) id: String,
     pub(super) cursor: u64,
-    pub(super) wait_for_marker: bool,
+    pub(super) first: FirstQueue,
     pub(super) window: OutputWindow,
-    pub(super) active: bool,
 }
 
 impl CatalogSubscription {
-    pub(super) fn new(id: String, cursor: u64, wait_for_marker: bool) -> Self {
+    pub(super) fn new(id: String, cursor: u64) -> Self {
         Self {
             id,
             cursor,
-            wait_for_marker,
+            first: FirstQueue::new(),
             window: OutputWindow::new(),
-            active: true,
         }
+    }
+
+    pub(super) fn pop_next_frame(&mut self) -> Option<Envelope> {
+        self.first.pop_front().or_else(|| self.window.pop_front())
     }
 }
 
@@ -85,9 +87,7 @@ impl StreamState {
         self.direct.push_back(frame);
     }
 
-    pub(super) fn prune(&mut self) {
-        self.subscriptions
-            .retain(|subscription| subscription.active || !subscription.window.is_empty());
+    fn wrap_next_window(&mut self) {
         if self.next_window >= self.subscriptions.len() {
             self.next_window = 0;
         }
@@ -103,20 +103,20 @@ impl StreamState {
             let Some(subscription) = self.subscriptions.get_mut(index) else {
                 continue;
             };
-            if let Some(frame) = subscription.window.pop_front() {
+            if let Some(frame) = subscription.pop_next_frame() {
                 self.next_window = index.saturating_add(1);
-                self.prune();
+                self.wrap_next_window();
                 return Some(frame);
             }
         }
-        self.prune();
+        self.wrap_next_window();
         None
     }
 
     pub(super) fn remove_subscription(&mut self, id: Option<String>) {
         self.subscriptions
             .retain(|subscription| Some(subscription.id.as_str()) != id.as_deref());
-        self.prune();
+        self.wrap_next_window();
     }
 }
 
@@ -152,7 +152,7 @@ pub(super) async fn run_stream_task(
                 Ok(live) => dispatch_live_event(state, live),
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     log_lagged(skipped);
-                    resync_catalog(&commands, state).await
+                    fill_lag(&commands, state).await
                 }
                 Err(broadcast::error::RecvError::Closed) => (state, false),
             },
@@ -192,7 +192,7 @@ async fn handle_control(
     mut state: StreamState,
     command: StreamCommand,
 ) -> (StreamState, bool) {
-    state.prune();
+    state.wrap_next_window();
     match command {
         StreamCommand::Subscribe(request) => handle_subscribe(commands, state, request).await,
         StreamCommand::Unsubscribe { id } => {
@@ -328,10 +328,6 @@ fn parse_thread_id(payload: &Value) -> Result<(), ErrorPayload> {
     }
 }
 
-fn log_lagged(skipped: u64) {
-    live::log_lagged(skipped);
-}
-
 pub(super) fn error_frame(
     id: Option<String>,
     name: &str,
@@ -366,8 +362,10 @@ pub(super) fn queue_error(
 mod tests {
     use super::super::frames;
     use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
-    use super::catalog::{ReplayError, build_catalog_replay, cursor_only_update_envelope};
-    use super::live::{dispatch_live_event, resync_with_cursor};
+    use super::catalog::{
+        ReplayError, build_catalog_replay, catalog_snapshot_frame, cursor_only_update_envelope,
+    };
+    use super::live::dispatch_live_event;
     use super::{CatalogSubscription, StreamState};
     use crate::command_task::LiveEvent;
     use raktar_messages::{Event, Value};
@@ -415,7 +413,7 @@ mod tests {
     }
 
     fn full_subscription(id: &str) -> CatalogSubscription {
-        let mut subscription = CatalogSubscription::new(id.to_string(), 0, false);
+        let mut subscription = CatalogSubscription::new(id.to_string(), 0);
         let limit = u64::try_from(SUBSCRIPTION_WINDOW_MAX_ITEMS).expect("limit");
         for cursor in 1..=limit {
             let frame = cursor_only_update_envelope(id, cursor).expect("frame");
@@ -424,6 +422,15 @@ mod tests {
                 WindowPush::Overflow
             ));
         }
+        subscription
+    }
+
+    fn held_subscription(id: &str) -> CatalogSubscription {
+        let mut subscription = CatalogSubscription::new(id.to_string(), 0);
+        let snapshot = catalog_snapshot_frame(id, 0).expect("snapshot");
+        subscription.first.push(snapshot);
+        let marker = frames::marker_frame(id, frames::CATALOG_STREAM, None).expect("marker");
+        subscription.first.push(marker);
         subscription
     }
 
@@ -453,29 +460,54 @@ mod tests {
     }
 
     #[test]
-    fn resync_after_lag_uses_latest_cursor_without_duplicate_update() {
+    fn a37_b185_live_update_waits_after_first_frames_in_cursor_order() {
         let mut state = StreamState::new();
-        state.subscriptions = vec![CatalogSubscription::new("sub".to_string(), 2, false)];
-        let (mut state, alive) = resync_with_cursor(state, 5);
+        state.subscriptions = vec![held_subscription("sub")];
+        let (mut state, alive) = dispatch_live_event(state, catalog_live(1));
         assert!(alive);
-        let snapshot = state.next_frame().expect("snapshot frame");
-        assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
-        assert_eq!(
-            snapshot.payload,
-            json!({"cursor": 5, "projects": [], "threads": [], "retired_threads": []})
-        );
-        assert_eq!(state.subscriptions[0].cursor, 5);
+        let frames: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0].kind, EnvelopeKind::Snapshot);
+        assert_eq!(frames[1].kind, EnvelopeKind::Marker);
+        assert_eq!(frames[2].kind, EnvelopeKind::Update);
+        assert_eq!(frames[2].payload["cursor"], 1);
+    }
 
-        let (mut state, alive) = dispatch_live_event(state, catalog_live(5));
-        assert!(alive);
-        assert!(state.next_frame().is_none());
-        assert_eq!(state.subscriptions[0].cursor, 5);
+    #[test]
+    fn a38_b187_first_frames_held_overflow_ends_only_that_subscription() {
+        let mut state = StreamState::new();
+        state.subscriptions = vec![
+            held_subscription("held"),
+            CatalogSubscription::new("healthy".to_string(), 1_000),
+        ];
+        for sequence in 1..=1_001 {
+            let (next, alive) = dispatch_live_event(state, catalog_live(sequence));
+            state = next;
+            assert!(alive);
+        }
+        let frames: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
+        let error = frames
+            .iter()
+            .find(|frame| frame.id.as_deref() == Some("held") && frame.kind == EnvelopeKind::Error)
+            .expect("held error");
+        assert_eq!(error.payload["tag"], "internal-error");
+        assert_eq!(error.payload["retryable"], true);
+        assert_eq!(error.payload["details"]["reason"], "window-full");
+        assert!(!frames.iter().any(|frame| {
+            frame.id.as_deref() == Some("held") && frame.kind != EnvelopeKind::Error
+        }));
+        assert!(frames.iter().any(|frame| {
+            frame.id.as_deref() == Some("healthy")
+                && frame.kind == EnvelopeKind::Update
+                && frame.payload["cursor"] == 1_001
+        }));
 
-        let (mut state, alive) = dispatch_live_event(state, catalog_live(6));
+        let (mut state, alive) = dispatch_live_event(state, catalog_live(1_002));
         assert!(alive);
-        let update = state.next_frame().expect("update frame");
-        assert_eq!(update.kind, EnvelopeKind::Update);
-        assert_eq!(update.payload["cursor"], 6);
+        let frames: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].id.as_deref(), Some("healthy"));
+        assert_eq!(frames[0].payload["cursor"], 1_002);
     }
 
     #[test]
@@ -483,7 +515,7 @@ mod tests {
         let mut state = StreamState::new();
         state.subscriptions = vec![
             full_subscription("full"),
-            CatalogSubscription::new("healthy".to_string(), 0, false),
+            CatalogSubscription::new("healthy".to_string(), 0),
         ];
         let (mut state, alive) = dispatch_live_event(state, catalog_live(1_001));
         assert!(alive);
@@ -505,6 +537,7 @@ mod tests {
         assert_eq!(error.name, "catalog");
         assert_eq!(error.payload["tag"], "internal-error");
         assert_eq!(error.payload["retryable"], true);
+        assert_eq!(error.payload["details"]["reason"], "window-full");
 
         let (mut state, alive) = dispatch_live_event(state, catalog_live(1_002));
         assert!(alive);
@@ -530,23 +563,5 @@ mod tests {
         );
         assert_eq!(frames::marker_cursor(frames::THREAD_STREAM, true, 7), None);
         assert_eq!(frames::marker_cursor(frames::THREAD_STREAM, false, 7), None);
-    }
-
-    #[test]
-    fn a23_b142_resync_snapshot_marker_comes_before_later_live_updates() {
-        let mut state = StreamState::new();
-        state.subscriptions = vec![CatalogSubscription::new("sub".to_string(), 2, true)];
-        let (mut state, alive) = resync_with_cursor(state, 5);
-        assert!(alive);
-        let snapshot = state.next_frame().expect("snapshot");
-        assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
-        let marker = state.next_frame().expect("marker");
-        assert_eq!(marker.kind, EnvelopeKind::Marker);
-        assert_eq!(marker.payload, json!({}));
-        let (mut state, alive) = dispatch_live_event(state, catalog_live(6));
-        assert!(alive);
-        let update = state.next_frame().expect("update");
-        assert_eq!(update.kind, EnvelopeKind::Update);
-        assert_eq!(update.payload["cursor"], 6);
     }
 }

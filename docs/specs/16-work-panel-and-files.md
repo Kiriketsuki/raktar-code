@@ -17,12 +17,12 @@ In scope for Slice 1:
 
 Waiting for a later part of `16-work-panel-and-files.md`:
 
-- Other panel tabs and actions: reorder, close others, reopen, move to main view, maximize, resize, narrow sheet, surface chooser and empty panel actions.
-- Thread, turn, tool call, branch, commit and multi-file diffs. Full file text, hunk loading and large-file viewer. Slice 1 shows the first 1 MiB with a limit notice.
-- File edit, save, editor controls, open in editor, reveal, file tree, search, picker and breadcrumbs.
+- Other panel tabs and actions: reorder, close others, reopen, move to main view, maximize, resize, narrow sheet, tab chooser and empty panel actions.
+- Thread, turn, tool call, branch, commit and multi-file diffs. Full file text, hunk loading, large-file viewer, large-file copy and save actions. Slice 1 shows the first 1 MiB with a limit notice.
+- File edit, save, editor controls, open in editor, reveal, file tree, folder browser, search, picker and breadcrumbs. Restoring the saved scroll position when a file preview opens again waits for a later part of this area.
 - Review comments, annotations and line selection.
 - Attachments, uploads, previews, assets and signed asset URLs.
-- Documents, extraction and extra formats: images, audio, video, PDF, office, EPUB, notebooks, fonts, archives, tables, binary previews and rendered Markdown.
+- Documents, extraction and extra formats: image and document previews, audio, video, PDF, office, EPUB, notebooks, fonts, archives, tables and rendered Markdown.
 
 Waiting for another spec or area:
 
@@ -70,7 +70,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B6. Each thread keeps its open state, tabs and active tab. Area 14 owns saved state.
 - B7. Hiding the panel keeps its tabs and active tab. Showing it restores both.
 - B8. Slice 1 tab kinds are the file preview tab and the one-file diff tab.
-- B9. With no tabs the panel shows an empty state and no file content. The surface chooser waits.
+- B9. With no tabs the panel shows an empty state and no file content. The tab chooser waits.
 - B10. A tab shows title and close control. A preview title is the last path segment. A diff title names the diff view.
 - B11. Closing a tab removes it. Closing the active tab selects its neighbor or the last remaining tab.
 - B12. Closing the last tab hides the panel and keeps no tabs.
@@ -87,13 +87,13 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B20. A truncated read shows returned text and a first-1-MiB limit notice.
 - B21. Text is selectable. Copy contents copies loaded text when not truncated and not empty.
 - B22. The preview has a word wrap toggle. Word wrap starts on under default settings.
-- B23. A failed read shows the reason and attempted path, with no text. A workspace path also shows the folder path.
+- B23. A read error that opens the error view shows the reason and no text. A workspace path also shows the folder path. The error view shows the attempted path when the error carries a resolved path.
 
 ### File content read
 
 - B24. A client reads file contents with the File content read request. It names `folder` and `file path` and needs `files-read`.
-- B25. The reply returns `file path`, `contents`, `size in bytes` and `is truncated`.
-- B26. `folder` is an Allowed workspace folder. A relative `file path` resolves inside it.
+- B25. The reply returns `file path`, `contents`, `size in bytes`, `is truncated` and optional `is read only`.
+- B26. `folder` is an Allowed workspace folder. A relative `file path` resolves against it. A link that resolves to a local host file outside `folder` reads it with `is read only` true.
 - B27. A `file path` may be an absolute host path or home marker path. The read uses that host file.
 - B28. `contents` holds up to 1 MiB of UTF-8 text. `is truncated` is true past 1 MiB and `size in bytes` is the full size.
 - B29. The read changes no file and returns no text for a directory, special file, binary file or failed read.
@@ -111,7 +111,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B38. With `file change` null and empty `patch`, the view shows a no net changes note.
 - B39. With `is truncated` true, the view shows hunks and a notice. Shown changes are incomplete and totals include all changes.
 - B40. A binary file has zero line counts and a binary-file notice in `patch`, with no hunks. The view shows it.
-- B41. When the view cannot parse `patch`, it shows raw text and a format note. The note says the view does not support the format.
+- B41. When the view cannot parse `patch`, it shows raw text and a format note. The note says the patch has an unsupported format or a parse failure.
 - B42. The diff view allows no edit, comment or annotation control.
 
 ## States and transitions
@@ -177,6 +177,7 @@ All fields are visible.
 - `contents`: string, required. UTF-8 text up to first 1 MiB.
 - `size in bytes`: integer, required. File size. Full size with truncation.
 - `is truncated`: boolean, required. True above 1 MiB.
+- `is read only`: boolean, optional. True when a workspace-relative link resolves to a local host file outside the folder.
 
 ### One-file diff view data
 
@@ -187,40 +188,41 @@ The view renders the File diff record of [19-git-and-checkpoints.md](19-git-and-
 Field names belong to Raktar Code. Wire encoding, scopes and error tags belong to [02-wire-protocol.md](02-wire-protocol.md).
 
 - File content read. Client to server. Content: `folder` and `file path`. Reply: File content result or an error. The read needs `files-read` and changes no file.
-- File diff read. Client to server. The read of [19-git-and-checkpoints.md](19-git-and-checkpoints.md). The view sends `folder`, `file path` and optional `ignore white space`. Reply: File diff record or error.
+- File diff read. Client to server. The read of [19-git-and-checkpoints.md](19-git-and-checkpoints.md). The view sends `folder`, `file path`, optional `previous path` and optional `ignore white space`. Reply: File diff record or error.
 - Work panel actions are local and send no message.
 - No outside protocol runs in this area.
 
 ## Errors and edge cases
 
 - E1. The file path is missing, the read fails or takes over 10 seconds. It fails with `file-access-failed` and no data. Preview shows reason, attempted path and folder path for a workspace path.
-- E2. The path is a directory or special file. Fails with `not-a-regular-file`. Preview says the path is not a regular file.
-- E3. The file has a NUL byte or invalid UTF-8. Fails with `unreadable-as-text`. Preview says the file is binary and cannot show as text.
+- E2. A path reference names a directory or special file. The baseline opens the folder browser. The folder browser waits for a later part of this area.
+- E3. The file has a NUL byte or invalid UTF-8. The read fails with `unreadable-as-text`. The baseline opens a document or media preview for a binary file. A text-like binary file shows a notice that it holds binary data or is not UTF-8 text. Image and document previews wait for a later part of this area.
 - E4. The file is over 1 MiB. Read returns first 1 MiB, `is truncated` true and full `size in bytes`. Preview shows limited notice, no copy contents.
 - E5. The file is empty. Read returns empty `contents`, size 0 and `is truncated` false. Preview shows empty view, no error.
-- E6. Relative `file path` leaves `folder`, hits a network path outside `folder` or a server internal path. Fails with `path-outside-folder`, no data.
+- E6. Relative `file path` leaves `folder`, hits a network path outside `folder` or a server internal path. Fails with `path-outside-folder`, no data. The error view shows the reason and no attempted path.
 - E7. A link inside `folder` resolves to a network path outside it. Fails with `path-resolves-outside-folder`, no data.
 - E8. The read lacks `files-read`. Fails with `scope-denied` from area 02 and no data.
-- E9. No Line target opens the top. A Line target past the end moves to the last line.
-- E10. File diff read error from area 19. View shows error, no diff. Reasons include `folder-not-allowed`, `index-locked`, `git-error`.
+- E9. No Line target opens the first view at the top. A Line target past the end moves to the last line.
+- E10. The File diff read fails with `folder-not-allowed` from area 19. The view shows the error message and no diff.
 - E11. `file change` null and `patch` empty. View shows no net changes note. Includes whitespace-only change with ignore whitespace on.
 - E12. `is truncated` true. View shows hunks and notice. Shown changes are incomplete and totals include all changes.
 - E13. Binary file in File diff record. Line counts zero, binary notice in `patch`, no hunks. View shows it.
-- E14. Unparsed `patch`. View shows raw text and the format note.
+- E14. Unparsed `patch`. View shows raw text and a note that names an unsupported format or a parse failure.
 - E15. The toggle fires with no project open. The control is disabled and the shortcut does nothing.
 - E16. The close shortcut fires with terminal focus. The panel tab stays open.
 - E17. No tabs and panel open. It shows empty state. Toggle or last tab close hides it.
-- E18. Empty text hides copy contents. Truncated text waits for large-file actions.
+- E18. Empty text hides copy contents. Truncated text waits for large-file copy and save actions.
 - E19. A path longer than 4096 characters fails validation and returns no data.
+- E20. A workspace-relative link resolves to a local host file outside the folder. The read returns the contents with `is read only` true. No error occurs.
 
 ## Acceptance criteria
 
 - A1. (B1, B2, B3, B4, B5, E15) One project and no project: toggle, tooltip, chord, pressed state, show, hide, disabled.
 - A2. (B6, B7, B8, B9, B10, B11, B12, B13, E16, E17) Two file tabs and one diff tab. Check titles, close, active tab, last close, hide, reopen, empty state, close shortcut, terminal focus.
-- A3. (B14, B15, B16, B17, B18, B19, B22, E9) Path references: two paths, repeat, line target, no line, past end. Panel, one tab per path, loading, source view, lines, highlight, wrap, centering, mark, top, clamp.
+- A3. (B14, B15, B16, B17, B18, B19, B22, E9) Path references: two paths, repeat, line target, no line first open, past end. Panel, one tab per path, loading, source view, lines, highlight, wrap, centering, mark, top, clamp.
 - A4. (B20, B21, E4, E5, E18) Empty, large and normal file: empty view, truncation, notice, copy contents, copy result.
-- A5. (B23, E1, E2, E3) Missing file, directory, binary and failed read: reasons and error view.
-- A6. (B24, B25, B26, B27, B28, B29, E6, E7, E8, E19) Reads: relative, absolute, home, large, outside folder, network, server internal, missing scope, long path. Scope, fields, size, truncation, no change, reasons.
+- A5. (B23, E1, E2, E3) Missing file and failed read: error view. Folder reference: folder browser waits. Binary file: binary fallback. Image and document previews wait.
+- A6. (B24, B25, B26, B27, B28, B29, E6, E7, E8, E19, E20) Reads. Check relative, absolute, home, large, same-host link outside folder, outside folder, network, server internal, missing scope, long path. Check scope, fields, size, truncation, no change, reasons.
 - A7. (B30, B31, B32, B33, B34, B35, B37, E10, E12, E13, E14) Diff rendering. Loading, header, rename, counts, copy path, hunks, lines, layout, wrap, collapse, truncation, binary, raw fallback, error.
 - A8. (B36, B38, E11) White-space change with toggle off and on: request field, default, no net changes note, diff.
 - A9. (B39, B40, B41, B42, E12, E13, E14) Truncated, binary and unparsed diff: notices, raw text, read-only controls.

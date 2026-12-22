@@ -12,6 +12,7 @@ use raktar_messages::{VALUE_VERSION, Value, write};
 use raktar_server::profile::build_environment_profile;
 use raktar_server::state_home;
 use raktar_store::{CommandStatus, CommitRequest, ReadModelChange, Store, TargetKind};
+use raktar_wire::SERVER_SETTINGS_SAVE;
 
 #[test]
 fn a12_launch_secrets_never_appear_in_output_or_profile() {
@@ -150,7 +151,7 @@ fn set_display_name(store: &mut Store, command_id: &str, display_name: &str) {
         target_kind: TargetKind::Project,
         target: "environment".to_string(),
         target_stream: "environment".to_string(),
-        command_name: "environment.set_display_name".to_string(),
+        command_name: SERVER_SETTINGS_SAVE.to_string(),
         accepted_at: 1,
         status: CommandStatus::Accepted,
         error: None,

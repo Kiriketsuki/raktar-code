@@ -1,0 +1,52 @@
+//! Wire operation names of the Slice 1 specifications.
+
+/// Wire operation name for the environment card request in spec 01.
+pub const ENVIRONMENT_CARD_REQUEST: &str = "environment-card-request";
+/// Wire operation name for the create thread message in spec 04.
+pub const CREATE_THREAD: &str = "create-thread";
+/// Wire operation name for the send message message in spec 04.
+pub const SEND_MESSAGE: &str = "send-message";
+/// Wire operation name for the stop thread message in spec 04.
+pub const STOP_THREAD: &str = "stop-thread";
+/// Wire operation name for the retire thread message in spec 04.
+pub const RETIRE_THREAD: &str = "retire-thread";
+/// Wire operation name for the provider record read message in spec 06.
+pub const PROVIDER_RECORD_READ: &str = "provider-record-read";
+/// Wire operation name for the check request message in spec 06.
+pub const CHECK_REQUEST: &str = "check-request";
+/// Wire operation name for the local agent settings update message in spec 06.
+pub const LOCAL_AGENT_SETTINGS_UPDATE: &str = "local-agent-settings-update";
+/// Wire operation name for the project create command in spec 07.
+pub const PROJECT_CREATE: &str = "project-create";
+/// Wire operation name for the rename thread command in spec 09.
+pub const RENAME_THREAD: &str = "rename-thread";
+/// Wire operation name for the delete thread command in spec 09.
+pub const DELETE_THREAD: &str = "delete-thread";
+/// Wire operation name for the history page call in spec 11 and spec 02.
+pub const HISTORY_PAGE: &str = "history-page";
+/// Wire operation name for the answer approval request message in spec 12.
+pub const ANSWER_APPROVAL_REQUEST: &str = "answer-approval-request";
+/// Wire operation name for the emergency stop command in spec 13.
+pub const EMERGENCY_STOP: &str = "emergency-stop";
+/// Wire operation name for the edit queued message command in spec 13.
+pub const EDIT_QUEUED_MESSAGE: &str = "edit-queued-message";
+/// Wire operation name for the remove queued message command in spec 13.
+pub const REMOVE_QUEUED_MESSAGE: &str = "remove-queued-message";
+/// Wire operation name for the visit thread command in spec 13.
+pub const VISIT_THREAD: &str = "visit-thread";
+/// Wire operation name for the mark thread unread command in spec 13.
+pub const MARK_THREAD_UNREAD: &str = "mark-thread-unread";
+/// Wire operation name for the server settings read message in spec 15.
+pub const SERVER_SETTINGS_READ: &str = "server-settings-read";
+/// Wire operation name for the server settings save message in spec 15.
+pub const SERVER_SETTINGS_SAVE: &str = "server-settings-save";
+/// Wire operation name for the keyboard binding save message in spec 15.
+pub const KEYBOARD_BINDING_SAVE: &str = "keyboard-binding-save";
+/// Wire operation name for the keyboard binding reset message in spec 15.
+pub const KEYBOARD_BINDING_RESET: &str = "keyboard-binding-reset";
+/// Wire operation name for the file content read message in spec 16.
+pub const FILE_CONTENT_READ: &str = "file-content-read";
+/// Wire operation name for the repository state read message in spec 19.
+pub const REPOSITORY_STATE_READ: &str = "repository-state-read";
+/// Wire operation name for the file diff read message in spec 19 and spec 16.
+pub const FILE_DIFF_READ: &str = "file-diff-read";

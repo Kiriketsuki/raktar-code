@@ -4,10 +4,10 @@ use common::http::{request, send_command, start_session};
 use common::{TempHome, derive_token, free_loopback_port, spawn_ready_with_token, unique_secret};
 use raktar_server::state_home;
 use raktar_store::{CommandStatus, CommitRequest, Store, TargetKind};
+use raktar_wire::SERVER_SETTINGS_SAVE;
 use serde_json::{Value, json};
 
 const HOST: &str = "127.0.0.1";
-const COMMAND_NAME: &str = "environment.set_display_name";
 const CARD_PATH: &str = "/v1/environment/card";
 
 fn spawn_test_server(home: &TempHome) -> (common::ServerProcess, u16, String) {
@@ -46,7 +46,7 @@ fn set_name(
         port,
         session,
         command_id,
-        COMMAND_NAME,
+        SERVER_SETTINGS_SAVE,
         json!({"display_name": display_name}),
     )
 }
@@ -71,13 +71,13 @@ fn a3_set_display_name_reply_repeat_and_card_update() {
     let (process, port, startup_token) = spawn_test_server(&home);
     let session = start_http_session(port, &startup_token);
     let body = json!({"display_name": "  Work Desk  ", "future_field": true});
-    let response = send_command(port, &session, "cmd-1", COMMAND_NAME, body);
+    let response = send_command(port, &session, "cmd-1", SERVER_SETTINGS_SAVE, body);
     assert_eq!(response.status, 200);
     let envelope = response.json();
     assert_eq!(envelope["version"], 1);
     assert_eq!(envelope["kind"], "reply");
     assert_eq!(envelope["id"], "cmd-1");
-    assert_eq!(envelope["name"], COMMAND_NAME);
+    assert_eq!(envelope["name"], SERVER_SETTINGS_SAVE);
     assert_eq!(
         envelope["payload"],
         json!({"cursor": 1, "display_name": "Work Desk"})
@@ -110,7 +110,7 @@ fn a3_domain_rejection_repeats_and_changes_no_state() {
     assert_eq!(response.status, 400);
     let envelope = assert_error_tag(&response, "invalid-request");
     assert_eq!(envelope["id"], "cmd-bad");
-    assert_eq!(envelope["name"], COMMAND_NAME);
+    assert_eq!(envelope["name"], SERVER_SETTINGS_SAVE);
     assert!(
         envelope["payload"]["details"]["reason"]
             .as_str()
@@ -136,7 +136,7 @@ fn a3_conflict_from_another_target_gets_409() {
                 target_kind: TargetKind::Project,
                 target: "other-target".to_string(),
                 target_stream: "environment:other-target".to_string(),
-                command_name: COMMAND_NAME.to_string(),
+                command_name: SERVER_SETTINGS_SAVE.to_string(),
                 accepted_at: 1,
                 status: CommandStatus::Accepted,
                 error: None,
@@ -154,7 +154,7 @@ fn a3_conflict_from_another_target_gets_409() {
     assert_eq!(response.status, 409);
     let envelope = assert_error_tag(&response, "conflict");
     assert_eq!(envelope["id"], "cmd-conflict");
-    assert_eq!(envelope["name"], COMMAND_NAME);
+    assert_eq!(envelope["name"], SERVER_SETTINGS_SAVE);
     assert_eq!(card_display_name(port), before);
     let _ = process.finish();
 }
@@ -167,8 +167,8 @@ fn e6_unknown_operation_and_malformed_payload_get_400_and_change_no_state() {
     let before = card_display_name(port);
     let cases = [
         ("unknown.operation", json!({})),
-        (COMMAND_NAME, json!({})),
-        (COMMAND_NAME, json!({"display_name": 7})),
+        (SERVER_SETTINGS_SAVE, json!({})),
+        (SERVER_SETTINGS_SAVE, json!({"display_name": 7})),
     ];
     for (name, payload) in cases {
         let response = send_command(port, &session, "cmd-bad", name, payload);
@@ -178,7 +178,7 @@ fn e6_unknown_operation_and_malformed_payload_get_400_and_change_no_state() {
         assert_eq!(envelope["name"], name);
     }
     let wrong_kind = json!({
-        "version": 1, "kind": "reply", "id": "cmd-bad", "name": COMMAND_NAME,
+        "version": 1, "kind": "reply", "id": "cmd-bad", "name": SERVER_SETTINGS_SAVE,
         "payload": {"display_name": "Desk"},
     });
     let authorization = format!("Bearer {session}");

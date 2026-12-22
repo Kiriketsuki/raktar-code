@@ -9,6 +9,7 @@ use raktar_store::{
     ActionRecord, CommandStatus as StoreCommandStatus, CommitRequest, CommitResult,
     ErrorKind as StoreErrorKind, NewEvent, ReadModelChange as StoreReadModelChange,
 };
+use raktar_wire::SERVER_SETTINGS_SAVE;
 
 use super::super::store_task::StoreTaskError;
 use super::super::timestamp::ServerTime;
@@ -23,7 +24,6 @@ use super::types::{
 use super::{
     CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE, DEFAULT_REJECTION_TAG, DISPLAY_NAME_FIELD,
     DISPLAY_NAME_SET_REPLY_TAG, DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG,
-    SET_DISPLAY_NAME_COMMAND_NAME,
 };
 
 pub(super) async fn commit_decision(
@@ -225,7 +225,7 @@ fn build_accepted_commit(
         target_kind: request.target_kind,
         target: request.target.clone(),
         target_stream: environment_stream(&request.target),
-        command_name: SET_DISPLAY_NAME_COMMAND_NAME.to_string(),
+        command_name: SERVER_SETTINGS_SAVE.to_string(),
         accepted_at: occurred_at,
         status: StoreCommandStatus::Accepted,
         error: None,
@@ -250,7 +250,7 @@ fn build_rejected_commit(
         target_kind: request.target_kind,
         target: request.target.clone(),
         target_stream: environment_stream(&request.target),
-        command_name: SET_DISPLAY_NAME_COMMAND_NAME.to_string(),
+        command_name: SERVER_SETTINGS_SAVE.to_string(),
         accepted_at: occurred_at,
         status: StoreCommandStatus::Rejected,
         error: Some(rejection.tag.clone()),

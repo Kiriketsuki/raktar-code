@@ -11,11 +11,12 @@ use common::{
 use raktar_messages::{Event, VALUE_VERSION, Value, to_text};
 use raktar_server::state_home;
 use raktar_store::{CommandStatus, CommitRequest, NewEvent, Store, TargetKind};
-use raktar_wire::{CATALOG_REPLAY_MAX_EVENTS, Envelope, EnvelopeKind, MAX_SOCKET_FRAME_BYTES};
+use raktar_wire::{
+    CATALOG_REPLAY_MAX_EVENTS, Envelope, EnvelopeKind, MAX_SOCKET_FRAME_BYTES, SERVER_SETTINGS_SAVE,
+};
 use serde_json::{Value as JsonValue, json};
 
 const HOST: &str = "127.0.0.1";
-const COMMAND_NAME: &str = "environment.set_display_name";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const SLOW_SUBSCRIPTIONS: usize = 64;
 const SLOW_COMMANDS: usize = 200;
@@ -110,7 +111,7 @@ fn set_display_name(port: u16, session: &str, command_id: &str, name: &str) -> u
         port,
         session,
         command_id,
-        COMMAND_NAME,
+        SERVER_SETTINGS_SAVE,
         json!({"display_name": name}),
     );
     assert_eq!(response.status, 200);
@@ -573,7 +574,7 @@ fn a13_e18_idle_disconnect_keeps_the_session() {
         port,
         &session,
         "cmd-after-idle",
-        COMMAND_NAME,
+        SERVER_SETTINGS_SAVE,
         json!({"display_name": "Still Here"}),
     );
     assert_eq!(command.status, 200);

@@ -169,3 +169,30 @@ fn a5_new_session_replaces_the_old_token_and_old_pass_requests_fail() {
     assert_eq!(new_pass.json()["kind"], "reply");
     let _ = process.finish();
 }
+
+#[test]
+fn e6_non_string_startup_token_gets_400_invalid_request() {
+    let home = TempHome::new("session-e6");
+    let (process, port, _startup_token) = spawn_test_server(&home);
+    let body = json!({
+        "version": 1,
+        "kind": "command",
+        "id": "session-1",
+        "name": "session/start",
+        "payload": {"startup_token": 7},
+    });
+    let response = request(
+        port,
+        "POST",
+        "/v1/session/start",
+        &[("Content-Type", "application/json")],
+        Some(&serde_json::to_vec(&body).expect("request JSON")),
+    );
+    assert_eq!(response.status, 400);
+    let envelope = response.json();
+    assert_eq!(envelope["kind"], "error");
+    assert_eq!(envelope["id"], "session-1");
+    assert_eq!(envelope["payload"]["tag"], "invalid-request");
+    assert_eq!(envelope["payload"]["retryable"], false);
+    let _ = process.finish();
+}

@@ -68,8 +68,24 @@ fn a1_card_ready_returns_reply_envelope_and_unknown_path_suffix_is_not_found() {
 }
 
 #[test]
-fn a1_wrong_version_gets_426_and_malformed_json_gets_400() {
+fn a1_malformed_json_gets_400_invalid_request() {
     let home = TempHome::new("http-version");
+    let (process, port, _token) = spawn_test_server(&home);
+    let malformed = request(
+        port,
+        "POST",
+        "/v1/commands",
+        &[("Content-Type", "application/json")],
+        Some(b"{not json"),
+    );
+    assert_eq!(malformed.status, 400);
+    assert_error_envelope(&malformed, "invalid-request");
+    let _ = process.finish();
+}
+
+#[test]
+fn e9_wrong_version_gets_426_version_unsupported() {
+    let home = TempHome::new("http-e9");
     let (process, port, _token) = spawn_test_server(&home);
     let wrong_version = json!({
         "version": 2,
@@ -82,16 +98,6 @@ fn a1_wrong_version_gets_426_and_malformed_json_gets_400() {
     assert_eq!(response.status, 426);
     let envelope = assert_error_envelope(&response, "version-unsupported");
     assert_eq!(envelope["payload"]["retryable"], false);
-
-    let malformed = request(
-        port,
-        "POST",
-        "/v1/commands",
-        &[("Content-Type", "application/json")],
-        Some(b"{not json"),
-    );
-    assert_eq!(malformed.status, 400);
-    assert_error_envelope(&malformed, "invalid-request");
     let _ = process.finish();
 }
 

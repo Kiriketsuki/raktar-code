@@ -233,7 +233,10 @@ async fn execute_command(
     }
 }
 
-async fn not_found() -> Response {
+async fn not_found(State(state): State<HttpState>) -> Response {
+    if !state.is_ready() {
+        return respond::unavailable_response(UNKNOWN_ROUTE_NAME);
+    }
     respond::error_response(
         None,
         UNKNOWN_ROUTE_NAME,

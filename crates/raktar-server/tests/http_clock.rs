@@ -147,6 +147,21 @@ async fn a4_card_returns_503_until_ready_then_200() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a4_unknown_route_returns_503_before_readiness_and_404_after() {
+    let clock = TestClock::new(BASE_SECONDS);
+    let rig = Rig::spawn("clock-a4-unknown", Arc::clone(&clock)).await;
+    let early = request(rig.port, "GET", "/v1/unknown", &[], None);
+    assert_eq!(early.status, 503);
+    assert_eq!(early.header("retry-after"), Some("1"));
+    assert_eq!(early.json()["payload"]["tag"], "unavailable");
+    let rig = rig.ready().await;
+    let missing = request(rig.port, "GET", "/v1/unknown", &[], None);
+    assert_eq!(missing.status, 404);
+    assert_eq!(missing.json()["payload"]["tag"], "not-found");
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e1_bad_or_expired_startup_tokens_get_401_and_keep_the_active_session() {
     let window = 12_345_u64;
     let seconds = i64::try_from(window * STARTUP_WINDOW_SECONDS + 17).expect("seconds");
@@ -240,7 +255,7 @@ async fn a5_lifetimes_expiry_and_replacement_follow_the_injected_clock() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a8_full_session_holds_every_scope_and_narrowed_session_is_denied() {
+async fn a8_full_session_holds_every_scope_and_slice_call_succeeds() {
     let clock = TestClock::new(BASE_SECONDS);
     let rig = Rig::spawn("clock-a8", Arc::clone(&clock))
         .await
@@ -258,7 +273,17 @@ async fn a8_full_session_holds_every_scope_and_narrowed_session_is_denied() {
         json!({"display_name": "Work Desk"}),
     );
     assert_eq!(full_command.status, 200);
+    rig.shutdown().await;
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e5_missing_scope_gets_scope_denied_and_changes_no_state() {
+    let clock = TestClock::new(BASE_SECONDS);
+    let rig = Rig::spawn("clock-e5", Arc::clone(&clock))
+        .await
+        .ready()
+        .await;
+    let before = request(rig.port, "GET", "/v1/environment/card", &[], None).json();
     rig.state
         .install_test_session(
             "narrowed-token",
@@ -284,7 +309,10 @@ async fn a8_full_session_holds_every_scope_and_narrowed_session_is_denied() {
         envelope["payload"]["details"]["required_scope"],
         "settings-update"
     );
-    let card = request(rig.port, "GET", "/v1/environment/card", &[], None).json();
-    assert_eq!(card["payload"]["display_name"], "Work Desk");
+    let after = request(rig.port, "GET", "/v1/environment/card", &[], None).json();
+    assert_eq!(
+        after["payload"]["display_name"],
+        before["payload"]["display_name"]
+    );
     rig.shutdown().await;
 }

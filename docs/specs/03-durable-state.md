@@ -119,7 +119,7 @@ Queued follow-up actions:
 ### Slice 1 clarification: Read-only database file
 
 - B41. The server checks its write access before it opens its database at the start. It checks the state home, the database file and each file beside it. The files beside it belong to the write-ahead journal of B2. A file that does not exist passes. This is a rule of Raktar Code, not baseline behaviour. The baseline finds a missing write access only at its first write.
-- B42. When this check fails, the server does not open the database and does not start. It changes no file and makes no file. The baseline does not start either, because it writes to the database at each start before it is ready.
+- B42. When this check fails, the server does not open the database and does not start. It changes no stored file, and no new file stays after a refused start. To check the write access of the state home, the server can make a probe file there and remove it at once. The server makes each check of B41, also when another one failed, so that the error of B43 can name each path. This is a rule of Raktar Code, not baseline behaviour. The baseline does not start either, because it writes to the database at each start before it is ready.
 - B43. The error names each file or folder with no write access and tells the person to make it writable. A start from the command line prints it to standard error and exits with exit code 1 under `01-environment-runtime.md` B4. The desktop app follows `01-environment-runtime.md` B28 to B31 and E8.
 - B44. On Linux and macOS, a file beside the database can stay read-only after the person makes the database file writable again. This happens when another program opened the read-only database. The check of B41 finds this file, and the error names it too. The error never tells the person to remove it, because the journal can hold committed changes.
 
@@ -271,9 +271,9 @@ This area uses no outside tool or outside protocol.
 - E9. The server process ends while actions run. Recovery requeues a running repeatable action and cancels pending or running process-bound actions.
 - E10. A build finds an action kind it cannot read. The queue fails it and runs later actions.
 - E11. A worker loses ownership before it records an outcome. The queue refuses the outcome and keeps its state.
-- E12. A client event read skips an unknown event type and logs a warning. Other event reads fail on that event.
+- E12. A client event read skips an unknown event type and logs a warning. Other event reads fail on that event. At the server start, an unknown event of a setting follows `15-settings-and-preferences.md` B171.
 - E13. Offline: no case applies.
-- E14. The state home, the database file or a file beside it has no write access at the start. The check of B41 fails. The server exits before readiness with exit code 1 under `01-environment-runtime.md` B4, and no file changes. The error of B43 names the file and the fix.
+- E14. The state home, the database file or a file beside it has no write access at the start. The check of B41 fails. The server exits before readiness with exit code 1 under `01-environment-runtime.md` B4. No stored file changes, and no new file stays. The error of B43 names each file or folder and the fix.
 
 ## Acceptance criteria
 
@@ -296,7 +296,7 @@ This area uses no outside tool or outside protocol.
 - A17. (B34) Start the server on an older schema. Confirm migrations run once before the server accepts commands. Confirm old stored events remain readable.
 - A18. (B35) Commit one project change and one thread change. Confirm only the thread change advances the stored projection position.
 - A19. (B38, B39, B40) Store a long text field in a record of this area. Check that the server reads it as stored.
-- A20. (B41, B42, B43, B44, E14) Take the write access from the state home. Then take it only from the database file and then only from each file beside it. For this last step, leave the files beside the database from a start that did not close cleanly. Start the server from the command line each time. Check exit code 1, no readiness and the name of the file or folder in the error. Check that the error tells the person to make it writable and never to remove a file. Check that no file changed and that no new file appeared. Start the desktop app in one of these cases and check the startup failure of `01-environment-runtime.md` E8. Give the write access back and start again. Check that the server reports ready and keeps the stored state. Do all this on Windows, Linux and macOS.
+- A20. (B41, B42, B43, B44, E14) Take the write access from the state home. Then take it only from the database file and then only from each file beside it. For this last step, leave the files beside the database from a start that did not close cleanly. Start the server from the command line each time. Check exit code 1, no readiness and the name of the file or folder in the error. Check that the error tells the person to make it writable and never to remove a file. Check that no stored file changed and that no new file stays. Take the write access from the state home and from the database file together. Check that the error names both. Start the desktop app in one of these cases and check the startup failure of `01-environment-runtime.md` E8. Give the write access back and start again. Check that the server reports ready and keeps the stored state. Do all this on Windows, Linux and macOS.
 
 ## Open questions
 

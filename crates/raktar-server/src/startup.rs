@@ -4,6 +4,7 @@ mod listener;
 mod reports;
 mod state_open;
 mod stop;
+mod write_access;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -38,6 +39,9 @@ pub fn run() -> ExitCode {
     };
     let (config, runtime_state) = ServerConfig::from_input(input);
     config::log_launch_input(&config);
+    if let Err(error) = write_access::check_state_write_access(&config.home_path) {
+        return fail_startup(UNKNOWN_IDENTITY, error.tag(), &error.message());
+    }
     let state_lock = match lock::acquire_state_home_lock(&config.home_path) {
         Ok(state_lock) => state_lock,
         Err(LockError::Owned) => return refuse_owned(&config.home_path),

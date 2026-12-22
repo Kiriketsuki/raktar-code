@@ -42,10 +42,10 @@ pub(super) async fn run_socket(
     binding: SocketAccess,
 ) {
     let SocketAccess {
-        id,
         generation,
         access,
         close,
+        binding: binding_guard,
     } = binding;
     let (outbound_tx, outbound_rx) = mpsc::channel(SOCKET_OUTBOUND_CAPACITY);
     let (control_tx, control_rx) = mpsc::channel(STREAM_COMMAND_CAPACITY);
@@ -69,7 +69,7 @@ pub(super) async fn run_socket(
     .await;
     drop(control_tx);
     drop(outbound_tx);
-    state.sessions.release_socket(id).await;
+    drop(binding_guard);
     if stream_task.await.is_err() {
         tracing::warn!(
             component = COMPONENT,

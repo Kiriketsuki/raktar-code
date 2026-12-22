@@ -33,7 +33,6 @@ pub(crate) async fn socket_route(
         return respond::unauthenticated_response(None, SOCKET_NAME, UNAUTHENTICATED_SOCKET);
     };
     let Some(commands) = state.command_handle() else {
-        state.sessions.release_socket(binding.id).await;
         return state.failed("command-task-unavailable", None, SOCKET_NAME);
     };
     ws.max_message_size(SOCKET_READ_LIMIT_BYTES)

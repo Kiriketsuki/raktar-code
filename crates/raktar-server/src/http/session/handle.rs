@@ -1,42 +1,57 @@
 //! Session handle, socket binding registry and socket access value.
 
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
+
 use super::{
     IssuedPass, SessionAccess, SessionError, SessionGrant, SessionRegistry, authenticate_session,
     expired_active_generation, issue_pass, start_session, validate_pass,
 };
+use crate::logging::COMPONENT;
 
 struct SocketBindingEntry {
     id: u64,
     generation: u64,
-    close: tokio::sync::oneshot::Sender<()>,
+    close: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 #[derive(Default)]
 struct SocketBindings {
     next_id: u64,
     entries: Vec<SocketBindingEntry>,
-    live_count: usize,
+}
+
+/// Releases one socket binding when its socket task or access value ends.
+pub(in crate::http) struct SocketBindingGuard {
+    bindings: Arc<StdMutex<SocketBindings>>,
+    id: u64,
+}
+
+impl Drop for SocketBindingGuard {
+    fn drop(&mut self) {
+        let mut bindings = lock_bindings(&self.bindings);
+        bindings.entries.retain(|entry| entry.id != self.id);
+    }
 }
 
 /// Session binding of one open socket channel.
 pub struct SocketAccess {
-    pub(in crate::http) id: u64,
     pub(in crate::http) generation: u64,
     pub(in crate::http) access: SessionAccess,
     pub(in crate::http) close: tokio::sync::oneshot::Receiver<()>,
+    pub(in crate::http) binding: SocketBindingGuard,
 }
 
 /// Owner of the in-memory session state.
 pub struct SessionHandle {
     registry: tokio::sync::Mutex<SessionRegistry>,
-    bindings: tokio::sync::Mutex<SocketBindings>,
+    bindings: Arc<StdMutex<SocketBindings>>,
 }
 
 impl SessionHandle {
     pub fn new(registry: SessionRegistry) -> Self {
         Self {
             registry: tokio::sync::Mutex::new(registry),
-            bindings: tokio::sync::Mutex::new(SocketBindings::default()),
+            bindings: Arc::new(StdMutex::new(SocketBindings::default())),
         }
     }
 
@@ -55,7 +70,7 @@ impl SessionHandle {
             (result, generation)
         };
         if result.is_ok() {
-            self.close_bindings_except(generation).await;
+            self.close_bindings_except(generation);
         }
         result
     }
@@ -74,7 +89,7 @@ impl SessionHandle {
             (result, expired_active_generation(&guard, now_seconds))
         };
         if let Some(generation) = expired {
-            self.close_generation(generation).await;
+            self.close_generation(generation);
         }
         result
     }
@@ -86,7 +101,7 @@ impl SessionHandle {
             (access, expired_active_generation(&guard, now_seconds))
         };
         if let Some(generation) = expired {
-            self.close_generation(generation).await;
+            self.close_generation(generation);
         }
         access
     }
@@ -98,7 +113,7 @@ impl SessionHandle {
             (access, expired_active_generation(&guard, now_seconds))
         };
         if let Some(generation) = expired {
-            self.close_generation(generation).await;
+            self.close_generation(generation);
         }
         access
     }
@@ -109,30 +124,32 @@ impl SessionHandle {
             let expired = expired_active_generation(&guard, now_seconds);
             drop(guard);
             if let Some(generation) = expired {
-                self.close_generation(generation).await;
+                self.close_generation(generation);
             }
             return None;
         };
         let generation = guard.generation;
         let (close, close_rx) = tokio::sync::oneshot::channel();
         let id = {
-            let mut bindings = self.bindings.lock().await;
+            let mut bindings = lock_bindings(&self.bindings);
             let id = bindings.next_id;
             bindings.next_id = bindings.next_id.wrapping_add(1);
             bindings.entries.push(SocketBindingEntry {
                 id,
                 generation,
-                close,
+                close: Some(close),
             });
-            bindings.live_count = bindings.live_count.saturating_add(1);
             id
         };
         drop(guard);
         Some(SocketAccess {
-            id,
             generation,
             access,
             close: close_rx,
+            binding: SocketBindingGuard {
+                bindings: Arc::clone(&self.bindings),
+                id,
+            },
         })
     }
 
@@ -154,57 +171,36 @@ impl SessionHandle {
             (valid, expired)
         };
         if let Some(generation) = expired {
-            self.close_generation(generation).await;
+            self.close_generation(generation);
         }
         valid
     }
 
-    pub async fn release_socket(&self, id: u64) {
-        let mut bindings = self.bindings.lock().await;
-        let previous = std::mem::take(&mut bindings.entries);
-        bindings.entries = previous
-            .into_iter()
-            .filter(|entry| entry.id != id)
-            .collect();
-        bindings.live_count = bindings.live_count.saturating_sub(1);
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub async fn live_binding_count(&self) -> usize {
-        self.bindings.lock().await.live_count
+        lock_bindings(&self.bindings).entries.len()
     }
 
-    async fn close_generation(&self, generation: u64) {
-        self.close_bindings(|entry_generation| entry_generation == generation)
-            .await;
+    fn close_generation(&self, generation: u64) {
+        self.close_bindings(|entry_generation| entry_generation == generation);
     }
 
-    async fn close_bindings_except(&self, kept_generation: u64) {
-        self.close_bindings(|entry_generation| entry_generation != kept_generation)
-            .await;
+    fn close_bindings_except(&self, kept_generation: u64) {
+        self.close_bindings(|entry_generation| entry_generation != kept_generation);
     }
 
-    async fn close_bindings<F>(&self, should_close: F)
+    fn close_bindings<F>(&self, should_close: F)
     where
         F: Fn(u64) -> bool,
     {
-        let closing = {
-            let mut bindings = self.bindings.lock().await;
-            let previous = std::mem::take(&mut bindings.entries);
-            let mut kept = Vec::new();
-            let mut closing = Vec::new();
-            for entry in previous {
-                if should_close(entry.generation) {
-                    closing.push(entry);
-                } else {
-                    kept.push(entry);
-                }
+        let mut bindings = lock_bindings(&self.bindings);
+        for entry in bindings.entries.iter_mut() {
+            if !should_close(entry.generation) {
+                continue;
             }
-            bindings.entries = kept;
-            closing
-        };
-        for entry in closing {
-            if entry.close.send(()).is_err() {
+            if let Some(close) = entry.close.take()
+                && close.send(()).is_err()
+            {
                 // The socket task ended before the session close signal.
             }
         }
@@ -223,5 +219,45 @@ impl SessionHandle {
             passes: Vec::new(),
             generation,
         };
+    }
+}
+
+fn lock_bindings(bindings: &StdMutex<SocketBindings>) -> MutexGuard<'_, SocketBindings> {
+    match bindings.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            tracing::error!(
+                component = COMPONENT,
+                event = "socket_bindings_lock_poisoned",
+                error_tag = "state-lock-poisoned",
+                message = "socket bindings lock is poisoned"
+            );
+            poisoned.into_inner()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SessionHandle;
+    use crate::http::session::{SessionRegistry, local_desktop_scopes};
+
+    const NOW: i64 = 1_798_761_600;
+
+    #[tokio::test]
+    async fn a2_dropping_access_without_run_releases_the_binding() {
+        let handle = SessionHandle::new(SessionRegistry::default());
+        handle
+            .start_session("session-token".to_string(), local_desktop_scopes(), NOW)
+            .await
+            .expect("start session");
+        handle
+            .issue_pass("session-token", "pass-token".to_string(), NOW)
+            .await
+            .expect("issue pass");
+        let access = handle.bind_socket("pass-token", NOW).await.expect("bind");
+        assert_eq!(handle.live_binding_count().await, 1);
+        drop(access);
+        assert_eq!(handle.live_binding_count().await, 0);
     }
 }

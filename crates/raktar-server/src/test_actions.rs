@@ -8,8 +8,8 @@ use crate::follow_up_task::ActionExecutor;
 pub const TEST_SUCCEED_KIND: &str = "test.succeed";
 pub const TEST_FAIL_KIND: &str = "test.fail";
 pub const TEST_START_RUN_KIND: &str = "test.start_run";
-pub const TEST_STOP_KIND: &str = "test.stop";
-pub const TEST_STEER_KIND: &str = "test.steer";
+pub const TEST_STOP_KIND: &str = raktar_core::STOP_ACTION_KIND;
+pub const TEST_STEER_KIND: &str = raktar_core::STEER_ACTION_KIND;
 pub const TEST_REPEATABLE_KIND: &str = "test.repeatable";
 pub const TEST_PROCESS_BOUND_KIND: &str = "test.process_bound";
 pub const TEST_READABLE_KINDS: &[&str] = &[
@@ -25,6 +25,7 @@ pub const TEST_READABLE_KINDS: &[&str] = &[
 pub fn test_queue_kinds() -> QueueKinds {
     QueueKinds::default()
         .with_stop(TEST_STOP_KIND)
+        .with_steer(TEST_STEER_KIND)
         .with_start_run(TEST_START_RUN_KIND)
         .with_process_bound(TEST_PROCESS_BOUND_KIND)
 }

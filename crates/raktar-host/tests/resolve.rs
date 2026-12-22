@@ -264,3 +264,32 @@ fn a3_relative_path_value_becomes_absolute_against_current_folder() {
     assert!(resolved.is_absolute());
     same_file(&resolved, &executable);
 }
+
+#[cfg(unix)]
+#[test]
+fn b5_backslash_is_a_name_character_on_unix() {
+    let dir = TempDir::new("backslash-name");
+    let bin = dir.path.join("bin");
+    fs::create_dir_all(&bin).expect("create bin");
+    let executable = bin.join("dir\\agent");
+    write_runnable(&executable);
+    let path_value = bin.to_string_lossy().into_owned();
+    let resolved = resolve_executable("dir\\agent", &path_value, &[], &dir.path, &dir.path)
+        .expect("backslash name resolves on PATH");
+    assert!(resolved.is_absolute());
+    same_file(&resolved, &executable);
+}
+
+#[cfg(windows)]
+#[test]
+fn b5_backslash_is_a_path_separator_on_windows() {
+    let dir = TempDir::new("backslash-path");
+    let sub = dir.path.join("sub");
+    fs::create_dir_all(&sub).expect("create sub folder");
+    let executable = sub.join("agent.exe");
+    write_runnable(&executable);
+    let resolved = resolve_executable("sub\\agent.exe", "", &[], &dir.path, &dir.path)
+        .expect("backslash path resolves");
+    assert!(resolved.is_absolute());
+    same_file(&resolved, &executable);
+}

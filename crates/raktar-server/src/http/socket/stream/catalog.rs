@@ -7,7 +7,7 @@ use raktar_wire::{
 };
 
 use super::super::frames::{self, CATALOG_STREAM};
-use super::super::window::WindowPush;
+use super::super::window::{OutputWindow, WindowPush};
 use super::live::internal_error;
 use super::{
     CatalogSubscription, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ, ERROR_UPDATE_ENCODE,
@@ -32,20 +32,23 @@ pub(super) async fn subscribe_catalog(
     state: StreamState,
     id: String,
     cursor: Option<u64>,
+    wait_for_marker: bool,
 ) -> (StreamState, bool) {
     let latest = match latest_sequence(commands).await {
         Ok(latest) => latest,
         Err(()) => return fail_subscribe(state, &id, ERROR_STORE_READ),
     };
     let Some(cursor) = cursor else {
-        return open_catalog_with_snapshot(state, id, latest);
+        return open_catalog_with_snapshot(state, id, latest, wait_for_marker);
     };
     if cursor > latest {
-        return open_catalog_with_snapshot(state, id, latest);
+        return open_catalog_with_snapshot(state, id, latest, wait_for_marker);
     }
     match replay_catalog(commands, &id, cursor, latest).await {
-        Ok(replay) => send_replay_and_register(state, id, replay),
-        Err(ReplayError::SnapshotFallback) => open_catalog_with_snapshot(state, id, latest),
+        Ok(replay) => send_replay_and_register(state, id, replay, wait_for_marker),
+        Err(ReplayError::SnapshotFallback) => {
+            open_catalog_with_snapshot(state, id, latest, wait_for_marker)
+        }
         Err(ReplayError::Internal) => fail_subscribe(state, &id, ERROR_STORE_READ),
     }
 }
@@ -59,36 +62,62 @@ fn open_catalog_with_snapshot(
     mut state: StreamState,
     id: String,
     cursor: u64,
+    wait_for_marker: bool,
 ) -> (StreamState, bool) {
     let Some(frame) = catalog_snapshot_frame(&id, cursor) else {
         return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE);
     };
-    let mut subscription = CatalogSubscription::new(id.clone(), cursor);
-    match subscription.window.push(frame) {
-        WindowPush::Queued | WindowPush::StaleRow => {
-            state.subscriptions.push(subscription);
-            (state, true)
+    let marker = if wait_for_marker {
+        let marker_cursor = frames::marker_cursor(CATALOG_STREAM, false, cursor);
+        match catalog_marker_frame(&id, marker_cursor) {
+            Some(frame) => Some(frame),
+            None => return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE),
         }
-        WindowPush::Overflow => fail_subscribe(state, &id, ERROR_OUTPUT_WINDOW_FULL),
+    } else {
+        None
+    };
+    let mut subscription = CatalogSubscription::new(id.clone(), cursor, wait_for_marker);
+    for frame in std::iter::once(frame).chain(marker) {
+        if push_frame(&mut subscription.window, frame).is_err() {
+            return fail_subscribe(state, &id, ERROR_OUTPUT_WINDOW_FULL);
+        }
     }
+    state.subscriptions.push(subscription);
+    (state, true)
 }
 
 fn send_replay_and_register(
     mut state: StreamState,
     id: String,
     replay: CatalogReplay,
+    wait_for_marker: bool,
 ) -> (StreamState, bool) {
-    let mut subscription = CatalogSubscription::new(id.clone(), replay.cursor);
+    let end_cursor = replay.cursor;
+    let marker_cursor =
+        frames::marker_cursor(CATALOG_STREAM, !replay.frames.is_empty(), end_cursor);
+    let mut subscription = CatalogSubscription::new(id.clone(), end_cursor, wait_for_marker);
     for frame in replay.frames {
-        match subscription.window.push(frame) {
-            WindowPush::Queued | WindowPush::StaleRow => {}
-            WindowPush::Overflow => {
-                return fail_subscribe(state, &id, ERROR_OUTPUT_WINDOW_FULL);
-            }
+        if push_frame(&mut subscription.window, frame).is_err() {
+            return fail_subscribe(state, &id, ERROR_OUTPUT_WINDOW_FULL);
+        }
+    }
+    if wait_for_marker {
+        let Some(frame) = catalog_marker_frame(&id, marker_cursor) else {
+            return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE);
+        };
+        if push_frame(&mut subscription.window, frame).is_err() {
+            return fail_subscribe(state, &id, ERROR_OUTPUT_WINDOW_FULL);
         }
     }
     state.subscriptions.push(subscription);
     (state, true)
+}
+
+fn push_frame(window: &mut OutputWindow, frame: Envelope) -> Result<(), ()> {
+    match window.push(frame) {
+        WindowPush::Queued | WindowPush::StaleRow => Ok(()),
+        WindowPush::Overflow => Err(()),
+    }
 }
 
 pub(super) fn catalog_snapshot_frame(id: &str, cursor: u64) -> Option<Envelope> {
@@ -108,6 +137,19 @@ pub(super) fn catalog_snapshot_frame(id: &str, cursor: u64) -> Option<Envelope> 
         tracing::error!(
             component = COMPONENT,
             event = "catalog_snapshot_encode_failed",
+            error_tag = "internal-error",
+            message = ERROR_UPDATE_ENCODE
+        );
+    }
+    frame
+}
+
+pub(super) fn catalog_marker_frame(id: &str, cursor: Option<u64>) -> Option<Envelope> {
+    let frame = frames::marker_frame(id, CATALOG_STREAM, cursor);
+    if frame.is_none() {
+        tracing::error!(
+            component = COMPONENT,
+            event = "catalog_marker_encode_failed",
             error_tag = "internal-error",
             message = ERROR_UPDATE_ENCODE
         );
@@ -228,4 +270,33 @@ fn fail_subscribe(mut state: StreamState, id: &str, message: &'static str) -> (S
     let payload = internal_error(message);
     let alive = queue_error(&mut state, Some(id.to_string()), CATALOG_STREAM, payload);
     (state, alive)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CatalogReplay, cursor_only_update_envelope, send_replay_and_register};
+    use crate::http::socket::stream::StreamState;
+    use raktar_wire::{CATALOG_REPLAY_MAX_EVENTS, EnvelopeKind};
+
+    #[test]
+    fn a23_b7_catalog_replay_marker_overflow_fails_the_subscription() {
+        let limit = u64::try_from(CATALOG_REPLAY_MAX_EVENTS).expect("limit");
+        let mut frames = Vec::new();
+        for cursor in 1..=limit {
+            frames.push(cursor_only_update_envelope("sub", cursor).expect("frame"));
+        }
+        let replay = CatalogReplay {
+            frames,
+            cursor: limit,
+        };
+        let (mut state, alive) =
+            send_replay_and_register(StreamState::new(), "sub".to_string(), replay, true);
+        assert!(alive);
+        let frame = state.next_frame().expect("error frame");
+        assert_eq!(frame.kind, EnvelopeKind::Error);
+        assert_eq!(frame.id.as_deref(), Some("sub"));
+        assert_eq!(frame.name, "catalog");
+        assert_eq!(frame.payload["tag"], "internal-error");
+        assert_eq!(frame.payload["retryable"], true);
+    }
 }

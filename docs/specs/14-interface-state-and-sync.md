@@ -96,7 +96,7 @@ Catalog stream:
 - B13. The app applies catalog updates above the cursor in order and advances it. It ignores updates at or below.
 - B14. A catalog update changes project and thread rows. A cursor only update changes no row.
 - B15. On reconnect, the app resumes from its cursor with a snapshot under 12 hours for the same version and migration. Otherwise it loads a fresh snapshot.
-- B16. When replay from the cursor fails, the app keeps rows and loads a fresh snapshot. An update for a missing thread gives the same result. It continues from the new cursor.
+- B16. When replay from the cursor fails, the app keeps rows and loads a fresh snapshot. It continues from the new cursor. An update that carries only the changed fields of a thread that the view does not hold gives the same result. The updates of `02-wire-protocol.md` carry a full row or an id, so this case waits for a later part of that area.
 
 Thread update channel:
 
@@ -266,6 +266,17 @@ Saved local interface state:
 - B147. An open socket alone does not make the connection Connected. The connection shows Connecting or Reconnecting while the socket is open and the first environment profile snapshot has not arrived. The connection shows Connecting on the first attempt and Reconnecting after a failure. The connection enters Connected when the first snapshot of the environment profile stream has arrived and its identity fits. This moment ends the attempt.
 - B148. Own session read has a time limit of 6 seconds. After a timeout, the app tries again with twice the last limit, up to 60 seconds.
 
+### Slice 2: Limits of the wire protocol
+
+- B149. A socket open that the server refuses with `too-many-sockets` is a temporary failure. The connection enters the Reconnecting state with the reason connection limit and follows B3 to B6. This is a rule of Raktar Code, not baseline behaviour. The baseline has no such limit.
+- B150. When a subscription ends with `window-full` or `socket-window-full`, its rows or messages stay on screen. The app subscribes again with the waits of E8 and E9. The connection stays Connected.
+- B151. The app accepts a snapshot at any time of a subscription. It replaces the rows or the thread view and sets the cursor, as in B12 and B19.
+
+### Slice 1 clarification: Catalog update for an unknown row
+
+- B152. A catalog update can carry the full row of an active thread or of a project that the view does not hold. The app adds this row and loads no snapshot.
+- B153. A removal of a thread or of a project that the view does not hold changes no row. An update that moves such a thread out of the active list changes no row either. The cursor still advances, and the app loads no snapshot.
+
 ## States and transitions
 
 Connection states:
@@ -410,6 +421,7 @@ Storage rules:
 | connection break | The connection breaks. | Temporary | A note that the connection broke. | The app reconnects. | none, the app finds it |
 | no answer | No route answers. | Temporary | A note that no route answered. | The app retries. | none, the app finds it |
 | server error | The server reports an error. | Temporary | A note that the server reported an error. | The app retries. | `unavailable`, `internal-error` |
+| connection limit | The session has too many open sockets. | Temporary | A note that the session has too many open connections. | The app retries. A place becomes free when an old socket ends. | `too-many-sockets` |
 | no credential | No route has a token entry. | Blocking | A note that the credential is not available. | The person starts a new remote session with a new invitation. | none, the app finds it |
 | expired session | The session expired. | Blocking | A note that the session expired. | The person starts a new remote session with a new invitation. | `expired-session` |
 | revoked session | The server revoked the session. | Blocking | A note that the server revoked the session. | The person starts a new remote session with a new invitation. | `revoked-access` |
@@ -486,6 +498,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E45. The app opens the catalog stream or the thread update channel. It asks for the completion marker with `wait_for_marker` and waits for the marker.
 - E46. A call reaches its limit. The app ends the call. Each try of Send message has a time limit of 60 seconds, and a new try after a break starts a new limit. When a try reaches its limit, the app tells the person that the server did not confirm the message.
 - E47. The server does not answer a ping. No frame arrives for 15 seconds and the guard of B141 holds. The app closes the connection and reconnects under B3.
+- E48. The server refuses a socket open with `too-many-sockets`. The connection enters Reconnecting with the reason connection limit and retries.
 
 ## Acceptance criteria
 
@@ -534,10 +547,12 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A43. (B145) Run another command with no limit while connected. Check it ends only at an answer, B3 close or drop. Check the build choice note.
 - A44. (B146) Slow local setup past 15 seconds and slow the first snapshot past 75 seconds. Check each limit ends the attempt.
 - A45. (B147) Open a socket and hold the first environment profile snapshot. Check the connection shows Connecting on the first attempt or Reconnecting after a failure. Deliver the snapshot with the right identity and check Connected.
+- A46. (B149, B150, B151, E48) Refuse a socket open with `too-many-sockets`. Check the state Reconnecting, the reason connection limit and the waits of B3 to B6. End one subscription with `window-full` and another one with `socket-window-full`. Check that the rows and messages stay and that the app subscribes again. Check that the connection stays Connected. Send a snapshot in the middle of a catalog subscription and of a thread subscription. Check that the app replaces the view and goes on from the new cursor.
+- A47. (B16, B152, B153) Send the full row of a new thread and of a new project, and check the two new rows. Send a removal of an unknown thread and of an unknown project. Send an update that moves an unknown thread out of the active list. Check that no row changes, that the cursor advances and that the app loads no snapshot.
 
 ## Open questions
 
 - Q1. Keep the catalog stream open or close at 30 idle seconds? Owner lane: build. Blocking requirement: B11. Current default: close at 30 seconds. Status: open.
-- Q2. Which permission modes can a draft save? Owner lane: spec, area 10. Blocking requirement: B26. Current default: area 10 basic mode. Status: open.
+- Q2. Which permission modes can a draft save? Owner lane: spec, area 10. Blocking requirement: B26. Current default: area 10 basic mode. Status: answered. Answer: each of the four modes of `10-thread-creation-and-composer.md` B12. B15 there stores the mode of a draft.
 - Q3. How long does a closed thread view stay in memory? Owner lane: build. Blocking requirement: B18. Current default: five minutes. Status: open.
 - Q4. Which text does the failed note show without a server message? Owner lane: build. Blocking requirement: B23 and E9. Current default: generic sync note. Status: open.

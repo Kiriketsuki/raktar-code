@@ -55,7 +55,9 @@ pub fn resolve_executable(
 }
 
 fn is_path_value(value: &str) -> bool {
-    has_home_marker(value) || value.chars().any(is_path_separator) || Path::new(value).is_absolute()
+    has_home_marker(value)
+        || value.chars().any(is_path_value_separator)
+        || Path::new(value).is_absolute()
 }
 
 fn has_home_marker(value: &str) -> bool {
@@ -65,7 +67,11 @@ fn has_home_marker(value: &str) -> bool {
     rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\')
 }
 
-fn is_path_separator(ch: char) -> bool {
+fn is_path_value_separator(ch: char) -> bool {
+    ch == '/' || (cfg!(windows) && ch == '\\')
+}
+
+fn is_home_separator(ch: char) -> bool {
     ch == '/' || ch == '\\'
 }
 
@@ -81,7 +87,7 @@ fn expand_home_marker(value: &str, home_folder: &Path) -> PathBuf {
     };
     let mut path = home_folder.to_path_buf();
     for component in rest
-        .split(is_path_separator)
+        .split(is_home_separator)
         .filter(|part| !part.is_empty())
     {
         path.push(component);
@@ -127,8 +133,8 @@ fn search_path(
 }
 
 fn path_entries(path_value: &str) -> impl Iterator<Item = &str> {
-    // The user chose to follow the baseline on Linux and macOS for empty PATH entries.
-    // The spec lane states the Windows case later.
+    // Spec 06 B5: on Linux and macOS an empty PATH entry means the current folder.
+    // Spec 06 B5: on Windows the server skips an empty PATH entry.
     let entries = path_value.split(PATH_SEPARATOR).map(str::trim);
     #[cfg(windows)]
     let entries = entries.filter(|entry| !entry.is_empty());

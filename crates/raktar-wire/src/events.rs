@@ -1,0 +1,14 @@
+//! Catalog change type and thread event type constants visible to clients.
+
+/// Catalog change type of a project full row. A build choice of Raktar Code.
+pub const CATALOG_CHANGE_PROJECT_CHANGED: &str = "project-changed";
+/// Catalog change type of a project removal. A build choice of Raktar Code.
+pub const CATALOG_CHANGE_PROJECT_REMOVED: &str = "project-removed";
+/// Catalog change type of a thread full row. A build choice of Raktar Code.
+pub const CATALOG_CHANGE_THREAD_CHANGED: &str = "thread-changed";
+/// Catalog change type of a thread removal. A build choice of Raktar Code.
+pub const CATALOG_CHANGE_THREAD_REMOVED: &str = "thread-removed";
+/// Thread event type that marks the thread deleted.
+pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
+/// Thread event types that a client knows and keeps in order.
+pub const THREAD_EVENT_TYPES: [&str; 1] = [THREAD_DELETED_EVENT];

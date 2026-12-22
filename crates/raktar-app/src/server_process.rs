@@ -1,4 +1,6 @@
 use std::io::{BufRead, BufReader};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -14,6 +16,11 @@ use crate::supervision::{ChildExit, ShutdownDecision, shutdown_decision};
 
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const KILL_REAP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Microsoft process creation flag that starts the server without a console window.
+/// https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct RawParts {
     stdin: ChildStdin,
@@ -42,11 +49,7 @@ pub(crate) struct ActiveChild {
 
 impl ActiveChild {
     pub(crate) fn spawn(binary: &Path, message: &LaunchMessage) -> Result<Self, LauncherError> {
-        let mut command = Command::new(binary);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut command = server_command(binary);
         let mut child = command
             .spawn()
             .map_err(|error| LauncherError::SpawnFailed(error.kind()))?;
@@ -275,5 +278,42 @@ fn terminate_raw(child: &mut Child) {
             return;
         }
         std::thread::sleep(EXIT_POLL_INTERVAL);
+    }
+}
+
+fn base_server_command(binary: &Path) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[cfg(windows)]
+fn server_command(binary: &Path) -> Command {
+    let mut command = base_server_command(binary);
+    command.creation_flags(server_creation_flags());
+    command
+}
+
+#[cfg(windows)]
+fn server_creation_flags() -> u32 {
+    CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn server_command(binary: &Path) -> Command {
+    base_server_command(binary)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::{CREATE_NO_WINDOW, server_creation_flags};
+
+    #[test]
+    fn windows_server_command_uses_create_no_window_flag() {
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+        assert_eq!(server_creation_flags(), CREATE_NO_WINDOW);
     }
 }

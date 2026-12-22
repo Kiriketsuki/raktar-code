@@ -13,12 +13,14 @@ use crate::process::{
 };
 
 pub const DEFAULT_WAIT_TIMEOUT_MS: u64 = 30_000;
+pub const DEFAULT_STOP_GRACE_MS: u64 = 5_000;
 pub const DEFAULT_OUTPUT_CHUNK_BYTES: usize = 8 * 1024;
 pub const DEFAULT_CALL_CAPACITY: usize = 32;
 pub const DEFAULT_EVENT_CAPACITY: usize = 64;
 pub const DEFAULT_INPUT_CAPACITY: usize = 16;
 
 const NOTICE_CHANNEL_CAPACITY: usize = 64;
+const HOST_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
 const MAX_EXITED_RECORDS: usize = 64;
 const FIRST_PROCESS_ID: u64 = 1;
 const PROCESS_ID_STEP: u64 = 1;
@@ -149,8 +151,36 @@ async fn run_host_task(
             }
         }
     }
-    for entry in state.processes.values() {
-        for task in &entry.tasks {
+    shutdown_host(&mut state).await;
+}
+
+async fn shutdown_host(state: &mut HostState) {
+    let processes = std::mem::take(&mut state.processes);
+    let mut pending = Vec::with_capacity(processes.len());
+    for (_, entry) in processes {
+        let ProcessEntry {
+            input,
+            control,
+            exit,
+            tasks,
+        } = entry;
+        drop(input);
+        // Closing control makes the waiter force the whole tree on its closed-control path.
+        drop(control);
+        pending.push((exit, tasks));
+    }
+    let wait_exits = async {
+        for (exit, _) in &mut pending {
+            // A closed watch means the waiter has ended.
+            let _ = exit.wait_for(|value| value.is_some()).await;
+        }
+    };
+    let timeout = Duration::from_millis(HOST_SHUTDOWN_TIMEOUT_MS);
+    if tokio::time::timeout(timeout, wait_exits).await.is_err() {
+        // Abort the remaining tasks below.
+    }
+    for (_, tasks) in &pending {
+        for task in tasks {
             task.abort();
         }
     }
@@ -203,7 +233,10 @@ fn dispatch_call(
             handle_write_input(state, process_id, bytes, reply);
         }
         HostCall::CloseInput { process_id } => handle_close_input(state, process_id, reply),
-        HostCall::StopProcess { process_id } => handle_stop_process(state, process_id, reply),
+        HostCall::StopProcess {
+            process_id,
+            grace_ms,
+        } => handle_stop_process(state, process_id, grace_ms, reply),
         HostCall::WaitForExit { process_id } => {
             handle_wait_for_exit(state, process_id, config, reply);
         }
@@ -338,25 +371,50 @@ fn handle_close_input(
 }
 
 fn handle_stop_process(
-    state: &HostState,
+    state: &mut HostState,
     process_id: ProcessId,
+    grace_ms: u64,
     reply: oneshot::Sender<HostReply>,
 ) {
-    let Some(entry) = state.processes.get(&process_id) else {
+    let Some(entry) = state.processes.get_mut(&process_id) else {
         send_reply(reply, HostReply::error(HostErrorTag::ProcessNotFound));
         return;
     };
     let (result_tx, result_rx) = oneshot::channel();
-    let message = ControlMessage::Stop { reply: result_tx };
+    let message = ControlMessage::Stop {
+        grace_ms,
+        reply: result_tx,
+    };
     match entry.control.try_send(message) {
         Ok(()) => {
+            entry.input = None;
             tokio::spawn(await_reply(result_rx, HostReply::ProcessStopped, reply));
         }
         Err(TrySendError::Full(_)) => {
-            send_reply(reply, HostReply::error(HostErrorTag::ProcessStopFailed));
+            let exit = entry.exit.clone();
+            tokio::spawn(wait_for_process_stop(exit, reply));
         }
         Err(TrySendError::Closed(_)) => send_reply(reply, HostReply::ProcessStopped),
     }
+}
+
+async fn wait_for_process_stop(
+    mut exit: watch::Receiver<Option<ExitResult>>,
+    reply: oneshot::Sender<HostReply>,
+) {
+    let wait = async {
+        loop {
+            let current = *exit.borrow_and_update();
+            if current.is_some() {
+                return;
+            }
+            if exit.changed().await.is_err() {
+                return;
+            }
+        }
+    };
+    wait.await;
+    send_reply(reply, HostReply::ProcessStopped);
 }
 
 async fn await_reply(
@@ -426,6 +484,7 @@ fn send_reply(reply: oneshot::Sender<HostReply>, response: HostReply) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::CONTROL_CAPACITY;
 
     #[test]
     fn exited_records_are_taken_and_capped() {
@@ -442,5 +501,85 @@ mod tests {
         let newest_id = MAX_EXITED_RECORDS as u64;
         let newest = ExitResult::Code(Some(MAX_EXITED_RECORDS as i32));
         assert_eq!(take_exited(&mut exited, ProcessId(newest_id)), Some(newest));
+    }
+
+    #[tokio::test]
+    async fn p2_two_stops_in_one_poll_both_reply_process_stopped() {
+        let id = ProcessId(1);
+        let (input_tx, _input_rx) = mpsc::channel(1);
+        let (control_tx, _control_rx) = mpsc::channel(CONTROL_CAPACITY);
+        let (exit_tx, exit_rx) = watch::channel(None);
+        let mut processes = HashMap::new();
+        processes.insert(
+            id,
+            ProcessEntry {
+                input: Some(input_tx),
+                control: control_tx,
+                exit: exit_rx,
+                tasks: Vec::new(),
+            },
+        );
+        let mut state = HostState {
+            processes,
+            exited: VecDeque::new(),
+            next_id: 2,
+        };
+        let (first_reply, _first_receiver) = oneshot::channel();
+        handle_stop_process(&mut state, id, DEFAULT_STOP_GRACE_MS, first_reply);
+        let (second_reply, mut second_receiver) = oneshot::channel();
+        handle_stop_process(&mut state, id, DEFAULT_STOP_GRACE_MS, second_reply);
+        assert!(
+            second_receiver.try_recv().is_err(),
+            "second stop answered before process exit"
+        );
+        if exit_tx.send(Some(ExitResult::Code(Some(0)))).is_err() {
+            panic!("exit watch receiver is open");
+        }
+        let reply = tokio::time::timeout(Duration::from_secs(1), second_receiver)
+            .await
+            .expect("second stop answered in time")
+            .expect("reply channel is open");
+        assert_eq!(reply, HostReply::ProcessStopped);
+    }
+
+    #[tokio::test]
+    async fn p3_shutdown_closes_control_when_stop_queue_is_full() {
+        let (input_tx, _input_rx) = mpsc::channel(1);
+        let (control_tx, mut control_rx) = mpsc::channel(CONTROL_CAPACITY);
+        let (exit_tx, exit_rx) = watch::channel(None);
+        let (queued_reply, _queued_receiver) = oneshot::channel();
+        if control_tx
+            .try_send(ControlMessage::Stop {
+                grace_ms: DEFAULT_STOP_GRACE_MS,
+                reply: queued_reply,
+            })
+            .is_err()
+        {
+            panic!("control queue accepted the first stop");
+        }
+        let waiter = tokio::spawn(async move {
+            while control_rx.recv().await.is_some() {}
+            if exit_tx.send(Some(ExitResult::Code(Some(0)))).is_err() {
+                panic!("exit watch receiver is open");
+            }
+        });
+        let mut processes = HashMap::new();
+        processes.insert(
+            ProcessId(1),
+            ProcessEntry {
+                input: Some(input_tx),
+                control: control_tx,
+                exit: exit_rx,
+                tasks: vec![waiter],
+            },
+        );
+        let mut state = HostState {
+            processes,
+            exited: VecDeque::new(),
+            next_id: 2,
+        };
+        tokio::time::timeout(Duration::from_secs(2), shutdown_host(&mut state))
+            .await
+            .expect("shutdown closes the control path");
     }
 }

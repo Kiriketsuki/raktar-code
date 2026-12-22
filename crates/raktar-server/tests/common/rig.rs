@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_server::command_task::CommandSystem;
@@ -61,15 +62,36 @@ impl Rig {
     }
 
     pub async fn spawn_in(home: TempHome, clock: Arc<TestClock>) -> Self {
+        Self::spawn_configured(home, clock, None).await
+    }
+
+    pub async fn spawn_with_socket_timing(
+        name: &str,
+        clock: Arc<TestClock>,
+        keep_alive: Duration,
+        finish_limit: Duration,
+    ) -> Self {
+        let home = TempHome::new(name);
+        Self::spawn_configured(home, clock, Some((keep_alive, finish_limit))).await
+    }
+
+    async fn spawn_configured(
+        home: TempHome,
+        clock: Arc<TestClock>,
+        timing: Option<(Duration, Duration)>,
+    ) -> Self {
         let identity = load_or_create_environment_identity(&home.path).expect("identity");
         let store = Store::open(state_home::database_path(&home.path)).expect("open store");
         let system = CommandSystem::start(store, identity.clone()).expect("command system");
-        let state = HttpState::new(
+        let mut state = HttpState::new(
             home.path.clone(),
             identity,
             RuntimeState::new(RIG_SECRET.to_string()),
             clock,
         );
+        if let Some((keep_alive, finish_limit)) = timing {
+            state = state.with_socket_timing(keep_alive, finish_limit);
+        }
         let listener = tokio::net::TcpListener::bind((HOST, 0))
             .await
             .expect("bind listener");

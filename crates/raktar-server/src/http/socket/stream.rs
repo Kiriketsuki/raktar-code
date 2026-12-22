@@ -27,6 +27,7 @@ const UNSUPPORTED_KIND_MESSAGE: &str = "the socket frame kind is not supported";
 const ERROR_FRAME_ENCODE_MESSAGE: &str = "could not encode an error frame";
 const REPLAY_COUNT_EXTRA: usize = 1;
 const DIRECT_FRAME_CAPACITY: usize = 16;
+const WAIT_FOR_MARKER_FIELD: &str = "wait_for_marker";
 
 pub(super) struct SubscribeRequest {
     pub(super) id: Option<String>,
@@ -44,15 +45,17 @@ pub(super) enum StreamCommand {
 pub(super) struct CatalogSubscription {
     pub(super) id: String,
     pub(super) cursor: u64,
+    pub(super) wait_for_marker: bool,
     pub(super) window: OutputWindow,
     pub(super) active: bool,
 }
 
 impl CatalogSubscription {
-    pub(super) fn new(id: String, cursor: u64) -> Self {
+    pub(super) fn new(id: String, cursor: u64, wait_for_marker: bool) -> Self {
         Self {
             id,
             cursor,
+            wait_for_marker,
             window: OutputWindow::new(),
             active: true,
         }
@@ -226,14 +229,20 @@ async fn handle_subscribe(
             let alive = queue_error(&mut state, request.id, &request.name, payload);
             (state, alive)
         }
-        SubscriptionPlan::Catalog { id, cursor } => {
-            subscribe_catalog(commands, state, id, cursor).await
-        }
+        SubscriptionPlan::Catalog {
+            id,
+            cursor,
+            wait_for_marker,
+        } => subscribe_catalog(commands, state, id, cursor, wait_for_marker).await,
     }
 }
 
 enum SubscriptionPlan {
-    Catalog { id: String, cursor: Option<u64> },
+    Catalog {
+        id: String,
+        cursor: Option<u64>,
+        wait_for_marker: bool,
+    },
     UnknownThread,
 }
 
@@ -258,6 +267,7 @@ fn plan_subscription(
     }
     let cursor = parse_subscribe_cursor(&request.payload)?;
     parse_optional_bool(&request.payload, "stream_text")?;
+    let wait_for_marker = parse_optional_bool(&request.payload, WAIT_FOR_MARKER_FIELD)?;
     if request.name == THREAD_STREAM {
         parse_thread_id(&request.payload)?;
     }
@@ -276,6 +286,7 @@ fn plan_subscription(
     Ok(SubscriptionPlan::Catalog {
         id: id.to_string(),
         cursor,
+        wait_for_marker,
     })
 }
 
@@ -296,9 +307,10 @@ fn parse_subscribe_cursor(payload: &Value) -> Result<Option<u64>, ErrorPayload> 
     }
 }
 
-fn parse_optional_bool(payload: &Value, field: &str) -> Result<(), ErrorPayload> {
+fn parse_optional_bool(payload: &Value, field: &str) -> Result<bool, ErrorPayload> {
     match payload.get(field) {
-        None | Some(Value::Null) | Some(Value::Bool(_)) => Ok(()),
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
         Some(_) => Err(ErrorPayload::new(
             ErrorTag::InvalidRequest,
             "the subscribe payload is not valid",
@@ -352,6 +364,7 @@ pub(super) fn queue_error(
 
 #[cfg(test)]
 mod tests {
+    use super::super::frames;
     use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
     use super::catalog::{ReplayError, build_catalog_replay, cursor_only_update_envelope};
     use super::live::{dispatch_live_event, resync_with_cursor};
@@ -402,7 +415,7 @@ mod tests {
     }
 
     fn full_subscription(id: &str) -> CatalogSubscription {
-        let mut subscription = CatalogSubscription::new(id.to_string(), 0);
+        let mut subscription = CatalogSubscription::new(id.to_string(), 0, false);
         let limit = u64::try_from(SUBSCRIPTION_WINDOW_MAX_ITEMS).expect("limit");
         for cursor in 1..=limit {
             let frame = cursor_only_update_envelope(id, cursor).expect("frame");
@@ -442,7 +455,7 @@ mod tests {
     #[test]
     fn resync_after_lag_uses_latest_cursor_without_duplicate_update() {
         let mut state = StreamState::new();
-        state.subscriptions = vec![CatalogSubscription::new("sub".to_string(), 2)];
+        state.subscriptions = vec![CatalogSubscription::new("sub".to_string(), 2, false)];
         let (mut state, alive) = resync_with_cursor(state, 5);
         assert!(alive);
         let snapshot = state.next_frame().expect("snapshot frame");
@@ -470,7 +483,7 @@ mod tests {
         let mut state = StreamState::new();
         state.subscriptions = vec![
             full_subscription("full"),
-            CatalogSubscription::new("healthy".to_string(), 0),
+            CatalogSubscription::new("healthy".to_string(), 0, false),
         ];
         let (mut state, alive) = dispatch_live_event(state, catalog_live(1_001));
         assert!(alive);
@@ -503,5 +516,37 @@ mod tests {
             state.subscriptions.first().map(|sub| sub.id.as_str()),
             Some("healthy")
         );
+    }
+
+    #[test]
+    fn a23_b143_b144_b145_marker_cursor_depends_on_stream_and_replay() {
+        assert_eq!(
+            frames::marker_cursor(frames::CATALOG_STREAM, true, 7),
+            Some(7)
+        );
+        assert_eq!(
+            frames::marker_cursor(frames::CATALOG_STREAM, false, 7),
+            None
+        );
+        assert_eq!(frames::marker_cursor(frames::THREAD_STREAM, true, 7), None);
+        assert_eq!(frames::marker_cursor(frames::THREAD_STREAM, false, 7), None);
+    }
+
+    #[test]
+    fn a23_b142_resync_snapshot_marker_comes_before_later_live_updates() {
+        let mut state = StreamState::new();
+        state.subscriptions = vec![CatalogSubscription::new("sub".to_string(), 2, true)];
+        let (mut state, alive) = resync_with_cursor(state, 5);
+        assert!(alive);
+        let snapshot = state.next_frame().expect("snapshot");
+        assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
+        let marker = state.next_frame().expect("marker");
+        assert_eq!(marker.kind, EnvelopeKind::Marker);
+        assert_eq!(marker.payload, json!({}));
+        let (mut state, alive) = dispatch_live_event(state, catalog_live(6));
+        assert!(alive);
+        let update = state.next_frame().expect("update");
+        assert_eq!(update.kind, EnvelopeKind::Update);
+        assert_eq!(update.payload["cursor"], 6);
     }
 }

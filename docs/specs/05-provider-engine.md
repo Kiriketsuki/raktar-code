@@ -232,8 +232,8 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B94. The normal end signal and the forced end signal go to the whole process group, so the children of the agent end too.
 - B95. A process that left the process group can stay.
 - B96. On Windows the engine ends the whole process tree at once by force. No normal end signal comes first.
-- B97. On Windows the job object of the agent also ends a process whose parent has exited.
-- B98. On Linux and macOS the agent process can exit by itself with an error code. The engine then sends the normal end signal to the rest of its process group.
+- B97. On Windows the job object of the agent also ends a process whose parent has exited. B147 states the moment, and B148 the case with no job object.
+- B98. On Linux and macOS the agent process can exit by itself with an error code. The engine then sends the normal end signal to the rest of its process group. B142 to B146 state the rest of an exit.
 - B99. The engine closes the input of the agent at the same moment as it sends the end signal.
 - B100. On an orderly close, the engine ends the agent process and its process group by the rules of B93 to B98 for its operating system.
 - B101. When a stop is not confirmed, the engine ends no agent process. The turn stays open. Descendant processes can stay.
@@ -288,6 +288,18 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B139. While the agent only adds text, shown text never gets shorter. After a release of B137, added text waits for a block that ends after the shown text. The agent can also replace its text. Then the next step shows the new text up to its last complete block. When that part is only the start of the shown text, it waits for B137 or B138.
 - B140. Held text is not in the event log and not in the stored thread. A server that stops at this moment loses it. Each step commits the item with its full text so far.
 - B141. The engine gives the server the full text of each step, and the server makes the text chunks. A step reaches a client as an update of the activity item on the thread update channel. A client that set `stream_text` gets a text chunk under `02-wire-protocol.md` B32. Another client gets the item with its full text.
+
+### Slice 1 clarification: Exit of the agent process
+
+- B142. The agent process can exit by itself with any exit code, or an outside signal can end it. Each such exit is a failed connection.
+- B143. On Linux and macOS the engine applies B109 to the rest of the process group at the moment of the exit. The group gets the normal end signal. When a member is still there after the 5 seconds of B108, the group gets the forced end signal.
+- B144. The 5 seconds of B143 start at its normal end signal. The engine stops the wait when the group has no member left.
+- B145. On Linux the baseline ends the systemd scope of B104 at each exit, so B143 has the same effect there. On macOS the baseline waits until the output of the agent ends. A child process that holds this output open can keep a turn open with no end. So on macOS the moment in B143 is a rule of Raktar Code, not baseline behaviour.
+- B146. The engine handles each complete line that the agent wrote before its exit. It reads until the output ends or the steps of B143 are over.
+- B147. On Windows the engine ends the job object of B97 at the moment of the exit, whatever the exit code is. So every descendant in the job object ends at once, also one whose parent has exited.
+- B148. Windows can refuse to put the agent process into a job object. The agent still starts and works.
+- B149. In the case of B148, the descendants of the agent can stay after the agent process exits by itself. While the agent process runs, B96 still ends the whole process tree.
+- B150. The engine writes no log line and shows no notice in the case of B148, as in the baseline.
 
 ## States and transitions
 
@@ -457,9 +469,11 @@ Model Context Protocol exchange:
 - A43. (B135, B136, B137, B138, B139) In this check `/` is a line end. Message 1. At 0 ms "Red fox.//Blue" shows "Red fox.//". At 799 ms with no new text it shows nothing. At 800 ms it shows "Red fox.//Blue". Message 2. At 0 ms "Intro text.//## Plan//" shows "Intro text.//". At 500 ms "Intro text.//## Plan//Step one is easy" shows nothing new. At 1,000 ms "Intro text.//## Plan//Step one is easy.//Next" shows all up to "Next". Message 3. Repeat the Message 2 inputs with `**Plan**` and with `**Plan**:` in place of the heading and check the same results. Message 4. At 0 ms "One.//T" shows "One.//". At 200 ms "One.//Two.//T" and at 399 ms "One.//Two.//Three.//F" show nothing new. At 400 ms "One.//Two.//Three.//Fo" shows "One.//Two.//Three.//". Message 5. At 0 ms "One.//Two" shows "One.//". At 800 ms with no new text it shows "One.//Two". At 1,300 ms "One.//Two is long" shows nothing new. At 1,800 ms "One.//Two is long.//Three" shows "One.//Two is long.//". Message 6. At 0 ms "One.//Two" shows "One.//". At 100 ms the message ends with "One.//Two is done" and shows all. Message 7. At 0 ms "First answer.//More" shows "First answer.//". At 500 ms "Second answer.//More" shows "Second answer.//". Message 8. At 0 ms "One.//Two" shows "One.//". At 800 ms with no new text it shows "One.//Two". At 1,300 ms "One.//" shows nothing new. At 2,100 ms with no new text it shows "One.//". Message 9. At 0 ms "One.//Two" shows "One.//". At 800 ms with no new text it shows "One.//Two". At 1,300 ms "One.//Three" shows nothing new. At 2,100 ms with no new text it shows "One.//Three".
 - A44. (B140) Hold text in the middle of a block and stop the server. Start it again and check that the stored item holds only the text of the last step. Check that held text is in no event log entry and no stored thread row.
 - A45. (B141) In this check `/` is a line end. Set `stream_text` on one client and leave it unset on another client. Message 1. Send "Red fox.//Blue" with a step at 0 ms and at 800 ms. Check the first client gets the item with "Red fox.//". Check it then gets a text chunk with "Blue" and offset 10 in UTF-16 code units. Message 2. At 0 ms send "First answer.//More" and at 500 ms send "Second answer.//More". Check the first client gets the new item as an update. Check the other client gets each item with its full text.
+- A46. (B142, B143, B144, B145, B146) Run an agent with a child process in its process group that holds the output open. Let the agent exit with code 0, with code 1 and through an outside signal. On Linux and macOS, check the normal end signal to the child right after each exit. Use a child that ignores this signal. Check the forced end signal after 5 seconds. Use a child that ends at once. Check that no wait stays. Check that the turn fails under E4, and that a line that the agent wrote just before its exit is in the thread.
+- A47. (B147, B148, B149, B150) The same on Windows with exit code 0 and exit code 1, and with a child whose parent has exited. Check that all descendants end at once. Make the job object fail. Check that the agent starts and that its descendants stay after its exit. Check that an orderly close still ends the process tree. Check that no log line and no notice appears.
 
 ## Open questions
 
 - Q1. What startup timeout should the ACP worker use? Owner lane: build. Blocking requirement: B8 and E3. Current default: 90 seconds for each startup call, as in B81. Status: answered.
 - Q2. What stop confirmation timeout should a turn use? Owner lane: build. Blocking requirement: B28 and E5. Current default: 10 seconds. Status: open.
-- Q3. Should Slice 1 support a model change during an existing thread? Owner lane: spec lane for area 13. Blocking requirement: B19. Current default: no model change mid thread in Slice 1. Status: open.
+- Q3. Should Slice 1 support a model change during an existing thread? Owner lane: spec lane for area 13. Blocking requirement: B19. Current default: no model change mid thread in Slice 1. Status: answered. Answer: a model change mid thread waits, as Q1 of `13-thread-operations-and-status.md` says.

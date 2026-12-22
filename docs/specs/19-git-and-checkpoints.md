@@ -76,6 +76,41 @@ File diff:
 - B15. When the request sets ignore white space true, a whitespace-only difference gives no file change and an empty patch.
 - B16. Both reads change no file content, branch, commit or staged entry.
 
+### Slice 1 clarification: Output bounds and time limit of a Git query
+
+- B17. Each output bound of a Git query holds for its normal output and, counted apart, for its error output. Output that is exactly as long as the bound passes.
+- B18. The query for the status list of repository state has a bound of 16 MiB, which is 16,777,216 bytes.
+- B19. The query for the line counts of repository state has a bound of 16 MiB.
+- B20. The short queries of a read that find paths have a bound of 1,000,000 bytes. The repository state read asks `git rev-parse --path-format=absolute --git-path index --git-common-dir --show-toplevel`. That query finds the repository root and the places of the index and the repository metadata. A fallback asks `git rev-parse --git-path index` for the place of the index. The file diff read asks `git rev-parse --git-common-dir --show-toplevel` for the repository root. The branch name comes from the status list query of B18.
+- B21. The query for the line counts of a file diff has a bound of 16 MiB.
+- B22. The query that lists untracked files for a file diff has a bound of 16 MiB.
+- B23. The query for the patch of a file diff has a bound of 1 MiB, which is 1,048,576 bytes. The server cuts a longer patch under E5. It also cuts a longer error output of this query, and the read goes on.
+- B24. Each Git query has a time limit of 30 seconds. The server ends a query at this limit, and the query fails.
+- B25. At output over the bound of B18 to B22, the server ends the query, and the query fails.
+- B26. When a query of repository state fails under B24 or B25, the read fails with reason `git-error` under E9. It returns no partial list.
+- B27. When the query for the line counts of a file diff fails under B24 or B25, the read fails with reason `git-error` under E11. The same holds for the query of the patch at its time limit. The read returns no data.
+- B28. When the query that lists untracked files fails under B24 or B25, the read gives the partial result of E10. It holds the patch of the tracked change, or an empty patch when there is none, and the truncation flag true. The baseline sends no line counts with it. The content of file change is a build choice there.
+- B29. An untracked file over 256 MiB, which is 268,435,456 bytes, stays out of the file diff. The read gives the partial result of B28.
+
+### Slice 1 clarification: Git settings of a read
+
+- B30. The file diff turns off every external diff program, for the patch and for the line counts. It uses the Git option `--no-ext-diff`.
+- B31. The file diff turns off every text conversion, for the patch and for the line counts. It uses the Git option `--no-textconv`.
+- B32. The line counts of repository state come from `git diff-index`. This command never runs an external diff program or a text conversion.
+- B33. Both reads turn off the file system monitor of Git with the setting `core.fsmonitor` false. The settings of a repository can name a program for it.
+- B34. The server sets `safe.bareRepository` to `explicit` for each query. So Git opens no bare repository that it finds inside a project folder, and the settings of that repository do not count. Git before version 2.38 ignores this setting.
+- B35. The server removes inherited variables of its own process that select a repository, such as `GIT_DIR` and `GIT_WORK_TREE`. So Git finds the repository from the folder of the read.
+- B36. Git takes no optional lock for these queries, with `GIT_OPTIONAL_LOCKS` set to 0. So a read does not block a Git command of a person or of an agent.
+- B37. The form of the patch does not follow the Git settings of the person. The patch has no color and the prefixes of B14. It keeps the leading space of a blank context line, and it shows a submodule in the short form.
+- B38. The file diff finds renames, also when the Git settings turn this off.
+- B39. A clean filter of the Git settings still runs, because Git needs it to compare a file with its stored content. Git LFS uses such a filter.
+
+### Slice 1 clarification: Paths of a file diff
+
+- B40. The server reads the file path as one literal path from the repository root. The signs `*`, `?`, `[` and a leading `:` have no special meaning.
+- B41. The previous path follows B40 too.
+- B42. A File diff record holds one file. So a file path that names a folder gives the result of E3. The baseline returns every changed file below the folder. The app sends no such path. This is a rule of Raktar Code, not baseline behaviour.
+
 ## States and transitions
 
 This area stores no durable object in Slice 1. Each read computes a fresh result from the folder. These states describe what Git reports at read time.
@@ -146,12 +181,13 @@ These reads send no command and write no event.
 - E2. File diff names a folder outside the allowed workspace folders. The request fails with reason `folder-not-allowed` and returns no data. Area 07 owns the allowed workspace folders.
 - E3. The file has no uncommitted change or the path is absent. File diff returns file change null, an empty patch and the truncation flag false. No error occurs.
 - E4. The file is binary. Added lines and removed lines are zero. The patch gives a binary-file notice with no hunks.
-- E5. The patch reaches 1 MiB. The server cuts the patch and sets the truncation flag true. A shorter complete patch has the truncation flag false.
+- E5. The patch is longer than 1 MiB. The server cuts it at 1 MiB and sets the truncation flag true. A patch of up to 1 MiB is complete, and its truncation flag is false.
 - E6. Git ignores an untracked file. The file does not appear in changed files. File diff for that file returns no change.
 - E7. A file diff request omits the previous path for a renamed file. The result covers the given path alone and reports no rename.
 - E8. A lock holds the Git index of the repository. Repository state read fails with reason `index-locked` and returns no data.
-- E9. Repository state read fails with reason `git-error` when Git is missing or a required Git query fails. It returns no data.
-- E10. File diff treats missing Git as no change. It returns file change null, an empty patch and the truncation flag false. No error occurs. An untracked scan failure gives a partial result with the truncation flag true.
+- E9. Repository state read fails with reason `git-error` when Git is missing or a required Git query fails. It returns no data. B26 states the bounds and the time limit.
+- E10. File diff treats missing Git as no change. It returns file change null, an empty patch and the truncation flag false. No error occurs. An untracked scan failure gives a partial result with the truncation flag true. B28 and B29 state this partial result.
+- E11. A query of File diff fails under B27, or Git reports an error for it. The read fails with reason `git-error` and returns no data. The one-file diff view opens the error view and shows the reason and no diff.
 
 ## Acceptance criteria
 
@@ -165,10 +201,16 @@ These reads send no command and write no event.
 - A8. (E3, E6, E7) Read an unchanged path, an ignored file and a rename without previous path. Confirm no change, an absent ignored file and no rename origin.
 - A9. (E5) Create a file patch over 1 MiB and one under 1 MiB. Confirm the cut and the truncation flag.
 - A10. (E8, E9, E10) Lock the Git index and make Git unavailable. Confirm the `index-locked` and `git-error` errors. Make an untracked scan fail and confirm a partial result with the truncation flag true. Confirm file diff returns no change for missing Git.
+- A11. (B17, B18, B19, B20, B26, E9) Use a stand-in for the Git program that writes an exact number of bytes. Give the status list query 16,777,216 bytes and then one byte more. Give the line count query of repository state the same two sizes. Give the short path queries 1,000,000 bytes and then one byte more. Repeat each case with the same size on the error output. Check that the exact size passes in each case. Check that the larger case ends the query and fails with `git-error` under E9. Check that the read returns no partial list.
+- A12. (B21, B22, B23, B27, B28, B29, E5, E10, E11) Repeat the stand-in for the file diff read. Give the line count query and the untracked list query 16,777,216 bytes and then one byte more. Give the patch query 1,048,576 bytes and then 1,048,577 bytes. Add an untracked file of 268,435,456 bytes and then one file of 268,435,457 bytes. Check that the 1,048,577 byte patch is cut at 1,048,576 bytes with the truncation flag true. Check that the 1,048,576 byte patch is complete with the truncation flag false. Check that a longer error output of the patch query is cut and the read goes on. Check that a patch query with an error exit fails with `git-error` under E11 and returns no data. Check that the one-file diff view shows the reason and no diff. Check that the line count query over its bound fails with `git-error` under E11 and returns no data. Check that an untracked list over the bound gives the partial result of E10. Check that it holds the patch of the tracked change and the truncation flag true, with no line counts. Check that the 268,435,456 byte file is in the diff and the 268,435,457 byte file is out. Check that the larger file gives the partial result of B28.
+- A13. (B24, B25) Use a stand-in Git that runs past 30 seconds for each query. Check that the server ends the query at 30 seconds and that the query fails. Run the timeout case for the status list, line counts, short queries, untracked list and patch. Use a stand-in Git that writes one byte over each bound of B18 to B22. Check that the server ends each query and that the query fails.
+- A14. (B30, B31, B32, B33, B34, B35, B36) Set repository settings that name a program for external diff, text conversion and the file system monitor. Check that each program writes a mark file when it runs. Run both reads. Read the patch and the line counts of the file diff. Check that neither read runs any of the programs. Check that `git diff-index` gives the line counts of repository state. Plant a bare repository inside the project folder and check that Git does not open it. Record the environment of each query and check `safe.bareRepository` is `explicit`. Set `GIT_DIR` and `GIT_WORK_TREE` for the server to another repository. Check that both reads use the folder of the request. Record the environment of each query and check `GIT_OPTIONAL_LOCKS` is 0. Check that no query takes an optional lock. Do not hold the index lock here, because E8 covers that case.
+- A15. (B37, B38, B39) Set `color.ui` to always, `diff.noprefix` to true, `diff.mnemonicPrefix` to true, `diff.suppressBlankEmpty` to true, `diff.submodule` to log and `diff.renames` to false. Set a clean filter that writes a mark file. Change a file with a blank context line, a submodule and a rename. Check that the patch has no color and has `a/` and `b/` prefixes. Check that it keeps the leading space of a blank context line and shows the submodule in the short form. Check that it finds the rename. Check that the clean filter ran.
+- A16. (B40, B41, B42, E3) Change the files `b[1].txt` and `b1.txt` and read a diff of `b[1].txt`. Check that the result holds only `b[1].txt`. On systems that allow the names, add files with `*`, `?` and a leading `:` and check each path reads as one literal path. Rename a file with a special sign and pass its previous path. Check that the previous path follows B40. Read a diff for a folder with two changed files. Check that it returns the result of E3 with no change. On Windows leave out names that Windows does not allow.
 
 ## Open questions
 
 - Q1. Should Slice 1 include the ignore white space request field? Owner lane: spec, area 16. Blocking requirements: B10 and B15. Current default: include the optional field with default false. Status: open.
 - Q2. Does area 16 need to tell a pure rename from a rename with edits? Owner lane: spec, area 16. Blocking requirements: B12 and B13. Current default: one renamed kind with line counts. Status: open.
 - Q3. Which folders count as workspace folders for a read? Owner lane: spec, area 07. Blocking requirement: B1. Current default: the allowed workspace folders of projects and worktrees. Status: open.
-- Q4. Should Slice 1 cap the changed file list size? Owner lane: build, area 19. Blocking requirement: B6. Current default: return the full list in Slice 1. Status: open.
+- Q4. Should Slice 1 cap the changed file list size? Owner lane: build, area 19. Blocking requirement: B6. Current default: return the full list in Slice 1. Status: answered. Answer: Slice 1 has no limit on the number of files. B18 and B19 bound the output.

@@ -94,6 +94,18 @@ pub fn scope_denied(id: Option<String>, name: &str, required_scope: &str) -> Res
     error_response(id, name, payload)
 }
 
+pub fn conflict_with_reason(
+    id: Option<String>,
+    name: &str,
+    reason: &str,
+    message: &str,
+) -> Response {
+    let mut details = Map::new();
+    details.insert("reason".to_string(), Value::String(reason.to_string()));
+    let payload = ErrorPayload::new(ErrorTag::Conflict, message).with_details(details);
+    error_response(id, name, payload)
+}
+
 pub fn internal_error_response(id: Option<String>, name: &str) -> Response {
     error_response(
         id,

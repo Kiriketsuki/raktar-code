@@ -4,6 +4,7 @@ use std::fmt;
 
 pub const SESSION_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
 pub const PASS_LIFETIME_SECONDS: i64 = 5 * 60;
+pub const MAX_LIVE_PASSES_PER_SESSION: usize = 64;
 pub const SCOPE_STATE_READ: &str = "state-read";
 pub const SCOPE_STATE_OPERATE: &str = "state-operate";
 pub const SCOPE_SETTINGS_UPDATE: &str = "settings-update";
@@ -26,6 +27,7 @@ const REDACTED: &str = "[redacted]";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionError {
     Unauthenticated,
+    TooManyPasses,
     RandomSource,
     Overflow,
     Timestamp,
@@ -256,15 +258,28 @@ pub fn issue_pass(
     let Some(expires_at) = now_seconds.checked_add(PASS_LIFETIME_SECONDS) else {
         return (registry, Err(SessionError::Overflow));
     };
+    let SessionRegistry { active, passes } = registry;
+    let mut live_passes: Vec<PassRecord> = passes
+        .into_iter()
+        .filter(|existing| existing.expires_at > now_seconds)
+        .collect();
+    if live_passes.len() >= MAX_LIVE_PASSES_PER_SESSION {
+        let next = SessionRegistry {
+            active,
+            passes: live_passes,
+        };
+        return (next, Err(SessionError::TooManyPasses));
+    }
     let record = PassRecord {
         pass: pass.clone(),
         session_token: session_token.to_string(),
         expires_at,
     };
-    let mut next = registry;
-    next.passes
-        .retain(|existing| existing.expires_at > now_seconds);
-    next.passes.push(record);
+    live_passes.push(record);
+    let next = SessionRegistry {
+        active,
+        passes: live_passes,
+    };
     let issued = IssuedPass { pass, expires_at };
     (next, Ok(issued))
 }
@@ -325,8 +340,9 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        LOCAL_DESKTOP_SCOPES, PASS_LIFETIME_SECONDS, SESSION_LIFETIME_SECONDS, SessionRegistry,
-        authenticate_session, issue_pass, local_desktop_scopes, start_session, validate_pass,
+        LOCAL_DESKTOP_SCOPES, MAX_LIVE_PASSES_PER_SESSION, PASS_LIFETIME_SECONDS,
+        SESSION_LIFETIME_SECONDS, SessionError, SessionRegistry, authenticate_session, issue_pass,
+        local_desktop_scopes, start_session, validate_pass,
     };
 
     const NOW: i64 = 1_798_761_600;
@@ -422,5 +438,27 @@ mod tests {
                 "{label} debug must mark the credential redacted: {text}"
             );
         }
+    }
+
+    #[test]
+    fn owner_hardening_pass_limit_refuses_an_extra_live_pass() {
+        let mut registry = started_registry("session-limit");
+        for index in 0..MAX_LIVE_PASSES_PER_SESSION {
+            let (next, result) =
+                issue_pass(registry, "session-limit", format!("pass-{index}"), NOW);
+            registry = next;
+            result.expect("pass within the session limit");
+        }
+        let (limited, result) =
+            issue_pass(registry, "session-limit", "pass-extra".to_string(), NOW);
+        assert_eq!(result.err(), Some(SessionError::TooManyPasses));
+        assert!(validate_pass(&limited, "pass-extra", NOW).is_none());
+        assert!(validate_pass(&limited, "pass-0", NOW).is_some());
+
+        let later = NOW + PASS_LIFETIME_SECONDS;
+        let (reopened, result) =
+            issue_pass(limited, "session-limit", "pass-late".to_string(), later);
+        result.expect("expired passes free slots");
+        assert!(validate_pass(&reopened, "pass-late", later).is_some());
     }
 }

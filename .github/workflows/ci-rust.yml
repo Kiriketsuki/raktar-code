@@ -56,7 +56,7 @@ jobs:
           cache: false
       - name: Restore and save the build cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # raktar-app stays out since its UI library needs system packages on Linux.
+      # raktar-app stays out since its UI library needs system packages on Linux. See issue #189.
       - name: Lint with Clippy
         run: cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
       - name: Run tests
@@ -73,7 +73,7 @@ jobs:
           cache: false
       - name: Restore and save the build cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # raktar-app stays out since its UI library needs system packages on Linux.
+      # raktar-app stays out since its UI library needs system packages on Linux. See issue #189.
       - name: Lint with Clippy
         run: cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
       - name: Run tests

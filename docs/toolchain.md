@@ -119,8 +119,8 @@ cargo test --workspace --exclude raktar-app
 `raktar-app` stays out of `rust-linux`. See issue #189 for the follow-up.
 The `rust-linux` job covers the `cfg(unix)` code and tests.
 
-The `Rust macOS` workflow runs on pushes to `main` and by manual dispatch.
-It has the same path filter, 45 minute limit and pinned actions as the `Rust` workflow.
+The `Rust macOS` workflow runs each day at 05:17 UTC and by manual dispatch.
+It has the same 45 minute limit and pinned actions as the `Rust` workflow.
 Its `rust-macos` job runs these checks in order on a `macos-latest` runner:
 
 ```sh
@@ -129,7 +129,7 @@ cargo test --workspace --exclude raktar-app
 ```
 
 `raktar-app` stays out of `rust-macos`. See issue #189 for the follow-up.
-A pull request with `cfg(unix)` changes can run the macOS workflow by hand on its branch before hand-back.
+A pull request with `cfg(unix)` changes gets a manual run on its branch when a runner is free.
 
 The `Swatinem/rust-cache` action caches the cargo registry and the `target` directory.
 The cache key includes the Rust version, `Cargo.lock` and the workspace `Cargo.toml` files.

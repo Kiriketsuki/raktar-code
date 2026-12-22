@@ -1,12 +1,8 @@
 name: Rust macOS
 
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
+  schedule:
+    - cron: "17 5 * * *"
   workflow_dispatch:
 
 permissions:

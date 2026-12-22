@@ -1,0 +1,582 @@
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::http::{issue_pass, request, send_command, start_session};
+use common::ws::{Handshake, WebSocketClient, WsRead, connect};
+use common::{
+    QUIET_WAIT, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, spawn_ready_with_token,
+    unique_secret,
+};
+use raktar_messages::{Event, VALUE_VERSION, Value, to_text};
+use raktar_server::state_home;
+use raktar_store::{CommandStatus, CommitRequest, NewEvent, Store, TargetKind};
+use raktar_wire::{CATALOG_REPLAY_MAX_EVENTS, Envelope, EnvelopeKind, MAX_SOCKET_FRAME_BYTES};
+use serde_json::{Value as JsonValue, json};
+
+const HOST: &str = "127.0.0.1";
+const COMMAND_NAME: &str = "environment.set_display_name";
+const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const SLOW_SUBSCRIPTIONS: usize = 32;
+const SLOW_COMMANDS: usize = 100;
+const SLOW_ID_PADDING: usize = 48;
+const TEXT_OPCODE: u8 = 0x1;
+
+fn spawn_test_server(home: &TempHome) -> (common::ServerProcess, u16, String) {
+    let port = free_loopback_port(HOST);
+    let secret = unique_secret("socket-secret");
+    let token = derive_token(&secret);
+    let process = spawn_ready_with_token(&home.path, HOST, port, &secret, &token);
+    (process, port, token)
+}
+
+fn start_token(port: u16, startup_token: &str) -> String {
+    let response = start_session(port, startup_token);
+    assert_eq!(response.status, 200);
+    response.json()["payload"]["session_token"]
+        .as_str()
+        .expect("session token")
+        .to_string()
+}
+
+fn pass_for(port: u16, session: &str) -> String {
+    let response = issue_pass(port, session);
+    assert_eq!(response.status, 200);
+    response.json()["payload"]["pass"]
+        .as_str()
+        .expect("pass")
+        .to_string()
+}
+
+fn open_socket(port: u16, pass: &str) -> WebSocketClient {
+    match connect(port, &format!("/v1/socket?pass={pass}")) {
+        Handshake::Open(client) => client,
+        Handshake::Rejected(response) => panic!("socket rejected: {:?}", response.json()),
+    }
+}
+
+fn expect_frame(client: &mut WebSocketClient, timeout: Duration) -> Envelope {
+    match client.recv(timeout) {
+        WsRead::Frame(envelope) => envelope,
+        WsRead::Closed => panic!("socket closed while waiting for a frame"),
+        WsRead::Timeout => panic!("timed out waiting for a frame"),
+    }
+}
+
+fn expect_timeout(client: &mut WebSocketClient, timeout: Duration) {
+    match client.recv(timeout) {
+        WsRead::Timeout => {}
+        WsRead::Frame(envelope) => panic!("unexpected frame: {envelope:?}"),
+        WsRead::Closed => panic!("socket closed while expecting quiet"),
+    }
+}
+
+fn expect_closed(client: &mut WebSocketClient, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for close");
+        match client.recv(remaining) {
+            WsRead::Closed => return,
+            WsRead::Frame(_) => {}
+            WsRead::Timeout => panic!("timed out waiting for close"),
+        }
+    }
+}
+
+fn send_catalog_subscribe(client: &mut WebSocketClient, id: &str, payload: JsonValue) {
+    client.send_envelope(EnvelopeKind::Subscribe, Some(id), "catalog", payload);
+}
+
+fn send_thread_subscribe(
+    client: &mut WebSocketClient,
+    id: &str,
+    thread_id: &str,
+    cursor: Option<u64>,
+) {
+    let payload = match cursor {
+        Some(cursor) => json!({"thread_id": thread_id, "cursor": cursor}),
+        None => json!({"thread_id": thread_id}),
+    };
+    client.send_envelope(EnvelopeKind::Subscribe, Some(id), "thread", payload);
+}
+
+fn send_unsubscribe(client: &mut WebSocketClient, id: &str, name: &str) {
+    client.send_envelope(EnvelopeKind::Unsubscribe, Some(id), name, json!({}));
+}
+
+fn set_display_name(port: u16, session: &str, command_id: &str, name: &str) -> u64 {
+    let response = send_command(
+        port,
+        session,
+        command_id,
+        COMMAND_NAME,
+        json!({"display_name": name}),
+    );
+    assert_eq!(response.status, 200);
+    response.json()["payload"]["cursor"]
+        .as_u64()
+        .expect("reply cursor")
+}
+
+fn assert_error(
+    envelope: &Envelope,
+    id: Option<&str>,
+    name: &str,
+    tag: &str,
+    retryable: bool,
+    reason: Option<&str>,
+) {
+    assert_eq!(envelope.version, 1);
+    assert_eq!(envelope.kind, EnvelopeKind::Error);
+    assert_eq!(envelope.id.as_deref(), id);
+    assert_eq!(envelope.name, name);
+    assert_eq!(envelope.payload["tag"], tag);
+    assert_eq!(envelope.payload["retryable"], retryable);
+    if let Some(reason) = reason {
+        assert_eq!(envelope.payload["details"]["reason"], reason);
+    }
+}
+
+fn assert_catalog_update(envelope: &Envelope, id: &str, cursor: u64) {
+    assert_eq!(envelope.version, 1);
+    assert_eq!(envelope.kind, EnvelopeKind::Update);
+    assert_eq!(envelope.id.as_deref(), Some(id));
+    assert_eq!(envelope.name, "catalog");
+    assert_eq!(envelope.payload["cursor"], cursor);
+    assert_eq!(
+        envelope.payload["change"]["type"],
+        "environment.display_name_set"
+    );
+}
+
+fn assert_catalog_snapshot(envelope: &Envelope, id: &str) {
+    assert_eq!(envelope.version, 1);
+    assert_eq!(envelope.kind, EnvelopeKind::Snapshot);
+    assert_eq!(envelope.id.as_deref(), Some(id));
+    assert_eq!(envelope.name, "catalog");
+    assert_eq!(
+        envelope.payload,
+        json!({"cursor": 0, "projects": [], "threads": [], "retired_threads": []})
+    );
+}
+
+#[test]
+fn a9_catalog_snapshot_is_empty_and_thread_subscription_gets_unknown_thread() {
+    let home = TempHome::new("socket-a9");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session = start_token(port, &startup_token);
+    let pass = pass_for(port, &session);
+    let mut client = open_socket(port, &pass);
+    send_catalog_subscribe(&mut client, "sub-catalog", json!({}));
+    let snapshot = expect_frame(&mut client, FRAME_TIMEOUT);
+    assert_catalog_snapshot(&snapshot, "sub-catalog");
+    send_thread_subscribe(&mut client, "sub-thread", "missing-thread", None);
+    let error = expect_frame(&mut client, FRAME_TIMEOUT);
+    assert_error(
+        &error,
+        Some("sub-thread"),
+        "thread",
+        "not-found",
+        false,
+        Some("unknown-thread"),
+    );
+    send_catalog_subscribe(&mut client, "sub-after", json!({}));
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-after");
+    let _ = process.finish();
+}
+
+#[test]
+fn a6_replacement_closes_the_bound_socket_and_refuses_the_old_token() {
+    let home = TempHome::new("socket-a6");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let first = start_token(port, &startup_token);
+    let pass = pass_for(port, &first);
+    let mut client = open_socket(port, &pass);
+    send_catalog_subscribe(&mut client, "sub-first", json!({}));
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-first");
+
+    let replacement = start_session(port, &startup_token);
+    assert_eq!(replacement.status, 200);
+    let second = replacement.json()["payload"]["session_token"]
+        .as_str()
+        .expect("second token")
+        .to_string();
+    assert_eq!(issue_pass(port, &first).status, 401);
+    expect_closed(&mut client, WAIT_TIMEOUT);
+    assert_eq!(issue_pass(port, &second).status, 200);
+    let _ = process.finish();
+}
+
+#[test]
+fn a7_one_pass_opens_two_sockets_and_bad_or_missing_passes_get_401() {
+    let home = TempHome::new("socket-a7");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session = start_token(port, &startup_token);
+    let pass = pass_for(port, &session);
+    let mut first = open_socket(port, &pass);
+    let mut second = open_socket(port, &pass);
+    send_catalog_subscribe(&mut first, "sub-one", json!({}));
+    assert_catalog_snapshot(&expect_frame(&mut first, FRAME_TIMEOUT), "sub-one");
+    send_catalog_subscribe(&mut second, "sub-two", json!({}));
+    assert_catalog_snapshot(&expect_frame(&mut second, FRAME_TIMEOUT), "sub-two");
+
+    for path in ["/v1/socket?pass=wrong-pass", "/v1/socket"] {
+        match connect(port, path) {
+            Handshake::Rejected(response) => {
+                assert_eq!(response.status, 401);
+                let envelope = response.json();
+                assert_eq!(envelope["kind"], "error");
+                assert_eq!(envelope["payload"]["tag"], "unauthenticated");
+                assert_eq!(envelope["payload"]["retryable"], false);
+            }
+            Handshake::Open(_) => panic!("bad socket connection opened for {path}"),
+        }
+    }
+    assert_eq!(issue_pass(port, "wrong-session-token").status, 401);
+    drop(first);
+    send_catalog_subscribe(&mut second, "sub-three", json!({}));
+    assert_catalog_snapshot(&expect_frame(&mut second, FRAME_TIMEOUT), "sub-three");
+    let _ = process.finish();
+}
+
+#[test]
+fn a11_resume_replays_missing_updates_without_gap_or_duplicate() {
+    let home = TempHome::new("socket-a11");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session = start_token(port, &startup_token);
+    assert_eq!(set_display_name(port, &session, "cmd-1", "One"), 1);
+    assert_eq!(set_display_name(port, &session, "cmd-2", "Two"), 2);
+    let pass = pass_for(port, &session);
+    let mut client = open_socket(port, &pass);
+
+    send_catalog_subscribe(&mut client, "old", json!({"cursor": 0}));
+    assert_catalog_update(&expect_frame(&mut client, FRAME_TIMEOUT), "old", 1);
+    assert_catalog_update(&expect_frame(&mut client, FRAME_TIMEOUT), "old", 2);
+    send_catalog_subscribe(&mut client, "mid", json!({"cursor": 1}));
+    assert_catalog_update(&expect_frame(&mut client, FRAME_TIMEOUT), "mid", 2);
+    send_catalog_subscribe(&mut client, "last", json!({"cursor": 2}));
+    expect_timeout(&mut client, QUIET_WAIT);
+
+    assert_eq!(set_display_name(port, &session, "cmd-3", "Three"), 3);
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let frame = expect_frame(&mut client, FRAME_TIMEOUT);
+        assert_eq!(frame.kind, EnvelopeKind::Update);
+        assert_eq!(frame.payload["cursor"], 3);
+        ids.push(frame.id.expect("subscription id"));
+    }
+    ids.sort();
+    assert_eq!(ids, vec!["last", "mid", "old"]);
+    let _ = process.finish();
+}
+
+#[test]
+fn a11_ahead_and_malformed_cursors_get_snapshot_or_invalid_request() {
+    let home = TempHome::new("socket-a11-cursor");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session = start_token(port, &startup_token);
+    let pass = pass_for(port, &session);
+    let mut client = open_socket(port, &pass);
+    send_catalog_subscribe(&mut client, "ahead", json!({"cursor": 99}));
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "ahead");
+    send_catalog_subscribe(&mut client, "bad", json!({"cursor": "bad"}));
+    let error = expect_frame(&mut client, FRAME_TIMEOUT);
+    assert_error(
+        &error,
+        Some("bad"),
+        "catalog",
+        "invalid-request",
+        false,
+        Some("invalid-cursor"),
+    );
+    send_catalog_subscribe(&mut client, "after", json!({}));
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "after");
+    let _ = process.finish();
+}
+
+fn seed_event(index: usize) -> NewEvent {
+    let event_id = format!("seed-event-{index}");
+    let stream_position = u64::try_from(index + 1).expect("position");
+    let event = Event {
+        event_sequence: 0,
+        event_id: event_id.clone(),
+        command_id: None,
+        stream: "environment:seed".to_string(),
+        stream_position,
+        event_type: raktar_core::DISPLAY_NAME_SET_EVENT.to_string(),
+        occurred_at: "2027-01-01T00:00:00Z".to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload: Value::Record(vec![(
+            "display_name".to_string(),
+            Value::Text(format!("Desk {index}")),
+        )]),
+    };
+    let payload = to_text(&event).expect("event text");
+    NewEvent {
+        event_id,
+        stream: event.stream,
+        stream_position: i64::try_from(stream_position).expect("position fits"),
+        event_type: event.event_type,
+        occurred_at: 1,
+        run_id: None,
+        turn_step_id: None,
+        payload,
+        schema_version: i64::try_from(VALUE_VERSION).expect("version fits"),
+    }
+}
+
+fn seed_display_name_events(home: &TempHome, count: usize) {
+    let mut store = Store::open(state_home::database_path(&home.path)).expect("open seed store");
+    let events: Vec<NewEvent> = (0..count).map(seed_event).collect();
+    store
+        .commit(CommitRequest {
+            command_id: "seed-command".to_string(),
+            target_kind: TargetKind::Project,
+            target: "seed".to_string(),
+            target_stream: "environment:seed".to_string(),
+            command_name: "seed".to_string(),
+            accepted_at: 1,
+            status: CommandStatus::Accepted,
+            error: None,
+            reply_text: None,
+            events,
+            read_model_changes: Vec::new(),
+            queued_actions: Vec::new(),
+        })
+        .expect("seed commit");
+}
+
+#[test]
+fn a11_old_cursor_beyond_the_event_replay_bound_gets_a_fresh_snapshot() {
+    let home = TempHome::new("socket-a11-bound");
+    seed_display_name_events(&home, CATALOG_REPLAY_MAX_EVENTS + 1);
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session = start_token(port, &startup_token);
+    let pass = pass_for(port, &session);
+    let mut client = open_socket(port, &pass);
+    send_catalog_subscribe(&mut client, "old", json!({"cursor": 0}));
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "old");
+    let _ = process.finish();
+}
+
+#[test]
+fn a12_unsubscribe_has_no_reply_and_stream_error_keeps_socket_open() {
+    let home = TempHome::new("socket-a12");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session = start_token(port, &startup_token);
+    let pass = pass_for(port, &session);
+    let mut client = open_socket(port, &pass);
+    send_catalog_subscribe(&mut client, "sub-one", json!({}));
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-one");
+    send_unsubscribe(&mut client, "sub-one", "catalog");
+    expect_timeout(&mut client, QUIET_WAIT);
+    assert_eq!(set_display_name(port, &session, "cmd-1", "Desk"), 1);
+    expect_timeout(&mut client, QUIET_WAIT);
+
+    send_thread_subscribe(&mut client, "bad-sub", "unknown-thread", None);
+    let error = expect_frame(&mut client, FRAME_TIMEOUT);
+    assert_error(
+        &error,
+        Some("bad-sub"),
+        "thread",
+        "not-found",
+        false,
+        Some("unknown-thread"),
+    );
+    send_catalog_subscribe(&mut client, "sub-after", json!({}));
+    assert_catalog_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "sub-after");
+    let _ = process.finish();
+}
+
+fn assert_frame_error_then_close(
+    port: u16,
+    pass: &str,
+    send: impl FnOnce(&mut WebSocketClient),
+    tag: &str,
+) {
+    let mut client = open_socket(port, pass);
+    send(&mut client);
+    let frame = expect_frame(&mut client, FRAME_TIMEOUT);
+    assert_eq!(frame.kind, EnvelopeKind::Error);
+    assert_eq!(frame.version, 1);
+    assert_eq!(frame.id, None);
+    assert_eq!(frame.payload["tag"], tag);
+    assert_eq!(frame.payload["retryable"], false);
+    expect_closed(&mut client, FRAME_TIMEOUT);
+}
+
+#[test]
+fn a2_malformed_wrong_version_and_large_socket_frames_close_the_socket() {
+    let home = TempHome::new("socket-a2-frames");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session = start_token(port, &startup_token);
+    let pass = pass_for(port, &session);
+    assert_frame_error_then_close(
+        port,
+        &pass,
+        |client| client.send_raw_text("{not json"),
+        "invalid-request",
+    );
+    let wrong_version = json!({
+        "version": 2, "kind": "subscribe", "id": "sub", "name": "catalog", "payload": {}
+    })
+    .to_string();
+    assert_frame_error_then_close(
+        port,
+        &pass,
+        move |client| client.send_raw_text(&wrong_version),
+        "version-unsupported",
+    );
+    let oversized = vec![b'a'; MAX_SOCKET_FRAME_BYTES + 1];
+    assert_frame_error_then_close(
+        port,
+        &pass,
+        move |client| client.send_frame(TEXT_OPCODE, &oversized),
+        "payload-too-large",
+    );
+    let _ = process.finish();
+}
+
+fn subscribe_many(client: &mut WebSocketClient, count: usize) -> Vec<String> {
+    let mut ids = Vec::with_capacity(count);
+    for index in 0..count {
+        let id = format!("slow-{index:02}-{}", "x".repeat(SLOW_ID_PADDING));
+        send_catalog_subscribe(client, &id, json!({}));
+        let snapshot = expect_frame(client, FRAME_TIMEOUT);
+        assert_catalog_snapshot(&snapshot, &id);
+        ids.push(id);
+    }
+    ids
+}
+
+fn read_until_error(client: &mut WebSocketClient, timeout: Duration) -> Envelope {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for stream error");
+        match client.recv(remaining) {
+            WsRead::Frame(envelope) if envelope.kind == EnvelopeKind::Error => return envelope,
+            WsRead::Frame(_) => {}
+            WsRead::Closed => panic!("socket closed before the stream error"),
+            WsRead::Timeout => panic!("timed out waiting for stream error"),
+        }
+    }
+}
+
+fn read_until_snapshot(client: &mut WebSocketClient, id: &str, timeout: Duration) -> Envelope {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for snapshot {id}");
+        match client.recv(remaining) {
+            WsRead::Frame(envelope)
+                if envelope.kind == EnvelopeKind::Snapshot
+                    && envelope.id.as_deref() == Some(id) =>
+            {
+                return envelope;
+            }
+            WsRead::Frame(_) => {}
+            WsRead::Closed => panic!("socket closed while waiting for snapshot {id}"),
+            WsRead::Timeout => panic!("timed out waiting for snapshot {id}"),
+        }
+    }
+}
+
+#[test]
+fn a2_slow_subscription_fails_resumable_and_keeps_the_socket_open() {
+    let home = TempHome::new("socket-a2-slow");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session = start_token(port, &startup_token);
+    let pass = pass_for(port, &session);
+    let mut client = open_socket(port, &pass);
+    let ids = subscribe_many(&mut client, SLOW_SUBSCRIPTIONS);
+    for index in 0..SLOW_COMMANDS {
+        let command_id = format!("slow-cmd-{index}");
+        let name = format!("Slow {index}");
+        assert_eq!(
+            set_display_name(port, &session, &command_id, &name),
+            u64::try_from(index + 1).expect("cursor")
+        );
+    }
+    let error = read_until_error(&mut client, WAIT_TIMEOUT);
+    assert_eq!(error.kind, EnvelopeKind::Error);
+    assert_eq!(error.name, "catalog");
+    assert_eq!(error.payload["tag"], "internal-error");
+    assert_eq!(error.payload["retryable"], true);
+    let failed_id = error.id.expect("failed subscription id");
+    assert!(ids.contains(&failed_id));
+    send_catalog_subscribe(&mut client, "fresh-after-slow", json!({}));
+    let snapshot = read_until_snapshot(&mut client, "fresh-after-slow", WAIT_TIMEOUT);
+    assert_catalog_snapshot(&snapshot, "fresh-after-slow");
+    let _ = process.finish();
+}
+
+fn get_history(port: u16, session: Option<&str>, query: Option<&str>) -> common::http::Response {
+    let path = match query {
+        Some(query) => format!("/v1/threads/thread-1/history?{query}"),
+        None => "/v1/threads/thread-1/history".to_string(),
+    };
+    match session {
+        Some(session) => {
+            let authorization = format!("Bearer {session}");
+            request(
+                port,
+                "GET",
+                &path,
+                &[("Authorization", authorization.as_str())],
+                None,
+            )
+        }
+        None => request(port, "GET", &path, &[], None),
+    }
+}
+
+fn assert_history_error(response: &common::http::Response, status: u16, tag: &str, reason: &str) {
+    assert_eq!(response.status, status);
+    let envelope = response.json();
+    assert_eq!(envelope["version"], 1);
+    assert_eq!(envelope["kind"], "error");
+    assert_eq!(envelope["name"], "threads/history");
+    assert_eq!(envelope["payload"]["tag"], tag);
+    assert_eq!(envelope["payload"]["retryable"], false);
+    assert_eq!(envelope["payload"]["details"]["reason"], reason);
+}
+
+#[test]
+fn a13_history_route_rejects_invalid_cursor_and_returns_unknown_thread() {
+    let home = TempHome::new("socket-a13-history");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session = start_token(port, &startup_token);
+    let unauth = get_history(port, None, None);
+    assert_eq!(unauth.status, 401);
+    assert_eq!(unauth.json()["payload"]["tag"], "unauthenticated");
+    let unknown = get_history(port, Some(&session), None);
+    assert_history_error(&unknown, 404, "not-found", "unknown-thread");
+    let invalid = get_history(port, Some(&session), Some("cursor=not-a-number"));
+    assert_history_error(&invalid, 400, "invalid-request", "invalid-cursor");
+    let numeric = get_history(port, Some(&session), Some("cursor=12"));
+    assert_history_error(&numeric, 404, "not-found", "unknown-thread");
+    let _ = process.finish();
+}
+
+#[test]
+fn a13_e18_idle_disconnect_keeps_the_session() {
+    let home = TempHome::new("socket-e18");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session = start_token(port, &startup_token);
+    let pass = pass_for(port, &session);
+    let client = open_socket(port, &pass);
+    drop(client);
+    assert_eq!(issue_pass(port, &session).status, 200);
+    let command = send_command(
+        port,
+        &session,
+        "cmd-after-idle",
+        COMMAND_NAME,
+        json!({"display_name": "Still Here"}),
+    );
+    assert_eq!(command.status, 200);
+    let _ = process.finish();
+}

@@ -201,11 +201,11 @@ fn e6_non_string_startup_token_gets_400_invalid_request() {
 fn owner_hardening_pass_limit_returns_conflict_too_many_passes() {
     let home = TempHome::new("session-limit");
     let (process, port, startup_token) = spawn_test_server(&home);
-    let session_token = start_with_unknown_fields(port, &startup_token).json()["payload"]
-        ["session_token"]
-        .as_str()
-        .expect("session token")
-        .to_string();
+    let session_token =
+        start_with_unknown_fields(port, &startup_token).json()["payload"]["session_token"]
+            .as_str()
+            .expect("session token")
+            .to_string();
     for _ in 0..raktar_server::http::session::MAX_LIVE_PASSES_PER_SESSION {
         assert_eq!(pass_with_envelope(port, &session_token).status, 200);
     }
@@ -217,9 +217,6 @@ fn owner_hardening_pass_limit_returns_conflict_too_many_passes() {
     assert_eq!(envelope["name"], "session/pass");
     assert_eq!(envelope["payload"]["tag"], "conflict");
     assert_eq!(envelope["payload"]["retryable"], false);
-    assert_eq!(
-        envelope["payload"]["details"]["reason"],
-        "too-many-passes"
-    );
+    assert_eq!(envelope["payload"]["details"]["reason"], "too-many-passes");
     let _ = process.finish();
 }

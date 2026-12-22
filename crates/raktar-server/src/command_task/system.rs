@@ -3,7 +3,7 @@ use std::sync::Arc;
 use raktar_core::DecisionState;
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
-use raktar_store::{Store, TargetKind};
+use raktar_store::{EventFilter, Store, StoredEvent, TargetKind};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -29,6 +29,7 @@ pub struct CommandHandle {
     inbox: mpsc::Sender<CommandMessage>,
     live: broadcast::Sender<LiveEvent>,
     environment_target: EnvironmentTarget,
+    store: StoreHandle,
 }
 
 pub(super) enum CommandMessage {
@@ -61,6 +62,7 @@ pub(super) struct CommandContext {
 
 pub struct CommandSystem {
     commands: CommandHandle,
+    store_handle: StoreHandle,
     follow_up_handle: FollowUpHandle,
     shutdown: Option<oneshot::Sender<()>>,
     command_join: Option<JoinHandle<Result<(), CommandTaskError>>>,
@@ -92,6 +94,7 @@ impl CommandSystem {
             inbox: inbox_tx,
             live: live.clone(),
             environment_target,
+            store: store_handle.clone(),
         };
         let context_clock = follow_up_config.clock.clone();
         let follow_up = FollowUpSystem::spawn(
@@ -102,7 +105,7 @@ impl CommandSystem {
         );
         let follow_up_handle = follow_up.handle();
         let context = CommandContext {
-            store: store_handle,
+            store: store_handle.clone(),
             live: live.clone(),
             clock: context_clock,
             follow_up: follow_up_handle.clone(),
@@ -110,6 +113,7 @@ impl CommandSystem {
         let command_join = tokio::spawn(run_command_task(inbox_rx, context, state, shutdown_rx));
         Ok(Self {
             commands,
+            store_handle,
             follow_up_handle,
             shutdown: Some(shutdown_tx),
             command_join: Some(command_join),
@@ -162,18 +166,20 @@ impl CommandSystem {
                 }
             }
         }
+        self.store_handle.shutdown().await;
         if let Some(join) = self.store_join.take() {
-            match join.await {
-                Ok(()) => {}
-                Err(_) => {
-                    tracing::warn!(
-                        component = COMPONENT,
-                        event = "store_task_join_failed",
-                        message = "store task did not exit cleanly"
-                    );
-                }
-            }
+            log_store_join(join.await);
         }
+    }
+}
+
+fn log_store_join(result: Result<(), tokio::task::JoinError>) {
+    if result.is_err() {
+        tracing::warn!(
+            component = COMPONENT,
+            event = "store_task_join_failed",
+            message = "store task did not exit cleanly"
+        );
     }
 }
 
@@ -246,6 +252,17 @@ impl CommandHandle {
 
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
         self.live.subscribe()
+    }
+
+    pub async fn latest_sequence(&self) -> Result<i64, crate::store_task::StoreTaskError> {
+        self.store.latest_sequence().await
+    }
+
+    pub async fn read_events(
+        &self,
+        filter: EventFilter,
+    ) -> Result<Vec<StoredEvent>, crate::store_task::StoreTaskError> {
+        self.store.read_events(filter).await
     }
 
     pub async fn decision_state(&self) -> Result<DecisionState, CommandError> {

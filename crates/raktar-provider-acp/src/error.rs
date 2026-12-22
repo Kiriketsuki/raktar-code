@@ -10,11 +10,19 @@ use agent_client_protocol::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcpError {
     InitializeTimeout,
+    SessionNewTimeout,
+    SessionLoadTimeout,
+    SessionResumeTimeout,
     DeleteTimeout,
+    StopTimeout,
     SignInRequired { methods: Vec<String> },
     ReactivationUnsupported,
+    RejectedRequest,
     MalformedFrame,
     TransportClosed,
+    ModelNotAdvertised,
+    TurnAlreadyActive,
+    NoActiveTurn,
     InvalidFolder,
     InvalidSessionId,
     NotInitialized,
@@ -27,11 +35,19 @@ impl AcpError {
     pub const fn tag(&self) -> &'static str {
         match self {
             Self::InitializeTimeout => "initialize-timeout",
+            Self::SessionNewTimeout => "session-new-timeout",
+            Self::SessionLoadTimeout => "session-load-timeout",
+            Self::SessionResumeTimeout => "session-resume-timeout",
             Self::DeleteTimeout => "delete-timeout",
+            Self::StopTimeout => "stop-timeout",
             Self::SignInRequired { .. } => "sign-in-required",
             Self::ReactivationUnsupported => "reactivation-unsupported",
+            Self::RejectedRequest => "request-rejected",
             Self::MalformedFrame => "malformed-frame",
             Self::TransportClosed => "transport-closed",
+            Self::ModelNotAdvertised => "model-not-advertised",
+            Self::TurnAlreadyActive => "turn-already-active",
+            Self::NoActiveTurn => "no-active-turn",
             Self::InvalidFolder => "invalid-folder",
             Self::InvalidSessionId => "invalid-session-id",
             Self::NotInitialized => "not-initialized",
@@ -44,13 +60,21 @@ impl AcpError {
     pub const fn message(&self) -> &'static str {
         match self {
             Self::InitializeTimeout => "agent did not answer initialize in time",
+            Self::SessionNewTimeout => "agent did not answer session new in time",
+            Self::SessionLoadTimeout => "agent did not answer session load in time",
+            Self::SessionResumeTimeout => "agent did not answer session resume in time",
             Self::DeleteTimeout => "agent did not answer session delete in time",
+            Self::StopTimeout => "agent did not confirm the stop in time",
             Self::SignInRequired { .. } => "agent requires sign-in",
             Self::ReactivationUnsupported => {
                 "agent supports neither session load nor session resume"
             }
+            Self::RejectedRequest => "agent rejected the request",
             Self::MalformedFrame => "agent sent a malformed frame",
             Self::TransportClosed => "agent connection closed",
+            Self::ModelNotAdvertised => "model is not in the agent model list",
+            Self::TurnAlreadyActive => "a turn is already active",
+            Self::NoActiveTurn => "no turn is active",
             Self::InvalidFolder => "folder must be an absolute path",
             Self::InvalidSessionId => "session id must not be empty",
             Self::NotInitialized => "connection is not initialized",
@@ -85,11 +109,26 @@ pub(crate) fn from_protocol_error(error: &SdkError, auth_methods: &[String]) -> 
             methods: auth_methods.to_vec(),
         };
     }
-    if error.code == ErrorCode::PARSE_ERROR
-        || error.code == ErrorCode::INVALID_REQUEST
-        || error.code == ErrorCode::INVALID_PARAMS
+    if error.code == ErrorCode::PARSE_ERROR {
+        return AcpError::MalformedFrame;
+    }
+    if (error.code == ErrorCode::INVALID_REQUEST || error.code == ErrorCode::INVALID_PARAMS)
+        && !is_local_protocol_error(error)
     {
+        return AcpError::RejectedRequest;
+    }
+    if error.code == ErrorCode::INVALID_REQUEST || error.code == ErrorCode::INVALID_PARAMS {
         return AcpError::MalformedFrame;
     }
     AcpError::ProtocolError
+}
+
+fn is_local_protocol_error(error: &SdkError) -> bool {
+    // The SDK reports a malformed initialize reply as invalid params.
+    // This depends on the agent-client-protocol 5.9.0 error text.
+    // The malformed_response_frame_reports_malformed_frame test catches a change.
+    error.data.as_ref().is_some_and(|data| {
+        data.as_str()
+            .is_some_and(|text| text.contains("protocolVersion"))
+    })
 }

@@ -7,10 +7,12 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{AuthMethod, AuthMethodAgent};
 use raktar_provider_acp::{AcpError, AcpOptions, CapabilityReport};
 
-use support::{
-    ScriptOptions, flat_model_options, grouped_model_options, raw_close_after_first_request,
-    raw_delete_timeout_peer, raw_malformed_response, raw_silent_peer, run_raw_scenario,
-    run_scripted_scenario,
+use support::scripted::{
+    ScriptOptions, flat_model_options, grouped_model_options, run_scripted_scenario,
+};
+use support::transport::{
+    raw_close_after_first_request, raw_delete_timeout_peer, raw_malformed_response,
+    raw_silent_peer, run_raw_scenario,
 };
 
 fn scripted_folder() -> PathBuf {
@@ -49,7 +51,7 @@ fn initialize_records_agent_identity_and_client_capabilities() {
 }
 
 #[test]
-fn initialize_timeout_reports_its_own_tag() {
+fn b81_e3_initialize_timeout_reports_its_own_tag() {
     let options = AcpOptions {
         initialize_timeout: Duration::from_millis(30),
         ..AcpOptions::default()
@@ -199,7 +201,7 @@ fn session_calls_require_initialize_first() {
 }
 
 #[test]
-fn reactivate_prefers_session_load_and_updates_worker_report() {
+fn b83_reactivate_prefers_session_load_and_updates_worker_report() {
     let script = ScriptOptions {
         load_session: true,
         config_options: flat_model_options("model-l", &[("model-l", "Loaded")]),
@@ -235,7 +237,7 @@ fn reactivate_prefers_session_load_and_updates_worker_report() {
 }
 
 #[test]
-fn reactivate_uses_session_resume_when_load_is_absent() {
+fn b83_reactivate_uses_session_resume_when_load_is_absent() {
     let script = ScriptOptions {
         resume: true,
         config_options: flat_model_options("model-r", &[("model-r", "Resumed")]),
@@ -271,7 +273,7 @@ fn reactivate_uses_session_resume_when_load_is_absent() {
 }
 
 #[test]
-fn reactivate_fails_when_agent_offers_neither_load_nor_resume() {
+fn b83_reactivate_fails_when_agent_offers_neither_load_nor_resume() {
     let folder = scripted_folder();
     let (error, log) = run_scripted_scenario(ScriptOptions::default(), AcpOptions::default(), {
         let folder = folder.clone();

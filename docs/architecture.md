@@ -34,7 +34,7 @@ The table lists each crate, its purpose, its allowed dependencies and the later 
 | `raktar-wire` | Wire protocol envelope, framing limits and version rules for clients and server. | `serde`, `serde_json` | Rust |
 | `raktar-store` | SQLite event log, read models, repeat-safe command records and follow-up action queue. It stores text and holds no rule. | `rusqlite` | Rust |
 | `raktar-host` | One message interface for process control, pseudo-terminals, Git commands and file watching. | `serde`, `serde_json`, `tokio`, later `portable-pty` and `notify` | Blood |
-| `raktar-provider-acp` | ACP provider protocol driver for one provider worker. It uses the official ACP types and connection engine. | `agent-client-protocol` without default features, `futures` | Rust |
+| `raktar-provider-acp` | ACP provider protocol driver for one provider worker. It uses the official ACP types and connection engine. | `agent-client-protocol` without default features with `unstable_session_fork`, `futures` | Rust |
 | `raktar-server` | One environment server process. It owns tasks, command order, storage, host link and provider workers. | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp`, `tokio`, `axum`, `futures`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` | Rust |
 | `raktar-client` | Client side of the wire protocol for the desktop app and tests. It owns connection, access session, subscriptions and cursor resume. | `raktar-wire`, `serde`, `serde_json`, `tokio`, `futures`, `reqwest`, `tokio-tungstenite` | Rust |
 | `raktar-fake-agent` | Small fake ACP agent binary. Tests use it as one local ACP agent. | `agent-client-protocol` with `stdio`, `tokio` | Rust |
@@ -76,7 +76,7 @@ The core depends on no other crate.
 | `raktar-wire` | None | `serde`, `serde_json` |
 | `raktar-store` | None | `rusqlite` with `bundled` |
 | `raktar-host` | None | `serde`, `serde_json`, `tokio`, later `portable-pty` and `notify` |
-| `raktar-provider-acp` | None | `agent-client-protocol` without default features, `futures` |
+| `raktar-provider-acp` | None | `agent-client-protocol` without default features with `unstable_session_fork`, `futures` |
 | `raktar-server` | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp` | `tokio`, `axum` with `ws`, `futures` without default features, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` |
 | `raktar-client` | `raktar-wire` | `tokio`, `futures` without default features, `reqwest` without default features, `tokio-tungstenite`, `serde`, `serde_json` |
 | `raktar-fake-agent` | None | `agent-client-protocol` with `stdio`, `tokio` |
@@ -96,7 +96,7 @@ raktar-server -> raktar-provider-acp
 ```
 
 The topological order is messages, core, launch, wire, store, host, provider-acp, fake-agent, server, client, app.
-Tests of `raktar-fake-agent` use `raktar-server` and `raktar-client` as dev dependencies.
+Tests of `raktar-fake-agent` use `raktar-provider-acp`, `raktar-server` and `raktar-client` as dev dependencies.
 Tests of `raktar-server` use `raktar-client` as a dev dependency.
 Tests of `raktar-client` use a scripted server inside that crate.
 No test edge forms a cycle.
@@ -379,6 +379,7 @@ Every listed license allows use in an MIT project.
 `agent-client-protocol` uses no default feature.
 Its Apache-2.0 license fits this MIT project. Its stable v1 API fits the slice.
 `raktar-provider-acp` leaves its `process` feature off because the host owns processes.
+It enables only the `unstable_session_fork` feature.
 `raktar-fake-agent` enables only `stdio` for its own standard input and output.
 
 ## 9. Build order of the first slice

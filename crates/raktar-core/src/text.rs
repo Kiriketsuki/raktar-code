@@ -27,3 +27,17 @@ pub fn trim_white_space(text: &str) -> &str {
 pub fn utf16_length(text: &str) -> usize {
     text.encode_utf16().count()
 }
+
+/// Cut the text at a limit in UTF-16 code units.
+/// A cut inside a character of two code units drops the whole character.
+pub fn cut_utf16(text: &str, limit: usize) -> &str {
+    let mut units = 0usize;
+    for (index, character) in text.char_indices() {
+        let next = units.saturating_add(character.len_utf16());
+        if next > limit {
+            return text.get(..index).unwrap_or_default();
+        }
+        units = next;
+    }
+    text
+}

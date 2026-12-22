@@ -51,7 +51,7 @@ pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
     SaveServerSettings,
 };
-pub use text::{trim_white_space, utf16_length};
+pub use text::{cut_utf16, trim_white_space, utf16_length};
 
 use raktar_messages::{Event, MessageError, ProviderRecord, ReadModelChange, from_text};
 

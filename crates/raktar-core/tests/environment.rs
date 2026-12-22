@@ -1,8 +1,8 @@
 use raktar_core::binding_rules::{BindingRule, SaveBindingRule};
 use raktar_core::{
     Command, CoreError, DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT,
-    DecisionState, ENVIRONMENT_SETTING_KIND, Reply, SaveServerSettings, apply, decide, rebuild,
-    trim_white_space, utf16_length,
+    DecisionState, ENVIRONMENT_SETTING_KIND, Reply, SaveServerSettings, apply, cut_utf16, decide,
+    rebuild, trim_white_space, utf16_length,
 };
 use raktar_messages::{Event, ReadModelChange, VALUE_VERSION, Value, to_text, write};
 
@@ -307,6 +307,31 @@ fn utf16_length_counts_a_character_outside_the_basic_plane_as_two() {
     assert_eq!(utf16_length(astral), 2);
     assert_eq!(utf16_length("Desk"), 4);
     assert_eq!(utf16_length("\u{0085}"), 1);
+}
+
+#[test]
+fn cut_utf16_keeps_a_prefix_that_fits() {
+    assert_eq!(cut_utf16("Desk", 0), "");
+    assert_eq!(cut_utf16("Desk", 2), "De");
+    assert_eq!(cut_utf16("Desk", 4), "Desk");
+    assert_eq!(cut_utf16("Desk", 10), "Desk");
+    assert_eq!(cut_utf16("", 4), "");
+    let astral = "\u{1F600}";
+    let pair = format!("{astral}{astral}");
+    assert_eq!(cut_utf16(&pair, 4), pair);
+    assert_eq!(cut_utf16(&pair, 3), astral);
+}
+
+#[test]
+fn cut_utf16_drops_a_whole_character_when_the_cut_falls_inside_its_pair() {
+    let astral = "\u{1F600}";
+    let with_leading = format!("a{astral}b");
+    assert_eq!(cut_utf16(&with_leading, 2), "a");
+    assert_eq!(cut_utf16(&with_leading, 3), format!("a{astral}"));
+    let pair = format!("{astral}{astral}");
+    assert_eq!(cut_utf16(&pair, 1), "");
+    assert_eq!(cut_utf16(&pair, 3), astral);
+    assert_eq!(cut_utf16(&format!("a{astral}"), 2), "a");
 }
 
 #[test]

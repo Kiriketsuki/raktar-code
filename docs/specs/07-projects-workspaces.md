@@ -116,7 +116,8 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 
 - B30. The table of input limits in Data gives the bounds of this area that no other rule states.
 - B31. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
-- B32. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. The server takes every length that `02-wire-protocol.md` B5 allows for an HTTP body.
+- B32. An input with no maximum length or with the entry None has no bound of its own, as in the baseline.
+- B33. A project title has at most 1,000 characters and a workspace root has at most 4,096 characters, both after the trim. The server counts the path as the client sends it, before B3 expands the home marker. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for them.
 
 ## States and transitions
 
@@ -176,8 +177,10 @@ All fields are visible to the desktop app.
 
 | Input | From | Bound | Outside the bound |
 |:---|:---|:---|:---|
-| Project create: command id | Client | Bound in `03-durable-state.md` input limits, row Thread commit and Project commit: command id. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
-| Project create: project id, title and workspace root | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
+| Project create: command id | Client | 1 to 256 characters after the trim, as `02-wire-protocol.md` B189 states. | Fails with `invalid-request`. |
+| Project create: project id | Client | 1 to 256 characters after the trim, as `02-wire-protocol.md` B189 states. | Fails with `invalid-request`. |
+| Project create: title | Client | 1 to 1,000 characters after the trim. | Fails with `invalid-request`. |
+| Project create: workspace root | Client | 1 to 4,096 characters after the trim. | Fails with `invalid-request`. |
 | Number of projects | Client | None | No refusal. |
 
 ## Messages and protocols
@@ -223,10 +226,11 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - A11. (E13, E14) Fail the local settings read and delay startup evidence past four seconds. Confirm both recovery notices and their actions.
 - A12. (B28) Start the desktop app on a new state home. Check that the catalog holds no project and no thread. Check that the startup report names no startup project and no startup thread.
 - A13. (B14, B15, B29) Add a project with the root of a drive or of the file system as its workspace root. Start the server in another folder. Check that a file diff in this root and in a folder inside it fails with `folder-not-allowed`. Check that a file content read of a remote session fails the same way in both folders. Start the server at such a root and check that the local desktop session reads a file diff there. On Windows, use a directory junction in a project that leads to a folder outside as the folder of a file diff. Check that it fails with `folder-not-allowed`.
-- A14. (B30, B31, B32) Send a long value that `02-wire-protocol.md` B5 allows. Check that the server takes it. Add many projects. Check that the server takes them.
+- A14. (B30, B31, B32) Add many projects. Check that the server takes them.
 - A15. (B30, B31) For each row with a size, a length, a count or a character set, send two values. Send one at the bound and one a step outside it. Check that the first one passes. Check that the second one has the result of its row and that nothing else changes.
+- A16. (B33) Create a project with a title of 1,000 characters and of 1,001 characters. Do the same with a workspace root of 4,096 characters and of 4,097 characters. Check that each longer value gets `invalid-request` and creates no project and no folder. The path at the bound passes this check and can still fail under E5 to E7.
 
 ## Open questions
 
 - Q1. Does Slice 1 save a welcome completion record? Owner lane: spec, area 07. Blocking requirement: B16. Current default: no record. The gate shows again on a later start of a workspace that needs setup. Status: open.
-- Q2. What maximum length should a project title have? Owner lane: build, area 07. Blocking requirement: B2. Current default: no fixed limit in Slice 1. Status: open.
+- Q2. What maximum length should a project title have? Owner lane: build, area 07. Blocking requirement: B2. Current default: no fixed limit in Slice 1. Status: answered. Answer: 1,000 characters under B33.

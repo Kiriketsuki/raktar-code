@@ -214,7 +214,7 @@ All fields below are visible to the client.
 - Unread state. Value, required. None, completion unread or failure unread from area 13.
 - Last visit time. Timestamp, optional. From area 13. Visible through unread state.
 
-The row order key uses the later of thread creation time and revival time. The title has no fixed length limit.
+The row order key uses the later of thread creation time and revival time. The title follows the limit of `04-orchestration-core.md` B115. A longer title fails with `invalid-request` and changes nothing.
 
 Revival time is the time a retired thread last came back to the active list.
 
@@ -284,7 +284,7 @@ All fields below are visible to the client.
 - A12. (B18, E13) New thread action with no project. Check disabled and no change.
 - A13. (B19) Rename by menu, double click and F2 with and without scope. Check start and disabled without scope.
 - A14. (B20, E1, E2) Rename start, selection, Escape, Enter, focus loss, blank and unchanged titles. Check results.
-- A15. (B21, E3, E4) Title with outer white space, blank title and command without scope. Check trim, rejection and no change.
+- A15. (B21, E3, E4) Title with outer white space, blank title and command without scope. Check trim, rejection and no change. Rename a thread to a title of 1,000 characters and to one of 1,001 characters. Check that the first one passes and that the second one gets `invalid-request` and changes nothing.
 - A16. (B22, B23, E5) Rename during a run, then force failure. Check title, catalog update, cursor, error notice and old title.
 - A17. (B24, E7) Delete by menu with and without scope and a direct call. Check destructive entry, disabled state and `scope-denied`.
 - A18. (B25, E6) Delete with confirm on and off and cancel. Check dialog fields, no command on cancel and immediate command.

@@ -62,7 +62,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Transport and envelope
 
 - B1. The server serves HTTP/1.1 and WebSocket on one loopback listener under `/v1/`. Slice 2 extends the listener to Network mode under B38.
-- B2. Each HTTP body and WebSocket text frame holds one UTF-8 JSON envelope with `version`, `kind`, `id`, `name` and `payload`.
+- B2. Each HTTP body and WebSocket text frame holds one UTF-8 JSON envelope with `version`, `kind`, `id`, `name` and `payload`. The form of the frames of a split snapshot under B184 is a build choice.
 - B3. Version is 1. Another version gets tag `version-unsupported`, HTTP 426 and a closed socket. A close frame carries no code or reason that a client acts on. It has no meaning beyond the error frame.
 - B4. Clients ignore unknown fields.
 - B5. HTTP bodies are at most 1 MiB and socket frames at most 8 MiB. Oversize gets tag `payload-too-large`, HTTP 413 or a closed socket. The close follows B3.
@@ -271,7 +271,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 2: Limit of the waiting data of one socket
 
 - B171. The frames that wait on one socket hold at most 64 MiB together. This is 67,108,864 bytes. The sum counts the snapshot, the replay and the live updates of each subscription. A frame counts from when the server queues it until the socket takes it. This is a rule of Raktar Code, not baseline behaviour. The baseline has no limit for this sum.
-- B172. The limits of B7 and B184 hold for each subscription at the same time, and the server checks them first. One subscription holds at most 8 MiB for its snapshot or its replay, and 8 MiB of live updates. So a socket with four subscriptions or fewer never goes above the limit of B171.
+- B172. The limits of B7, B184 and B193 hold for each subscription at the same time, and the server checks them first. One subscription holds at most 8 MiB for its snapshot or its replay, and 8 MiB of live updates. So a socket with four subscriptions or fewer never goes above the limit of B171.
 - B173. A frame that would put the sum above 64 MiB ends its own subscription. The server does not send this frame. No other subscription ends.
 - B174. When a subscription ends under B7 or B173, the server drops its waiting frames. They no longer count. The client loses nothing, because it goes on from the last item that it got. This is a build choice of Raktar Code.
 - B175. The subscription ends with an error frame of tag `internal-error`, and `retryable` is true. Its `details.reason` is `window-full` under B7 and `socket-window-full` under B173.
@@ -289,7 +289,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 1 clarification: First frames of a subscription
 
 - B183. The first frames of a subscription are its snapshot or its replay, never both, and then the marker under B139 to B142. The server sends them all before the first live update of this subscription.
-- B184. A snapshot is one frame under B5. A replay keeps the bound of B35. So the snapshot or the replay of one subscription holds at most 8 MiB. A replay of 1,000 events with its marker always fits.
+- B184. A snapshot of at most 8 MiB is one frame under B5. The server sends a larger one in several frames of at most 8 MiB, and the client shows it after the last one. How the server splits it and how the client joins it is a build choice. The baseline also splits a long message. A replay keeps the bound of B35. A replay of 1,000 events with its marker always fits.
 - B185. The server can commit a live update while first frames still wait. The client gets this update after the last first frame, one time, in cursor order and with no gap. On a stream with no cursor the order is the order of the changes.
 - B186. Under B7 a newer row can replace an older waiting live row. This is no gap. The replacement holds for live updates only, so a live update never replaces a row of the first frames.
 - B187. The updates of B185 count in the window of B7. When they do not fit, the subscription ends under B7 and B175. The client subscribes again. It then gets a replay or a fresh snapshot under B33 and B35.
@@ -297,6 +297,17 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 1 clarification: Lag inside the server
 
 - B188. On the catalog stream and the thread update channel, a client gets each update in cursor order and with no gap. Otherwise the subscription ends with the error of B175. A snapshot in the middle of a subscription never comes from a lag inside the server. The way in which the server fills a lag is a build choice. For example, it reads the lost events from the event log, from the cursor of the subscription on. It sends them as live updates, and B187 holds for them.
+
+### Slice 1 clarification: Length of an id
+
+- B189. Each id that a client sends has at most 256 characters after the trim, counted as UTF-16 code units. This holds for an id in an envelope, a path, a query and a payload. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for these ids.
+- B190. A longer id fails under E6 with `invalid-request` and changes nothing. A configured provider id and a repeat id keep the bounds of their own areas. A cursor is no id.
+
+### Slice 1 clarification: Size of a snapshot
+
+- B191. The first page of a thread snapshot holds at most 1 MiB (1,048,576 bytes) of timeline rows, as in the baseline. It always holds the newest row, also when this row alone is larger. The records beside the rows, such as runs and plans, have no such limit.
+- B192. A catalog snapshot has no limit for its size, as in the baseline. It holds every active project and every active thread. The server refuses no snapshot for its size. The baseline can leave some older rows out of it and load them later. That waits for a later part of this area.
+- B193. At most one frame of a snapshot above 8 MiB waits at a time. The server queues the next frame only when the socket has taken the frame before it. Each of these frames counts under B171 when the server queues it, and B173 holds for it. This is a rule of Raktar Code, not baseline behaviour.
 
 ## States and transitions
 
@@ -482,6 +493,9 @@ Edges:
 - A37. (B185, B186) Resume the catalog with a gap of exactly 1,000 events, with a client that reads nothing at first. Commit two updates of a thread that has an older row in the replay. Check that the subscription stays open. Let the client read. Check the older row in the replay, then the marker, and then the newest row one time. Check that the cursor never goes back.
 - A38. (B187) Hold the first frames of a catalog subscription and commit updates of 1,001 different threads. Check that the subscription ends with tag `internal-error` and reason `window-full`. Check that the socket and the other subscriptions stay open. Let the client subscribe again with its last cursor. Check that it gets a fresh snapshot, because the gap is over the bound of B35. Do the same on the thread update channel with 1,001 events that replace no other one.
 - A39. (B188) Use a test feed that drops events when the sending task falls behind. Do this for the catalog and for a thread. Check that the client gets each update in cursor order, with no gap, no copy and no snapshot. Repeat it with more lost events than the window takes. Check the reason `window-full`.
+- A40. (B189, B190) Send a command id, a thread id, a project id, a message id, a run id and a request id. Use 256 characters and then 257 characters for each. Check that the bound itself passes this check. Check that each longer id gets `invalid-request` and changes nothing. Do the same with the thread id of a subscribe.
+- A41. (B191, B192) Read a thread with many rows of 100 KiB. Check that the first page holds the newest rows and at most 1 MiB of rows. Read a thread whose newest row is larger than 1 MiB. Check that the first page holds this row. Check that runs and plans arrive in both cases. Read a catalog with many active projects, many active threads and long titles. Check that every active project and every active thread arrives with its full title.
+- A42. (B171, B172, B173, B184, B193) Subscribe to a catalog whose snapshot is larger than 8 MiB and ask for a marker. Use a client that reads slowly. Check that the client gets the snapshot complete and in order, and the marker after its last frame. Check that never more than one frame of it waits. Do the same with a thread snapshot larger than 8 MiB and with a catalog snapshot larger than 64 MiB. Check that the subscription stays open.
 
 ## Open questions
 

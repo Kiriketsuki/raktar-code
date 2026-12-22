@@ -33,7 +33,7 @@ pub use connection::{
 };
 pub use error::{ClientError, ClientErrorKind};
 pub use http::HttpClient;
-pub use settings::KeyboardBindingRule;
+pub use settings::{BindingProblem, BindingReply, BindingRule};
 pub use socket::{CatchUp, Socket, SocketMessage};
 pub use streams::{CatalogStreamEvent, Subscription, ThreadStreamEvent};
 pub use supervisor::{

@@ -379,7 +379,7 @@ All fields are visible. A field that breaks its declared rule fails as a protoco
 `begin_thread`:
 
 - `project_id`: text, optional. Default is the project of the thread of the tool caller. Nonblank after trim.
-- `title`: text, required. Trimmed at both ends with white space. Nonblank after trim.
+- `title`: text, required. Trimmed at both ends with white space. Nonblank after trim. At most 512 characters, counted as UTF-16 code units, as in the baseline. The count is after the trim.
 - `permission_mode`: text, optional. One permission mode of area 04. Default is the mode of the thread of the tool caller.
 - `work_style`: text, optional. One work style of area 04. Default is the work style of the thread of the tool caller.
 - `provider`: text, optional. Nonblank after trim. It counts together with `model` or not at all.
@@ -647,7 +647,7 @@ Internal exchanges:
 - A12. (B71, B72, B73, B74, B75, B76, B77, B78, E43, E44) Check read access, views, order, paging bounds, flags, item selection and unknown thread.
 - A13. (B79, B80, B81, B82, E45, E46, E47) Check text cuts, surrogate pairs, rest reading, note, byte budget and offset past end.
 - A14. (B83, B84, B85, B115) Check recent runs, hidden items, no internal data, no other environment and success form.
-- A15. (B86, B87, B88, B89, B90, B91, B92, E15, E16, E17) Check project, provider, model, title, first message, mark and reply fields.
+- A15. (B86, B87, B88, B89, B90, B91, B92, E15, E16, E17) Check project, provider, model, title, first message, mark and reply fields. Send a title of 512 characters and of 513 characters. Check that the schema refuses the longer one.
 - A16. (B93, B94, E18, E19, E20, E21, E22) Check repeat conflict, repeat status, provider unavailable, not ready, blank first message and added message.
 - A17. (B95, B96, B97, B98, B99, E23, E24, E25, E26) Check send text, reply, retired target, pending request, steer and repeat.
 - A18. (B100, B101, B102, B103, B104, B105, E27, E28, E29, E33) Check stop form, states, marks, repeat and missing caller.

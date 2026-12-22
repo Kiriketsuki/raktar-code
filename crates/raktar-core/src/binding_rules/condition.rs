@@ -42,6 +42,22 @@ pub(crate) fn parse_condition(text: &str) -> Option<Condition> {
     Some(condition)
 }
 
+/// Evaluate a readable condition with a truth value for each name.
+/// Returns None when the condition cannot be read.
+pub fn evaluate_condition(text: &str, name_is_true: impl Fn(&str) -> bool) -> Option<bool> {
+    let condition = parse_condition(text)?;
+    Some(condition_holds(&condition, &name_is_true))
+}
+
+fn condition_holds<F: Fn(&str) -> bool>(condition: &Condition, name_is_true: &F) -> bool {
+    match condition {
+        Condition::Name(name) => name_is_true(name.as_str()),
+        Condition::Not(inner) => !condition_holds(inner, name_is_true),
+        Condition::And(items) => items.iter().all(|item| condition_holds(item, name_is_true)),
+        Condition::Or(items) => items.iter().any(|item| condition_holds(item, name_is_true)),
+    }
+}
+
 fn tokenize(text: &str) -> Option<Vec<Token>> {
     let mut tokens = Vec::new();
     let mut chars = text.chars().peekable();
@@ -91,6 +107,8 @@ fn push_word_tokens(word: &str, tokens: &mut Vec<Token>) -> Option<()> {
         return Some(());
     }
     let mut repeated_not = 0usize;
+    // A joined word such as notnot counts as several not. With spaces,
+    // 65 times not does not fit in the 256 character condition limit of spec 15 B152.
     for chunk in word.as_bytes().chunks(KEYWORD_NOT.len()) {
         if chunk != KEYWORD_NOT.as_bytes() {
             repeated_not = 0;

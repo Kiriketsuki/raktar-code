@@ -60,7 +60,9 @@ Waiting for later parts of this area:
 - The appearance editor, custom themes and the theme library beyond the three appearance modes wait for a later part of this area.
 - Typography waits for a later part of this area.
 - Other keybinding commands, condition editing and unknown variable warnings wait for a later part of this area.
-- A control that removes an unreadable keyboard binding rule waits for a later part of this area. In the baseline a person removes it in a settings file.
+- A control that removes an unreadable keyboard binding rule waits for a later part of this area. In the baseline a person removes it from the stored keyboard binding rules.
+- A reset action for a rejected settings file waits for a later part of this area. In the baseline a person repairs the file by hand.
+- Reading a changed settings file while the server runs waits for a later part of this area.
 - The choice between chords with different keys that fit one key press waits for a later part of this area. It needs rules for keyboard layouts.
 - Confirmation preferences and quit shortcut options wait for a later part of this area. The quit action belongs to `08-desktop-shell-and-frame.md`.
 
@@ -93,6 +95,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 - Device preference. A setting kept on one client device and applied to that device.
 - Server setting. A setting kept on one environment server and shared by its clients.
+- Settings file. The stored record on one environment server with the environment display name and the configured provider records. These records hold the local agent settings. The saved keyboard binding rules and the access records are not in it.
 - Appearance mode. The choice among System, Light and Dark.
 - Primary modifier. Command on macOS and Control on other operating systems.
 - Send shortcut. The setting that chooses which key combination sends a prompt.
@@ -305,6 +308,15 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B158. The server writes one warning to its log for each unreadable rule when it builds the effective list.
 - B159. When a snapshot or an update of the local environment carries a problem, the app shows a warning notice. The notice shows the message of the first problem. After a reconnect, a snapshot with the same message shows no second notice.
 
+### Slice 1 clarification: Rejected settings file
+
+- B160. When the server cannot read one value of the settings file at its start, it rejects the whole file. All settings of the file go back to their default values together. The display name is empty, and the local agent has its default settings.
+- B161. The server keeps a rejected settings file unchanged and writes a warning to its log. A later save of a setting of this file fails under E24 and changes nothing, so the old content stays. The app shows a save error.
+- B162. The form of the settings file is a build choice. A store with one record for each setting follows B160 too. One unreadable value then sends all settings of the file back to their default values.
+- B163. While the server holds a rejected settings file, it reports one settings file problem. The server settings part of the environment profile stream carries it, in the snapshot and in each update of this part. The problem ends when a later start of the server can read the file. This is a rule of Raktar Code, not baseline behaviour. The baseline reports the problem only in its log, in a failed save and in the server diagnostic check command.
+- B164. When a snapshot or an update of the local environment carries a settings file problem, the app shows a warning notice. The notice says that the server rejected the stored settings and that default settings apply. The app shows it one time while the problem stays, and again at each start of the app. A reconnect shows no second notice, also when the server started again. A snapshot or an update without the problem takes the notice away. After that, a later problem shows the notice again. This is a rule of Raktar Code, not baseline behaviour. The baseline shows no notice at the start.
+- B165. In this slice the server reads the settings file only at its start. The baseline also reads a changed file while the server runs. That waits for a later part of this area.
+
 ## States and transitions
 
 Settings screen:
@@ -454,6 +466,15 @@ The server reports one keyboard binding problem for each unreadable rule.
 
 The content of the message is a rule of Raktar Code, not baseline behaviour. The baseline sends the detail of its parser. The words are a build choice.
 
+### Slice 1 clarification: Settings file problem
+
+The server reports it while it holds a rejected settings file.
+
+- Kind: value `settings-file-rejected`. Required. Visible.
+- Message: safe text. It says that the server rejected the stored settings, that default settings apply and that a save of these settings fails. It can name the setting that the server cannot read. It holds no stored value, because a value can be a secret. It holds no path, because each client with the scope `state-read` gets it. Required. Visible.
+
+The record is a rule of Raktar Code, not baseline behaviour. The words of the message are a build choice.
+
 ### Provider onboarding entry
 
 This area owns no provider data or onboarding fields. The providers page holds the entry only.
@@ -470,7 +491,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 
 ## Messages and protocols
 
-- Server settings read: no call from a client to the server exists for this. The client gets the server settings and the keyboard bindings on the environment profile stream of `02-wire-protocol.md`. They arrive first in the snapshot and then on each change. So this message has no operation name. Field names belong to Raktar Code.
+- Server settings read: no call from a client to the server exists for this. The client gets the server settings and the keyboard bindings on the environment profile stream of `02-wire-protocol.md`. They arrive first in the snapshot and then on each change. So this message has no operation name. Field names belong to Raktar Code. The server settings part also carries the settings file problem of B163.
 - Device preference read and save: the desktop app reads and stores device preferences through the device layer of area 14. No server message exists.
 - Keyboard binding save: a client sends the new binding and the optional binding it replaces. Each names its action, chord and optional condition. Area 02 owns the call encoding. Field names belong to Raktar Code. The reply carries the effective list and the list of problems. The transport is a build choice.
 - Server settings save: a client sends the settings that change to the server and gets the saved settings in reply. The operation name is `server-settings-save`. It is one common message for server settings. Every setting it omits keeps its saved value. The server checks the scope `settings-update`. A value that a rule refuses gets an error reply with tag `invalid-request` and changes nothing. It carries the display name in Slice 1. Slice 2 adds no server setting. Keyboard bindings keep their own messages. Local agent settings keep the message of `06-provider-onboarding.md`. Area 02 owns the call encoding. The transport is a build choice. Field names belong to Raktar Code.
@@ -507,6 +528,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - E21. A keyboard binding save or reset breaks a rule of B132 to B135. The server replies with HTTP 400 `invalid-request` and changes nothing. The app shows the notice of E3.
 - E22. The saved list has no room under B143. The server replies with HTTP 409 `conflict` with `details.reason` of `binding-list-full` and changes nothing. The app shows the notice of E3.
 - E23. The saved list holds an unreadable rule. The rule does not apply, and the clients get the problem of B157. The other bindings work.
+- E24. A client saves a setting of a rejected settings file. The server replies with HTTP 409 `conflict` with `details.reason` of `settings-file-rejected` and changes nothing. This check comes after the scope check and before the check of the value. The app shows a save error.
 
 ## Acceptance criteria
 
@@ -554,6 +576,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A42. (B151, B152, B153) Save a chord with all five modifiers and one key and check that it applies. Save a condition with and, or, not and brackets and check that it works. Save a chord with two keys and a chord with no key. Save a condition with one name inside 64 nested brackets and inside 65. Save a condition with 64 times not in a row and with 65. Check that each save succeeds. Check that the two bad chords, the 65 brackets and the 65 times not are unreadable. Check that all others are readable.
 - A43. (B157, B158, B159, E23) Hold two unreadable rules at the places 1 and 2. Check two problems in this order, with the kind `unreadable-rule` and the place. Check that each message names the action, the chord and the unreadable part. Check them in the snapshot, in an update and in the reply to a save and to a reset. Check two warnings in the log when the server builds the effective list. Check that the notice shows the message of the first problem. Reconnect with the same message and check no second notice. Check that the other bindings still work.
 - A44. (B141, B154, B155, B156) From an empty saved list, save an unreadable rule of the new thread action. Check that the saved list holds only this rule and that both default bindings of the action still apply. Save a readable rule of this action. Check the saved list. It holds both default bindings, then the unreadable rule and then the new rule. Check that the place of its problem changes from 0 to 2. Make a save and a reset that name the unreadable rule and check that it stays. Repeat the save of the unreadable rule and check a second copy at the end. Put it first in a list of 256 rules and save one more rule of an action with saved rules. Check that the unreadable rule drops and that 256 rules remain. Load a saved rule with an unknown action and check that it is unreadable. Load it in a version that knows the action and check that it applies.
+- A45. (B160, B161, B162, B163, B164, B165, E24) Save a display name and local agent settings. Change one stored value to a bad one and start the app again. Check all defaults, the warning in the log and the kept file. Check the settings file problem in the snapshot of the environment profile stream. Check that its message holds no stored value and no path. Check that the app shows one notice, and that it names the rejected settings and the default settings. Let the app reconnect, and then let the server start again. Check that no second notice shows. Save a display name, a display name that is too long and a local agent setting. Check that each save gets the reply of E24, the save error and the kept file. Start the app again and check that the notice shows again. Repair the value while the server runs and check that nothing changes. Start the server again. Check that the stored settings apply, that the snapshot carries no problem, that the notice goes away and that a save works. Change the value to a bad one again and start the server again. Check that the notice shows again.
 
 ## Open questions
 

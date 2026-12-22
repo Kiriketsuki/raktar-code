@@ -4,7 +4,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use raktar_client::{HttpClient, KeyboardBindingRule};
+use raktar_client::{BindingProblem, BindingReply, BindingRule, HttpClient};
 use raktar_wire::{
     Envelope, EnvelopeKind, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, SERVER_SETTINGS_SAVE,
     SessionToken, decode_http, encode_http,
@@ -13,6 +13,13 @@ use serde_json::{Value, json};
 
 const LOOPBACK_HOST: &str = "127.0.0.1";
 const EXCHANGE_WAIT: Duration = Duration::from_secs(5);
+const THREAD_ACTION: &str = "new_thread";
+const THREAD_CONDITION: &str = "terminal_not_focused";
+const PRIMARY_CHORD: &str = "primary+n";
+const THREAD_OTHER_CHORD: &str = "primary+m";
+const OTHER_ACTION: &str = "other";
+const OTHER_CHORD: &str = "primary+o";
+const PROBLEM_MESSAGE: &str = "binding rule for action stop_work is not readable: chord.";
 
 struct Exchange {
     name: &'static str,
@@ -88,44 +95,33 @@ fn spawn_scripted_server(
     (format!("http://{LOOPBACK_HOST}:{port}"), done_rx, handle)
 }
 
+fn wait_exchanges(done_rx: &mpsc::Receiver<()>, count: usize, handle: thread::JoinHandle<()>) {
+    for _ in 0..count {
+        done_rx
+            .recv_timeout(EXCHANGE_WAIT)
+            .expect("scripted exchange completed");
+    }
+    handle.join().expect("scripted server thread");
+}
+
+fn rule(action: &str, chord: &str, condition: Option<&str>) -> BindingRule {
+    BindingRule {
+        action: action.to_string(),
+        chord: chord.to_string(),
+        condition: condition.map(str::to_string),
+    }
+}
+
+fn rule_json(action: &str, chord: &str, condition: Option<&str>) -> Value {
+    match condition {
+        Some(condition) => json!({"action": action, "chord": chord, "condition": condition}),
+        None => json!({"action": action, "chord": chord}),
+    }
+}
+
 #[test]
 fn client_settings_calls_use_command_route_names_and_payload_fields() {
     let save_reply = json!({"cursor": 1, "settings": {"display_name": "Work Desk"}});
-    let saved_binding_reply = json!({"cursor": 2, "binding": {
-        "action": "new_thread",
-        "chord": "primary+m",
-        "condition": "terminal_not_focused",
-    }});
-    let reset_reply = json!({"cursor": 3, "binding": {
-        "action": "new_thread",
-        "chord": "primary+n",
-        "condition": "terminal_not_focused",
-    }});
-    let binding = KeyboardBindingRule {
-        action: "new_thread".to_string(),
-        chord: "primary+m".to_string(),
-        condition: Some("terminal_not_focused".to_string()),
-    };
-    let other = KeyboardBindingRule {
-        action: "other".to_string(),
-        chord: "primary+o".to_string(),
-        condition: None,
-    };
-    let default = KeyboardBindingRule {
-        action: "new_thread".to_string(),
-        chord: "primary+n".to_string(),
-        condition: Some("terminal_not_focused".to_string()),
-    };
-    let saved_rule = json!({
-        "action": "new_thread",
-        "chord": "primary+m",
-        "condition": "terminal_not_focused",
-    });
-    let default_rule = json!({
-        "action": "new_thread",
-        "chord": "primary+n",
-        "condition": "terminal_not_focused",
-    });
     let exchanges = vec![
         Exchange {
             name: SERVER_SETTINGS_SAVE,
@@ -136,22 +132,6 @@ fn client_settings_calls_use_command_route_names_and_payload_fields() {
             name: SERVER_SETTINGS_SAVE,
             payload: json!({}),
             reply: save_reply.clone(),
-        },
-        Exchange {
-            name: KEYBOARD_BINDING_SAVE,
-            payload: json!({
-                "binding": saved_rule,
-                "replaced_binding": {"action": "other", "chord": "primary+o"},
-            }),
-            reply: saved_binding_reply.clone(),
-        },
-        Exchange {
-            name: KEYBOARD_BINDING_RESET,
-            payload: json!({
-                "default_binding": default_rule,
-                "replaced_binding": saved_rule,
-            }),
-            reply: reset_reply.clone(),
         },
     ];
     let (base, done_rx, handle) = spawn_scripted_server(exchanges);
@@ -168,21 +148,81 @@ fn client_settings_calls_use_command_route_names_and_payload_fields() {
             .await
             .expect("server settings omission");
         assert_eq!(omitted, save_reply);
-        let bound = client
+    });
+    wait_exchanges(&done_rx, 2, handle);
+}
+
+#[test]
+fn client_keyboard_binding_save_sends_and_reads_new_reply_form() {
+    let binding = rule(THREAD_ACTION, THREAD_OTHER_CHORD, Some(THREAD_CONDITION));
+    let default = rule(THREAD_ACTION, PRIMARY_CHORD, Some(THREAD_CONDITION));
+    let other = rule(OTHER_ACTION, OTHER_CHORD, None);
+    let saved_json = rule_json(THREAD_ACTION, THREAD_OTHER_CHORD, Some(THREAD_CONDITION));
+    let problem = json!({
+        "kind": "unreadable-rule",
+        "place": 1,
+        "message": PROBLEM_MESSAGE,
+    });
+    let reply = json!({
+        "cursor": 2,
+        "effective": [saved_json.clone(), rule_json(THREAD_ACTION, PRIMARY_CHORD, Some(THREAD_CONDITION))],
+        "problems": [problem],
+    });
+    let exchange = Exchange {
+        name: KEYBOARD_BINDING_SAVE,
+        payload: json!({"binding": saved_json, "replaced_binding": rule_json(OTHER_ACTION, OTHER_CHORD, None)}),
+        reply: reply.clone(),
+    };
+    let (base, done_rx, handle) = spawn_scripted_server(vec![exchange]);
+    let result = block_on(async {
+        let client = HttpClient::new(&base).expect("http client");
+        let session = SessionToken::new("session-token");
+        client
             .save_keyboard_binding(&session, "cmd-3", &binding, Some(&other))
             .await
-            .expect("keyboard binding save");
-        assert_eq!(bound, saved_binding_reply);
-        let reset = client
+    });
+    assert_eq!(
+        result.expect("keyboard binding save"),
+        BindingReply {
+            cursor: 2,
+            effective: vec![binding, default],
+            problems: vec![BindingProblem {
+                kind: "unreadable-rule".to_string(),
+                place: 1,
+                message: PROBLEM_MESSAGE.to_string(),
+            }],
+        }
+    );
+    wait_exchanges(&done_rx, 1, handle);
+}
+
+#[test]
+fn client_keyboard_binding_reset_sends_and_reads_new_reply_form() {
+    let default = rule(THREAD_ACTION, PRIMARY_CHORD, Some(THREAD_CONDITION));
+    let binding = rule(THREAD_ACTION, THREAD_OTHER_CHORD, Some(THREAD_CONDITION));
+    let default_json = rule_json(THREAD_ACTION, PRIMARY_CHORD, Some(THREAD_CONDITION));
+    let saved_json = rule_json(THREAD_ACTION, THREAD_OTHER_CHORD, Some(THREAD_CONDITION));
+    let reply = json!({"cursor": 3, "effective": [default_json.clone()], "problems": []});
+    let exchange = Exchange {
+        name: KEYBOARD_BINDING_RESET,
+        payload: json!({"default_binding": default_json, "replaced_binding": saved_json}),
+        reply: reply.clone(),
+    };
+    let (base, done_rx, handle) = spawn_scripted_server(vec![exchange]);
+    let result = block_on(async {
+        let client = HttpClient::new(&base).expect("http client");
+        let session = SessionToken::new("session-token");
+        client
             .reset_keyboard_binding(&session, "cmd-4", &default, &binding)
             .await
-            .expect("keyboard binding reset");
-        assert_eq!(reset, reset_reply);
     });
-    for _ in 0..4 {
-        done_rx
-            .recv_timeout(EXCHANGE_WAIT)
-            .expect("scripted exchange completed");
-    }
-    handle.join().expect("scripted server thread");
+    assert_eq!(
+        result.expect("keyboard binding reset"),
+        BindingReply {
+            cursor: 3,
+            effective: vec![default],
+            problems: Vec::new(),
+        }
+    );
+    wait_exchanges(&done_rx, 1, handle);
 }

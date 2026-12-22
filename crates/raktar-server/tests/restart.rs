@@ -1,20 +1,20 @@
 mod common;
 
 use common::{TempHome, WAIT_TIMEOUT, free_loopback_port, spawn_ready};
-use raktar_core::{
-    DecisionState, KeyboardBindingRule, NEW_THREAD_ACTION, NEW_THREAD_DEFAULT_CONDITION,
-    NEW_THREAD_PRIMARY_CHORD, Reply,
-};
+use raktar_core::binding_rules::{BINDING_RULE_SAVED_EVENT, BindingRule};
+use raktar_core::{DISPLAY_NAME_SET_EVENT, DecisionState, Reply};
 use raktar_server::command_task::{CommandHandle, CommandOutcome, CommandSystem};
-use raktar_server::environment_parts::{
-    KeyboardBindingRuleRecord, SavedKeyboardBindingRecord, read_saved_keyboard_bindings,
-};
+use raktar_server::environment_parts::read_keyboard_bindings;
 use raktar_server::profile::{EnvironmentProfile, build_environment_profile};
 use raktar_server::state_home;
-use raktar_store::Store;
+use raktar_store::{EventFilter, Store};
 
 const DISPLAY_NAME: &str = "Work Desk";
 const SAVED_KEYBOARD_CHORD: &str = "primary+m";
+const PRIMARY_CHORD: &str = "primary+n";
+const SECONDARY_CHORD: &str = "primary+shift+o";
+const THREAD_ACTION: &str = "new_thread";
+const THREAD_CONDITION: &str = "terminal_not_focused";
 
 fn build_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -23,28 +23,15 @@ fn build_runtime() -> tokio::runtime::Runtime {
         .expect("build runtime")
 }
 
-fn keyboard_rule(chord: &str) -> KeyboardBindingRule {
-    KeyboardBindingRule {
-        action: NEW_THREAD_ACTION.to_string(),
+fn keyboard_rule(chord: &str) -> BindingRule {
+    BindingRule {
+        action: THREAD_ACTION.to_string(),
         chord: chord.to_string(),
-        condition: Some(NEW_THREAD_DEFAULT_CONDITION.to_string()),
+        condition: Some(THREAD_CONDITION.to_string()),
     }
 }
 
-fn expected_saved_record() -> SavedKeyboardBindingRecord {
-    SavedKeyboardBindingRecord {
-        action: NEW_THREAD_ACTION.to_string(),
-        chord: SAVED_KEYBOARD_CHORD.to_string(),
-        condition: Some(NEW_THREAD_DEFAULT_CONDITION.to_string()),
-        replaces: Some(KeyboardBindingRuleRecord {
-            action: NEW_THREAD_ACTION.to_string(),
-            chord: NEW_THREAD_PRIMARY_CHORD.to_string(),
-            condition: Some(NEW_THREAD_DEFAULT_CONDITION.to_string()),
-        }),
-    }
-}
-
-async fn save_initial_settings(handle: &CommandHandle) {
+async fn save_display_name(handle: &CommandHandle) {
     let reply = tokio::time::timeout(
         WAIT_TIMEOUT,
         handle.save_server_settings("cmd-restart", Some(DISPLAY_NAME)),
@@ -61,8 +48,11 @@ async fn save_initial_settings(handle: &CommandHandle) {
             cursor: 1,
         }
     );
+}
+
+async fn save_binding(handle: &CommandHandle) {
     let saved = keyboard_rule(SAVED_KEYBOARD_CHORD);
-    let default_binding = keyboard_rule(NEW_THREAD_PRIMARY_CHORD);
+    let default_binding = keyboard_rule(PRIMARY_CHORD);
     let reply = tokio::time::timeout(
         WAIT_TIMEOUT,
         handle.save_keyboard_binding("cmd-keyboard", saved.clone(), Some(default_binding)),
@@ -70,13 +60,28 @@ async fn save_initial_settings(handle: &CommandHandle) {
     .await
     .expect("binding timeout")
     .expect("keyboard binding command");
-    assert_eq!(
-        reply.outcome,
-        CommandOutcome::Accepted {
-            reply: Reply::KeyboardBindingSaved { binding: saved },
-            cursor: 2,
-        }
-    );
+    let CommandOutcome::Accepted {
+        reply: Reply::BindingRuleSaved {
+            effective,
+            problems,
+        },
+        cursor,
+    } = reply.outcome
+    else {
+        panic!("binding save reply expected");
+    };
+    assert_eq!(cursor, 2);
+    assert!(problems.is_empty());
+    assert!(effective.contains(&saved));
+    assert!(effective.contains(&keyboard_rule(SECONDARY_CHORD)));
+    assert!(!effective.contains(&keyboard_rule(PRIMARY_CHORD)));
+}
+
+async fn stored_events(handle: &CommandHandle) -> Vec<raktar_store::StoredEvent> {
+    tokio::time::timeout(WAIT_TIMEOUT, handle.read_events(EventFilter::default()))
+        .await
+        .expect("events timeout")
+        .expect("stored events")
 }
 
 fn commit_initial_state(home: &TempHome, identity: &str) -> (DecisionState, EnvironmentProfile) {
@@ -85,11 +90,23 @@ fn commit_initial_state(home: &TempHome, identity: &str) -> (DecisionState, Envi
         let store = Store::open(path).expect("open store");
         let mut system = CommandSystem::start(store, identity.to_string()).expect("start system");
         let handle = system.handle();
-        save_initial_settings(&handle).await;
+        save_display_name(&handle).await;
+        save_binding(&handle).await;
         let state = tokio::time::timeout(WAIT_TIMEOUT, handle.decision_state())
             .await
             .expect("state timeout")
             .expect("decision state");
+        assert_eq!(state.environment_stream_position(), 2);
+        let events = stored_events(&handle).await;
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.stream_position)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(events[0].event_type, DISPLAY_NAME_SET_EVENT);
+        assert_eq!(events[1].event_type, BINDING_RULE_SAVED_EVENT);
         let profile = build_environment_profile(&home.path).expect("profile");
         drop(handle);
         system.shutdown().await;
@@ -130,14 +147,22 @@ fn assert_restart_state(
             .expect("state timeout")
             .expect("restarted decision state");
         assert_eq!(&state, before_state);
-        let stored = tokio::time::timeout(
-            WAIT_TIMEOUT,
-            read_saved_keyboard_bindings(&system.store_handle()),
-        )
-        .await
-        .expect("binding read timeout")
-        .expect("saved keyboard bindings");
-        assert_eq!(stored, vec![expected_saved_record()]);
+        let stored =
+            tokio::time::timeout(WAIT_TIMEOUT, read_keyboard_bindings(&system.store_handle()))
+                .await
+                .expect("binding read timeout")
+                .expect("keyboard bindings");
+        assert!(stored.problems.is_empty());
+        assert!(
+            stored
+                .effective
+                .contains(&raktar_server_rule(SAVED_KEYBOARD_CHORD))
+        );
+        assert!(
+            stored
+                .effective
+                .contains(&raktar_server_rule(SECONDARY_CHORD))
+        );
         let profile = build_environment_profile(&home.path).expect("profile after restart");
         assert_eq!(profile.display_name, before_profile.display_name);
         assert_eq!(
@@ -147,6 +172,15 @@ fn assert_restart_state(
         drop(handle);
         system.shutdown().await;
     });
+}
+
+fn raktar_server_rule(chord: &str) -> raktar_server::environment_parts::KeyboardBindingRuleRecord {
+    let rule = keyboard_rule(chord);
+    raktar_server::environment_parts::KeyboardBindingRuleRecord {
+        action: rule.action,
+        chord: rule.chord,
+        condition: rule.condition,
+    }
 }
 
 #[test]

@@ -89,7 +89,12 @@ pub fn save(
     binding: BindingRule,
     replaced_binding: Option<BindingRule>,
 ) -> Result<(BindingState, BindingDecision), BindingRuleError> {
-    let decision = decide(state, &save_command(seq, binding, replaced_binding))?;
+    let position = u64::try_from(seq).expect("sequence fits") + 1;
+    let decision = decide(
+        state,
+        &save_command(seq, binding, replaced_binding),
+        position,
+    )?;
     let next = apply_decision(state.clone(), &decision)?;
     Ok((next, decision))
 }
@@ -100,9 +105,11 @@ pub fn reset(
     default_binding: BindingRule,
     replaced_binding: BindingRule,
 ) -> Result<(BindingState, BindingDecision), BindingRuleError> {
+    let position = u64::try_from(seq).expect("sequence fits") + 1;
     let decision = decide(
         state,
         &reset_command(seq, default_binding, replaced_binding),
+        position,
     )?;
     let next = apply_decision(state.clone(), &decision)?;
     Ok((next, decision))

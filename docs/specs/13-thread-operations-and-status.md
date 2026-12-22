@@ -197,9 +197,9 @@ The desktop app derives unread state. The server stores none of it. It is visibl
 
 | Input | From | Bound | Outside the bound |
 |:---|:---|:---|:---|
-| Emergency stop: thread id and optional run id | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
+| Emergency stop: thread id and optional run id | Client | 1 to 256 characters after the trim, as `02-wire-protocol.md` B189 states. | Fails with `invalid-request`. |
 | Emergency stop: wait for the provider worker to end | Agent process | 10 seconds. | The outcome of B45. |
-| Edit queued message, Remove queued message, Visit thread and Mark thread unread: each thread id and queued run id | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
+| Edit queued message, Remove queued message, Visit thread and Mark thread unread: each thread id and queued run id | Client | 1 to 256 characters after the trim, as `02-wire-protocol.md` B189 states. | Fails with `invalid-request`. |
 | Edit queued message: text | Client | None | Blank text fails under E1. The server stores the text as sent. A later run start applies B44. |
 | Visit thread: visit time | Client | A valid timestamp. No maximum length. | Invalid syntax fails under E12. |
 
@@ -250,7 +250,7 @@ Scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Rak
 - A8. (B35, B36, B37, B38, B39, B40, E11, E12, E13, E14) Record visits, finish runs and mark unread. Check forward visit, first message water mark, unread kinds and failures.
 - A9. (E15) Repeat one command id. Check stored reply and no second change.
 - A10. (E17) Run offline. Check that the app sends no command and shows connection state.
-- A11. (B41, B42, B43) Send a long value that `02-wire-protocol.md` B5 allows. Check that the server takes it.
+- A11. (B41, B42, B43) Edit a queued message with a long text that `02-wire-protocol.md` B5 allows. Check that the server takes it.
 - A12. (B41, B42, B44) Edit a queued message to 120,000 characters and to 120,001 characters. Check that the edit accepts both. Check that the first run starts and the second fails with an error item and sends no prompt.
 - A13. (B45) For each wait with a time limit, let the other side stay silent. Check the end of the wait and the result of its row.
 

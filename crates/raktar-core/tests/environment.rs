@@ -1,3 +1,4 @@
+use raktar_core::binding_rules::{BindingRule, SaveBindingRule};
 use raktar_core::{
     Command, CoreError, DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT,
     DecisionState, ENVIRONMENT_SETTING_KIND, Reply, SaveServerSettings, apply, cut_utf16, decide,
@@ -22,6 +23,21 @@ fn save_without_display_name(command_id: &str, event_id: &str) -> Command {
         stream: "environment:env-1".to_string(),
         occurred_at: "2026-12-21T16:00:00Z".to_string(),
         display_name: None,
+    })
+}
+
+fn save_new_thread_binding(command_id: &str, event_id: &str, chord: &str) -> Command {
+    Command::SaveBindingRule(SaveBindingRule {
+        command_id: command_id.to_string(),
+        event_id: event_id.to_string(),
+        stream: "environment:env-1".to_string(),
+        occurred_at: "2026-12-21T16:00:00Z".to_string(),
+        binding: BindingRule {
+            action: "new_thread".to_string(),
+            chord: chord.to_string(),
+            condition: Some("terminal_not_focused".to_string()),
+        },
+        replaced_binding: None,
     })
 }
 
@@ -190,6 +206,36 @@ fn rebuild_from_event_text_equals_incremental_apply() {
     assert_eq!(rebuilt.environment_stream_position(), 3);
     assert_eq!(incremental.display_name(), Some("Studio Desk"));
     assert_eq!(incremental.environment_stream_position(), 3);
+}
+
+#[test]
+fn display_name_then_binding_share_one_stream_position_across_rebuild() {
+    let state = DecisionState::default();
+    let display = decide(&state, &save_server_settings("cmd-1", "evt-1", "Work Desk"))
+        .expect("save display name");
+    assert_eq!(display.events[0].stream_position, 1);
+    let state = apply(state, &display.events[0]).expect("apply display event");
+    let binding = decide(
+        &state,
+        &save_new_thread_binding("cmd-2", "evt-2", "primary+k"),
+    )
+    .expect("save binding rule");
+    assert_eq!(binding.events[0].stream_position, 2);
+    let Reply::BindingRuleSaved { effective, .. } = &binding.reply else {
+        panic!("binding save reply expected");
+    };
+    assert!(effective.iter().any(|rule| rule.chord == "primary+k"));
+    let state = apply(state, &binding.events[0]).expect("apply binding event");
+    assert_eq!(state.environment_stream_position(), 2);
+    assert_eq!(state.display_name(), Some("Work Desk"));
+    assert_eq!(state.saved_binding_rules().len(), 3);
+    let event_texts = vec![
+        to_text(&display.events[0]).expect("display event text"),
+        to_text(&binding.events[0]).expect("binding event text"),
+    ];
+    let rebuilt = rebuild(&event_texts).expect("rebuild environment state");
+    assert_eq!(rebuilt, state);
+    assert_eq!(rebuilt.environment_stream_position(), 2);
 }
 
 #[test]

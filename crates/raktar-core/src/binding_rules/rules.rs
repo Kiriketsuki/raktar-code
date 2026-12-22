@@ -176,7 +176,7 @@ fn unreadable_problem(place: usize, rule: &Rule, actions: &[Action]) -> Problem 
     let chord = rule.chord.as_str();
     let unreadable = parts.join(" and ");
     let message = format!(
-        "binding rule for action {action:?} with chord {chord:?} is unreadable: unreadable {unreadable}."
+        "binding rule for action {action:?} with chord {chord:?} is not readable: {unreadable}."
     );
     Problem {
         kind: PROBLEM_KIND.to_string(),
@@ -202,11 +202,30 @@ pub fn binding_for_chord<'a>(
     effective: &'a [Rule],
     chord: &str,
     platform: BindingPlatform,
+    condition_is_true: impl Fn(Option<&str>) -> bool,
 ) -> Option<&'a Rule> {
     let target = canonical_chord(chord, platform)?;
     effective.iter().rev().find(|binding| {
         canonical_chord(&binding.chord, platform).as_deref() == Some(target.as_str())
+            && condition_is_true(binding.condition.as_deref())
     })
+}
+
+/// Return the readable candidates for one chord in effective list order.
+pub fn binding_candidates_for_chord<'a>(
+    effective: &'a [Rule],
+    chord: &str,
+    platform: BindingPlatform,
+) -> Vec<&'a Rule> {
+    let Some(target) = canonical_chord(chord, platform) else {
+        return Vec::new();
+    };
+    effective
+        .iter()
+        .filter(|binding| {
+            canonical_chord(&binding.chord, platform).as_deref() == Some(target.as_str())
+        })
+        .collect()
 }
 
 pub(crate) fn plan_save(

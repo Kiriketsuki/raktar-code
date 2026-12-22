@@ -7,10 +7,10 @@ use binding_support::{
 use raktar_core::binding_rules::{
     BINDING_LIST_FULL_REASON as FULL_REASON, BINDING_LIST_LIMIT as LIMIT,
     BINDING_RULE_RESET_EVENT as RESET_EVENT, BINDING_RULE_SAVED_EVENT as SAVED_EVENT,
-    BindingDecision, BindingReply, BindingRuleError as Error, BindingState,
+    BindingDecision, BindingPlatform, BindingReply, BindingRuleError as Error, BindingState,
     NEW_THREAD_ACTION as NT, SIDEBAR_SHOW_HIDE_ACTION as SB,
     SIDEBAR_SHOW_HIDE_DEFAULT_CHORD as SB_CHORD, STOP_WORK_ACTION as STOP,
-    STOP_WORK_DEFAULT_CONDITION as STC, effective_bindings,
+    STOP_WORK_DEFAULT_CONDITION as STC, binding_for_chord, effective_bindings,
 };
 
 fn change_primary_to_k(
@@ -60,6 +60,32 @@ fn a39_equal_rule_ignores_chord_parts_and_condition_brackets() {
     let (state, _) = save(&state, 3, variant.clone(), None).expect("repeat equal save");
     assert_eq!(state.saved().len(), 2);
     assert_eq!(state.saved().last(), Some(&variant));
+}
+
+#[test]
+fn a39_equal_rule_ignores_unicode_key_letter_case() {
+    let upper = rule(STOP, "primary+Ö", None);
+    let lower = rule(STOP, "primary+ö", None);
+    let (state, _) =
+        save(&BindingState::default(), 0, upper, Some(stop_default())).expect("upper key");
+    let (state, _) = save(&state, 1, lower.clone(), None).expect("lower key is equal");
+    assert_eq!(state.saved(), std::slice::from_ref(&lower));
+    let effective = effective_bindings(state.saved());
+    assert_eq!(
+        binding_for_chord(
+            &effective.bindings,
+            "primary+Ö",
+            BindingPlatform::Other,
+            |_| true
+        ),
+        Some(&lower)
+    );
+    let parsed = rule(STOP, "primary+Ö", Some("alpha"));
+    let (state, _) =
+        save(&BindingState::default(), 0, parsed, Some(stop_default())).expect("condition case");
+    let variant = rule(STOP, "PRIMARY+ö", Some("(alpha)"));
+    let (state, _) = save(&state, 1, variant.clone(), None).expect("unicode equal save");
+    assert_eq!(state.saved(), std::slice::from_ref(&variant));
 }
 
 #[test]

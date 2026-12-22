@@ -3,15 +3,15 @@
 use raktar_store::{EventFilter, StoredEvent};
 use raktar_wire::{
     CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, CatalogChange, CatalogSnapshot,
-    CatalogUpdate, Envelope, EnvelopeKind, ErrorPayload, encode_socket,
+    CatalogUpdate, Envelope, EnvelopeKind, encode_socket,
 };
-use tokio::sync::mpsc;
 
 use super::super::frames::{self, CATALOG_STREAM};
-use super::live::{internal_error, send_error_to};
+use super::super::window::WindowPush;
+use super::live::internal_error;
 use super::{
-    CatalogSubscription, ERROR_STORE_READ, ERROR_UPDATE_ENCODE, REPLAY_COUNT_EXTRA,
-    SUBSCRIPTION_VEC_EXTRA,
+    CatalogSubscription, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ, ERROR_UPDATE_ENCODE,
+    REPLAY_COUNT_EXTRA, StreamState, queue_error,
 };
 use crate::command_task::{CommandHandle, ENVIRONMENT_STREAM_PREFIX};
 use crate::logging::COMPONENT;
@@ -29,43 +29,24 @@ pub(super) struct CatalogReplay {
 
 pub(super) async fn subscribe_catalog(
     commands: &CommandHandle,
-    outbound: &mpsc::Sender<Envelope>,
-    subscriptions: Vec<CatalogSubscription>,
+    state: StreamState,
     id: String,
     cursor: Option<u64>,
-) -> (Vec<CatalogSubscription>, bool) {
+) -> (StreamState, bool) {
     let latest = match latest_sequence(commands).await {
         Ok(latest) => latest,
-        Err(()) => {
-            return fail_subscribe(
-                outbound,
-                subscriptions,
-                &id,
-                internal_error(ERROR_STORE_READ),
-            )
-            .await;
-        }
+        Err(()) => return fail_subscribe(state, &id, ERROR_STORE_READ),
     };
     let Some(cursor) = cursor else {
-        return open_catalog_with_snapshot(outbound, subscriptions, id, latest).await;
+        return open_catalog_with_snapshot(state, id, latest);
     };
     if cursor > latest {
-        return open_catalog_with_snapshot(outbound, subscriptions, id, latest).await;
+        return open_catalog_with_snapshot(state, id, latest);
     }
     match replay_catalog(commands, &id, cursor, latest).await {
-        Ok(replay) => send_replay_and_register(outbound, subscriptions, id, replay).await,
-        Err(ReplayError::SnapshotFallback) => {
-            open_catalog_with_snapshot(outbound, subscriptions, id, latest).await
-        }
-        Err(ReplayError::Internal) => {
-            fail_subscribe(
-                outbound,
-                subscriptions,
-                &id,
-                internal_error(ERROR_STORE_READ),
-            )
-            .await
-        }
+        Ok(replay) => send_replay_and_register(state, id, replay),
+        Err(ReplayError::SnapshotFallback) => open_catalog_with_snapshot(state, id, latest),
+        Err(ReplayError::Internal) => fail_subscribe(state, &id, ERROR_STORE_READ),
     }
 }
 
@@ -74,71 +55,64 @@ pub(super) async fn latest_sequence(commands: &CommandHandle) -> Result<u64, ()>
     u64::try_from(latest).map_err(|_| ())
 }
 
-async fn open_catalog_with_snapshot(
-    outbound: &mpsc::Sender<Envelope>,
-    subscriptions: Vec<CatalogSubscription>,
+fn open_catalog_with_snapshot(
+    mut state: StreamState,
     id: String,
     cursor: u64,
-) -> (Vec<CatalogSubscription>, bool) {
-    if !send_catalog_snapshot(outbound, &id, cursor).await {
-        return (subscriptions, false);
+) -> (StreamState, bool) {
+    let Some(frame) = catalog_snapshot_frame(&id, cursor) else {
+        return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE);
+    };
+    let mut subscription = CatalogSubscription::new(id.clone(), cursor);
+    match subscription.window.push(frame) {
+        WindowPush::Queued | WindowPush::StaleRow => {
+            state.subscriptions.push(subscription);
+            (state, true)
+        }
+        WindowPush::Overflow => fail_subscribe(state, &id, ERROR_OUTPUT_WINDOW_FULL),
     }
-    let next = with_subscription(subscriptions, id, cursor);
-    (next, true)
 }
 
-async fn send_replay_and_register(
-    outbound: &mpsc::Sender<Envelope>,
-    subscriptions: Vec<CatalogSubscription>,
+fn send_replay_and_register(
+    mut state: StreamState,
     id: String,
     replay: CatalogReplay,
-) -> (Vec<CatalogSubscription>, bool) {
+) -> (StreamState, bool) {
+    let mut subscription = CatalogSubscription::new(id.clone(), replay.cursor);
     for frame in replay.frames {
-        if outbound.send(frame).await.is_err() {
-            return (subscriptions, false);
+        match subscription.window.push(frame) {
+            WindowPush::Queued | WindowPush::StaleRow => {}
+            WindowPush::Overflow => {
+                return fail_subscribe(state, &id, ERROR_OUTPUT_WINDOW_FULL);
+            }
         }
     }
-    let next = with_subscription(subscriptions, id, replay.cursor);
-    (next, true)
+    state.subscriptions.push(subscription);
+    (state, true)
 }
 
-fn with_subscription(
-    subscriptions: Vec<CatalogSubscription>,
-    id: String,
-    cursor: u64,
-) -> Vec<CatalogSubscription> {
-    let mut next = Vec::with_capacity(subscriptions.len().saturating_add(SUBSCRIPTION_VEC_EXTRA));
-    next.extend(subscriptions);
-    next.push(CatalogSubscription { id, cursor });
-    next
-}
-
-pub(super) async fn send_catalog_snapshot(
-    outbound: &mpsc::Sender<Envelope>,
-    id: &str,
-    cursor: u64,
-) -> bool {
+pub(super) fn catalog_snapshot_frame(id: &str, cursor: u64) -> Option<Envelope> {
     let snapshot = CatalogSnapshot {
         cursor,
         projects: Vec::new(),
         threads: Vec::new(),
         retired_threads: Vec::new(),
     };
-    let Some(frame) = frames::record_frame(
+    let frame = frames::record_frame(
         EnvelopeKind::Snapshot,
         Some(id.to_string()),
         CATALOG_STREAM,
         &snapshot,
-    ) else {
+    );
+    if frame.is_none() {
         tracing::error!(
             component = COMPONENT,
             event = "catalog_snapshot_encode_failed",
             error_tag = "internal-error",
             message = ERROR_UPDATE_ENCODE
         );
-        return false;
-    };
-    outbound.send(frame).await.is_ok()
+    }
+    frame
 }
 
 async fn replay_catalog(
@@ -250,12 +224,8 @@ fn catalog_change(change_type: String) -> CatalogChange {
     }
 }
 
-async fn fail_subscribe(
-    outbound: &mpsc::Sender<Envelope>,
-    subscriptions: Vec<CatalogSubscription>,
-    id: &str,
-    payload: ErrorPayload,
-) -> (Vec<CatalogSubscription>, bool) {
-    let alive = send_error_to(outbound, Some(id.to_string()), CATALOG_STREAM, payload).await;
-    (subscriptions, alive)
+fn fail_subscribe(mut state: StreamState, id: &str, message: &'static str) -> (StreamState, bool) {
+    let payload = internal_error(message);
+    let alive = queue_error(&mut state, Some(id.to_string()), CATALOG_STREAM, payload);
+    (state, alive)
 }

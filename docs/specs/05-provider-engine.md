@@ -35,6 +35,9 @@ Waiting for later specs and areas:
 - Checkpoints and conversation rollback: `19-git-and-checkpoints.md` and `21-conversation-context.md`.
 - A new conversation that gets the context of the thread after a failed reactivation: `21-conversation-context.md`. In this slice the turn fails under B16, E12 or E19.
 - Fork, provider switch and compaction: `21-conversation-context.md`.
+- The fixed advice for a request that is too large for the provider: `21-conversation-context.md`.
+- The setting that holds the text of an answer until its end: `15-settings-and-preferences.md`.
+- A plan mode in an agent option outside the category `mode`: a later part of this area.
 - Short text tasks and closing workers after idle time: a later part of this area.
 - Provider usage limits: `24-usage-accounting.md`.
 - User input questions, sign-in requests and standing approvals: `12-requests-and-approvals.md`.
@@ -111,11 +114,11 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 ### Turn and streamed activity
 
 - B18. A turn starts by sending the user message to the conversation with ACP session/prompt.
-- B19. Before the prompt, the engine applies the turn model to the ACP session. A model outside the advertised list fails the turn.
-- B20. For Plan only work style, the engine selects a plan mode when the agent advertises one.
+- B19. Before the prompt, the engine applies the turn model to the ACP session. A model outside the advertised list fails the turn. B121 to B128 and E20 state how the engine applies the model of a turn.
+- B20. For Plan only work style, the engine selects a plan mode when the agent advertises one. B121 to B128 state how the engine applies the mode of a turn.
 - B21. The engine turns ACP session/update notifications into activity items and streamed text updates.
 - B22. Messages, reasoning, tool items, plan items and approval requests appear as activity items.
-- B23. Assistant and reasoning text grows in place as chunks arrive. The streaming flag clears when the item completes.
+- B23. Assistant and reasoning text grows in place in the steps of B133 to B141. The streaming flag clears when the item completes.
 - B24. Tool calls become tool items with status and their own fields, and command and generic tool items carry input and output.
 - B25. A plan update with a step list becomes a plan item with ordered steps and each step state. Cancelled steps drop. A markdown or file plan update becomes a proposed plan. A plan removal marks the existing plan superseded.
 - B26. The turn ends Completed on ACP stop reason end_turn.
@@ -256,6 +259,36 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B112. One line of agent output has at most 16 MiB, which is 16,777,216 bytes without the line end. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for a general agent.
 - B113. When a line goes over this bound, the engine ends the connection to the agent with a transport error. It does not wait for the end of the line. It ends the agent process and its process group as in B109.
 
+### Slice 1 clarification: Model and mode of a turn
+
+- B121. Before the prompt, the engine runs the setup of the turn. The setup applies the model of B19 and the mode of B20. The engine runs it on the first turn after the conversation opened, loaded or resumed. It runs the setup again when the model, the permission mode or the work style of a turn differs from the last turn.
+- B122. In a setup, the engine sends a call only when the current value of the agent differs from the value of the turn. GitHub Copilot CLI is the exception for the model, because it can report a model that it does not use. The engine sends it the model of the turn in each setup when the agent lists that model. When the model, the permission mode and the work style stay the same, the engine runs no setup. A mode that the agent changed on its own then stays. The reason is public: https://github.com/github/copilot-cli/issues/5363.
+- B123. A plan mode is a mode of the agent with the id `plan` or `architect`. When the id holds a `#`, the part after the last `#` counts. Letter case counts. When the agent offers no such mode, a Plan only turn runs in the current mode of the agent.
+- B124. The engine sets a mode with `session/set_config_option` on the option of the category `mode`, when the agent offers one. Otherwise it uses `session/set_mode`.
+- B125. Before the engine selects a plan mode, it keeps the mode that the agent has. The next turn with Normal work selects the kept mode again when the agent still offers it. The engine then forgets it. With no kept mode, a turn with Normal work selects no mode. The engine keeps this mode in memory only, so a new worker starts with no kept mode.
+- B126. A setup call has no time limit. While the agent does not answer, the engine sends no prompt and the provider turn does not start. No other part of the server limits these calls.
+- B127. A Stop ends the run at once under `04-orchestration-core.md` B26, also during a setup call. The next turn makes the setup calls again.
+- B128. An agent exit or an error answer during a setup call fails the turn with an error item. On a live worker, the turn fails at once. While a new worker opens, the server tries the whole start again, up to five times in all. Then the turn fails. A missing folder fails the turn with an error item at once and starts no retry.
+
+### Slice 1 clarification: Text of a prompt error
+
+- B129. The error item of a prompt error holds the message of the JSON-RPC error of the agent, and its code as text. A turn that ends on the stop reason error gets its message and code in the same way. The item never holds the data member of the error.
+- B130. The engine cleans the message before it stores or shows it. It replaces each control character with a space, except tab and line ends. It cuts the user name, the password, the query and the fragment out of each web address. A web address that the engine cannot read becomes a mark. It puts a mark in the place of each secret value.
+- B131. The engine knows at least the secret values of the baseline. These are the value after the word Bearer or Basic, and a token with the public prefix `sk-`. The value of a field is also secret when its name holds access token, API key, authorization, credential, password, secret or token. The exact patterns, more forms and the words of the mark are build choices. The list of B120 serves the error output of an agent and differs from this one. One common list for both is a build choice.
+- B132. After the cleaning, the message holds at most 4,096 characters and the code at most 128. A longer message ends with an ellipsis, and the cut never splits a grapheme cluster. An empty message becomes a fixed message that says that the turn failed.
+
+### Slice 1 clarification: Streamed text in complete blocks
+
+- B133. Assistant text and reasoning text grow in steps. A step shows the text up to the end of the last complete block. The rest stays held text. Plan text and tool output follow no steps.
+- B134. A block ends after a blank line and after the closing line of a fenced code block. It also ends before a list item and before a heading that starts in the first column. A list item counts from its first visible character. Inside an open fenced code block, no block ends. The first line of a message ends no block.
+- B135. A heading waits for the text after it. The same holds for a line that holds only bold text, with or without a colon at its end. A blank line, a list item or another heading directly after such a line ends no block.
+- B136. One message gets at most one step in 400 ms. A step happens only when new text arrives. The engine holds text that arrives sooner.
+- B137. When no new text of the message arrives for 800 ms, the engine shows all held text, also in the middle of a block.
+- B138. At the end of the message, the engine shows the full text at once.
+- B139. While the agent only adds text, shown text never gets shorter. After a release of B137, added text waits for a block that ends after the shown text. The agent can also replace its text. Then the next step shows the new text up to its last complete block. When that part is only the start of the shown text, it waits for B137 or B138.
+- B140. Held text is not in the event log and not in the stored thread. A server that stops at this moment loses it. Each step commits the item with its full text so far.
+- B141. The engine gives the server the full text of each step, and the server makes the text chunks. A step reaches a client as an update of the activity item on the thread update channel. A client that set `stream_text` gets a text chunk under `02-wire-protocol.md` B32. Another client gets the item with its full text.
+
 ## States and transitions
 
 Worker states: ready, stopped and error. A new worker moves to ready on open. An orderly close moves it to stopped. A failed worker connection moves it to error. An agent exit leaves the worker ready.
@@ -361,7 +394,7 @@ Model Context Protocol exchange:
 - E3. The engine fails the start and the turn with an error item when the agent answers no startup call in 90 seconds. The 90 seconds limit applies to each startup call on its own. The startup calls are `initialize`, `session/new`, `session/load` and `session/resume`. A sign-in call has no such limit.
 - E4. An agent exit during a turn fails the turn with a transport error item. Pending requests and their request items become cancelled. The worker stays Ready. The next turn starts a new agent process.
 - E5. An unconfirmed stop after 10 seconds returns a timeout error. The turn stays open.
-- E6. An ACP prompt error fails the turn with an error item that holds a safe agent message.
+- E6. An ACP prompt error fails the turn with an error item. B129 to B132 say what the item holds.
 - E7. A refusal, max_tokens or max_turn_requests stop fails the turn with a named error item. A refusal says the next turn excludes the message and reply.
 - E8. A protocol version 1 agent with an ACP cancelled stop reason without a stop waits 3 seconds. The turn then cancels, or fails if the agent exits. A protocol version 2 agent cancels the turn at once. The protocol version 2 part of this rule waits for a later part of this area.
 - E9. A turn start during another active turn on the same conversation fails with an error item.
@@ -375,6 +408,7 @@ Model Context Protocol exchange:
 - E17. The tool helper reads a line that is not valid JSON. It writes JSON-RPC error code -32700 with a null id.
 - E18. The agent sends a line over the bound of B112. A running turn fails with a transport error item. Pending requests and their request items become cancelled. The worker stays Ready. The next turn starts a new agent process. During a startup call, the start fails with an error item.
 - E19. An agent answers `session/load` or `session/resume` with an error for a reason other than the injected tool endpoint entry. The conversation does not resume and moves to error. The turn fails with an error item. The worker stays Ready. The next turn of the thread tries the call again.
+- E20. The agent does not offer the model of a turn, or it refuses the model. The turn fails with an error item that names the model and asks for another one. The engine sends no prompt. The engine makes this check on each turn. The model ids `default` and `auto` are no error. When the agent does not list such an id, the engine sends no model call, and the agent uses its current model.
 
 ## Acceptance criteria
 
@@ -413,6 +447,16 @@ Model Context Protocol exchange:
 - A33. (B114, B115, B117, E2, E3, E12, E19) Start the new process after an expired credential and fail its start. Refuse the injected entry, then fail the load for another reason. Check the turn error item under E2 or E3, E12 and E19.
 - A34. (B118, B119, B120) Have an agent print the exact credential value in one part, in two parts and across the cut of the excerpt. Check that the value is gone before any storage, log entry or display. Have the agent print one example of each known form and a home path. Check that the excerpt holds a mark in the place of each example and `~` for the home folder. Check that the log holds at most the last 4,096 characters. Check that no error item, no activity item and no client-visible record holds the excerpt.
 - A35. (E19) Let an agent answer `session/load` with an error, once in a new worker and once in a new agent process under a live worker. Check the failed turn, the error item, the conversation state, the ready worker and the second try on the next turn.
+- A36. (B121, B122, E20) Run the first turn after a new conversation opens, after a load and after a resume. Use a model and a mode that differ from the current values of the agent. Repeat a turn with the same model, permission mode and work style. Change each of the three in a later turn. Change the agent mode on its own between turns. Check setup calls on the first turn and each change. Check no setup call when the three stay the same and the agent mode stays. Use GitHub Copilot CLI with a turn model that it reports as current and check that the engine sends the model in each setup. With the same settings, take the model out of the agent list between two turns and check the E20 error item. Run a turn with the model id `default` that the agent does not list. Check that no model call goes out and that the turn runs.
+- A37. (B123, B124, B125) Test mode ids `plan` and `architect`, a mode id with `#` before the name, and a different letter case. Test a Plan only turn with no plan mode offered. Test an agent with a mode config option and one with only `session/set_mode`. Check the selected mode. Switch back to Normal work, check the kept mode, then check a later Plan and Normal turn. Open a new worker and check it starts with no kept mode.
+- A38. (B126, B127, B128, E20) Hold a setup call with no reply and check no prompt and no provider turn start. Send Stop during a setup call and check the run ends at once and the next turn makes the setup calls again. Fail a setup call by agent exit and by an error answer, once on a live worker and once while a new worker opens. Check the live worker fails at once and the new worker tries five times in all. Check a missing folder fails at once with no retry. Refuse the model or remove it from the list and check the named model error item, the request for another model and no prompt.
+- A39. (B129, E6) Send a prompt error with a message, a code and a data value. End a turn on stop reason error with the same fields. Check the item holds the message and the code as text and holds no data. Check E6 names this rule.
+- A40. (B130, B131) Put control characters, a tab, a line end and a URL with a user name, password, query and fragment in a message. Put a Bearer value, a Basic value, an `sk-` token and a value for each named field in it. Check control characters become spaces and tab and line ends stay. Check the URL keeps only its scheme, host, port and path and each secret has a mark.
+- A41. (B132) Send a message above 4,096 characters with a grapheme cluster at the cut and a code above 128 characters. Send an empty message. Check the message and code limits, the ending ellipsis and the whole grapheme cluster. Check the empty message becomes the fixed failed-turn message.
+- A42. (B133, B134) In this check `/` is a line end. Message 1. At 0 ms "See this://```/line 1/" shows "See this://". At 500 ms "See this://```/line 1//line 2/" shows nothing new. At 900 ms "See this://```/line 1//line 2/```/Done" shows all up to the line end after the closing fence. Message 2. At 0 ms "Tasks for today:/- wash the car/- buy mi" shows "Tasks for today:/- wash the car/". At 500 ms "Tasks for today:/- wash the car/- buy milk/- cook" shows "Tasks for today:/- wash the car/- buy milk/". Message 3. At 0 ms "Intro text./## Plan/Step" shows "Intro text./". Message 4. At 0 ms "Intro./  ## Plan/Text" shows nothing. Check plan text and tool output follow no steps.
+- A43. (B135, B136, B137, B138, B139) In this check `/` is a line end. Message 1. At 0 ms "Red fox.//Blue" shows "Red fox.//". At 799 ms with no new text it shows nothing. At 800 ms it shows "Red fox.//Blue". Message 2. At 0 ms "Intro text.//## Plan//" shows "Intro text.//". At 500 ms "Intro text.//## Plan//Step one is easy" shows nothing new. At 1,000 ms "Intro text.//## Plan//Step one is easy.//Next" shows all up to "Next". Message 3. Repeat the Message 2 inputs with `**Plan**` and with `**Plan**:` in place of the heading and check the same results. Message 4. At 0 ms "One.//T" shows "One.//". At 200 ms "One.//Two.//T" and at 399 ms "One.//Two.//Three.//F" show nothing new. At 400 ms "One.//Two.//Three.//Fo" shows "One.//Two.//Three.//". Message 5. At 0 ms "One.//Two" shows "One.//". At 800 ms with no new text it shows "One.//Two". At 1,300 ms "One.//Two is long" shows nothing new. At 1,800 ms "One.//Two is long.//Three" shows "One.//Two is long.//". Message 6. At 0 ms "One.//Two" shows "One.//". At 100 ms the message ends with "One.//Two is done" and shows all. Message 7. At 0 ms "First answer.//More" shows "First answer.//". At 500 ms "Second answer.//More" shows "Second answer.//". Message 8. At 0 ms "One.//Two" shows "One.//". At 800 ms with no new text it shows "One.//Two". At 1,300 ms "One.//" shows nothing new. At 2,100 ms with no new text it shows "One.//". Message 9. At 0 ms "One.//Two" shows "One.//". At 800 ms with no new text it shows "One.//Two". At 1,300 ms "One.//Three" shows nothing new. At 2,100 ms with no new text it shows "One.//Three".
+- A44. (B140) Hold text in the middle of a block and stop the server. Start it again and check that the stored item holds only the text of the last step. Check that held text is in no event log entry and no stored thread row.
+- A45. (B141) In this check `/` is a line end. Set `stream_text` on one client and leave it unset on another client. Message 1. Send "Red fox.//Blue" with a step at 0 ms and at 800 ms. Check the first client gets the item with "Red fox.//". Check it then gets a text chunk with "Blue" and offset 10 in UTF-16 code units. Message 2. At 0 ms send "First answer.//More" and at 500 ms send "Second answer.//More". Check the first client gets the new item as an update. Check the other client gets each item with its full text.
 
 ## Open questions
 

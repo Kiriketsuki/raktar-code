@@ -5,7 +5,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::{QUIET_WAIT, TempHome, WAIT_TIMEOUT};
-use raktar_core::{DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, DecisionState, Reply};
+use raktar_core::{
+    DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, DecisionState, KEYBOARD_BINDING_KIND,
+    KEYBOARD_BINDING_RESET_EVENT, KEYBOARD_BINDING_SAVED_EVENT, KeyboardBindingRule, Reply,
+};
 use raktar_messages::{Event, VALUE_VERSION, Value, from_text};
 use raktar_server::command_task::{
     CommandError, CommandHandle, CommandOutcome, CommandPayload, CommandReply, CommandRequest,
@@ -18,6 +21,7 @@ use raktar_store::{
     CommandStatus as StoreCommandStatus, ErrorKind as StoreErrorKind, EventFilter, Store,
     StoreOptions, TargetKind,
 };
+use raktar_wire::SERVER_SETTINGS_SAVE;
 
 const DISPLAY_NAME: &str = "Work Desk";
 const SECOND_DISPLAY_NAME: &str = "Studio Desk";
@@ -50,7 +54,7 @@ fn display_name_payload(name: &str) -> Value {
 
 fn accepted_outcome(name: &str, cursor: i64) -> CommandOutcome {
     CommandOutcome::Accepted {
-        reply: Reply::DisplayNameSet {
+        reply: Reply::ServerSettingsSaved {
             display_name: name.to_string(),
         },
         cursor,
@@ -60,16 +64,17 @@ fn accepted_outcome(name: &str, cursor: i64) -> CommandOutcome {
 fn conflict_request(command_id: &str, target_kind: TargetKind, target: &str) -> CommandRequest {
     CommandRequest {
         command_id: command_id.to_string(),
+        command_name: SERVER_SETTINGS_SAVE.to_string(),
         target_kind,
         target: target.to_string(),
-        payload: CommandPayload::SetDisplayName {
-            display_name: "Other Name".to_string(),
+        payload: CommandPayload::SaveServerSettings {
+            display_name: Some("Other Name".to_string()),
         },
     }
 }
 
 async fn set_name(handle: &CommandHandle, command_id: &str, name: &str) -> CommandReply {
-    wait_for(handle.set_display_name(command_id, name))
+    wait_for(handle.save_server_settings(command_id, Some(name)))
         .await
         .expect("command reply")
 }
@@ -146,12 +151,12 @@ async fn a5_two_subscribers_receive_committed_events_in_sequence_order() {
     let handle = system.handle();
     let mut first_sub = handle.subscribe();
     let mut second_sub = handle.subscribe();
-    let first = wait_for(handle.set_display_name("cmd-1", DISPLAY_NAME))
+    let first = wait_for(handle.save_server_settings("cmd-1", Some(DISPLAY_NAME)))
         .await
         .expect("first command");
     assert!(!first.repeat);
     assert_eq!(first.outcome, accepted_outcome(DISPLAY_NAME, 1));
-    let second = wait_for(handle.set_display_name("cmd-2", SECOND_DISPLAY_NAME))
+    let second = wait_for(handle.save_server_settings("cmd-2", Some(SECOND_DISPLAY_NAME)))
         .await
         .expect("second command");
     assert_eq!(second.outcome, accepted_outcome(SECOND_DISPLAY_NAME, 2));
@@ -330,7 +335,7 @@ async fn a2_failed_commit_changes_no_decision_state() {
     blocker
         .execute_batch("BEGIN IMMEDIATE")
         .expect("lock write");
-    let error = wait_for(handle.set_display_name("cmd-fail", DISPLAY_NAME))
+    let error = wait_for(handle.save_server_settings("cmd-fail", Some(DISPLAY_NAME)))
         .await
         .expect_err("commit fails");
     match error {
@@ -357,6 +362,78 @@ async fn a2_failed_commit_changes_no_decision_state() {
     let profile = build_environment_profile(&home.path).expect("profile");
     assert_eq!(profile.display_name, DISPLAY_NAME);
     assert_stored_accepted(&home, "cmd-fail");
+    drop(handle);
+    system.shutdown().await;
+}
+
+fn rule(chord: &str) -> KeyboardBindingRule {
+    KeyboardBindingRule {
+        action: "new_thread".to_string(),
+        chord: chord.to_string(),
+        condition: Some("terminal_not_focused".to_string()),
+    }
+}
+
+#[tokio::test]
+async fn keyboard_binding_save_and_reset_publish_events_and_update_read_models() {
+    let home = TempHome::new("keyboard-command");
+    let (_identity, mut system) = start_home(&home);
+    let handle = system.handle();
+    let mut subscriber = handle.subscribe();
+    let default_rule = rule("primary+n");
+    let saved = rule("primary+m");
+    let reply =
+        wait_for(handle.save_keyboard_binding("cmd-k1", saved.clone(), Some(default_rule.clone())))
+            .await
+            .expect("save binding reply");
+    assert_eq!(
+        reply.outcome,
+        CommandOutcome::Accepted {
+            reply: Reply::KeyboardBindingSaved {
+                binding: saved.clone()
+            },
+            cursor: 1,
+        }
+    );
+    let event = wait_for(subscriber.recv()).await.expect("saved event");
+    assert_eq!(event.sequence, 1);
+    assert_eq!(event.event.event_type, KEYBOARD_BINDING_SAVED_EVENT);
+    let state = current_state(&handle).await;
+    assert_eq!(state.saved_keyboard_bindings().len(), 1);
+    assert_eq!(state.saved_keyboard_bindings()[0].binding, saved);
+    let store = store_at(&home);
+    assert_eq!(
+        store
+            .read_model_rows(KEYBOARD_BINDING_KIND)
+            .expect("binding rows")
+            .len(),
+        1
+    );
+
+    let reset =
+        wait_for(handle.reset_keyboard_binding("cmd-k2", default_rule.clone(), saved.clone()))
+            .await
+            .expect("reset binding reply");
+    assert_eq!(
+        reset.outcome,
+        CommandOutcome::Accepted {
+            reply: Reply::KeyboardBindingReset {
+                binding: default_rule,
+            },
+            cursor: 2,
+        }
+    );
+    let event = wait_for(subscriber.recv()).await.expect("reset event");
+    assert_eq!(event.sequence, 2);
+    assert_eq!(event.event.event_type, KEYBOARD_BINDING_RESET_EVENT);
+    let state = current_state(&handle).await;
+    assert!(state.saved_keyboard_bindings().is_empty());
+    assert!(
+        store
+            .read_model_rows(KEYBOARD_BINDING_KIND)
+            .expect("binding rows")
+            .is_empty()
+    );
     drop(handle);
     system.shutdown().await;
 }

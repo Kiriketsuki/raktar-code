@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use raktar_client::{
     ATTEMPT_TIME_LIMIT, ClientError, ClientErrorKind, ConnectionClient, ConnectionConfig,
-    ConnectionState, ConnectionUpdate, HttpClient, LIVE_DROP_MAX, LIVE_DROP_MIN,
+    ConnectionState, ConnectionUpdate, HttpClient, KeepAliveTiming, LIVE_DROP_MAX, LIVE_DROP_MIN,
     SESSION_START_RETRY_DELAY, Socket,
 };
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
@@ -384,6 +384,7 @@ where
     let config = ConnectionConfig {
         base_url,
         startup_token_source: Box::new(startup_token_source),
+        keep_alive: KeepAliveTiming::default(),
     };
     ConnectionClient::start(config).expect("start client")
 }
@@ -734,7 +735,10 @@ async fn assert_calls(client: &HttpClient, startup_token: &StartupToken) {
         .send_command(&session, "cmd-1", SERVER_SETTINGS_SAVE, payload)
         .await
         .expect("command");
-    assert_eq!(command, json!({"cursor": 1, "display_name": "Work Desk"}));
+    assert_eq!(
+        command,
+        json!({"cursor": 1, "settings": {"display_name": "Work Desk"}})
+    );
     let payload = json!({"display_name": "Other"});
     let repeated = client
         .send_command(&session, "cmd-1", SERVER_SETTINGS_SAVE, payload)
@@ -766,6 +770,7 @@ fn connection_client_fails_without_backoff_on_a_real_authentication_failure() {
     let config = ConnectionConfig {
         base_url,
         startup_token_source: Box::new(|| StartupToken::new("wrong-token")),
+        keep_alive: KeepAliveTiming::default(),
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
     let first = updates.recv_timeout(WAIT).expect("first update");

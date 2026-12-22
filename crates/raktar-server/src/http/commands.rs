@@ -1,9 +1,13 @@
 //! Command operation mapping for the HTTP command route.
 
 use axum::response::Response;
-use raktar_core::Reply;
-use raktar_wire::{ErrorPayload, ErrorTag, SERVER_SETTINGS_SAVE};
-use serde::Deserialize;
+use raktar_core::{KeyboardBindingRule, Reply};
+use raktar_wire::{
+    ErrorPayload, ErrorTag, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, PAYLOAD_FIELD_ACTION,
+    PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION,
+    PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_REPLACED_BINDING,
+    SERVER_SETTINGS_SAVE,
+};
 use serde_json::{Map, Value, json};
 
 use super::respond;
@@ -12,7 +16,17 @@ use crate::command_task::CommandOutcome;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CommandOperation {
-    SetDisplayName { display_name: String },
+    SaveServerSettings {
+        display_name: Option<String>,
+    },
+    SaveKeyboardBinding {
+        binding: KeyboardBindingRule,
+        replaced_binding: Option<KeyboardBindingRule>,
+    },
+    ResetKeyboardBinding {
+        default_binding: KeyboardBindingRule,
+        replaced_binding: KeyboardBindingRule,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,15 +35,11 @@ pub(super) enum CommandParseError {
     InvalidPayload,
 }
 
-#[derive(Deserialize)]
-struct SetDisplayNamePayload {
-    display_name: String,
-}
-
 /// Scope that one command operation requires.
 pub(super) fn required_scope(name: &str) -> Option<&'static str> {
     match name {
         SERVER_SETTINGS_SAVE => Some(SCOPE_SETTINGS_UPDATE),
+        KEYBOARD_BINDING_SAVE | KEYBOARD_BINDING_RESET => Some(SCOPE_SETTINGS_UPDATE),
         _ => None,
     }
 }
@@ -40,17 +50,89 @@ pub(super) fn parse_operation(
     payload: &Value,
 ) -> Result<CommandOperation, CommandParseError> {
     match name {
-        SERVER_SETTINGS_SAVE => parse_set_display_name(payload),
+        SERVER_SETTINGS_SAVE => parse_server_settings_save(payload),
+        KEYBOARD_BINDING_SAVE => parse_keyboard_binding_save(payload),
+        KEYBOARD_BINDING_RESET => parse_keyboard_binding_reset(payload),
         _ => Err(CommandParseError::UnknownOperation),
     }
 }
 
-fn parse_set_display_name(payload: &Value) -> Result<CommandOperation, CommandParseError> {
-    let parsed: SetDisplayNamePayload =
-        serde_json::from_value(payload.clone()).map_err(|_| CommandParseError::InvalidPayload)?;
-    Ok(CommandOperation::SetDisplayName {
-        display_name: parsed.display_name,
+fn parse_server_settings_save(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    let display_name = match object.get(PAYLOAD_FIELD_DISPLAY_NAME) {
+        None => None,
+        Some(Value::String(display_name)) => Some(display_name.clone()),
+        Some(_) => return Err(CommandParseError::InvalidPayload),
+    };
+    Ok(CommandOperation::SaveServerSettings { display_name })
+}
+
+fn parse_keyboard_binding_save(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    let binding_field = object
+        .get(PAYLOAD_FIELD_BINDING)
+        .ok_or(CommandParseError::InvalidPayload)?;
+    let binding = parse_binding_rule(binding_field)?;
+    let replaced_binding = optional_binding_rule(object, PAYLOAD_FIELD_REPLACED_BINDING)?;
+    Ok(CommandOperation::SaveKeyboardBinding {
+        binding,
+        replaced_binding,
     })
+}
+
+fn parse_keyboard_binding_reset(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    let default_field = object
+        .get(PAYLOAD_FIELD_DEFAULT_BINDING)
+        .ok_or(CommandParseError::InvalidPayload)?;
+    let replaced_field = object
+        .get(PAYLOAD_FIELD_REPLACED_BINDING)
+        .ok_or(CommandParseError::InvalidPayload)?;
+    Ok(CommandOperation::ResetKeyboardBinding {
+        default_binding: parse_binding_rule(default_field)?,
+        replaced_binding: parse_binding_rule(replaced_field)?,
+    })
+}
+
+fn payload_object(payload: &Value) -> Result<&Map<String, Value>, CommandParseError> {
+    payload.as_object().ok_or(CommandParseError::InvalidPayload)
+}
+
+fn parse_binding_rule(value: &Value) -> Result<KeyboardBindingRule, CommandParseError> {
+    let object = payload_object(value)?;
+    Ok(KeyboardBindingRule {
+        action: required_string(object, PAYLOAD_FIELD_ACTION)?,
+        chord: required_string(object, PAYLOAD_FIELD_CHORD)?,
+        condition: optional_string(object, PAYLOAD_FIELD_CONDITION)?,
+    })
+}
+
+fn optional_binding_rule(
+    object: &Map<String, Value>,
+    name: &str,
+) -> Result<Option<KeyboardBindingRule>, CommandParseError> {
+    match object.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => parse_binding_rule(value).map(Some),
+    }
+}
+
+fn required_string(object: &Map<String, Value>, name: &str) -> Result<String, CommandParseError> {
+    match object.get(name) {
+        Some(Value::String(text)) => Ok(text.clone()),
+        _ => Err(CommandParseError::InvalidPayload),
+    }
+}
+
+fn optional_string(
+    object: &Map<String, Value>,
+    name: &str,
+) -> Result<Option<String>, CommandParseError> {
+    match object.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(CommandParseError::InvalidPayload),
+    }
 }
 
 /// Build the reply or rejection response for one command outcome.
@@ -61,12 +143,28 @@ pub(super) fn outcome_response(
 ) -> Response {
     match outcome {
         CommandOutcome::Accepted {
-            reply: Reply::DisplayNameSet { display_name },
+            reply: Reply::ServerSettingsSaved { display_name },
             cursor,
         } => respond::reply_response(
             id,
             name,
-            json!({"cursor": cursor, "display_name": display_name}),
+            json!({"cursor": cursor, "settings": {"display_name": display_name}}),
+        ),
+        CommandOutcome::Accepted {
+            reply: Reply::KeyboardBindingSaved { binding },
+            cursor,
+        } => respond::reply_response(
+            id,
+            name,
+            json!({"cursor": cursor, "binding": binding_json(&binding)}),
+        ),
+        CommandOutcome::Accepted {
+            reply: Reply::KeyboardBindingReset { binding },
+            cursor,
+        } => respond::reply_response(
+            id,
+            name,
+            json!({"cursor": cursor, "binding": binding_json(&binding)}),
         ),
         CommandOutcome::Rejected { rejection, .. } => {
             let mut details = Map::new();
@@ -76,6 +174,25 @@ pub(super) fn outcome_response(
             respond::error_response(id, name, payload)
         }
     }
+}
+
+fn binding_json(binding: &KeyboardBindingRule) -> Value {
+    let mut map = Map::new();
+    map.insert(
+        PAYLOAD_FIELD_ACTION.to_string(),
+        Value::String(binding.action.clone()),
+    );
+    map.insert(
+        PAYLOAD_FIELD_CHORD.to_string(),
+        Value::String(binding.chord.clone()),
+    );
+    if let Some(condition) = &binding.condition {
+        map.insert(
+            PAYLOAD_FIELD_CONDITION.to_string(),
+            Value::String(condition.clone()),
+        );
+    }
+    Value::Object(map)
 }
 
 /// Build the conflict response for a command id owned by another target.

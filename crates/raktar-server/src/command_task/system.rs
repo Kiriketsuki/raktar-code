@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
-use raktar_core::DecisionState;
+use raktar_core::{DecisionState, KeyboardBindingRule};
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
 use raktar_store::{EventFilter, Store, StoredEvent, TargetKind};
+use raktar_wire::{KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, SERVER_SETTINGS_SAVE};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -130,6 +131,10 @@ impl CommandSystem {
         self.follow_up_handle.clone()
     }
 
+    pub fn store_handle(&self) -> StoreHandle {
+        self.store_handle.clone()
+    }
+
     pub async fn shutdown(&mut self) {
         if let Some(mut follow_up) = self.follow_up.take() {
             follow_up.shutdown().await;
@@ -193,20 +198,68 @@ fn prepare_follow_up(
 }
 
 impl CommandHandle {
-    pub async fn set_display_name(
+    pub async fn save_server_settings(
         &self,
         command_id: &str,
-        display_name: &str,
+        display_name: Option<&str>,
     ) -> Result<CommandReply, CommandError> {
-        self.submit(CommandRequest {
+        let request = self.environment_request(
+            command_id,
+            SERVER_SETTINGS_SAVE,
+            CommandPayload::SaveServerSettings {
+                display_name: display_name.map(str::to_string),
+            },
+        );
+        self.submit(request).await
+    }
+
+    pub async fn save_keyboard_binding(
+        &self,
+        command_id: &str,
+        binding: KeyboardBindingRule,
+        replaced_binding: Option<KeyboardBindingRule>,
+    ) -> Result<CommandReply, CommandError> {
+        let request = self.environment_request(
+            command_id,
+            KEYBOARD_BINDING_SAVE,
+            CommandPayload::SaveKeyboardBinding {
+                binding,
+                replaced_binding,
+            },
+        );
+        self.submit(request).await
+    }
+
+    pub async fn reset_keyboard_binding(
+        &self,
+        command_id: &str,
+        default_binding: KeyboardBindingRule,
+        replaced_binding: KeyboardBindingRule,
+    ) -> Result<CommandReply, CommandError> {
+        let request = self.environment_request(
+            command_id,
+            KEYBOARD_BINDING_RESET,
+            CommandPayload::ResetKeyboardBinding {
+                default_binding,
+                replaced_binding,
+            },
+        );
+        self.submit(request).await
+    }
+
+    fn environment_request(
+        &self,
+        command_id: &str,
+        command_name: &str,
+        payload: CommandPayload,
+    ) -> CommandRequest {
+        CommandRequest {
             command_id: command_id.to_string(),
+            command_name: command_name.to_string(),
             target_kind: self.environment_target.kind,
             target: self.environment_target.id.clone(),
-            payload: CommandPayload::SetDisplayName {
-                display_name: display_name.to_string(),
-            },
-        })
-        .await
+            payload,
+        }
     }
 
     pub async fn submit(&self, request: CommandRequest) -> Result<CommandReply, CommandError> {

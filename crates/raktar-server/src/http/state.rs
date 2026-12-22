@@ -15,6 +15,7 @@ use crate::timestamp::Clock;
 
 use super::routes;
 use super::session::{SessionHandle, SessionRegistry};
+use super::socket::SocketTiming;
 
 /// Shared state for the HTTP routes of one server process.
 #[derive(Clone)]
@@ -26,6 +27,7 @@ pub struct HttpState {
     pub(super) ready: Arc<AtomicBool>,
     pub(super) sessions: Arc<SessionHandle>,
     pub(super) commands: Arc<StdMutex<Option<CommandHandle>>>,
+    pub(super) socket_timing: SocketTiming,
 }
 
 impl HttpState {
@@ -43,7 +45,21 @@ impl HttpState {
             ready: Arc::new(AtomicBool::new(false)),
             sessions: Arc::new(SessionHandle::new(SessionRegistry::default())),
             commands: Arc::new(StdMutex::new(None)),
+            socket_timing: SocketTiming::default(),
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn with_socket_timing(
+        mut self,
+        keep_alive: std::time::Duration,
+        finish_limit: std::time::Duration,
+    ) -> Self {
+        self.socket_timing = SocketTiming {
+            keep_alive,
+            finish_limit,
+        };
+        self
     }
 
     /// Open the routes once startup and migrations have finished.

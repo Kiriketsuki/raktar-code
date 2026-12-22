@@ -1,8 +1,10 @@
 mod common;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::http::{issue_pass, request, send_command, start_session};
+use common::rig::{Rig, TestClock, token_for_seconds};
 use common::ws::{Handshake, WebSocketClient, WsRead, connect};
 use common::{
     QUIET_WAIT, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, spawn_ready_with_token,
@@ -19,9 +21,9 @@ use serde_json::{Value as JsonValue, json};
 
 const HOST: &str = "127.0.0.1";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
-const SLOW_SUBSCRIPTIONS: usize = 64;
-const SLOW_COMMANDS: usize = 200;
-const SLOW_ID_PADDING: usize = 48;
+const BASE_SECONDS: i64 = 1_798_761_600;
+const BIG_SUBSCRIPTION_ID_BYTES: usize = 4_500_000;
+const SLOW_COMMANDS: usize = 20;
 const TEXT_OPCODE: u8 = 0x1;
 
 fn spawn_test_server(home: &TempHome) -> (common::ServerProcess, u16, String) {
@@ -441,79 +443,112 @@ fn a2_malformed_wrong_version_and_large_socket_frames_close_the_socket() {
     let _ = process.finish();
 }
 
-fn subscribe_many(client: &mut WebSocketClient, count: usize) -> Vec<String> {
-    let mut ids = Vec::with_capacity(count);
-    for index in 0..count {
-        let id = format!("slow-{index:02}-{}", "x".repeat(SLOW_ID_PADDING));
-        send_catalog_subscribe(client, &id, json!({}));
-        let snapshot = expect_frame(client, FRAME_TIMEOUT);
-        assert_catalog_snapshot(&snapshot, &id, 0);
-        ids.push(id);
-    }
-    ids
+fn send_big_and_small_subscriptions(client: &mut WebSocketClient) -> String {
+    let big_id = format!("big-{}", "x".repeat(BIG_SUBSCRIPTION_ID_BYTES));
+    send_catalog_subscribe(client, &big_id, json!({}));
+    send_catalog_subscribe(client, "small", json!({}));
+    big_id
 }
 
-fn read_until_error(client: &mut WebSocketClient, timeout: Duration) -> Envelope {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero(), "timed out waiting for stream error");
-        match client.recv(remaining) {
-            WsRead::Frame(envelope) if envelope.kind == EnvelopeKind::Error => return envelope,
-            WsRead::Frame(_) => {}
-            WsRead::Closed => panic!("socket closed before the stream error"),
-            WsRead::Timeout => panic!("timed out waiting for stream error"),
-        }
-    }
-}
-
-fn read_until_snapshot(client: &mut WebSocketClient, id: &str, timeout: Duration) -> Envelope {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero(), "timed out waiting for snapshot {id}");
-        match client.recv(remaining) {
-            WsRead::Frame(envelope)
-                if envelope.kind == EnvelopeKind::Snapshot
-                    && envelope.id.as_deref() == Some(id) =>
-            {
-                return envelope;
-            }
-            WsRead::Frame(_) => {}
-            WsRead::Closed => panic!("socket closed while waiting for snapshot {id}"),
-            WsRead::Timeout => panic!("timed out waiting for snapshot {id}"),
-        }
-    }
-}
-
-#[test]
-fn a2_slow_subscription_fails_resumable_and_keeps_the_socket_open() {
-    let home = TempHome::new("socket-a2-slow");
-    let (process, port, startup_token) = spawn_test_server(&home);
-    let session = start_token(port, &startup_token);
-    let pass = pass_for(port, &session);
-    let mut client = open_socket(port, &pass);
-    let ids = subscribe_many(&mut client, SLOW_SUBSCRIPTIONS);
+fn run_slow_commands(port: u16, session: &str) -> u64 {
     for index in 0..SLOW_COMMANDS {
         let command_id = format!("slow-cmd-{index}");
         let name = format!("Slow {index}");
         assert_eq!(
-            set_display_name(port, &session, &command_id, &name),
+            set_display_name(port, session, &command_id, &name),
             u64::try_from(index + 1).expect("cursor")
         );
     }
-    let error = read_until_error(&mut client, WAIT_TIMEOUT);
+    u64::try_from(SLOW_COMMANDS).expect("cursor")
+}
+
+struct SlowOutcome {
+    big_id: String,
+    big_error: Option<Envelope>,
+    small_cursors: Vec<u64>,
+    big_cursors: Vec<u64>,
+}
+
+fn record_slow_frame(outcome: &mut SlowOutcome, frame: Envelope) {
+    let cursor = frame.payload["cursor"].as_u64();
+    if frame.id.as_deref() == Some(outcome.big_id.as_str()) {
+        match frame.kind {
+            EnvelopeKind::Error => outcome.big_error = Some(frame),
+            EnvelopeKind::Update => outcome.big_cursors.extend(cursor),
+            _ => {}
+        }
+    } else if frame.id.as_deref() == Some("small") {
+        outcome.small_cursors.extend(cursor);
+    }
+}
+
+fn read_slow_outcome(client: &mut WebSocketClient, big_id: &str, target: u64) -> SlowOutcome {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    let mut outcome = SlowOutcome {
+        big_id: big_id.to_string(),
+        big_error: None,
+        small_cursors: Vec::new(),
+        big_cursors: Vec::new(),
+    };
+    while outcome.big_error.is_none() || outcome.small_cursors.last().copied() != Some(target) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for slow outcome");
+        let frame = match client.recv(remaining) {
+            WsRead::Frame(frame) => frame,
+            WsRead::Closed => panic!("socket closed before the slow subscription outcome"),
+            WsRead::Timeout => panic!("timed out waiting for slow subscription outcome"),
+        };
+        record_slow_frame(&mut outcome, frame);
+    }
+    outcome
+}
+
+fn expect_small_frame(client: &mut WebSocketClient, id: &str) -> Envelope {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for small frame");
+        match client.recv(remaining) {
+            WsRead::Frame(envelope) if envelope.id.as_deref() == Some(id) => return envelope,
+            WsRead::Frame(_) => {}
+            WsRead::Closed => panic!("socket closed before small frame"),
+            WsRead::Timeout => panic!("timed out waiting for small frame"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a2_b7_e16_byte_limit_fails_one_subscription_and_keeps_a_healthy_second() {
+    let home = TempHome::new("socket-b7-bytes");
+    let clock = TestClock::new(BASE_SECONDS);
+    let rig = Rig::spawn_in(home, Arc::clone(&clock)).await.ready().await;
+    let startup_token = token_for_seconds(BASE_SECONDS);
+    let response = start_session(rig.port, &startup_token);
+    assert_eq!(response.status, 200);
+    let session = response.json()["payload"]["session_token"]
+        .as_str()
+        .expect("session token")
+        .to_string();
+    let pass = pass_for(rig.port, &session);
+    let mut client = open_socket(rig.port, &pass);
+    let big_id = send_big_and_small_subscriptions(&mut client);
+    let target = run_slow_commands(rig.port, &session);
+    let outcome = read_slow_outcome(&mut client, &big_id, target);
+
+    let error = outcome.big_error.as_ref().expect("big subscription error");
     assert_eq!(error.kind, EnvelopeKind::Error);
     assert_eq!(error.name, "catalog");
     assert_eq!(error.payload["tag"], "internal-error");
     assert_eq!(error.payload["retryable"], true);
-    let failed_id = error.id.expect("failed subscription id");
-    assert!(ids.contains(&failed_id));
-    let latest = u64::try_from(SLOW_COMMANDS).expect("latest cursor");
-    send_catalog_subscribe(&mut client, "fresh-after-slow", json!({}));
-    let snapshot = read_until_snapshot(&mut client, "fresh-after-slow", WAIT_TIMEOUT);
-    assert_catalog_snapshot(&snapshot, "fresh-after-slow", latest);
-    let _ = process.finish();
+    assert!(outcome.big_cursors.iter().all(|&cursor| cursor < target));
+    assert_eq!(outcome.small_cursors, (0..=target).collect::<Vec<u64>>());
+
+    let next = set_display_name(rig.port, &session, "slow-cmd-extra", "Slow Extra");
+    assert_eq!(next, target + 1);
+    let update = expect_small_frame(&mut client, "small");
+    assert_eq!(update.kind, EnvelopeKind::Update);
+    assert_eq!(update.payload["cursor"], next);
+    rig.shutdown().await;
 }
 
 fn get_history(port: u16, session: Option<&str>, query: Option<&str>) -> common::http::Response {

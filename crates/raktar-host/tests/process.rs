@@ -2,8 +2,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use raktar_host::{
-    EnvironmentVariable, HostCall, HostConfig, HostErrorTag, HostEvent, HostEvents, HostHandle,
-    HostReply, OutputStream, ProcessId, StartProcess, resolve_executable, spawn_host,
+    DEFAULT_STOP_GRACE_MS, EnvironmentVariable, HostCall, HostConfig, HostErrorTag, HostEvent,
+    HostEvents, HostHandle, HostReply, OutputStream, ProcessId, StartProcess, resolve_executable,
+    spawn_host,
 };
 use tokio::time::timeout;
 
@@ -276,7 +277,14 @@ async fn process_wait_times_out_and_stop_ends_process() {
     };
     assert_eq!(error.tag(), HostErrorTag::ProcessWaitTimeout);
     assert_eq!(error.tag().as_str(), "process-wait-timeout");
-    let reply = call(&host.handle, HostCall::StopProcess { process_id }).await;
+    let reply = call(
+        &host.handle,
+        HostCall::StopProcess {
+            process_id,
+            grace_ms: DEFAULT_STOP_GRACE_MS,
+        },
+    )
+    .await;
     assert_eq!(reply, HostReply::ProcessStopped);
     let reply = call(&host.handle, HostCall::WaitForExit { process_id }).await;
     assert!(
@@ -324,6 +332,7 @@ async fn process_input_queue_full_does_not_block_other_processes() {
         OTHER_PROCESS_TIMEOUT,
         host.handle.call(HostCall::StopProcess {
             process_id: blocked,
+            grace_ms: DEFAULT_STOP_GRACE_MS,
         }),
     )
     .await
@@ -356,7 +365,10 @@ async fn a1_exit_report_waits_bounded_for_descendant_pipes() {
     assert_eq!(exit, Some(Some(0)));
     let stop = timeout(
         OTHER_PROCESS_TIMEOUT,
-        host.handle.call(HostCall::StopProcess { process_id }),
+        host.handle.call(HostCall::StopProcess {
+            process_id,
+            grace_ms: DEFAULT_STOP_GRACE_MS,
+        }),
     )
     .await
     .expect("stop call gets a reply");
@@ -378,7 +390,10 @@ async fn a1_stop_with_descendant_gets_reply_and_exit_event() {
     wait_for_output(&mut host.events, process_id, "ready").await;
     let reply = timeout(
         DESCENDANT_WAIT_BOUND,
-        host.handle.call(HostCall::StopProcess { process_id }),
+        host.handle.call(HostCall::StopProcess {
+            process_id,
+            grace_ms: DEFAULT_STOP_GRACE_MS,
+        }),
     )
     .await
     .expect("stop answers within the bound");

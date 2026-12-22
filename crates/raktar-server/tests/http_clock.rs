@@ -13,7 +13,10 @@ use raktar_server::runtime::RuntimeState;
 use raktar_server::state_home;
 use raktar_server::timestamp::{Clock, ClockError, ServerTime};
 use raktar_store::Store;
-use raktar_wire::{ENVIRONMENT_CARD_REQUEST, SERVER_SETTINGS_SAVE, SESSION_START};
+use raktar_wire::{
+    ENVIRONMENT_CARD_REQUEST, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, SERVER_SETTINGS_SAVE,
+    SESSION_START,
+};
 use serde_json::json;
 
 const HOST: &str = "127.0.0.1";
@@ -313,6 +316,37 @@ async fn e5_missing_scope_gets_scope_denied_and_changes_no_state() {
     assert_eq!(
         after["payload"]["display_name"],
         before["payload"]["display_name"]
+    );
+    let binding_save = send_command(
+        rig.port,
+        "narrowed-token",
+        "cmd-denied-binding-save",
+        KEYBOARD_BINDING_SAVE,
+        json!({"binding": {"action": "new_thread", "chord": "primary+m"}}),
+    );
+    assert_eq!(binding_save.status, 403);
+    let envelope = binding_save.json();
+    assert_eq!(envelope["payload"]["tag"], "scope-denied");
+    assert_eq!(
+        envelope["payload"]["details"]["required_scope"],
+        "settings-update"
+    );
+    let binding_reset = send_command(
+        rig.port,
+        "narrowed-token",
+        "cmd-denied-binding-reset",
+        KEYBOARD_BINDING_RESET,
+        json!({
+            "default_binding": {"action": "new_thread", "chord": "primary+n"},
+            "replaced_binding": {"action": "new_thread", "chord": "primary+m"},
+        }),
+    );
+    assert_eq!(binding_reset.status, 403);
+    let envelope = binding_reset.json();
+    assert_eq!(envelope["payload"]["tag"], "scope-denied");
+    assert_eq!(
+        envelope["payload"]["details"]["required_scope"],
+        "settings-update"
     );
     rig.shutdown().await;
 }

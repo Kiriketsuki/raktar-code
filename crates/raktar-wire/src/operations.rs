@@ -48,6 +48,20 @@ pub const SERVER_SETTINGS_SAVE: &str = "server-settings-save";
 pub const KEYBOARD_BINDING_SAVE: &str = "keyboard-binding-save";
 /// Wire operation name for the keyboard binding reset message in spec 15.
 pub const KEYBOARD_BINDING_RESET: &str = "keyboard-binding-reset";
+/// Payload field name for the display name in server settings save in spec 15.
+pub const PAYLOAD_FIELD_DISPLAY_NAME: &str = "display_name";
+/// Payload field name for the new binding in keyboard binding save in spec 15.
+pub const PAYLOAD_FIELD_BINDING: &str = "binding";
+/// Payload field name for the replaced binding in keyboard binding messages in spec 15.
+pub const PAYLOAD_FIELD_REPLACED_BINDING: &str = "replaced_binding";
+/// Payload field name for the default binding in keyboard binding reset in spec 15.
+pub const PAYLOAD_FIELD_DEFAULT_BINDING: &str = "default_binding";
+/// Payload field name for the action of a keyboard binding rule in spec 15.
+pub const PAYLOAD_FIELD_ACTION: &str = "action";
+/// Payload field name for the chord of a keyboard binding rule in spec 15.
+pub const PAYLOAD_FIELD_CHORD: &str = "chord";
+/// Payload field name for the optional condition of a keyboard binding rule in spec 15.
+pub const PAYLOAD_FIELD_CONDITION: &str = "condition";
 /// Wire operation name for the file content read message in spec 16.
 pub const FILE_CONTENT_READ: &str = "file-content-read";
 /// Wire operation name for the repository state read message in spec 19.

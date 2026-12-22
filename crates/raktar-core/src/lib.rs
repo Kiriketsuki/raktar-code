@@ -17,14 +17,24 @@
 //! The crate depends only on `raktar-messages`.
 
 mod action_queue;
+mod keyboard;
 mod model_list;
 mod provider;
+mod server_settings;
+pub mod text;
 
 pub use action_queue::{
     ActionQueue, ActionQueueError, MAX_ACTION_ATTEMPTS, PROCESS_ENDED_REASON, QueueKinds,
     QueuedAction, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, STEER_ACTION_KIND, STOP_ACTION_KIND,
     cancel_action, claim, enqueue, fail_unknown_kind, next_eligible_action, record_failure,
     record_success, retry_delay_ms, startup_recovery, stop_exception,
+};
+pub use keyboard::{
+    BindingPlatform, KEYBOARD_BINDING_KIND, KEYBOARD_BINDING_RESET_EVENT,
+    KEYBOARD_BINDING_SAVED_EVENT, KeyboardBindingRule, NEW_THREAD_ACTION,
+    NEW_THREAD_DEFAULT_CONDITION, NEW_THREAD_PRIMARY_CHORD, NEW_THREAD_SECONDARY_CHORD,
+    ResetKeyboardBinding, SaveKeyboardBinding, SavedKeyboardBinding, binding_conflicts,
+    decode_saved_keyboard_binding, default_new_thread_bindings,
 };
 pub use model_list::{
     AgentModel, AgentModelOptions, AgentModels, DEFAULT_MODEL_ID, MODEL_ID_MAX_CHARS,
@@ -39,37 +49,29 @@ pub use provider::{
     ProviderCheckResult, ProviderDecision, RecordProviderCheck, check_cache_lifetime_ms,
     record_provider_check,
 };
-
-use raktar_messages::{
-    Event, FromValue, MessageError, ProviderRecord, ReadModelChange, VALUE_VERSION, Value,
-    from_text, record_field, write,
+pub use server_settings::{
+    DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
+    SaveServerSettings,
 };
+pub use text::{trim_white_space, utf16_length};
 
-pub const DISPLAY_NAME_SET_EVENT: &str = "environment.display_name_set";
-pub const ENVIRONMENT_SETTING_KIND: &str = "environment_setting";
-pub const DISPLAY_NAME_KEY: &str = "display_name";
-pub const DISPLAY_NAME_LIMIT: usize = 64;
+use raktar_messages::{Event, MessageError, ProviderRecord, ReadModelChange, from_text};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreError {
     DisplayNameTooLong { units: usize, limit: usize },
+    KeyboardBindingActionEmpty,
+    KeyboardBindingChordEmpty,
     StreamPositionOverflow,
     UnknownEventType(String),
     Message(MessageError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SetDisplayName {
-    pub command_id: String,
-    pub event_id: String,
-    pub stream: String,
-    pub occurred_at: String,
-    pub display_name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    SetDisplayName(SetDisplayName),
+    SaveServerSettings(SaveServerSettings),
+    SaveKeyboardBinding(SaveKeyboardBinding),
+    ResetKeyboardBinding(ResetKeyboardBinding),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,12 +83,15 @@ pub struct Decision {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
-    DisplayNameSet { display_name: String },
+    ServerSettingsSaved { display_name: String },
+    KeyboardBindingSaved { binding: KeyboardBindingRule },
+    KeyboardBindingReset { binding: KeyboardBindingRule },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DecisionState {
     display_name: Option<String>,
+    keyboard_bindings: Vec<SavedKeyboardBinding>,
     environment_stream_position: u64,
     provider_records: Vec<(String, ProviderRecord)>,
 }
@@ -94,6 +99,10 @@ pub struct DecisionState {
 impl DecisionState {
     pub fn display_name(&self) -> Option<&str> {
         self.display_name.as_deref()
+    }
+
+    pub fn saved_keyboard_bindings(&self) -> &[SavedKeyboardBinding] {
+        &self.keyboard_bindings
     }
 
     pub fn environment_stream_position(&self) -> u64 {
@@ -135,62 +144,28 @@ impl DecisionState {
 
 pub fn decide(state: &DecisionState, command: &Command) -> Result<Decision, CoreError> {
     match command {
-        Command::SetDisplayName(command) => decide_set_display_name(state, command),
+        Command::SaveServerSettings(command) => {
+            server_settings::decide_save_server_settings(state, command)
+        }
+        Command::SaveKeyboardBinding(command) => {
+            keyboard::decide_save_keyboard_binding(state, command)
+        }
+        Command::ResetKeyboardBinding(command) => {
+            keyboard::decide_reset_keyboard_binding(state, command)
+        }
     }
-}
-
-fn decide_set_display_name(
-    state: &DecisionState,
-    command: &SetDisplayName,
-) -> Result<Decision, CoreError> {
-    let display_name = normalize_display_name(&command.display_name)?;
-    let stream_position = state
-        .environment_stream_position
-        .checked_add(1)
-        .ok_or(CoreError::StreamPositionOverflow)?;
-    let payload = display_name_record(&display_name);
-    let event = Event {
-        event_sequence: 0,
-        event_id: command.event_id.clone(),
-        command_id: Some(command.command_id.clone()),
-        stream: command.stream.clone(),
-        stream_position,
-        event_type: DISPLAY_NAME_SET_EVENT.to_string(),
-        occurred_at: command.occurred_at.clone(),
-        run_id: None,
-        turn_step_id: None,
-        payload: payload.clone(),
-    };
-    let record_text = write(&payload, VALUE_VERSION)
-        .map_err(|error| CoreError::Message(MessageError::Write(error)))?;
-    let read_model_changes = vec![ReadModelChange::Put {
-        kind: ENVIRONMENT_SETTING_KIND.to_string(),
-        key: DISPLAY_NAME_KEY.to_string(),
-        record_text,
-    }];
-    Ok(Decision {
-        events: vec![event],
-        read_model_changes,
-        reply: Reply::DisplayNameSet { display_name },
-    })
 }
 
 pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreError> {
     match event.event_type.as_str() {
-        DISPLAY_NAME_SET_EVENT => apply_display_name_set(state, event),
+        DISPLAY_NAME_SET_EVENT => server_settings::apply_display_name_set(state, event),
+        KEYBOARD_BINDING_SAVED_EVENT => keyboard::apply_keyboard_binding_saved(state, event),
+        KEYBOARD_BINDING_RESET_EVENT => keyboard::apply_keyboard_binding_reset(state, event),
         provider::PROVIDER_RECORD_CHANGED_EVENT => {
             provider::apply_provider_record_changed(state, event)
         }
         _ => Err(CoreError::UnknownEventType(event.event_type.clone())),
     }
-}
-
-fn apply_display_name_set(state: DecisionState, event: &Event) -> Result<DecisionState, CoreError> {
-    let display_name = normalize_display_name(&payload_display_name(&event.payload)?)?;
-    let mut next_state = state;
-    next_state.display_name = Some(display_name);
-    next_state.environment_stream_position = event.stream_position;
-    Ok(next_state)
 }
 
 pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
@@ -200,30 +175,4 @@ pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
         state = apply(state, &event)?;
     }
     Ok(state)
-}
-
-fn normalize_display_name(display_name: &str) -> Result<String, CoreError> {
-    let trimmed = display_name.trim();
-    let units = trimmed.encode_utf16().count();
-    if units > DISPLAY_NAME_LIMIT {
-        return Err(CoreError::DisplayNameTooLong {
-            units,
-            limit: DISPLAY_NAME_LIMIT,
-        });
-    }
-    Ok(trimmed.to_string())
-}
-
-fn display_name_record(display_name: &str) -> Value {
-    Value::Record(vec![(
-        "display_name".to_string(),
-        Value::Text(display_name.to_string()),
-    )])
-}
-
-fn payload_display_name(payload: &Value) -> Result<String, CoreError> {
-    let field = record_field(payload, "display_name")
-        .map_err(|error| CoreError::Message(MessageError::Value(error)))?;
-    String::from_value(field.clone())
-        .map_err(|error| CoreError::Message(MessageError::Value(error)))
 }

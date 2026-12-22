@@ -13,6 +13,7 @@
 mod error;
 mod messages;
 mod process;
+mod process_tree;
 mod resolve;
 mod task;
 
@@ -23,6 +24,6 @@ pub use messages::{
 pub use resolve::{resolve_executable, trim_outer_white_space};
 pub use task::{
     DEFAULT_CALL_CAPACITY, DEFAULT_EVENT_CAPACITY, DEFAULT_INPUT_CAPACITY,
-    DEFAULT_OUTPUT_CHUNK_BYTES, DEFAULT_WAIT_TIMEOUT_MS, HostConfig, HostEvents, HostHandle,
-    HostTask, spawn_host,
+    DEFAULT_OUTPUT_CHUNK_BYTES, DEFAULT_STOP_GRACE_MS, DEFAULT_WAIT_TIMEOUT_MS, HostConfig,
+    HostEvents, HostHandle, HostTask, spawn_host,
 };

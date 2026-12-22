@@ -36,6 +36,20 @@ pub enum WsRead {
     Timeout,
 }
 
+#[derive(Debug)]
+pub enum WsControl {
+    Ping(Vec<u8>),
+    Pong(Vec<u8>),
+}
+
+#[derive(Debug)]
+pub enum WsReadRaw {
+    Frame(Envelope),
+    Control(WsControl),
+    Closed,
+    Timeout,
+}
+
 pub struct WebSocketClient {
     stream: TcpStream,
     pending: Vec<u8>,
@@ -155,19 +169,35 @@ impl WebSocketClient {
         self.send_frame(OPCODE_TEXT, text.as_bytes());
     }
 
+    pub fn send_ping(&mut self, payload: &[u8]) {
+        self.send_frame(OPCODE_PING, payload);
+    }
+
+    pub fn send_pong(&mut self, payload: &[u8]) {
+        self.send_frame(OPCODE_PONG, payload);
+    }
+
     pub fn send_frame(&mut self, opcode: u8, payload: &[u8]) {
-        let mut frame = Vec::with_capacity(payload.len() + 14);
-        frame.push(FIN_BIT | (opcode & 0x0f));
-        write_length(&mut frame, payload.len());
-        frame.extend_from_slice(&MASK);
-        for (index, byte) in payload.iter().enumerate() {
-            let mask = MASK[index % MASK.len()];
-            frame.push(byte ^ mask);
-        }
+        let frame = build_frame(opcode, payload);
         self.stream.write_all(&frame).expect("write frame");
     }
 
+    pub fn try_clone_stream(&self) -> TcpStream {
+        self.stream.try_clone().expect("clone socket stream")
+    }
+
     pub fn recv(&mut self, timeout: Duration) -> WsRead {
+        loop {
+            match self.recv_raw(timeout) {
+                WsReadRaw::Frame(envelope) => return WsRead::Frame(envelope),
+                WsReadRaw::Control(_) => {}
+                WsReadRaw::Closed => return WsRead::Closed,
+                WsReadRaw::Timeout => return WsRead::Timeout,
+            }
+        }
+    }
+
+    pub fn recv_raw(&mut self, timeout: Duration) -> WsReadRaw {
         self.stream
             .set_read_timeout(Some(timeout))
             .expect("socket read timeout");
@@ -175,29 +205,31 @@ impl WebSocketClient {
             let mut first = [0_u8; 2];
             match self.read_exact(&mut first) {
                 Ok(()) => {}
-                Err(ReadOutcome::Timeout) => return WsRead::Timeout,
-                Err(ReadOutcome::Closed) => return WsRead::Closed,
+                Err(ReadOutcome::Timeout) => return WsReadRaw::Timeout,
+                Err(ReadOutcome::Closed) => return WsReadRaw::Closed,
             }
             let opcode = first[0] & 0x0f;
             let masked = first[1] & MASK_BIT != 0;
             let length = match self.read_length(first[1] & 0x7f) {
                 Ok(length) => length,
-                Err(outcome) => return closed_or_timeout(outcome),
+                Err(outcome) => return raw_closed_or_timeout(outcome),
             };
             let payload = match self.read_payload(length, masked) {
                 Ok(payload) => payload,
-                Err(outcome) => return closed_or_timeout(outcome),
+                Err(outcome) => return raw_closed_or_timeout(outcome),
             };
             match opcode {
                 OPCODE_TEXT => {
                     let envelope = decode_socket(&payload).expect("server frame decodes");
-                    return WsRead::Frame(envelope);
+                    return WsReadRaw::Frame(envelope);
                 }
                 OPCODE_CLOSE => {
                     self.close_frame_seen = true;
-                    return WsRead::Closed;
+                    return WsReadRaw::Closed;
                 }
-                OPCODE_PING | OPCODE_PONG | OPCODE_CONTINUATION => {}
+                OPCODE_PING => return WsReadRaw::Control(WsControl::Ping(payload)),
+                OPCODE_PONG => return WsReadRaw::Control(WsControl::Pong(payload)),
+                OPCODE_CONTINUATION => {}
                 OPCODE_BINARY => panic!("unexpected binary server frame"),
                 _ => panic!("unexpected server frame opcode {opcode}"),
             }
@@ -289,9 +321,26 @@ fn write_length(frame: &mut Vec<u8>, length: usize) {
     }
 }
 
-fn closed_or_timeout(outcome: ReadOutcome) -> WsRead {
+fn build_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(payload.len() + 14);
+    frame.push(FIN_BIT | (opcode & 0x0f));
+    write_length(&mut frame, payload.len());
+    frame.extend_from_slice(&MASK);
+    for (index, byte) in payload.iter().enumerate() {
+        let mask = MASK[index % MASK.len()];
+        frame.push(byte ^ mask);
+    }
+    frame
+}
+
+pub fn write_ping_frame(stream: &mut TcpStream, payload: &[u8]) -> std::io::Result<()> {
+    let frame = build_frame(OPCODE_PING, payload);
+    stream.write_all(&frame)
+}
+
+fn raw_closed_or_timeout(outcome: ReadOutcome) -> WsReadRaw {
     match outcome {
-        ReadOutcome::Timeout => WsRead::Timeout,
-        ReadOutcome::Closed => WsRead::Closed,
+        ReadOutcome::Timeout => WsReadRaw::Timeout,
+        ReadOutcome::Closed => WsReadRaw::Closed,
     }
 }

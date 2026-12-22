@@ -1,4 +1,4 @@
-use raktar_core::{CoreError, Reply};
+use raktar_core::{CoreError, KeyboardBindingRule, Reply};
 use raktar_messages::{Event, MessageError};
 use raktar_store::{StoreError, TargetKind};
 
@@ -8,12 +8,23 @@ use crate::follow_up_task::FollowUpTaskError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandPayload {
-    SetDisplayName { display_name: String },
+    SaveServerSettings {
+        display_name: Option<String>,
+    },
+    SaveKeyboardBinding {
+        binding: KeyboardBindingRule,
+        replaced_binding: Option<KeyboardBindingRule>,
+    },
+    ResetKeyboardBinding {
+        default_binding: KeyboardBindingRule,
+        replaced_binding: KeyboardBindingRule,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandRequest {
     pub command_id: String,
+    pub command_name: String,
     pub target_kind: TargetKind,
     pub target: String,
     pub payload: CommandPayload,
@@ -75,6 +86,7 @@ pub enum CommandError {
     Encode(MessageError),
     Decode(MessageError),
     MissingStoredReply,
+    UnknownStoredReply,
     Store(StoreTaskError),
     NumberRange,
     TaskClosed,
@@ -88,6 +100,7 @@ impl CommandError {
             Self::Encode(_) => "message-encode-failed",
             Self::Decode(_) => "message-decode-failed",
             Self::MissingStoredReply => "stored-reply-missing",
+            Self::UnknownStoredReply => "unknown-stored-reply",
             Self::Store(error) => error.tag(),
             Self::NumberRange => "value-out-of-range",
             Self::TaskClosed => "command-task-closed",
@@ -101,6 +114,7 @@ impl CommandError {
             Self::Encode(_) => "could not encode a core message",
             Self::Decode(_) => "could not decode a stored core message",
             Self::MissingStoredReply => "stored command reply is missing",
+            Self::UnknownStoredReply => "stored command reply is not a known variant",
             Self::Store(error) => error.message(),
             Self::NumberRange => "a numeric value is out of range",
             Self::TaskClosed => "command task is closed",
@@ -163,6 +177,8 @@ impl CommandTaskError {
         match self {
             Self::StateApply { error, .. } => match error {
                 CoreError::DisplayNameTooLong { .. } => "display-name-too-long",
+                CoreError::KeyboardBindingActionEmpty => "keyboard-binding-action-empty",
+                CoreError::KeyboardBindingChordEmpty => "keyboard-binding-chord-empty",
                 CoreError::StreamPositionOverflow => "stream-position-overflow",
                 CoreError::UnknownEventType(_) => "unknown-event-type",
                 CoreError::Message(_) => "message-error",

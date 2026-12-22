@@ -1,5 +1,6 @@
 mod commit;
 mod live;
+mod project_create;
 mod provider;
 mod system;
 mod task_loop;
@@ -16,8 +17,10 @@ pub const LIVE_SUBSCRIBER_CAPACITY: usize = 256;
 
 const ENVIRONMENT_TARGET_KIND: raktar_store::TargetKind = raktar_store::TargetKind::Project;
 pub(crate) const ENVIRONMENT_STREAM_PREFIX: &str = "environment:";
+pub(crate) const PROJECT_STREAM_PREFIX: &str = "project:";
 const DISPLAY_NAME_FIELD: &str = "display_name";
 const SERVER_SETTINGS_SAVED_REPLY_TAG: &str = "server_settings_saved";
+const PROJECT_CREATED_REPLY_TAG: &str = "project_created";
 const BINDING_RULE_SAVED_REPLY_TAG: &str = "binding_rule_saved";
 const BINDING_RULE_RESET_REPLY_TAG: &str = "binding_rule_reset";
 const BINDING_RULE_FIELD_ACTION: &str = "action";

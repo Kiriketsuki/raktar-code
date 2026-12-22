@@ -15,14 +15,15 @@ use super::{
     BINDING_RULE_INVALID_MESSAGE, BINDING_RULE_INVALID_TAG, BINDING_RULE_PROBLEMS_FIELD,
     BINDING_RULE_RESET_REPLY_TAG, BINDING_RULE_SAVED_REPLY_TAG, CORE_REJECTION_TAG,
     DEFAULT_REJECTION_MESSAGE, DEFAULT_REJECTION_TAG, DISPLAY_NAME_FIELD,
-    DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG, SERVER_SETTINGS_SAVED_REPLY_TAG,
-    SETTINGS_FILE_REJECTED_MESSAGE, SETTINGS_FILE_REJECTED_TAG,
+    DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG, PROJECT_CREATED_REPLY_TAG,
+    SERVER_SETTINGS_SAVED_REPLY_TAG, SETTINGS_FILE_REJECTED_MESSAGE, SETTINGS_FILE_REJECTED_TAG,
 };
 use raktar_core::binding_rules::{BindingProblem, BindingRule, BindingRuleError};
 use raktar_core::{CoreError, Decision, DecisionState, Reply, apply};
 use raktar_messages::{
-    ErrorKind, Event, FromValue, MessageError, ReadModelChange as MessageReadModelChange,
-    VALUE_VERSION, Value, read, record_field, to_text, write,
+    ErrorKind, Event, FromValue, MessageError, ProjectRecord,
+    ReadModelChange as MessageReadModelChange, ToValue, VALUE_VERSION, Value, read, record_field,
+    to_text, write,
 };
 #[cfg(feature = "test-support")]
 use raktar_store::TargetKind;
@@ -330,6 +331,10 @@ fn encode_reply(reply: &Reply) -> Result<String, CommandError> {
             tag: BINDING_RULE_RESET_REPLY_TAG.to_string(),
             value: Box::new(encode_binding_lists(effective, problems)),
         },
+        Reply::ProjectCreated { project } => Value::Variant {
+            tag: PROJECT_CREATED_REPLY_TAG.to_string(),
+            value: Box::new(project.to_value()),
+        },
     };
     write(&value, VALUE_VERSION).map_err(|error| CommandError::Encode(MessageError::Write(error)))
 }
@@ -396,6 +401,7 @@ fn decode_reply(text: &str) -> Result<Reply, CommandError> {
             SERVER_SETTINGS_SAVED_REPLY_TAG => decode_server_settings_reply(value),
             BINDING_RULE_SAVED_REPLY_TAG => decode_binding_reply(value, false),
             BINDING_RULE_RESET_REPLY_TAG => decode_binding_reply(value, true),
+            PROJECT_CREATED_REPLY_TAG => decode_project_reply(value),
             _ => Err(CommandError::UnknownStoredReply),
         },
         _ => Err(CommandError::UnknownStoredReply),
@@ -408,6 +414,12 @@ fn decode_server_settings_reply(payload: &Value) -> Result<Reply, CommandError> 
     let display_name = String::from_value(field.clone())
         .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
     Ok(Reply::ServerSettingsSaved { display_name })
+}
+
+fn decode_project_reply(payload: &Value) -> Result<Reply, CommandError> {
+    let project = ProjectRecord::from_value(payload.clone())
+        .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
+    Ok(Reply::ProjectCreated { project })
 }
 
 fn decode_binding_reply(payload: &Value, is_reset: bool) -> Result<Reply, CommandError> {
@@ -509,11 +521,14 @@ fn log_decision_warnings(decision: &Decision) {
                 );
             }
         }
-        Reply::ServerSettingsSaved { .. } => {}
+        Reply::ServerSettingsSaved { .. } | Reply::ProjectCreated { .. } => {}
     }
 }
 
 pub(super) fn rejection_for_core(error: &CoreError) -> Rejection {
+    if let CoreError::Project(error) = error {
+        return super::project_create::rejection_for_project_error(error);
+    }
     let (tag, message) = match error {
         CoreError::DisplayNameTooLong { .. } => {
             (DISPLAY_NAME_TOO_LONG_TAG, DISPLAY_NAME_TOO_LONG_MESSAGE)
@@ -540,6 +555,9 @@ fn binding_rejection(error: &BindingRuleError) -> (&'static str, &'static str) {
 }
 
 fn rejection_from_stored(tag: &str) -> Rejection {
+    if let Some(rejection) = super::project_create::rejection_from_tag(tag) {
+        return rejection;
+    }
     match tag {
         DISPLAY_NAME_TOO_LONG_TAG => Rejection::new(tag, DISPLAY_NAME_TOO_LONG_MESSAGE),
         SETTINGS_FILE_REJECTED_TAG => Rejection::new(tag, SETTINGS_FILE_REJECTED_MESSAGE),

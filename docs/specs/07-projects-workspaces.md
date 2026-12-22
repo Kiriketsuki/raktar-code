@@ -161,7 +161,7 @@ All fields are visible to the desktop app.
 
 - Project create command. Sender is a client and receiver is the server. Content: command id, project id, title, workspace root and an optional create folder flag with default false. Reply: the Project record or an error. The command needs the `state-operate` scope and follows repeat safety in `03-durable-state.md`.
 - Project read. Sender is a client and receiver is the server through the catalog snapshot and updates of `02-wire-protocol.md`. This area adds no read message.
-- Startup report. Sender is the server and receiver is the desktop app at server startup. Content: the Startup report fields. The report has no reply. Field names belong to Raktar Code.
+- Startup report. Sender is the server and receiver is the desktop app at server startup. Content: the Startup report fields. The report has no reply. Field names belong to Raktar Code. It arrives on the environment profile stream of `02-wire-protocol.md`.
 - Provider record read and update. These messages belong to `06-provider-onboarding.md`. The welcome gate reads provider records and applies provider record updates.
 - Git command line. Sender is the server and receiver is Git. The server runs Git commands to check project folders and read project metadata. Git names its output fields. Public Git docs: https://git-scm.com/docs.
 

@@ -88,11 +88,16 @@ Out of scope for now:
 - Catalog. Projects, threads, unread counts and pins.
 - Catalog stream. Snapshots and ordered catalog updates.
 - Thread update channel. Stream of one thread with snapshot and updates.
+- Environment profile stream. Live stream of the environment profile, the server settings, the keyboard bindings and the provider records of one environment.
 - Connection pass. Short lived pass that opens socket channel.
 - Scope. Named permission for a group of operations.
 - Access session. Authenticated client or environment session.
 - Local desktop session. Access session that the desktop app opens to its local environment.
+- Remote session. Access session that a client opens with an access invitation.
 - Access invitation. Limited grant to connect and open session.
+- Invitation code. One-time secret that a client redeems to open a remote session.
+- Possession key. Key pair that a client makes and keeps on its device. A session binds to its public part.
+- Proof token. Short signed token that proves that the client holds its possession key.
 - Command. Client request that changes server state.
 - Repeat-safe command record. Stored outcome of one command id for safe retry.
 - Event. One committed state change in the event log.

@@ -122,116 +122,118 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 ### Reachable addresses
 
 - B41. The desktop app shows the reachable addresses of the local environment on the access page. It offers them as base addresses of an invitation link. This list is separate from the reported network addresses. The server does not send it.
-- B42. In Network mode the list holds the loopback address, one local network address and each tailnet IPv4 address of the machine, in this order. Each one is an HTTP address with the server port.
-- B43. The local network address is a usable network address of `01-environment-runtime.md`. It is not an address on the tailnet and not in `100.64.0.0/10`. The app takes the first one in the order of the operating system. That interface is no tunnel, container, virtual machine or bridge interface. When there is none, it takes the first one on a bridge interface. Otherwise it takes the first one on any other interface.
-- B44. In Loopback mode the list is empty.
+- B42. In Network mode the list holds the loopback address, one local network address when one exists. It also holds each tailnet IPv4 address of the machine, in this order. Each one is an HTTP address with the server port.
+- B43. The local network address is a usable network address of `01-environment-runtime.md`. It is not an address on the tailnet and not in `100.64.0.0/10`. The app looks for it in three steps. Each step takes the first address in the interface order and the address order of the operating system.
+- B44. Step one looks at the interfaces that are no virtual interface and whose name does not start with `br-`. When it finds none, step two looks at all interfaces that are no virtual interface. When it finds none, step three looks at every interface.
+- B45. The app knows a virtual interface by the start of its name. The names are `bridge` and a digit, `utun`, `ipsec`, `ppp`, `tun`, `tap`, `wg`, `docker`, `veth`, `virbr`, `vmnet`, `vboxnet`, `VirtualBox` or `VMware`. A name of `br-` and 12 lowercase hexadecimal digits is also a virtual interface.
+- B46. In Loopback mode the list is empty.
 
 ### Access invitations
 
-- B45. A caller with `sessions-manage` creates an access invitation through Access invitation create of `02-wire-protocol.md`. It needs no `sessions-read` scope.
-- B46. The caller may put only scopes it holds into the invitation.
-- B47. The caller may give the invitation an optional label.
-- B48. The standard grant holds `state-read`, `state-operate`, `settings-update`, `providers-configure`, `files-read`, `sessions-read` and `sessions-manage`.
-- B49. When the create call omits `scopes`, the invitation gets the standard grant.
-- B50. The app offers two presets for the scopes of a new invitation: read only and standard.
-- B51. The read only preset selects `state-read` and `files-read` when the caller holds them.
-- B52. The standard preset selects every scope of the standard grant that the caller holds.
-- B53. The app lists one check box for each scope that the caller holds. The person changes the selected scopes before create.
-- B54. The app disables create while the selected scope list is empty. It tells the person to select at least one permission.
-- B55. The app warns when `sessions-manage` is selected. It says that the client can create or revoke access for other devices.
-- B56. A new invitation lasts five minutes from its creation.
-- B57. An invitation code is one-time. A successful Remote session start spends it.
-- B58. The code appears only in the create reply to the client that made the invitation.
-- B59. The creating client holds the code in memory only for the current access page view. It shows the link and code from that copy.
-- B60. Another client sees the invitation record without the code. It tells the person to create a new invitation to share from that client.
-- B61. A caller with `sessions-manage` revokes an open invitation through Access invitation revoke. A revoked invitation starts no session.
-- B62. Revoking an invitation ends no access session that was opened from it.
-- B63. Revoking an access session changes nothing about an invitation that was already used.
-- B64. An invitation is open until a Remote session start spends its code, a caller revokes it or its expiry passes.
-- B65. An invitation that is spent, revoked or expired is not in the access invitation list.
-- B66. The app hides an invitation when its expiry time passes, even before any update arrives.
-- B67. Access invitation revoke moves an expired unused invitation to Revoked under `02-wire-protocol.md` B108. It changes no unknown, spent or revoked invitation under `02-wire-protocol.md` B107.
-- B68. The server opens no remote session from an access invitation without a proof token from the possession key. This is a rule of Raktar Code, not baseline behaviour. The baseline also accepts a client with no key.
-- B69. The server stores only a digest of each invitation code, not the code itself. This is a rule of Raktar Code, not baseline behaviour. The baseline stores the code itself, and it keeps the stored code after use and after expiry.
-- B70. The server compares a typed invitation code by digesting it and matching the stored digest. This is a rule of Raktar Code, not baseline behaviour.
-- B71. The invitation code never appears in stored state, a log, an error reply, an access stream record or another read reply. Storing only the digest is a rule of Raktar Code, not baseline behaviour.
+- B47. A caller with `sessions-manage` creates an access invitation through Access invitation create of `02-wire-protocol.md`. It needs no `sessions-read` scope.
+- B48. The caller may put only scopes it holds into the invitation.
+- B49. The caller may give the invitation an optional label.
+- B50. The standard grant holds `state-read`, `state-operate`, `settings-update`, `providers-configure`, `files-read`, `sessions-read` and `sessions-manage`.
+- B51. When the create call omits `scopes`, the invitation gets the standard grant.
+- B52. The app offers two presets for the scopes of a new invitation: read only and standard.
+- B53. The read only preset selects `state-read` and `files-read` when the caller holds them.
+- B54. The standard preset selects every scope of the standard grant that the caller holds.
+- B55. The app lists one check box for each scope that the caller holds. The person changes the selected scopes before create.
+- B56. The app disables create while the selected scope list is empty. It tells the person to select at least one permission.
+- B57. The app warns when `sessions-manage` is selected. It says that the client can create or revoke access for other devices.
+- B58. A new invitation lasts five minutes from its creation.
+- B59. An invitation code is one-time. A successful Remote session start spends it.
+- B60. The code appears only in the create reply to the client that made the invitation.
+- B61. The creating client holds the code in memory only for the current access page view. It shows the link and code from that copy.
+- B62. Another client sees the invitation record without the code. It tells the person to create a new invitation to share from that client.
+- B63. A caller with `sessions-manage` revokes an open invitation through Access invitation revoke. A revoked invitation starts no session.
+- B64. Revoking an invitation ends no access session that was opened from it.
+- B65. Revoking an access session changes nothing about an invitation that was already used.
+- B66. An invitation is open until a Remote session start spends its code, a caller revokes it or its expiry passes.
+- B67. An invitation that is spent, revoked or expired is not in the access invitation list.
+- B68. The app hides an invitation when its expiry time passes, even before any update arrives.
+- B69. Access invitation revoke moves an expired unused invitation to Revoked under `02-wire-protocol.md` B108. It changes no unknown, spent or revoked invitation under `02-wire-protocol.md` B107.
+- B70. The server opens no remote session from an access invitation without a proof token from the possession key. This is a rule of Raktar Code, not baseline behaviour. The baseline also accepts a client with no key.
+- B71. The server stores only a digest of each invitation code, not the code itself. This is a rule of Raktar Code, not baseline behaviour. The baseline stores the code itself, and it keeps the stored code after use and after expiry.
+- B72. The server compares a typed invitation code by digesting it and matching the stored digest. This is a rule of Raktar Code, not baseline behaviour.
+- B73. The invitation code never appears in stored state, a log, an error reply, an access stream record or another read reply. Storing only the digest is a rule of Raktar Code, not baseline behaviour.
 
 ### Invitation link and typed code
 
-- B72. An invitation link has the form `<base address>/join#code=<invitation code>`. The code sits in the fragment part, not in the request.
-- B73. The base address of an invitation link is the scheme, host and port of an environment address.
-- B74. In Network mode the app offers each reachable address as the base address of an invitation link for the local environment.
-- B75. In Loopback mode the app makes no invitation link and offers the code only.
-- B76. On the access page of an environment on another machine the app makes no invitation link and offers the code only.
-- B77. The code has 12 characters from 32 symbols. The symbols are digits 2 to 9 and letters A to Z without I and O.
-- B78. The server accepts a typed code in upper case or lower case.
-- B79. The server ignores white space and dashes in a typed code before the check.
-- B80. The app accepts a full invitation link in the environment address field. It fills the address and code fields from the link.
-- B81. The environment address field accepts an http, https, ws or wss address. An address without a scheme uses https.
-- B82. The app removes the path, query and fragment from an environment address. It keeps the host and the port. It turns ws into http and wss into https.
-- B83. A full link with no code in its fragment is not an invitation link. The app asks for a code.
+- B74. An invitation link has the form `<base address>/join#code=<invitation code>`. The code sits in the fragment part, not in the request.
+- B75. The base address of an invitation link is the scheme, host and port of an environment address.
+- B76. In Network mode the app offers each reachable address as the base address of an invitation link for the local environment.
+- B77. In Loopback mode the app makes no invitation link and offers the code only.
+- B78. On the access page of an environment on another machine the app makes no invitation link and offers the code only.
+- B79. The code has 12 characters from 32 symbols. The symbols are digits 2 to 9 and letters A to Z without I and O.
+- B80. The server accepts a typed code in upper case or lower case.
+- B81. The server ignores white space and dashes in a typed code before the check.
+- B82. The app accepts a full invitation link in the environment address field. It fills the address and code fields from the link.
+- B83. The environment address field accepts an http, https, ws or wss address. An address without a scheme uses https.
+- B84. The app removes the path, query and fragment from an environment address. It keeps the host and the port. It turns ws into http and wss into https.
+- B85. A full link with no code in its fragment is not an invitation link. The app asks for a code.
 
 ### Adding an environment
 
-- B84. A person adds an environment on another machine from the environments page. The dialog has an address field and a code field.
-- B85. The person enters the address and invitation code, or pastes a full invitation link in the address field.
-- B86. Before it sends the invitation code, the app reads the public environment card at the address.
-- B87. The card request has a time limit of ten seconds.
-- B88. The app checks the environment identity of the card against the existing environment entries.
-- B89. When the card identity matches an existing environment entry at another address, the app stops before it sends the code and adds no route. It tells the person that the environment is already saved and to add a route from its settings.
-- B90. When the person adds a route to an existing environment and the card identity differs, the app stops before it sends the code. It adds no route and tells the person that the address reaches a different machine. It says to add that machine as an environment.
-- B91. When the card identity matches an existing environment entry at the same address, the app replaces that route credential and adds no second entry.
-- B92. When the address reaches the local environment, the app adds no environment entry, spends the invitation code and shows its success notice.
-- B93. When the address is missing or invalid, the app shows a message that the address is missing or invalid. It sends no code.
-- B94. When the address does not answer with an environment card, the app shows a message that no environment answered at the address. It sends no code.
-- B95. When the invitation code is unknown, expired, used or revoked, the app shows that the code is not valid.
-- B96. A failed add leaves no new entry, route or token entry.
-- B97. A successful add saves the new environment entry and opens its connection as in `14-interface-state-and-sync.md` B31.
-- B98. The Add route dialog says that the app connects to the machine over another address, such as a tailnet name. It says that the address joins the existing routes and adds no second environment.
+- B86. A person adds an environment on another machine from the environments page. The dialog has an address field and a code field.
+- B87. The person enters the address and invitation code, or pastes a full invitation link in the address field.
+- B88. Before it sends the invitation code, the app reads the public environment card at the address.
+- B89. The card request has a time limit of ten seconds.
+- B90. The app checks the environment identity of the card against the existing environment entries.
+- B91. When the card identity matches an existing environment entry at another address, the app stops before it sends the code and adds no route. It tells the person that the environment is already saved and to add a route from its settings.
+- B92. When the person adds a route to an existing environment and the card identity differs, the app stops before it sends the code. It adds no route and tells the person that the address reaches a different machine. It says to add that machine as an environment.
+- B93. When the card identity matches an existing environment entry at the same address, the app replaces that route credential and adds no second entry.
+- B94. When the address reaches the local environment, the app adds no environment entry, spends the invitation code and shows its success notice.
+- B95. When the address is missing or invalid, the app shows a message that the address is missing or invalid. It sends no code.
+- B96. When the address does not answer with an environment card, the app shows a message that no environment answered at the address. It sends no code.
+- B97. When the invitation code is unknown, expired, used or revoked, the app shows that the code is not valid.
+- B98. A failed add leaves no new entry, route or token entry.
+- B99. A successful add saves the new environment entry and opens its connection as in `14-interface-state-and-sync.md` B31.
+- B100. The Add route dialog says that the app connects to the machine over another address, such as a tailnet name. It says that the address joins the existing routes and adds no second environment.
 
 ### Environment list and its actions
 
-- B99. The environment list shows one row for each environment entry. The local environment has no row.
-- B100. A row shows the display name and the connection state. With one route it shows the address of the route. With more than one route it shows the class of the route in use, or of the first route when none is in use.
-- B101. A row shows the route count, a pin control, a switch and an actions menu.
-- B102. The routes of an entry show each route by class, address and state. A reported route has a mark that the app found it automatically.
-- B103. A paused environment entry has its connection closed and keeps its saved routes, token entries and cached views. The server keeps its session and the environment runs unchanged.
-- B104. Switching a paused environment entry on opens a connection at once.
-- B105. The rename action changes the server display name of the environment through Server settings save of `15-settings-and-preferences.md`. It needs a connected environment and the `settings-update` scope.
-- B106. When the app cannot rename, it disables save and states the reason. The reasons are no connection or no `settings-update` scope.
-- B107. A rename changes the display name for every client after the server saves it. The app then shows the new name on this device too. A rename changes no route address and no order of the routes.
-- B108. Remove asks for confirmation. The confirmation says that the app forgets its credential and cached threads on this device and that switching off keeps the entry.
-- B109. On confirmation the app removes the environment entry, its routes, token entries, cached views and drafts as in `14-interface-state-and-sync.md` B118.
-- B110. Removing an environment entry makes no call to the server. The server keeps its access session and the environment keeps running.
-- B111. The retry action starts a new connection attempt at once and resets the delay as in `14-interface-state-and-sync.md` B5 and B41. The server state does not change.
-- B112. A retry action appears in the connection details of an enabled environment entry after a connection failure.
-- B113. The person can pin an environment entry. The environment list lists pinned entries before unpinned entries.
-- B114. The local environment has no environment entry. The person cannot pause, remove or retry it as an entry.
-- B115. The display name of the local environment is a server setting of its local server as in `15-settings-and-preferences.md` B41 to B45.
+- B101. The environment list shows one row for each environment entry. The local environment has no row.
+- B102. A row shows the display name and the connection state. With one route it shows the address of the route. With more than one route it shows the class of the route in use, or of the first route when none is in use.
+- B103. A row shows the route count, a pin control, a switch and an actions menu.
+- B104. The routes of an entry show each route by class, address and state. A reported route has a mark that the app found it automatically.
+- B105. A paused environment entry has its connection closed and keeps its saved routes, token entries and cached views. The server keeps its session and the environment runs unchanged.
+- B106. Switching a paused environment entry on opens a connection at once.
+- B107. The rename action changes the server display name of the environment through Server settings save of `15-settings-and-preferences.md`. It needs a connected environment and the `settings-update` scope.
+- B108. When the app cannot rename, it disables save and states the reason. The reasons are no connection or no `settings-update` scope.
+- B109. A rename changes the display name for every client after the server saves it. The app then shows the new name on this device too. A rename changes no route address and no order of the routes.
+- B110. Remove asks for confirmation. The confirmation says that the app forgets its credential and cached threads on this device and that switching off keeps the entry.
+- B111. On confirmation the app removes the environment entry, its routes, token entries, cached views and drafts as in `14-interface-state-and-sync.md` B118.
+- B112. Removing an environment entry makes no call to the server. The server keeps its access session and the environment keeps running.
+- B113. The retry action starts a new connection attempt at once and resets the delay as in `14-interface-state-and-sync.md` B5 and B41. The server state does not change.
+- B114. A retry action appears in the connection details of an enabled environment entry after a connection failure.
+- B115. The person can pin an environment entry. The environment list lists pinned entries before unpinned entries.
+- B116. The local environment has no environment entry. The person cannot pause, remove or retry it as an entry.
+- B117. The display name of the local environment is a server setting of its local server as in `15-settings-and-preferences.md` B41 to B45.
 
 ### Access session list and revoke
 
-- B116. The access session list shows every active access session of the environment to a client with `sessions-read`. It includes the session of the caller.
-- B117. A session row shows a name, device kind, operating system, IP address when known and scopes. It also shows a connection status and a mark for the session of the caller.
-- B118. The name of a session row is its label when set. Otherwise it is its operating system when known, or the kind of the session.
-- B119. A session row shows the kind of the session, so that the person sees which row is the local desktop session.
-- B120. The connection status says Connected while the session has a live socket or is the session of the caller. Otherwise it says the last connected time, or that the session never connected.
-- B121. A caller with `sessions-manage` may revoke another access session. A caller without it gets a disabled revoke control.
-- B122. The row of the session of the caller has no revoke control. A call to revoke it gets `conflict` with reason `own-session` as in `02-wire-protocol.md` B114.
-- B123. Revoking a session whose possession key equals the key of the caller ends only that session.
-- B124. Revoking a session whose possession key differs from the key of the caller ends every access session with that key.
-- B125. A remote session with `sessions-manage` can end the local desktop session as in `02-wire-protocol.md` B115. The access session list shows that row with a revoke control. The local desktop session has no possession key, so the revoke ends only that session.
-- B126. After the local desktop session ends, its sockets close and the next call gets `revoked-access` as in `02-wire-protocol.md` B123, B126 and E20. The person at that machine sees the local connection fail with the reason revoked session. A new desktop app start opens a new local desktop session under `02-wire-protocol.md` B19.
-- B127. Other access sessions revoke ends every access session except the session of the caller, including sessions with the same possession key.
-- B128. Other access sessions revoke from a remote session ends the local desktop session too. It counts the local desktop session in `ended_count` as in `02-wire-protocol.md` B121.
-- B129. Other access sessions revoke also revokes every open invitation as in `02-wire-protocol.md` B122.
-- B130. The access page shows a revoke action for each open invitation and each access session except the session of the caller.
-- B131. After a revoke the access stream removes the revoked invitation or session through an access update as in `02-wire-protocol.md` B110 and B125.
-- B132. A person without `sessions-manage` cannot revoke an invitation or session. The revoke control is disabled or absent.
-- B133. After a revoke, the client on the second machine sees a failed connection with the reason revoked session. Its next call gets `revoked-access` as in `02-wire-protocol.md` E20.
-- B134. After a session expires, the client sees a failed connection with the reason expired session. Its next call gets `expired-session` as in `02-wire-protocol.md` E20.
-- B135. The app tells the person to get a new access invitation and connect again.
-- B136. A person with `sessions-manage` on the server creates a new access invitation for access again. The person on the second machine adds it with Add route or Add environment.
+- B118. The access session list shows every active access session of the environment to a client with `sessions-read`. It includes the session of the caller.
+- B119. A session row shows a name, device kind, operating system, IP address when known and scopes. It also shows a connection status and a mark for the session of the caller.
+- B120. The name of a session row is its label when set. Otherwise it is its operating system when known, or the kind of the session.
+- B121. A session row shows the kind of the session, so that the person sees which row is the local desktop session.
+- B122. The connection status says Connected while the session has a live socket or is the session of the caller. Otherwise it says the last connected time, or that the session never connected.
+- B123. A caller with `sessions-manage` may revoke another access session. A caller without it gets a disabled revoke control.
+- B124. The row of the session of the caller has no revoke control. A call to revoke it gets `conflict` with reason `own-session` as in `02-wire-protocol.md` B114.
+- B125. Revoking a session whose possession key equals the key of the caller ends only that session.
+- B126. Revoking a session whose possession key differs from the key of the caller ends every access session with that key.
+- B127. A remote session with `sessions-manage` can end the local desktop session as in `02-wire-protocol.md` B115. The access session list shows that row with a revoke control. The local desktop session has no possession key, so the revoke ends only that session.
+- B128. After the local desktop session ends, its sockets close and the next call gets `revoked-access` as in `02-wire-protocol.md` B123, B126 and E20. The person at that machine sees the local connection fail with the reason revoked session. A new desktop app start opens a new local desktop session under `02-wire-protocol.md` B19.
+- B129. Other access sessions revoke ends every access session except the session of the caller, including sessions with the same possession key.
+- B130. Other access sessions revoke from a remote session ends the local desktop session too. It counts the local desktop session in `ended_count` as in `02-wire-protocol.md` B121.
+- B131. Other access sessions revoke also revokes every open invitation as in `02-wire-protocol.md` B122.
+- B132. The access page shows a revoke action for each open invitation and each access session except the session of the caller.
+- B133. After a revoke the access stream removes the revoked invitation or session through an access update as in `02-wire-protocol.md` B110 and B125.
+- B134. A person without `sessions-manage` cannot revoke an invitation or session. The revoke control is disabled or absent.
+- B135. After a revoke, the client on the second machine sees a failed connection with the reason revoked session. Its next call gets `revoked-access` as in `02-wire-protocol.md` E20.
+- B136. After a session expires, the client sees a failed connection with the reason expired session. Its next call gets `expired-session` as in `02-wire-protocol.md` E20.
+- B137. The app tells the person to get a new access invitation and connect again.
+- B138. A person with `sessions-manage` on the server creates a new access invitation for access again. The person on the second machine adds it with Add route or Add environment.
 
 ## States and transitions
 
@@ -263,6 +265,13 @@ This record is one item of the `reported_addresses` list on the environment prof
 
 - `address`: string, required, visible. The HTTP base address with scheme, IPv4 host, port and trailing `/`.
 - `class`: string, required, visible. `local network` or `tailnet`.
+
+### Reachable address record
+
+This record is one item of the reachable address list of the desktop shell.
+
+- `address`: string, required, visible. The HTTP base address with scheme, IPv4 host and port.
+- `class`: string, required, visible. `loopback`, `local network` or `tailnet`.
 
 ### Access invitation record
 
@@ -307,7 +316,8 @@ An invitation link has the form `<base address>/join#code=<invitation code>`. Th
 
 This area uses the wire protocol of `02-wire-protocol.md`. That spec owns every path, payload field, reply and error tag. The message names below use the names of that spec.
 
-- Exposure mode read and change. Sender is the desktop app and receiver is the desktop shell. Content is the exposure mode value. Reply is the saved exposure mode or an error. Field names belong to Raktar Code. The transport is a build choice.
+- Exposure mode read and change. Sender is the desktop app and receiver is the desktop shell. Content is the exposure mode value. Reply is the mode in which the local server runs, or an error. Field names belong to Raktar Code. The transport is a build choice.
+- Reachable address read. Sender is the desktop app and receiver is the desktop shell. Content is empty. Reply carries the list of reachable addresses with the record in Data, or an error. Field names belong to Raktar Code. The transport is a build choice.
 - Access invitation create. Client to server. Content is the optional label and optional scopes. Reply carries the invitation id, code, expiry and optional label. The code appears in this reply only.
 - Access invitation revoke. Client to server. Content is the invitation id. Reply carries `revoked`.
 - Access session revoke. Client to server. Content is the access session id. Reply carries `revoked`.
@@ -361,27 +371,28 @@ This area uses the wire protocol of `02-wire-protocol.md`. That spec owns every 
 - A8. (B23, B24, B25, B26, B27, B28, B29, B30, B31) Poll addresses with test interfaces and subscribe with and without `state-read`. Confirm order, deduplication, stream scope, snapshot, late update, empty list, omitted list, no live update and new subscription.
 - A9. (B32, B33, B34, B36) Add loopback, local network and tailnet addresses. Turn on Network mode and create links from loopback, local network and tailnet addresses. Confirm plain local network allowed, warning on enable and warning for the local network link only.
 - A10. (B35, B37, B38, B39, B40) Read the warning and try to continue and cancel. Test loopback, tailnet, local network and HTTPS addresses. Confirm wording, non-blocking, boundary, baseline wording and the marks as ours.
-- A11. (B41, B42, B43, B44) Set up two local network addresses, one on a container interface and one tailnet IPv4 address. Run in Network mode and Loopback mode and read the reachable list. Confirm the list order, local network choice, container skip, tailnet entry, separate list and empty Loopback list. Confirm the server sends no reachable list.
-- A12. (B45, B46, B47, B48, B49) Create invitations with and without scopes and a label. Confirm the scope subset rule, the standard grant, the default grant, the label and no `sessions-read` need.
-- A13. (B50, B51, B52, B53, B54, B55) Open the create dialog with mixed caller scopes. Try each preset and empty selection. Confirm the checks, empty disable message and `sessions-manage` warning.
-- A14. (B56, B57, B58, B59, B60, B61) Create one invitation and wait for expiry. Redeem it twice and view it from another client. Confirm five-minute life, one use, creator memory, other client record and revoke.
-- A15. (B62, B63, B64, B65, B66, B67) Spend, revoke and expire invitations and revoke sessions. Confirm list membership, hidden row, revoke states and active sessions opened from invitations.
-- A16. (B68, B69, B70, B71) Start a remote session without a proof token and inspect storage, logs, stream and replies. Confirm the error, no code spend, digest storage and no code text.
-- A17. (B72, B73, B74, B75, B76) Build links in Network and Loopback mode on the local access page and on another machine. Confirm link form, fragment code, base address, reachable choices and no link in Loopback or on another machine.
-- A18. (B77, B78, B79, B80, B81) Enter codes in each case, with spaces and dashes, a full link and each address scheme. Confirm code symbols, both cases, stripping, field fill, scheme accept and https default.
-- A19. (B82, B83) Paste ws, wss, http and https addresses with paths and a link without code. Confirm host and port kept, path query fragment removed, ws to http and wss to https, and the code asked.
-- A20. (B84, B85, B86, B87, B88, B97, B98) Add by code and by full link on a second machine. Confirm dialog fields, card read before code, time limit, identity check, success connection and route dialog text.
-- A21. (B89, B90, B91) Add an existing environment at another address, add a route to a wrong machine and add the same address. Confirm both stops and messages, route replacement and no second entry.
-- A22. (B92, B93, B94, B95, B96) Add the local environment, a missing or invalid address, no card answer, an old code and a failed add. Confirm local success no entry, both messages, invalid code message, no code sent and no new entry.
-- A23. (B99, B100, B101, B102) Open the environment list with saved entries and routes. Confirm one row each, no local row, display name, route in use, state, controls, route fields and found mark.
-- A24. (B103, B104, B105, B106, B107) Pause and switch on an entry and rename it online and offline. Confirm pause on this device only, open connection, blocked reasons, server name, new local name, route address and route order kept, and every client.
-- A25. (B108, B109, B110, B111, B112) Remove an entry with confirmation and retry after a failure. Confirm forgotten local data, no server call, active server session, immediate retry, server state and retry placement.
-- A26. (B113, B114, B115) Pin entries and inspect the local environment. Confirm pinned order, no local entry, no pause remove or retry and the local server name.
-- A27. (B116, B117, B118, B119, B120) Open the session list from local and remote sessions. Confirm all active sessions, the caller row, row fields, name fallback, kind mark and status text.
-- A28. (B121, B122, B123, B124, B130, B132) Open the list with and without `sessions-manage`. Try own revoke and same and different key revokes. Confirm disabled controls, conflict, end scope and revoke controls.
-- A29. (B125, B126, B127, B128, B129, B131) End the local desktop session from a remote session and call revoke others. Confirm the reply, local app failure, new session, count, ended invitations and stream removal.
-- A30. (B133, B134, B135, B136) Revoke and expire a remote session. Confirm the second machine sees Failed reason and next call tag, reads the advice and gets access again with a new invitation.
+- A11. (B41, B42, B46) Read the reachable list in Network mode with a local network address and a tailnet address. Read it with a tailnet address only and in Loopback mode. Confirm contents, order, separate list, no server list and empty Loopback list.
+- A12. (B43, B44, B45) Test an ordinary interface next to a virtual one and a `br-` interface of your own. Test a machine with only a virtual interface. Confirm the three steps, first address order and virtual names.
+- A13. (B47, B48, B49, B50, B51) Create invitations with and without scopes and a label. Confirm the scope subset rule, the standard grant, the default grant, the label and no `sessions-read` need.
+- A14. (B52, B53, B54, B55, B56, B57) Open the create dialog with mixed caller scopes. Try each preset and empty selection. Confirm the checks, empty disable message and `sessions-manage` warning.
+- A15. (B58, B59, B60, B61, B62, B63) Create one invitation and wait for expiry. Redeem it twice and view it from another client. Confirm five-minute life, one use, creator memory, other client record and revoke.
+- A16. (B64, B65, B66, B67, B68, B69) Spend, revoke and expire invitations and revoke sessions. Confirm list membership, hidden row, revoke states and active sessions opened from invitations.
+- A17. (B70, B71, B72, B73) Start a remote session without a proof token and inspect storage, logs, stream and replies. Confirm the error, no code spend, digest storage and no code text.
+- A18. (B74, B75, B76, B77, B78) Build links in Network and Loopback mode on the local access page and on another machine. Confirm link form, fragment code, base address, reachable choices and no link in Loopback or on another machine.
+- A19. (B79, B80, B81, B82, B83) Enter codes in each case, with spaces and dashes, a full link and each address scheme. Confirm code symbols, both cases, stripping, field fill, scheme accept and https default.
+- A20. (B84, B85) Paste ws, wss, http and https addresses with paths and a link without code. Confirm host and port kept, path query fragment removed, ws to http and wss to https, and the code asked.
+- A21. (B86, B87, B88, B89, B90, B99, B100) Add by code and by full link on a second machine. Confirm dialog fields, card read before code, time limit, identity check, success connection and route dialog text.
+- A22. (B91, B92, B93) Add an existing environment at another address, add a route to a wrong machine and add the same address. Confirm both stops and messages, route replacement and no second entry.
+- A23. (B94, B95, B96, B97, B98) Add the local environment, a missing or invalid address, no card answer, an old code and a failed add. Confirm local success no entry, both messages, invalid code message, no code sent and no new entry.
+- A24. (B101, B102, B103, B104) Open the environment list with saved entries and routes. Confirm one row each, no local row, display name, route in use, state, controls, route fields and found mark.
+- A25. (B105, B106, B107, B108, B109) Pause and switch on an entry and rename it online and offline. Confirm pause on this device only, open connection, blocked reasons, server name, new local name, route address and route order kept, and every client.
+- A26. (B110, B111, B112, B113, B114) Remove an entry with confirmation and retry after a failure. Confirm forgotten local data, no server call, active server session, immediate retry, server state and retry placement.
+- A27. (B115, B116, B117) Pin entries and inspect the local environment. Confirm pinned order, no local entry, no pause remove or retry and the local server name.
+- A28. (B118, B119, B120, B121, B122) Open the session list from local and remote sessions. Confirm all active sessions, the caller row, row fields, name fallback, kind mark and status text.
+- A29. (B123, B124, B125, B126, B132, B134) Open the list with and without `sessions-manage`. Try own revoke and same and different key revokes. Confirm disabled controls, conflict, end scope and revoke controls.
+- A30. (B127, B128, B129, B130, B131, B133) End the local desktop session from a remote session and call revoke others. Confirm the reply, local app failure, new session, count, ended invitations and stream removal.
+- A31. (B135, B136, B137, B138) Revoke and expire a remote session. Confirm the second machine sees Failed reason and next call tag, reads the advice and gets access again with a new invitation.
 
 ## Open questions
 
-- Q1. Should the server have its own certificate, with its fingerprint in the invitation link for the app to check? Owner lane: Owner. Blocking requirements: B33, B72 and B80. Current default: plain local network connections stay allowed with the warning of B34 to B36. This is a proposal for later, not baseline behaviour. A typed code cannot carry the fingerprint. Status: open.
+- Q1. Should the server have its own certificate, with its fingerprint in the invitation link for the app to check? Owner lane: Owner. Blocking requirements: B33, B74 and B82. Current default: plain local network connections stay allowed with the warning of B34 to B36. This is a proposal for later, not baseline behaviour. A typed code cannot carry the fingerprint. Status: open.

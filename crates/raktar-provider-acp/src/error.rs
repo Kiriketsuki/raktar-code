@@ -24,6 +24,7 @@ pub enum AcpError {
     ModelNotAdvertised { model: String },
     TurnAlreadyActive,
     NoActiveTurn,
+    RequestNotFound,
     InvalidFolder,
     InvalidSessionId,
     NotInitialized,
@@ -50,6 +51,7 @@ impl AcpError {
             Self::ModelNotAdvertised { .. } => "model-not-advertised",
             Self::TurnAlreadyActive => "turn-already-active",
             Self::NoActiveTurn => "no-active-turn",
+            Self::RequestNotFound => "request-not-found",
             Self::InvalidFolder => "invalid-folder",
             Self::InvalidSessionId => "invalid-session-id",
             Self::NotInitialized => "not-initialized",
@@ -82,6 +84,7 @@ impl AcpError {
             }
             Self::TurnAlreadyActive => "a turn is already active".to_owned(),
             Self::NoActiveTurn => "no turn is active".to_owned(),
+            Self::RequestNotFound => "approval request is not pending".to_owned(),
             Self::InvalidFolder => "folder must be an absolute path".to_owned(),
             Self::InvalidSessionId => "session id must not be empty".to_owned(),
             Self::NotInitialized => "connection is not initialized".to_owned(),

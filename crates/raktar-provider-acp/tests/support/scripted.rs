@@ -4,11 +4,12 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, CancelNotification, DeleteSessionRequest, DeleteSessionResponse,
     Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
-    NewSessionRequest, NewSessionResponse, PromptRequest, ResumeSessionRequest,
-    ResumeSessionResponse, SessionCapabilities, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOption, SessionConfigSelectOptions, SessionDeleteCapabilities,
-    SessionForkCapabilities, SessionMode, SessionModeState, SessionNotification,
-    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    NewSessionRequest, NewSessionResponse, PromptRequest, RequestPermissionOutcome,
+    RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
+    SessionConfigSelectOptions, SessionDeleteCapabilities, SessionForkCapabilities, SessionMode,
+    SessionModeState, SessionNotification, SessionResumeCapabilities, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionModeRequest,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, ByteStreams, Client, Error, Result};
@@ -17,6 +18,8 @@ use futures::channel::oneshot;
 use super::timeout::{TEST_TIMEOUT, TestTimeout, block_on_with_limit};
 use super::transport::{PipeEnd, memory_pipe};
 use super::turn::{self, script_prompt, script_set_config, script_set_mode};
+
+const CLOSED_PIPE_ERROR: &str = "memory pipe closed";
 
 pub struct ScriptOptions {
     pub agent_name: String,
@@ -64,6 +67,8 @@ pub struct ScriptLog {
     pub set_config_requests: Vec<SetSessionConfigOptionRequest>,
     pub set_mode_requests: Vec<SetSessionModeRequest>,
     pub prompt_requests: Vec<PromptRequest>,
+    pub permission_requests: Vec<RequestPermissionRequest>,
+    pub permission_outcomes: Vec<RequestPermissionOutcome>,
     pub cancel_notifications: usize,
     pub agent_config_options: Option<Vec<SessionConfigOption>>,
     pub agent_modes: Option<SessionModeState>,
@@ -378,7 +383,7 @@ pub fn run_scripted_scenario<F, T>(
 where
     F: AsyncFnOnce(Result<raktar_provider_acp::AcpConnection, raktar_provider_acp::AcpError>) -> T,
 {
-    match run_scripted_scenario_with_limit(options, acp_options, TEST_TIMEOUT, body) {
+    match run_scripted_scenario_with_limit(options, acp_options, TEST_TIMEOUT, false, body) {
         Ok(result) => result,
         Err(TestTimeout) => panic!("test timed out after {TEST_TIMEOUT:?}"),
     }
@@ -388,6 +393,7 @@ pub fn run_scripted_scenario_with_limit<F, T>(
     options: ScriptOptions,
     acp_options: raktar_provider_acp::AcpOptions,
     limit: Duration,
+    allow_closed_pipe: bool,
     body: F,
 ) -> Result<(T, SharedLog), TestTimeout>
 where
@@ -413,6 +419,10 @@ where
     };
     let (agent_result, body_result) =
         block_on_with_limit(futures::future::join(agent_future, body_future), limit)?;
-    agent_result.expect("scripted agent connection");
+    if let Err(error) = agent_result
+        && !(allow_closed_pipe && error.to_string().contains(CLOSED_PIPE_ERROR))
+    {
+        panic!("scripted agent connection failed: {error}");
+    }
     Ok((body_result, log))
 }

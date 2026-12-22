@@ -7,6 +7,7 @@ use agent_client_protocol::v1::schema::{PromptResponse, SessionNotification};
 use futures::channel::mpsc;
 
 use crate::activity::{ActivityItemChange, ActivityMapper};
+use crate::approval::ApprovalRequest;
 
 /// Work style of one turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,11 +55,13 @@ pub struct TurnEnd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnEvent {
     Activity(ActivityItemChange),
+    ApprovalRequest(ApprovalRequest),
     End(TurnEnd),
 }
 
 pub(crate) enum TurnSignal {
     Update(Box<SessionNotification>),
+    Approval(ApprovalRequest),
     PromptResponse(Result<PromptResponse, SdkError>),
     TransportClosed,
 }

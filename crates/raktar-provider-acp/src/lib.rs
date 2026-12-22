@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 mod activity;
+mod approval;
 mod capabilities;
 mod connection;
 mod error;
@@ -18,6 +19,7 @@ mod turn_setup;
 pub use activity::{
     ActivityBody, ActivityItemChange, ActivityKind, ActivityStatus, PlanStep, PlanStepState,
 };
+pub use approval::{ApprovalDecision, ApprovalKind, ApprovalRequest};
 pub use capabilities::{
     ApprovalCapabilities, CapabilityReport, CheckpointCapabilities, ContextCapabilities,
     ConversationCapabilities, EndStatusQuality, IdStrength, IdentityCapabilities,

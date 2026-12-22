@@ -10,7 +10,8 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     ClientCapabilities, DeleteSessionRequest, FileSystemCapabilities, Implementation,
     InitializeRequest, InitializeResponse, LoadSessionRequest, NewSessionRequest,
-    ResumeSessionRequest, SessionConfigOption, SessionId, SessionModeState, SessionNotification,
+    RequestPermissionRequest, ResumeSessionRequest, SessionConfigOption, SessionId,
+    SessionModeState, SessionNotification,
 };
 use agent_client_protocol::{
     Agent, ByteStreams, Client, ConnectTo, Error as SdkError, ErrorCode, JsonRpcRequest,
@@ -254,15 +255,17 @@ impl AcpConnection {
     /// This joins the driver thread and blocks the caller.
     /// Call it outside async worker threads.
     pub fn close(mut self) -> Result<(), AcpError> {
+        let cancel_result = self.shared.cancel_pending();
         self.signal_shutdown();
-        let Some(thread) = self.thread.take() else {
-            return Ok(());
+        let join_result = match self.thread.take() {
+            Some(thread) => match thread.join() {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(self.map_error(&error)),
+                Err(_) => Err(AcpError::Internal),
+            },
+            None => Ok(()),
         };
-        match thread.join() {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(self.map_error(&error)),
-            Err(_) => Err(AcpError::Internal),
-        }
+        cancel_result.and(join_result)
     }
 
     async fn restore_session(
@@ -361,6 +364,8 @@ impl AcpConnection {
 
 impl Drop for AcpConnection {
     fn drop(&mut self) {
+        // Drop cannot return the cancel error. The connection may already be closed.
+        let _ = self.shared.cancel_pending();
         self.signal_shutdown();
     }
 }
@@ -374,6 +379,7 @@ async fn run_connection<T>(
 where
     T: ConnectTo<Client> + 'static,
 {
+    let permission_state = Arc::clone(&shared);
     Client
         .v1()
         .name(CLIENT_NAME)
@@ -383,6 +389,12 @@ where
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |request: RequestPermissionRequest, responder, _cx| {
+                permission_state.handle_permission(request, responder)
+            },
+            agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, async move |cx: ConnectionTo<Agent>| {
             if ready.send(cx.clone()).is_err() {

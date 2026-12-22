@@ -5,7 +5,7 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, Content, ContentBlock, ContentChunk,
     DeleteSessionRequest, DeleteSessionResponse, Implementation, InitializeRequest,
-    InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest,
+    InitializeResponse, LoadSessionRequest, LoadSessionResponse, MessageId, NewSessionRequest,
     NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
     PlanEntryStatus, PlanMarkdown, PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest,
     PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionCapabilities,
@@ -33,6 +33,8 @@ const FULL_TOOL_TITLE: &str = "Run scripted tool";
 const FULL_TOOL_INPUT: &str = "echo hello";
 const FULL_TOOL_OUTPUT: &str = "hello";
 const FULL_FINAL_CHUNK: &str = "Done.";
+const PERMISSION_MESSAGE_ID: &str = "permission-choice";
+const FINAL_MESSAGE_ID: &str = "final";
 const EXIT_DELAY: Duration = Duration::from_millis(50);
 const PROMPT_ERROR_MESSAGE: &str = "The scripted prompt failed.";
 
@@ -259,17 +261,26 @@ fn handle_full_prompt(
                 .raw_input(FULL_TOOL_INPUT),
         ),
         tool_status_update(TOOL_CALL_ID, ToolCallStatus::InProgress),
-        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-            ToolCallId::new(TOOL_CALL_ID),
-            ToolCallUpdateFields::new()
-                .status(ToolCallStatus::Completed)
-                .content(vec![ToolCallContent::Content(Content::new(
-                    ContentBlock::Text(TextContent::new(FULL_TOOL_OUTPUT)),
-                ))]),
-        )),
-        message_chunk(FULL_FINAL_CHUNK),
     ];
-    handle_simple_prompt(responder, cx, &updates, StopReason::EndTurn)
+    send_updates(&cx, &updates)?;
+    request_permission_after(cx, full_permission_request(), move |task_cx, choice| {
+        send_updates(
+            &task_cx,
+            &[
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    ToolCallId::new(TOOL_CALL_ID),
+                    ToolCallUpdateFields::new()
+                        .status(ToolCallStatus::Completed)
+                        .content(vec![ToolCallContent::Content(Content::new(
+                            ContentBlock::Text(TextContent::new(FULL_TOOL_OUTPUT)),
+                        ))]),
+                )),
+                message_chunk_with_id(&format!("{FINAL_PREFIX}{choice}"), PERMISSION_MESSAGE_ID),
+                message_chunk_with_id(FULL_FINAL_CHUNK, FINAL_MESSAGE_ID),
+            ],
+        )?;
+        responder.respond(PromptResponse::new(StopReason::EndTurn))
+    })
 }
 
 fn request_permission_after(
@@ -299,6 +310,10 @@ fn permission_choice(outcome: &RequestPermissionOutcome) -> String {
 
 fn legacy_permission_request() -> RequestPermissionRequest {
     permission_request(ToolKind::Read, TOOL_TITLE)
+}
+
+fn full_permission_request() -> RequestPermissionRequest {
+    permission_request(ToolKind::Execute, FULL_TOOL_TITLE)
 }
 
 fn permission_request(kind: ToolKind, title: &str) -> RequestPermissionRequest {
@@ -423,6 +438,13 @@ fn message_chunk(text: &str) -> SessionUpdate {
     SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
         text,
     ))))
+}
+
+fn message_chunk_with_id(text: &str, message_id: &'static str) -> SessionUpdate {
+    let id = MessageId::from(message_id);
+    SessionUpdate::AgentMessageChunk(
+        ContentChunk::new(ContentBlock::Text(TextContent::new(text))).message_id(id),
+    )
 }
 
 fn thought_chunk(text: &str) -> SessionUpdate {

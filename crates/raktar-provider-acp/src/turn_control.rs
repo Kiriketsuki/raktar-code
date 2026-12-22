@@ -12,6 +12,7 @@ use futures::channel::mpsc;
 use futures::future::Either;
 
 use crate::activity::{ActivityMapper, activity_status};
+use crate::approval::ApprovalDecision;
 use crate::connection::AcpConnection;
 use crate::error::{AcpError, from_protocol_error};
 use crate::session::SessionSetupData;
@@ -89,6 +90,15 @@ impl AcpConnection {
         }
     }
 
+    /// Answer one pending approval request.
+    pub fn answer_approval(
+        &mut self,
+        request_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<(), AcpError> {
+        self.shared.answer_request(request_id, decision)
+    }
+
     /// Ask the agent to cancel the current turn and wait for confirmation.
     pub async fn stop_turn(&mut self) -> Result<(), AcpError> {
         let active = self.turn.as_ref().is_some_and(|turn| !turn.prompt_received);
@@ -99,6 +109,7 @@ impl AcpConnection {
         if let Some(turn) = self.turn.as_mut() {
             turn.stop_requested = true;
         }
+        self.shared.cancel_pending()?;
         self.cx
             .send_notification(CancelNotification::new(session_id))
             .map_err(|error| from_protocol_error(&error, &self.auth_methods))?;
@@ -202,11 +213,20 @@ impl AcpConnection {
     async fn process_signal(&mut self, signal: TurnSignal) -> Result<(), AcpError> {
         match signal {
             TurnSignal::Update(notification) => self.queue_activity_update(&notification.update),
+            TurnSignal::Approval(request) => {
+                self.push_event(TurnEvent::ApprovalRequest(request));
+            }
             TurnSignal::PromptResponse(Ok(response)) => self.finish_prompt_ok(response).await?,
             TurnSignal::PromptResponse(Err(error)) => self.finish_prompt_error(&error),
             TurnSignal::TransportClosed => self.finish_transport_closed(),
         }
         Ok(())
+    }
+
+    fn push_event(&mut self, event: TurnEvent) {
+        if let Some(turn) = self.turn.as_mut() {
+            turn.pending_events.push_back(event);
+        }
     }
 
     fn queue_activity_update(&mut self, update: &agent_client_protocol::v1::schema::SessionUpdate) {
@@ -286,21 +306,31 @@ impl AcpConnection {
     }
 
     fn finish_turn(&mut self, status: TurnStatus, error: Option<(&'static str, String)>) {
+        let mut final_status = status;
+        let mut final_error = error;
+        if let Err(cancel_error) = self.shared.cancel_pending()
+            && final_status != TurnStatus::Failed
+        {
+            final_status = TurnStatus::Failed;
+            final_error = Some((cancel_error.tag(), cancel_error.message()));
+        }
         self.shared.end_turn();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         turn.prompt_received = true;
-        let changes = turn.mapper.finish(activity_status(status));
+        let changes = turn.mapper.finish(activity_status(final_status));
         for change in changes {
             turn.pending_events.push_back(TurnEvent::Activity(change));
         }
-        let error_item = match error {
+        let error_item = match final_error {
             Some((tag, message)) => Some(turn.mapper.error_item(tag, &message)),
             None => None,
         };
-        turn.pending_events
-            .push_back(TurnEvent::End(TurnEnd { status, error_item }));
+        turn.pending_events.push_back(TurnEvent::End(TurnEnd {
+            status: final_status,
+            error_item,
+        }));
     }
 
     async fn wait_for_stop(&mut self) -> Result<(), AcpError> {

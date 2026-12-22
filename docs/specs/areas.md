@@ -2,7 +2,7 @@
 
 This file lists the planned behaviour specs for Raktar Code. Each area becomes one spec file with the name shown here. The file name follows the scheme in [README.md](README.md). All names follow [00-overview.md](00-overview.md).
 
-This order lets Slice 1 start early. Slice 1 is one agent session with one provider, visible in the desktop app. Slice 2 adds a second machine and agent threads that drive the product through the tool endpoint. Areas 01 to 16 and 19 have a marked Slice 1 part. Areas 01, 02, 04, 05, 09, 10, 14, 15, 18 and 22 have a marked Slice 2 part. Areas 17, 20, 21 and 23 to 25 come after Slice 2. Later areas at the end are out of scope for now.
+This order lets Slice 1 start early. Slice 1 is one agent session with one provider, visible in the desktop app. Slice 2 adds a second machine and agent threads that drive the product through the tool endpoint. Areas 01 to 16 and 19 have a marked Slice 1 part. Areas 01, 02, 04, 05, 09, 10, 11, 14, 15, 18 and 22 have a marked Slice 2 part. Areas 17, 20, 21 and 23 to 25 come after Slice 2. Later areas at the end are out of scope for now.
 
 ## Reading the table
 
@@ -97,6 +97,7 @@ Slice 2 needs these parts. Each part stays narrow. All other behavior in the are
 - `05-provider-engine.md`: needs tool injection into the provider worker session for the tool endpoint. It needs the injection over HTTP. It also needs a local helper process for an agent that takes a tool server over standard input and output only. Waits for user tool servers and the gateway to other tool servers. It also waits for the tool endpoint over the agent protocol connection itself, for an agent that advertises support for it. It also waits for more providers, subagents, checkpoints, short text tasks and closing provider workers after idle time.
 - `09-sidebar-and-threads.md`: needs the active threads of every connected environment in the list. It also needs an environment mark on a row. Waits for grouping, search, groups, retired thread section, snooze, archive, undo, tool buttons and notices.
 - `10-thread-creation-and-composer.md`: needs the draft project picker over the projects of every connected environment, with the same environment mark. It also needs send and the model chooser to follow the environment of the draft. Waits for the environment choice for one project that several environments hold. It also waits for attachments, context chips, mention and slash menus, rich text, parked prompt, multi model send, images, plan mode UI and full banners.
+- `11-conversation-timeline.md`: needs the row of a message from an agent thread. It shows the sender in place of the person, folds to one line and leads to the sending thread. Waits for rich Markdown extras, citations, overview strip, find, command output panels, rewind, plan cards, context cards and child approvals.
 - `14-interface-state-and-sync.md`: needs more than one environment connection, route choice and fallback over saved routes and the network addresses a server reports. It also needs the check that a route leads to the saved environment before the app uses it. It also needs a rule for a credential from HTTPS, loopback or the tailnet. No other route may send it over plain HTTP outside the tailnet. Waits for offline pause, version checks, shared cache, multi tab sync, client commands and other subscriptions.
 - `15-settings-and-preferences.md`: needs the settings page for environments and access. It covers the environment list, network exposure controls, access invitations, the access session list and revoke actions. Waits for tunnel and SSH settings, partner environment links and relay settings. It also waits for project and shared scopes, remaining pages, appearance editor, custom themes and conflict UI. It waits for typography, archive, maintenance, sharing, experimental features and legal views.
 - `18-environments-and-access.md`: needs an environment list saved on a client and remote routes over LAN and tailnet addresses. It also needs the network addresses a server reports, the exposure modes of the server, access invitations, access session list and revoke. Waits for device approval, HTTPS through the tailnet proxy, SSH launch, tunnels, hosted relay, partner environment links, partner threads, environment moves, CLI and services.
@@ -104,7 +105,7 @@ Slice 2 needs these parts. Each part stays narrow. All other behavior in the are
 
 ## Slice 2 start order
 
-Start with `01`. Add `02`. Add `14`. Next add `15`. Next add `05` and `18`. Add `04`. Add `09`. Add `10`. Finish the slice with `22`. The order follows dependencies and keeps each early step runnable.
+Start with `01`. Add `02`. Add `14`. Next add `15`. Next add `05` and `18`. Add `04` and `11`. Add `09`. Add `10`. Finish the slice with `22`. The order follows dependencies and keeps each early step runnable.
 
 ## Later areas
 

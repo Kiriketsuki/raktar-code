@@ -1,0 +1,367 @@
+use std::time::Duration;
+
+use agent_client_protocol::v1::schema::{
+    ContentBlock, ContentChunk, PromptRequest, PromptResponse, SessionId, SessionNotification,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
+    SetSessionModeRequest, SetSessionModeResponse, StopReason, TextContent,
+};
+use agent_client_protocol::v1::{ConnectionTo, Responder};
+use agent_client_protocol::{Client, Error, ErrorCode, Result};
+use futures::channel::oneshot;
+
+use super::scripted::{ScriptOptions, SharedLog, run_scripted_scenario_with_limit};
+use super::timeout::{TEST_TIMEOUT, TestTimeout};
+use super::transport::{PipeEnd, extract_id, extract_method, write_line};
+
+#[derive(Clone)]
+pub enum TurnScript {
+    Updates {
+        updates: Vec<SessionUpdate>,
+        stop_reason: StopReason,
+    },
+    PromptError(String),
+    WaitCancel {
+        before: Vec<SessionUpdate>,
+        after: Vec<SessionUpdate>,
+        delay: Option<Duration>,
+        stop_reason: StopReason,
+        ignore_cancel: bool,
+    },
+}
+
+impl Default for TurnScript {
+    fn default() -> Self {
+        Self::Updates {
+            updates: Vec::new(),
+            stop_reason: StopReason::EndTurn,
+        }
+    }
+}
+
+pub(super) fn script_prompt(
+    request: PromptRequest,
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+    log: &SharedLog,
+) -> Result<()> {
+    let session_id = request.session_id.clone();
+    log.lock()
+        .expect("script log lock")
+        .prompt_requests
+        .push(request);
+    match &options.turn {
+        TurnScript::Updates {
+            updates,
+            stop_reason,
+        } => {
+            send_updates(&cx, &session_id, updates)?;
+            responder.respond(PromptResponse::new(*stop_reason))
+        }
+        TurnScript::PromptError(message) => {
+            responder.respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, message.clone()))
+        }
+        TurnScript::WaitCancel {
+            before,
+            after,
+            delay,
+            stop_reason,
+            ignore_cancel,
+        } => run_wait_cancel(
+            &cx,
+            responder,
+            WaitCancelRun {
+                session_id,
+                before: before.clone(),
+                after: after.clone(),
+                delay: *delay,
+                stop_reason: *stop_reason,
+                ignore_cancel: *ignore_cancel,
+            },
+            log,
+        ),
+    }
+}
+
+pub(super) fn script_set_config(
+    request: SetSessionConfigOptionRequest,
+    responder: Responder<SetSessionConfigOptionResponse>,
+    options: &ScriptOptions,
+    log: &SharedLog,
+) -> Result<()> {
+    log.lock()
+        .expect("script log lock")
+        .set_config_requests
+        .push(request);
+    responder.respond(SetSessionConfigOptionResponse::new(
+        options.config_options.clone().unwrap_or_default(),
+    ))
+}
+
+pub(super) fn script_set_mode(
+    request: SetSessionModeRequest,
+    responder: Responder<SetSessionModeResponse>,
+    log: &SharedLog,
+) -> Result<()> {
+    log.lock()
+        .expect("script log lock")
+        .set_mode_requests
+        .push(request);
+    responder.respond(SetSessionModeResponse::new())
+}
+
+fn send_updates(
+    cx: &ConnectionTo<Client>,
+    session_id: &SessionId,
+    updates: &[SessionUpdate],
+) -> Result<()> {
+    for update in updates {
+        cx.send_notification(SessionNotification::new(session_id.clone(), update.clone()))?;
+    }
+    Ok(())
+}
+
+struct WaitCancelRun {
+    session_id: SessionId,
+    before: Vec<SessionUpdate>,
+    after: Vec<SessionUpdate>,
+    delay: Option<Duration>,
+    stop_reason: StopReason,
+    ignore_cancel: bool,
+}
+
+fn run_wait_cancel(
+    cx: &ConnectionTo<Client>,
+    responder: Responder<PromptResponse>,
+    run: WaitCancelRun,
+    log: &SharedLog,
+) -> Result<()> {
+    let WaitCancelRun {
+        session_id,
+        before,
+        after,
+        delay,
+        stop_reason,
+        ignore_cancel,
+    } = run;
+    send_updates(cx, &session_id, &before)?;
+    let (sender, receiver) = oneshot::channel();
+    {
+        let mut log = log.lock().expect("script log lock");
+        log.cancel_sender = Some(sender);
+        log.ignore_cancel = ignore_cancel;
+    }
+    let task_cx = cx.clone();
+    cx.spawn(async move {
+        if receiver.await.is_err() {
+            return Ok(());
+        }
+        if let Some(delay) = delay {
+            wait_delay(delay).await?;
+        }
+        send_updates(&task_cx, &session_id, &after)?;
+        responder.respond(PromptResponse::new(stop_reason))
+    })
+}
+
+async fn wait_delay(delay: Duration) -> Result<()> {
+    let (sender, receiver) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("scripted-agent-delay".to_owned())
+        .spawn(move || {
+            std::thread::sleep(delay);
+            // The waiting task may have dropped its receiver.
+            let _ = sender.send(());
+        })
+        .map_err(Error::into_internal_error)?;
+    receiver.await.map_err(Error::into_internal_error)
+}
+
+pub fn text_chunk(text: &str) -> SessionUpdate {
+    SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
+        text,
+    ))))
+}
+
+pub fn thought_chunk(text: &str) -> SessionUpdate {
+    SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
+        text,
+    ))))
+}
+
+pub fn run_turn_scenario<F, T>(
+    options: ScriptOptions,
+    acp_options: raktar_provider_acp::AcpOptions,
+    body: F,
+) -> (T, SharedLog)
+where
+    F: AsyncFnOnce(&mut raktar_provider_acp::AcpConnection, raktar_provider_acp::SessionStart) -> T,
+{
+    match run_turn_scenario_with_limit(options, acp_options, TEST_TIMEOUT, body) {
+        Ok(result) => result,
+        Err(TestTimeout) => panic!("test timed out after {TEST_TIMEOUT:?}"),
+    }
+}
+
+pub fn run_turn_scenario_with_limit<F, T>(
+    options: ScriptOptions,
+    acp_options: raktar_provider_acp::AcpOptions,
+    limit: Duration,
+    body: F,
+) -> Result<(T, SharedLog), TestTimeout>
+where
+    F: AsyncFnOnce(&mut raktar_provider_acp::AcpConnection, raktar_provider_acp::SessionStart) -> T,
+{
+    let body = async move |connection| {
+        let connection: Result<raktar_provider_acp::AcpConnection, raktar_provider_acp::AcpError> =
+            connection;
+        let mut connection = connection.expect("connection");
+        let _initialize = connection.initialize().await.expect("initialize");
+        let session = connection
+            .open_session(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+            .await
+            .expect("open session");
+        let result = body(&mut connection, session).await;
+        connection.close().expect("close");
+        result
+    };
+    run_scripted_scenario_with_limit(options, acp_options, limit, body)
+}
+
+async fn raw_timeout_peer(mut peer: PipeEnd, capabilities: &'static str) {
+    while let Some(line) = peer.reader.next_line().await {
+        let (Some("initialize"), Some(id)) = (extract_method(&line), extract_id(&line)) else {
+            continue;
+        };
+        let response = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":\"{id}\",\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{capabilities},\"agentInfo\":{{\"name\":\"raw-agent\",\"version\":\"1.0.0\"}}}}}}"
+        );
+        write_line(&mut peer.writer, &response)
+            .await
+            .expect("write raw response");
+    }
+}
+
+pub async fn raw_session_new_timeout_peer(peer: PipeEnd) {
+    raw_timeout_peer(peer, "{}").await;
+}
+
+pub async fn raw_session_load_timeout_peer(peer: PipeEnd) {
+    raw_timeout_peer(peer, "{\"loadSession\":true}").await;
+}
+
+pub async fn raw_session_resume_timeout_peer(peer: PipeEnd) {
+    raw_timeout_peer(peer, "{\"sessionCapabilities\":{\"resume\":{}}}").await;
+}
+
+pub async fn raw_rejected_initialize_peer(mut peer: PipeEnd) {
+    while let Some(line) = peer.reader.next_line().await {
+        let (Some("initialize"), Some(id)) = (extract_method(&line), extract_id(&line)) else {
+            continue;
+        };
+        let response = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":\"{id}\",\"error\":{{\"code\":-32602,\"message\":\"bad initialize params\"}}}}"
+        );
+        write_line(&mut peer.writer, &response)
+            .await
+            .expect("write raw response");
+    }
+}
+
+struct RawTurn {
+    session_id: &'static str,
+    updates: &'static [&'static str],
+    stop_reason: Option<&'static str>,
+    close_after: bool,
+}
+
+async fn raw_turn_peer(mut peer: PipeEnd, script: RawTurn) {
+    let initialize = r#"{"jsonrpc":"2.0","id":"__ID__","result":{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"raw-agent","version":"1.0.0"}}}"#;
+    while let Some(line) = peer.reader.next_line().await {
+        let (Some(method), Some(id)) = (extract_method(&line), extract_id(&line)) else {
+            continue;
+        };
+        match method {
+            "initialize" => {
+                let response = initialize.replace("__ID__", id);
+                write_line(&mut peer.writer, &response)
+                    .await
+                    .expect("write raw response");
+            }
+            "session/new" => {
+                let response = format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":\"{id}\",\"result\":{{\"sessionId\":\"{}\"}}}}",
+                    script.session_id
+                );
+                write_line(&mut peer.writer, &response)
+                    .await
+                    .expect("write raw response");
+            }
+            "session/prompt" => {
+                for update in script.updates {
+                    write_line(&mut peer.writer, update)
+                        .await
+                        .expect("write update");
+                }
+                if let Some(stop_reason) = script.stop_reason {
+                    let response = format!(
+                        "{{\"jsonrpc\":\"2.0\",\"id\":\"{id}\",\"result\":{{\"stopReason\":\"{stop_reason}\"}}}}"
+                    );
+                    write_line(&mut peer.writer, &response)
+                        .await
+                        .expect("write prompt response");
+                }
+                if script.close_after {
+                    peer.writer.close();
+                    while peer.reader.next_line().await.is_some() {}
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+const BAD_UPDATE: &str = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-bad","update":{"sessionUpdate":"unknown_update_kind","value":1}}}"#;
+const GOOD_UPDATE: &str = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-bad","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"continued"}}}}"#;
+const PLAN_UPDATE: &str = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-plan","update":{"sessionUpdate":"plan","entries":[{"content":"first step","priority":"high","status":"pending"},{"content":"cancelled step","priority":"medium","status":"cancelled"},{"content":"last step","priority":"low","status":"completed"}]}}}"#;
+
+pub async fn raw_bad_update_peer(peer: PipeEnd) {
+    let script = RawTurn {
+        session_id: "native-bad",
+        updates: &[BAD_UPDATE, GOOD_UPDATE],
+        stop_reason: Some("end_turn"),
+        close_after: false,
+    };
+    raw_turn_peer(peer, script).await;
+}
+
+pub async fn raw_cancelled_plan_peer(peer: PipeEnd) {
+    let script = RawTurn {
+        session_id: "native-plan",
+        updates: &[PLAN_UPDATE],
+        stop_reason: Some("end_turn"),
+        close_after: false,
+    };
+    raw_turn_peer(peer, script).await;
+}
+
+pub async fn raw_cancelled_exit_peer(peer: PipeEnd) {
+    let script = RawTurn {
+        session_id: "native-exit",
+        updates: &[],
+        stop_reason: Some("cancelled"),
+        close_after: true,
+    };
+    raw_turn_peer(peer, script).await;
+}
+
+pub async fn raw_exit_during_turn_peer(peer: PipeEnd) {
+    let script = RawTurn {
+        session_id: "native-exit-turn",
+        updates: &[],
+        stop_reason: None,
+        close_after: true,
+    };
+    raw_turn_peer(peer, script).await;
+}

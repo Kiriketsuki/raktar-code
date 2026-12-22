@@ -79,11 +79,11 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 
 - B23. The model list comes from the agent test session. The session reports a model choice and current value, or a model list and current model.
 - B24. Each model entry has a model id, a model name and a default flag. The server sets the default flag on the current agent model.
-- B25. The server keeps the agent model order. It drops duplicate ids, ids with outer spaces and ids longer than 128 characters.
-- B26. The server trims each model name and caps it at 160 characters. A blank name uses the model id.
-- B27. The list holds at most 256 models. When the current model sits past that limit, the server puts it in place of the last entry.
+- B25. The server keeps the agent model order. It drops duplicate ids, ids with outer spaces and ids longer than 128 characters. The first entry of a duplicate id stays. The server also drops an empty id. An outer space is a character of the set of B42 in `15-settings-and-preferences.md`. The limit counts UTF-16 code units.
+- B26. The server trims each model name and caps it at 160 characters. A blank name uses the model id. The trim uses the same character set and comes before the cut. The limit counts UTF-16 code units. When the cut falls inside a character of two code units, the server drops the whole character. That is a rule of Raktar Code, not baseline behaviour. The baseline keeps the first half.
+- B27. The list holds at most 256 models. When the current model sits past that limit, the server puts it in place of the last entry. Only the current model has this exception.
 - B28. When the agent lists no model or the check gets no model data, the record holds one default model entry. Its id is `default` and its default flag is on.
-- B29. When the agent names no matching current model, the server keeps an earlier default flag on a model with the same id.
+- B29. When the agent names no matching current model, the server keeps an earlier default flag on a model with the same id. It looks only at the models that the list holds after B27. A current model id that B25 drops counts as no match. When the earlier default model is past the limit, no model has the flag. A client then takes the first entry under B39.
 - B30. The server accepts a model list with more than one model. A later failed ready check keeps that accepted list when detection still finds the executable and the failure needs no sign-in.
 
 ### Refresh and display
@@ -166,7 +166,7 @@ This area names provider record, check request and settings fields. Transport, s
 - E4. The agent reports a sign-in requirement. The record shows status warning, found true and sign-in status unauthenticated. The message names an advertised method when one exists. The earlier models stay beside the default entry until a ready check replaces them.
 - E5. The test session does not finish within 60 seconds. The record shows status warning, found true and a message about the timeout and next retry.
 - E6. The agent lists more than 256 models. The list holds 256 entries. When the current model sits past the limit, the server puts it in place of the last entry.
-- E7. When the agent names no matching current model, the server keeps an earlier default flag on a model with the same id. A client uses the first entry when no model has the default flag.
+- E7. When the agent names no matching current model, the server keeps an earlier default flag on a model with the same id. A client uses the first entry when no model has the default flag. An earlier default model past the limit of B27 is not in the list, so it loses its flag.
 - E8. A saved provider record is missing or unreadable at server start. The record starts in Checking and a new check runs.
 - E9. A periodic detection check fails for a ready agent. The server keeps the record and repeats the check after 30 seconds. A second failure shows the error.
 - E10. The environment has no network access. The ready check needs no network and gives the same result.
@@ -180,9 +180,9 @@ This area names provider record, check request and settings fields. Transport, s
 - A5. (B15, B16, B17, E5) Test slow model update, timeout and session deletion. Check waits, limit and warning.
 - A6. (B18, B19, B22, E3) Test good and broken handshakes. Check status, found, version, sign-in status and message.
 - A7. (B20, B21, E4) Fail the test session for sign-in and another error. Check status, found, sign-in status, message, method and list.
-- A8. (B23, B24, B25, B26) List flat and grouped models with duplicate or padded ids and long names. Check ids, order, names and default flag.
+- A8. (B23, B24, B25, B26) Test flat and grouped model lists. Use ids with a tab, a no-break space or U+FEFF at an end. Use an empty id and a duplicate id with another name. Use an id of 128 and of 129 code units. Use a name of 160 and of 161 code units. Use a name whose cut falls inside a character of two code units. Check ids, order, names and default flag.
 - A9. (B27, E6) Advertise more than 256 models with a current model past the limit. Check cap and current model.
-- A10. (B28, B29, B39, E7) Test no model, no current model and a normal list. Check default entry, flag and client choice.
+- A10. (B28, B29, B39, E7) Test no model, no current model and a normal list. Test no matching current model with the earlier default model inside the list and past the limit. Check default entry, flag and client choice.
 - A11. (B30, B33, B34) Test kept list, cache expiry and check request. Check list, cache lifetimes and fresh check.
 - A12. (B31, B32, B35, E9) Test start, settings change, interval and periodic failure. Check timing, default, retry and error.
 - A13. (B36, B37, B38, E8, E10) Test restart, missing saved record, record change and display. Check saved display, Checking, update and fields.

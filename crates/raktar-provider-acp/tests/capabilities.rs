@@ -4,11 +4,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use raktar_provider_acp::{
-    AcpOptions, CapabilityReport, EndStatusQuality, INITIALIZE_TIMEOUT, IdStrength,
-    SESSION_DELETE_TIMEOUT,
+    AcpOptions, CANCELLED_STOP_WAIT, CapabilityReport, EndStatusQuality, INITIALIZE_TIMEOUT,
+    IdStrength, SESSION_DELETE_TIMEOUT, SESSION_LOAD_TIMEOUT, SESSION_NEW_TIMEOUT,
+    SESSION_RESUME_TIMEOUT, STOP_CONFIRMATION_TIMEOUT,
 };
 
-use support::{ScriptOptions, flat_model_options, run_scripted_scenario};
+use support::scripted::{ScriptOptions, flat_model_options, run_scripted_scenario};
 
 #[test]
 fn base_capability_report_matches_spec_data() {
@@ -107,10 +108,20 @@ fn assert_identity_and_policy(report: &CapabilityReport) {
 #[test]
 fn timeout_defaults_match_spec_values() {
     assert_eq!(INITIALIZE_TIMEOUT, Duration::from_secs(90));
+    assert_eq!(SESSION_NEW_TIMEOUT, Duration::from_secs(90));
+    assert_eq!(SESSION_LOAD_TIMEOUT, Duration::from_secs(90));
+    assert_eq!(SESSION_RESUME_TIMEOUT, Duration::from_secs(90));
     assert_eq!(SESSION_DELETE_TIMEOUT, Duration::from_secs(5));
+    assert_eq!(STOP_CONFIRMATION_TIMEOUT, Duration::from_secs(10));
+    assert_eq!(CANCELLED_STOP_WAIT, Duration::from_secs(3));
     let options = AcpOptions::default();
     assert_eq!(options.initialize_timeout, INITIALIZE_TIMEOUT);
+    assert_eq!(options.new_session_timeout, SESSION_NEW_TIMEOUT);
+    assert_eq!(options.load_session_timeout, SESSION_LOAD_TIMEOUT);
+    assert_eq!(options.resume_session_timeout, SESSION_RESUME_TIMEOUT);
     assert_eq!(options.delete_timeout, SESSION_DELETE_TIMEOUT);
+    assert_eq!(options.stop_confirmation_timeout, STOP_CONFIRMATION_TIMEOUT);
+    assert_eq!(options.cancelled_stop_wait, CANCELLED_STOP_WAIT);
 }
 
 #[test]

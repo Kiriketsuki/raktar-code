@@ -142,11 +142,15 @@ Out of scope for now:
 - Server setting. Setting kept on one environment server and shared by its clients.
 - Appearance mode. Choice among System, Light and Dark.
 - Primary modifier. Command on macOS and Control on other operating systems.
+- White space. The characters that B42 of `15-settings-and-preferences.md` lists. Each rule that trims text or tests for blank text uses this set.
+- Length limit. A limit in characters counts UTF-16 code units, unless the rule names another unit.
 - Keyboard binding. Key chord assigned to one named action.
 - Shortcut override. Saved keyboard binding that replaces a default binding.
 - Connection supervisor. Client part that picks routes and retries.
 - Remote connection. One connection from an app to an environment on another machine.
 - Environment entry. One environment in the environment list of a client.
+- Environment mark. The sign on a thread row or a project entry that shows its environment.
+- Switched-on environment. The local environment, or an environment entry that the person has not switched off.
 - Welcome gate. First-run check for provider onboarding and import.
 - Welcome completion record. Saved record that ends first-run setup.
 - Attention queue. Ordered list of items waiting for a person or agent.
@@ -160,6 +164,9 @@ Out of scope for now:
 - Tool access level. What a tool may do: read, or change.
 - Session tool credential. The secret that lets one agent thread call the tool endpoint.
 - Outside tool client. Client that calls the tool endpoint.
+- Tool caller. An agent thread that calls a tool of the tool endpoint.
+- Repeat id. The id that a tool caller can send with a call, so that a second try returns the first result.
+- Permission limit. The widest permission mode and work style that a tool caller can give to a thread or act on.
 
 ## Subsystems
 

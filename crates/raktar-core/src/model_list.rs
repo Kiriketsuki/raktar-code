@@ -1,8 +1,9 @@
+use crate::{cut_utf16, trim_white_space, utf16_length};
 use raktar_messages::{ModelEntry, ProviderRecord};
 
-/// Model id cap. Counts are Unicode scalar values (`char`), not bytes or UTF-16 code units.
+/// Model id cap. Counts are UTF-16 code units.
 pub const MODEL_ID_MAX_CHARS: usize = 128;
-/// Model name cap. Counts are Unicode scalar values (`char`), not bytes or UTF-16 code units.
+/// Model name cap. Counts are UTF-16 code units.
 pub const MODEL_NAME_MAX_CHARS: usize = 160;
 /// Maximum entries kept in a provider record model list.
 pub const MODEL_LIST_MAX_ENTRIES: usize = 256;
@@ -91,10 +92,7 @@ pub(crate) fn models_after_sign_in_failure(earlier: Option<&ProviderRecord>) -> 
 fn sanitize_models(models: Option<&AgentModels>) -> Vec<ModelEntry> {
     let mut entries: Vec<ModelEntry> = Vec::new();
     for model in agent_model_entries(models) {
-        if model.id.trim() != model.id {
-            continue;
-        }
-        if model.id.chars().count() > MODEL_ID_MAX_CHARS {
+        if !is_kept_model_id(&model.id) {
             continue;
         }
         if entries
@@ -112,12 +110,16 @@ fn sanitize_models(models: Option<&AgentModels>) -> Vec<ModelEntry> {
     entries
 }
 
+fn is_kept_model_id(id: &str) -> bool {
+    !id.is_empty() && trim_white_space(id) == id && utf16_length(id) <= MODEL_ID_MAX_CHARS
+}
+
 fn normalized_model_name(name: &str, id: &str) -> String {
-    let trimmed = name.trim();
+    let trimmed = trim_white_space(name);
     if trimmed.is_empty() {
         return id.to_string();
     }
-    trimmed.chars().take(MODEL_NAME_MAX_CHARS).collect()
+    cut_utf16(trimmed, MODEL_NAME_MAX_CHARS).to_string()
 }
 
 fn agent_model_entries(models: Option<&AgentModels>) -> Vec<&AgentModel> {

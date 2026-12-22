@@ -1,16 +1,3 @@
-use raktar_core::{CoreError, Decision, DecisionState, Reply, apply};
-use raktar_messages::{
-    Event, FromValue, MessageError, ReadModelChange as MessageReadModelChange, VALUE_VERSION,
-    Value, read, record_field, to_text, variant_payload, write,
-};
-#[cfg(feature = "test-support")]
-use raktar_store::TargetKind;
-use raktar_store::{
-    ActionRecord, CommandStatus as StoreCommandStatus, CommitRequest, CommitResult,
-    ErrorKind as StoreErrorKind, NewEvent, ReadModelChange as StoreReadModelChange,
-};
-use raktar_wire::SERVER_SETTINGS_SAVE;
-
 use super::super::store_task::StoreTaskError;
 use super::super::timestamp::ServerTime;
 #[cfg(feature = "test-support")]
@@ -23,7 +10,22 @@ use super::types::{
 };
 use super::{
     CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE, DEFAULT_REJECTION_TAG, DISPLAY_NAME_FIELD,
-    DISPLAY_NAME_SET_REPLY_TAG, DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG,
+    DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG, KEYBOARD_BINDING_FIELD_ACTION,
+    KEYBOARD_BINDING_FIELD_CHORD, KEYBOARD_BINDING_FIELD_CONDITION,
+    KEYBOARD_BINDING_INVALID_MESSAGE, KEYBOARD_BINDING_INVALID_TAG,
+    KEYBOARD_BINDING_RESET_REPLY_TAG, KEYBOARD_BINDING_SAVED_REPLY_TAG,
+    SERVER_SETTINGS_SAVED_REPLY_TAG,
+};
+use raktar_core::{CoreError, Decision, DecisionState, KeyboardBindingRule, Reply, apply};
+use raktar_messages::{
+    ErrorKind, Event, FromValue, MessageError, ReadModelChange as MessageReadModelChange,
+    VALUE_VERSION, Value, read, record_field, to_text, variant_payload, write,
+};
+#[cfg(feature = "test-support")]
+use raktar_store::TargetKind;
+use raktar_store::{
+    ActionRecord, CommandStatus as StoreCommandStatus, CommitRequest, CommitResult,
+    ErrorKind as StoreErrorKind, NewEvent, ReadModelChange as StoreReadModelChange,
 };
 
 pub(super) async fn commit_decision(
@@ -225,7 +227,7 @@ fn build_accepted_commit(
         target_kind: request.target_kind,
         target: request.target.clone(),
         target_stream: environment_stream(&request.target),
-        command_name: SERVER_SETTINGS_SAVE.to_string(),
+        command_name: request.command_name.clone(),
         accepted_at: occurred_at,
         status: StoreCommandStatus::Accepted,
         error: None,
@@ -250,7 +252,7 @@ fn build_rejected_commit(
         target_kind: request.target_kind,
         target: request.target.clone(),
         target_stream: environment_stream(&request.target),
-        command_name: SERVER_SETTINGS_SAVE.to_string(),
+        command_name: request.command_name.clone(),
         accepted_at: occurred_at,
         status: StoreCommandStatus::Rejected,
         error: Some(rejection.tag.clone()),
@@ -300,15 +302,43 @@ fn convert_read_model_change(change: &MessageReadModelChange) -> StoreReadModelC
 
 fn encode_reply(reply: &Reply) -> Result<String, CommandError> {
     let value = match reply {
-        Reply::DisplayNameSet { display_name } => Value::Variant {
-            tag: DISPLAY_NAME_SET_REPLY_TAG.to_string(),
+        Reply::ServerSettingsSaved { display_name } => Value::Variant {
+            tag: SERVER_SETTINGS_SAVED_REPLY_TAG.to_string(),
             value: Box::new(Value::Record(vec![(
                 DISPLAY_NAME_FIELD.to_string(),
                 Value::Text(display_name.clone()),
             )])),
         },
+        Reply::KeyboardBindingSaved { binding } => Value::Variant {
+            tag: KEYBOARD_BINDING_SAVED_REPLY_TAG.to_string(),
+            value: Box::new(encode_binding_rule(binding)),
+        },
+        Reply::KeyboardBindingReset { binding } => Value::Variant {
+            tag: KEYBOARD_BINDING_RESET_REPLY_TAG.to_string(),
+            value: Box::new(encode_binding_rule(binding)),
+        },
     };
     write(&value, VALUE_VERSION).map_err(|error| CommandError::Encode(MessageError::Write(error)))
+}
+
+fn encode_binding_rule(binding: &KeyboardBindingRule) -> Value {
+    let mut fields = vec![
+        (
+            KEYBOARD_BINDING_FIELD_ACTION.to_string(),
+            Value::Text(binding.action.clone()),
+        ),
+        (
+            KEYBOARD_BINDING_FIELD_CHORD.to_string(),
+            Value::Text(binding.chord.clone()),
+        ),
+    ];
+    if let Some(condition) = &binding.condition {
+        fields.push((
+            KEYBOARD_BINDING_FIELD_CONDITION.to_string(),
+            Value::Text(condition.clone()),
+        ));
+    }
+    Value::Record(fields)
 }
 
 fn decode_reply(text: &str) -> Result<Reply, CommandError> {
@@ -321,13 +351,56 @@ fn decode_reply(text: &str) -> Result<Reply, CommandError> {
             },
         ));
     }
-    let payload = variant_payload(&decoded.value, DISPLAY_NAME_SET_REPLY_TAG)
-        .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
+    if let Ok(payload) = variant_payload(&decoded.value, SERVER_SETTINGS_SAVED_REPLY_TAG) {
+        return decode_server_settings_reply(payload);
+    }
+    if let Ok(payload) = variant_payload(&decoded.value, KEYBOARD_BINDING_SAVED_REPLY_TAG) {
+        return Ok(Reply::KeyboardBindingSaved {
+            binding: decode_binding_rule(payload)?,
+        });
+    }
+    if let Ok(payload) = variant_payload(&decoded.value, KEYBOARD_BINDING_RESET_REPLY_TAG) {
+        return Ok(Reply::KeyboardBindingReset {
+            binding: decode_binding_rule(payload)?,
+        });
+    }
+    let error = match variant_payload(&decoded.value, "") {
+        Err(error) => error,
+        Ok(_) => return Err(CommandError::MissingStoredReply),
+    };
+    Err(CommandError::Decode(MessageError::Value(error)))
+}
+
+fn decode_server_settings_reply(payload: &Value) -> Result<Reply, CommandError> {
     let field = record_field(payload, DISPLAY_NAME_FIELD)
         .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
     let display_name = String::from_value(field.clone())
         .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
-    Ok(Reply::DisplayNameSet { display_name })
+    Ok(Reply::ServerSettingsSaved { display_name })
+}
+
+fn decode_binding_rule(payload: &Value) -> Result<KeyboardBindingRule, CommandError> {
+    let action_field = record_field(payload, KEYBOARD_BINDING_FIELD_ACTION)
+        .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
+    let action = String::from_value(action_field.clone())
+        .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
+    let chord_field = record_field(payload, KEYBOARD_BINDING_FIELD_CHORD)
+        .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
+    let chord = String::from_value(chord_field.clone())
+        .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
+    let condition = match record_field(payload, KEYBOARD_BINDING_FIELD_CONDITION) {
+        Ok(field) => Some(
+            String::from_value(field.clone())
+                .map_err(|error| CommandError::Decode(MessageError::Value(error)))?,
+        ),
+        Err(error) if error.kind == ErrorKind::MissingField => None,
+        Err(error) => return Err(CommandError::Decode(MessageError::Value(error))),
+    };
+    Ok(KeyboardBindingRule {
+        action,
+        chord,
+        condition,
+    })
 }
 
 pub(super) fn rejection_for_core(error: &CoreError) -> Rejection {
@@ -335,6 +408,10 @@ pub(super) fn rejection_for_core(error: &CoreError) -> Rejection {
         CoreError::DisplayNameTooLong { .. } => {
             (DISPLAY_NAME_TOO_LONG_TAG, DISPLAY_NAME_TOO_LONG_MESSAGE)
         }
+        CoreError::KeyboardBindingActionEmpty | CoreError::KeyboardBindingChordEmpty => (
+            KEYBOARD_BINDING_INVALID_TAG,
+            KEYBOARD_BINDING_INVALID_MESSAGE,
+        ),
         _ => (CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE),
     };
     Rejection::new(tag, message)
@@ -343,6 +420,7 @@ pub(super) fn rejection_for_core(error: &CoreError) -> Rejection {
 fn rejection_from_stored(tag: &str) -> Rejection {
     match tag {
         DISPLAY_NAME_TOO_LONG_TAG => Rejection::new(tag, DISPLAY_NAME_TOO_LONG_MESSAGE),
+        KEYBOARD_BINDING_INVALID_TAG => Rejection::new(tag, KEYBOARD_BINDING_INVALID_MESSAGE),
         other => Rejection::new(other, DEFAULT_REJECTION_MESSAGE),
     }
 }

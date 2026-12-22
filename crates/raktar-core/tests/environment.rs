@@ -1,16 +1,27 @@
 use raktar_core::{
     Command, CoreError, DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT,
-    DecisionState, ENVIRONMENT_SETTING_KIND, Reply, SetDisplayName, apply, decide, rebuild,
+    DecisionState, ENVIRONMENT_SETTING_KIND, Reply, SaveServerSettings, apply, decide, rebuild,
+    trim_white_space, utf16_length,
 };
 use raktar_messages::{Event, ReadModelChange, VALUE_VERSION, Value, to_text, write};
 
-fn set_display_name(command_id: &str, event_id: &str, display_name: &str) -> Command {
-    Command::SetDisplayName(SetDisplayName {
+fn save_server_settings(command_id: &str, event_id: &str, display_name: &str) -> Command {
+    Command::SaveServerSettings(SaveServerSettings {
         command_id: command_id.to_string(),
         event_id: event_id.to_string(),
         stream: "environment:env-1".to_string(),
         occurred_at: "2026-12-21T16:00:00Z".to_string(),
-        display_name: display_name.to_string(),
+        display_name: Some(display_name.to_string()),
+    })
+}
+
+fn save_without_display_name(command_id: &str, event_id: &str) -> Command {
+    Command::SaveServerSettings(SaveServerSettings {
+        command_id: command_id.to_string(),
+        event_id: event_id.to_string(),
+        stream: "environment:env-1".to_string(),
+        occurred_at: "2026-12-21T16:00:00Z".to_string(),
+        display_name: None,
     })
 }
 
@@ -24,12 +35,15 @@ fn display_name_payload(display_name: &str) -> Value {
 #[test]
 fn a21_set_display_name_trims_spaces_and_stores_trimmed_value() {
     let state = DecisionState::default();
-    let decision = decide(&state, &set_display_name("cmd-1", "evt-1", "  Work Desk  "))
-        .expect("accept valid display name");
+    let decision = decide(
+        &state,
+        &save_server_settings("cmd-1", "evt-1", "  Work Desk  "),
+    )
+    .expect("accept valid display name");
 
     assert_eq!(
         decision.reply,
-        Reply::DisplayNameSet {
+        Reply::ServerSettingsSaved {
             display_name: "Work Desk".to_string(),
         }
     );
@@ -64,10 +78,10 @@ fn a21_empty_and_space_only_names_are_accepted_as_empty() {
     for input in ["", "  \t\n"] {
         let state = DecisionState::default();
         let decision =
-            decide(&state, &set_display_name("cmd-1", "evt-1", input)).expect("empty allowed");
+            decide(&state, &save_server_settings("cmd-1", "evt-1", input)).expect("empty allowed");
         assert_eq!(
             decision.reply,
-            Reply::DisplayNameSet {
+            Reply::ServerSettingsSaved {
                 display_name: String::new(),
             }
         );
@@ -89,7 +103,7 @@ fn a21_empty_and_space_only_names_are_accepted_as_empty() {
 fn a21_display_name_limit_counts_utf16_code_units() {
     let state = DecisionState::default();
     let over = "a".repeat(DISPLAY_NAME_LIMIT + 1);
-    let error = decide(&state, &set_display_name("cmd-1", "evt-1", &over))
+    let error = decide(&state, &save_server_settings("cmd-1", "evt-1", &over))
         .expect_err("reject over limit display name");
     assert_eq!(
         error,
@@ -102,10 +116,10 @@ fn a21_display_name_limit_counts_utf16_code_units() {
     let at_limit = "a".repeat(DISPLAY_NAME_LIMIT);
     let padded = format!("  {at_limit}  ");
     let decision =
-        decide(&state, &set_display_name("cmd-1", "evt-1", &padded)).expect("code unit limit");
+        decide(&state, &save_server_settings("cmd-1", "evt-1", &padded)).expect("code unit limit");
     assert_eq!(
         decision.reply,
-        Reply::DisplayNameSet {
+        Reply::ServerSettingsSaved {
             display_name: at_limit.clone(),
         }
     );
@@ -115,18 +129,21 @@ fn a21_display_name_limit_counts_utf16_code_units() {
     let astral_at_limit = astral.repeat(DISPLAY_NAME_LIMIT / 2);
     let decision = decide(
         &state,
-        &set_display_name("cmd-1", "evt-1", &astral_at_limit),
+        &save_server_settings("cmd-1", "evt-1", &astral_at_limit),
     )
     .expect("astral characters count as two units");
     assert_eq!(
         decision.reply,
-        Reply::DisplayNameSet {
+        Reply::ServerSettingsSaved {
             display_name: astral_at_limit.clone(),
         }
     );
     let astral_over = format!("{astral_at_limit}a");
-    let error = decide(&state, &set_display_name("cmd-1", "evt-1", &astral_over))
-        .expect_err("reject over limit astral display name");
+    let error = decide(
+        &state,
+        &save_server_settings("cmd-1", "evt-1", &astral_over),
+    )
+    .expect_err("reject over limit astral display name");
     assert_eq!(
         error,
         CoreError::DisplayNameTooLong {
@@ -143,7 +160,7 @@ fn rebuild_from_event_text_equals_incremental_apply() {
 
     let first = decide(
         &incremental,
-        &set_display_name("cmd-1", "evt-1", "Work Desk"),
+        &save_server_settings("cmd-1", "evt-1", "Work Desk"),
     )
     .expect("first command");
     incremental = apply(incremental, &first.events[0]).expect("apply first event");
@@ -151,7 +168,7 @@ fn rebuild_from_event_text_equals_incremental_apply() {
 
     let second = decide(
         &incremental,
-        &set_display_name("cmd-2", "evt-2", "Home Desk"),
+        &save_server_settings("cmd-2", "evt-2", "Home Desk"),
     )
     .expect("second command");
     assert_eq!(second.events[0].stream_position, 2);
@@ -160,7 +177,7 @@ fn rebuild_from_event_text_equals_incremental_apply() {
 
     let third = decide(
         &incremental,
-        &set_display_name("cmd-3", "evt-3", "Studio Desk"),
+        &save_server_settings("cmd-3", "evt-3", "Studio Desk"),
     )
     .expect("third command");
     assert_eq!(third.events[0].stream_position, 3);
@@ -200,4 +217,77 @@ fn apply_and_rebuild_return_errors_as_values() {
 
     let error = rebuild(&["not a message".to_string()]).expect_err("bad event text");
     assert!(matches!(error, CoreError::Message(_)));
+}
+
+#[test]
+fn b42_display_name_trim_set_keeps_u0085_and_removes_ufeff() {
+    let trimmed = [
+        '\u{0009}', '\u{000A}', '\u{000B}', '\u{000C}', '\u{000D}', '\u{0020}', '\u{00A0}',
+        '\u{1680}', '\u{2000}', '\u{200A}', '\u{2028}', '\u{2029}', '\u{202F}', '\u{205F}',
+        '\u{3000}', '\u{FEFF}',
+    ];
+    for character in trimmed {
+        let input = format!("{character}Desk{character}");
+        assert_eq!(trim_white_space(&input), "Desk", "character {character:?}");
+        let state = DecisionState::default();
+        let decision = decide(&state, &save_server_settings("cmd-1", "evt-1", &input))
+            .expect("accept trimmed display name");
+        assert_eq!(
+            decision.reply,
+            Reply::ServerSettingsSaved {
+                display_name: "Desk".to_string(),
+            },
+            "character {character:?}"
+        );
+    }
+
+    let kept = "\u{0085}Desk\u{0085}";
+    assert_eq!(trim_white_space(kept), kept);
+    let state = DecisionState::default();
+    let decision = decide(&state, &save_server_settings("cmd-1", "evt-1", kept))
+        .expect("keep u0085 at both ends");
+    assert_eq!(
+        decision.reply,
+        Reply::ServerSettingsSaved {
+            display_name: kept.to_string(),
+        }
+    );
+}
+
+#[test]
+fn utf16_length_counts_a_character_outside_the_basic_plane_as_two() {
+    let astral = "\u{1F600}";
+    assert_eq!(astral.encode_utf16().count(), 2);
+    assert_eq!(utf16_length(astral), 2);
+    assert_eq!(utf16_length("Desk"), 4);
+    assert_eq!(utf16_length("\u{0085}"), 1);
+}
+
+#[test]
+fn a22_server_settings_save_omitting_display_name_keeps_saved_value() {
+    let state = DecisionState::default();
+    let omitted_default =
+        decide(&state, &save_without_display_name("cmd-0", "evt-0")).expect("default save");
+    assert_eq!(
+        omitted_default.reply,
+        Reply::ServerSettingsSaved {
+            display_name: String::new(),
+        }
+    );
+    assert!(omitted_default.events.is_empty());
+    assert!(omitted_default.read_model_changes.is_empty());
+
+    let saved = decide(&state, &save_server_settings("cmd-1", "evt-1", "Work Desk"))
+        .expect("save display name");
+    let state = apply(state, &saved.events[0]).expect("apply display name");
+    let omitted = decide(&state, &save_without_display_name("cmd-2", "evt-2"))
+        .expect("omitted setting keeps saved value");
+    assert_eq!(
+        omitted.reply,
+        Reply::ServerSettingsSaved {
+            display_name: "Work Desk".to_string(),
+        }
+    );
+    assert!(omitted.events.is_empty());
+    assert!(omitted.read_model_changes.is_empty());
 }

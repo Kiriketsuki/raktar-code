@@ -1,4 +1,4 @@
-use raktar_core::{CoreError, Reply};
+use raktar_core::{CoreError, KeyboardBindingRule, Reply};
 use raktar_messages::{Event, MessageError};
 use raktar_store::{StoreError, TargetKind};
 
@@ -8,12 +8,23 @@ use crate::follow_up_task::FollowUpTaskError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandPayload {
-    SetDisplayName { display_name: String },
+    SaveServerSettings {
+        display_name: Option<String>,
+    },
+    SaveKeyboardBinding {
+        binding: KeyboardBindingRule,
+        replaced_binding: Option<KeyboardBindingRule>,
+    },
+    ResetKeyboardBinding {
+        default_binding: KeyboardBindingRule,
+        replaced_binding: KeyboardBindingRule,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandRequest {
     pub command_id: String,
+    pub command_name: String,
     pub target_kind: TargetKind,
     pub target: String,
     pub payload: CommandPayload,
@@ -163,6 +174,8 @@ impl CommandTaskError {
         match self {
             Self::StateApply { error, .. } => match error {
                 CoreError::DisplayNameTooLong { .. } => "display-name-too-long",
+                CoreError::KeyboardBindingActionEmpty => "keyboard-binding-action-empty",
+                CoreError::KeyboardBindingChordEmpty => "keyboard-binding-chord-empty",
                 CoreError::StreamPositionOverflow => "stream-position-overflow",
                 CoreError::UnknownEventType(_) => "unknown-event-type",
                 CoreError::Message(_) => "message-error",

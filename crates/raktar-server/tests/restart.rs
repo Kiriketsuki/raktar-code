@@ -24,7 +24,7 @@ fn commit_initial_state(home: &TempHome, identity: &str) -> (DecisionState, Envi
         let handle = system.handle();
         let reply = tokio::time::timeout(
             WAIT_TIMEOUT,
-            handle.set_display_name("cmd-restart", DISPLAY_NAME),
+            handle.save_server_settings("cmd-restart", Some(DISPLAY_NAME)),
         )
         .await
         .expect("command timeout")
@@ -32,7 +32,7 @@ fn commit_initial_state(home: &TempHome, identity: &str) -> (DecisionState, Envi
         assert_eq!(
             reply.outcome,
             CommandOutcome::Accepted {
-                reply: Reply::DisplayNameSet {
+                reply: Reply::ServerSettingsSaved {
                     display_name: DISPLAY_NAME.to_string(),
                 },
                 cursor: 1,

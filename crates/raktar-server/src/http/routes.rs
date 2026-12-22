@@ -242,14 +242,33 @@ async fn execute_command(
     command_id: &str,
     operation: CommandOperation,
 ) -> Response {
-    match operation {
-        CommandOperation::SetDisplayName { display_name } => {
-            match commands.set_display_name(command_id, &display_name).await {
-                Ok(reply) => commands::outcome_response(id, name, reply.outcome),
-                Err(CommandError::Conflict) => commands::conflict_response(id, name),
-                Err(error) => state.command_failed(error.tag(), command_id, id, name),
-            }
+    let result = match operation {
+        CommandOperation::SaveServerSettings { display_name } => {
+            commands
+                .save_server_settings(command_id, display_name.as_deref())
+                .await
         }
+        CommandOperation::SaveKeyboardBinding {
+            binding,
+            replaced_binding,
+        } => {
+            commands
+                .save_keyboard_binding(command_id, binding, replaced_binding)
+                .await
+        }
+        CommandOperation::ResetKeyboardBinding {
+            default_binding,
+            replaced_binding,
+        } => {
+            commands
+                .reset_keyboard_binding(command_id, default_binding, replaced_binding)
+                .await
+        }
+    };
+    match result {
+        Ok(reply) => commands::outcome_response(id, name, reply.outcome),
+        Err(CommandError::Conflict) => commands::conflict_response(id, name),
+        Err(error) => state.command_failed(error.tag(), command_id, id, name),
     }
 }
 

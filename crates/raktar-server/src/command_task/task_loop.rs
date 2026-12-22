@@ -1,5 +1,6 @@
 use raktar_core::{
-    Command as CoreCommand, CoreError, Decision, DecisionState, SetDisplayName, decide, rebuild,
+    Command as CoreCommand, CoreError, Decision, DecisionState, ResetKeyboardBinding,
+    SaveKeyboardBinding, SaveServerSettings, decide, rebuild,
 };
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
@@ -235,16 +236,42 @@ fn decide_command(
 }
 
 fn build_core_command(request: &CommandRequest, time: &ServerTime) -> CoreCommand {
+    let command_id = request.command_id.clone();
+    let event_id = Uuid::new_v4().to_string();
+    let stream = environment_stream(&request.target);
+    let occurred_at = time.timestamp.clone();
     match &request.payload {
-        CommandPayload::SetDisplayName { display_name } => {
-            CoreCommand::SetDisplayName(SetDisplayName {
-                command_id: request.command_id.clone(),
-                event_id: Uuid::new_v4().to_string(),
-                stream: environment_stream(&request.target),
-                occurred_at: time.timestamp.clone(),
+        CommandPayload::SaveServerSettings { display_name } => {
+            CoreCommand::SaveServerSettings(SaveServerSettings {
+                command_id,
+                event_id,
+                stream,
+                occurred_at,
                 display_name: display_name.clone(),
             })
         }
+        CommandPayload::SaveKeyboardBinding {
+            binding,
+            replaced_binding,
+        } => CoreCommand::SaveKeyboardBinding(SaveKeyboardBinding {
+            command_id,
+            event_id,
+            stream,
+            occurred_at,
+            binding: binding.clone(),
+            replaced_binding: replaced_binding.clone(),
+        }),
+        CommandPayload::ResetKeyboardBinding {
+            default_binding,
+            replaced_binding,
+        } => CoreCommand::ResetKeyboardBinding(ResetKeyboardBinding {
+            command_id,
+            event_id,
+            stream,
+            occurred_at,
+            default_binding: default_binding.clone(),
+            replaced_binding: replaced_binding.clone(),
+        }),
     }
 }
 

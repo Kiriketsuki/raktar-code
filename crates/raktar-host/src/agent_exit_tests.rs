@@ -6,8 +6,8 @@ use std::time::Duration;
 use tokio::time::timeout;
 
 use crate::{
-    HostCall, HostConfig, HostEvent, HostEvents, HostHandle, HostReply, OutputStream, ProcessId,
-    StartProcess, resolve_executable, spawn_host,
+    HostCall, HostConfig, HostEvent, HostEvents, HostHandle, HostReply, HostTask, OutputStream,
+    ProcessId, StartProcess, resolve_executable, spawn_host,
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -34,6 +34,7 @@ struct TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
+        // The folder may already be gone after a failed test.
         let _ = std::fs::remove_dir_all(&self.path);
     }
 }
@@ -129,6 +130,7 @@ fn start_request(command: TestCommand) -> HostCall {
         program: command.program,
         arguments: command.arguments,
         environment: Vec::new(),
+        remove_environment: Vec::new(),
         working_folder: folder.to_string_lossy().into_owned(),
     })
 }
@@ -284,6 +286,34 @@ async fn b149_a47_without_job_orderly_close_ends_running_tree() {
     )
     .await;
     assert_eq!(reply, HostReply::ProcessStopped);
+    wait_until_gone(&[direct]).await;
+    guard.kill();
+    wait_until_gone(&[orphan]).await;
+    drop(guard);
+}
+
+#[tokio::test]
+async fn b149_a47_without_job_host_close_ends_running_tree() {
+    let (_folder, command) = tree_agent(
+        "no-job-host-close",
+        &format!("Start-Sleep -Seconds {STAY_SECONDS}"),
+    );
+    let mut host = spawn_host(host_config(true, SHORT_EXIT_READ_TIMEOUT_MS));
+    let process_id = started(&host.handle, start_request(command)).await;
+    let (direct, orphan) = wait_for_pids(&mut host.events, process_id).await;
+    let guard = ProcessGuard::new(&[direct, orphan]);
+    assert!(process_alive(direct), "direct child exited early");
+    let HostTask {
+        handle,
+        events,
+        join,
+    } = host;
+    drop(handle);
+    drop(events);
+    timeout(CALL_TIMEOUT, join)
+        .await
+        .expect("host close completed")
+        .expect("host task ended");
     wait_until_gone(&[direct]).await;
     guard.kill();
     wait_until_gone(&[orphan]).await;

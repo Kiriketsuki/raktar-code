@@ -116,6 +116,7 @@ mod unix_tests {
             program: command.program,
             arguments: command.arguments,
             environment: Vec::<EnvironmentVariable>::new(),
+            remove_environment: Vec::new(),
             working_folder: folder.to_string_lossy().into_owned(),
         })
     }
@@ -294,6 +295,7 @@ mod unix_tests {
     #[tokio::test]
     async fn b151_a46_exit_read_bound_holds_for_process_outside_group() {
         let pid_file = pid_file_path("outside");
+        // The test starts with no stale pid file.
         let _ = std::fs::remove_file(&pid_file);
         let Some(command) = outside_group_agent(&pid_file) else {
             return;
@@ -307,6 +309,7 @@ mod unix_tests {
         let exit_started = tokio::time::Instant::now();
         let exit = call(&host.handle, HostCall::WaitForExit { process_id }).await;
         let elapsed = exit_started.elapsed();
+        // A leftover temp file does not change the result.
         let _ = std::fs::remove_file(&pid_file);
         assert_eq!(
             exit,

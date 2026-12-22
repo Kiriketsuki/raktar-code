@@ -178,8 +178,8 @@ fn b171_b172_command_both_sources_prefer_raw_output() {
 }
 
 #[test]
-// Spec 05 B172, B174, B176, A55. Command raw output forms.
-fn b174_command_raw_output_text_list_and_record_forms() {
+// Spec 05 B172, B174, A55. Command raw output text and list forms.
+fn b174_command_raw_output_text_and_list_forms() {
     assert_eq!(
         run_command(Some(json!("  line one  ")), vec![text_entry("entry")]),
         Some("  line one  ".to_owned())
@@ -188,6 +188,11 @@ fn b174_command_raw_output_text_list_and_record_forms() {
         run_command(Some(json!(["one", "two"])), vec![]),
         Some("one\ntwo".to_owned())
     );
+}
+
+#[test]
+// Spec 05 B172, B174, A55. Command raw output record fields and result.
+fn b174_command_raw_output_record_fields_and_result() {
     assert_eq!(
         run_command(Some(json!({"stdout": "out", "stderr": "err"})), vec![]),
         Some("out\nerr".to_owned())
@@ -328,8 +333,8 @@ fn b176_generic_content_entries_show_kind_and_details() {
 }
 
 #[test]
-// Spec 05 B179, A56. MCP result records prefer content text or structured content as stated.
-fn b179_mcp_result_record_output() {
+// Spec 05 B179, A56. MCP result records show content text first.
+fn b179_mcp_result_record_prefers_content_text() {
     assert_eq!(
         run_generic(
             Some(json!({
@@ -342,6 +347,11 @@ fn b179_mcp_result_record_output() {
         ),
         Some("mcp text".to_owned())
     );
+}
+
+#[test]
+// Spec 05 B179, A56. MCP result records use structured content when content has no text.
+fn b179_mcp_result_record_falls_back_to_structured_content() {
     let structured = json!({"answer": 42});
     assert_eq!(
         run_generic(
@@ -360,6 +370,11 @@ fn b179_mcp_result_record_output() {
         ),
         None
     );
+}
+
+#[test]
+// Spec 05 B179, A56. MCP result wrappers prefer structured content over content text.
+fn b179_mcp_result_wrapper_prefers_structured_content() {
     assert_eq!(
         run_generic(
             Some(json!({
@@ -393,6 +408,11 @@ fn b179_mcp_result_record_output() {
         ),
         Some("mcp text".to_owned())
     );
+}
+
+#[test]
+// Spec 05 B179, A56. MCP result non-text blocks show their kind.
+fn b179_mcp_result_non_text_block_shows_kind() {
     let image = run_generic(
         Some(json!({
             "content": [{"type": "image", "data": "AAAA", "mimeType": "image/png"}]

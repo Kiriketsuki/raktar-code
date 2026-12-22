@@ -126,7 +126,9 @@ pub(super) async fn run_stream_task(
     let mut state = StreamState::new();
     let mut pending_reply: Option<oneshot::Sender<Envelope>> = None;
     loop {
-        if !deliver_pending_frame(&mut state, &mut pending_reply) {
+        let (next_state, alive) = deliver_pending_frame(state, &mut pending_reply);
+        state = next_state;
+        if !alive {
             return;
         }
         let can_accept_request = pending_reply.is_none();
@@ -160,11 +162,11 @@ pub(super) async fn run_stream_task(
 }
 
 fn deliver_pending_frame(
-    state: &mut StreamState,
+    mut state: StreamState,
     pending_reply: &mut Option<oneshot::Sender<Envelope>>,
-) -> bool {
+) -> (StreamState, bool) {
     let Some(reply) = pending_reply.take() else {
-        return true;
+        return (state, true);
     };
     match state.next_frame() {
         Some(frame) => {
@@ -174,12 +176,12 @@ fn deliver_pending_frame(
                     event = "socket_frame_reply_dropped",
                     message = "socket writer dropped a frame request"
                 );
-                return false;
+                return (state, false);
             }
         }
         None => *pending_reply = Some(reply),
     }
-    true
+    (state, true)
 }
 
 async fn handle_control(

@@ -255,47 +255,43 @@ pub async fn run_scripted_agent(
     options: ScriptOptions,
     log: SharedLog,
 ) -> Result<()> {
-    let init_options = options.clone();
-    let init_log = Arc::clone(&log);
-    let new_options = options.clone();
-    let new_log = Arc::clone(&log);
-    let load_options = options.clone();
-    let load_log = Arc::clone(&log);
-    let resume_options = options.clone();
-    let resume_log = Arc::clone(&log);
-    let delete_options = options;
-    let delete_log = log;
+    let shared = Arc::new((options, log));
+    let init = Arc::clone(&shared);
+    let new = Arc::clone(&shared);
+    let load = Arc::clone(&shared);
+    let resume = Arc::clone(&shared);
+    let delete = shared;
 
     Agent
         .v1()
         .name("raktar-scripted-agent")
         .on_receive_request(
             async move |request: InitializeRequest, responder, _cx| {
-                script_initialize(request, responder, &init_options, &init_log)
+                script_initialize(request, responder, &init.0, &init.1)
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |request: NewSessionRequest, responder, _cx| {
-                script_new_session(request, responder, &new_options, &new_log)
+                script_new_session(request, responder, &new.0, &new.1)
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |request: LoadSessionRequest, responder, _cx| {
-                script_load(request, responder, &load_options, &load_log)
+                script_load(request, responder, &load.0, &load.1)
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |request: ResumeSessionRequest, responder, _cx| {
-                script_resume(request, responder, &resume_options, &resume_log)
+                script_resume(request, responder, &resume.0, &resume.1)
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |request: DeleteSessionRequest, responder, _cx| {
-                script_delete(request, responder, &delete_options, &delete_log)
+                script_delete(request, responder, &delete.0, &delete.1)
             },
             agent_client_protocol::on_receive_request!(),
         )

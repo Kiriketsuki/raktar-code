@@ -36,6 +36,7 @@ impl<F: Future> Timeout<F> {
             .name(TIMER_THREAD_NAME.to_owned())
             .spawn(move || match cancel_rx.recv_timeout(limit) {
                 Err(RecvTimeoutError::Timeout) => {
+                    // The waiting future may already be dropped.
                     let _ = delay_tx.send(());
                 }
                 Ok(()) | Err(RecvTimeoutError::Disconnected) => {}
@@ -52,6 +53,7 @@ impl<F: Future> Timeout<F> {
 impl<F> Timeout<F> {
     fn cancel(&mut self) {
         if let Some(sender) = self.cancel.take() {
+            // The timer thread may already have exited after sending.
             let _ = sender.send(());
         }
     }

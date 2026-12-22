@@ -294,13 +294,13 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B142. The agent process can exit by itself with any exit code, or an outside signal can end it. Each such exit is a failed connection.
 - B143. On Linux and macOS the engine applies B109 to the rest of the process group at the moment of the exit. The group gets the normal end signal. When a member is still there after the 5 seconds of B108, the group gets the forced end signal.
 - B144. The 5 seconds of B143 start at its normal end signal. The engine stops the wait when the group has no member left.
-- B145. On Linux the baseline ends the systemd scope of B104 at each exit, so B143 has the same effect there. On macOS the baseline waits until the output of the agent ends. A child process that holds this output open can keep a turn open with no end. So on macOS the moment in B143 is a rule of Raktar Code, not baseline behaviour.
+- B145. When no child process holds the output of the agent open, the baseline gives the result of B143 on both systems. When one holds it open, the baseline differs. On Linux it ends the systemd scope of B104, and this can take up to 10 seconds. On macOS it waits until the output ends, and this can keep a turn open with no end. For this case B143 is a rule of Raktar Code, not baseline behaviour.
 - B146. The engine handles each complete line that the agent wrote before its exit. When one of these lines answers the prompt, the turn ends with this answer. Otherwise the turn fails under E4.
 - B147. On Windows the engine ends the job object of B97 at the moment of the exit, whatever the exit code is. So every descendant in the job object ends at once, also one whose parent has exited.
 - B148. Windows can refuse to put the agent process into a job object. The agent still starts and works.
 - B149. In the case of B148, the descendants of the agent can stay after the agent process exits by itself. While the agent process runs, B96 still ends the whole process tree.
 - B150. The engine writes no log line and shows no notice in the case of B148, as in the baseline.
-- B151. After an exit, the engine reads until the output ends, but no longer than 5 seconds. So a process that holds the output open cannot keep the turn open. The baseline has no such limit. The limit is a rule of Raktar Code.
+- B151. After an exit, the engine reads until the output ends, but no longer than 5 seconds. So a process that holds the output open cannot keep the turn open. This limit is a rule of Raktar Code, not baseline behaviour. The baseline has no such limit.
 
 ## States and transitions
 

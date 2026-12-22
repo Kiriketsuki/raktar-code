@@ -88,8 +88,8 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 
 - B19. The table of input limits in Data gives the bounds of this area that no other rule states.
 - B20. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
-- B21. An input with the entry None has no bound of its own, as in the baseline. 02 B5 bounds each field of an HTTP body. 05 B112 bounds each line of agent output.
-- B22. The server waits for the answer with no time limit, as in the baseline. An answer or a stop of the turn ends the wait.
+- B21. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. The server takes every length that `02-wire-protocol.md` B5 allows for an HTTP body. For a message of the agent, `05-provider-engine.md` B112 still bounds the line.
+- B22. The server waits for the answer with no time limit, as in the baseline. An answer ends the wait. Stop, an agent exit and an orderly close cancel the request.
 
 ## States and transitions
 
@@ -145,8 +145,8 @@ All fields below are visible to clients.
 
 | Input | From | Bound | Outside the bound |
 |:---|:---|:---|:---|
-| Answer approval request: thread id and request id | Client | No maximum length. Nonblank after the trim. | Fails validation with `invalid-request` under 02 E6 and changes nothing. The server takes a long value. 02 B5 bounds the body. |
-| Approval card: detail and reason | Agent | None. An empty value is absent. | The server takes the value. 05 B112 bounds each line of agent output. |
+| Answer approval request: thread id and request id | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
+| Approval card: detail and reason | Agent | No maximum length. An empty value is absent. | No refusal. |
 | Pending approval request: wait for the answer | Person | None | The wait has no time limit of its own. |
 
 ## Messages and protocols
@@ -184,8 +184,8 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - A7. (E1, E2, E3, E4, E5) Send answers with an unknown id, an ended request, no live path, a bad decision and no scope. Check each error and no change.
 - A8. (E6) Repeat one answer command id. Check the stored reply and a single resolution.
 - A9. (E11) Send an answer with no decision. Check the resolved request, completed row and error row for unconfirmed delivery.
-- A10. (B19, B21) Send a long value that the general limits allow. Check that the server takes it. Check that the agent prompt fields have no bound of their own beyond 05 B112.
-- A11. (B20, B22) Leave the approval request unanswered and let no stop arrive. Check that the wait has no time limit of its own and the run stays open. Then answer or stop the turn and check the wait ends.
+- A10. (B19, B21) Send a long value that `02-wire-protocol.md` B5 allows. Check that the server takes it. Check that the agent prompt fields have no bound of their own beyond `05-provider-engine.md` B112.
+- A11. (B20, B22) Leave the approval request unanswered and let no stop, agent exit or orderly close occur. Check that the wait has no time limit of its own and the run stays open. Then answer, stop, let the agent exit or close in order. Check each ends the wait.
 
 ## Open questions
 

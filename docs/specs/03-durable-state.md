@@ -114,12 +114,14 @@ Queued follow-up actions:
 
 - B38. The table of input limits in Data gives the bounds of this area that no other rule states.
 - B39. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
-- B40. An input with the entry None has no bound of its own, as in the baseline. 02 B5 bounds each field of an HTTP body.
+- B40. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. The server takes every length that `02-wire-protocol.md` B5 allows for an HTTP body.
 
 ### Slice 1 clarification: Read-only state file
 
-- B41. When the state file, a file the server must write at start, or the state home has no write access, the server does not start. It exits before readiness with exit code 1 under 01 B4. A command line start prints an error that names the failure to standard error. The desktop app follows 01 B28 to B32 and E8 and reports a startup failure under 01 B31. A file that the server only reads at start and does not write does not stop the start.
-- B42. A failed start on a read-only state file changes no stored state. When the file is writable again, the next start runs normally. It runs pending migrations and reports ready. It needs no repair step.
+- B41. When the state home has no write access at start, the server does not start.
+- B42. When only the state file has no write access, the server does not start. With a pending migration, the migration write fails. Without one, the first startup write fails. A write that hits the read-only state file fails under E7 and changes nothing.
+- B43. A start from the command line prints an error that names the failure to standard error and exits with exit code 1 under `01-environment-runtime.md` B4. The desktop app follows `01-environment-runtime.md` B28 to B31 and E8.
+- B44. On Linux and macOS, the files beside a read-only state file get its permission. When the person makes only the state file writable again, a write still fails under E7. It works again when these files are writable too, or when the person removes them while no server runs. The baseline has no handling for this case.
 
 ## States and transitions
 
@@ -240,11 +242,8 @@ Storage rules:
 
 | Input | From | Bound | Outside the bound |
 |:---|:---|:---|:---|
-| Thread commit and Project commit: command id | Client | No maximum length. Nonblank after the trim. | Fails validation under 02 E6 and changes nothing. The server takes a long value. 02 B5 bounds the body. |
-| Event range read: start sequence, end sequence and limit | Wire protocol | None. A limit of 0 or less reads no event. | The server takes the values. An omitted limit reads to the latest event in pages of 500. |
-| Event range read: thread id, event type and command id | Wire protocol | No maximum length. Thread id and command id are nonblank after the trim. | The server takes the values. A filter that matches nothing returns an empty list. |
-| Queued follow-up action: request body | Stored state file | None | The server takes the value. An unreadable action kind becomes failed under E10. |
-| Stored records: event, command record, project, thread, run, activity item and request | Stored state file | None for length and count. | The server reads the records as stored. A corrupt event or an unknown event type follows E12. |
+| Thread commit and Project commit: command id | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
+| Stored records of this area | Stored state | None | No refusal. An unreadable action becomes failed under E10. An unknown event type follows E12. |
 
 ## Messages and protocols
 
@@ -274,7 +273,7 @@ This area uses no outside tool or outside protocol.
 - E11. A worker loses ownership before it records an outcome. The queue refuses the outcome and keeps its state.
 - E12. A client event read skips an unknown event type and logs a warning. Other event reads fail on that event.
 - E13. Offline: no case applies.
-- E14. The state file, a file the server must write at start, or the state home has no write access at start. The server fails before readiness with exit code 1 under 01 B4 and changes nothing. A command line start prints the error to standard error. The desktop app follows 01 E8.
+- E14. The state home or the state file has no write access at start. The server fails before readiness with exit code 1 under `01-environment-runtime.md` B4 and changes nothing. A command line start prints the error to standard error. The desktop app follows `01-environment-runtime.md` B28 to B31 and E8.
 
 ## Acceptance criteria
 
@@ -296,8 +295,8 @@ This area uses no outside tool or outside protocol.
 - A16. (B32, B33) Repeat a command that starts queued work and confirm the queued run starts. Repeat a project command and confirm no stored events.
 - A17. (B34) Start the server on an older schema. Confirm migrations run once before the server accepts commands. Confirm old stored events remain readable.
 - A18. (B35) Commit one project change and one thread change. Confirm only the thread change advances the stored projection position.
-- A19. (B38, B39, B40) Send a long command id that the general limits allow. Check that the server takes it. Read the event log with a limit of 0 and with no limit. Check both results.
-- A20. (B41, B42, E14) Make the state file read-only and start the server from the command line. Check the error, exit code 1 and no readiness. Do the same with the whole state home read-only. Start the desktop app and check the startup failure of 01 E8. Make the file writable again and start again. Check that the next start reports ready and keeps the stored state.
+- A19. (B38, B39, B40) Send a long command id that `02-wire-protocol.md` B5 allows. Check that the server takes it. Store a long text field in a record of this area. Check that the server reads it as stored.
+- A20. (B41, B42, B43, B44, E14) Make the state home have no write access and start the server from the command line. Check the error, exit code 1 and no readiness. Start the desktop app and check the startup failure of `01-environment-runtime.md` E8. Make only the state file read-only, once with a pending migration and once without one. Check that both starts fail before readiness and change nothing. Check that a write under E7 fails and changes nothing. On Linux and macOS, start once with only the state file read-only. Check the files beside it and their permissions. Make only the state file writable and start again. Check that a write still fails under E7. Make the files beside it writable, or remove them while no server runs. Start again and check that it reports ready and keeps the stored state.
 
 ## Open questions
 

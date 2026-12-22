@@ -233,7 +233,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 
 - B112. The table of input limits in Data gives the bounds of this area that no other rule states. A length counts UTF-16 code units.
 - B113. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
-- B114. An input with the entry None has no bound of its own, as in the baseline. 02 B5 bounds each field of an HTTP body.
+- B114. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. The server takes every length that `02-wire-protocol.md` B5 allows for an HTTP body.
 
 ## States and transitions
 
@@ -311,16 +311,11 @@ These fields are visible to clients. A tool caller sets the maker to agent.
 
 | Input | From | Bound | Outside the bound |
 |:---|:---|:---|:---|
-| Create thread: thread id, project id and first message message id | Client | No maximum length. Nonblank after the trim. | Fails validation with `invalid-request` under 02 E6 and changes nothing. The server takes a long value. 02 B5 bounds the body. |
-| Create thread: title | Client | No maximum length. Nonblank after the trim. The server does not cut the title. | Fails validation under E4 for blank text and changes nothing. The server takes a long title. 02 B5 bounds the body. |
-| Create thread: configured provider | Client | After the trim, 1 to 64 characters. The first character is a letter. Others are letters, digits, underscores or hyphens. | Fails validation with `invalid-request` under 02 E6 and changes nothing. |
-| Create thread: model | Client | No maximum length. Nonblank after the trim. | Fails validation for blank text. The server takes a long value. The engine checks the model at turn start under 05 E20. 02 B5 bounds the body. |
-| Create thread: permission mode | Client | One of the four permission modes of B44. | Fails validation and changes nothing. |
-| Create thread: work style | Client | One of the two work styles of B45. | Fails validation and changes nothing. |
-| Send message: thread id and message id | Client | No maximum length. Nonblank after the trim. | Fails validation with `invalid-request` under 02 E6 and changes nothing. The server takes a long value. 02 B5 bounds the body. |
-| Send message: delivery choice | Client | One of automatic, queue or steer. | Fails validation and changes nothing. |
-| Stop thread: thread id | Client | No maximum length. Nonblank after the trim. | Fails validation with `invalid-request` under 02 E6 and changes nothing. The server takes a long value. 02 B5 bounds the body. |
-| Retire thread: thread id | Client | No maximum length. Nonblank after the trim. | Fails validation with `invalid-request` under 02 E6 and changes nothing. The server takes a long value. 02 B5 bounds the body. |
+| Create thread, Send message, Stop thread and Retire thread: each thread id, project id and message id | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
+| Create thread: title | Client | No maximum length. Nonblank after the trim. The server does not cut the title. | Blank text fails under E4. |
+| Create thread: configured provider | Client | After the trim, 1 to 64 characters. The first character is a letter. Others are letters, digits, underscores or hyphens. | Fails validation with `invalid-request` under `02-wire-protocol.md` E6. |
+| Create thread: model | Client | No maximum length. Nonblank after the trim. | Blank text fails with `invalid-request` under `02-wire-protocol.md` E6. |
+| Number of queued messages of one thread and number of threads of one project | Client | None | No refusal. |
 
 ## Messages and protocols
 
@@ -407,7 +402,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A25. (B99, B100) Check committed command stays after caller run ends, caller thread stop, retire or delete, and credential end during call.
 - A26. (B107, B108, B109, B110, B111, E32) Make the modes of the thread of the tool caller narrower between the two checks. Do this for a named mode, for an inherited mode and for a repeat that adds a first message. Check that the server creates nothing and starts no run. Check that the refusal names the modes of the new thread and the permission limit. Check that a later try works with the new limit. Do the same for Send message and Stop thread.
 - A27. (B112, B113) For each row with a size, a length, a count or a character set, send two values. Send one at the bound and one a step outside it. Check that the first one passes. Check that the second one has the result of its row and that nothing else changes.
-- A28. (B114) Send a long value that the general limits allow. Check that the server takes it.
+- A28. (B114) Send a long value that `02-wire-protocol.md` B5 allows. Check that the server takes it. Add many queued messages to one thread and many threads to one project. Check that the server takes them.
 
 ## Open questions
 

@@ -306,8 +306,8 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 
 - B152. The table of input limits in Data gives the bounds of this area that no other rule states. A length counts UTF-16 code units.
 - B153. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
-- B154. An input with the entry None has no bound of its own, as in the baseline. 05 B112 bounds each line of agent output that the server reads. It does not bound a line that the tool helper reads.
-- B155. Where the table says cut, the server keeps the part within the bound and drops the rest. A cut at the start keeps the first half of a character of two code units. A tail drops a half character of two code units at its start.
+- B154. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. For a message of the agent, B112 still bounds the line. It does not bound a line that the tool helper reads.
+- B155. Where the table says cut, the server keeps the part within the bound and drops the rest. How a cut treats a character of two code units at its edge is a build choice.
 - B156. A tool call whose changed paths count as unknown is never approved by a folder check under Accept edits.
 - B157. The server waits for the prompt reply with no time limit, as in the baseline. A reply, a stop, an agent exit or a failed connection ends the wait.
 - B158. The tool helper waits for the answer of the tool endpoint with no time limit, as in the baseline.
@@ -389,21 +389,27 @@ The entry is visible to the agent only. It is not a client field.
 
 | Input | From | Bound | Outside the bound |
 |:---|:---|:---|:---|
-| Configured provider record: id | Stored settings and model choice | Bound in 04 input limits. | A bad value fails validation at save and changes nothing. At the next start it rejects the whole settings file and the server uses default settings. It keeps the file. |
-| Configured provider record: driver | Stored settings | After the trim, 1 to 64 characters. The first character is a letter. Others are letters, digits, underscores or hyphens. | A bad value fails validation at save and changes nothing. At the next start it rejects the whole settings file and the server uses default settings. It keeps the file. |
-| Configured provider record: display name and accent color | Stored settings | No maximum length. Nonblank after the trim. | Blank text fails validation and rejects the settings file at the next start. The server takes a long value. |
-| Configured provider record: executable, arguments and environment variables | Stored settings and local agent settings update | Bound in 06 input limits. | The result is in 06 input limits. |
-| Configured provider record: driver configuration | Stored settings | Source and distribution preference each take one allowed value. The server trims agent id, local command, executable override and auth method id. They have no maximum length. | A bad source or distribution preference makes the provider unavailable with an error that names the invalid configuration. The server takes long text. |
-| Initialize reply: agent name and version | Agent | None | The server takes the value. 05 B112 bounds each line of agent output. |
-| New conversation and Reactivate conversation: session id and model list | Agent | None for length and count. | The server takes the values. 05 B112 bounds each line of agent output. 06 B25 to B27 bound the provider record list. |
-| Configuration choices and modes from conversation setup and state updates | Agent | At most 16 option descriptors. Option ids must be nonblank after the trim and at most 256 code units. A choice value may be empty, or else it is nonblank after the trim and at most 256 code units. Bad ids drop the option or choice. The server trims labels then cuts them to 256 and descriptions to 1,024. Select lists hold at most 64 choices, with the current choice as one extra row past that. | The server ignores extra descriptors and drops bad options and choices. It cuts labels and descriptions. |
+| Configured provider record: id | Stored settings | Bound in `04-orchestration-core.md` input limits, row Create thread: configured provider. | Fails validation with `invalid-request` under `02-wire-protocol.md` E6. At the next start it rejects the whole settings file, and the server uses default settings. The server keeps the file. |
+| Configured provider record: driver | Stored settings | After the trim, 1 to 64 characters. The first character is a letter. Others are letters, digits, underscores or hyphens. | Fails validation with `invalid-request` under `02-wire-protocol.md` E6. At the next start it rejects the whole settings file, and the server uses default settings. The server keeps the file. |
+| Configured provider record: display name and accent color | Stored settings | No maximum length. Nonblank after the trim. | Blank text fails validation with `invalid-request` under `02-wire-protocol.md` E6. At the next start it rejects the whole settings file. |
+| Configured provider record: executable, executable override, arguments and environment variables | Stored settings | Bound in `06-provider-onboarding.md` input limits, rows Local agent settings: executable, arguments, environment variable names, environment variable values and number of environment variables. | The result is in `06-provider-onboarding.md` input limits. |
+| Configured provider record: driver configuration: source, distribution preference, agent id or local command, and auth method id | Stored settings | Source and distribution preference each take one allowed value. The server trims agent id, local command and auth method id at both ends. They have no maximum length. | A bad source or distribution preference makes the provider unavailable with an error that names the invalid configuration. |
+| Initialize reply: agent name and version | Agent | None | No refusal. |
+| New conversation and Reactivate conversation: session id and model list | Agent | None | No refusal. |
+| Modes: current mode id, mode ids and mode names | Agent | Trimmed at both ends. Nonblank. | Blank current mode id drops the mode data. A mode with a blank id or name drops that mode. |
+| Configuration choices: number of options | Agent | At most 16. | The server ignores later options. |
+| Configuration choices: option id | Agent | Nonblank after the trim and at most 256 code units. | The server drops a bad or duplicate option. |
+| Configuration choices: label | Agent | Trimmed at both ends, then cut to 256 code units. | The server cuts it. |
+| Configuration choices: description | Agent | Trimmed at both ends, then cut to 1,024 code units. | The server cuts it. |
+| Mode and config option: number of choices | Agent | At most 64. Past 64 the server adds the current choice as one extra row. | The server drops the other choices. |
+| Mode and config option: choice value | Agent | Empty, or nonblank after the trim and at most 256 code units. | The server drops a bad or duplicate choice. |
 | Agent message chunk text | Agent | 65,536 code units from the start. The server does not trim it. | The server cuts it to 65,536 code units. The server drops an empty chunk. |
-| Thought chunk text | Agent | Nonblank. No maximum length. | The server drops an empty chunk. It takes a long value. 05 B112 bounds each line of agent output. |
-| Tool call content and output text | Agent | The server trims content text and keeps a tail of 8,000 code units. The tail has a marker of 28 code units in front. Output text fields that hold content, standard output, standard error or output keep a tail of 8,000 code units. | The server cuts the earlier text and keeps the tail. A tail that starts inside a character of two code units drops that half. |
-| Tool call title, command, input, diff text and plan steps | Agent | No count or length bound of its own. | The server takes the values. 05 B112 bounds each line of agent output. |
-| Tool call changed paths | Agent | At most 256 paths. More paths, or any part the server cannot read, count as unknown. | The server counts the changed paths as unknown. Then no folder check approves the file change under Accept edits. |
-| State update text fields | Agent | Trimmed then cut: cost currency 32 code units, session title 1,024, session update time 128, notice title 1,024, notice description 4,096, notice severity 64, unknown update kind 128. | The server cuts the text. An empty notice title drops the notice. An empty severity becomes `info` and an empty unknown kind becomes `unknown`. |
-| Tool helper: standard input line | Agent | None | The helper takes any line. It answers a malformed line with the parse error of B70. |
+| Thought chunk text | Agent | Nonblank. No maximum length. | The server drops an empty chunk. |
+| Tool call output text | Agent | The server trims the text content and keeps a tail of 8,000 code units. The tail has a marker of 28 code units in front. Other output text keeps a tail of 8,000 code units without trim. | The server cuts the earlier text and keeps the tail. |
+| Tool call command, input and plan steps | Agent | None | No refusal. |
+| Tool call changed paths | Agent | At most 256 paths. More paths, or any part the server cannot read, count as unknown. | The server counts the changed paths as unknown. |
+| Tool helper: standard input line | Agent | None | The helper answers a malformed line with the parse error of B70. |
+| Wait: start of the agent process | Agent process | 10 seconds on Linux while the launch helper runs. None on Windows, on macOS and when the launch helper is off. | A timeout fails the start under E2. The command may already run. |
 | Wait: prompt reply from the agent | Agent | None | The wait has no time limit of its own. |
 | Wait: answer of the tool endpoint to the tool helper | Tool endpoint | None | The wait has no time limit of its own. |
 
@@ -506,7 +512,7 @@ Model Context Protocol exchange:
 - A46. (B142, B143, B144, B145, B146, B151) Run an agent with a child process in its process group that holds the output open. Let the agent exit with code 0, with code 1 and through an outside signal. On Linux and macOS, check that the child gets the normal end signal right after each exit. Use a child that ignores this signal. Check the forced end signal after 5 seconds. Use a child that ends at once. Check that the engine stops the wait. Check that a line that the agent wrote just before its exit is in the thread. Let this line answer the prompt, and check that the turn completes. Without an answer, check that the turn fails under E4. Check that this takes at most 5 seconds, also when a process outside the group holds the output open.
 - A47. (B147, B148, B149, B150) On Windows, run an agent with a child process and with a second process whose parent has exited. Let the agent exit with code 0 and with code 1. Check that both processes end at once. Make the job object fail. Check that the agent starts and works, and that both processes stay after its exit. Check that an orderly close still ends the process tree. Check that no log line and no notice appears.
 - A48. (B152, B153, B155, B156, B159) For each row with a size, a length, a count or a character set, send two values. Send one at the bound and one a step outside it. Check that the first one passes and that the second has the result of its row. Check that nothing else changes, including after a restart for stored settings.
-- A49. (B157, B158) Let the agent stay silent on a prompt and let the tool endpoint stay silent on a helper request. Check that each wait has no time limit of its own. Check the events that end each wait.
+- A49. (B153, B157, B158) Let the agent stay silent on a prompt and let the tool endpoint stay silent on a helper request. Check that each wait has no time limit of its own. Check the events that end each wait. On Linux let the process start wait pass 10 seconds. Check the failed start under E2 and that the command may run.
 - A50. (B154) Send a long value that the general limits allow. Check that the server takes it. Check that the tool helper takes a line that has no limit of its own.
 
 ## Open questions

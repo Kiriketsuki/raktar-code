@@ -102,8 +102,8 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 
 - B40. The table of input limits in Data gives the bounds of this area that no other rule states. A length counts UTF-16 code units.
 - B41. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
-- B42. An input with the entry None has no bound of its own, as in the baseline. 02 B5 bounds each field of an HTTP body.
-- B43. Where the table says cut, the server keeps the first part and drops the rest. A cut keeps the first half of a character of two code units.
+- B42. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. The server takes every length that `02-wire-protocol.md` B5 allows for an HTTP body.
+- B43. Where the table says cut, the server keeps the first part and drops the rest. How a cut treats a character of two code units at its edge is a build choice.
 
 ## States and transitions
 
@@ -159,16 +159,15 @@ All fields below are visible to clients. The check cache lives in server memory 
 
 | Input | From | Bound | Outside the bound |
 |:---|:---|:---|:---|
-| Local agent settings: Enabled | Stored settings and local agent settings update | One of true or false. | Fails validation for another value and changes nothing. At the next start a stored bad value follows E11. |
-| Local agent settings: executable | Stored settings and local agent settings update | No maximum length. Trimmed at both ends. | The server takes a long value. 02 B5 bounds each field of an HTTP body. |
-| Local agent settings: arguments | Stored settings and local agent settings update | No count or length bound. | The server takes a long value or a long list. 02 B5 bounds each field of an HTTP body. |
-| Local agent settings: environment variable names | Stored settings and local agent settings update | Trimmed at both ends, then nonblank and at most 128 code units. The first character is a letter or an underscore. Others are letters, digits or underscores. | Fails validation with `invalid-request` under 02 E6 and changes nothing. At the next start a stored bad value follows E11. |
-| Local agent settings: environment variable values | Stored settings and local agent settings update | No maximum length. | The server takes a long value. 02 B5 bounds each field of an HTTP body. |
-| Local agent settings: number of environment variables | Stored settings and local agent settings update | None | The server takes the list. 02 B5 bounds each field of an HTTP body. |
-| Check request: configured provider id | Client | Bound in 04 input limits. | Fails validation with `invalid-request` under 02 E6 and changes nothing. |
-| Agent check exchange: agent version | Agent | Trimmed at both ends, then at most 128 code units. The server ignores a blank value. | The server cuts it to 128 code units. A cut keeps the first half of a character of two code units. |
-| Provider record saved on disk: number of models | Stored record | None | A readable saved record returns as saved. An unreadable record starts Checking under E8. The server does not check the bounds of B25 to B27 on load. |
-| Provider record saved on disk: text fields and model entries | Stored record | No maximum length. Nonblank after the trim. | Blank or missing data makes the record unreadable under E8. The server takes long text. |
+| Local agent settings: executable | Stored settings | No maximum length. Trimmed at both ends. | No refusal. |
+| Local agent settings: arguments | Stored settings | No maximum length or count. | No refusal. |
+| Local agent settings: environment variable names | Stored settings | Trimmed at both ends, then nonblank and at most 128 code units. The first character is a letter or an underscore. Others are letters, digits or underscores. | Fails validation with `invalid-request` under `02-wire-protocol.md` E6. At the next start a stored bad value follows E11. |
+| Local agent settings: environment variable values | Stored settings | No maximum length. | No refusal. |
+| Local agent settings: number of environment variables | Stored settings | None | No refusal. |
+| Check request: configured provider id | Client | Bound in `04-orchestration-core.md` input limits, row Create thread: configured provider. | Fails validation with `invalid-request` under `02-wire-protocol.md` E6. |
+| Agent check exchange: agent version | Agent | Trimmed at both ends, then at most 128 code units. The server ignores a blank value. | The server cuts it to 128 code units. |
+| Provider record saved on disk: number of models | Stored state | None | A readable saved record returns as saved. An unreadable record starts Checking under E8. The server does not check the bounds of B25 to B27 on load. |
+| Provider record saved on disk: text fields and model entries | Stored state | No maximum length. Nonblank after the trim. | Blank or missing data makes the record unreadable under E8. |
 
 ## Messages and protocols
 
@@ -211,7 +210,7 @@ This area names provider record, check request and settings fields. Transport, s
 - A13. (B36, B37, B38, E8, E10) Test restart, missing saved record, record change and display. Check saved display, Checking, update and fields.
 - A14. (B5) Run the PATH search with an empty entry and an empty whole PATH on each platform. Check the current folder on Linux and macOS, the skip on Windows and no folder search.
 - A15. (B40, B41, B43, E11) For each row with a size, a length, a count or a character set, send two values. Send one at the bound and one a step outside it. Check that the first one passes and that the second has the result of its row. Check that nothing else changes, including after a restart for stored settings.
-- A16. (B42) Send a long value that the general limits allow. Check that the server takes it.
+- A16. (B42) Send a long value that `02-wire-protocol.md` B5 allows. Check that the server takes it.
 
 ## Open questions
 

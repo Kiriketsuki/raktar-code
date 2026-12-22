@@ -20,6 +20,7 @@ mod action_queue;
 pub mod binding_rules;
 mod local_agent_settings;
 mod model_list;
+mod project;
 mod provider;
 mod server_settings;
 mod settings_file;
@@ -47,6 +48,11 @@ pub use model_list::{
     MODEL_LIST_MAX_ENTRIES, MODEL_NAME_MAX_CHARS, build_model_list, client_model_choice,
     default_model_entry,
 };
+pub use project::{
+    CreateProject, PROJECT_CREATED_EVENT, PROJECT_RECORD_KIND, PROJECT_TITLE_MAX_CHARS,
+    ProjectError, WORKSPACE_ROOT_MAX_CHARS, project_title_within_limit, read_project_record,
+    workspace_root_within_limit, workspace_roots_equal,
+};
 pub use provider::{
     CHECK_CACHE_FEW_MODELS_BASE_MS, CHECK_CACHE_FEW_MODELS_MAX_MS, CHECK_CACHE_MANY_MODELS_MS,
     NO_CHECK_CACHE_MS, PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_DISABLED_MESSAGE,
@@ -55,6 +61,7 @@ pub use provider::{
     ProviderCheckResult, ProviderDecision, RecordProviderCheck, check_cache_lifetime_ms,
     decode_stored_provider_record, record_provider_check,
 };
+pub use raktar_messages::ProjectRecord;
 pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
     SaveServerSettings,
@@ -63,7 +70,7 @@ pub use settings_file::{
     SETTING_EVENT_PREFIX, SettingsFileRejected, reject_settings_file, replay_setting_event,
     settings_file_guard,
 };
-pub use text::{cut_utf16, trim_white_space, utf16_length};
+pub use text::{ID_MAX_LENGTH, cut_utf16, id_within_limit, trim_white_space, utf16_length};
 
 use raktar_messages::{
     Event, LocalAgentSettings, MessageError, ProviderRecord, ReadModelChange, from_text,
@@ -77,6 +84,7 @@ pub enum CoreError {
     InvalidLocalAgentSettings,
     InvalidProviderId,
     BindingRule(BindingRuleError),
+    Project(ProjectError),
     StreamPositionOverflow,
     UnknownEventType(String),
     Message(MessageError),
@@ -87,6 +95,7 @@ pub enum Command {
     SaveServerSettings(SaveServerSettings),
     SaveBindingRule(SaveBindingRule),
     ResetBindingRule(ResetBindingRule),
+    CreateProject(CreateProject),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +119,9 @@ pub enum Reply {
         effective: Vec<BindingRule>,
         problems: Vec<BindingProblem>,
     },
+    ProjectCreated {
+        project: ProjectRecord,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -119,6 +131,7 @@ pub struct DecisionState {
     environment_stream_position: u64,
     provider_records: Vec<(String, ProviderRecord)>,
     local_agent_settings: Vec<(String, LocalAgentSettings)>,
+    projects: Vec<ProjectRecord>,
     settings_file_rejected: bool,
 }
 
@@ -147,6 +160,23 @@ impl DecisionState {
             .iter()
             .find(|(stored_id, _)| stored_id.as_str() == provider_id)
             .map(|(_, settings)| settings)
+    }
+
+    pub fn projects(&self) -> &[ProjectRecord] {
+        &self.projects
+    }
+
+    pub fn project(&self, project_id: &str) -> Option<&ProjectRecord> {
+        self.projects
+            .iter()
+            .find(|project| project.project_id == project_id)
+    }
+
+    pub fn active_project_at_root(&self, workspace_root: &str) -> Option<&ProjectRecord> {
+        self.projects.iter().find(|project| {
+            project.deleted_at.is_none()
+                && workspace_roots_equal(&project.workspace_root, workspace_root)
+        })
     }
 
     pub fn settings_file_rejected(&self) -> bool {
@@ -203,6 +233,26 @@ impl DecisionState {
             .sort_by(|left, right| left.0.cmp(&right.0));
         self.environment_stream_position = stream_position;
     }
+
+    pub(crate) fn replace_project(mut self, record: ProjectRecord) -> Self {
+        let project_id = record.project_id.clone();
+        let mut projects = Vec::with_capacity(self.projects.len().saturating_add(1));
+        let mut incoming = Some(record);
+        for stored in self.projects {
+            if stored.project_id == project_id {
+                if let Some(next_record) = incoming.take() {
+                    projects.push(next_record);
+                }
+            } else {
+                projects.push(stored);
+            }
+        }
+        if let Some(next_record) = incoming {
+            projects.push(next_record);
+        }
+        self.projects = projects;
+        self
+    }
 }
 
 pub fn decide_save_local_agent_settings(
@@ -223,6 +273,7 @@ pub fn decide(state: &DecisionState, command: &Command) -> Result<Decision, Core
         Command::ResetBindingRule(command) => {
             decide_binding_rule(state, &BindingCommand::Reset(command.clone()))
         }
+        Command::CreateProject(command) => project::decide_create_project(state, command),
     }
 }
 
@@ -274,6 +325,7 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
             Ok(next)
         }
         PROVIDER_RECORD_SAVED_EVENT => provider::apply_provider_record_changed(state, event),
+        PROJECT_CREATED_EVENT => project::apply_project_created(state, event),
         _ => Err(CoreError::UnknownEventType(event.event_type.clone())),
     }
 }

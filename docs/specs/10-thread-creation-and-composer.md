@@ -42,6 +42,7 @@ Waiting after Slice 1:
 - Project pin control and pin shortcut in the picker: `07-projects-workspaces.md` and `09-sidebar-and-threads.md`.
 - Adding a project on another environment from the picker: `07-projects-workspaces.md` and `18-environments-and-access.md`.
 - The setting that keeps the composer strip in active threads: a later part of `15-settings-and-preferences.md`.
+- The choice among several enabled providers: a later part of this area and `06-provider-onboarding.md`.
 
 Outside this area:
 
@@ -148,7 +149,7 @@ It adds these local terms.
 
 - B49. Selecting another project moves the draft to the selected project when the draft has nonblank text and its first send is not in progress. The draft keeps its id, route, text and permission mode. It takes the selected project and its environment.
 - B50. A draft whose provider or model the person chose keeps that choice when it moves. Otherwise the draft takes the provider and model choice of a new draft in the selected project.
-- B51. The environment of the selected project can lack the provider or the model of the draft. Then the chooser takes an enabled provider of that environment and a model by B7. The first send uses the choice that the chooser shows. Among several enabled providers, the chooser takes the first with status ready in provider record order. Without one, it takes the first with status warning in provider record order. A default entry comes before other entries of its provider kind.
+- B51. The environment of the selected project can lack the provider or the model of the draft. Then the chooser takes the enabled provider of that environment and a model by B7. The first send uses the choice that the chooser shows.
 - B52. When the draft has no nonblank text, selecting another project opens the draft of that project. The app reuses an empty draft of that project or creates one. The current draft stays.
 - B53. When a draft replaces the draft of the selected project, the app removes the old empty draft. An old draft with text stays saved.
 - B54. When the first send is in progress, selecting another project opens a draft of that project. The sending draft keeps its Promoting state and its link to its new thread.
@@ -172,7 +173,7 @@ It adds these local terms.
 
 - B64. The draft heading and the top bar show no environment mark and no environment name. The composer shows the environment mark under B65.
 - B65. When the draft has an available project and its environment is on another machine, the composer shows the environment mark of `09-sidebar-and-threads.md`. For the local environment the composer shows no mark.
-- B66. The setting that keeps the composer strip in active threads is off by default. A started thread shows no composer strip and no environment mark by default. With the setting on, a started thread with an available project shows the strip for a Git repository or another machine. On another machine the strip shows the environment mark of `09-sidebar-and-threads.md`.
+- B66. A started thread shows no environment mark at the composer. The baseline has a setting that shows it there. That setting waits for `15-settings-and-preferences.md`.
 - B67. The project of the draft is unavailable when it is gone from the catalog of its environment. The draft heading shows the project picker or the add-project control. The top bar shows only the draft title.
 - B68. Removing the environment of a draft removes the draft under `14-interface-state-and-sync.md` B118. An open draft route returns to the home route and replaces history.
 - B69. Switching off the environment of a draft keeps the draft on screen with its text and choices. The composer shows the banner of area 14 B127 to B130 and blocks send under B132.
@@ -293,7 +294,7 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A13. (B55, B56, B57, B58, E18) Check permission mode default, provider records by environment, loading state, no provider and settings page.
 - A14. (B59, B60, B61, B62, B63, E16, E17, E19) Check send destination, connection states, scope, lost reply repeat, failure and stop, queue and steer. Check the away notice, disabled send and thread error.
 - A15. (B64, B67, B68, B69, E21, E22, E24) Check heading, top bar, unavailable project, environment removal and switch off. Check the home return, banner and blocked send.
-- A16. (B65, B66) Open a draft and a started thread on another machine. Try both values of the setting that keeps the composer strip in active threads. Check the composer mark, strip and default.
+- A16. (B65, B66) Open a draft and a started thread on another machine and the local environment. Check the composer mark for the draft and no mark for the started thread.
 
 ## Open questions
 

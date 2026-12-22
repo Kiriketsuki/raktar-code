@@ -1,13 +1,17 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use common::WAIT_TIMEOUT;
-use common::http::{issue_pass, start_session};
+use common::http::{issue_pass, send_command, start_session};
 use common::rig::{Rig, TestClock, token_for_seconds};
-use common::ws::{Handshake, WebSocketClient, WsControl, WsReadRaw, connect};
-use raktar_wire::EnvelopeKind;
+use common::ws::{
+    Handshake, WebSocketClient, WsControl, WsRead, WsReadRaw, connect, write_ping_frame,
+};
+use raktar_wire::{EnvelopeKind, SERVER_SETTINGS_SAVE};
 use serde_json::json;
 
 const BASE_SECONDS: i64 = 1_798_761_600;
@@ -20,6 +24,9 @@ const BINDING_MARGIN: Duration = Duration::from_millis(500);
 const STALL_SETTLE: Duration = Duration::from_millis(500);
 const BIG_SUBSCRIPTION_ID_BYTES: usize = 4_500_000;
 const BIG_SUBSCRIPTIONS: usize = 2;
+// The old notice channel held 16 entries.
+const PINGS_OVER_OLD_NOTICE_CAPACITY: usize = 24;
+const PING_FLOOD_PREFILL: usize = 64;
 
 async fn ready_rig(name: &str, keep_alive: Duration, finish_limit: Duration) -> Rig {
     let clock = TestClock::new(BASE_SECONDS);
@@ -29,7 +36,7 @@ async fn ready_rig(name: &str, keep_alive: Duration, finish_limit: Duration) -> 
         .await
 }
 
-fn session_and_pass(rig: &Rig) -> String {
+fn new_session_and_pass(rig: &Rig) -> (String, String) {
     let startup_token = token_for_seconds(BASE_SECONDS);
     let response = start_session(rig.port, &startup_token);
     assert_eq!(response.status, 200);
@@ -39,10 +46,15 @@ fn session_and_pass(rig: &Rig) -> String {
         .to_string();
     let response = issue_pass(rig.port, &session);
     assert_eq!(response.status, 200);
-    response.json()["payload"]["pass"]
+    let pass = response.json()["payload"]["pass"]
         .as_str()
         .expect("pass")
-        .to_string()
+        .to_string();
+    (session, pass)
+}
+
+fn session_and_pass(rig: &Rig) -> String {
+    new_session_and_pass(rig).1
 }
 
 fn open_socket(port: u16, pass: &str) -> WebSocketClient {
@@ -189,5 +201,79 @@ async fn finish_path_limit_releases_a_binding_for_a_client_that_does_not_read() 
         "socket binding stayed live after the finish path limit"
     );
     drop(client);
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn f3_pings_while_the_client_does_not_read_do_not_block_a_later_text_frame() {
+    let rig = ready_rig(
+        "socket-ping-backpressure",
+        SHORT_KEEP_ALIVE,
+        SHORT_FINISH_LIMIT,
+    )
+    .await;
+    let pass = session_and_pass(&rig);
+    let mut client = open_socket(rig.port, &pass);
+    send_big_subscriptions(&mut client);
+    tokio::time::sleep(STALL_SETTLE).await;
+    for _ in 0..PINGS_OVER_OLD_NOTICE_CAPACITY {
+        client.send_ping(b"");
+    }
+    client.send_raw_text("{not json");
+    let malformed_at = Instant::now();
+    let deadline = malformed_at + SHORT_FINISH_LIMIT + BINDING_MARGIN;
+    assert!(
+        wait_for_binding_release(&rig, deadline).await,
+        "a ping flood blocked the later text frame"
+    );
+    drop(client);
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn n1_ping_flood_still_delivers_server_frames() {
+    let rig = ready_rig("socket-ping-flood", SHORT_KEEP_ALIVE, SHORT_FINISH_LIMIT).await;
+    let (session, pass) = new_session_and_pass(&rig);
+    let mut client = open_socket(rig.port, &pass);
+    client.send_envelope(EnvelopeKind::Subscribe, Some("sub"), "catalog", json!({}));
+    expect_snapshot(&mut client);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = Arc::clone(&stop);
+    let mut writer = client.try_clone_stream();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let ping_thread = thread::spawn(move || {
+        let mut sent = 0_usize;
+        while !stop_thread.load(Ordering::SeqCst) {
+            if write_ping_frame(&mut writer, b"").is_err() {
+                break;
+            }
+            sent = sent.saturating_add(1);
+            if sent == PING_FLOOD_PREFILL && started_tx.send(()).is_err() {
+                break;
+            }
+            thread::yield_now();
+        }
+    });
+    started_rx
+        .recv_timeout(FRAME_TIMEOUT)
+        .expect("ping flood started");
+    let response = send_command(
+        rig.port,
+        &session,
+        "cmd-ping-flood",
+        SERVER_SETTINGS_SAVE,
+        json!({"display_name": "Flood"}),
+    );
+    assert_eq!(response.status, 200);
+    let update = match client.recv(FRAME_TIMEOUT) {
+        WsRead::Frame(envelope) => envelope,
+        WsRead::Closed => panic!("socket closed before the update"),
+        WsRead::Timeout => panic!("timed out waiting for the update during the ping flood"),
+    };
+    assert_eq!(update.kind, EnvelopeKind::Update);
+    assert_eq!(update.id.as_deref(), Some("sub"));
+    assert_eq!(update.payload["cursor"], 1);
+    stop.store(true, Ordering::SeqCst);
+    ping_thread.join().expect("join ping thread");
     rig.shutdown().await;
 }

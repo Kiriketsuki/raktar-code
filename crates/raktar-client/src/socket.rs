@@ -99,6 +99,15 @@ impl Socket {
             }
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn fill_send_buffer(&mut self) {
+        let MaybeTlsStream::Plain(stream) = self.stream.get_mut() else {
+            panic!("the test socket is a plain loopback stream");
+        };
+        let chunk = [0_u8; 16 * 1024];
+        while stream.try_write(&chunk).is_ok() {}
+    }
 }
 
 fn socket_url(base_url: &str, pass: &ConnectionPass) -> Result<Url, ClientError> {

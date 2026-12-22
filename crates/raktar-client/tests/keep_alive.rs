@@ -249,6 +249,7 @@ fn handle_quiet(
     send_frame_after_ping: bool,
 ) {
     let mut ws = accept_websocket(stream);
+    // The test channel may already be closed at cleanup.
     let _ = events.send(ServerEvent::Connected {
         attempt,
         at: Instant::now(),
@@ -258,6 +259,7 @@ fn handle_quiet(
         match ws.read() {
             Ok(Message::Ping(payload)) => {
                 let at = Instant::now();
+                // The test channel may already be closed at cleanup.
                 let _ = events.send(ServerEvent::Ping {
                     attempt,
                     at,
@@ -266,6 +268,7 @@ fn handle_quiet(
                 if attempt == 1 && send_frame_after_ping {
                     if !sent {
                         send_text_envelope(&mut ws, 1);
+                        // The test channel may already be closed at cleanup.
                         let _ = events.send(ServerEvent::FrameSent {
                             attempt,
                             at: Instant::now(),
@@ -282,6 +285,7 @@ fn handle_quiet(
         }
     }
     let receiver = stop.lock().expect("stop lock");
+    // The stop signal only ends the held socket early.
     let _ = receiver.recv_timeout(WAIT);
 }
 
@@ -339,6 +343,7 @@ fn handle_a38(
     stop: Arc<Mutex<Receiver<()>>>,
 ) {
     let mut ws = accept_websocket(stream);
+    // The test channel may already be closed at cleanup.
     let _ = events.send(ServerEvent::Connected {
         attempt,
         at: Instant::now(),
@@ -349,6 +354,7 @@ fn handle_a38(
     }
     thread::sleep(FRAME_GAP);
     send_text_envelope(&mut ws, 1);
+    // The test channel may already be closed at cleanup.
     let _ = events.send(ServerEvent::FrameSent {
         attempt,
         at: Instant::now(),
@@ -357,6 +363,7 @@ fn handle_a38(
     thread::sleep(FRAME_GAP);
     ws.send(Message::Ping(b"server-ping".to_vec().into()))
         .expect("send ping");
+    // The test channel may already be closed at cleanup.
     let _ = events.send(ServerEvent::FrameSent {
         attempt,
         at: Instant::now(),
@@ -365,6 +372,7 @@ fn handle_a38(
     thread::sleep(FRAME_GAP);
     ws.send(Message::Pong(b"server-pong".to_vec().into()))
         .expect("send pong");
+    // The test channel may already be closed at cleanup.
     let _ = events.send(ServerEvent::FrameSent {
         attempt,
         at: Instant::now(),
@@ -373,6 +381,7 @@ fn handle_a38(
     loop {
         match ws.read() {
             Ok(Message::Ping(payload)) => {
+                // The test channel may already be closed at cleanup.
                 let _ = events.send(ServerEvent::Ping {
                     attempt,
                     at: Instant::now(),
@@ -387,6 +396,7 @@ fn handle_a38(
         }
     }
     let receiver = stop.lock().expect("stop lock");
+    // The stop signal only ends the held socket early.
     let _ = receiver.recv_timeout(WAIT);
 }
 
@@ -444,6 +454,7 @@ fn a38_each_frame_kind_resets_the_idle_close() {
         reconnecting_at.saturating_duration_since(pong_at) >= TEST_IDLE.saturating_sub(SLACK),
         "idle close did not wait after the last frame"
     );
+    // The handler may have already stopped.
     let _ = stop_tx.send(());
     client.shutdown().expect("shutdown");
 }
@@ -474,6 +485,7 @@ fn a39_e47_no_pong_waits_the_guard_then_closes_and_reconnects() {
         ServerEvent::Connected { attempt: 2, .. } => {}
         other => panic!("unexpected event after reconnect: {other:?}"),
     }
+    // The handler may have already stopped.
     let _ = stop_tx.send(());
     client.shutdown().expect("shutdown");
 }

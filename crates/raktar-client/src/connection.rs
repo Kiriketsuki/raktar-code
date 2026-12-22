@@ -24,6 +24,7 @@ const SOCKET_CLOSED_MESSAGE: &str = "the socket closed";
 const ATTEMPT_STOPPED_MESSAGE: &str = "the connection attempt stopped";
 const THREAD_STOPPED_MESSAGE: &str = "the client thread stopped";
 const TIME_LIMIT_MESSAGE: &str = "the attempt reached its time limit";
+const PING_TIME_LIMIT_MESSAGE: &str = "the socket ping reached its time limit";
 /// Time limit of one local connection attempt. Spec 14 B74.
 pub const ATTEMPT_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
 /// Wait between session start retries while the server answers unavailable.
@@ -134,6 +135,7 @@ struct ConnectionLoop {
     session: Option<SessionToken>,
     socket: Option<Socket>,
     attempt: Option<JoinHandle<AttemptResult>>,
+    timing: KeepAliveTiming,
     alive: bool,
 }
 
@@ -157,6 +159,7 @@ impl ConnectionLoop {
             session: None,
             socket: None,
             attempt: None,
+            timing,
             alive: true,
         }
     }
@@ -307,7 +310,12 @@ impl ConnectionLoop {
 
     async fn send_ping(&mut self) {
         let result = match self.socket.as_mut() {
-            Some(socket) => socket.send_ping().await,
+            Some(socket) => {
+                match tokio::time::timeout(self.timing.ping_guard, socket.send_ping()).await {
+                    Ok(result) => result,
+                    Err(_) => Err(ClientError::transport(PING_TIME_LIMIT_MESSAGE)),
+                }
+            }
             None => return,
         };
         if let Err(error) = result {
@@ -453,4 +461,91 @@ fn system_random() -> u64 {
     hasher.write_u64(u64::from(nanos));
     hasher.write_u64(u64::from(std::process::id()));
     hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::supervisor::KeepAliveTiming;
+    use raktar_wire::ConnectionPass;
+    use std::time::Duration;
+
+    const TEST_PING_AFTER: Duration = Duration::from_millis(10);
+    const TEST_IDLE_CLOSE: Duration = Duration::from_secs(5);
+    const TEST_PING_GUARD: Duration = Duration::from_millis(100);
+    const TEST_DEADLINE_MARGIN: Duration = Duration::from_millis(500);
+
+    #[test]
+    fn n2_a_blocked_ping_write_drops_the_socket_within_the_ping_guard() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .expect("bind listener");
+            let port = listener.local_addr().expect("local addr").port();
+            let server = tokio::spawn(async move {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let ws = tokio_tungstenite::accept_async(stream)
+                    .await
+                    .expect("accept websocket");
+                let _hold = ws;
+                std::future::pending::<()>().await;
+            });
+            let base_url = format!("http://127.0.0.1:{port}");
+            let pass = ConnectionPass::new("pass");
+            let mut socket = Socket::open(&base_url, &pass).await.expect("open socket");
+            socket.fill_send_buffer();
+            let timing = KeepAliveTiming {
+                ping_after: TEST_PING_AFTER,
+                idle_close: TEST_IDLE_CLOSE,
+                ping_guard: TEST_PING_GUARD,
+            };
+            let (_control_tx, control_rx) = unbounded_channel();
+            let (update_tx, update_rx) = std::sync::mpsc::channel();
+            let http = HttpClient::new(&base_url).expect("http client");
+            let mut connection = ConnectionLoop {
+                base_url,
+                startup_token_source: Arc::new(|| StartupToken::new("token")),
+                http,
+                updates: update_tx,
+                controls: control_rx,
+                supervisor: Supervisor::start_with_timing(timing).on_connected(Instant::now()),
+                last_update: None,
+                session: None,
+                socket: Some(socket),
+                attempt: None,
+                timing,
+                alive: true,
+            };
+            tokio::time::sleep(TEST_PING_AFTER + Duration::from_millis(20)).await;
+            let started = Instant::now();
+            let finished = tokio::time::timeout(
+                TEST_PING_GUARD + TEST_DEADLINE_MARGIN,
+                connection.on_deadline(),
+            )
+            .await;
+            let elapsed = started.elapsed();
+            assert!(
+                finished.is_ok(),
+                "blocked ping write did not end within the limit"
+            );
+            assert!(
+                elapsed >= TEST_PING_GUARD.saturating_sub(Duration::from_millis(20)),
+                "ping write ended before the guard: {elapsed:?}"
+            );
+            assert_eq!(connection.supervisor.state(), ConnectionState::Reconnecting);
+            assert!(connection.socket.is_none());
+            let update = update_rx
+                .recv_timeout(Duration::from_millis(100))
+                .expect("state update");
+            assert_eq!(update.state, ConnectionState::Reconnecting);
+            assert!(update.failure.is_some());
+            server.abort();
+        });
+    }
 }

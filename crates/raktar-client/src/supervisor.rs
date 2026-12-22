@@ -17,11 +17,11 @@ pub const AFTER_LIVE_DROP_MAX: Duration = Duration::from_secs(4);
 pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
 /// Uptime that resets the backoff delay.
 pub const STABLE_CONNECTION: Duration = Duration::from_secs(30);
-/// Silence before the app sends one ping.
+/// Silence before the app sends one ping. Spec 14 B139.
 pub const PING_AFTER_SILENCE: Duration = Duration::from_secs(10);
-/// Silence that closes a connection.
+/// Silence that closes a connection. Spec 14 B140.
 pub const IDLE_CLOSE: Duration = Duration::from_secs(15);
-/// Wait after the first ping before the app may close the connection.
+/// Wait after the first ping before the app may close the connection. Spec 14 B141.
 pub const PING_CLOSE_GUARD: Duration = Duration::from_secs(5);
 
 /// Intervals of the socket keep-alive.

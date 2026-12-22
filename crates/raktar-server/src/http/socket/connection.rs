@@ -22,7 +22,7 @@ use crate::logging::COMPONENT;
 
 const SESSION_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const CLOSE_FRAME_WAIT: Duration = Duration::from_millis(250);
-const WRITE_NOTICE_CAPACITY: usize = 16;
+const WRITE_NOTICE_CAPACITY: usize = 1;
 const BINARY_FRAME_MESSAGE: &str = "socket frames must be text";
 
 type SocketSender = SplitSink<WebSocket, Message>;
@@ -278,8 +278,8 @@ async fn wait_for_write_step(
     };
     tokio::select! {
         biased;
-        notice = notice_future => WriteStep::Notice(notice),
         envelope = reply_future => WriteStep::Frame(envelope),
+        notice = notice_future => WriteStep::Notice(notice),
         _ = tokio::time::sleep_until(keep_alive_at) => WriteStep::KeepAlive,
     }
 }
@@ -339,10 +339,11 @@ async fn handle_message(
         Message::Ping(_) => {
             // The socket layer queues the pong on read and flushes it on the next read.
             // The notice resets the server write timer for that pong.
-            if write_notices.send(()).await.is_ok() {
-                ReadStep::Continue
-            } else {
-                ReadStep::End(SocketEnd::Closed)
+            // One pending notice is enough because it only resets the keep-alive timer.
+            // A full channel is fine because a notice already waits.
+            match write_notices.try_send(()) {
+                Ok(()) | Err(mpsc::error::TrySendError::Full(())) => ReadStep::Continue,
+                Err(mpsc::error::TrySendError::Closed(())) => ReadStep::End(SocketEnd::Closed),
             }
         }
         Message::Pong(_) => ReadStep::Continue,

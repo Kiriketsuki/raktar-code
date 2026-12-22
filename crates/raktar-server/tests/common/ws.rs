@@ -178,15 +178,12 @@ impl WebSocketClient {
     }
 
     pub fn send_frame(&mut self, opcode: u8, payload: &[u8]) {
-        let mut frame = Vec::with_capacity(payload.len() + 14);
-        frame.push(FIN_BIT | (opcode & 0x0f));
-        write_length(&mut frame, payload.len());
-        frame.extend_from_slice(&MASK);
-        for (index, byte) in payload.iter().enumerate() {
-            let mask = MASK[index % MASK.len()];
-            frame.push(byte ^ mask);
-        }
+        let frame = build_frame(opcode, payload);
         self.stream.write_all(&frame).expect("write frame");
+    }
+
+    pub fn try_clone_stream(&self) -> TcpStream {
+        self.stream.try_clone().expect("clone socket stream")
     }
 
     pub fn recv(&mut self, timeout: Duration) -> WsRead {
@@ -322,6 +319,23 @@ fn write_length(frame: &mut Vec<u8>, length: usize) {
         frame.push(MASK_BIT | LENGTH_EXTENDED_64);
         frame.extend_from_slice(&(length as u64).to_be_bytes());
     }
+}
+
+fn build_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(payload.len() + 14);
+    frame.push(FIN_BIT | (opcode & 0x0f));
+    write_length(&mut frame, payload.len());
+    frame.extend_from_slice(&MASK);
+    for (index, byte) in payload.iter().enumerate() {
+        let mask = MASK[index % MASK.len()];
+        frame.push(byte ^ mask);
+    }
+    frame
+}
+
+pub fn write_ping_frame(stream: &mut TcpStream, payload: &[u8]) -> std::io::Result<()> {
+    let frame = build_frame(OPCODE_PING, payload);
+    stream.write_all(&frame)
 }
 
 fn raw_closed_or_timeout(outcome: ReadOutcome) -> WsReadRaw {

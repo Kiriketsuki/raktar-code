@@ -11,7 +11,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use futures::future::Either;
 
-use crate::activity::{ActivityMapper, activity_status};
+use crate::activity::{ActivityMapper, ActivityStatus};
 use crate::approval::ApprovalDecision;
 use crate::connection::AcpConnection;
 use crate::error::{AcpError, from_protocol_error};
@@ -346,6 +346,16 @@ impl AcpConnection {
                 return Err(AcpError::TransportClosed);
             }
         }
+    }
+}
+
+fn activity_status(status: TurnStatus) -> ActivityStatus {
+    match status {
+        TurnStatus::Running => ActivityStatus::Running,
+        TurnStatus::Completed => ActivityStatus::Completed,
+        TurnStatus::Failed => ActivityStatus::Failed,
+        TurnStatus::Interrupted => ActivityStatus::Interrupted,
+        TurnStatus::Cancelled => ActivityStatus::Cancelled,
     }
 }
 

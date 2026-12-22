@@ -7,7 +7,7 @@ use agent_client_protocol::v1::schema::{
 
 use crate::content::render_content_block;
 use crate::limits::{MAX_MESSAGE_CHUNK_CODE_UNITS, cut_utf16, trim_white_space};
-use crate::turn::TurnStatus;
+use crate::tool_output::build_tool_output;
 
 const LEGACY_PLAN_KEY: &str = "legacy-plan";
 
@@ -106,6 +106,8 @@ struct TrackedTool {
     status: ActivityStatus,
     title: String,
     input: Option<String>,
+    raw_output: Option<serde_json::Value>,
+    content: Vec<ToolCallContent>,
     output: Option<String>,
 }
 
@@ -314,17 +316,21 @@ impl ActivityMapper {
             Some(index) => self.tools[index].item_id.clone(),
             None => self.allocate_id(),
         };
+        let kind = tool_activity_kind(call.kind);
+        let raw_output = call.raw_output.clone();
+        let content = call.content.clone();
+        let output =
+            build_tool_output(kind == ActivityKind::Command, raw_output.as_ref(), &content);
         let tool = TrackedTool {
             item_id,
             tool_call_id: call_id,
-            kind: tool_activity_kind(call.kind),
+            kind,
             status: tool_status(call.status),
             title: call.title.clone(),
             input: call.raw_input.as_ref().map(|value| value.to_string()),
-            output: tool_output(
-                &call.content,
-                call.raw_output.as_ref().map(|value| value.to_string()),
-            ),
+            raw_output,
+            content,
+            output,
         };
         let change = tool_change(&tool);
         match index {
@@ -350,23 +356,27 @@ impl ActivityMapper {
             return Some(tool_change(tool));
         }
         let title = fields.title.clone()?;
+        let kind = fields
+            .kind
+            .map(tool_activity_kind)
+            .unwrap_or(ActivityKind::OtherTool);
+        let raw_output = fields.raw_output.clone();
+        let content = fields.content.clone().unwrap_or_default();
+        let output =
+            build_tool_output(kind == ActivityKind::Command, raw_output.as_ref(), &content);
         let tool = TrackedTool {
             item_id: self.allocate_id(),
             tool_call_id: call_id,
-            kind: fields
-                .kind
-                .map(tool_activity_kind)
-                .unwrap_or(ActivityKind::OtherTool),
+            kind,
             status: fields
                 .status
                 .map(tool_status)
                 .unwrap_or(ActivityStatus::Pending),
             title,
             input: fields.raw_input.as_ref().map(|value| value.to_string()),
-            output: tool_output(
-                fields.content.as_deref().unwrap_or_default(),
-                fields.raw_output.as_ref().map(|value| value.to_string()),
-            ),
+            raw_output,
+            content,
+            output,
         };
         let change = tool_change(&tool);
         self.tools.push(tool);
@@ -453,16 +463,18 @@ fn apply_tool_fields(
     if let Some(input) = fields.raw_input.as_ref() {
         tool.input = Some(input.to_string());
     }
-    if fields.content.is_some() || fields.raw_output.is_some() {
-        let content_output = fields
-            .content
-            .as_deref()
-            .and_then(|content| tool_output(content, None));
-        if content_output.is_some() {
-            tool.output = content_output;
-        } else if let Some(raw) = fields.raw_output.as_ref() {
-            tool.output = Some(raw.to_string());
-        }
+    if let Some(content) = fields.content.as_ref() {
+        tool.content = content.clone();
+    }
+    if let Some(raw_output) = fields.raw_output.as_ref() {
+        tool.raw_output = Some(raw_output.clone());
+    }
+    if fields.kind.is_some() || fields.content.is_some() || fields.raw_output.is_some() {
+        tool.output = build_tool_output(
+            tool.kind == ActivityKind::Command,
+            tool.raw_output.as_ref(),
+            &tool.content,
+        );
     }
 }
 
@@ -470,21 +482,6 @@ fn text_content(content: &ContentBlock) -> Option<&str> {
     match content {
         ContentBlock::Text(text) => Some(&text.text),
         _ => None,
-    }
-}
-fn tool_output(content: &[ToolCallContent], raw_output: Option<String>) -> Option<String> {
-    let mut texts = Vec::new();
-    for entry in content {
-        if let ToolCallContent::Content(inner) = entry
-            && let ContentBlock::Text(text) = &inner.content
-        {
-            texts.push(text.text.clone());
-        }
-    }
-    if texts.is_empty() {
-        raw_output
-    } else {
-        Some(texts.join("\n"))
     }
 }
 fn normalized_id(value: &str) -> Option<String> {
@@ -586,14 +583,4 @@ fn plan_steps(entries: &[PlanEntry]) -> Vec<PlanStep> {
         steps.push(PlanStep { text, state });
     }
     steps
-}
-
-pub(crate) fn activity_status(status: TurnStatus) -> ActivityStatus {
-    match status {
-        TurnStatus::Running => ActivityStatus::Running,
-        TurnStatus::Completed => ActivityStatus::Completed,
-        TurnStatus::Failed => ActivityStatus::Failed,
-        TurnStatus::Interrupted => ActivityStatus::Interrupted,
-        TurnStatus::Cancelled => ActivityStatus::Cancelled,
-    }
 }

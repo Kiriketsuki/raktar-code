@@ -81,7 +81,7 @@ Connection:
 - B1. The app opens one local connection at start and keeps it for the run. B31 replaces this rule in Slice 2.
 - B2. The app shows Connecting, Connected, Reconnecting or Failed. It shows the reason for a failure. B35 replaces this rule in Slice 2.
 - B3. The app closes a connection with no frame for 15 seconds and reconnects. B139 to B141 clarify this rule.
-- B4. A first failure waits 1 to 2 seconds, doubling to five minutes. A live drop retries in 125 to 250 milliseconds. A failure after a live drop waits 2 to 4 seconds.
+- B4. A first failure waits 1 to 2 seconds, doubling to five minutes. A live drop retries in 125 to 250 milliseconds. A failure after a live drop waits 2 to 4 seconds. B165 says when the local connection starts an attempt after its server process ended.
 - B5. A connection up for 30 seconds or a manual retry resets the delay.
 - B6. A blocking failure puts the connection in Failed with its reason. The app starts no backoff retry.
 - B7. The person can retry from the connection banner while the connection reconnects or fails.
@@ -191,7 +191,7 @@ Saved local interface state:
 - B90. Before a route carries a credential, the app reads its public environment card and compares its identity with the environment entry.
 - B91. For an existing environment entry, no credential or invitation code leaves the app before this compare.
 - B92. A route with an environment mismatch is a blocking failure with the reason environment mismatch. The app skips the route and sends no credential. When every route has a mismatch, the condition for the Failed state in B44 applies.
-- B93. After a socket opens, the app compares the identity in the first environment profile update. A mismatch rejects the connection and writes no row or cached state.
+- B93. After a socket opens, the app compares the identity in the first environment profile snapshot. A mismatch rejects the connection and writes no row or cached state.
 - B94. A new environment entry has no identity to compare. The app reads the public environment card at the address. It uses the card identity and display name for the new entry, then redeems the invitation code.
 - B95. When the card identity matches an existing environment entry at another address, the app stops before it redeems the invitation code and adds no route.
 
@@ -259,11 +259,11 @@ Saved local interface state:
 - B140. Every frame that arrives counts for B3, including the answer to a ping. The 15 seconds of B3 run from the last frame that arrived.
 - B141. After the app sends its first ping, the app waits at least 5 seconds before it closes the connection. This guard holds when the 15 seconds of B3 are already over. The guard protects a good connection after the computer slept.
 - B142. Remote session start, Session renewal and Connection pass to an environment on another machine each have a time limit of 10 seconds.
-- B143. While the local server is not ready, the app tries Session start again every 500 milliseconds. The app stops these tries after 15 seconds.
+- B143. When Session start gets status 503 or no answer, the app tries it again every 500 milliseconds. The app stops these tries after 15 seconds. B164 holds for these tries, so the app makes them only after the readiness report.
 - B144. Each try of Send message has a time limit of 60 seconds. When the limit ends, the app tells the person that the server did not confirm the message. When the connection breaks before the answer, the app sends the same command id again, at most two more times.
 - B145. Every other command has no time limit of its own. In the baseline, commands run over the socket and end when the socket closes. In Raktar Code commands run over HTTP, so the app ends an open call when B3 closes the connection or the connection drops. This is a build choice of Raktar Code.
 - B146. The time limit of one attempt in B74 and B75 also holds for the local connection in Slice 1. The local connection has one route, so the app gives its setup 15 seconds. When the socket is open and the app waits for its first live data, the attempt gets 75 seconds more.
-- B147. An open socket alone does not make the connection Connected. The connection shows Connecting or Reconnecting while the socket is open and the first environment profile snapshot has not arrived. The connection shows Connecting on the first attempt and Reconnecting after a failure. The connection enters Connected when the first snapshot of the environment profile stream has arrived and its identity fits. This moment ends the attempt.
+- B147. An open socket alone does not make the connection Connected. The connection shows Connecting or Reconnecting while the socket is open and the first environment profile snapshot has not arrived. The connection shows Connecting on the first attempt and Reconnecting after a failure. The connection enters Connected when the first snapshot of the environment profile stream has arrived and its identity fits. This moment ends the attempt. For the local connection, the identity fits when it is the same as the identity of B154. For a remote connection, the identity fits when it is the same as the identity of the environment entry, as in B93.
 - B148. Own session read has a time limit of 6 seconds. After a timeout, the app tries again with twice the last limit, up to 60 seconds.
 
 ### Slice 2: Limits of the wire protocol
@@ -276,6 +276,21 @@ Saved local interface state:
 
 - B152. A catalog update can carry the full row of an active thread or of a project that the view does not hold. The app adds this row and loads no snapshot.
 - B153. A removal of a thread or of a project that the view does not hold changes no row. An update that moves such a thread out of the active list changes no row either. The cursor still advances, and the app loads no snapshot.
+
+### Slice 1 clarification: Identity of the local connection
+
+- B154. The local environment has no environment entry, as in `18-environments-and-access.md` B116. So at its start the app reads the public environment card at the address of the local server. The identity in this card becomes the identity of the local connection.
+- B155. The identity of B154 holds for the run of the app while the local server keeps its address. B160 covers a new address. The app reads the identity new at each start and compares it with no identity of an earlier run. So a replaced state home causes no mismatch at the next start of the app.
+- B156. The first attempt uses the read of B154. When this read fails, the next attempt makes it again. Each later attempt of the local connection reads the card again, before the session token leaves the app and before the socket opens. The app compares the identity in the card with the identity of B154. Each read has a time limit of 3 seconds and belongs to the setup of B146.
+- B157. When the card holds another identity than the one of B154, the app sends no session token and opens no socket. When the first snapshot holds another identity, the app closes the socket. In both cases, the app writes no row or cached state.
+- B158. A mismatch under B157 is a blocking failure. The local connection enters Failed at once with the reason environment mismatch, and B6 and B7 hold. In Slice 2, B41 holds too.
+- B159. A retry compares with the same identity of B154. So it fails again while the server at this address reports another identity. After a restart of the app, B154 gives the identity of that server, and the local connection can connect.
+- B160. When the local server gets another address while the app runs, the app closes the old connection and reads the card at the new address. The identity in this card becomes the identity of the local connection, and a new attempt starts. This is no mismatch. The rule holds in the Failed state too.
+- B161. A server with the same state home reports the same identity at its new address, so the cached views and the drafts stay. The card at the new address can hold another identity. Then the app deletes the cached views, the query data and the drafts of the old identity, as in B118.
+- B162. For a mismatch of the local connection, the app shows a note that another environment answers at the local address. The note tells the person to restart the app. This is a rule of Raktar Code, not baseline behaviour. The advice of the baseline does not help here, because the person cannot remove the local environment.
+- B163. The app sends no session token with a read of the card. This is a rule of Raktar Code, not baseline behaviour.
+- B164. The app contacts the local server only while the desktop shell holds the readiness report of the running server process. At any other time, the app sends no startup token and no session token to the address of the server. The rule covers a local server that the desktop shell started. A later part can add a server that another program starts, and that part then needs its own rule. A token that is on its way when the process ends can still reach another program, and this is a limit of the rule. This is a rule of Raktar Code, not baseline behaviour.
+- B165. While the desktop shell holds no readiness report, the app waits for the next one. When the server process ends, the app stops its attempts at once. Before the first report of the run, the connection shows Connecting. After it, the connection shows Reconnecting while the app waits. A retry of the person waits for the report too. When a report arrives, the app starts an attempt at once. In the Failed state, B6, B7 and B160 hold instead. When the server does not start, the desktop shell tells the person, as in `01-environment-runtime.md` E5, E7 and E8. The connection then keeps its state. This is a rule of Raktar Code, not baseline behaviour.
 
 ## States and transitions
 
@@ -428,7 +443,7 @@ Storage rules:
 | rejected credential | The server rejects the session token or the proof token. | Blocking | A note that the credential is invalid. | The person starts a new remote session with a new invitation. | `invalid-session`, `wrong-proof`, `proof-replayed` |
 | clock difference | The device clock and the server clock differ too much. | Blocking | A note that the device clock is off. | The person corrects the clock that is wrong, on the device or on the server, and retries. | `proof-time-window` |
 | missing scope | The session token lacks a required scope. | Blocking | A note that the credential lacks the required access. | The person uses an invitation that grants the scope. | `scope-denied` |
-| environment mismatch | The environment card identity differs from the environment entry. | Blocking | A note that the route leads to another environment. | The person removes the environment entry or route and adds it again. | none, the app finds it |
+| environment mismatch | The environment card identity differs from the environment entry. For the local connection, B157 gives the cause. | Blocking | A note that the route leads to another environment. For the local connection, B162 gives the note. | The person removes the environment entry or route and adds it again. For the local connection, the person restarts the app. | none, the app finds it |
 | versions do not fit | The server version and the app version do not match. | Blocking | A note that the versions do not fit. | The person uses matching versions of the app and server. | `version-unsupported` |
 
 ## Messages and protocols
@@ -442,10 +457,10 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 
 ### Slice 2: Remote connection calls
 
-- Environment card request. App to server. Area 01 owns this call. Reply: environment card of area 01. No content.
+- Environment card request. App to server. Area 01 owns this call. Reply: environment card of area 01. No content. The local connection of Slice 1 uses it too.
 - Remote session start. App to server. Fields belong to area 02. The app stores the session token and its expiry in a token entry.
 - Session renewal. App to server. Fields belong to area 02. The app replaces the session token and its expiry in the token entry.
-- Environment profile stream. Server to app. Area 02 owns this stream. The stream name is `environment`. It carries environment identity, display name and reported addresses. Area 18 owns the records of the reported addresses.
+- Environment profile stream. Server to app. Area 02 owns this stream. The stream name is `environment`. It carries environment identity, display name and reported addresses. Area 18 owns the records of the reported addresses. The local connection of Slice 1 uses it too.
 - Stream marker request. App to server. The app sets `wait_for_marker` on the catalog stream and on the thread update channel. Area 02 owns the field.
 - Area 02 owns the transport and the fields of these calls.
 
@@ -485,7 +500,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E32. The reported address list is empty or omitted. An empty list clears reported routes. An omitted list keeps them.
 - E33. A reported address leaves the reported list or the route that owns its token entry goes away. The reported route goes away.
 - E34. A new entry card matches an existing environment entry at another address. The app stops before the invitation code and adds no route.
-- E35. The first environment profile update reports another identity. The app rejects the connection and writes no row or cache.
+- E35. The first environment profile snapshot reports another identity. The app rejects the connection and writes no row or cache.
 - E36. The environment entry store does not exist. The app starts with no entries.
 - E37. The app cannot read the store file. It starts with no environment entries and does not write over the file. A later save keeps a copy before replacement. The local connection still opens and the app shows a notice. In the baseline, no connection opens and the person sees no error. This is a rule of Raktar Code, not baseline behaviour.
 - E38. The environment entry store holds damaged content. The app starts with no entries and keeps a copy before it replaces the store.
@@ -499,6 +514,8 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E46. A call reaches its limit. The app ends the call. Each try of Send message has a time limit of 60 seconds, and a new try after a break starts a new limit. When a try reaches its limit, the app tells the person that the server did not confirm the message.
 - E47. The server does not answer a ping. No frame arrives for 15 seconds and the guard of B141 holds. The app closes the connection and reconnects under B3.
 - E48. The server refuses a socket open with `too-many-sockets`. The connection enters Reconnecting with the reason connection limit and retries.
+- E49. The environment card or the first snapshot of the local connection holds another identity than the one of B154. The connection enters Failed with the reason environment mismatch and starts no backoff retry. The app writes no row or cached state. The note of B162 tells the person to restart the app.
+- E50. The process of the local server ends. The app stops its attempts and sends no token to the address of the server. B165 gives the state of the connection and the start of the next attempt.
 
 ## Acceptance criteria
 
@@ -528,7 +545,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A24. (B74, B75, B76, B57, E29) Reach synchronization and meet an incompatible server. Check the pooled time limit, the 75 second addition, early attempt end and Failed versions do not fit.
 - A25. (B77, B78, B79, B80) Connect, restart, reorder, add, replace and remove routes. Check the first attempt place, its own wait in B67 and no place in later attempts. Restart the app after each change and check the place of the last used route in the first attempt. Remove the entry, add it again and check that the app remembers no route.
 - A26. (B81, B82, B83, B84, B85, B86, B87, B88, B89, E31, E32, E33) Report addresses on the environment profile stream. Check skip rules, reported routes, token entry and removal.
-- A27. (B90, B91, B92, B93, E17, E30, E35) Answer a route with an environment mismatch and send a first profile update with another identity. Check compare before credential, skip, Failed condition and no row or cache.
+- A27. (B90, B91, B92, B93, E17, E30, E35) Answer a route with an environment mismatch and send a first profile snapshot with another identity. Check compare before credential, skip, Failed condition and no row or cache.
 - A28. (B94, B95, E34) Add a new environment entry from an invitation and match an existing entry at another address. Check card identity, display name and stop before the invitation code.
 - A29. (B96, B97, B98, B99, B100, B101, E31) Try tokens from each allowed origin on each route class. Check allowed and refused routes.
 - A30. (B102, B103, B104, B105, B106, E41, E42) Renew near expiry, refuse renewal, fail for a time and end the renewal period. Check timing, stopped renewals, open socket and the next Failed reason.
@@ -549,6 +566,11 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A45. (B147) Open a socket and hold the first environment profile snapshot. Check the connection shows Connecting on the first attempt or Reconnecting after a failure. Deliver the snapshot with the right identity and check Connected.
 - A46. (B149, B150, B151, E48) Refuse a socket open with `too-many-sockets`. Check the state Reconnecting, the reason connection limit and the waits of B3 to B6. End one subscription with `window-full` and another one with `socket-window-full`. Check that the rows and messages stay and that the app subscribes again. Check that the connection stays Connected. Send a snapshot in the middle of a catalog subscription and of a thread subscription. Check that the app replaces the view and goes on from the new cursor.
 - A47. (B16, B152, B153) Send the full row of a new thread and of a new project, and check the two new rows. Send a removal of an unknown thread and of an unknown project. Send an update that moves an unknown thread out of the active list. Check that no row changes, that the cursor advances and that the app loads no snapshot.
+- A48. (B147, B154, B155, B156) Use a test server as the local server, with a readiness report after each start. Let its card and its first snapshot report one identity. Hold the answer of the card and start the app. Check that the attempt ends after 3 seconds with the reason time limit and that a new attempt follows. Let the card answer and check Connected. End the server and start it again with the same address and the same identity. Check that the app reads the card before it sends the session token. Check Connected and that the rows stay. Close the app, start the server with another identity and start the app again. Check Connected.
+- A49. (B157, B158, B159, B162, B165, E49) Use the test server of A48 and connect. Start the server again at the same address with another identity in its first snapshot only. Check that the app closes the socket and shows Failed with the reason environment mismatch. Check that the app changes no row and writes no cached state. Check that the note says that another environment answers at the local address. Check that the note tells the person to restart the app. Start the server again with the other identity in its card too. Check that the app starts no attempt on its own. Retry from the banner. Check that the app sends no session token, opens no socket and shows Failed again. Restart the app and check Connected. Then start the server again with the first identity in its card and its first snapshot. Check Failed. Start it again with the other identity, and retry from the banner. Check Connected.
+- A50. (B160, B161) Use the test server of A48. Connect, and let the app hold cached views, query data and a draft. Start the server again at another address with the same identity. Check that the app reads the card there and shows Connected with no retry of the person. Check that the cached views and the draft stay. Start the server again at this address with another identity. Check Failed. Start the server again at one more address with this other identity. Check that the app shows Connected with no retry of the person. Check that the cached views, the query data and the draft of the old identity are gone.
+- A51. (B163) Read each card request of the local connection: at the start of the app, in a later attempt and at a new address. Check that none of them carries a session token.
+- A52. (B164, B165, E50) Hold the first readiness report. Check that the app sends nothing to the local server and that the connection shows Connecting. Give the report and check Connected. End the server process, and let another program answer at the same port with the same identity in its card. Check that the connection shows Reconnecting. Check that the app sends nothing there, so no startup token and no session token. Retry from the banner, and check that the app still sends nothing there. End the other program, and let the next three starts of the server fail. Check that the desktop shell reports a startup failure and that the app starts no attempt. Let the next start succeed at this port. Check that the app starts no attempt before the readiness report. Check that the app starts an attempt at once after the report and shows Connected.
 
 ## Open questions
 

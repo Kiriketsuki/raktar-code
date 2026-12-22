@@ -96,7 +96,7 @@ Catalog stream:
 - B13. The app applies catalog updates above the cursor in order and advances it. It ignores updates at or below.
 - B14. A catalog update changes project and thread rows. A cursor only update changes no row.
 - B15. On reconnect, the app resumes from its cursor with a snapshot under 12 hours for the same version and migration. Otherwise it loads a fresh snapshot.
-- B16. When replay from the cursor fails, the app keeps rows and loads a fresh snapshot. An update for a missing thread gives the same result. It continues from the new cursor.
+- B16. When replay from the cursor fails, the app keeps rows and loads a fresh snapshot. It continues from the new cursor. An update that carries only the changed fields of a thread that the view does not hold gives the same result. The updates of `02-wire-protocol.md` carry a full row or an id, so this case waits for a later part of that area.
 
 Thread update channel:
 
@@ -270,6 +270,12 @@ Saved local interface state:
 
 - B149. A socket open that the server refuses with `too-many-sockets` is a temporary failure. The connection enters the Reconnecting state with the reason connection limit and follows B3 to B6. This is a rule of Raktar Code, not baseline behaviour. The baseline has no such limit.
 - B150. When a subscription ends with `window-full` or `socket-window-full`, its rows or messages stay on screen. The app subscribes again with the waits of E8 and E9. The connection stays Connected.
+- B151. The app accepts a snapshot at any time of a subscription. It replaces the rows or the thread view and sets the cursor, as in B12 and B19.
+
+### Slice 1 clarification: Catalog update for an unknown row
+
+- B152. A catalog update can carry the full row of an active thread or of a project that the view does not hold. The app adds this row and loads no snapshot.
+- B153. A removal of a thread or of a project that the view does not hold changes no row. An update that moves such a thread out of the active list changes no row either. The cursor still advances, and the app loads no snapshot.
 
 ## States and transitions
 
@@ -541,7 +547,8 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A43. (B145) Run another command with no limit while connected. Check it ends only at an answer, B3 close or drop. Check the build choice note.
 - A44. (B146) Slow local setup past 15 seconds and slow the first snapshot past 75 seconds. Check each limit ends the attempt.
 - A45. (B147) Open a socket and hold the first environment profile snapshot. Check the connection shows Connecting on the first attempt or Reconnecting after a failure. Deliver the snapshot with the right identity and check Connected.
-- A46. (B149, B150, E48) Refuse a socket open with `too-many-sockets`. Check the state Reconnecting, the reason connection limit and the waits of B3 to B6. End one subscription with `window-full` and another one with `socket-window-full`. Check that the rows and messages stay and that the app subscribes again. Check that the connection stays Connected.
+- A46. (B149, B150, B151, E48) Refuse a socket open with `too-many-sockets`. Check the state Reconnecting, the reason connection limit and the waits of B3 to B6. End one subscription with `window-full` and another one with `socket-window-full`. Check that the rows and messages stay and that the app subscribes again. Check that the connection stays Connected. Send a snapshot in the middle of a catalog subscription and of a thread subscription. Check that the app replaces the view and goes on from the new cursor.
+- A47. (B16, B152, B153) Send the full row of a new thread and of a new project, and check the two new rows. Send a removal of an unknown thread and of an unknown project. Send an update that moves an unknown thread out of the active list. Check that no row changes, that the cursor advances and that the app loads no snapshot.
 
 ## Open questions
 

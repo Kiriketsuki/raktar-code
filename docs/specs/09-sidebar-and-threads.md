@@ -16,7 +16,7 @@ In scope for Slice 1:
 
 In scope for Slice 2:
 
-- The active threads of every project of every environment entry that is not switched off, in one list.
+- The active threads of every project of every switched-on environment, in one list.
 - The order of rows over several environments.
 - The project name on a row and the environment mark on a row.
 - Row actions, fallback after delete, unread state and visits over several environments.
@@ -24,10 +24,13 @@ In scope for Slice 2:
 
 Waiting after Slice 1. A later part of this area owns these sidebar parts.
 
+- The list of projects that the new thread action of the baseline opens first when more than one project exists. It belongs to the command palette of `08-desktop-shell-and-frame.md`.
 - Project list, scope control, rows and actions: `07-projects-workspaces.md` and `18-environments-and-access.md`.
 - Grouping and thread groups: `07-projects-workspaces.md` and `13-thread-operations-and-status.md`.
 - Project groups that span several environments: `07-projects-workspaces.md` and `18-environments-and-access.md`.
 - The editor for the row layout and the icon-only form of the environment mark: `15-settings-and-preferences.md` and this area.
+- The icon by the type of the machine: `18-environments-and-access.md`.
+- The card with the details of a row on hover: a later part of this area.
 - Working section and its order by latest user-authored message or run request time: these sidebar parts.
 - Search, search history and highlights: `02-wire-protocol.md`, `03-durable-state.md` and `14-interface-state-and-sync.md`.
 - Retired thread section: `04-orchestration-core.md`. Retired threads leave the active list.
@@ -61,7 +64,7 @@ Outside this area:
 
 ## Terms
 
-This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-operations-and-status.md](13-thread-operations-and-status.md). It uses the shared term Environment mark. It also uses the run state names of [04-orchestration-core.md](04-orchestration-core.md). It adds these local terms.
+This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-operations-and-status.md](13-thread-operations-and-status.md). It uses the shared terms Environment mark and Switched-on environment. It also uses the run state names of [04-orchestration-core.md](04-orchestration-core.md). It adds these local terms.
 
 - Pending request mark. The row mark for a pending approval request. It is not a thread status.
 - Rename field. The inline text field in a row that edits the thread title.
@@ -69,7 +72,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 
 ## Behaviour
 
-- B1. The sidebar list shows the active threads of the one project in the connected environment. In Slice 2 the list shows the active threads of every project of every environment entry that is not switched off.
+- B1. The sidebar list shows the active threads of the one project in the connected environment. In Slice 2 the list shows the active threads of every project of every switched-on environment.
 - B2. The sidebar reads rows from the catalog view of area 14. Snapshots replace rows. Updates add, change or remove rows without a reload.
 - B3. Rows sort newest first by the later of thread creation time and revival time.
 - B4. A row shows the thread title.
@@ -85,8 +88,8 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B14. A title change updates the title and thread update time. It does not change row order. The latest activity time changes only when it uses the thread update time.
 - B15. Every active thread row shows the area 14 connection state instead of work status while the connection is not ready. An idle row shows none.
 - B16. The sidebar header has a new thread action. Its label names its purpose and its tooltip gives the area 08 new thread shortcut.
-- B17. Selecting it opens the project draft through area 10. It reuses an empty project draft. Otherwise it creates one. It opens the draft route. When more than one project exists, the app opens the project picker of `10-thread-creation-and-composer.md` first.
-- B18. The new thread action is disabled when no project exists. In Slice 2 a project of any environment entry that is not switched off counts, including a held project of an away environment.
+- B17. Selecting it opens the project draft through area 10. It reuses an empty project draft. Otherwise it creates one. It opens the draft route. In Slice 2 the draft gets its project from B53 to B55.
+- B18. The new thread action is disabled when no project exists. In Slice 2 a project of any switched-on environment counts, including a held project of an away environment.
 - B19. A row menu offers Rename. Double click and F2 on a focused row also start rename. Rename needs the `state-operate` scope. Without it the menu entry disables and other triggers do nothing.
 - B20. Rename puts the title into a rename field with the title selected. Enter or focus loss commits. Escape cancels and keeps the old title.
 - B21. On commit, the app trims outer white space. A blank title shows a warning notice and keeps the old title. An unchanged title closes the field and sends no command. Otherwise the app sends the Rename thread command with thread id and trimmed title.
@@ -102,48 +105,48 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 
 ### Slice 2: List across environments
 
-- B31. An environment that is not switched off and is away keeps the rows it holds in the list under area 14 B126.
-- B32. A switched-off environment and a removed environment show no rows.
-- B33. An environment that has not connected since the app started shows the rows it holds under area 14. When it holds no row, it shows no rows.
-- B34. All active rows of all environments that are not switched off form one list and sort by B3.
-- B35. The times for B3 come from the server of the environment of each thread.
+- B31. A switched-on environment that is away keeps the rows it holds in the list under area 14 B126.
+- B32. A switched-on environment that the person removes shows no rows. A switched-on environment that the person switches off shows no rows. A thread of it that is open stays on screen under area 14 B127 to B129.
+- B33. A switched-on environment that has not connected since the app started shows the rows it holds under area 14. When it holds no row, it shows no rows.
+- B34. All active rows of all switched-on environments form one list and sort by B3.
+- B35. The times for B3 come from the server of the environment of each thread. The app does not correct a difference between the clocks of two servers.
 - B36. Rows with the same order time sort by thread id, then by environment id.
 
 ### Slice 2: Project name and environment mark
 
-- B37. Every row shows its project name on the top line.
-- B38. The row screen reader text names the title, status label and project name.
-- B39. Every row shows the environment mark on the bottom line, at its start. This includes the local environment and a single environment.
-- B40. The environment mark shows an icon and the display name of the environment profile.
-- B41. The icon of the environment mark is the same for every environment.
-- B42. The row hint on hover shows the environment icon and display name.
+- B37. A row has three lines. The top line holds the project name at its start and the status label or the latest activity time at its end. The middle line holds the title. The bottom line holds the environment mark at its start.
+- B38. The pending request mark sits at the end of the top line.
+- B39. Every row shows its project name. This includes the local environment and a single environment.
+- B40. The row screen reader text names the title, status label and project name.
+- B41. Every row shows the environment mark. This includes the local environment and a single environment.
+- B42. The environment mark shows an environment icon and the display name of the environment.
 - B43. The screen reader text of the environment mark is the display name.
-- B44. When the display name of an environment is not known, its rows show no environment mark.
-- B45. A change of the display name updates the environment mark on every row without a reload.
+- B44. A change of the display name updates the environment mark on every row without a reload.
 
 ### Slice 2: Row actions across environments
 
-- B46. A row of an away environment opens its thread through area 08.
-- B47. For a thread of another environment, the app sends Rename thread and Delete thread to the server of that environment.
-- B48. The `state-operate` scope of the session of the app with the environment of the thread governs rename and delete.
-- B49. When that session has no `state-operate` scope, the Rename and Delete entries show disabled in the row menu.
-- B50. When that session loses `state-operate` during a rename, the field closes and keeps the old title.
-- B51. Rename and delete on a row of an away environment send no command while the connection is not ready under E14.
-- B52. Only a remaining thread of the environment and project of the deleted thread counts for B27. Only a thread that the list shows counts.
+- B45. A row of an away environment opens its thread through area 08.
+- B46. For a thread of another environment, the app sends Rename thread and Delete thread to the server of that environment.
+- B47. The `state-operate` scope of the session of the app with the environment of the thread governs rename and delete.
+- B48. When that session has no `state-operate` scope, the Rename and Delete entries show disabled in the row menu.
+- B49. When that session loses `state-operate` during a rename, the field closes and keeps the old title.
+- B50. Rename and delete on a row of an away environment send no command while the connection is not ready under E14.
+- B51. Only a remaining thread of the environment and project of the deleted thread counts for B27. Only a thread that the list shows counts.
 
 ### Slice 2: New thread action across environments
 
-- B53. When the app opens the draft without the project picker and a thread is open, the draft gets the project and environment of that thread.
-- B54. When it opens the draft without the project picker while a draft is open, the draft gets the project and environment of that draft.
-- B55. When it opens the draft without the project picker with neither open, the draft gets the default project and its environment.
-- B56. The default project is the last used project on this device when it is still an active project. Otherwise it is the first active project in the saved project order.
+- B52. The app reads the project that the person used last on this device from the saved local value.
+- B53. When a thread is open, the new draft gets the project and environment of that thread.
+- B54. When a draft is open and no thread, the new draft gets the project and environment of that draft.
+- B55. When neither is open, the new draft gets the default project and its environment.
+- B56. The default project is the project that the person used last on this device when it is still an active project. Otherwise it is the first active project in the saved project order.
 
 ### Slice 2: Empty list across environments
 
 - B57. When the list is empty and at least one project exists, the empty note states that there are no threads yet.
 - B58. When the list is empty and no project exists, the empty note states that there are no projects yet.
 - B59. The empty note does not wait for an environment that is still connecting.
-- B60. When the person removes the only environment with rows, the list shows the note of B57 or B58 for the remaining environments.
+- B60. When the person removes the only switched-on environment with rows, the list shows the note of B57 or B58 for the remaining environments.
 
 ### Slice 2: Row identity and unread state across environments
 
@@ -194,7 +197,7 @@ List states are Empty and Listed. Empty shows an empty note. Listed shows one or
 - Listed to Empty when the last row retires or leaves.
 - The list keeps rows in the area 14 Held catalog view state.
 
-In Slice 2 the list holds the rows of every environment entry that is not switched off. Empty shows the empty note. A switched-off or removed environment leaves the list.
+In Slice 2 the list holds the rows of every switched-on environment. Empty shows the empty note. A switched-off or removed environment leaves the list.
 
 ## Data
 
@@ -220,8 +223,12 @@ Revival time is the time a retired thread last came back to the active list.
 All fields below are visible to the client.
 
 - Environment id. Text, required. Not shown as text. It keys the row with the thread id. It selects the server for commands and visits.
-- Environment display name. Text, optional. Visible as the environment mark. It is absent when the app has no display name for the environment.
+- Environment display name. Text, required. Visible as the environment mark. It comes from the environment entry of `14-interface-state-and-sync.md`, or from the environment profile for the local environment.
 - Project name. Text, required. Visible on the top line of the row.
+
+### Slice 2: Project that the person used last
+
+- Project that the person used last on this device. Environment id and project id, optional, not shown. It is local interface state of `14-interface-state-and-sync.md`.
 
 ## Messages and protocols
 
@@ -256,15 +263,14 @@ All fields below are visible to the client.
 - E12. Navigation fails after delete. The app shows an error notice. The thread stays deleted.
 - E13. New thread action with no project. It is disabled and changes nothing.
 - E14. Rename or delete with no ready connection. Area 14 shows connection state and the app sends no command.
-- E15. Project with no active thread. The sidebar shows an empty note and no rows. In Slice 2 the note covers every environment entry that is not switched off and B57 to B60 state it.
+- E15. Project with no active thread. The sidebar shows an empty note and no rows. In Slice 2 the note covers every switched-on environment and B57 to B60 state it.
 - E16. The session of the environment of the thread has no `state-operate` scope. The Rename and Delete entries show disabled. F2 and double click do nothing. The app sends no command.
 - E17. A Rename thread or Delete thread command for a thread of another environment lacks the `state-operate` scope of the session with that environment. The server replies `scope-denied` and changes nothing.
-- E18. The display name of an environment is not known. Its rows show no environment mark.
-- E19. The new thread action runs while the environment of the project is away. The draft gets that project and environment. Send stays blocked under area 14 B132.
-- E20. The person deletes the open thread in an environment. Another environment has a thread in a project with the same name. That thread does not count for B27. With no remaining thread in the project and environment of the deleted thread, the app opens home.
-- E21. The person removes the only environment with rows. Its rows, projects and drafts leave. The list shows the note of B57 or B58 for the remaining environments.
-- E22. The session of the environment of the thread loses `state-operate` scope during a rename. The field closes and keeps the old title. The app sends no command.
-- E23. The open thread of an away environment receives a visit. The visit stays pending. The app sends it when the connection to that environment returns.
+- E18. The new thread action runs while the environment of the project is away. The draft gets that project and environment. Send stays blocked under area 14 B132.
+- E19. The person deletes the open thread in an environment. Another environment has a thread in a project with the same name. That thread does not count for B27. With no remaining thread in the project and environment of the deleted thread, the app opens home.
+- E20. The person removes the only switched-on environment with rows. Its rows, projects and drafts leave. The list shows the note of B57 or B58 for the remaining environments.
+- E21. The session of the environment of the thread loses `state-operate` scope during a rename. The field closes and keeps the old title. The app sends no command.
+- E22. The open thread of an away environment receives a visit. The visit stays pending. The app sends it when the connection to that environment returns.
 
 ## Acceptance criteria
 
@@ -292,14 +298,14 @@ All fields below are visible to the client.
 - A22. (B29, E9) Remote delete while listed and while open. Check row removal and return home.
 - A23. (B1, B31, B32, B33) Two environments with active threads, one away with rows it holds, one switched off, one removed and one never connected. Check rows shown.
 - A24. (B34, B35, B36) Threads across environments with different creation and revival times. Add rows with equal times. Check order, server times and tie order.
-- A25. (B37, B38, B39, B40, B41, B42, B43, B45) Rows of local and remote environments with and without a second environment. Check project name, row screen reader text, mark place, form, icon, hover hint, mark screen reader text and name change.
-- A26. (B44, E18) A row whose environment display name is not known. Check no mark.
-- A27. (B46, B47, B48, B49, B50, B51, E16, E17, E22) Threads of another environment and of an away environment. Try open, rename and delete with and without scope. Check route, target server, scope source, disabled entries, lost scope, no command and `scope-denied`.
-- A28. (B52, E20) Delete an open thread beside a thread of the same project name in another environment. Check fallback stays in the same environment and project or opens home.
-- A29. (B17, B18, B53, B54, B55, B56, E19) New thread action across projects, open thread, open draft, neither, no project, away and switched-off environments. Check picker, project, environment, default, disabled state and blocked send.
-- A30. (E15, B57, B58, B59, B60, E21) Empty list with projects, no projects, a connecting environment and removal of the only environment with rows. Check the empty note.
+- A25. (B39, B40, B41, B42, B43, B44) Rows of local and remote environments with and without a second environment. Check project name, row screen reader text, mark place, form, icon, mark screen reader text and name change.
+- A26. (B37, B38) Rows in several environments with a pending request. Check three lines, top line project name and status or time, middle title, bottom environment mark and pending mark at the top line end.
+- A27. (B45, B46, B47, B48, B49, B50, E16, E17, E21) Threads of another environment and of an away environment. Try open, rename and delete with and without scope. Check route, target server, scope source, disabled entries, lost scope, no command and `scope-denied`.
+- A28. (B51, E19) Delete an open thread beside a thread of the same project name in another environment. Check fallback stays in the same environment and project or opens home.
+- A29. (B17, B18, B52, B53, B54, B55, B56, E18) New thread with thread open, draft open, neither, no project, away and switched-off environments. Check saved project, project, environment, default, disabled state and blocked send.
+- A30. (E15, B57, B58, B59, B60, E20) Empty list with projects, no projects, a connecting environment and removal of the only environment with rows. Check the empty note.
 - A31. (B61, B62) Two environments with the same thread id, project name and repository. Check separate rows and keys.
-- A32. (B63, B64, B65, E23) Open and leave threads of another environment and of an away environment. Check visit target, pending visit, resend and unread state.
+- A32. (B63, B64, B65, E22) Open and leave threads of another environment and of an away environment. Check visit target, pending visit, resend and unread state.
 
 ## Open questions
 

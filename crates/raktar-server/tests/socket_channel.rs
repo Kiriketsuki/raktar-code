@@ -450,6 +450,23 @@ fn send_big_and_small_subscriptions(client: &mut WebSocketClient) -> String {
     big_id
 }
 
+fn await_initial_snapshots(client: &mut WebSocketClient, big_id: &str) {
+    let mut big_seen = false;
+    let mut small_seen = false;
+    while !big_seen || !small_seen {
+        let frame = expect_frame(client, WAIT_TIMEOUT);
+        let id = frame.id.as_deref().expect("snapshot id");
+        assert_catalog_snapshot(&frame, id, 0);
+        if id == "small" {
+            small_seen = true;
+        } else if id == big_id {
+            big_seen = true;
+        } else {
+            panic!("unexpected snapshot id");
+        }
+    }
+}
+
 fn run_slow_commands(port: u16, session: &str) -> u64 {
     for index in 0..SLOW_COMMANDS {
         let command_id = format!("slow-cmd-{index}");
@@ -532,6 +549,7 @@ async fn a2_b7_e16_byte_limit_fails_one_subscription_and_keeps_a_healthy_second(
     let pass = pass_for(rig.port, &session);
     let mut client = open_socket(rig.port, &pass);
     let big_id = send_big_and_small_subscriptions(&mut client);
+    await_initial_snapshots(&mut client, &big_id);
     let target = run_slow_commands(rig.port, &session);
     let outcome = read_slow_outcome(&mut client, &big_id, target);
 
@@ -541,7 +559,7 @@ async fn a2_b7_e16_byte_limit_fails_one_subscription_and_keeps_a_healthy_second(
     assert_eq!(error.payload["tag"], "internal-error");
     assert_eq!(error.payload["retryable"], true);
     assert!(outcome.big_cursors.iter().all(|&cursor| cursor < target));
-    assert_eq!(outcome.small_cursors, (0..=target).collect::<Vec<u64>>());
+    assert_eq!(outcome.small_cursors, (1..=target).collect::<Vec<u64>>());
 
     let next = set_display_name(rig.port, &session, "slow-cmd-extra", "Slow Extra");
     assert_eq!(next, target + 1);

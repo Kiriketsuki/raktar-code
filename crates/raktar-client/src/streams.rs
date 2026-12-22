@@ -1,8 +1,9 @@
 //! Connection subscription calls and stream events of the wire protocol.
 
 use raktar_wire::{
-    CatalogSnapshot, CatalogUpdate, Envelope, EnvelopeKind, ErrorPayload, Marker, SnapshotJoin,
-    SnapshotJoiner, SubscribeRequest, ThreadSnapshot, ThreadUpdate, snapshot_part_from_payload,
+    CatalogSnapshot, CatalogUpdate, ENVIRONMENT_STREAM, Envelope, EnvelopeKind,
+    EnvironmentSnapshot, EnvironmentUpdate, ErrorPayload, Marker, SnapshotJoin, SnapshotJoiner,
+    SubscribeRequest, ThreadSnapshot, ThreadUpdate, snapshot_part_from_payload,
 };
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -15,6 +16,7 @@ const THREAD_STREAM: &str = "thread";
 const SUBSCRIPTION_STOPPED_MESSAGE: &str = "the connection stopped before the subscription closed";
 const BAD_CATALOG_MESSAGE: &str = "the catalog stream record is not valid";
 const BAD_THREAD_MESSAGE: &str = "the thread stream record is not valid";
+const BAD_ENVIRONMENT_MESSAGE: &str = "the environment stream record is not valid";
 pub(crate) const BAD_SNAPSHOT_MESSAGE: &str = "the split snapshot is not valid";
 const EMPTY_THREAD_ID_MESSAGE: &str = "the thread id is required";
 
@@ -40,11 +42,24 @@ pub enum ThreadStreamEvent {
     Failed(ClientError),
 }
 
+/// One event from the environment profile stream.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EnvironmentStreamEvent {
+    Snapshot(Box<EnvironmentSnapshot>),
+    Update(EnvironmentUpdate),
+    Error(ErrorPayload),
+    Closed,
+    Failed(ClientError),
+}
+
 /// One open subscription receiver.
+/// The event channel of a subscription is unbounded.
+/// The reader must always drain it so that received events do not pile up without limit.
 pub struct Subscription<T> {
     id: String,
     events: UnboundedReceiver<T>,
     controls: UnboundedSender<ClientControl>,
+    active: bool,
 }
 
 impl<T> Subscription<T> {
@@ -58,12 +73,23 @@ impl<T> Subscription<T> {
     }
 
     /// Ask the connection to unsubscribe and stop receiving events.
-    pub fn unsubscribe(self) -> Result<(), ClientError> {
-        let id = self.id;
-        let controls = self.controls;
-        controls
-            .send(ClientControl::Unsubscribe { id })
+    pub fn unsubscribe(mut self) -> Result<(), ClientError> {
+        self.active = false;
+        self.controls
+            .send(ClientControl::Unsubscribe {
+                id: self.id.clone(),
+            })
             .map_err(|_| ClientError::runtime(SUBSCRIPTION_STOPPED_MESSAGE))
+    }
+}
+
+impl<T> Drop for Subscription<T> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self.controls.send(ClientControl::Unsubscribe {
+                id: self.id.clone(),
+            });
+        }
     }
 }
 
@@ -72,12 +98,14 @@ impl<T> Subscription<T> {
 pub(crate) enum StreamTarget {
     Catalog,
     Thread { thread_id: String },
+    Environment,
 }
 
 /// Receiver side stored by a subscription.
 pub(crate) enum SubscriptionSink {
     Catalog(UnboundedSender<CatalogStreamEvent>),
     Thread(UnboundedSender<ThreadStreamEvent>),
+    Environment(UnboundedSender<EnvironmentStreamEvent>),
 }
 
 /// One subscription tracked by the connection loop.
@@ -123,10 +151,22 @@ impl SubscriptionEntry {
         }
     }
 
+    pub(crate) fn environment(id: String, sink: UnboundedSender<EnvironmentStreamEvent>) -> Self {
+        Self {
+            id,
+            target: StreamTarget::Environment,
+            cursor: None,
+            stream_text: false,
+            sink: SubscriptionSink::Environment(sink),
+            snapshot: SnapshotJoiner::new(),
+        }
+    }
+
     pub(crate) fn stream_name(&self) -> &'static str {
         match self.target {
             StreamTarget::Catalog => CATALOG_STREAM,
             StreamTarget::Thread { .. } => THREAD_STREAM,
+            StreamTarget::Environment => ENVIRONMENT_STREAM,
         }
     }
 
@@ -144,6 +184,7 @@ impl SubscriptionEntry {
                 stream_text: Some(self.stream_text),
                 wait_for_marker: Some(true),
             },
+            StreamTarget::Environment => SubscribeRequest::default(),
         }
     }
 }
@@ -163,6 +204,7 @@ impl ConnectionClient {
             id,
             events,
             controls: self.controls.clone(),
+            active: true,
         })
     }
 
@@ -191,6 +233,24 @@ impl ConnectionClient {
             id,
             events,
             controls: self.controls.clone(),
+            active: true,
+        })
+    }
+
+    pub fn subscribe_environment(
+        &self,
+    ) -> Result<Subscription<EnvironmentStreamEvent>, ClientError> {
+        let id = self.next_subscription_id();
+        let (sender, events) = unbounded_channel();
+        let entry = SubscriptionEntry::environment(id.clone(), sender);
+        self.controls
+            .send(ClientControl::Subscribe(entry))
+            .map_err(|_| ClientError::runtime(SUBSCRIPTION_STOPPED_MESSAGE))?;
+        Ok(Subscription {
+            id,
+            events,
+            controls: self.controls.clone(),
+            active: true,
         })
     }
 
@@ -294,6 +354,15 @@ fn deliver_envelope(entry: &SubscriptionEntry, envelope: Envelope) -> bool {
             let delivered = sink.send(event).is_ok();
             !terminal && delivered
         }
+        SubscriptionSink::Environment(sink) => {
+            let event = decode_environment(envelope);
+            let terminal = !matches!(
+                event,
+                EnvironmentStreamEvent::Snapshot(_) | EnvironmentStreamEvent::Update(_)
+            );
+            let delivered = sink.send(event).is_ok();
+            !terminal && delivered
+        }
     }
 }
 
@@ -304,6 +373,11 @@ fn fail_sink(sink: SubscriptionSink, message: &'static str) {
         }
         SubscriptionSink::Thread(sender) => {
             let _ = sender.send(ThreadStreamEvent::Failed(ClientError::protocol(message)));
+        }
+        SubscriptionSink::Environment(sender) => {
+            let _ = sender.send(EnvironmentStreamEvent::Failed(ClientError::protocol(
+                message,
+            )));
         }
     }
 }
@@ -325,6 +399,9 @@ pub(crate) fn close_sink(sink: SubscriptionSink) {
         }
         SubscriptionSink::Thread(sender) => {
             let _ = sender.send(ThreadStreamEvent::Closed);
+        }
+        SubscriptionSink::Environment(sender) => {
+            let _ = sender.send(EnvironmentStreamEvent::Closed);
         }
     }
 }
@@ -374,6 +451,24 @@ fn decode_thread(envelope: Envelope) -> ThreadStreamEvent {
 
 fn failed_thread() -> ThreadStreamEvent {
     ThreadStreamEvent::Failed(ClientError::protocol(BAD_THREAD_MESSAGE))
+}
+
+fn decode_environment(envelope: Envelope) -> EnvironmentStreamEvent {
+    match envelope.kind {
+        EnvelopeKind::Snapshot => parse::<EnvironmentSnapshot>(envelope.payload)
+            .map_or_else(failed_environment, |snapshot| {
+                EnvironmentStreamEvent::Snapshot(Box::new(snapshot))
+            }),
+        EnvelopeKind::Update => parse::<EnvironmentUpdate>(envelope.payload)
+            .map_or_else(failed_environment, EnvironmentStreamEvent::Update),
+        EnvelopeKind::Error => parse::<ErrorPayload>(envelope.payload)
+            .map_or_else(failed_environment, EnvironmentStreamEvent::Error),
+        _ => failed_environment(),
+    }
+}
+
+fn failed_environment() -> EnvironmentStreamEvent {
+    EnvironmentStreamEvent::Failed(ClientError::protocol(BAD_ENVIRONMENT_MESSAGE))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(payload: Value) -> Option<T> {

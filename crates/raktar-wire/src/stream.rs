@@ -5,6 +5,48 @@ use serde_json::Value;
 
 use crate::timestamp::Timestamp;
 
+/// Stream name of the environment profile stream.
+pub const ENVIRONMENT_STREAM: &str = "environment";
+
+/// Part names of the environment profile stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentPart {
+    EnvironmentProfile,
+    ServerSettings,
+    KeyboardBindings,
+    ProviderRecords,
+    LocalAgentSettings,
+    StartupReport,
+}
+
+/// Environment profile snapshot record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentSnapshot {
+    pub environment_profile: Value,
+    pub server_settings: Value,
+    pub keyboard_bindings: Value,
+    pub provider_records: Value,
+    pub local_agent_settings: Value,
+    #[serde(default)]
+    pub startup_report: Option<Value>,
+}
+
+impl EnvironmentSnapshot {
+    pub fn environment_identity(&self) -> Option<&str> {
+        self.environment_profile
+            .get("environment_identity")
+            .and_then(Value::as_str)
+    }
+}
+
+/// One environment profile update: the part name and its new value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentUpdate {
+    pub part: EnvironmentPart,
+    pub value: Value,
+}
+
 /// Catalog snapshot record. `retired_threads` is present and empty in Slice 1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogSnapshot {

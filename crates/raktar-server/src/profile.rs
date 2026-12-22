@@ -37,22 +37,22 @@ pub fn build_environment_profile_with_display_name(
 ) -> Result<EnvironmentProfile, IdentityError> {
     let environment_identity = read_environment_identity(state_home)?;
     let migration_head = read_migration_head(state_home);
-    let display_name = match display_name {
-        Some(name) if !name.is_empty() => name.to_string(),
-        _ => machine_label(),
-    };
-    Ok(build_profile(
+    Ok(build_profile_from_parts(
         environment_identity,
         display_name,
         migration_head,
     ))
 }
 
-fn build_profile(
+pub(crate) fn build_profile_from_parts(
     environment_identity: String,
-    display_name: String,
+    display_name: Option<&str>,
     migration_head: Option<i64>,
 ) -> EnvironmentProfile {
+    let display_name = match display_name {
+        Some(name) if !name.is_empty() => name.to_string(),
+        _ => machine_label(),
+    };
     EnvironmentProfile {
         environment_identity,
         display_name,

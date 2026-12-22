@@ -1,5 +1,7 @@
 //! Keep-alive checks of spec 14 A37, A38, A39 and E47 against a scripted server.
 
+mod common;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,11 +14,13 @@ use raktar_client::{
     ConnectionClient, ConnectionConfig, ConnectionState, ConnectionUpdate, KeepAliveTiming,
 };
 use raktar_wire::{
-    Envelope, EnvelopeKind, ErrorPayload, ErrorTag, StartupToken, UNKNOWN_LABEL, decode_http,
-    encode_http, encode_socket,
+    ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, StartupToken,
+    UNKNOWN_LABEL, decode_http, encode_http, encode_socket,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
+
+use common::accept_environment_handshake;
 
 const HOST: &str = "127.0.0.1";
 const WAIT: Duration = Duration::from_secs(10);
@@ -152,6 +156,7 @@ fn reply_for(request: &Request, payload: Value) -> Vec<u8> {
 fn handle_http(mut stream: TcpStream) {
     let request = read_http_request(&mut stream);
     let (status, response) = match request.target.as_str() {
+        "/v1/environment/card" => ("200 OK", environment_card_reply()),
         "/v1/session/start" => (
             "200 OK",
             reply_for(
@@ -176,6 +181,17 @@ fn handle_http(mut stream: TcpStream) {
         ),
     };
     write_http(&mut stream, status, &response);
+}
+
+fn environment_card_reply() -> Vec<u8> {
+    let reply = Envelope::new(
+        EnvelopeKind::Reply,
+        None,
+        ENVIRONMENT_CARD_REQUEST,
+        json!({"environment_identity": "env-1"}),
+    )
+    .expect("card reply");
+    encode_http(&reply).expect("encode card reply")
 }
 
 fn spawn_keep_alive_server<F>(handler: F) -> (String, Receiver<ServerEvent>)
@@ -207,10 +223,13 @@ fn start_client(
 ) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
     let config = ConnectionConfig {
         base_url,
-        startup_token_source: Box::new(|| StartupToken::new("startup-token")),
+        startup_token_source: Box::new(|| Ok(StartupToken::new("startup-token"))),
         keep_alive,
+        expected_environment_identity: None,
     };
-    ConnectionClient::start(config).expect("start client")
+    let (client, updates) = ConnectionClient::start(config).expect("start client");
+    client.set_server_ready(true).expect("set server ready");
+    (client, updates)
 }
 
 fn recv_event(events: &Receiver<ServerEvent>, timeout: Duration) -> ServerEvent {
@@ -249,6 +268,7 @@ fn handle_quiet(
     send_frame_after_ping: bool,
 ) {
     let mut ws = accept_websocket(stream);
+    let _ = accept_environment_handshake(&mut ws);
     // The test channel may already be closed at cleanup.
     let _ = events.send(ServerEvent::Connected {
         attempt,
@@ -343,6 +363,7 @@ fn handle_a38(
     stop: Arc<Mutex<Receiver<()>>>,
 ) {
     let mut ws = accept_websocket(stream);
+    let _ = accept_environment_handshake(&mut ws);
     // The test channel may already be closed at cleanup.
     let _ = events.send(ServerEvent::Connected {
         attempt,

@@ -35,6 +35,7 @@ impl StoreTaskError {
 pub struct StoreHandle {
     requests: mpsc::Sender<StoreRequest>,
     settings_file_rejected: bool,
+    schema_version: i64,
 }
 
 enum StoreRequest {
@@ -67,12 +68,14 @@ enum StoreRequest {
 
 impl StoreHandle {
     pub(crate) fn spawn(store: Store, settings_file_rejected: bool) -> (Self, JoinHandle<()>) {
+        let schema_version = store.schema_version();
         let (requests, inbox) = mpsc::channel(STORE_REQUEST_CAPACITY);
         let join = tokio::spawn(run_store_task(store, inbox));
         (
             Self {
                 requests,
                 settings_file_rejected,
+                schema_version,
             },
             join,
         )
@@ -80,6 +83,10 @@ impl StoreHandle {
 
     pub fn settings_file_rejected(&self) -> bool {
         self.settings_file_rejected
+    }
+
+    pub fn schema_version(&self) -> i64 {
+        self.schema_version
     }
 
     pub async fn commit(&self, request: CommitRequest) -> Result<CommitResult, StoreTaskError> {

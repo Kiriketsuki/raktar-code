@@ -4,31 +4,40 @@ use raktar_store::{EventFilter, StoredEvent};
 use raktar_wire::{ErrorPayload, ErrorTag};
 
 use super::super::super::respond::{REASON_WINDOW_FULL, reason_payload};
-use super::super::frames::CATALOG_STREAM;
 use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
 use super::catalog::{
     catalog_change_envelope, cursor_only_update_envelope, is_catalog_event, latest_sequence,
 };
+use super::environment::{self, parts_for_event, read_part_value, update_envelope};
 use super::{
     CatalogSubscription, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ, ERROR_UPDATE_ENCODE,
-    StreamState, queue_error,
+    StreamState, SubscriptionKind, queue_error,
 };
 use crate::command_task::{CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
 
 const ERROR_EVENT_SEQUENCE: &str = "committed event sequence is out of range";
+const ERROR_ENVIRONMENT_READ: &str = "the environment part could not be read";
 const LAG_READ_LIMIT_EXTRA: usize = 1;
 /// The B7 item limit plus one shows a lag gap that cannot fit the window.
 const LAG_READ_LIMIT: usize = SUBSCRIPTION_WINDOW_MAX_ITEMS + LAG_READ_LIMIT_EXTRA;
 
 enum LiveStep {
     Sent(CatalogSubscription),
-    Failed { id: String, payload: ErrorPayload },
+    Failed {
+        id: String,
+        name: &'static str,
+        payload: ErrorPayload,
+    },
 }
 
 enum FillOutcome {
     Kept(CatalogSubscription),
-    Failed { id: String, payload: ErrorPayload },
+    Failed {
+        id: String,
+        name: &'static str,
+        payload: ErrorPayload,
+    },
     Closed,
 }
 
@@ -40,14 +49,18 @@ pub(super) fn dispatch_live_event(mut state: StreamState, live: LiveEvent) -> (S
     let subscriptions = std::mem::take(&mut state.subscriptions);
     let mut kept = Vec::with_capacity(subscriptions.len());
     for subscription in subscriptions {
+        if subscription.kind != SubscriptionKind::Catalog {
+            kept.push(subscription);
+            continue;
+        }
         if sequence <= subscription.cursor {
             kept.push(subscription);
             continue;
         }
         match forward_live_update(subscription, sequence, &live) {
             LiveStep::Sent(next) => kept.push(next),
-            LiveStep::Failed { id, payload } => {
-                if !queue_error(&mut state, Some(id), CATALOG_STREAM, payload) {
+            LiveStep::Failed { id, name, payload } => {
+                if !queue_error(&mut state, Some(id), name, payload) {
                     state.subscriptions = kept;
                     return (state, false);
                 }
@@ -56,6 +69,61 @@ pub(super) fn dispatch_live_event(mut state: StreamState, live: LiveEvent) -> (S
     }
     state.subscriptions = kept;
     (state, true)
+}
+
+pub(super) async fn dispatch_environment_event(
+    commands: &CommandHandle,
+    mut state: StreamState,
+    live: LiveEvent,
+    identity: &str,
+) -> (StreamState, bool) {
+    let parts = parts_for_event(&live.event.event_type);
+    if parts.is_empty() {
+        return (state, true);
+    }
+    let subscriptions = std::mem::take(&mut state.subscriptions);
+    let mut kept = Vec::with_capacity(subscriptions.len());
+    for subscription in subscriptions {
+        if subscription.kind != SubscriptionKind::Environment {
+            kept.push(subscription);
+            continue;
+        }
+        match forward_environment_parts(commands, subscription, parts, identity).await {
+            LiveStep::Sent(next) => kept.push(next),
+            LiveStep::Failed { id, name, payload } => {
+                if !queue_error(&mut state, Some(id), name, payload) {
+                    state.subscriptions = kept;
+                    return (state, false);
+                }
+            }
+        }
+    }
+    state.subscriptions = kept;
+    (state, true)
+}
+
+async fn forward_environment_parts(
+    commands: &CommandHandle,
+    mut subscription: CatalogSubscription,
+    parts: &'static [raktar_wire::EnvironmentPart],
+    identity: &str,
+) -> LiveStep {
+    for part in parts {
+        let value = match read_part_value(commands, identity, *part).await {
+            Ok(value) => value,
+            Err(error) => {
+                log_part_error(&error);
+                return fail_subscription(subscription, internal_error(ERROR_ENVIRONMENT_READ));
+            }
+        };
+        let Some(frame) = update_envelope(&subscription.id, *part, value) else {
+            return fail_subscription(subscription, internal_error(ERROR_UPDATE_ENCODE));
+        };
+        if matches!(subscription.window.push(frame), WindowPush::Overflow) {
+            return fail_subscription(subscription, window_full_error());
+        }
+    }
+    LiveStep::Sent(subscription)
 }
 
 fn forward_live_update(
@@ -95,12 +163,23 @@ fn forward_live_parts(
 }
 
 fn fail_subscription(mut subscription: CatalogSubscription, payload: ErrorPayload) -> LiveStep {
+    let name = subscription.stream_name();
     subscription.first.clear();
     subscription.window.clear();
     LiveStep::Failed {
         id: subscription.id,
+        name,
         payload,
     }
+}
+
+fn log_part_error(error: &crate::environment_parts::EnvironmentPartsError) {
+    tracing::error!(
+        component = COMPONENT,
+        event = "environment_part_read_failed",
+        error_tag = error.tag(),
+        message = error.message()
+    );
 }
 
 fn window_full_error() -> ErrorPayload {
@@ -114,6 +193,7 @@ fn window_full_error() -> ErrorPayload {
 pub(super) async fn fill_lag(
     commands: &CommandHandle,
     mut state: StreamState,
+    identity: &str,
 ) -> (StreamState, bool) {
     if state.subscriptions.is_empty() {
         return (state, true);
@@ -128,10 +208,16 @@ pub(super) async fn fill_lag(
     let subscriptions = std::mem::take(&mut state.subscriptions);
     let mut kept = Vec::with_capacity(subscriptions.len());
     for subscription in subscriptions {
-        match fill_subscription(commands, subscription, latest).await {
+        let outcome = match subscription.kind {
+            SubscriptionKind::Environment => {
+                refresh_environment(commands, subscription, identity).await
+            }
+            SubscriptionKind::Catalog => fill_subscription(commands, subscription, latest).await,
+        };
+        match outcome {
             FillOutcome::Kept(next) => kept.push(next),
-            FillOutcome::Failed { id, payload } => {
-                if !queue_error(&mut state, Some(id), CATALOG_STREAM, payload) {
+            FillOutcome::Failed { id, name, payload } => {
+                if !queue_error(&mut state, Some(id), name, payload) {
                     state.subscriptions = kept;
                     return (state, false);
                 }
@@ -144,6 +230,38 @@ pub(super) async fn fill_lag(
     }
     state.subscriptions = kept;
     (state, true)
+}
+
+async fn refresh_environment(
+    commands: &CommandHandle,
+    mut subscription: CatalogSubscription,
+    identity: &str,
+) -> FillOutcome {
+    let snapshot = match environment::read_environment_snapshot(commands, identity).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            log_part_error(&error);
+            return environment_failed(subscription, internal_error(ERROR_ENVIRONMENT_READ));
+        }
+    };
+    let Some(frame) = environment::snapshot_envelope(&subscription.id, &snapshot) else {
+        return environment_failed(subscription, internal_error(ERROR_UPDATE_ENCODE));
+    };
+    match subscription.window.push(frame) {
+        WindowPush::Queued | WindowPush::StaleRow => FillOutcome::Kept(subscription),
+        WindowPush::Overflow => environment_failed(subscription, window_full_error()),
+    }
+}
+
+fn environment_failed(mut subscription: CatalogSubscription, payload: ErrorPayload) -> FillOutcome {
+    let name = subscription.stream_name();
+    subscription.first.clear();
+    subscription.window.clear();
+    FillOutcome::Failed {
+        id: subscription.id,
+        name,
+        payload,
+    }
 }
 
 async fn fill_subscription(
@@ -169,8 +287,10 @@ async fn fill_subscription(
         }
     };
     if events.len() > SUBSCRIPTION_WINDOW_MAX_ITEMS {
+        let name = subscription.stream_name();
         return FillOutcome::Failed {
             id: subscription.id,
+            name,
             payload: window_full_error(),
         };
     }
@@ -202,7 +322,9 @@ fn fill_from_events(mut subscription: CatalogSubscription, events: &[StoredEvent
         }
         match forward_live_parts(subscription, sequence, &stored.stream, &stored.event_type) {
             LiveStep::Sent(next) => subscription = next,
-            LiveStep::Failed { id, payload } => return FillOutcome::Failed { id, payload },
+            LiveStep::Failed { id, name, payload } => {
+                return FillOutcome::Failed { id, name, payload };
+            }
         }
     }
     FillOutcome::Kept(subscription)

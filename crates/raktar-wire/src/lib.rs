@@ -58,7 +58,8 @@ pub use snapshot_split::{
     SnapshotSplitter, snapshot_part_from_payload,
 };
 pub use stream::{
-    CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate, HistoryPageReply, Marker,
+    CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate, ENVIRONMENT_STREAM,
+    EnvironmentPart, EnvironmentSnapshot, EnvironmentUpdate, HistoryPageReply, Marker,
     SubscribeRequest, TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate,
 };
 pub use timestamp::{Timestamp, TimestampError};

@@ -1,6 +1,7 @@
 //! Per socket stream task for subscriptions, replay and live updates.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use raktar_wire::{Envelope, ErrorPayload, ErrorTag};
 use serde_json::Value;
@@ -9,18 +10,20 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use super::super::id_limit::{ID_TOO_LONG_MESSAGE, id_within_limit};
 use super::super::respond::{self, REASON_INVALID_CURSOR, REASON_UNKNOWN_THREAD};
 use super::super::session::{SCOPE_STATE_READ, SessionAccess};
-use super::frames::{self, CATALOG_STREAM, THREAD_STREAM};
+use super::frames::{self, CATALOG_STREAM, ENVIRONMENT_STREAM, THREAD_STREAM};
 use super::window::OutputWindow;
 use crate::command_task::{CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
 
 mod catalog;
+mod environment;
 pub(super) mod first;
 mod live;
 
 use catalog::subscribe_catalog;
+use environment::subscribe_environment;
 use first::FirstQueue;
-use live::{dispatch_live_event, fill_lag, internal_error, log_lagged};
+use live::{dispatch_environment_event, dispatch_live_event, fill_lag, internal_error, log_lagged};
 
 const ERROR_STORE_READ: &str = "the subscription could not read the event log";
 const ERROR_UPDATE_ENCODE: &str = "could not encode a subscription update";
@@ -61,6 +64,22 @@ pub(super) struct CatalogSubscription {
     pub(super) cursor: u64,
     pub(super) first: FirstQueue,
     pub(super) window: OutputWindow,
+    pub(super) kind: SubscriptionKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SubscriptionKind {
+    Catalog,
+    Environment,
+}
+
+impl SubscriptionKind {
+    pub(super) fn stream_name(self) -> &'static str {
+        match self {
+            Self::Catalog => CATALOG_STREAM,
+            Self::Environment => ENVIRONMENT_STREAM,
+        }
+    }
 }
 
 impl CatalogSubscription {
@@ -70,7 +89,22 @@ impl CatalogSubscription {
             cursor,
             first: FirstQueue::new(),
             window: OutputWindow::new(),
+            kind: SubscriptionKind::Catalog,
         }
+    }
+
+    pub(super) fn new_environment(id: String) -> Self {
+        Self {
+            id,
+            cursor: 0,
+            first: FirstQueue::new(),
+            window: OutputWindow::new(),
+            kind: SubscriptionKind::Environment,
+        }
+    }
+
+    pub(super) fn stream_name(&self) -> &'static str {
+        self.kind.stream_name()
     }
 
     fn pop_next_frame(&mut self) -> PopFrame {
@@ -142,8 +176,7 @@ impl StreamState {
                 }
                 PopFrame::Empty => {}
                 PopFrame::Failed => {
-                    let id = subscription.id.clone();
-                    return self.fail_subscription(index, id);
+                    return self.fail_subscription(index);
                 }
             }
         }
@@ -151,13 +184,13 @@ impl StreamState {
         None
     }
 
-    fn fail_subscription(&mut self, index: usize, id: String) -> Option<Envelope> {
-        if index < self.subscriptions.len() {
-            self.subscriptions.remove(index);
-        }
+    fn fail_subscription(&mut self, index: usize) -> Option<Envelope> {
+        let subscription = self.subscriptions.get(index)?;
+        let (id, name) = (subscription.id.clone(), subscription.stream_name());
+        self.subscriptions.remove(index);
         self.wrap_next_window();
         let payload = internal_error(ERROR_SNAPSHOT_PART);
-        if !queue_error(self, Some(id), CATALOG_STREAM, payload) {
+        if !queue_error(self, Some(id), name, payload) {
             return None;
         }
         self.direct.pop_front()
@@ -175,6 +208,7 @@ pub(super) async fn run_stream_task(
     mut events: broadcast::Receiver<LiveEvent>,
     mut control: mpsc::Receiver<StreamCommand>,
     mut frame_requests: mpsc::Receiver<oneshot::Sender<Envelope>>,
+    environment_identity: Arc<str>,
 ) {
     let mut state = StreamState::new();
     let mut pending_reply: Option<oneshot::Sender<Envelope>> = None;
@@ -195,22 +229,47 @@ pub(super) async fn run_stream_task(
                 None => (state, false),
             },
             command = control.recv(), if can_accept_control => match command {
-                Some(command) => handle_control(&commands, state, command).await,
+                Some(command) => {
+                    handle_control(&commands, state, command, environment_identity.as_ref()).await
+                }
                 None => (state, false),
             },
-            event = events.recv() => match event {
-                Ok(live) => dispatch_live_event(state, live),
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    log_lagged(skipped);
-                    fill_lag(&commands, state).await
-                }
-                Err(broadcast::error::RecvError::Closed) => (state, false),
-            },
+            event = events.recv() => {
+                handle_broadcast_event(
+                    &commands,
+                    state,
+                    event,
+                    environment_identity.as_ref(),
+                )
+                .await
+            }
         };
         state = next_state;
         if !alive {
             return;
         }
+    }
+}
+
+async fn handle_broadcast_event(
+    commands: &CommandHandle,
+    state: StreamState,
+    event: Result<LiveEvent, broadcast::error::RecvError>,
+    environment_identity: &str,
+) -> (StreamState, bool) {
+    match event {
+        Ok(live) => {
+            let (state, alive) = dispatch_live_event(state, live.clone());
+            if !alive {
+                return (state, false);
+            }
+            dispatch_environment_event(commands, state, live, environment_identity).await
+        }
+        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+            log_lagged(skipped);
+            fill_lag(commands, state, environment_identity).await
+        }
+        Err(broadcast::error::RecvError::Closed) => (state, false),
     }
 }
 
@@ -241,10 +300,13 @@ async fn handle_control(
     commands: &CommandHandle,
     mut state: StreamState,
     command: StreamCommand,
+    environment_identity: &str,
 ) -> (StreamState, bool) {
     state.wrap_next_window();
     match command {
-        StreamCommand::Subscribe(request) => handle_subscribe(commands, state, request).await,
+        StreamCommand::Subscribe(request) => {
+            handle_subscribe(commands, state, request, environment_identity).await
+        }
         StreamCommand::Unsubscribe { id } => {
             state.remove_subscription(id);
             (state, true)
@@ -265,6 +327,7 @@ async fn handle_subscribe(
     commands: &CommandHandle,
     mut state: StreamState,
     request: SubscribeRequest,
+    environment_identity: &str,
 ) -> (StreamState, bool) {
     let plan = match plan_subscription(&request, &state.subscriptions) {
         Ok(plan) => plan,
@@ -288,6 +351,9 @@ async fn handle_subscribe(
             cursor,
             wait_for_marker,
         } => subscribe_catalog(commands, state, id, cursor, wait_for_marker).await,
+        SubscriptionPlan::Environment { id } => {
+            subscribe_environment(commands, state, id, environment_identity).await
+        }
     }
 }
 
@@ -296,6 +362,9 @@ enum SubscriptionPlan {
         id: String,
         cursor: Option<u64>,
         wait_for_marker: bool,
+    },
+    Environment {
+        id: String,
     },
     UnknownThread,
 }
@@ -310,7 +379,10 @@ fn plan_subscription(
             "the subscription id is missing",
         ));
     };
-    if request.name != CATALOG_STREAM && request.name != THREAD_STREAM {
+    if !matches!(
+        request.name.as_str(),
+        CATALOG_STREAM | THREAD_STREAM | ENVIRONMENT_STREAM
+    ) {
         return Err(ErrorPayload::new(
             ErrorTag::InvalidRequest,
             "unknown subscription stream",
@@ -336,6 +408,9 @@ fn plan_subscription(
     }
     if request.name == THREAD_STREAM {
         return Ok(SubscriptionPlan::UnknownThread);
+    }
+    if request.name == ENVIRONMENT_STREAM {
+        return Ok(SubscriptionPlan::Environment { id: id.to_string() });
     }
     Ok(SubscriptionPlan::Catalog {
         id: id.to_string(),

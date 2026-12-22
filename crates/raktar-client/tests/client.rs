@@ -1,5 +1,7 @@
 //! Client tests against a scripted server and the real server on loopback.
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -18,12 +20,14 @@ use raktar_client::{
 };
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_wire::{
-    ConnectionPass, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, SERVER_SETTINGS_SAVE,
-    SESSION_START, SOCKET_LABEL, SessionToken, StartupToken, UNKNOWN_LABEL, decode_http,
-    decode_socket, encode_http, encode_socket,
+    ConnectionPass, ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, ErrorPayload, ErrorTag,
+    SERVER_SETTINGS_SAVE, SESSION_START, SOCKET_LABEL, SessionToken, StartupToken, UNKNOWN_LABEL,
+    decode_http, decode_socket, encode_http, encode_socket,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
+
+use common::accept_environment_handshake;
 
 const WAIT: Duration = Duration::from_secs(10);
 const LONG_WAIT: Duration = Duration::from_secs(25);
@@ -154,6 +158,17 @@ fn error_body(name: &str, tag: ErrorTag, message: &str) -> Vec<u8> {
     encode_http(&envelope).expect("encode envelope")
 }
 
+fn environment_card_reply() -> Vec<u8> {
+    let reply = Envelope::new(
+        EnvelopeKind::Reply,
+        None,
+        ENVIRONMENT_CARD_REQUEST,
+        json!({"environment_identity": "env-1"}),
+    )
+    .expect("card reply");
+    encode_http(&reply).expect("encode card reply")
+}
+
 fn reply_for(request: &Request, payload: Value) -> Vec<u8> {
     let envelope = decode_http(&request.body).expect("request envelope");
     let reply = Envelope::new(EnvelopeKind::Reply, envelope.id, envelope.name, payload)
@@ -183,6 +198,7 @@ fn handle_socket(
         return;
     }
     let mut ws = accept_websocket(stream);
+    let _ = accept_environment_handshake(&mut ws);
     connected.send(attempt).expect("report connection");
     if attempt == 1 {
         let receiver = drop_signal.lock().expect("drop signal lock");
@@ -209,6 +225,7 @@ fn handle_http(mut stream: TcpStream, tokens: mpsc::Sender<StartupToken>) {
         .find(|(name, _)| name == "authorization")
         .map(|(_, value)| value.as_str());
     let (status, response) = match request.target.as_str() {
+        "/v1/environment/card" => ("200 OK", environment_card_reply()),
         "/v1/session/start" => {
             let envelope = decode_http(&request.body).expect("request envelope");
             let token: StartupToken =
@@ -379,18 +396,21 @@ fn start_connection_client_with<F>(
     startup_token_source: F,
 ) -> (ConnectionClient, Receiver<ConnectionUpdate>)
 where
-    F: Fn() -> StartupToken + Send + Sync + 'static,
+    F: Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static,
 {
     let config = ConnectionConfig {
         base_url,
         startup_token_source: Box::new(startup_token_source),
         keep_alive: KeepAliveTiming::default(),
+        expected_environment_identity: None,
     };
-    ConnectionClient::start(config).expect("start client")
+    let (client, updates) = ConnectionClient::start(config).expect("start client");
+    client.set_server_ready(true).expect("set server ready");
+    (client, updates)
 }
 
 fn start_connection_client(base_url: String) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
-    start_connection_client_with(base_url, || StartupToken::new("startup-token"))
+    start_connection_client_with(base_url, || Ok(StartupToken::new("startup-token")))
 }
 
 #[test]
@@ -400,7 +420,7 @@ fn connection_client_fails_without_backoff_and_recovers_by_manual_retry() {
     let source_calls = Arc::clone(&calls);
     let (client, updates) = start_connection_client_with(server.base_url, move || {
         let call = source_calls.fetch_add(1, Ordering::SeqCst) + 1;
-        StartupToken::new(format!("startup-token-{call}"))
+        Ok(StartupToken::new(format!("startup-token-{call}")))
     });
     let first = updates.recv_timeout(WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
@@ -465,7 +485,12 @@ fn connection_client_reconnects_after_a_live_drop() {
 #[test]
 fn b146_connection_client_reports_a_time_limit_when_the_server_stays_silent() {
     let base_url = spawn_scripted(|mut stream| {
-        let _request = read_http_request(&mut stream);
+        let request = read_http_request(&mut stream);
+        if request.target == "/v1/environment/card" {
+            let response = environment_card_reply();
+            write_http(&mut stream, "200 OK", &response);
+            return;
+        }
         thread::sleep(Duration::from_secs(30));
     });
     let (client, updates) = start_connection_client(base_url);
@@ -501,6 +526,7 @@ fn b143_connection_client_retries_a_session_start_that_answers_unavailable() {
         let line = peek_request_line(&stream);
         if line.starts_with("GET /v1/socket") {
             let mut ws = accept_websocket(stream);
+            let _ = accept_environment_handshake(&mut ws);
             connected_tx.send(()).expect("report socket");
             loop {
                 match ws.read() {
@@ -512,6 +538,10 @@ fn b143_connection_client_retries_a_session_start_that_answers_unavailable() {
         }
         let request = read_http_request(&mut stream);
         match request.target.as_str() {
+            "/v1/environment/card" => {
+                let response = environment_card_reply();
+                write_http(&mut stream, "200 OK", &response);
+            }
             "/v1/session/start" => {
                 let index = starts.fetch_add(1, Ordering::SeqCst);
                 times.lock().expect("times").push(Instant::now());
@@ -769,10 +799,12 @@ fn connection_client_fails_without_backoff_on_a_real_authentication_failure() {
     let (_server, base_url, _startup_token) = start_server("blocking");
     let config = ConnectionConfig {
         base_url,
-        startup_token_source: Box::new(|| StartupToken::new("wrong-token")),
+        startup_token_source: Box::new(|| Ok(StartupToken::new("wrong-token"))),
         keep_alive: KeepAliveTiming::default(),
+        expected_environment_identity: None,
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
+    client.set_server_ready(true).expect("set server ready");
     let first = updates.recv_timeout(WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
     let failed = recv_state(&updates, ConnectionState::Failed);

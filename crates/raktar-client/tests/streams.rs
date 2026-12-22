@@ -7,8 +7,9 @@ use std::time::Instant;
 mod common;
 
 use common::{
-    TIMESTAMP_TEXT, TestWebSocket, WAIT, accept_websocket, answer_http, peek_request_line,
-    read_envelope, send_envelope, spawn_scripted, start_client, start_server, wait_connected,
+    TIMESTAMP_TEXT, TestWebSocket, WAIT, accept_environment_handshake, accept_websocket,
+    answer_http, peek_request_line, read_envelope, send_envelope, spawn_scripted, start_client,
+    start_server, wait_connected,
 };
 use raktar_client::{
     CatalogAction, CatalogEvent, CatalogPhase, CatalogStreamEvent, CatalogView, CatchUp,
@@ -47,6 +48,7 @@ fn serve_thread_stream(
     unsub_tx: &mpsc::Sender<Envelope>,
 ) {
     let mut ws: TestWebSocket = accept_websocket(stream);
+    let _ = accept_environment_handshake(&mut ws);
     let subscribe = read_envelope(&mut ws);
     let _ = seen_tx.send(subscribe.clone());
     let id = subscribe.id.clone().expect("subscription id");
@@ -135,6 +137,7 @@ fn catalog_subscription_asks_for_the_marker_and_decodes_its_cursor() {
     let base = spawn_scripted(move |mut stream| {
         if peek_request_line(&stream).starts_with("GET /v1/socket") {
             let mut ws = accept_websocket(stream);
+            let _ = accept_environment_handshake(&mut ws);
             let subscribe = read_envelope(&mut ws);
             let _ = seen_tx.send(subscribe.clone());
             let id = subscribe.id.clone().expect("subscription id");

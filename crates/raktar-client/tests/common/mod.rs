@@ -16,7 +16,8 @@ use raktar_client::{
 };
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_wire::{
-    Envelope, EnvelopeKind, StartupToken, decode_http, decode_socket, encode_http, encode_socket,
+    ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, StartupToken, decode_http, decode_socket,
+    encode_http, encode_socket,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -26,6 +27,7 @@ pub const WAIT: Duration = Duration::from_secs(10);
 pub const SESSION_TEXT: &str = "session-one";
 pub const PASS_TEXT: &str = "pass-one";
 pub const TIMESTAMP_TEXT: &str = "2026-12-22T00:00:00Z";
+pub const CARD_IDENTITY: &str = "env-1";
 
 pub type TestWebSocket = tokio_tungstenite::tungstenite::WebSocket<TcpStream>;
 
@@ -84,6 +86,19 @@ pub fn read_http_request(stream: &mut TcpStream) -> Envelope {
     decode_http(&raw[header_end..header_end + length]).expect("request envelope")
 }
 
+pub fn read_http_head(stream: &mut TcpStream) -> String {
+    let mut raw = Vec::new();
+    let mut buffer = [0_u8; 1024];
+    loop {
+        let length = stream.read(&mut buffer).expect("read request");
+        assert!(length > 0, "request ended early");
+        raw.extend_from_slice(&buffer[..length]);
+        if raw.windows(4).any(|window| window == b"\r\n\r\n") {
+            return String::from_utf8(raw).expect("request head UTF-8");
+        }
+    }
+}
+
 pub fn write_http(stream: &mut TcpStream, body: &[u8]) {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -106,6 +121,9 @@ pub fn reply_for(request: &Envelope, payload: Value) -> Vec<u8> {
 }
 
 pub fn answer_http(stream: &mut TcpStream) {
+    if answer_environment_card(stream, CARD_IDENTITY) {
+        return;
+    }
     let request = read_http_request(stream);
     let payload = if request.name == "session-start" {
         json!({
@@ -117,6 +135,27 @@ pub fn answer_http(stream: &mut TcpStream) {
         json!({"pass": PASS_TEXT, "expires_at": TIMESTAMP_TEXT})
     };
     write_http(stream, &reply_for(&request, payload));
+}
+
+pub fn answer_environment_card(stream: &mut TcpStream, identity: &str) -> bool {
+    if !peek_request_line(stream).starts_with("GET /v1/environment/card") {
+        return false;
+    }
+    let _head = read_http_head(stream);
+    write_card_reply(stream, identity);
+    true
+}
+
+pub fn write_card_reply(stream: &mut TcpStream, identity: &str) {
+    let reply = Envelope::new(
+        EnvelopeKind::Reply,
+        None,
+        ENVIRONMENT_CARD_REQUEST,
+        json!({"environment_identity": identity}),
+    )
+    .expect("card reply");
+    let body = encode_http(&reply).expect("encode card reply");
+    write_http(stream, &body);
 }
 
 pub fn accept_websocket(stream: TcpStream) -> TestWebSocket {
@@ -142,12 +181,53 @@ pub fn send_envelope(ws: &mut TestWebSocket, envelope: &Envelope) {
 }
 
 pub fn start_client(base: String) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
+    start_client_with_identity(base, None)
+}
+
+pub fn start_client_with_identity(
+    base: String,
+    expected_environment_identity: Option<&str>,
+) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
     let config = ConnectionConfig {
         base_url: base,
-        startup_token_source: Box::new(|| StartupToken::new("startup-token")),
+        startup_token_source: Box::new(|| Ok(StartupToken::new("startup-token"))),
         keep_alive: KeepAliveTiming::default(),
+        expected_environment_identity: expected_environment_identity.map(str::to_string),
     };
-    ConnectionClient::start(config).expect("start client")
+    let (client, updates) = ConnectionClient::start(config).expect("start client");
+    client.set_server_ready(true).expect("set server ready");
+    (client, updates)
+}
+
+pub fn accept_environment_handshake(ws: &mut TestWebSocket) -> String {
+    accept_environment_handshake_for(ws, CARD_IDENTITY)
+}
+
+pub fn accept_environment_handshake_for(ws: &mut TestWebSocket, identity: &str) -> String {
+    let subscribe = read_envelope(ws);
+    assert_eq!(subscribe.kind, EnvelopeKind::Subscribe);
+    assert_eq!(subscribe.name, "environment");
+    let id = subscribe.id.expect("environment subscription id");
+    let snapshot = Envelope::new(
+        EnvelopeKind::Snapshot,
+        Some(id.clone()),
+        "environment",
+        json!({
+            "environment_profile": {"environment_identity": identity},
+            "server_settings": {"display_name": ""},
+            "keyboard_bindings": {"effective": [], "problems": []},
+            "provider_records": [],
+            "local_agent_settings": [],
+            "startup_report": null,
+        }),
+    )
+    .expect("environment snapshot");
+    send_envelope(ws, &snapshot);
+    let unsubscribe = read_envelope(ws);
+    assert_eq!(unsubscribe.kind, EnvelopeKind::Unsubscribe);
+    assert_eq!(unsubscribe.name, "environment");
+    assert_eq!(unsubscribe.id.as_deref(), Some(id.as_str()));
+    id
 }
 
 pub fn wait_connected(updates: &Receiver<ConnectionUpdate>) {

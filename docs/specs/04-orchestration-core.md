@@ -68,7 +68,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 ### Send message
 
 - B7. A client sends a message with the Send message command and the `state-operate` scope. Content is a thread id, message id, text and a delivery choice of automatic, queue or steer.
-- B8. The server refuses text over 120,000 characters before commit. A refusal changes nothing.
+- B8. The server refuses text over 120,000 characters before commit. A refusal changes nothing. The limit counts UTF-16 code units of the message text. The server trims nothing before the count. The baseline counts a citation with its full quoted text. Citations wait for `11-conversation-timeline.md`.
 - B9. The server refuses a send to an unknown or deleted thread. A refusal changes nothing.
 - B10. A thread has one in-flight run at a time. A message on a thread with no in-flight run starts a run in starting. The run uses the thread provider, model, permission mode and work style.
 - B11. A new run has one active attempt in pending state. When the provider turn starts, attempt and run become running under `05-provider-engine.md`.
@@ -198,7 +198,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - E3. Create thread names an unknown or disabled configured provider. It fails and changes nothing.
 - E4. Create thread has a blank title. It fails validation and changes nothing.
 - E5. Send message names an unknown or deleted thread. It fails and creates nothing.
-- E6. Send message text exceeds 120,000 characters. It fails before commit and creates nothing.
+- E6. Send message text exceeds 120,000 characters in the count of B8. It fails before commit and creates nothing.
 - E7. A steer to a provider that cannot steer fails during a running provider turn when the provider does not accept queued messages. It also fails before the provider turn starts. It changes nothing. A steer to a run that Stop reached fails and changes nothing.
 - E8. Stop arrives during a running provider turn. The reply reports commit and the run stays running until the turn ends interrupted. A stop timeout follows `05-provider-engine.md` E5.
 - E9. Stop arrives before the provider turn starts. Run and attempt become interrupted at once. The reply reports commit.
@@ -216,7 +216,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 
 - A1. (B1, B2, B3, B5, E1, E2, E3, E4) Create with valid fields and no first message. Try bad project, duplicate id, disabled provider and blank title. Check scope, reply and errors.
 - A2. (B4, B6) Create with a first message. Check one commit, preparing to starting and a commit-only reply.
-- A3. (B7, B8, B9, B12) Send valid text, overlong text and a message to a bad thread. Check scope, reply and errors.
+- A3. (B7, B8, B9, B12) Send valid text, overlong text and a message to a bad thread. Send a text of 120,000 and of 120,001 code units. Send a text with characters of two code units. Check scope, reply and errors.
 - A4. (B10, B11, B13, B14, B15) Send to an idle thread. Check starting, pending to running, one status per thread, run fields and each turn ending.
 - A5. (B16, B17) Send into an active run with queue choice and automatic intent. Check queued runs, order and start after completion.
 - A6. (B19, B20, B21, B22, E7) Steer with active steering and interrupt restart. Check same run, new attempt, superseded attempt, queued steer and failures.

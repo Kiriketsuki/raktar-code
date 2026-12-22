@@ -92,7 +92,7 @@ It adds these local terms.
 - B21. The app clears the composer text after a send starts.
 - B22. While a thread has an in-flight run, send uses the steer choice through area 04. Area 04 B16 and B22 own the steer and queue fallback rules.
 - B23. Queued messages show above the composer with the queued count. Area 13 owns edit and remove of a queued message.
-- B24. Text over 120,000 characters shows a notice with the excess count and sends nothing.
+- B24. Text over 120,000 characters shows a notice with the excess count and sends nothing. The app trims outer white space first and then counts UTF-16 code units. The excess count uses the same unit.
 - B25. When a send fails before server acceptance, an empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
 
 ### Stop
@@ -103,7 +103,7 @@ It adds these local terms.
 ### First send promotion
 
 - B28. The first send uses the Create thread command of area 04 with a first message. The command carries the draft project, configured provider, model, permission mode, Normal work style and first message.
-- B29. The thread title comes from the first message text. The app collapses white space and cuts longer text to up to 50 characters and three dots.
+- B29. The thread title comes from the first message text. The app collapses white space and cuts longer text to up to 50 characters and three dots. The app trims outer white space first. It writes the title in the composed Unicode form NFC. This limit counts Unicode code points, not UTF-16 code units. The cut never splits an extended grapheme cluster of Unicode Standard Annex 29. White space at the end of the cut text goes away before the dots. Docs: https://www.unicode.org/reports/tr29/.
 - B30. The app moves to the new thread route without remounting the composer.
 - B31. First send moves the draft to Promoting. The app removes the saved record when the thread shows the message or a run.
 - B32. On a first send failure before server ownership, the draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
@@ -170,7 +170,7 @@ This area adds no server message and no wire field. The desktop app uses these c
 
 - E1. Text is empty or only white space with no in-flight run. Send is disabled and text stays in the composer.
 - E2. The person presses the send shortcut with no nonblank text. The composer sends nothing and keeps the text.
-- E3. Text is over 120,000 characters. The composer shows the excess count and sends nothing. The text stays in the composer.
+- E3. Text is over 120,000 characters in the count of B24. The composer shows the excess count and sends nothing. The text stays in the composer.
 - E4. No enabled provider is available. Send is disabled and the provider settings control shows. With a setup-capable provider, the control opens the providers page. Otherwise it stays disabled and states that no provider is available. The app creates no thread or message.
 - E5. The draft project is missing or unavailable. Send shows a notice and sends nothing. The draft stays.
 - E6. A draft route names an unknown draft id. The app returns to the home route and replaces history.
@@ -182,16 +182,16 @@ This area adds no server message and no wire field. The desktop app uses these c
 - E12. Stop gets no confirmation within ten seconds. Area 13 shows the unanswered stop notice and Emergency stop. The composer makes Stop usable again.
 - E13. A Stop command arrives with no in-flight run. Area 13 E6 handles it and no run status changes.
 - E14. The person changes the permission mode during an in-flight run. The active run keeps its mode and the next send uses the new mode.
-- E15. The first message text is longer than 50 characters. The thread title holds up to 50 characters and three dots.
+- E15. The first message text is longer than 50 characters in the count of B29. The thread title holds up to 50 characters and three dots.
 
 ## Acceptance criteria
 
 - A1. (B1, B2, B3, B4, B5, E6) Open a new draft, reload and open an unknown draft id. Check project, draft title, draft heading, saved fields, restored draft and home return.
-- A2. (B8, B28, B29, B30, B31, B32, E7, E15) Send a first message with long text and make the next send fail. Check create command fields, title cut, route move, kept composer, Promoting state, draft removal and Saved state.
+- A2. (B8, B28, B29, B30, B31, B32, E7, E15) Send a first message with long text and make the next send fail. Test a title of 50 emoji and of 51 emoji of two code units each. Test a title with an emoji made of several code points at the cut and white space at the cut. Check create command fields, title cut, route move, kept composer, Promoting state, draft removal and Saved state.
 - A3. (B6, B7, B8, B9, B11, E10, E11) Open the chooser with models, no default flag and one default entry. Choose a model and send. Check provider name and status, model names, default pick, stored choice, sent model, fixed model and live list update.
 - A4. (B10, E4) Remove every enabled provider. Check the provider settings control with and without a setup-capable provider and check disabled send.
 - A5. (B12, B13, B14, B15, E14) Read the four permission modes, order, default and approval effects. Change the mode in a draft, in a thread and during a run. Check stored choice, next send and active run.
-- A6. (B16, B17, B18, B19, B20, B21, B22, B23, B24, B25, E1, E2, E3, E5, E8, E9) Type plain text and use the send shortcut. Try blank text, over-limit text, missing project, no connection and failed sends with empty and filled composer. Send while idle and while a run is active. Check plain text, automatic and steer choice, cleared composer, queue rows, copy notice, restored text and blocks.
+- A6. (B16, B17, B18, B19, B20, B21, B22, B23, B24, B25, E1, E2, E3, E5, E8, E9) Type plain text and use the send shortcut. Try blank text, over-limit text, missing project, no connection and failed sends with empty and filled composer. Test a text over the limit only because of outer white space. Send while idle and while a run is active. Check plain text, automatic and steer choice, cleared composer, queue rows, copy notice, restored text and blocks.
 - A7. (B26, B27, E12, E13) Use Stop with empty and with filled composer during a run. Check the composer Stop, Stop command, pending state, repeat guard, ten second notice and Stop with no run.
 - A8. (B31, B32, E7) Wait for the thread to show the message or a run. Check draft removal. Force a first send failure and check Saved.
 

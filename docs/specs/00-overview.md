@@ -142,6 +142,8 @@ Out of scope for now:
 - Server setting. Setting kept on one environment server and shared by its clients.
 - Appearance mode. Choice among System, Light and Dark.
 - Primary modifier. Command on macOS and Control on other operating systems.
+- White space. The characters that B42 of `15-settings-and-preferences.md` lists. Each rule that trims text or tests for blank text uses this set.
+- Length limit. A limit in characters counts UTF-16 code units, unless the rule names another unit.
 - Keyboard binding. Key chord assigned to one named action.
 - Shortcut override. Saved keyboard binding that replaces a default binding.
 - Connection supervisor. Client part that picks routes and retries.

@@ -49,7 +49,7 @@ Out of scope for this area:
 Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - Envelope. JSON object with `version`, `kind`, `id`, `name` and `payload`.
-- Frame. One HTTP body or one WebSocket text message.
+- Frame. One HTTP body, one WebSocket text message or one WebSocket ping or pong frame.
 - Local scope set. Scopes the server grants to a local session.
 - Error tag. Stable kebab-case error name.
 - Command id. Envelope `id` of a state-changing command. A retry reuses it.
@@ -262,6 +262,12 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B166. The environment profile stream also carries the startup report of area 07. It is in the snapshot when the server has made it, and it arrives as an update when the server makes it later.
 - B167. The baseline sends the startup report on a stream of its own, so its place on this stream is a build choice of Raktar Code.
 
+### Slice 1 clarification: Keep-alive
+
+- B168. The server answers each ping at once with a pong.
+- B169. The server sends a frame on its own when it has written nothing for 20 seconds.
+- B170. The form of a ping and a pong is a build choice of Raktar Code. Raktar Code uses the ping and pong frames of the WebSocket protocol. The standard is RFC 6455 at https://www.rfc-editor.org/rfc/rfc6455. A ping frame and a pong frame each count as a frame. A ping frame and a pong frame carry no envelope. The baseline uses JSON Ping and Pong text frames.
+
 ## States and transitions
 
 Local desktop session states are Active, Replaced and Expired. Active works. Replaced and Expired revoke the session. New to Active on a successful start. Active to Replaced on a new session. Active to Expired at expiry. Replaced or Expired ends bound sockets.
@@ -435,6 +441,9 @@ Edges:
 - A28. (B159, B160) Check no cursor and no replay. Reconnect, subscribe again and check a fresh snapshot.
 - A29. (B161) Check the environment profile stream sends no completion marker.
 - A30. (B162, B163) Check sensitive and plain environment variables in the local agent settings in the snapshot and update.
+- A31. (B168) Send a ping on an open socket. Check the server answers at once with a pong.
+- A32. (B169) Write nothing on an open socket for 20 seconds. Check the server sends a frame on its own. Write a frame before 20 seconds and check the server waits.
+- A33. (B170) Use the wire form in the section. Check ping and pong are RFC 6455 control frames that carry no envelope. Check both count as a frame for B3.
 
 ## Open questions
 

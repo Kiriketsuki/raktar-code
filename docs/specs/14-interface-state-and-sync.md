@@ -79,7 +79,7 @@ Connection:
 
 - B1. The app opens one local connection at start and keeps it for the run. B31 replaces this rule in Slice 2.
 - B2. The app shows Connecting, Connected, Reconnecting or Failed. It shows the reason for a failure. B35 replaces this rule in Slice 2.
-- B3. The app closes a connection with no frame for 15 seconds and reconnects.
+- B3. The app closes a connection with no frame for 15 seconds and reconnects. B139 to B141 clarify this rule.
 - B4. A first failure waits 1 to 2 seconds, doubling to five minutes. A live drop retries in 125 to 250 milliseconds. A failure after a live drop waits 2 to 4 seconds.
 - B5. A connection up for 30 seconds or a manual retry resets the delay.
 - B6. A blocking failure puts the connection in Failed with its reason. The app starts no backoff retry.
@@ -251,6 +251,18 @@ Saved local interface state:
 - B136. A pending approval mark stays before the connection status.
 - B137. Other thread rows keep their work status, time or unread label. Connected environment rows keep work status.
 - B138. The local connection does not depend on the store of environment entries. When the app cannot read the store file, the local connection still opens and the app shows a notice. This is a rule of Raktar Code, not baseline behaviour. In the baseline, no connection opens and the person sees no error.
+
+### Slice 1 clarification: Keep-alive and time limits
+
+- B139. The app sends a ping when no frame has arrived for 10 seconds. The app sends another ping every 10 seconds until a frame arrives. The client library default is 5 seconds, and the app overrides this interval to 10 seconds.
+- B140. Every frame that arrives counts for B3, including the answer to a ping. The 15 seconds of B3 run from the last frame that arrived.
+- B141. After the app sends its first ping, the app waits at least 5 seconds before it closes the connection. This guard holds when the 15 seconds of B3 are already over. The guard protects a good connection after the computer slept.
+- B142. Each of these calls to an environment on another machine has a time limit of 10 seconds. The calls are Remote session start, Session renewal, Own session read and Connection pass. A Session renewal with all its steps has a total time limit of 30 seconds.
+- B143. While the local server is not ready, the app tries Session start again every 500 milliseconds. The app stops these tries after 15 seconds.
+- B144. Send message has a time limit of 60 seconds. When the limit ends, the app tells the person that the server did not confirm the message. When the connection breaks before the answer, the app sends the same command id again, at most two more times.
+- B145. Every other command has no time limit of its own. In the baseline, commands run over the socket and end when the socket closes. In Raktar Code commands run over HTTP, so the app ends an open call when B3 closes the connection or the connection drops. This is a build choice of Raktar Code.
+- B146. The time limit of one attempt in B74 and B75 also holds for the local connection in Slice 1. The local connection has one route, so the app gives its setup 15 seconds. When the socket is open and the app waits for its first live data, the attempt gets 75 seconds more.
+- B147. An open socket alone does not make the connection Connected. The connection shows Connecting or Reconnecting while the socket is open and the first environment profile snapshot has not arrived. The connection shows Connecting on the first attempt and Reconnecting after a failure. The connection enters Connected when the first snapshot of the environment profile stream has arrived and its identity fits. This moment ends the attempt.
 
 ## States and transitions
 
@@ -426,7 +438,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 ## Errors and edge cases
 
 - E1. The connection drops. Views stay and Reconnecting shows. The app resumes from the last cursor.
-- E2. The first attempt fails or times out. Reconnecting shows the reason. The banner waits two seconds. The app retries with backoff.
+- E2. The first attempt fails or times out. Reconnecting shows the reason. The banner waits two seconds. The app retries with backoff. B142 to B147 clarify the time limits.
 - E3. A blocking cause fails the connection. Failed shows the reason and starts no backoff. The person can retry.
 - E4. The server cannot replay the catalog cursor. Rows stay and a fresh snapshot loads. The app continues from the new cursor.
 - E5. A catalog update patches an absent thread. The app treats it as a gap and loads a fresh snapshot.
@@ -470,6 +482,8 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E43. The environment of a thread is not Connected. Send is blocked even before the banner. A try to send shows a notice that the message was not sent.
 - E44. A thread of an away environment is open. Its held views and drafts stay. The banner names the environment and the row shows its status.
 - E45. The app opens the catalog stream or the thread update channel. It asks for the completion marker with `wait_for_marker` and waits for the marker.
+- E46. A call reaches its limit. The app ends the call. A Send message call shows the person that the server did not confirm the message.
+- E47. The server does not answer a ping. No frame arrives for 15 seconds and the guard of B141 holds. The app closes the connection and reconnects under B3.
 
 ## Acceptance criteria
 
@@ -509,6 +523,15 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A34. (B121, B122, B123, B124, B125, B126) Use two environments, stale cursors and an away environment. Check separate state, sidebar keys, drafts and held content.
 - A35. (B127, B128, B129, B130, B131, B132, E43, E44) Put an environment away with an open thread. Check banner name, state, reason only when present, retry action, waits, disconnect and blocked send.
 - A36. (B133, B134, B135, B136, B137, E44) Put an environment away with a working thread and a pending approval. Check connection status with an in-flight run or queued run, Offline states, approval mark and other rows.
+- A37. (B139) Open an idle connection. Check the app sends a ping after 10 seconds of silence and repeats every 10 seconds. Send a frame and check pings stop until 10 more seconds of silence.
+- A38. (B140) Receive frames of each kind, including a pong. Check each one resets the 15 seconds of B3.
+- A39. (B141, E47) Send no frame and suppress pong. Check the app waits at least 5 seconds after its first ping before close. Check after a late wake up it still waits.
+- A40. (B142) Slow each remote call past 10 seconds and run one renewal with steps past 30 seconds. Check each call ends at its limit.
+- A41. (B143) Return 503 from the local server. Check the app retries Session start every 500 milliseconds and stops at 15 seconds.
+- A42. (B144, E46) Hold the Send message answer. Check the 60 second limit and the notice. Break the connection before the answer and check that the app sends the same command id at most two more times.
+- A43. (B145) Run another command with no limit while connected. Check it ends only at an answer, B3 close or drop. Check the build choice note.
+- A44. (B146) Slow local setup past 15 seconds and slow the first snapshot past 75 seconds. Check each limit ends the attempt.
+- A45. (B147) Open a socket and hold the first environment profile snapshot. Check the connection shows Connecting on the first attempt or Reconnecting after a failure. Deliver the snapshot with the right identity and check Connected.
 
 ## Open questions
 

@@ -50,6 +50,7 @@ where
                 .expect("send reply frame");
         }
         ws.flush().expect("flush reply frames");
+        // Hold the scripted socket open until the client ends. The read result does not matter.
         let _ = ws.read();
     });
     (format!("http://{HOST}:{port}"), seen_rx)

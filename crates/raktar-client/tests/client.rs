@@ -460,7 +460,7 @@ fn connection_client_reconnects_after_a_live_drop() {
 }
 
 #[test]
-fn connection_client_reports_a_time_limit_when_the_server_stays_silent() {
+fn b146_connection_client_reports_a_time_limit_when_the_server_stays_silent() {
     let base_url = spawn_scripted(|mut stream| {
         let _request = read_http_request(&mut stream);
         thread::sleep(Duration::from_secs(30));
@@ -488,7 +488,7 @@ fn connection_client_reports_a_time_limit_when_the_server_stays_silent() {
 }
 
 #[test]
-fn connection_client_retries_a_session_start_that_answers_unavailable() {
+fn b143_connection_client_retries_a_session_start_that_answers_unavailable() {
     let session_starts = Arc::new(AtomicUsize::new(0));
     let start_times = Arc::new(Mutex::new(Vec::new()));
     let (connected_tx, connected_rx) = mpsc::channel();
@@ -558,6 +558,28 @@ fn connection_client_retries_a_session_start_that_answers_unavailable() {
         );
     }
     client.shutdown().expect("shutdown");
+}
+
+#[test]
+fn b145_command_call_has_no_fixed_time_limit() {
+    let base_url = spawn_scripted(|mut stream| {
+        let request = read_http_request(&mut stream);
+        thread::sleep(ATTEMPT_TIME_LIMIT + Duration::from_millis(500));
+        let response = reply_for(&request, json!({"cursor": 1}));
+        write_http(&mut stream, "200 OK", &response);
+    });
+    let client = HttpClient::new(&base_url).expect("http client");
+    let reply = block_on(async {
+        client
+            .send_command(
+                &SessionToken::new(SESSION_TEXT),
+                "cmd-b145",
+                SERVER_SETTINGS_SAVE,
+                json!({"display_name": "Work Desk"}),
+            )
+            .await
+    });
+    assert_eq!(reply.expect("command reply"), json!({"cursor": 1}));
 }
 
 fn server_binary() -> PathBuf {

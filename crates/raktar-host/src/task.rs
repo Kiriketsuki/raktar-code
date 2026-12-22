@@ -294,8 +294,8 @@ fn handle_write_input(
     };
     match input.try_send(message) {
         Ok(()) => {
-            let failure = HostErrorTag::ProcessInputClosed;
-            tokio::spawn(await_reply(result_rx, failure, reply));
+            let fallback = HostReply::error(HostErrorTag::ProcessInputClosed);
+            tokio::spawn(await_reply(result_rx, fallback, reply));
         }
         Err(TrySendError::Full(_)) => {
             send_reply(reply, HostReply::error(HostErrorTag::ProcessInputQueueFull));
@@ -324,8 +324,8 @@ fn handle_close_input(
     match input.try_send(message) {
         Ok(()) => {
             entry.input = None;
-            let failure = HostErrorTag::ProcessInputClosed;
-            tokio::spawn(await_reply(result_rx, failure, reply));
+            let fallback = HostReply::error(HostErrorTag::ProcessInputClosed);
+            tokio::spawn(await_reply(result_rx, fallback, reply));
         }
         Err(TrySendError::Full(_)) => {
             send_reply(reply, HostReply::error(HostErrorTag::ProcessInputQueueFull));
@@ -350,23 +350,23 @@ fn handle_stop_process(
     let message = ControlMessage::Stop { reply: result_tx };
     match entry.control.try_send(message) {
         Ok(()) => {
-            let failure = HostErrorTag::ProcessStopFailed;
-            tokio::spawn(await_reply(result_rx, failure, reply));
+            tokio::spawn(await_reply(result_rx, HostReply::ProcessStopped, reply));
         }
-        Err(TrySendError::Full(_)) | Err(TrySendError::Closed(_)) => {
+        Err(TrySendError::Full(_)) => {
             send_reply(reply, HostReply::error(HostErrorTag::ProcessStopFailed));
         }
+        Err(TrySendError::Closed(_)) => send_reply(reply, HostReply::ProcessStopped),
     }
 }
 
 async fn await_reply(
     result_rx: oneshot::Receiver<HostReply>,
-    failure: HostErrorTag,
+    fallback: HostReply,
     reply: oneshot::Sender<HostReply>,
 ) {
     let response = match result_rx.await {
         Ok(response) => response,
-        Err(_) => HostReply::error(failure),
+        Err(_) => fallback,
     };
     send_reply(reply, response);
 }

@@ -267,7 +267,15 @@ async fn run_waiter(
         }
         Err(_) => ExitResult::Failed,
     };
-    finish_process(&exit_tx, &events, &notices, process_id, result).await;
+    finish_process(
+        &exit_tx,
+        &events,
+        &notices,
+        process_id,
+        result,
+        &mut control,
+    )
+    .await;
 }
 
 async fn wait_for_readers(
@@ -305,6 +313,7 @@ async fn finish_process(
     notices: &mpsc::Sender<HostNotice>,
     process_id: ProcessId,
     result: ExitResult,
+    control: &mut mpsc::Receiver<ControlMessage>,
 ) {
     let exit_code = match result {
         ExitResult::Code(exit_code) => exit_code,
@@ -322,6 +331,7 @@ async fn finish_process(
     if let Err(_closed) = exit_tx.send(Some(result)) {
         // The caller may have dropped its exit receiver.
     }
+    answer_queued_stops(control);
     if let Err(_closed) = notices
         .send(HostNotice::ProcessExited { process_id, result })
         .await
@@ -366,6 +376,13 @@ fn send_stop_reply(reply: oneshot::Sender<HostReply>, response: HostReply) {
     let _ = reply.send(response);
 }
 
+fn answer_queued_stops(control: &mut mpsc::Receiver<ControlMessage>) {
+    while let Ok(ControlMessage::Stop { reply }) = control.try_recv() {
+        // The child has exited. The stop is complete.
+        send_stop_reply(reply, HostReply::ProcessStopped);
+    }
+}
+
 fn start_failed() -> HostError {
     HostError::new(HostErrorTag::ProcessStartFailed)
 }
@@ -388,7 +405,16 @@ mod tests {
             let (exit_tx, _exit_rx) = watch::channel(None);
             let (events_tx, mut events_rx) = mpsc::channel(4);
             let (notices_tx, _notices_rx) = mpsc::channel(4);
-            finish_process(&exit_tx, &events_tx, &notices_tx, ProcessId(1), result).await;
+            let (_control_tx, mut control_rx) = mpsc::channel(1);
+            finish_process(
+                &exit_tx,
+                &events_tx,
+                &notices_tx,
+                ProcessId(1),
+                result,
+                &mut control_rx,
+            )
+            .await;
             let event = timeout(Duration::from_millis(100), events_rx.recv())
                 .await
                 .expect("terminal event")
@@ -402,5 +428,29 @@ mod tests {
             );
             assert!(events_rx.try_recv().is_err(), "expected one terminal event");
         }
+    }
+
+    #[tokio::test]
+    async fn queued_stops_answer_process_stopped() {
+        let (control_tx, mut control_rx) = mpsc::channel(READER_COUNT);
+        let (first_tx, first_rx) = oneshot::channel();
+        let (second_tx, second_rx) = oneshot::channel();
+        control_tx
+            .send(ControlMessage::Stop { reply: first_tx })
+            .await
+            .expect("send first stop");
+        control_tx
+            .send(ControlMessage::Stop { reply: second_tx })
+            .await
+            .expect("send second stop");
+        answer_queued_stops(&mut control_rx);
+        assert_eq!(
+            first_rx.await.expect("first reply"),
+            HostReply::ProcessStopped
+        );
+        assert_eq!(
+            second_rx.await.expect("second reply"),
+            HostReply::ProcessStopped
+        );
     }
 }

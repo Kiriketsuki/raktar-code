@@ -145,6 +145,8 @@ Out of scope for now:
 - Keyboard binding. Key chord assigned to one named action.
 - Shortcut override. Saved keyboard binding that replaces a default binding.
 - Connection supervisor. Client part that picks routes and retries.
+- Remote connection. One connection from an app to an environment on another machine.
+- Environment entry. One environment in the environment list of a client.
 - Welcome gate. First-run check for provider onboarding and import.
 - Welcome completion record. Saved record that ends first-run setup.
 - Attention queue. Ordered list of items waiting for a person or agent.

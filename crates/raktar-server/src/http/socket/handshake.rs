@@ -3,12 +3,11 @@
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{RawQuery, State};
 use axum::response::Response;
-use raktar_wire::MAX_SOCKET_FRAME_BYTES;
+use raktar_wire::{MAX_SOCKET_FRAME_BYTES, SOCKET_LABEL};
 
 use super::super::respond;
 use super::super::state::HttpState;
 use super::connection;
-use super::frames::SOCKET_NAME;
 
 const UNAUTHENTICATED_SOCKET: &str = "the connection pass is not valid";
 const SOCKET_READ_HEADROOM_FACTOR: usize = 2;
@@ -20,20 +19,20 @@ pub(crate) async fn socket_route(
     RawQuery(query): RawQuery,
 ) -> Response {
     if !state.is_ready() {
-        return respond::unavailable_response(SOCKET_NAME);
+        return respond::unavailable_response(SOCKET_LABEL);
     }
     let Some(pass) = pass_from_query(query.as_deref()) else {
-        return respond::unauthenticated_response(None, SOCKET_NAME, UNAUTHENTICATED_SOCKET);
+        return respond::unauthenticated_response(None, SOCKET_LABEL, UNAUTHENTICATED_SOCKET);
     };
     let now = match state.clock.now() {
         Ok(now) => now,
-        Err(_) => return state.failed("clock-error", None, SOCKET_NAME),
+        Err(_) => return state.failed("clock-error", None, SOCKET_LABEL),
     };
     let Some(binding) = state.sessions.bind_socket(&pass, now.unix_seconds).await else {
-        return respond::unauthenticated_response(None, SOCKET_NAME, UNAUTHENTICATED_SOCKET);
+        return respond::unauthenticated_response(None, SOCKET_LABEL, UNAUTHENTICATED_SOCKET);
     };
     let Some(commands) = state.command_handle() else {
-        return state.failed("command-task-unavailable", None, SOCKET_NAME);
+        return state.failed("command-task-unavailable", None, SOCKET_LABEL);
     };
     ws.max_message_size(SOCKET_READ_LIMIT_BYTES)
         .max_frame_size(SOCKET_READ_LIMIT_BYTES)

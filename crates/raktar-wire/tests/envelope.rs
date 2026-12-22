@@ -1,6 +1,6 @@
 use raktar_wire::{
-    Envelope, EnvelopeKind, ErrorTag, VERSION_PATH_PREFIX, WIRE_VERSION, WireFailure, decode_http,
-    encode_http,
+    ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, ErrorTag, VERSION_PATH_PREFIX, WIRE_VERSION,
+    WireFailure, decode_http, encode_http,
 };
 use serde_json::{Value, json};
 
@@ -39,7 +39,7 @@ fn envelope_accepts_null_id() {
     let envelope = Envelope::new(
         EnvelopeKind::Reply,
         None,
-        "environment/card",
+        ENVIRONMENT_CARD_REQUEST,
         json!({"id": "env-1"}),
     )
     .expect("valid envelope");
@@ -51,7 +51,7 @@ fn envelope_accepts_null_id() {
 
 #[test]
 fn envelope_ignores_unknown_fields() {
-    let text = r#"{"version":1,"kind":"reply","id":"r-1","name":"session/start",
+    let text = r#"{"version":1,"kind":"reply","id":"r-1","name":"session-start",
         "payload":{"scopes":[],"future":true},"future_field":{"ignored":true}}"#;
     let envelope = decode_http(text.as_bytes()).expect("decode envelope");
     assert_eq!(envelope.kind, EnvelopeKind::Reply);

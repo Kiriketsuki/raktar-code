@@ -1,14 +1,17 @@
 use raktar_wire::{
-    ANSWER_APPROVAL_REQUEST, CHECK_REQUEST, CREATE_THREAD, DELETE_THREAD, EDIT_QUEUED_MESSAGE,
-    EMERGENCY_STOP, ENVIRONMENT_CARD_REQUEST, FILE_CONTENT_READ, FILE_DIFF_READ, HISTORY_PAGE,
-    KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, LOCAL_AGENT_SETTINGS_UPDATE, MARK_THREAD_UNREAD,
-    PROJECT_CREATE, PROVIDER_RECORD_READ, REMOVE_QUEUED_MESSAGE, RENAME_THREAD,
-    REPOSITORY_STATE_READ, RETIRE_THREAD, SEND_MESSAGE, SERVER_SETTINGS_READ, SERVER_SETTINGS_SAVE,
-    STOP_THREAD, VISIT_THREAD,
+    ANSWER_APPROVAL_REQUEST, CHECK_REQUEST, COMMANDS_LABEL, CONNECTION_PASS, CREATE_THREAD,
+    DELETE_THREAD, EDIT_QUEUED_MESSAGE, EMERGENCY_STOP, ENVIRONMENT_CARD_REQUEST,
+    FILE_CONTENT_READ, FILE_DIFF_READ, HISTORY_PAGE, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE,
+    LOCAL_AGENT_SETTINGS_UPDATE, MARK_THREAD_UNREAD, PROJECT_CREATE, PROVIDER_RECORD_READ,
+    REMOVE_QUEUED_MESSAGE, RENAME_THREAD, REPOSITORY_STATE_READ, RETIRE_THREAD, SEND_MESSAGE,
+    SERVER_SETTINGS_READ, SERVER_SETTINGS_SAVE, SESSION_START, SOCKET_LABEL, STOP_THREAD,
+    UNKNOWN_LABEL, VISIT_THREAD,
 };
 
-const OPERATIONS: [(&str, &str); 25] = [
+const OPERATIONS: [(&str, &str); 27] = [
     (ENVIRONMENT_CARD_REQUEST, "environment-card-request"),
+    (SESSION_START, "session-start"),
+    (CONNECTION_PASS, "connection-pass"),
     (CREATE_THREAD, "create-thread"),
     (SEND_MESSAGE, "send-message"),
     (STOP_THREAD, "stop-thread"),
@@ -35,6 +38,12 @@ const OPERATIONS: [(&str, &str); 25] = [
     (FILE_DIFF_READ, "file-diff-read"),
 ];
 
+const ERROR_LABELS: [(&str, &str); 3] = [
+    (COMMANDS_LABEL, "commands"),
+    (UNKNOWN_LABEL, "unknown"),
+    (SOCKET_LABEL, "socket"),
+];
+
 #[test]
 fn operation_names_are_lower_case_kebab_case_without_last_word_command() {
     for (actual, expected) in OPERATIONS {
@@ -48,6 +57,13 @@ fn operation_names_are_lower_case_kebab_case_without_last_word_command() {
             Some("command"),
             "operation {actual} ends with the word command"
         );
+    }
+}
+
+#[test]
+fn error_labels_match_the_spec() {
+    for (actual, expected) in ERROR_LABELS {
+        assert_eq!(actual, expected);
     }
 }
 

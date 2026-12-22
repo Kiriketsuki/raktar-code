@@ -4,7 +4,6 @@ use axum::extract::ws::Message;
 use raktar_wire::{Envelope, EnvelopeKind, ErrorPayload, WireFailure, encode_socket};
 use serde::Serialize;
 
-pub(super) const SOCKET_NAME: &str = "socket";
 pub(super) const CATALOG_STREAM: &str = "catalog";
 pub(super) const THREAD_STREAM: &str = "thread";
 /// Frames queued from the stream task to the socket writer of one socket.

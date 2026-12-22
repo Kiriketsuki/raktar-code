@@ -2,6 +2,10 @@
 
 /// Wire operation name for the environment card request in spec 01.
 pub const ENVIRONMENT_CARD_REQUEST: &str = "environment-card-request";
+/// Wire operation name for the session start message in spec 02.
+pub const SESSION_START: &str = "session-start";
+/// Wire operation name for the connection pass message in spec 02.
+pub const CONNECTION_PASS: &str = "connection-pass";
 /// Wire operation name for the create thread message in spec 04.
 pub const CREATE_THREAD: &str = "create-thread";
 /// Wire operation name for the send message message in spec 04.
@@ -50,3 +54,9 @@ pub const FILE_CONTENT_READ: &str = "file-content-read";
 pub const REPOSITORY_STATE_READ: &str = "repository-state-read";
 /// Wire operation name for the file diff read message in spec 19 and spec 16.
 pub const FILE_DIFF_READ: &str = "file-diff-read";
+/// Error label for the command route before the server reads the operation name in spec 02.
+pub const COMMANDS_LABEL: &str = "commands";
+/// Error label for an unknown route in spec 02.
+pub const UNKNOWN_LABEL: &str = "unknown";
+/// Error label for a socket frame error in spec 02.
+pub const SOCKET_LABEL: &str = "socket";

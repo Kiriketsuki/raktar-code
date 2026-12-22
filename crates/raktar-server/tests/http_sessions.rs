@@ -2,7 +2,7 @@ mod common;
 
 use common::http::{request, send_command, start_session};
 use common::{TempHome, derive_token, free_loopback_port, spawn_ready_with_token, unique_secret};
-use raktar_wire::{SERVER_SETTINGS_SAVE, Timestamp};
+use raktar_wire::{CONNECTION_PASS, SERVER_SETTINGS_SAVE, SESSION_START, Timestamp};
 use serde_json::{Value, json};
 
 const HOST: &str = "127.0.0.1";
@@ -27,7 +27,7 @@ fn start_with_unknown_fields(port: u16, token: &str) -> common::http::Response {
         "version": 1,
         "kind": "command",
         "id": "session-1",
-        "name": "session/start",
+        "name": SESSION_START,
         "payload": {"startup_token": token, "future_field": true},
         "future_field": {"ignored": true},
     });
@@ -51,7 +51,7 @@ fn pass_with_envelope(port: u16, session_token: &str) -> common::http::Response 
         "version": 1,
         "kind": "command",
         "id": "pass-1",
-        "name": "session/pass",
+        "name": CONNECTION_PASS,
         "payload": {},
     });
     let authorization = format!("Bearer {session_token}");
@@ -77,7 +77,7 @@ fn a5_session_start_returns_scopes_and_expiry_and_issues_a_pass() {
     assert_eq!(envelope["version"], 1);
     assert_eq!(envelope["kind"], "reply");
     assert_eq!(envelope["id"], "session-1");
-    assert_eq!(envelope["name"], "session/start");
+    assert_eq!(envelope["name"], SESSION_START);
     let session_token = envelope["payload"]["session_token"]
         .as_str()
         .expect("session token")
@@ -94,7 +94,7 @@ fn a5_session_start_returns_scopes_and_expiry_and_issues_a_pass() {
     assert_eq!(pass_envelope["version"], 1);
     assert_eq!(pass_envelope["kind"], "reply");
     assert_eq!(pass_envelope["id"], "pass-1");
-    assert_eq!(pass_envelope["name"], "session/pass");
+    assert_eq!(pass_envelope["name"], CONNECTION_PASS);
     let pass = pass_envelope["payload"]["pass"].as_str().expect("pass");
     assert!(!pass.is_empty());
     assert_ne!(pass, session_token);
@@ -112,6 +112,7 @@ fn e1_wrong_missing_and_empty_startup_token_returns_401() {
     assert_eq!(wrong_response.status, 401);
     let envelope = wrong_response.json();
     assert_eq!(envelope["kind"], "error");
+    assert_eq!(envelope["name"], SESSION_START);
     assert_eq!(envelope["payload"]["tag"], "unauthenticated");
     assert!(envelope["payload"].get("session_token").is_none());
 
@@ -121,7 +122,7 @@ fn e1_wrong_missing_and_empty_startup_token_returns_401() {
         assert_eq!(response.json()["payload"]["tag"], "unauthenticated");
     }
     let missing = json!({
-        "version": 1, "kind": "command", "id": "session-1", "name": "session/start", "payload": {}
+        "version": 1, "kind": "command", "id": "session-1", "name": SESSION_START, "payload": {}
     });
     let missing_response = request(
         port,
@@ -178,7 +179,7 @@ fn e6_non_string_startup_token_gets_400_invalid_request() {
         "version": 1,
         "kind": "command",
         "id": "session-1",
-        "name": "session/start",
+        "name": SESSION_START,
         "payload": {"startup_token": 7},
     });
     let response = request(
@@ -214,7 +215,7 @@ fn a14_e19_pass_limit_returns_conflict_too_many_passes() {
     let envelope = refused.json();
     assert_eq!(envelope["kind"], "error");
     assert_eq!(envelope["id"], "pass-1");
-    assert_eq!(envelope["name"], "session/pass");
+    assert_eq!(envelope["name"], CONNECTION_PASS);
     assert_eq!(envelope["payload"]["tag"], "conflict");
     assert_eq!(envelope["payload"]["retryable"], false);
     assert_eq!(envelope["payload"]["details"]["reason"], "too-many-passes");

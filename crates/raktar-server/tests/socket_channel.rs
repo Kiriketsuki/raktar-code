@@ -12,7 +12,8 @@ use raktar_messages::{Event, VALUE_VERSION, Value, to_text};
 use raktar_server::state_home;
 use raktar_store::{CommandStatus, CommitRequest, NewEvent, Store, TargetKind};
 use raktar_wire::{
-    CATALOG_REPLAY_MAX_EVENTS, Envelope, EnvelopeKind, MAX_SOCKET_FRAME_BYTES, SERVER_SETTINGS_SAVE,
+    CATALOG_REPLAY_MAX_EVENTS, Envelope, EnvelopeKind, HISTORY_PAGE, MAX_SOCKET_FRAME_BYTES,
+    SERVER_SETTINGS_SAVE, SOCKET_LABEL,
 };
 use serde_json::{Value as JsonValue, json};
 
@@ -224,6 +225,7 @@ fn a7_one_pass_opens_two_sockets_and_bad_or_missing_passes_get_401() {
                 assert_eq!(response.status, 401);
                 let envelope = response.json();
                 assert_eq!(envelope["kind"], "error");
+                assert_eq!(envelope["name"], SOCKET_LABEL);
                 assert_eq!(envelope["payload"]["tag"], "unauthenticated");
                 assert_eq!(envelope["payload"]["retryable"], false);
             }
@@ -401,6 +403,7 @@ fn assert_frame_error_then_close(
     assert_eq!(frame.kind, EnvelopeKind::Error);
     assert_eq!(frame.version, 1);
     assert_eq!(frame.id, None);
+    assert_eq!(frame.name, SOCKET_LABEL);
     assert_eq!(frame.payload["tag"], tag);
     assert_eq!(frame.payload["retryable"], false);
     expect_closed(&mut client, FRAME_TIMEOUT);
@@ -538,7 +541,7 @@ fn assert_history_error(response: &common::http::Response, status: u16, tag: &st
     let envelope = response.json();
     assert_eq!(envelope["version"], 1);
     assert_eq!(envelope["kind"], "error");
-    assert_eq!(envelope["name"], "threads/history");
+    assert_eq!(envelope["name"], HISTORY_PAGE);
     assert_eq!(envelope["payload"]["tag"], tag);
     assert_eq!(envelope["payload"]["retryable"], false);
     assert_eq!(envelope["payload"]["details"]["reason"], reason);

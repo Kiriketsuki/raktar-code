@@ -6,14 +6,14 @@ use axum::extract::ws::{Message, WebSocket};
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use raktar_wire::{
-    Envelope, EnvelopeKind, ErrorPayload, ErrorTag, MAX_SOCKET_FRAME_BYTES, WireFailure,
-    decode_socket,
+    Envelope, EnvelopeKind, ErrorPayload, ErrorTag, MAX_SOCKET_FRAME_BYTES, SOCKET_LABEL,
+    WireFailure, decode_socket,
 };
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::session::{SessionAccess, SocketAccess};
 use super::super::state::HttpState;
-use super::frames::{self, SOCKET_NAME, SOCKET_OUTBOUND_CAPACITY, STREAM_COMMAND_CAPACITY};
+use super::frames::{self, SOCKET_OUTBOUND_CAPACITY, STREAM_COMMAND_CAPACITY};
 use super::stream::{self, StreamCommand, SubscribeRequest};
 use crate::command_task::CommandHandle;
 use crate::logging::COMPONENT;
@@ -322,7 +322,7 @@ async fn send_outbound_error(
 }
 
 async fn send_frame_error(sender: &mut SocketSender, payload: ErrorPayload) {
-    if !send_error_direct(sender, None, SOCKET_NAME, payload).await {
+    if !send_error_direct(sender, None, SOCKET_LABEL, payload).await {
         tracing::debug!(
             component = COMPONENT,
             event = "socket_error_frame_dropped",

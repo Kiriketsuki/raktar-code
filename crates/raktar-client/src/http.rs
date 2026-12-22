@@ -3,8 +3,9 @@
 use std::net::IpAddr;
 
 use raktar_wire::{
-    Envelope, EnvelopeKind, ErrorPayload, MAX_HTTP_BODY_BYTES, PassReply, SessionStartReply,
-    SessionStartRequest, SessionToken, StartupToken, decode_http, encode_http,
+    CONNECTION_PASS, ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, ErrorPayload,
+    MAX_HTTP_BODY_BYTES, PassReply, SESSION_START, SessionStartReply, SessionStartRequest,
+    SessionToken, StartupToken, decode_http, encode_http,
 };
 use reqwest::Url;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
@@ -17,9 +18,6 @@ const CARD_PATH: &str = "/v1/environment/card";
 const SESSION_START_PATH: &str = "/v1/session/start";
 const SESSION_PASS_PATH: &str = "/v1/session/pass";
 const COMMANDS_PATH: &str = "/v1/commands";
-const CARD_NAME: &str = "environment/card";
-const SESSION_START_NAME: &str = "session/start";
-const SESSION_PASS_NAME: &str = "session/pass";
 const SESSION_START_ID: &str = "session-start";
 const SESSION_PASS_ID: &str = "session-pass";
 const CONTENT_TYPE_JSON: &str = "application/json";
@@ -54,7 +52,7 @@ impl HttpClient {
             .await
             .map_err(map_reqwest)?;
         let written = read_response(response).await?;
-        Ok(decode_response(written, None, CARD_NAME)?.payload)
+        Ok(decode_response(written, None, ENVIRONMENT_CARD_REQUEST)?.payload)
     }
 
     pub async fn start_session(
@@ -69,7 +67,7 @@ impl HttpClient {
             .call(
                 SESSION_START_PATH,
                 SESSION_START_ID,
-                SESSION_START_NAME,
+                SESSION_START,
                 payload,
                 None,
             )
@@ -85,7 +83,7 @@ impl HttpClient {
             .call(
                 SESSION_PASS_PATH,
                 SESSION_PASS_ID,
-                SESSION_PASS_NAME,
+                CONNECTION_PASS,
                 Value::Object(Map::new()),
                 Some(session_token),
             )

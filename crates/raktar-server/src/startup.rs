@@ -138,6 +138,10 @@ async fn run_ready_server(
 
 async fn has_stored_provider_rows(command_system: &CommandSystem) -> bool {
     let store = command_system.store_handle();
+    if store.settings_file_rejected() {
+        // The start check publishes no record while the file stays rejected.
+        return true;
+    }
     let record = store
         .read_model_row(
             raktar_core::PROVIDER_RECORD_KIND,

@@ -2,13 +2,15 @@ use crate::model_list::{
     AgentModels, MULTI_MODEL_MIN_ENTRIES, build_model_list, default_model_entry,
     models_after_failed_check, models_after_sign_in_failure,
 };
-use crate::{CoreError, DecisionState};
+use crate::text::trim_white_space;
+use crate::{CoreError, DecisionState, SettingsFileRejected};
 use raktar_messages::{
     Event, FromValue, MessageError, ProviderRecord, ProviderRecordChanged, ProviderStatus,
-    ReadModelChange, SignInStatus, ToValue, to_text,
+    ReadModelChange, SignInStatus, ToValue, from_text, to_text,
 };
 
-pub const PROVIDER_RECORD_CHANGED_EVENT: &str = "provider.record_changed";
+/// Spec 15 B172 and the setting event rule: one saved provider record event.
+pub const PROVIDER_RECORD_SAVED_EVENT: &str = "setting.provider_record_saved";
 pub const PROVIDER_RECORD_KIND: &str = "provider_record";
 
 pub const PROVIDER_DISABLED_MESSAGE: &str = "The provider is disabled.";
@@ -32,6 +34,7 @@ const CHECK_CACHE_GROWTH_FACTOR: i64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderCheckResult {
+    Checking,
     Disabled,
     NotConfigured,
     NotFound,
@@ -39,7 +42,7 @@ pub enum ProviderCheckResult {
         message: String,
     },
     CheckSuccess {
-        agent_version: String,
+        agent_version: Option<String>,
         models: Option<AgentModels>,
     },
     SignInRequired {
@@ -87,7 +90,7 @@ pub fn record_provider_check(
         command_id: Some(input.command_id.clone()),
         stream: input.stream.clone(),
         stream_position,
-        event_type: PROVIDER_RECORD_CHANGED_EVENT.to_string(),
+        event_type: PROVIDER_RECORD_SAVED_EVENT.to_string(),
         occurred_at: input.occurred_at.clone(),
         run_id: None,
         turn_step_id: None,
@@ -113,7 +116,53 @@ pub(crate) fn apply_provider_record_changed(
 ) -> Result<DecisionState, CoreError> {
     let changed = ProviderRecordChanged::from_value(event.payload.clone())
         .map_err(|error| CoreError::Message(MessageError::Value(error)))?;
+    if !crate::local_agent_settings::is_valid_provider_id(&changed.provider_id) {
+        return Err(CoreError::InvalidProviderId);
+    }
+    validate_provider_record(&changed.record).map_err(|_| CoreError::UnreadableProviderRecord)?;
     Ok(state.replace_provider_record(changed.provider_id, changed.record, event.stream_position))
+}
+
+/// Spec 15 B160, B166 and B167: decode one stored provider record row.
+pub fn decode_stored_provider_record(
+    record_text: &str,
+) -> Result<ProviderRecord, SettingsFileRejected> {
+    let record: ProviderRecord = from_text(record_text).map_err(|_| SettingsFileRejected)?;
+    validate_provider_record(&record).map_err(|_| SettingsFileRejected)?;
+    Ok(record)
+}
+
+fn validate_provider_record(record: &ProviderRecord) -> Result<(), SettingsFileRejected> {
+    if !is_nonblank_text(&record.checked_at) {
+        return Err(SettingsFileRejected);
+    }
+    if record
+        .version
+        .as_deref()
+        .is_some_and(|text| !is_nonblank_text(text))
+    {
+        return Err(SettingsFileRejected);
+    }
+    if record
+        .message
+        .as_deref()
+        .is_some_and(|text| !is_nonblank_text(text))
+    {
+        return Err(SettingsFileRejected);
+    }
+    if record.models.is_empty() {
+        return Err(SettingsFileRejected);
+    }
+    for entry in &record.models {
+        if !is_nonblank_text(&entry.id) || !is_nonblank_text(&entry.name) {
+            return Err(SettingsFileRejected);
+        }
+    }
+    Ok(())
+}
+
+fn is_nonblank_text(text: &str) -> bool {
+    !trim_white_space(text).is_empty()
 }
 
 pub fn check_cache_lifetime_ms(result: &ProviderCheckResult, earlier_lifetime_ms: i64) -> i64 {
@@ -146,6 +195,7 @@ fn build_provider_record(
     earlier: Option<&ProviderRecord>,
 ) -> ProviderRecord {
     match &input.result {
+        ProviderCheckResult::Checking => checking_record(input, earlier),
         ProviderCheckResult::Disabled => detection_record(
             input,
             earlier,
@@ -170,7 +220,7 @@ fn build_provider_record(
         ProviderCheckResult::CheckSuccess {
             agent_version,
             models,
-        } => check_success_record(input, earlier, agent_version, models.as_ref()),
+        } => check_success_record(input, earlier, agent_version.as_deref(), models.as_ref()),
         ProviderCheckResult::SignInRequired { methods } => sign_in_record(input, earlier, methods),
         ProviderCheckResult::CheckFailed => {
             failed_check_record(input, earlier, PROVIDER_CHECK_FAILED_MESSAGE)
@@ -178,6 +228,21 @@ fn build_provider_record(
         ProviderCheckResult::Timeout => {
             failed_check_record(input, earlier, PROVIDER_TIMEOUT_MESSAGE)
         }
+    }
+}
+
+fn checking_record(
+    input: &RecordProviderCheck,
+    earlier: Option<&ProviderRecord>,
+) -> ProviderRecord {
+    ProviderRecord {
+        status: ProviderStatus::Warning,
+        found: false,
+        version: earlier_version(earlier),
+        sign_in_status: SignInStatus::Unknown,
+        message: None,
+        checked_at: input.checked_at.clone(),
+        models: vec![default_model_entry()],
     }
 }
 
@@ -205,13 +270,15 @@ fn detection_record(
 fn check_success_record(
     input: &RecordProviderCheck,
     earlier: Option<&ProviderRecord>,
-    agent_version: &str,
+    agent_version: Option<&str>,
     models: Option<&AgentModels>,
 ) -> ProviderRecord {
     ProviderRecord {
         status: ProviderStatus::Ready,
         found: true,
-        version: Some(agent_version.to_string()),
+        version: agent_version
+            .map(str::to_string)
+            .or_else(|| earlier_version(earlier)),
         sign_in_status: SignInStatus::Unknown,
         message: None,
         checked_at: input.checked_at.clone(),

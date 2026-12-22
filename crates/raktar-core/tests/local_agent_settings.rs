@@ -1,0 +1,165 @@
+use raktar_core::{
+    CoreError, DecisionState, LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT,
+    LOCAL_PROVIDER_ID, SaveLocalAgentSettings, apply, decide_save_local_agent_settings,
+    decode_local_agent_settings, normalize_environment_name, rebuild, reject_settings_file,
+};
+use raktar_messages::{
+    Event, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved, ToValue,
+    VALUE_VERSION, Value, to_text, write,
+};
+
+const STREAM: &str = "environment:env-1";
+const TIME: &str = "2026-12-21T16:00:00Z";
+
+fn variable(name: &str, value: &str, sensitive: bool) -> LocalAgentEnvironmentVariable {
+    LocalAgentEnvironmentVariable {
+        name: name.to_string(),
+        value: value.to_string(),
+        sensitive,
+    }
+}
+
+fn settings(environment: Vec<LocalAgentEnvironmentVariable>) -> LocalAgentSettings {
+    LocalAgentSettings {
+        enabled: true,
+        executable: "  agent  ".to_string(),
+        arguments: vec!["--models".to_string(), "a=Model A".to_string()],
+        environment,
+    }
+}
+
+fn save_input(seq: u32, settings: LocalAgentSettings) -> SaveLocalAgentSettings {
+    SaveLocalAgentSettings {
+        command_id: format!("cmd-{seq}"),
+        event_id: format!("evt-{seq}"),
+        stream: STREAM.to_string(),
+        occurred_at: TIME.to_string(),
+        provider_id: LOCAL_PROVIDER_ID.to_string(),
+        settings,
+    }
+}
+
+#[test]
+fn a15_b40_e11_environment_names_trim_then_check_length_and_characters() {
+    let at_limit = "A".repeat(128);
+    assert_eq!(
+        normalize_environment_name(&format!("  {at_limit}  ")).expect("at limit"),
+        at_limit
+    );
+    let over_limit = "A".repeat(129);
+    assert_eq!(
+        normalize_environment_name(&over_limit),
+        Err(CoreError::InvalidLocalAgentSettings)
+    );
+    for bad in ["", "   ", "1ABC", "BAD-NAME", "BAD NAME", "ÉNAME"] {
+        assert!(
+            normalize_environment_name(bad).is_err(),
+            "name {bad:?} must fail"
+        );
+    }
+    for good in ["_A", "a1_B2", "PATH"] {
+        assert_eq!(normalize_environment_name(good).expect("valid name"), good);
+    }
+}
+
+#[test]
+fn b168_decode_local_agent_settings_applies_defaults_and_ignores_unknown_fields() {
+    let value = Value::Record(vec![
+        (
+            "executable".to_string(),
+            Value::Text("  agent  ".to_string()),
+        ),
+        ("unknown".to_string(), Value::Bool(true)),
+        (
+            "environment".to_string(),
+            Value::List(vec![Value::Record(vec![(
+                "name".to_string(),
+                Value::Text("TOKEN".to_string()),
+            )])]),
+        ),
+    ]);
+    let text = write(&value, VALUE_VERSION).expect("write settings");
+    let decoded = decode_local_agent_settings(&text).expect("decode settings");
+    assert!(decoded.enabled);
+    assert_eq!(decoded.executable, "agent");
+    assert!(decoded.arguments.is_empty());
+    assert_eq!(decoded.environment, vec![variable("TOKEN", "", false)]);
+    let number_executable = Value::Record(vec![("executable".to_string(), Value::I64(7))]);
+    let bad_text = write(&number_executable, VALUE_VERSION).expect("write bad");
+    assert!(decode_local_agent_settings(&bad_text).is_err());
+    let missing_name = Value::Record(vec![(
+        "environment".to_string(),
+        Value::List(vec![Value::Record(vec![(
+            "value".to_string(),
+            Value::Text("x".to_string()),
+        )])]),
+    )]);
+    let missing_name_text = write(&missing_name, VALUE_VERSION).expect("write bad env");
+    assert!(decode_local_agent_settings(&missing_name_text).is_err());
+}
+
+#[test]
+fn b2_b37_save_local_agent_settings_commits_event_and_read_model_row() {
+    let state = DecisionState::default();
+    let command = save_input(1, settings(vec![variable(" SECRET ", "value", true)]));
+    let decision = decide_save_local_agent_settings(&state, &command).expect("save settings");
+    assert_eq!(decision.event.event_type, LOCAL_AGENT_SETTINGS_SAVED_EVENT);
+    assert_eq!(decision.event.stream_position, 1);
+    assert_eq!(decision.settings.executable, "agent");
+    assert_eq!(decision.settings.environment[0].name, "SECRET");
+    let raktar_messages::ReadModelChange::Put {
+        kind,
+        key,
+        record_text,
+    } = decision.read_model_change.clone()
+    else {
+        panic!("local agent settings row must be put");
+    };
+    assert_eq!(kind, LOCAL_AGENT_SETTINGS_KIND);
+    assert_eq!(key, LOCAL_PROVIDER_ID);
+    let stored = decode_local_agent_settings(&record_text).expect("decode stored");
+    assert_eq!(stored, decision.settings);
+    let next = apply(state, &decision.event).expect("apply event");
+    assert_eq!(
+        next.local_agent_settings(LOCAL_PROVIDER_ID),
+        Some(&decision.settings)
+    );
+    let rebuilt = rebuild(&[to_text(&decision.event).expect("encode event")]).expect("rebuild");
+    assert_eq!(rebuilt, next);
+}
+
+#[test]
+fn b170_e24_guard_rejects_local_agent_save_on_rejected_file() {
+    let state = reject_settings_file(DecisionState::default());
+    let error = decide_save_local_agent_settings(&state, &save_input(1, settings(Vec::new())))
+        .expect_err("rejected file must fail save");
+    assert!(matches!(error, CoreError::SettingsFileRejected(_)));
+}
+
+fn bad_settings_event(position: u64) -> String {
+    let payload = LocalAgentSettingsSaved {
+        provider_id: LOCAL_PROVIDER_ID.to_string(),
+        settings: settings(vec![variable("1BAD", "value", false)]),
+    };
+    let event = Event {
+        event_sequence: 0,
+        event_id: format!("evt-{position}"),
+        command_id: Some(format!("cmd-{position}")),
+        stream: STREAM.to_string(),
+        stream_position: position,
+        event_type: LOCAL_AGENT_SETTINGS_SAVED_EVENT.to_string(),
+        occurred_at: TIME.to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload: payload.to_value(),
+    };
+    to_text(&event).expect("encode event")
+}
+
+#[test]
+fn b166_b174_bad_last_local_agent_event_rejects_the_file() {
+    let text = bad_settings_event(1);
+    let state = rebuild(&[text]).expect("rebuild");
+    assert!(state.settings_file_rejected());
+    assert!(state.local_agent_settings(LOCAL_PROVIDER_ID).is_none());
+}

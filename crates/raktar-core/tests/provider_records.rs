@@ -2,16 +2,16 @@ mod common;
 
 use common::{
     OTHER_PROVIDER_ID, PROVIDER_ID, STREAM, TIME_1, TIME_2, assert_default_only, entry, input,
-    list, model, run, success,
+    list, model, run, success, success_with_optional_version,
 };
 use raktar_core::{
     DEFAULT_MODEL_ID, DecisionState, PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_DISABLED_MESSAGE,
-    PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_NOT_FOUND_MESSAGE, PROVIDER_RECORD_CHANGED_EVENT,
-    PROVIDER_RECORD_KIND, PROVIDER_SIGN_IN_REQUIRED_MESSAGE, PROVIDER_TIMEOUT_MESSAGE,
+    PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_NOT_FOUND_MESSAGE, PROVIDER_RECORD_KIND,
+    PROVIDER_RECORD_SAVED_EVENT, PROVIDER_SIGN_IN_REQUIRED_MESSAGE, PROVIDER_TIMEOUT_MESSAGE,
     ProviderCheckResult, apply, rebuild, record_provider_check,
 };
 use raktar_messages::{
-    ModelEntry, ProviderRecord, ProviderRecordChanged, ProviderStatus, ReadModelChange,
+    Event, ModelEntry, ProviderRecord, ProviderRecordChanged, ProviderStatus, ReadModelChange,
     SignInStatus, ToValue, to_text,
 };
 
@@ -104,7 +104,7 @@ fn a1_b7_e1_not_configured_record_and_default_entry() {
     assert_eq!(record.checked_at, TIME_1);
     assert_default_only(&record.models);
     let event = &decision.event;
-    assert_eq!(event.event_type, PROVIDER_RECORD_CHANGED_EVENT);
+    assert_eq!(event.event_type, PROVIDER_RECORD_SAVED_EVENT);
     assert_eq!(event.stream_position, 1);
     assert_eq!(event.event_id, "evt-1");
     assert_eq!(event.command_id.as_deref(), Some("cmd-1"));
@@ -194,6 +194,51 @@ fn a6_b18_b19_check_success_sets_ready_version_and_unknown_sign_in() {
         vec![entry("a", "Alpha", false), entry("b", "Beta", true)]
     );
     assert_eq!(state.provider_record(PROVIDER_ID), Some(record));
+}
+
+#[test]
+fn b18_check_success_without_version_keeps_the_earlier_version() {
+    let models = Some(list(
+        vec![model("a", "Alpha"), model("b", "Beta")],
+        Some("a"),
+    ));
+    let (state, _) = run(
+        DecisionState::default(),
+        success("1.4.0", models.clone()),
+        TIME_1,
+        1,
+    );
+    let (state, decision) = run(
+        state,
+        success_with_optional_version(None, models),
+        TIME_2,
+        2,
+    );
+    assert_eq!(decision.record.status, ProviderStatus::Ready);
+    assert_eq!(decision.record.version.as_deref(), Some("1.4.0"));
+    assert_eq!(state.provider_record(PROVIDER_ID), Some(&decision.record));
+    let (_, first) = run(
+        DecisionState::default(),
+        success_with_optional_version(None, None),
+        TIME_1,
+        1,
+    );
+    assert_eq!(first.record.version, None);
+}
+
+#[test]
+fn state_checking_has_warning_not_found_and_unknown_sign_in() {
+    let (_, decision) = run(
+        DecisionState::default(),
+        ProviderCheckResult::Checking,
+        TIME_1,
+        1,
+    );
+    assert_eq!(decision.record.status, ProviderStatus::Warning);
+    assert!(!decision.record.found);
+    assert_eq!(decision.record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(decision.record.checked_at, TIME_1);
+    assert_default_only(&decision.record.models);
 }
 
 #[test]
@@ -364,4 +409,58 @@ fn a13_b36_e8_rebuild_from_event_text_equals_incremental_state() {
         incremental.provider_record(PROVIDER_ID),
         rebuilt.provider_record(PROVIDER_ID)
     );
+}
+
+fn stored_record_event(position: u64, provider_id: &str, record: ProviderRecord) -> String {
+    let payload = ProviderRecordChanged {
+        provider_id: provider_id.to_string(),
+        record,
+    };
+    let event = Event {
+        event_sequence: 0,
+        event_id: format!("evt-{position}"),
+        command_id: Some(format!("cmd-{position}")),
+        stream: STREAM.to_string(),
+        stream_position: position,
+        event_type: PROVIDER_RECORD_SAVED_EVENT.to_string(),
+        occurred_at: TIME_1.to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload: payload.to_value(),
+    };
+    to_text(&event).expect("encode event")
+}
+
+fn good_record() -> ProviderRecord {
+    ProviderRecord {
+        status: ProviderStatus::Ready,
+        found: true,
+        version: Some("1.0.0".to_string()),
+        sign_in_status: SignInStatus::Unknown,
+        message: None,
+        checked_at: TIME_1.to_string(),
+        models: vec![entry(DEFAULT_MODEL_ID, DEFAULT_MODEL_ID, true)],
+    }
+}
+
+fn bad_record() -> ProviderRecord {
+    ProviderRecord {
+        models: Vec::new(),
+        ..good_record()
+    }
+}
+
+#[test]
+fn b174_provider_setting_key_counts_the_last_event_per_provider() {
+    let bad_old_a = stored_record_event(1, PROVIDER_ID, bad_record());
+    let good_b = stored_record_event(2, OTHER_PROVIDER_ID, good_record());
+    let rejected = rebuild(&[bad_old_a.clone(), good_b.clone()]).expect("rebuild");
+    assert!(rejected.settings_file_rejected());
+    assert!(rejected.provider_record(PROVIDER_ID).is_none());
+    let good_a = stored_record_event(3, PROVIDER_ID, good_record());
+    let valid = rebuild(&[bad_old_a, good_b, good_a]).expect("rebuild");
+    assert!(!valid.settings_file_rejected());
+    assert!(valid.provider_record(PROVIDER_ID).is_some());
+    assert!(valid.provider_record(OTHER_PROVIDER_ID).is_some());
+    assert_eq!(valid.environment_stream_position(), 3);
 }

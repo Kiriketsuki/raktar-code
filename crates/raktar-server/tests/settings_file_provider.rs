@@ -1,0 +1,231 @@
+mod common;
+
+use std::time::Duration;
+
+use common::TempHome;
+use raktar_core::{
+    LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, PROVIDER_RECORD_KIND,
+    decode_local_agent_settings, decode_stored_provider_record,
+};
+use raktar_messages::{
+    LocalAgentEnvironmentVariable, LocalAgentSettings, ProviderRecord, ProviderStatus,
+    SignInStatus, ToValue, VALUE_VERSION, Value, to_text, write,
+};
+use raktar_server::command_task::CommandSystem;
+use raktar_server::environment_parts::{local_agent_settings, provider_records};
+use raktar_server::identity::load_or_create_environment_identity;
+use raktar_server::state_home;
+use raktar_store::Store;
+
+const UPSERT_ROW: &str = "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3) ON CONFLICT(kind, \"key\") DO UPDATE SET record_text = excluded.record_text";
+const SELECT_ROW: &str = "SELECT record_text FROM read_models WHERE kind = ?1 AND \"key\" = ?2";
+
+fn raw_connection(home: &TempHome) -> rusqlite::Connection {
+    let path = state_home::database_path(&home.path);
+    let connection = rusqlite::Connection::open(path).expect("open raw database");
+    connection
+        .busy_timeout(Duration::from_secs(10))
+        .expect("busy timeout");
+    connection
+}
+
+fn ensure_schema(home: &TempHome) {
+    drop(Store::open(state_home::database_path(&home.path)).expect("schema"));
+}
+
+fn seed_row(home: &TempHome, kind: &str, key: &str, record_text: &str) {
+    let connection = raw_connection(home);
+    connection
+        .execute(UPSERT_ROW, rusqlite::params![kind, key, record_text])
+        .expect("seed row");
+}
+
+fn stored_row(home: &TempHome, kind: &str, key: &str) -> String {
+    raw_connection(home)
+        .query_row(SELECT_ROW, rusqlite::params![kind, key], |row| row.get(0))
+        .expect("stored row")
+}
+
+async fn start_system(home: &TempHome) -> CommandSystem {
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&home.path)).expect("store");
+    CommandSystem::start(store, identity).expect("command system")
+}
+
+fn good_provider_record() -> ProviderRecord {
+    ProviderRecord {
+        status: ProviderStatus::Ready,
+        found: true,
+        version: Some("1.0.0".to_string()),
+        sign_in_status: SignInStatus::Unknown,
+        message: None,
+        checked_at: "2027-01-01T00:00:00Z".to_string(),
+        models: vec![raktar_core::default_model_entry()],
+    }
+}
+
+fn good_settings() -> LocalAgentSettings {
+    LocalAgentSettings {
+        enabled: true,
+        executable: "  agent  ".to_string(),
+        arguments: vec!["--models".to_string(), "a=Alpha".to_string()],
+        environment: vec![LocalAgentEnvironmentVariable {
+            name: "PLAIN".to_string(),
+            value: "value".to_string(),
+            sensitive: false,
+        }],
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a46_b160_b166_bad_provider_record_row_rejects_file_and_keeps_row() {
+    let home = TempHome::new("settings-provider-bad-record");
+    ensure_schema(&home);
+    let bad_record = "rkm1 1 broken";
+    seed_row(&home, PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID, bad_record);
+    let mut system = start_system(&home).await;
+    let state = system.handle().decision_state().await.expect("state");
+    assert!(state.settings_file_rejected());
+    assert_eq!(
+        stored_row(&home, PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID),
+        bad_record
+    );
+    let records = provider_records(&system.store_handle())
+        .await
+        .expect("records");
+    assert!(records.is_empty());
+    let settings = local_agent_settings(&system.store_handle())
+        .await
+        .expect("settings");
+    assert!(settings.is_empty());
+    system.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a46_e11_bad_local_agent_settings_row_rejects_file_and_keeps_row() {
+    let home = TempHome::new("settings-provider-bad-env");
+    ensure_schema(&home);
+    let good_provider = to_text(&good_provider_record()).expect("encode provider");
+    seed_row(
+        &home,
+        PROVIDER_RECORD_KIND,
+        LOCAL_PROVIDER_ID,
+        &good_provider,
+    );
+    let mut bad_settings = good_settings();
+    bad_settings.environment[0].name = "1BAD".to_string();
+    let bad_text = to_text(&bad_settings).expect("encode settings");
+    seed_row(
+        &home,
+        LOCAL_AGENT_SETTINGS_KIND,
+        LOCAL_PROVIDER_ID,
+        &bad_text,
+    );
+    let mut system = start_system(&home).await;
+    let state = system.handle().decision_state().await.expect("state");
+    assert!(state.settings_file_rejected());
+    assert_eq!(
+        stored_row(&home, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID),
+        bad_text
+    );
+    assert!(
+        provider_records(&system.store_handle())
+            .await
+            .expect("records")
+            .is_empty()
+    );
+    system.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a48_b168_absent_flags_take_defaults_and_unknown_fields_are_ignored() {
+    let home = TempHome::new("settings-provider-defaults");
+    ensure_schema(&home);
+    let record_value = Value::Record(vec![
+        (
+            "executable".to_string(),
+            Value::Text("  agent  ".to_string()),
+        ),
+        ("unknown_setting".to_string(), Value::Bool(true)),
+        (
+            "environment".to_string(),
+            Value::List(vec![Value::Record(vec![(
+                "name".to_string(),
+                Value::Text("TOKEN".to_string()),
+            )])]),
+        ),
+    ]);
+    let settings_text = write(&record_value, VALUE_VERSION).expect("encode settings");
+    seed_row(
+        &home,
+        LOCAL_AGENT_SETTINGS_KIND,
+        LOCAL_PROVIDER_ID,
+        &settings_text,
+    );
+    let mut record_value = good_provider_record().to_value();
+    if let Value::Record(fields) = &mut record_value {
+        fields.push(("unknown_field".to_string(), Value::Text("x".to_string())));
+    }
+    let provider_text = write(&record_value, VALUE_VERSION).expect("encode provider");
+    seed_row(
+        &home,
+        PROVIDER_RECORD_KIND,
+        LOCAL_PROVIDER_ID,
+        &provider_text,
+    );
+    let mut system = start_system(&home).await;
+    let state = system.handle().decision_state().await.expect("state");
+    assert!(!state.settings_file_rejected());
+    let records = provider_records(&system.store_handle())
+        .await
+        .expect("records");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].provider_id, LOCAL_PROVIDER_ID);
+    assert_eq!(records[0].record, good_provider_record());
+    let settings = local_agent_settings(&system.store_handle())
+        .await
+        .expect("settings");
+    assert_eq!(settings.len(), 1);
+    assert_eq!(settings[0].provider_id, LOCAL_PROVIDER_ID);
+    assert!(settings[0].enabled);
+    assert_eq!(settings[0].executable, "agent");
+    assert_eq!(settings[0].environment_variables.len(), 1);
+    assert_eq!(settings[0].environment_variables[0].name, "TOKEN");
+    assert_eq!(
+        settings[0].environment_variables[0].value,
+        Some(String::new())
+    );
+    assert!(decode_local_agent_settings(&settings_text).is_ok());
+    assert!(decode_stored_provider_record(&provider_text).is_ok());
+    system.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a46_b166_blank_provider_record_field_rejects_file() {
+    let home = TempHome::new("settings-provider-blank");
+    ensure_schema(&home);
+    let mut record = good_provider_record();
+    record.checked_at = "   ".to_string();
+    let blank_text = to_text(&record).expect("encode blank record");
+    seed_row(&home, PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID, &blank_text);
+    let mut system = start_system(&home).await;
+    let state = system.handle().decision_state().await.expect("state");
+    assert!(state.settings_file_rejected());
+    system.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b37_provider_records_reads_rows_in_key_order() {
+    let home = TempHome::new("settings-provider-order");
+    ensure_schema(&home);
+    let record_text = to_text(&good_provider_record()).expect("encode provider");
+    seed_row(&home, PROVIDER_RECORD_KIND, "zeta", &record_text);
+    seed_row(&home, PROVIDER_RECORD_KIND, "alpha", &record_text);
+    let mut system = start_system(&home).await;
+    let records = provider_records(&system.store_handle())
+        .await
+        .expect("records");
+    let ids: Vec<String> = records.into_iter().map(|entry| entry.provider_id).collect();
+    assert_eq!(ids, vec!["alpha".to_string(), "zeta".to_string()]);
+    system.shutdown().await;
+}

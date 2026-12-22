@@ -30,8 +30,6 @@ pub const MAX_TOOL_OUTPUT_TAIL_CODE_UNITS: usize = 8_000;
 pub const TOOL_OUTPUT_TAIL_MARKER_CODE_UNITS: usize = 28;
 /// Marker before a cut tool output tail. Its length is 28 code units.
 pub const TOOL_OUTPUT_TAIL_MARKER: &str = "[... earlier output cut ...]";
-/// Maximum bytes of an agent line parsed before the initialize reply.
-pub const MAX_INITIALIZE_REPLY_BYTES: usize = 64 * 1024;
 
 /// Trim the ECMAScript white space and line terminator set at both ends.
 pub(crate) fn trim_white_space(text: &str) -> &str {

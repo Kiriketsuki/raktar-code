@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     ConfigOptionUpdate, ContentBlock, ContentChunk, CurrentModeUpdate, Plan, PlanEntry,
-    PlanEntryPriority, PlanEntryStatus, SessionMode, SessionModeState, SessionUpdate, TextContent,
-    ToolCall,
+    PlanEntryPriority, PlanEntryStatus, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOption, SessionConfigSelectOptions, SessionMode, SessionModeState,
+    SessionUpdate, TextContent, ToolCall,
 };
 use raktar_provider_acp::{AcpError, AcpOptions, ConfigOptionKind};
 
@@ -19,6 +20,21 @@ use support::turn::{
 
 fn scripted_folder() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn speed_config(current: &str) -> Option<Vec<SessionConfigOption>> {
+    Some(vec![
+        SessionConfigOption::select(
+            "speed",
+            "Speed",
+            current.to_owned(),
+            SessionConfigSelectOptions::Ungrouped(vec![
+                SessionConfigSelectOption::new("slow", "Slow"),
+                SessionConfigSelectOption::new("fast", "Fast"),
+            ]),
+        )
+        .category(SessionConfigOptionCategory::Speed),
+    ])
 }
 
 fn run_load(script: ScriptOptions, native_id: &str) -> raktar_provider_acp::SessionStart {
@@ -144,10 +160,13 @@ fn b83_b84_b85_load_keeps_setup_data_and_drops_replayed_history() {
             PlanEntryStatus::Pending,
         )])),
     ];
+    let mut config_options =
+        flat_model_options("model-l", &[("model-l", "Loaded")]).expect("model options");
+    config_options.extend(speed_config("slow").expect("speed options"));
     let script = ScriptOptions {
         load_session: true,
         modes: Some(modes),
-        config_options: flat_model_options("model-l", &[("model-l", "Loaded")]),
+        config_options: Some(config_options),
         replay_updates,
         ..ScriptOptions::default()
     };
@@ -157,6 +176,7 @@ fn b83_b84_b85_load_keeps_setup_data_and_drops_replayed_history() {
     assert_eq!(session.modes.available.len(), 2);
     assert_eq!(session.modes.available[1].id, "plan");
     assert_eq!(session.config_options.len(), 1);
+    assert_eq!(session.config_options[0].id, "speed");
     assert_eq!(session.models.current.as_deref(), Some("model-l"));
 }
 
@@ -169,8 +189,8 @@ fn b86_load_keeps_last_mode_and_config_updates() {
             SessionMode::new("plan", "Plan"),
         ],
     );
-    let first_config = flat_model_options("model-b", &[("model-b", "Beta")]).expect("config");
-    let last_config = flat_model_options("model-c", &[("model-c", "Gamma")]).expect("config");
+    let first_config = speed_config("slow").expect("config");
+    let last_config = speed_config("fast").expect("config");
     let replay_updates = vec![
         SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("code")),
         SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(first_config)),
@@ -180,7 +200,7 @@ fn b86_load_keeps_last_mode_and_config_updates() {
     let script = ScriptOptions {
         load_session: true,
         modes: Some(modes),
-        config_options: flat_model_options("model-a", &[("model-a", "Alpha")]),
+        config_options: speed_config("slow"),
         replay_updates,
         ..ScriptOptions::default()
     };
@@ -188,9 +208,9 @@ fn b86_load_keeps_last_mode_and_config_updates() {
 
     assert_eq!(session.modes.current.as_deref(), Some("plan"));
     assert_eq!(session.modes.available.len(), 2);
-    assert_eq!(session.models.current.as_deref(), Some("model-c"));
+    assert_eq!(session.config_options[0].id, "speed");
     match &session.config_options[0].kind {
-        ConfigOptionKind::Select { current, .. } => assert_eq!(current, "model-c"),
+        ConfigOptionKind::Select { current, .. } => assert_eq!(current, "fast"),
         other => panic!("expected select option, got {other:?}"),
     }
 }

@@ -9,7 +9,7 @@ use crate::limits::{
     MAX_CHOICES, MAX_CONFIG_DESCRIPTION_CODE_UNITS, MAX_CONFIG_LABEL_CODE_UNITS,
     MAX_CONFIG_OPTIONS, MAX_OPTION_ID_CODE_UNITS, cut_utf16, trim_white_space, utf16_length,
 };
-use crate::models::{ModelList, read_models};
+use crate::models::{ModelList, model_option_index, read_models};
 
 pub(crate) const MODE_CATEGORY: &str = "mode";
 pub(crate) const MODEL_CATEGORY: &str = "model";
@@ -80,7 +80,7 @@ pub(crate) struct SessionSetupData {
 impl SessionSetupData {
     pub(crate) fn update_config_options(&mut self, options: &[SessionConfigOption]) {
         let bounded = bounded_config_options(options);
-        let read = read_models(Some(&bounded));
+        let read = read_models(Some(options));
         self.models = read.models;
         self.model_config_id = read.config_id;
         self.config_options = bounded;
@@ -180,7 +180,14 @@ fn cap_modes(modes: Vec<SessionMode>, current: &str) -> Vec<SessionMode> {
 fn bounded_config_options(options: &[SessionConfigOption]) -> Vec<ConfigOption> {
     let mut seen = Vec::new();
     let mut kept = Vec::new();
-    for option in options.iter().take(MAX_CONFIG_OPTIONS) {
+    let model_index = model_option_index(options);
+    let candidates = options
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != model_index)
+        .map(|(_, option)| option)
+        .take(MAX_CONFIG_OPTIONS);
+    for option in candidates {
         let id = option.id.to_string();
         if !valid_option_id(&id) || seen.iter().any(|seen_id| seen_id == &id) {
             continue;

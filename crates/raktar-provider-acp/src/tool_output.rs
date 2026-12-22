@@ -27,13 +27,17 @@ pub(crate) fn tool_output(
         }
     }
     if texts.is_empty() {
-        raw_output.map(|text| bounded_output_tail(&text, false))
+        raw_output.map(|text| bound_raw_output(&text))
     } else {
         Some(bounded_output_tail(
             &texts.join(OUTPUT_PART_SEPARATOR),
             true,
         ))
     }
+}
+
+pub(crate) fn bound_raw_output(raw: &str) -> String {
+    bounded_output_tail(raw, false)
 }
 
 fn bounded_output_tail(text: &str, trim: bool) -> String {

@@ -10,8 +10,8 @@ use std::task::{Context, Poll};
 use futures::io::AsyncRead;
 use serde_json::{Map, Value};
 
+use crate::MAX_AGENT_LINE_BYTES;
 use crate::error::AcpError;
-use crate::{MAX_AGENT_LINE_BYTES, MAX_INITIALIZE_REPLY_BYTES};
 
 const READ_CHUNK_BYTES: usize = 8 * 1024;
 const RESULT_FIELD: &str = "result";
@@ -186,7 +186,7 @@ impl<R> ReadPath<R> {
 }
 
 fn normalize_line(line: &[u8], initialized: &mut bool) -> Result<Option<Vec<u8>>, AcpError> {
-    if *initialized || line.len() > MAX_INITIALIZE_REPLY_BYTES {
+    if *initialized {
         return Ok(None);
     }
     let Ok(mut value) = serde_json::from_slice::<Value>(line) else {
@@ -235,8 +235,10 @@ mod tests {
     use serde_json::Value;
 
     use super::{ReadFailure, ReadPath, normalize_line};
+    use crate::MAX_AGENT_LINE_BYTES;
     use crate::error::AcpError;
-    use crate::{MAX_AGENT_LINE_BYTES, MAX_INITIALIZE_REPLY_BYTES};
+
+    const ABOVE_64_KIB: usize = 64 * 1024 + 1;
 
     fn response(result: &str) -> Vec<u8> {
         format!(r#"{{"jsonrpc":"2.0","id":"1","result":{result}}}"#).into_bytes()
@@ -343,10 +345,10 @@ mod tests {
     }
 
     #[test]
-    fn owner_note_line_at_initialize_limit_is_parsed() {
+    fn b88_b90_initialize_reply_above_64_kib_is_rewritten() {
         let input = response_padded_to(
             r#"{"protocolVersion":2,"agentCapabilities":{},"agentInfo":{"name":"a","version":"1"}}"#,
-            MAX_INITIALIZE_REPLY_BYTES,
+            ABOVE_64_KIB,
         );
         let mut initialized = false;
         let output = normalize_line(&input, &mut initialized)
@@ -357,24 +359,15 @@ mod tests {
     }
 
     #[test]
-    fn owner_note_line_past_initialize_limit_is_not_parsed() {
+    fn b89_b92_initialize_reply_above_64_kib_version_2_mark_is_refused() {
         let input = response_padded_to(
             r#"{"protocolVersion":2,"info":{"name":"a","version":"1"}}"#,
-            MAX_INITIALIZE_REPLY_BYTES + 1,
+            ABOVE_64_KIB,
         );
         let mut initialized = false;
-        let output = normalize_line(&input, &mut initialized).expect("skip parse");
-        assert!(output.is_none());
+        let error = normalize_line(&input, &mut initialized).expect_err("version 2 mark");
+        assert_eq!(error, AcpError::ProtocolVersion2);
         assert!(!initialized);
-
-        let next = response(
-            r#"{"protocolVersion":2,"agentCapabilities":{},"agentInfo":{"name":"a","version":"1"}}"#,
-        );
-        let output = normalize_line(&next, &mut initialized)
-            .expect("normalize")
-            .expect("changed line");
-        assert!(initialized);
-        assert_eq!(protocol_version(&output), 1);
     }
 
     struct OverBoundReader {

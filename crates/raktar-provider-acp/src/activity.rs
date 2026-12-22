@@ -7,7 +7,7 @@ use agent_client_protocol::v1::schema::{
 
 use crate::content::render_content_block;
 use crate::limits::{MAX_MESSAGE_CHUNK_CODE_UNITS, cut_utf16, trim_white_space};
-use crate::tool_output::tool_output;
+use crate::tool_output::{bound_raw_output, tool_output};
 use crate::turn::TurnStatus;
 
 const LEGACY_PLAN_KEY: &str = "legacy-plan";
@@ -460,7 +460,7 @@ fn apply_tool_fields(
         if content_output.is_some() {
             tool.output = content_output;
         } else if let Some(raw) = fields.raw_output.as_ref() {
-            tool.output = Some(raw.to_string());
+            tool.output = Some(bound_raw_output(&raw.to_string()));
         }
     }
 }

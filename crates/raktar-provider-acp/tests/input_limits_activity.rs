@@ -281,6 +281,74 @@ fn tool_output_other_text_keeps_tail_without_trim() {
 }
 
 #[test]
+// Spec 05 B152, B153, B155. Input limits row: Tool call output text.
+fn tool_call_update_output_follows_the_tail_bound() {
+    let tool = SessionUpdate::ToolCall(
+        ToolCall::new("tool-1", "Tool")
+            .kind(ToolKind::Read)
+            .status(ToolCallStatus::InProgress),
+    );
+    let at_bound = serde_json::Value::String("a".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS - 2));
+    let at_bound_text = at_bound.to_string();
+    assert_eq!(utf16_len(&at_bound_text), MAX_TOOL_OUTPUT_TAIL_CODE_UNITS);
+    let events = run_updates(vec![
+        tool.clone(),
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            ToolCallId::new("tool-1"),
+            ToolCallUpdateFields::new()
+                .status(ToolCallStatus::Completed)
+                .raw_output(at_bound),
+        )),
+    ]);
+    let changes = changes_of(&events, ActivityKind::FileRead);
+    let output = tool_output_of(changes.last().expect("tool end")).expect("output");
+    assert_eq!(output, at_bound_text);
+    assert!(!output.starts_with(TOOL_OUTPUT_TAIL_MARKER));
+
+    let over = serde_json::Value::String("b".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS - 1));
+    let over_text = over.to_string();
+    assert_eq!(utf16_len(&over_text), MAX_TOOL_OUTPUT_TAIL_CODE_UNITS + 1);
+    let events = run_updates(vec![
+        tool.clone(),
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            ToolCallId::new("tool-1"),
+            ToolCallUpdateFields::new()
+                .status(ToolCallStatus::Completed)
+                .raw_output(over),
+        )),
+    ]);
+    let changes = changes_of(&events, ActivityKind::FileRead);
+    let output = tool_output_of(changes.last().expect("tool end")).expect("output");
+    let tail: String = over_text
+        .chars()
+        .skip(over_text.chars().count() - MAX_TOOL_OUTPUT_TAIL_CODE_UNITS)
+        .collect();
+    assert_eq!(output, format!("{TOOL_OUTPUT_TAIL_MARKER}{tail}"));
+
+    let text = "c".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS + 1);
+    let events = run_updates(vec![
+        tool,
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            ToolCallId::new("tool-1"),
+            ToolCallUpdateFields::new()
+                .status(ToolCallStatus::Completed)
+                .content(vec![ToolCallContent::Content(Content::new(
+                    ContentBlock::Text(TextContent::new(text)),
+                ))])
+                .raw_output(serde_json::Value::String("raw".to_owned())),
+        )),
+    ]);
+    let changes = changes_of(&events, ActivityKind::FileRead);
+    let output = tool_output_of(changes.last().expect("tool end")).expect("output");
+    let expected = format!(
+        "{}{}",
+        TOOL_OUTPUT_TAIL_MARKER,
+        "c".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS)
+    );
+    assert_eq!(output, expected);
+}
+
+#[test]
 // Spec 05 B152, B153. Input limits row: Tool call id and plan id.
 fn tool_call_id_is_trimmed_and_blank_updates_are_dropped() {
     let events = run_updates(vec![

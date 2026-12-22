@@ -166,8 +166,10 @@ pub(crate) fn parse_base_url(base_url: &str) -> Result<Url, ClientError> {
 
 fn bearer_header(token: &SessionToken) -> Result<HeaderValue, ClientError> {
     let text = format!("{BEARER_PREFIX}{}", token.expose());
-    HeaderValue::from_bytes(text.as_bytes())
-        .map_err(|_| ClientError::input("the session token is not valid in an HTTP header"))
+    let mut value = HeaderValue::from_bytes(text.as_bytes())
+        .map_err(|_| ClientError::input("the session token is not valid in an HTTP header"))?;
+    value.set_sensitive(true);
+    Ok(value)
 }
 
 async fn read_response(mut response: reqwest::Response) -> Result<(u16, Vec<u8>), ClientError> {
@@ -286,5 +288,15 @@ mod tests {
         assert_eq!(error.kind(), &ClientErrorKind::Protocol);
         assert_eq!(error.message(), "the response body is too large");
         let _ = done_tx.send(());
+    }
+
+    #[test]
+    fn bearer_header_marks_the_authorization_value_sensitive() {
+        let value = bearer_header(&SessionToken::new("session-secret")).expect("header");
+        assert!(value.is_sensitive());
+        assert_eq!(
+            value.to_str().expect("header text"),
+            "Bearer session-secret"
+        );
     }
 }

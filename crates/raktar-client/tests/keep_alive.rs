@@ -215,7 +215,9 @@ fn start_client(
         keep_alive,
         expected_environment_identity: None,
     };
-    ConnectionClient::start(config).expect("start client")
+    let (client, updates) = ConnectionClient::start(config).expect("start client");
+    client.set_server_ready(true).expect("set server ready");
+    (client, updates)
 }
 
 fn recv_event(events: &Receiver<ServerEvent>, timeout: Duration) -> ServerEvent {

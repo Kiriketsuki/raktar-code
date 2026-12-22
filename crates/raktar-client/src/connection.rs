@@ -84,6 +84,7 @@ pub struct ConnectionClient {
 pub(crate) enum ClientControl {
     Retry,
     Shutdown,
+    ServerReady(bool),
     Command(CommandRequest),
     Subscribe(SubscriptionEntry),
     Unsubscribe { id: String },
@@ -134,6 +135,13 @@ impl ConnectionClient {
             .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
     }
 
+    /// Set whether the local server holds the readiness report of its process.
+    pub fn set_server_ready(&self, ready: bool) -> Result<(), ClientError> {
+        self.controls
+            .send(ClientControl::ServerReady(ready))
+            .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
+    }
+
     /// Stop the background thread and wait for it to exit.
     pub fn shutdown(mut self) -> Result<(), ClientError> {
         let sent = self.controls.send(ClientControl::Shutdown);
@@ -161,6 +169,7 @@ struct ConnectionLoop {
     subscriptions: Vec<SubscriptionEntry>,
     signal: watch::Sender<ConnectionSignal>,
     alive: bool,
+    server_ready: bool,
 }
 
 impl ConnectionLoop {
@@ -185,7 +194,7 @@ impl ConnectionLoop {
             http,
             updates,
             controls,
-            supervisor: Supervisor::start_with_timing(timing),
+            supervisor: Supervisor::start_with_timing(timing).with_server_ready(false),
             last_update: None,
             session: None,
             socket: None,
@@ -194,12 +203,13 @@ impl ConnectionLoop {
             subscriptions: Vec::new(),
             signal,
             alive: true,
+            server_ready: false,
         }
     }
 
     async fn run(mut self) {
         self.publish();
-        if self.alive {
+        if self.alive && self.server_ready {
             self.attempt = Some(spawn_attempt(
                 &self.http,
                 &self.base_url,
@@ -268,6 +278,7 @@ impl ConnectionLoop {
     async fn on_control(&mut self, control: Option<ClientControl>) {
         match control {
             Some(ClientControl::Retry) => self.on_retry(),
+            Some(ClientControl::ServerReady(ready)) => self.on_server_ready(ready),
             Some(ClientControl::Shutdown) | None => self.alive = false,
             Some(ClientControl::Command(request)) => self.on_command(request),
             Some(ClientControl::Subscribe(entry)) => self.on_subscribe(entry).await,
@@ -329,6 +340,9 @@ impl ConnectionLoop {
     }
 
     fn on_retry(&mut self) {
+        if !self.server_ready {
+            return;
+        }
         let previous = self.supervisor.state();
         let (next, effect) = self.supervisor.clone().on_manual_retry(Instant::now());
         if effect != SupervisorEffect::StartAttempt {
@@ -348,6 +362,9 @@ impl ConnectionLoop {
     }
 
     fn start_attempt(&mut self) {
+        if !self.server_ready {
+            return;
+        }
         self.attempt = Some(spawn_attempt(
             &self.http,
             &self.base_url,
@@ -355,6 +372,34 @@ impl ConnectionLoop {
             self.session.clone(),
             self.expected_environment_identity.clone(),
         ));
+    }
+
+    fn on_server_ready(&mut self, ready: bool) {
+        if self.server_ready == ready {
+            return;
+        }
+        self.server_ready = ready;
+        let (next, effect) = self.supervisor.clone().on_server_ready(ready);
+        self.supervisor = next;
+        if !ready {
+            if let Some(handle) = self.attempt.take() {
+                handle.abort();
+            }
+            self.socket = None;
+            self.session = None;
+            close_all_subscriptions(&mut self.subscriptions);
+            self.publish();
+            return;
+        }
+        if effect == SupervisorEffect::StartAttempt {
+            if let Some(handle) = self.attempt.take() {
+                handle.abort();
+            }
+            self.socket = None;
+            close_all_subscriptions(&mut self.subscriptions);
+            self.start_attempt();
+        }
+        self.publish();
     }
 
     async fn on_attempt_finished(&mut self, result: Result<AttemptResult, tokio::task::JoinError>) {
@@ -467,7 +512,9 @@ impl ConnectionLoop {
         self.supervisor = next;
         match effect {
             SupervisorEffect::SendPing => self.send_ping().await,
-            SupervisorEffect::StartAttempt if self.attempt.is_none() => self.start_attempt(),
+            SupervisorEffect::StartAttempt if self.attempt.is_none() && self.server_ready => {
+                self.start_attempt()
+            }
             _ => {}
         }
         if previous == ConnectionState::Connected
@@ -668,165 +715,5 @@ fn system_random() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::supervisor::KeepAliveTiming;
-    use raktar_wire::ConnectionPass;
-    use std::time::Duration;
-
-    const TEST_PING_AFTER: Duration = Duration::from_millis(10);
-    const TEST_IDLE_CLOSE: Duration = Duration::from_secs(5);
-    const TEST_PING_GUARD: Duration = Duration::from_millis(100);
-    const TEST_DEADLINE_MARGIN: Duration = Duration::from_millis(500);
-
-    async fn blocked_connection(
-        subscriptions: Vec<SubscriptionEntry>,
-    ) -> (
-        ConnectionLoop,
-        Receiver<ConnectionUpdate>,
-        tokio::task::JoinHandle<()>,
-    ) {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .expect("bind listener");
-        let port = listener.local_addr().expect("local addr").port();
-        let server = tokio::spawn(async move {
-            let Ok((stream, _)) = listener.accept().await else {
-                return;
-            };
-            let ws = tokio_tungstenite::accept_async(stream)
-                .await
-                .expect("accept websocket");
-            let _hold = ws;
-            std::future::pending::<()>().await;
-        });
-        let base_url = format!("http://127.0.0.1:{port}");
-        let pass = ConnectionPass::new("pass");
-        let mut socket = Socket::open(&base_url, &pass).await.expect("open socket");
-        socket.fill_send_buffer();
-        let timing = KeepAliveTiming {
-            ping_after: TEST_PING_AFTER,
-            idle_close: TEST_IDLE_CLOSE,
-            ping_guard: TEST_PING_GUARD,
-        };
-        let (_control_tx, control_rx) = unbounded_channel();
-        let (update_tx, update_rx) = std::sync::mpsc::channel();
-        let (signal_tx, _signal_rx) = watch::channel(ConnectionSignal::initial());
-        let http = HttpClient::new(&base_url).expect("http client");
-        let connection = ConnectionLoop {
-            base_url,
-            startup_token_source: Arc::new(|| Ok(StartupToken::new("token"))),
-            expected_environment_identity: None,
-            http,
-            updates: update_tx,
-            controls: control_rx,
-            supervisor: Supervisor::start_with_timing(timing).on_connected(Instant::now()),
-            last_update: None,
-            session: None,
-            socket: Some(socket),
-            attempt: None,
-            timing,
-            subscriptions,
-            signal: signal_tx,
-            alive: true,
-        };
-        (connection, update_rx, server)
-    }
-
-    #[test]
-    fn blocked_subscribe_write_drops_the_socket_within_the_ping_guard() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
-        runtime.block_on(async {
-            let (sender, _events) = unbounded_channel();
-            let entry = SubscriptionEntry::catalog("sub".to_string(), None, sender);
-            let (mut connection, updates, server) = blocked_connection(Vec::new()).await;
-            let started = Instant::now();
-            let finished = tokio::time::timeout(
-                TEST_PING_GUARD + TEST_DEADLINE_MARGIN,
-                connection.on_subscribe(entry),
-            )
-            .await;
-            assert!(
-                finished.is_ok(),
-                "subscribe write did not end within the limit"
-            );
-            assert!(started.elapsed() >= TEST_PING_GUARD.saturating_sub(Duration::from_millis(20)));
-            assert_eq!(connection.supervisor.state(), ConnectionState::Reconnecting);
-            assert!(connection.socket.is_none());
-            let update = updates
-                .recv_timeout(Duration::from_millis(100))
-                .expect("state update");
-            assert_eq!(update.state, ConnectionState::Reconnecting);
-            server.abort();
-        });
-    }
-
-    #[test]
-    fn blocked_unsubscribe_write_drops_the_socket_within_the_ping_guard() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
-        runtime.block_on(async {
-            let (sender, _events) = unbounded_channel();
-            let entry = SubscriptionEntry::catalog("sub".to_string(), None, sender);
-            let (mut connection, updates, server) = blocked_connection(vec![entry]).await;
-            let started = Instant::now();
-            let finished = tokio::time::timeout(
-                TEST_PING_GUARD + TEST_DEADLINE_MARGIN,
-                connection.on_unsubscribe("sub"),
-            )
-            .await;
-            assert!(
-                finished.is_ok(),
-                "unsubscribe write did not end within the limit"
-            );
-            assert!(started.elapsed() >= TEST_PING_GUARD.saturating_sub(Duration::from_millis(20)));
-            assert_eq!(connection.supervisor.state(), ConnectionState::Reconnecting);
-            assert!(connection.socket.is_none());
-            let update = updates
-                .recv_timeout(Duration::from_millis(100))
-                .expect("state update");
-            assert_eq!(update.state, ConnectionState::Reconnecting);
-            server.abort();
-        });
-    }
-
-    #[test]
-    fn n2_a_blocked_ping_write_drops_the_socket_within_the_ping_guard() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
-        runtime.block_on(async {
-            let (mut connection, update_rx, server) = blocked_connection(Vec::new()).await;
-            tokio::time::sleep(TEST_PING_AFTER + Duration::from_millis(20)).await;
-            let started = Instant::now();
-            let finished = tokio::time::timeout(
-                TEST_PING_GUARD + TEST_DEADLINE_MARGIN,
-                connection.on_deadline(),
-            )
-            .await;
-            let elapsed = started.elapsed();
-            assert!(
-                finished.is_ok(),
-                "blocked ping write did not end within the limit"
-            );
-            assert!(
-                elapsed >= TEST_PING_GUARD.saturating_sub(Duration::from_millis(20)),
-                "ping write ended before the guard: {elapsed:?}"
-            );
-            assert_eq!(connection.supervisor.state(), ConnectionState::Reconnecting);
-            assert!(connection.socket.is_none());
-            let update = update_rx
-                .recv_timeout(Duration::from_millis(100))
-                .expect("state update");
-            assert_eq!(update.state, ConnectionState::Reconnecting);
-            assert!(update.failure.is_some());
-            server.abort();
-        });
-    }
-}
+#[path = "connection_tests.rs"]
+mod tests;

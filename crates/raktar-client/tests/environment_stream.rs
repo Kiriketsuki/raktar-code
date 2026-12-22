@@ -80,7 +80,9 @@ fn start_client_with(
         keep_alive: KeepAliveTiming::default(),
         expected_environment_identity: expected_identity.map(str::to_string),
     };
-    ConnectionClient::start(config).expect("start client")
+    let (client, updates) = ConnectionClient::start(config).expect("start client");
+    client.set_server_ready(true).expect("set server ready");
+    (client, updates)
 }
 
 fn start_client(

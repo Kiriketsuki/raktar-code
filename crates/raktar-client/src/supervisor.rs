@@ -81,6 +81,7 @@ pub struct Supervisor {
     after_live_drop: bool,
     retry_at: Option<Instant>,
     retry_delay: Option<Duration>,
+    server_ready: bool,
 }
 
 impl Supervisor {
@@ -103,6 +104,7 @@ impl Supervisor {
             after_live_drop: false,
             retry_at: None,
             retry_delay: None,
+            server_ready: true,
         }
     }
 
@@ -118,8 +120,71 @@ impl Supervisor {
         }
     }
 
+    pub fn with_server_ready(mut self, ready: bool) -> Self {
+        self.server_ready = ready;
+        self
+    }
+
+    pub fn on_server_ready(self, ready: bool) -> (Self, SupervisorEffect) {
+        if self.server_ready == ready {
+            return (self, SupervisorEffect::None);
+        }
+        if !ready {
+            return (self.on_server_ready_off(), SupervisorEffect::None);
+        }
+        (self.on_server_ready_on(), SupervisorEffect::StartAttempt)
+    }
+
+    fn on_server_ready_off(self) -> Self {
+        let state = if self.state == ConnectionState::Connected {
+            ConnectionState::Connecting
+        } else {
+            self.state
+        };
+        let failure = if state == ConnectionState::Connecting {
+            None
+        } else {
+            self.failure.clone()
+        };
+        Self {
+            server_ready: false,
+            state,
+            failure,
+            connected_at: None,
+            last_activity_at: None,
+            ping_sent_at: None,
+            retry_at: None,
+            retry_delay: None,
+            ..self
+        }
+    }
+
+    fn on_server_ready_on(self) -> Self {
+        let state = if self.state == ConnectionState::Failed {
+            ConnectionState::Connecting
+        } else {
+            self.state
+        };
+        let failure = if state == ConnectionState::Connecting {
+            None
+        } else {
+            self.failure.clone()
+        };
+        Self {
+            server_ready: true,
+            state,
+            failure,
+            retry_at: None,
+            retry_delay: None,
+            ..self
+        }
+    }
+
     /// Earliest time the runtime must call `on_tick`.
     pub fn next_deadline(&self) -> Option<Instant> {
+        if !self.server_ready {
+            return None;
+        }
         match self.state {
             ConnectionState::Reconnecting => self.retry_at,
             ConnectionState::Connected => {
@@ -208,6 +273,9 @@ impl Supervisor {
     }
 
     pub fn on_tick(self, now: Instant, random: u64) -> (Self, SupervisorEffect) {
+        if !self.server_ready {
+            return (self, SupervisorEffect::None);
+        }
         match self.state {
             ConnectionState::Connected => self.tick_connected(now, random),
             ConnectionState::Reconnecting if self.retry_at.is_some_and(|at| now >= at) => (
@@ -222,6 +290,9 @@ impl Supervisor {
     }
 
     pub fn on_manual_retry(self, _now: Instant) -> (Self, SupervisorEffect) {
+        if !self.server_ready {
+            return (self, SupervisorEffect::None);
+        }
         if !matches!(
             self.state,
             ConnectionState::Reconnecting | ConnectionState::Failed
@@ -299,6 +370,7 @@ impl Supervisor {
             after_live_drop,
             retry_at: now.checked_add(delay),
             retry_delay: Some(delay),
+            server_ready: self.server_ready,
         }
     }
 }

@@ -155,7 +155,9 @@ pub fn start_client_with_identity(
         keep_alive: KeepAliveTiming::default(),
         expected_environment_identity: expected_environment_identity.map(str::to_string),
     };
-    ConnectionClient::start(config).expect("start client")
+    let (client, updates) = ConnectionClient::start(config).expect("start client");
+    client.set_server_ready(true).expect("set server ready");
+    (client, updates)
 }
 
 pub fn accept_environment_handshake(ws: &mut TestWebSocket) -> String {

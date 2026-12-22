@@ -392,7 +392,9 @@ where
         keep_alive: KeepAliveTiming::default(),
         expected_environment_identity: None,
     };
-    ConnectionClient::start(config).expect("start client")
+    let (client, updates) = ConnectionClient::start(config).expect("start client");
+    client.set_server_ready(true).expect("set server ready");
+    (client, updates)
 }
 
 fn start_connection_client(base_url: String) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
@@ -781,6 +783,7 @@ fn connection_client_fails_without_backoff_on_a_real_authentication_failure() {
         expected_environment_identity: None,
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
+    client.set_server_ready(true).expect("set server ready");
     let first = updates.recv_timeout(WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
     let failed = recv_state(&updates, ConnectionState::Failed);

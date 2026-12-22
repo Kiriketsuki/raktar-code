@@ -89,7 +89,7 @@ It adds these local terms:
 ### Access to the tool endpoint
 
 - B12. In this slice only a session tool credential of this environment opens the endpoint. It travels as a Bearer credential in the `Authorization` header. The scheme name ignores letter case. The secret value counts letter case.
-- B13. A call with no `Authorization` header, with a scheme other than Bearer, or with an empty Bearer value gets HTTP 401. The body is JSON with `error` and `message`. The `error` value is `invalid-tool-credential`. The `message` is safe text that asks for a valid session tool credential. The headers include `Content-Type: application/json`, `Cache-Control: no-store` and `WWW-Authenticate: Bearer`.
+- B13. A call with no `Authorization` header, with a scheme other than Bearer, or with an empty Bearer value gets HTTP 401. The body is JSON with `error` and `message`. The `error` value is `invalid-tool-credential`. The `message` is safe text that asks for a valid session tool credential. The headers include `Content-Type: application/json`, `Cache-Control: no-store` and `WWW-Authenticate: Bearer`. The checks of B134 and B136 come before this one.
 - B14. A call with an unknown, wrong, expired or revoked secret gets the same HTTP 401, body and headers. The `WWW-Authenticate` header is `Bearer error="invalid_token"` in that case.
 - B15. A 401 reply, its headers and its body never carry the presented secret or a stored secret. The server writes no distinction between unknown, wrong, expired and revoked in the reply.
 - B16. The token of an access session of `02-wire-protocol.md` does not open the endpoint. A local desktop session token and a remote session token get the 401 reply under B13 or B14.
@@ -139,10 +139,10 @@ It adds these local terms:
 - B44. `write_to_thread` and `halt_thread` act on a target thread only when its permission mode and work style are equal to or narrower than the permission limit.
 - B45. `write_to_thread` or `halt_thread` to a wider target fails with label `permission-above-limit` or `work-style-above-limit`. The server creates no approval request.
 - B46. The server checks the limit of `write_to_thread` and `halt_thread` before the command and again at commit under the thread lock. A person may raise target modes between the checks. The server then refuses at commit with the label of B45 and changes nothing. The second check also uses the permission limit at commit, as `04-orchestration-core.md` B111 says.
-- B47. The refusal message names the target thread, its modes and the permission limit of the tool caller. A refusal at commit names the new modes of the target thread. The message states that they are above the permission limit of the tool caller. A `begin_thread` refusal names the mode or the work style of the new thread and the permission limit.
+- B47. The refusal message names the target thread, its modes and the permission limit of the tool caller. A refusal at commit names the modes of the target thread and the permission limit at commit. The message states that they are above the permission limit of the tool caller. A `begin_thread` refusal names the mode or the work style of the new thread and the permission limit.
 - B48. A refusal under B42, B43, B45, B46 or B140 stores no rejected command id. A later try checks the limit again.
 - B49. `show_projects`, `show_project`, `show_models`, `show_threads`, `show_thread` and `wait_on_thread` do not check the permission limit. They reach threads of another project and threads with wider modes.
-- B139. The server checks the permission limit of `begin_thread` before the command and again at commit. The second check uses the modes that the thread of the tool caller has at commit. `04-orchestration-core.md` B107 to B110 own this rule. This is a rule of Raktar Code, not baseline behaviour. The baseline checks the limit of `begin_thread` one time.
+- B139. The server checks the permission limit of `begin_thread` before the command and again at commit. The second check uses the modes that the thread of the tool caller has at commit. `04-orchestration-core.md` B107 to B110 own this rule. This is a rule of Raktar Code, not baseline behaviour. For a new thread, the baseline checks this limit one time, before the command.
 - B140. When the second check of B139 fails, the call fails with the label of B42 or B43 and creates nothing.
 
 ### Tool project results
@@ -249,7 +249,7 @@ It adds these local terms:
 
 ### Logs of a call
 
-- B128. The server writes a warning when it rejects a credential. The warning holds the reason category only. It holds no header value, no token and no secret.
+- B128. The server writes a warning when it refuses a request under B13, B14, B134 or B136. The warning holds the reason category only. It holds no header value, no token and no secret.
 - B129. The server records a trace span for each tool call with the tool name and the protocol method `tools/call`. It records no tool arguments and no tool result in the span. It writes no access log line for a successful call. Area 05 owns the activity item of a call.
 - B130. A failed stop command writes a warning with the thread id and the internal cause. The caller gets only the safe failure text.
 - B131. No log line of the tool endpoint carries the secret value of a session tool credential, a tool argument, tool text or a secret value. Area 05 owns the removal of the exact credential value from the error output of an agent.
@@ -577,9 +577,9 @@ Internal exchanges:
 
 ## Errors and edge cases
 
-- E1. A call has no `Authorization` header, a non-Bearer scheme or an empty Bearer value. It gets the HTTP 401 reply of B13. No tool runs.
+- E1. A call that passes B134 and B136 has no `Authorization` header, a non-Bearer scheme or an empty Bearer value. It gets the HTTP 401 reply of B13. No tool runs.
 - E2. A call has an unknown, wrong, expired or revoked secret. It gets the HTTP 401 reply of B14 with `WWW-Authenticate: Bearer error="invalid_token"`. No tool runs.
-- E3. A call carries the token of a local desktop session or a remote session. As a Bearer credential it gets the HTTP 401 reply of B14. With another scheme it gets the reply of B13. No tool runs.
+- E3. A call that passes B134 and B136 carries the token of a local desktop session or a remote session. As a Bearer credential it gets the HTTP 401 reply of B14. With another scheme it gets the reply of B13. No tool runs.
 - E4. A wire protocol call of area 02 carries a session tool credential. Area 02 refuses it as a bad access session token. No wire call runs.
 - E5. A request carries an `Origin` header. It gets HTTP 403 with an empty body before the credential check.
 - E6. A request matches a case of the Protocol rejections table. It gets the HTTP status and JSON-RPC code of that row. No tool runs.

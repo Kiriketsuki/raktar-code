@@ -271,7 +271,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 2: Limit of the waiting data of one socket
 
 - B171. The waiting items of all subscriptions of one socket hold at most 64 MiB together. This is 67,108,864 bytes of serialized item bytes. An item counts as in B7. This is a rule of Raktar Code, not baseline behaviour. The baseline has no limit for this sum.
-- B172. The limits of B7 for one subscription hold at the same time, and the server checks them first. Eight full windows of 8 MiB fit into the sum. So a socket with eight subscriptions or fewer never reaches the limit of B171.
+- B172. The limits of B7 for one subscription hold at the same time, and the server checks them first. Eight full windows of 8 MiB fit into the sum. So a socket with eight subscriptions or fewer never goes above the limit of B171.
 - B173. An item that would put the sum above 64 MiB ends the subscription of this item. The server does not send the item. No other subscription ends.
 - B174. When a subscription ends under B7 or B173, the server drops its waiting items. They no longer count. The client loses nothing, because it goes on from the last item that it got. This is a build choice of Raktar Code.
 - B175. The subscription ends with an error frame of tag `internal-error`, and `retryable` is true. Its `details.reason` is `window-full` under B7 and `socket-window-full` under B173.
@@ -465,7 +465,7 @@ Edges:
 - A32. (B169) Write nothing on an open socket for 20 seconds. Check the server sends a frame on its own. Write a frame before 20 seconds and check the server waits.
 - A33. (B170) Use the wire form in the section. Check ping and pong are RFC 6455 control frames that carry no envelope. Check both count as a frame for B3.
 - A34. (B171, B172, B173, B174, B175, B176, B177, E29) Open nine subscriptions on one socket with a client that stops reading. Fill eight windows with exactly 8 MiB each. Check that no subscription ends at a sum of exactly 64 MiB. Queue one more item on the ninth subscription. Check that only this subscription ends, with tag `internal-error` and reason `socket-window-full`. Let the client read again. Check that the other eight deliver all their items and that the ninth resumes with no gap. Fill one window alone above its limit and check the reason `window-full`.
-- A35. (B178, B179, B180, B181, B182, E30) Open 32 sockets for one session. Check that the 33rd open gets HTTP 409 `conflict` with reason `too-many-sockets` and no upgrade. Check that the 32 sockets stay open and that a second session can open a socket. Close one socket and open a new one at once with the same pass. For a remote session, send the proof token of the refused open again and check the refusal. Check that a fresh proof token works. Cut the network of a client with no close. Check that its place becomes free when the server notices the end.
+- A35. (B178, B179, B180, B181, B182, E30) Open 32 sockets for one session. Check that the 33rd open gets HTTP 409 `conflict` with reason `too-many-sockets` and no upgrade. Check that the 32 sockets stay open and that a second session can open a socket. Close one socket and open a new one at once with the same pass. For a remote session, try one more open at 32 sockets and keep its proof token. Close one socket. Send the same proof token again and check the refusal. Check that a fresh proof token opens a socket with the same pass. Cut the network of a client with no close. Check that its place becomes free when the server notices the end.
 
 ## Open questions
 

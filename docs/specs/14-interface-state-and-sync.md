@@ -268,7 +268,7 @@ Saved local interface state:
 
 ### Slice 2: Limits of the wire protocol
 
-- B149. A socket open that the server refuses with `too-many-sockets` is a temporary failure. The connection enters the Reconnecting state with the reason connection limit and follows B3 to B6. This is a rule of Raktar Code, because the limit is a rule of Raktar Code too.
+- B149. A socket open that the server refuses with `too-many-sockets` is a temporary failure. The connection enters the Reconnecting state with the reason connection limit and follows B3 to B6. This is a rule of Raktar Code, not baseline behaviour. The baseline has no such limit.
 - B150. When a subscription ends with `window-full` or `socket-window-full`, its rows or messages stay on screen. The app subscribes again with the waits of E8 and E9. The connection stays Connected.
 
 ## States and transitions

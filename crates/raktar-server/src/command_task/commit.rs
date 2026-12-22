@@ -19,7 +19,7 @@ use super::{
 use raktar_core::{CoreError, Decision, DecisionState, KeyboardBindingRule, Reply, apply};
 use raktar_messages::{
     ErrorKind, Event, FromValue, MessageError, ReadModelChange as MessageReadModelChange,
-    VALUE_VERSION, Value, read, record_field, to_text, variant_payload, write,
+    VALUE_VERSION, Value, read, record_field, to_text, write,
 };
 #[cfg(feature = "test-support")]
 use raktar_store::TargetKind;
@@ -351,24 +351,19 @@ fn decode_reply(text: &str) -> Result<Reply, CommandError> {
             },
         ));
     }
-    if let Ok(payload) = variant_payload(&decoded.value, SERVER_SETTINGS_SAVED_REPLY_TAG) {
-        return decode_server_settings_reply(payload);
+    match &decoded.value {
+        Value::Variant { tag, value } => match tag.as_str() {
+            SERVER_SETTINGS_SAVED_REPLY_TAG => decode_server_settings_reply(value),
+            KEYBOARD_BINDING_SAVED_REPLY_TAG => Ok(Reply::KeyboardBindingSaved {
+                binding: decode_binding_rule(value)?,
+            }),
+            KEYBOARD_BINDING_RESET_REPLY_TAG => Ok(Reply::KeyboardBindingReset {
+                binding: decode_binding_rule(value)?,
+            }),
+            _ => Err(CommandError::UnknownStoredReply),
+        },
+        _ => Err(CommandError::UnknownStoredReply),
     }
-    if let Ok(payload) = variant_payload(&decoded.value, KEYBOARD_BINDING_SAVED_REPLY_TAG) {
-        return Ok(Reply::KeyboardBindingSaved {
-            binding: decode_binding_rule(payload)?,
-        });
-    }
-    if let Ok(payload) = variant_payload(&decoded.value, KEYBOARD_BINDING_RESET_REPLY_TAG) {
-        return Ok(Reply::KeyboardBindingReset {
-            binding: decode_binding_rule(payload)?,
-        });
-    }
-    let error = match variant_payload(&decoded.value, "") {
-        Err(error) => error,
-        Ok(_) => return Err(CommandError::MissingStoredReply),
-    };
-    Err(CommandError::Decode(MessageError::Value(error)))
 }
 
 fn decode_server_settings_reply(payload: &Value) -> Result<Reply, CommandError> {

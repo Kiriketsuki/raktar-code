@@ -1,7 +1,9 @@
 //! Client calls for server settings and keyboard bindings.
 
 use raktar_wire::{
-    KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, SERVER_SETTINGS_SAVE, SessionToken,
+    KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, PAYLOAD_FIELD_ACTION, PAYLOAD_FIELD_BINDING,
+    PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION, PAYLOAD_FIELD_DEFAULT_BINDING,
+    PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_REPLACED_BINDING, SERVER_SETTINGS_SAVE, SessionToken,
 };
 use serde_json::{Map, Value};
 
@@ -26,7 +28,7 @@ impl HttpClient {
         let mut payload = Map::new();
         if let Some(display_name) = display_name {
             payload.insert(
-                "display_name".to_string(),
+                PAYLOAD_FIELD_DISPLAY_NAME.to_string(),
                 Value::String(display_name.to_string()),
             );
         }
@@ -47,9 +49,12 @@ impl HttpClient {
         replaced_binding: Option<&KeyboardBindingRule>,
     ) -> Result<Value, ClientError> {
         let mut payload = Map::new();
-        payload.insert("binding".to_string(), rule_json(binding));
+        payload.insert(PAYLOAD_FIELD_BINDING.to_string(), rule_json(binding));
         if let Some(replaced_binding) = replaced_binding {
-            payload.insert("replaced_binding".to_string(), rule_json(replaced_binding));
+            payload.insert(
+                PAYLOAD_FIELD_REPLACED_BINDING.to_string(),
+                rule_json(replaced_binding),
+            );
         }
         self.send_command(
             session_token,
@@ -68,8 +73,14 @@ impl HttpClient {
         replaced_binding: &KeyboardBindingRule,
     ) -> Result<Value, ClientError> {
         let mut payload = Map::new();
-        payload.insert("default_binding".to_string(), rule_json(default_binding));
-        payload.insert("replaced_binding".to_string(), rule_json(replaced_binding));
+        payload.insert(
+            PAYLOAD_FIELD_DEFAULT_BINDING.to_string(),
+            rule_json(default_binding),
+        );
+        payload.insert(
+            PAYLOAD_FIELD_REPLACED_BINDING.to_string(),
+            rule_json(replaced_binding),
+        );
         self.send_command(
             session_token,
             command_id,
@@ -82,10 +93,19 @@ impl HttpClient {
 
 fn rule_json(rule: &KeyboardBindingRule) -> Value {
     let mut map = Map::new();
-    map.insert("action".to_string(), Value::String(rule.action.clone()));
-    map.insert("chord".to_string(), Value::String(rule.chord.clone()));
+    map.insert(
+        PAYLOAD_FIELD_ACTION.to_string(),
+        Value::String(rule.action.clone()),
+    );
+    map.insert(
+        PAYLOAD_FIELD_CHORD.to_string(),
+        Value::String(rule.chord.clone()),
+    );
     if let Some(condition) = &rule.condition {
-        map.insert("condition".to_string(), Value::String(condition.clone()));
+        map.insert(
+            PAYLOAD_FIELD_CONDITION.to_string(),
+            Value::String(condition.clone()),
+        );
     }
     Value::Object(map)
 }

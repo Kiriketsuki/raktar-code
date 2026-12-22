@@ -138,7 +138,11 @@ fn b33_b34_save_binding_creates_override_and_read_model_record() {
         }]
     );
     assert_eq!(next.environment_stream_position(), 1);
-    assert_ne!(default_primary(), default_secondary());
+    assert!(
+        next.saved_keyboard_bindings()
+            .iter()
+            .all(|entry| entry.replaces.as_ref() != Some(&default_secondary()))
+    );
 }
 
 #[test]

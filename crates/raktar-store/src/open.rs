@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use crate::Store;
 use crate::error::StoreError;
-use crate::migrations::{self, Migration};
+use crate::migrations::{self, Migration, MigrationEvent};
 use crate::types::StoreOptions;
 
 impl Store {
@@ -21,19 +21,19 @@ impl Store {
         Self::open_with_migrations(path.as_ref(), options, migrations::MIGRATIONS)
     }
 
-    /// Open the database file and signal when pending migrations start.
-    pub fn open_with_migration_start<F>(
+    /// Open the database file and report each pending migration event.
+    pub fn open_with_migration_events<F>(
         path: impl AsRef<Path>,
-        on_migration_start: F,
+        on_event: F,
     ) -> Result<Self, StoreError>
     where
-        F: FnOnce(),
+        F: FnMut(MigrationEvent),
     {
-        Self::open_with_migrations_and_start(
+        Self::open_with_migrations_and_events(
             path.as_ref(),
             StoreOptions::default(),
             migrations::MIGRATIONS,
-            on_migration_start,
+            on_event,
         )
     }
 
@@ -42,22 +42,21 @@ impl Store {
         options: StoreOptions,
         migrations: &[Migration],
     ) -> Result<Self, StoreError> {
-        Self::open_with_migrations_and_start(path, options, migrations, || {})
+        Self::open_with_migrations_and_events(path, options, migrations, |_| {})
     }
 
-    fn open_with_migrations_and_start<F>(
+    fn open_with_migrations_and_events<F>(
         path: &Path,
         options: StoreOptions,
         migrations: &[Migration],
-        on_migration_start: F,
+        on_event: F,
     ) -> Result<Self, StoreError>
     where
-        F: FnOnce(),
+        F: FnMut(MigrationEvent),
     {
         let mut connection = Connection::open(path).map_err(StoreError::from_rusqlite)?;
         configure(&connection, &options)?;
-        let schema_version =
-            migrations::run_with_start(&mut connection, migrations, on_migration_start)?;
+        let schema_version = migrations::run_with_events(&mut connection, migrations, on_event)?;
         Ok(Self {
             connection,
             schema_version,

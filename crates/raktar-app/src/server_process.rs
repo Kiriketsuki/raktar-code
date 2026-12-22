@@ -219,13 +219,16 @@ fn spawn_report_reader(stdout: ChildStdout) -> Result<Receiver<ServerStreamEvent
             let mut reader = BufReader::new(stdout);
             loop {
                 match read_server_report(&mut reader) {
-                    Ok(Some(ServerReport::Readiness(report))) => {
-                        if sender.send(ServerStreamEvent::Readiness(report)).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(Some(ServerReport::MigrationProgress(_report))) => {
-                        if sender.send(ServerStreamEvent::MigrationProgress).is_err() {
+                    Ok(Some(report)) => {
+                        let event = match report {
+                            ServerReport::Readiness(report) => ServerStreamEvent::Readiness(report),
+                            ServerReport::MigrationStart(_)
+                            | ServerReport::MigrationStep(_)
+                            | ServerReport::MigrationFinish(_) => {
+                                ServerStreamEvent::MigrationProgress
+                            }
+                        };
+                        if sender.send(event).is_err() {
                             break;
                         }
                     }

@@ -194,7 +194,15 @@ impl ServerProcess {
     }
 
     pub fn wait_for_readiness_line(&self, timeout: Duration) -> String {
+        self.wait_for_reports_until_readiness(timeout).1
+    }
+
+    pub fn wait_for_reports_until_readiness(
+        &self,
+        timeout: Duration,
+    ) -> (Vec<ServerReport>, String) {
         let deadline = Instant::now() + timeout;
+        let mut reports = Vec::new();
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(
@@ -206,8 +214,8 @@ impl ServerProcess {
                 .recv_timeout(remaining)
                 .expect("readiness report");
             match read_server_report(Cursor::new(line.as_bytes())) {
-                Ok(Some(ServerReport::Readiness(_))) => return line,
-                Ok(Some(ServerReport::MigrationProgress(_))) => {}
+                Ok(Some(ServerReport::Readiness(_))) => return (reports, line),
+                Ok(Some(report)) => reports.push(report),
                 Ok(None) => panic!("stdout ended before readiness"),
                 Err(error) => panic!("bad stdout report: {error:?}"),
             }

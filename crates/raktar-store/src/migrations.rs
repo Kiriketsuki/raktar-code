@@ -2,10 +2,25 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use crate::error::{ErrorKind, StoreError};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MigrationStep {
+    pub step_number: u32,
+    pub step_count: u32,
+    pub long_step: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MigrationEvent {
+    Started { new_database: bool },
+    Step(MigrationStep),
+    Finished,
+}
+
 pub(crate) struct Migration {
     pub(crate) version: i64,
     pub(crate) name: &'static str,
     pub(crate) sql: &'static str,
+    pub(crate) long_step: bool,
 }
 
 const INITIAL_SCHEMA_VERSION: i64 = 1;
@@ -39,26 +54,29 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: INITIAL_SCHEMA_VERSION,
         name: "initial schema",
         sql: INITIAL_SCHEMA,
+        long_step: false,
     },
     Migration {
         version: INDEXES_SCHEMA_VERSION,
         name: "event and command indexes",
         sql: EVENT_AND_COMMAND_INDEXES,
+        long_step: false,
     },
     Migration {
         version: ACTIONS_SCHEMA_VERSION,
         name: "follow-up actions",
         sql: ACTIONS_SCHEMA,
+        long_step: false,
     },
 ];
 
-pub(crate) fn run_with_start<F>(
+pub(crate) fn run_with_events<F>(
     connection: &mut Connection,
     migrations: &[Migration],
-    on_migration_start: F,
+    mut on_event: F,
 ) -> Result<i64, StoreError>
 where
-    F: FnOnce(),
+    F: FnMut(MigrationEvent),
 {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -75,13 +93,18 @@ where
             "database migration history is newer or divergent",
         ));
     }
-    if stored.len() < migrations.len()
-        && let Some(pending) = migrations.get(stored.len()..)
-    {
-        on_migration_start();
-        apply_pending(&transaction, pending)?;
+    let pending = migrations
+        .get(stored.len()..)
+        .filter(|pending| !pending.is_empty());
+    let new_database = stored.is_empty();
+    if let Some(pending) = pending {
+        on_event(MigrationEvent::Started { new_database });
+        apply_pending(&transaction, pending, &mut on_event)?;
     }
     transaction.commit().map_err(StoreError::from_rusqlite)?;
+    if migrations.len() > stored.len() {
+        on_event(MigrationEvent::Finished);
+    }
     Ok(migrations
         .last()
         .map_or(NO_MIGRATION_VERSION, |migration| migration.version))
@@ -109,8 +132,25 @@ fn history_matches(stored: &[i64], migrations: &[Migration]) -> bool {
             .all(|(stored_version, migration)| *stored_version == migration.version)
 }
 
-fn apply_pending(transaction: &Transaction<'_>, pending: &[Migration]) -> Result<(), StoreError> {
-    for migration in pending {
+fn apply_pending<F>(
+    transaction: &Transaction<'_>,
+    pending: &[Migration],
+    on_event: &mut F,
+) -> Result<(), StoreError>
+where
+    F: FnMut(MigrationEvent),
+{
+    let step_count = step_number(pending.len(), "migration step count is too large")?;
+    for (index, migration) in pending.iter().enumerate() {
+        let number = step_number(
+            index.saturating_add(1),
+            "migration step number is too large",
+        )?;
+        on_event(MigrationEvent::Step(MigrationStep {
+            step_number: number,
+            step_count,
+            long_step: migration.long_step,
+        }));
         transaction
             .execute_batch(migration.sql)
             .map_err(StoreError::from_rusqlite)?;
@@ -122,4 +162,8 @@ fn apply_pending(transaction: &Transaction<'_>, pending: &[Migration]) -> Result
             .map_err(StoreError::from_rusqlite)?;
     }
     Ok(())
+}
+
+fn step_number(value: usize, message: &'static str) -> Result<u32, StoreError> {
+    u32::try_from(value).map_err(|_| StoreError::new(ErrorKind::Io, message))
 }

@@ -28,6 +28,7 @@ use rusqlite::Connection;
 
 pub use actions::{ActionRecord, ActionStatus};
 pub use error::{ErrorKind, StoreError};
+pub use migrations::{MigrationEvent, MigrationStep};
 pub use types::{
     CommandRecord, CommandStatus, CommitRequest, CommitResult, EventFilter, NewEvent,
     ReadModelChange, ReadModelRow, StoreOptions, StoredEvent, TargetKind,
@@ -45,7 +46,6 @@ mod tests {
     use super::*;
     use crate::migrations;
     use rusqlite::Connection;
-    use std::cell::Cell;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -69,7 +69,7 @@ mod tests {
         let path = folder.join("state.db");
         {
             let mut raw = Connection::open(&path).expect("raw open");
-            migrations::run_with_start(&mut raw, &migrations::MIGRATIONS[..1], || {})
+            migrations::run_with_events(&mut raw, &migrations::MIGRATIONS[..1], |_| {})
                 .expect("old schema");
             raw.execute(
                 "INSERT INTO events (event_id, stream, stream_position, \"type\", occurred_at, payload, schema_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -101,27 +101,91 @@ mod tests {
     }
 
     #[test]
-    fn migration_start_hook_fires_only_for_pending_migrations() {
+    fn migration_events_report_pending_steps_and_finish() {
         let folder = temp_folder("hook");
         let path = folder.join("state.db");
-        let starts = Cell::new(0_u32);
+        let first_events = std::cell::RefCell::new(Vec::new());
         {
-            let store = Store::open_with_migration_start(&path, || {
-                starts.set(starts.get() + 1);
+            let store = Store::open_with_migration_events(&path, |event| {
+                first_events.borrow_mut().push(event);
             })
             .expect("first open");
             assert_eq!(store.schema_version(), 3);
         }
-        assert_eq!(starts.get(), 1);
-        let reopen_starts = Cell::new(0_u32);
+        assert_eq!(
+            *first_events.borrow(),
+            vec![
+                MigrationEvent::Started { new_database: true },
+                MigrationEvent::Step(MigrationStep {
+                    step_number: 1,
+                    step_count: 3,
+                    long_step: false,
+                }),
+                MigrationEvent::Step(MigrationStep {
+                    step_number: 2,
+                    step_count: 3,
+                    long_step: false,
+                }),
+                MigrationEvent::Step(MigrationStep {
+                    step_number: 3,
+                    step_count: 3,
+                    long_step: false,
+                }),
+                MigrationEvent::Finished,
+            ]
+        );
+        let reopen_events = std::cell::RefCell::new(Vec::new());
         {
-            let store = Store::open_with_migration_start(&path, || {
-                reopen_starts.set(reopen_starts.get() + 1);
+            let store = Store::open_with_migration_events(&path, |event| {
+                reopen_events.borrow_mut().push(event);
             })
             .expect("reopen");
             assert_eq!(store.schema_version(), 3);
         }
-        assert_eq!(reopen_starts.get(), 0);
+        assert!(reopen_events.borrow().is_empty());
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn migration_events_use_the_step_long_flag() {
+        let folder = temp_folder("long-step");
+        let path = folder.join("state.db");
+        let mut raw = Connection::open(&path).expect("raw open");
+        let custom = [
+            migrations::Migration {
+                version: 10,
+                name: "short step",
+                sql: "CREATE TABLE short_step (id INTEGER);",
+                long_step: false,
+            },
+            migrations::Migration {
+                version: 11,
+                name: "long step",
+                sql: "CREATE TABLE long_step (id INTEGER);",
+                long_step: true,
+            },
+        ];
+        let mut events = Vec::new();
+        let version = migrations::run_with_events(&mut raw, &custom, |event| events.push(event))
+            .expect("run custom migrations");
+        assert_eq!(version, 11);
+        assert_eq!(
+            events,
+            vec![
+                MigrationEvent::Started { new_database: true },
+                MigrationEvent::Step(MigrationStep {
+                    step_number: 1,
+                    step_count: 2,
+                    long_step: false,
+                }),
+                MigrationEvent::Step(MigrationStep {
+                    step_number: 2,
+                    step_count: 2,
+                    long_step: true,
+                }),
+                MigrationEvent::Finished,
+            ]
+        );
         let _ = fs::remove_dir_all(&folder);
     }
 }

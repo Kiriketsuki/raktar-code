@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use raktar_store::{ErrorKind as StoreErrorKind, Store, StoreError};
@@ -11,9 +12,9 @@ use crate::state_home;
 
 use super::failures::fail_startup;
 use super::listener::cleanup_owner_record;
-use super::reports::write_migration_progress;
+use super::reports::{LastMigrationReport, MigrationReporter, write_migration_repeat};
 
-const MIGRATION_PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
+const MIGRATION_REPORT_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(super) async fn open_state(
     home_path: &Path,
@@ -76,15 +77,13 @@ async fn open_store_with_progress(
     if !emit_reports {
         return Store::open(db_path).map_err(|error| store_open_failure(identity, &error));
     }
-    let (started_sender, mut started_receiver) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let last: Arc<Mutex<Option<LastMigrationReport>>> = Arc::new(Mutex::new(None));
+    let reporter = MigrationReporter::new(identity.to_string(), Arc::clone(&last));
     let task = tokio::task::spawn_blocking(move || {
-        Store::open_with_migration_start(db_path, move || {
-            if started_sender.send(()).is_err() {
-                // The startup task stopped listening after a database failure.
-            }
-        })
+        let mut reporter = reporter;
+        Store::open_with_migration_events(db_path, move |event| reporter.record(event))
     });
-    match await_migrations_with_progress(task, &mut started_receiver, identity).await {
+    match await_migrations_with_progress(task, last, identity).await {
         Ok(Ok(store)) => Ok(store),
         Ok(Err(error)) => Err(store_open_failure(identity, &error)),
         Err(_) => Err(fail_startup(
@@ -97,37 +96,21 @@ async fn open_store_with_progress(
 
 async fn await_migrations_with_progress(
     mut task: tokio::task::JoinHandle<Result<Store, StoreError>>,
-    started: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+    last: Arc<Mutex<Option<LastMigrationReport>>>,
     identity: &str,
 ) -> Result<Result<Store, StoreError>, tokio::task::JoinError> {
-    let mut started_seen = false;
-    let mut interval: Option<tokio::time::Interval> = None;
+    let mut interval = tokio::time::interval_at(
+        tokio::time::Instant::now() + MIGRATION_REPORT_INTERVAL,
+        MIGRATION_REPORT_INTERVAL,
+    );
+    let mut repeat_enabled = true;
     loop {
-        if let Some(progress_interval) = interval.as_mut() {
-            tokio::select! {
-                result = &mut task => return result,
-                _ = progress_interval.tick() => {
-                    if !write_migration_progress(identity) {
-                        interval = None;
-                    }
-                }
+        tokio::select! {
+            biased;
+            result = &mut task => return result,
+            _ = interval.tick(), if repeat_enabled => {
+                repeat_enabled = write_migration_repeat(identity, &last);
             }
-        } else if !started_seen {
-            tokio::select! {
-                biased;
-                signal = started.recv() => {
-                    started_seen = true;
-                    if signal.is_some() && write_migration_progress(identity) {
-                        interval = Some(tokio::time::interval_at(
-                            tokio::time::Instant::now() + MIGRATION_PROGRESS_INTERVAL,
-                            MIGRATION_PROGRESS_INTERVAL,
-                        ));
-                    }
-                }
-                result = &mut task => return result,
-            }
-        } else {
-            return (&mut task).await;
         }
     }
 }

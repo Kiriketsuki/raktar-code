@@ -5,8 +5,8 @@ use raktar_wire::{ErrorPayload, ErrorTag};
 use super::super::frames::CATALOG_STREAM;
 use super::super::window::WindowPush;
 use super::catalog::{
-    catalog_change_envelope, catalog_snapshot_frame, cursor_only_update_envelope, is_catalog_event,
-    latest_sequence,
+    catalog_change_envelope, catalog_marker_frame, catalog_snapshot_frame,
+    cursor_only_update_envelope, is_catalog_event, latest_sequence,
 };
 use super::{
     CatalogSubscription, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ, ERROR_UPDATE_ENCODE,
@@ -143,14 +143,25 @@ fn resync_subscription(mut subscription: CatalogSubscription, cursor: u64) -> Li
     let Some(frame) = catalog_snapshot_frame(&subscription.id, cursor) else {
         return fail_live_subscription(subscription, ERROR_UPDATE_ENCODE);
     };
-    subscription.window.clear();
-    match subscription.window.push(frame) {
-        WindowPush::Queued | WindowPush::StaleRow => {
-            subscription.cursor = cursor;
-            LiveStep::Sent(subscription)
+    let marker = if subscription.wait_for_marker {
+        match catalog_marker_frame(&subscription.id, None) {
+            Some(frame) => Some(frame),
+            None => return fail_live_subscription(subscription, ERROR_UPDATE_ENCODE),
         }
-        WindowPush::Overflow => fail_live_subscription(subscription, ERROR_OUTPUT_WINDOW_FULL),
+    } else {
+        None
+    };
+    subscription.window.clear();
+    for frame in std::iter::once(frame).chain(marker) {
+        match subscription.window.push(frame) {
+            WindowPush::Queued | WindowPush::StaleRow => {}
+            WindowPush::Overflow => {
+                return fail_live_subscription(subscription, ERROR_OUTPUT_WINDOW_FULL);
+            }
+        }
     }
+    subscription.cursor = cursor;
+    LiveStep::Sent(subscription)
 }
 
 pub(super) fn internal_error(message: &'static str) -> ErrorPayload {

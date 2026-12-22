@@ -1,7 +1,7 @@
 //! Socket frame constants and raktar-wire envelope helpers.
 
 use axum::extract::ws::Message;
-use raktar_wire::{Envelope, EnvelopeKind, ErrorPayload, WireFailure, encode_socket};
+use raktar_wire::{Envelope, EnvelopeKind, ErrorPayload, Marker, WireFailure, encode_socket};
 use serde::Serialize;
 
 pub(super) const CATALOG_STREAM: &str = "catalog";
@@ -27,6 +27,23 @@ pub(super) fn record_frame<T: Serialize>(
 ) -> Option<Envelope> {
     let value = serde_json::to_value(record).ok()?;
     Envelope::new(kind, id, name, value).ok()
+}
+
+pub(super) fn marker_cursor(name: &str, after_replay: bool, cursor: u64) -> Option<u64> {
+    if name == CATALOG_STREAM && after_replay {
+        Some(cursor)
+    } else {
+        None
+    }
+}
+
+pub(super) fn marker_frame(id: &str, name: &str, cursor: Option<u64>) -> Option<Envelope> {
+    record_frame(
+        EnvelopeKind::Marker,
+        Some(id.to_string()),
+        name,
+        &Marker { cursor },
+    )
 }
 
 pub(super) fn encode_message(envelope: &Envelope) -> Result<Message, WireFailure> {

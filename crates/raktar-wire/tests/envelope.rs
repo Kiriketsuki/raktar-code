@@ -14,6 +14,7 @@ fn envelope_round_trips_each_kind() {
         (EnvelopeKind::Unsubscribe, "unsubscribe"),
         (EnvelopeKind::Snapshot, "snapshot"),
         (EnvelopeKind::Update, "update"),
+        (EnvelopeKind::Marker, "marker"),
     ];
     for (kind, expected) in kinds {
         let envelope = Envelope::new(kind, Some("id-1".into()), "catalog", json!({"cursor": 3}))

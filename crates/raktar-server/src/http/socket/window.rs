@@ -203,6 +203,16 @@ mod tests {
         .expect("update frame")
     }
 
+    fn marker_frame(id: &str) -> Envelope {
+        Envelope::new(
+            EnvelopeKind::Marker,
+            Some(id.to_string()),
+            "catalog",
+            json!({}),
+        )
+        .expect("marker frame")
+    }
+
     fn thread_row_frame(cursor: u64, row_id: &str, padding: usize) -> Envelope {
         let change = json!({
             "type": THREAD_ROW_TYPE,
@@ -278,5 +288,41 @@ mod tests {
         assert_eq!(window.byte_len(), bytes_before);
         let frame = window.pop_front().expect("waiting row");
         assert_eq!(frame.payload["cursor"], 5);
+    }
+
+    #[test]
+    fn a23_b7_marker_is_not_dropped_by_catalog_row_replacement() {
+        let mut window = OutputWindow::new();
+        window.push(thread_row_frame(1, THREAD_ROW_ID, 0));
+        window.push(marker_frame(SUBSCRIPTION_ID));
+        assert!(queued(
+            &mut window,
+            thread_row_frame(3, THREAD_ROW_ID, BIG_ROW_PADDING)
+        ));
+        assert_eq!(window.item_count(), 2);
+        let frames: Vec<_> = std::iter::from_fn(|| window.pop_front()).collect();
+        assert_eq!(frames[0].kind, EnvelopeKind::Marker);
+        assert_eq!(frames[1].payload["cursor"], 3);
+    }
+
+    #[test]
+    fn a23_b7_marker_fits_when_window_has_room_and_overflows_when_full() {
+        let limit = u64::try_from(SUBSCRIPTION_WINDOW_MAX_ITEMS).expect("limit");
+        let mut room = OutputWindow::new();
+        for cursor in 0..limit - 1 {
+            assert!(queued(&mut room, update_frame(SUBSCRIPTION_ID, cursor)));
+        }
+        assert!(queued(&mut room, marker_frame(SUBSCRIPTION_ID)));
+        assert_eq!(room.item_count(), SUBSCRIPTION_WINDOW_MAX_ITEMS);
+
+        let mut full = OutputWindow::new();
+        for cursor in 0..limit {
+            assert!(queued(&mut full, update_frame(SUBSCRIPTION_ID, cursor)));
+        }
+        assert!(matches!(
+            full.push(marker_frame(SUBSCRIPTION_ID)),
+            WindowPush::Overflow
+        ));
+        assert_eq!(full.item_count(), SUBSCRIPTION_WINDOW_MAX_ITEMS);
     }
 }

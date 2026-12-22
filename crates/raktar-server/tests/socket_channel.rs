@@ -26,7 +26,9 @@ const BASE_SECONDS: i64 = 1_798_761_600;
 /// One row frame is about 16 KiB, so the 8 MiB window holds about 508 rows.
 const LARGE_ROW_BYTES: usize = 16 * 1024;
 const FIRST_BATCH_ROWS: usize = 440;
-const SECOND_BATCH_ROWS: usize = 160;
+/// The second batch is over the broadcast capacity, so the stream task
+/// fills it from the store in one pass before the client reads any frame.
+const SECOND_BATCH_ROWS: usize = 450;
 const TOTAL_ROWS: usize = FIRST_BATCH_ROWS + SECOND_BATCH_ROWS;
 const TEXT_OPCODE: u8 = 0x1;
 

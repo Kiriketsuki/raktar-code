@@ -67,7 +67,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B4. Clients ignore unknown fields.
 - B5. HTTP bodies are at most 1 MiB and socket frames at most 8 MiB. Oversize gets tag `payload-too-large`, HTTP 413 or a closed socket. The close follows B3.
 - B6. Malformed JSON gets tag `invalid-request`. A malformed socket frame closes the socket. The close follows B3.
-- B7. Each subscription has its own output window of at most 1,000 waiting items and 8 MiB of serialized item bytes. The limits cover one subscription, not the whole socket. An item counts from when the server queues it for that subscription until the socket takes its frame. The baseline counts an item until the client has taken it. This protocol has no such reply, so the end point is a build choice of Raktar Code. An item that would put waiting items above 1,000 or waiting bytes above 8 MiB fails that subscription with a resumable error. The item that would overflow is not sent. A newer catalog row for the same project or thread replaces an older waiting row for it. The older row stops counting, and an older row never replaces a newer one. The socket stays open and other subscriptions continue.
+- B7. Each subscription has its own output window of at most 1,000 waiting items and 8 MiB of serialized item bytes. The window counts live updates only. The snapshot, the replay and the marker do not count in it. B183 to B187 state the rules for them. The limits cover one subscription. B171 to B177 limit the sum for the whole socket and state the error. An item counts from when the server queues it for that subscription until the socket takes its frame. The baseline counts an item until the client has taken it. This protocol has no such reply, so the end point is a build choice of Raktar Code. An item that would put waiting items above 1,000 or waiting bytes above 8 MiB fails that subscription with a resumable error. The item that would overflow is not sent. A newer catalog row for the same project or thread replaces an older waiting row for it. The older row stops counting, and an older row never replaces a newer one. The socket stays open and other subscriptions continue.
 - B8. Commands and reads use HTTP. Subscriptions, snapshots and updates use the WebSocket channel.
 - B9. A state-changing command is HTTP POST `/v1/commands` with kind `command`. Its envelope `id` is its command id.
 - B10. A command gets one reply or error with the same `id` and `name`. A reply carries the cursor after commit.
@@ -114,7 +114,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 2: Network mode and calls without a valid session
 
 - B38. In Network mode the server accepts calls from any client that can reach a network address of the environment. Area 01 owns the bind host.
-- B39. Call rights and scope rights do not depend on the caller address.
+- B39. Call rights and scope rights do not depend on the caller address. The tool endpoint has its own rule for the address in `22-tool-gateway-and-secrets.md` B132.
 - B40. Environment card request, Session start, Remote session start, Session renewal and Own session read need no valid session.
 - B41. Every other call without a valid session gets HTTP 401 `unauthenticated`.
 
@@ -232,7 +232,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B139. A client asks for a marker with `wait_for_marker` true in the subscribe payload.
 - B140. The server sends no marker without that request.
 - B141. Only the `catalog` and `thread` streams send a marker. The `access` stream sends no marker. The environment profile stream named `environment` sends no marker.
-- B142. After the snapshot, the replay or both, and before live updates, the server sends a `marker` frame.
+- B142. After the snapshot or the replay, and before live updates, the server sends a `marker` frame.
 - B143. A catalog marker after a replay carries `cursor` equal to the verified end sequence.
 - B144. A catalog marker after a snapshot carries no `cursor`.
 - B145. A thread marker carries no `cursor`.
@@ -267,6 +267,36 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B168. The server answers each ping at once with a pong.
 - B169. The server sends a frame on its own when it has written nothing for 20 seconds.
 - B170. The form of a ping and a pong is a build choice of Raktar Code. Raktar Code uses the ping and pong frames of the WebSocket protocol. The standard is RFC 6455 at https://www.rfc-editor.org/rfc/rfc6455. A ping frame and a pong frame each count as a frame. A ping frame and a pong frame carry no envelope. The baseline uses small messages of its own socket protocol in their place.
+
+### Slice 2: Limit of the waiting data of one socket
+
+- B171. The frames that wait on one socket hold at most 64 MiB together. This is 67,108,864 bytes. The sum counts the snapshot, the replay and the live updates of each subscription. A frame counts from when the server queues it until the socket takes it. This is a rule of Raktar Code, not baseline behaviour. The baseline has no limit for this sum.
+- B172. The limits of B7 and B184 hold for each subscription at the same time, and the server checks them first. One subscription holds at most 8 MiB for its snapshot or its replay, and 8 MiB of live updates. So a socket with four subscriptions or fewer never goes above the limit of B171.
+- B173. A frame that would put the sum above 64 MiB ends its own subscription. The server does not send this frame. No other subscription ends.
+- B174. When a subscription ends under B7 or B173, the server drops its waiting frames. They no longer count. The client loses nothing, because it goes on from the last item that it got. This is a build choice of Raktar Code.
+- B175. The subscription ends with an error frame of tag `internal-error`, and `retryable` is true. Its `details.reason` is `window-full` under B7 and `socket-window-full` under B173.
+- B176. An error frame, a marker, a ping and a pong count neither for B7 nor for B171. So an error frame always goes out.
+- B177. The socket and all other subscriptions stay open. The client subscribes again and resumes from its cursor under B33. On a stream with no cursor it gets a fresh snapshot.
+
+### Slice 2: Limit of the open sockets of one session
+
+- B178. One session has at most 32 open sockets. This holds for the local desktop session and for a remote session. This is a rule of Raktar Code, not baseline behaviour. The baseline has no such limit. The app opens one socket for each connection, so a person does not reach the limit in normal use.
+- B179. The server checks this limit at the socket open, after the checks of the pass, the session and the proof token. A socket open above the limit gets HTTP 409 `conflict` with `details.reason` of `too-many-sockets`. The reply comes before the upgrade, so no socket opens.
+- B180. The other sockets of the session stay open. The pass stays valid until its own end. A remote session needs a fresh proof token for the next try, because the refused open used up the proof.
+- B181. A socket holds its place from the accepted open until it ends. The place becomes free at the moment when the server closes the socket or notices the end of its connection. A client can then open a new socket at once.
+- B182. A client that disappears without a close holds its place until the network of the server machine reports the end. This can take some minutes.
+
+### Slice 1 clarification: First frames of a subscription
+
+- B183. The first frames of a subscription are its snapshot or its replay, never both, and then the marker under B139 to B142. The server sends them all before the first live update of this subscription.
+- B184. A snapshot is one frame under B5. A replay keeps the bound of B35. So the snapshot or the replay of one subscription holds at most 8 MiB. A replay of 1,000 events with its marker always fits.
+- B185. The server can commit a live update while first frames still wait. The client gets this update after the last first frame, one time, in cursor order and with no gap. On a stream with no cursor the order is the order of the changes.
+- B186. Under B7 a newer row can replace an older waiting live row. This is no gap. The replacement holds for live updates only, so a live update never replaces a row of the first frames.
+- B187. The updates of B185 count in the window of B7. When they do not fit, the subscription ends under B7 and B175. The client subscribes again. It then gets a replay or a fresh snapshot under B33 and B35.
+
+### Slice 1 clarification: Lag inside the server
+
+- B188. On the catalog stream and the thread update channel, a client gets each update in cursor order and with no gap. Otherwise the subscription ends with the error of B175. A snapshot in the middle of a subscription never comes from a lag inside the server. The way in which the server fills a lag is a build choice. For example, it reads the lost events from the event log, from the cursor of the subscription on. It sends them as live updates, and B187 holds for them.
 
 ## States and transitions
 
@@ -345,7 +375,7 @@ Raktar Code names every envelope, stream and error field. Domain areas name comm
 - Environment card request: client to server, HTTP GET `/v1/environment/card`. Reply is status 200 with a reply envelope, early 503 with `Retry-After: 1` or an error envelope.
 - Session start: client to server, HTTP POST `/v1/session/start` with kind `command` and `startup_token`. Reply carries `session_token`, `scopes` and `expires_at`, or an error.
 - Connection pass: client to server, HTTP POST `/v1/session/pass` with `Authorization: Bearer`. Reply carries `pass` and `expires_at`, or an error.
-- Socket open: client to server, WebSocket upgrade `/v1/socket` with the `pass` query parameter. Server binds the socket or returns 401 with an error.
+- Socket open: client to server, WebSocket upgrade `/v1/socket` with the `pass` query parameter. Server binds the socket, or it returns 401 or 409 with an error.
 - Command: client to server, HTTP POST `/v1/commands` with kind `command`, command id in `id` and operation in `name`. Reply carries the same id and name and a `cursor`, or an error.
 - History page: client to server, HTTP GET `/v1/threads/{thread_id}/history` with `cursor`. Reply carries `items`, `next_cursor` and `has_older_items`.
 - Subscribe: client to server, socket kind `subscribe`, subscription id in `id` and `catalog`, `thread`, `access` or `environment` in `name`. Payload has optional `cursor`, `thread_id`, `stream_text` and `wait_for_marker`. Reply is a snapshot, update, marker or error frame.
@@ -395,7 +425,7 @@ Edges:
 - E13. A subscription or history page for an unknown thread gets `not-found` with `details.reason` of `unknown-thread`.
 - E14. An invalid older page token gets `invalid-request` with `details.reason` of `invalid-cursor`.
 - E15. The client skips an unknown thread event or activity item type and advances its cursor. Later updates still apply.
-- E16. A slow subscription stalls or fails with a resumable error at the B7 overflow point. Other subscriptions on the socket continue. The socket stays open.
+- E16. A slow subscription stalls or fails with a resumable error at the B7 overflow point. Other subscriptions on the socket continue. The socket stays open. B174 to B177 state the error and what stays open.
 - E17. An empty environment catalog snapshot has empty lists and cursor 0.
 - E18. An idle disconnect keeps the session. Reconnect belongs to area 14.
 - E19. A pass request above the session limit gets `conflict` with `details.reason` of `too-many-passes`. The server issues no pass.
@@ -408,6 +438,8 @@ Edges:
 - E26. Revoke other access sessions races a remote session start. The start creates no session and gets 401 `unauthenticated`, `revoked-access`. The code is spent.
 - E27. A remote socket open with a bad or missing proof gets 401 `unauthenticated` under E21 and opens no socket.
 - E28. A well-formed socket frame has a kind that the socket does not take, such as `command` or `reply`. The server sends an `error` frame with tag `invalid-request`, the same `id` and `name`, and keeps the socket open. Other subscriptions continue. This is a build choice of Raktar Code, not baseline behaviour.
+- E29. A frame would put the waiting frames of one socket above 64 MiB. The subscription of this frame ends with `internal-error` and `details.reason` of `socket-window-full`. The socket and the other subscriptions stay open.
+- E30. A session with 32 open sockets opens another one. The open gets HTTP 409 `conflict` with `details.reason` of `too-many-sockets` and no upgrade. The 32 sockets stay open.
 
 ## Acceptance criteria
 
@@ -444,6 +476,12 @@ Edges:
 - A31. (B168) Send a ping on an open socket. Check the server answers at once with a pong.
 - A32. (B169) Write nothing on an open socket for 20 seconds. Check the server sends a frame on its own. Write a frame before 20 seconds and check the server waits.
 - A33. (B170) Use the wire form in the section. Check ping and pong are RFC 6455 control frames that carry no envelope. Check both count as a frame for B3.
+- A34. (B171, B172, B173, B174, B175, B176, B177, E29) Open nine subscriptions on one socket and read their first frames. Then stop reading. Fill eight windows with exactly 8 MiB of live updates each. Check that no subscription ends at a sum of exactly 64 MiB. Queue one more live update on the ninth subscription. Check that only this subscription ends, with tag `internal-error` and reason `socket-window-full`. Open one more subscription. Check that its snapshot does not fit and that this subscription ends with the same reason. Let the client read again. Check that the other eight deliver all their items and that the ninth resumes with no gap. Fill one window alone above its limit and check the reason `window-full`.
+- A35. (B178, B179, B180, B181, B182, E30) Open 32 sockets for one session. Check that the 33rd open gets HTTP 409 `conflict` with reason `too-many-sockets` and no upgrade. Check that the 32 sockets stay open and that a second session can open a socket. Close one socket and open a new one at once with the same pass. For a remote session, try one more open at 32 sockets and keep its proof token. Close one socket. Send the same proof token again and check the refusal. Check that a fresh proof token opens a socket with the same pass. Cut the network of a client with no close. Check that its place becomes free when the server notices the end.
+- A36. (B183, B184) Resume the catalog with a gap of exactly 1,000 events and ask for a marker. Use a client that reads nothing at first. Check that the subscription stays open. Let the client read. Check that the replay arrives, and then the marker with the end cursor of the gap.
+- A37. (B185, B186) Resume the catalog with a gap of exactly 1,000 events, with a client that reads nothing at first. Commit two updates of a thread that has an older row in the replay. Check that the subscription stays open. Let the client read. Check the older row in the replay, then the marker, and then the newest row one time. Check that the cursor never goes back.
+- A38. (B187) Hold the first frames of a catalog subscription and commit updates of 1,001 different threads. Check that the subscription ends with tag `internal-error` and reason `window-full`. Check that the socket and the other subscriptions stay open. Let the client subscribe again with its last cursor. Check that it gets a fresh snapshot, because the gap is over the bound of B35. Do the same on the thread update channel with 1,001 events that replace no other one.
+- A39. (B188) Use a test feed that drops events when the sending task falls behind. Do this for the catalog and for a thread. Check that the client gets each update in cursor order, with no gap, no copy and no snapshot. Repeat it with more lost events than the window takes. Check the reason `window-full`.
 
 ## Open questions
 

@@ -82,19 +82,26 @@ It adds these local terms:
 - B6. Version `2026-07-28` is stateless. It uses no `Mcp-Session-Id` header. A request carries the `MCP-Protocol-Version` and `Mcp-Method` headers. A request with a name or URI target also carries the `Mcp-Name` header. The `params._meta` object carries `io.modelcontextprotocol/protocolVersion`, `io.modelcontextprotocol/clientCapabilities` and `io.modelcontextprotocol/clientInfo`. A `server/discover` call lists both supported versions.
 - B7. A protocol session has no idle time limit. It ends on DELETE and on a server restart. When the server holds 10,000 sessions and a new one starts, it drops the session with the oldest last use. It never drops a session with a request in work, so the count can pass 10,000 for a time.
 - B8. Ending a protocol session does not revoke the session tool credential. The credential follows its own life in this spec.
-- B9. The server serves the endpoint on the bind host of the listener in Loopback mode and in Network mode. Area 01 owns the bind host. In Network mode a caller on another machine can reach the path.
+- B9. The server serves the endpoint on the bind host of the listener in Loopback mode and in Network mode. Area 01 owns the bind host. In Network mode a caller on another machine can reach the path, and B134 refuses its request.
 - B10. A request with an `Origin` header gets HTTP 403 with an empty body. The server checks this before the credential.
 - B11. A JSON-RPC notification gets HTTP 202 with an empty body. It needs no tool result.
 
 ### Access to the tool endpoint
 
 - B12. In this slice only a session tool credential of this environment opens the endpoint. It travels as a Bearer credential in the `Authorization` header. The scheme name ignores letter case. The secret value counts letter case.
-- B13. A call with no `Authorization` header, with a scheme other than Bearer, or with an empty Bearer value gets HTTP 401. The body is JSON with `error` and `message`. The `error` value is `invalid-tool-credential`. The `message` is safe text that asks for a valid session tool credential. The headers include `Content-Type: application/json`, `Cache-Control: no-store` and `WWW-Authenticate: Bearer`.
+- B13. A call with no `Authorization` header, with a scheme other than Bearer, or with an empty Bearer value gets HTTP 401. The body is JSON with `error` and `message`. The `error` value is `invalid-tool-credential`. The `message` is safe text that asks for a valid session tool credential. The headers include `Content-Type: application/json`, `Cache-Control: no-store` and `WWW-Authenticate: Bearer`. The checks of B134 and B136 come before this one.
 - B14. A call with an unknown, wrong, expired or revoked secret gets the same HTTP 401, body and headers. The `WWW-Authenticate` header is `Bearer error="invalid_token"` in that case.
 - B15. A 401 reply, its headers and its body never carry the presented secret or a stored secret. The server writes no distinction between unknown, wrong, expired and revoked in the reply.
 - B16. The token of an access session of `02-wire-protocol.md` does not open the endpoint. A local desktop session token and a remote session token get the 401 reply under B13 or B14.
 - B17. A session tool credential does not open any call of `02-wire-protocol.md`. The wire protocol refuses it as a bad access session token under `02-wire-protocol.md`.
 - B18. The endpoint accepts no other credential type in this slice. Other credential types wait for a later part of this area.
+- B132. The endpoint accepts a session tool credential only on a connection from a loopback address. This is a rule of Raktar Code, not baseline behaviour. The baseline accepts the credential from every address that reaches the listener.
+- B133. `05-provider-engine.md` B53 to B55 give each agent a loopback address in the entry, also in Network mode. So no agent of this slice loses its tools.
+- B134. The server checks the address after the check of B10 and before the credential. A request from another address gets the HTTP 401 reply of B14, with or without a credential. A network address of the server machine itself is no loopback address.
+- B135. The server reads the source address on the connection itself. A header such as `Forwarded` or `X-Forwarded-For` never makes a request count as a local one.
+- B136. A request with a `Forwarded` or an `X-Forwarded-For` header came through a proxy. It gets the HTTP 401 reply of B14, also on a connection from a loopback address. This is a rule of Raktar Code, not baseline behaviour.
+- B137. A plain port forward on the server machine sends no such header. The server cannot see it, so it treats such a request as a local one.
+- B138. A request that fails under B134 or B136 runs no tool and renews no credential. The server writes the warning of B128 for it.
 
 ### Session tool credential
 
@@ -131,10 +138,12 @@ It adds these local terms:
 - B43. `begin_thread` with a work style wider than the permission limit fails with label `work-style-above-limit` and creates nothing.
 - B44. `write_to_thread` and `halt_thread` act on a target thread only when its permission mode and work style are equal to or narrower than the permission limit.
 - B45. `write_to_thread` or `halt_thread` to a wider target fails with label `permission-above-limit` or `work-style-above-limit`. The server creates no approval request.
-- B46. The server checks the limit of `write_to_thread` and `halt_thread` before the command and again at commit under the thread lock. A person may raise target modes between the checks. The server then refuses at commit with the label of B45 and changes nothing.
-- B47. The refusal message names the target thread, its modes and the permission limit of the tool caller. A refusal at commit names the new modes of the target thread. The message states that they are above the permission limit of the tool caller. A `begin_thread` refusal names the requested mode or work style and the permission limit.
-- B48. A refusal under B42, B43, B45 or B46 stores no rejected command id. A later try checks the limit again.
+- B46. The server checks the limit of `write_to_thread` and `halt_thread` before the command and again at commit under the thread lock. A person may raise target modes between the checks. The server then refuses at commit with the label of B45 and changes nothing. The second check also uses the permission limit at commit, as `04-orchestration-core.md` B111 says.
+- B47. The refusal message names the target thread, its modes and the permission limit of the tool caller. A refusal at commit names the modes of the target thread and the permission limit at commit. The message states that they are above the permission limit of the tool caller. A `begin_thread` refusal names the mode or the work style of the new thread and the permission limit.
+- B48. A refusal under B42, B43, B45, B46 or B140 stores no rejected command id. A later try checks the limit again.
 - B49. `show_projects`, `show_project`, `show_models`, `show_threads`, `show_thread` and `wait_on_thread` do not check the permission limit. They reach threads of another project and threads with wider modes.
+- B139. The server checks the permission limit of `begin_thread` before the command and again at commit. The second check uses the modes that the thread of the tool caller has at commit. `04-orchestration-core.md` B107 to B110 own this rule. This is a rule of Raktar Code, not baseline behaviour. For a new thread, the baseline checks this limit one time, before the command.
+- B140. When the second check of B139 fails, the call fails with the label of B42 or B43 and creates nothing.
 
 ### Tool project results
 
@@ -240,7 +249,7 @@ It adds these local terms:
 
 ### Logs of a call
 
-- B128. The server writes a warning when it rejects a credential. The warning holds the reason category only. It holds no header value, no token and no secret.
+- B128. The server writes a warning when it refuses a request under B13, B14, B134 or B136. The warning holds the reason category only. It holds no header value, no token and no secret.
 - B129. The server records a trace span for each tool call with the tool name and the protocol method `tools/call`. It records no tool arguments and no tool result in the span. It writes no access log line for a successful call. Area 05 owns the activity item of a call.
 - B130. A failed stop command writes a warning with the thread id and the internal cause. The caller gets only the safe failure text.
 - B131. No log line of the tool endpoint carries the secret value of a session tool credential, a tool argument, tool text or a secret value. Area 05 owns the removal of the exact credential value from the error output of an agent.
@@ -320,7 +329,7 @@ Each tool has one display label and the same tool endpoint icon for its timeline
 |:---|:---|:---|:---|:---|:---|:---|:---|
 | `show_projects` | List projects | `read` | List projects | true | false | false | true |
 | `show_project` | Read one project | `read` | Read project | true | false | false | true |
-| `show_models` | List providers, models and modes | `read` | List providers and models | true | false | true | true |
+| `show_models` | List providers and models | `read` | List providers and models | true | false | true | true |
 | `show_threads` | List threads | `read` | List threads | true | false | true | true |
 | `show_thread` | Read one thread timeline | `read` | Read thread | false | false | true | true |
 | `begin_thread` | Create a thread | `change` | Create thread | false | true | false | true |
@@ -568,13 +577,13 @@ Internal exchanges:
 
 ## Errors and edge cases
 
-- E1. A call has no `Authorization` header, a non-Bearer scheme or an empty Bearer value. It gets the HTTP 401 reply of B13. No tool runs.
+- E1. A call that passes B134 and B136 has no `Authorization` header, a non-Bearer scheme or an empty Bearer value. It gets the HTTP 401 reply of B13. No tool runs.
 - E2. A call has an unknown, wrong, expired or revoked secret. It gets the HTTP 401 reply of B14 with `WWW-Authenticate: Bearer error="invalid_token"`. No tool runs.
-- E3. A call carries the token of a local desktop session or a remote session. It gets the HTTP 401 reply of B14. No tool runs.
+- E3. A call that passes B134 and B136 carries the token of a local desktop session or a remote session. As a Bearer credential it gets the HTTP 401 reply of B14. With another scheme it gets the reply of B13. No tool runs.
 - E4. A wire protocol call of area 02 carries a session tool credential. Area 02 refuses it as a bad access session token. No wire call runs.
 - E5. A request carries an `Origin` header. It gets HTTP 403 with an empty body before the credential check.
 - E6. A request matches a case of the Protocol rejections table. It gets the HTTP status and JSON-RPC code of that row. No tool runs.
-- E7. A second machine reaches the endpoint in Network mode without a session tool credential. It gets the HTTP 401 reply of B13. The server issues no credential to another machine in this slice.
+- E7. A request from another machine reaches the endpoint in Network mode. It gets the HTTP 401 reply of B14, with or without a session tool credential. No tool runs. The server issues no credential to another machine in this slice.
 - E8. A call uses a protocol session id that falls in the unknown or ended session row of the Protocol rejections table. The client starts a new session with `initialize`.
 - E9. A caller ends a protocol session with DELETE. The credential stays live under B8.
 - E10. A credential has no renewing use for 24 hours. Its next request gets the HTTP 401 reply of B14. It stays expired. The next turn of its thread gets a new credential under `05-provider-engine.md`.
@@ -618,6 +627,9 @@ Internal exchanges:
 - E48. `show_models` search matches no model of a provider. That provider has an empty `models` list and no `not_shown`.
 - E49. More than two calls of `show_threads` or `show_thread` arrive at once. Two run and the rest wait their turn.
 - E50. A caller requests a tool that is closed to a thread caller or waits for a later part. It gets the protocol failure of E12.
+- E51. An agent calls the endpoint at a network address of the server machine and not at the address of its entry. The connection does not come from a loopback address. The agent gets the HTTP 401 reply of B14. It works again with the address of its entry.
+- E52. A proxy on the server machine stands between an agent and the endpoint, and it adds a `Forwarded` or an `X-Forwarded-For` header. The agent gets the HTTP 401 reply of B14. It works again when its calls to loopback addresses do not go through the proxy.
+- E53. A person makes the modes of the thread of the tool caller narrower between the two checks of B139. The call fails at commit with the label of B42 or B43 and creates nothing. The server stores no rejection, so a later try checks again.
 
 ## Acceptance criteria
 
@@ -644,6 +656,8 @@ Internal exchanges:
 - A21. (B116, B117, B118, B119, B120, B121, B122, B123, B124, E13) Check failure forms, schema errors, unknown tool, labels, messages and unexpected endpoint fault.
 - A22. (B125, B126, B127, E14, E49, E50) Check history concurrency, reply bytes, wait limits, repeat id, queued history calls and closed tools.
 - A23. (B128, B129, B130, B131) Check credential warning, trace span, stop failure warning and no secret in logs.
+- A24. (B132, B133, B134, B135, B136, B137, B138, E7, E51, E52) In Network mode, call the endpoint from a loopback address. Also call it from a network address of the server machine and from another machine. Use a good credential and no credential each time. Send a `Forwarded` and an `X-Forwarded-For` header from a loopback address with a good credential. Check the reply, the log warning and that no tool runs. Check that a refused request does not start the idle time of the credential again. Send a request through a plain port forward on the server machine and check that the endpoint accepts it. Run an agent in both modes and check that its tools work.
+- A25. (B139, B140, E53) Make the modes of the thread of the tool caller narrower between the two checks of `begin_thread`. Check the labels `permission-above-limit` and `work-style-above-limit`, also for an inherited mode. Check that no thread exists after the refusal and that a later try works with the new limit.
 
 ## Open questions
 

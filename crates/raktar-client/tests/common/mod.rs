@@ -1,0 +1,258 @@
+//! Shared scripted server and real server helpers for client integration tests.
+#![allow(dead_code)]
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use raktar_client::{
+    ConnectionClient, ConnectionConfig, ConnectionState, ConnectionUpdate, KeepAliveTiming,
+};
+use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
+use raktar_wire::{
+    Envelope, EnvelopeKind, StartupToken, decode_http, decode_socket, encode_http, encode_socket,
+};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
+
+pub const HOST: &str = "127.0.0.1";
+pub const WAIT: Duration = Duration::from_secs(10);
+pub const SESSION_TEXT: &str = "session-one";
+pub const PASS_TEXT: &str = "pass-one";
+pub const TIMESTAMP_TEXT: &str = "2026-12-22T00:00:00Z";
+
+pub type TestWebSocket = tokio_tungstenite::tungstenite::WebSocket<TcpStream>;
+
+pub fn spawn_scripted<F>(handler: F) -> String
+where
+    F: Fn(TcpStream) + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind((HOST, 0)).expect("bind scripted server");
+    let port = listener.local_addr().expect("local addr").port();
+    let handler = Arc::new(handler);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { break };
+            let handler = Arc::clone(&handler);
+            thread::spawn(move || handler(stream));
+        }
+    });
+    format!("http://{HOST}:{port}")
+}
+
+pub fn peek_request_line(stream: &TcpStream) -> String {
+    let mut buffer = [0_u8; 4096];
+    for _ in 0..100 {
+        let length = stream.peek(&mut buffer).unwrap_or(0);
+        if let Some(end) = buffer[..length].windows(2).position(|pair| pair == b"\r\n") {
+            return String::from_utf8_lossy(&buffer[..end]).to_string();
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    String::new()
+}
+
+pub fn read_http_request(stream: &mut TcpStream) -> Envelope {
+    let mut raw = Vec::new();
+    let mut buffer = [0_u8; 1024];
+    let header_end = loop {
+        let length = stream.read(&mut buffer).expect("read request");
+        assert!(length > 0, "request ended early");
+        raw.extend_from_slice(&buffer[..length]);
+        if let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+            break end + 4;
+        }
+    };
+    let head = String::from_utf8(raw[..header_end].to_vec()).expect("request head");
+    let length = head
+        .split("\r\n")
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    while raw.len() < header_end + length {
+        let count = stream.read(&mut buffer).expect("read body");
+        assert!(count > 0, "request body ended early");
+        raw.extend_from_slice(&buffer[..count]);
+    }
+    decode_http(&raw[header_end..header_end + length]).expect("request envelope")
+}
+
+pub fn write_http(stream: &mut TcpStream, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).expect("write head");
+    stream.write_all(body).expect("write body");
+    stream.flush().expect("flush response");
+}
+
+pub fn reply_for(request: &Envelope, payload: Value) -> Vec<u8> {
+    let reply = Envelope::new(
+        EnvelopeKind::Reply,
+        request.id.clone(),
+        request.name.clone(),
+        payload,
+    )
+    .expect("reply envelope");
+    encode_http(&reply).expect("encode reply")
+}
+
+pub fn answer_http(stream: &mut TcpStream) {
+    let request = read_http_request(stream);
+    let payload = if request.name == "session-start" {
+        json!({
+            "session_token": SESSION_TEXT,
+            "scopes": ["state-read", "state-operate"],
+            "expires_at": TIMESTAMP_TEXT,
+        })
+    } else {
+        json!({"pass": PASS_TEXT, "expires_at": TIMESTAMP_TEXT})
+    };
+    write_http(stream, &reply_for(&request, payload));
+}
+
+pub fn accept_websocket(stream: TcpStream) -> TestWebSocket {
+    tokio_tungstenite::tungstenite::accept(stream).expect("accept websocket")
+}
+
+pub fn read_envelope(ws: &mut TestWebSocket) -> Envelope {
+    loop {
+        match ws.read().expect("read socket frame") {
+            Message::Text(text) => return decode_socket(text.as_bytes()).expect("decode frame"),
+            Message::Close(_) => panic!("socket closed before frame"),
+            _ => {}
+        }
+    }
+}
+
+pub fn send_envelope(ws: &mut TestWebSocket, envelope: &Envelope) {
+    let bytes = encode_socket(envelope).expect("encode frame");
+    ws.send(Message::Text(
+        String::from_utf8(bytes).expect("utf8").into(),
+    ))
+    .expect("send frame");
+}
+
+pub fn start_client(base: String) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
+    let config = ConnectionConfig {
+        base_url: base,
+        startup_token_source: Box::new(|| StartupToken::new("startup-token")),
+        keep_alive: KeepAliveTiming::default(),
+    };
+    ConnectionClient::start(config).expect("start client")
+}
+
+pub fn wait_connected(updates: &Receiver<ConnectionUpdate>) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "connection did not become ready");
+        let update = updates.recv_timeout(remaining).expect("connection update");
+        if update.state == ConnectionState::Connected {
+            return;
+        }
+    }
+}
+
+pub fn server_binary() -> PathBuf {
+    let name = format!("raktar-server{}", std::env::consts::EXE_SUFFIX);
+    if let Some(override_path) = std::env::var_os("RAKTAR_SERVER_BIN") {
+        let path = PathBuf::from(override_path);
+        if path.is_file() {
+            return path;
+        }
+    }
+    let current = std::env::current_exe().expect("current exe");
+    for ancestor in current.ancestors().take(8) {
+        let candidate = ancestor.join(&name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    panic!(
+        "could not find {name} above {}. Run `cargo build -p raktar-server --bin raktar-server` first.",
+        current.display()
+    );
+}
+
+pub struct RunningServer {
+    child: Child,
+    home: PathBuf,
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
+pub fn wait_ready(child: &mut Child) {
+    let stdout = child.stdout.take().expect("stdout");
+    let (line_tx, line_rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if line_tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "server readiness timed out");
+        let line = line_rx.recv_timeout(remaining).expect("readiness line");
+        if let Ok(value) = serde_json::from_str::<Value>(&line)
+            && value["state"] == "ready"
+        {
+            return;
+        }
+    }
+}
+
+pub fn start_server(label: &str) -> (RunningServer, String, StartupToken) {
+    let home = std::env::temp_dir().join(format!("raktar-streams-{}-{label}", std::process::id()));
+    fs::create_dir_all(&home).expect("create temp home");
+    let listener = TcpListener::bind((HOST, 0)).expect("free port");
+    let port = listener.local_addr().expect("local addr").port();
+    drop(listener);
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch");
+    let window = elapsed.as_secs() / STARTUP_WINDOW_SECONDS;
+    let secret = format!("raktar-streams-secret-{label}-0123456789abcdef");
+    let token = derive_startup_token(&secret, window).expect("derive token");
+    let launch = json!({
+        "home_path": home.to_string_lossy(),
+        "bind_host": HOST,
+        "port": port,
+        "startup_secret": secret,
+        "startup_token": token,
+    });
+    let mut child = Command::new(server_binary())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn server");
+    let stdin = child.stdin.as_mut().expect("stdin");
+    writeln!(stdin, "{launch}").expect("write launch");
+    stdin.flush().expect("flush launch");
+    wait_ready(&mut child);
+    let running = RunningServer { child, home };
+    (
+        running,
+        format!("http://{HOST}:{port}"),
+        StartupToken::new(token),
+    )
+}

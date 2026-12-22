@@ -98,9 +98,7 @@ impl AsyncWrite for MemoryWriter {
         this.buffer.extend_from_slice(buf);
         while let Some(index) = this.buffer.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = this.buffer.drain(..=index).collect();
-            let text = String::from_utf8_lossy(&line[..line.len() - 1])
-                .trim_end_matches('\r')
-                .to_owned();
+            let text = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
             let Some(sender) = this.sender.as_ref() else {
                 return Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::BrokenPipe,

@@ -21,6 +21,7 @@ use futures::io::{AsyncRead, AsyncWrite};
 
 use crate::capabilities::{AgentSupport, CapabilityReport};
 use crate::error::{AcpError, from_protocol_error};
+use crate::read_path::{ReadFailure, ReadPath};
 use crate::state::SharedState;
 use crate::timeout::{WaitError, run_with_timeout};
 use crate::{
@@ -86,6 +87,7 @@ pub struct AcpConnection {
     pub(crate) turn: Option<crate::turn::TurnRuntime>,
     pub(crate) turn_setup: crate::turn_setup::TurnSetupState,
     pub(crate) next_item: u64,
+    read_failure: ReadFailure,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<Result<(), SdkError>>>,
 }
@@ -97,11 +99,16 @@ impl AcpConnection {
         W: AsyncWrite + Send + 'static,
         R: AsyncRead + Send + 'static,
     {
-        Self::open_transport(ByteStreams::new(outgoing, incoming), options).await
+        let read_failure = ReadFailure::new();
+        let incoming = ReadPath::new(incoming, read_failure.clone());
+        Self::connect(ByteStreams::new(outgoing, incoming), options, read_failure).await
     }
 
-    /// Connect the driver to any ACP client transport.
-    pub async fn open_transport<T>(transport: T, options: AcpOptions) -> Result<Self, AcpError>
+    async fn connect<T>(
+        transport: T,
+        options: AcpOptions,
+        read_failure: ReadFailure,
+    ) -> Result<Self, AcpError>
     where
         T: ConnectTo<Client> + 'static,
     {
@@ -132,12 +139,15 @@ impl AcpConnection {
                 turn: None,
                 turn_setup: crate::turn_setup::TurnSetupState::default(),
                 next_item: 1,
+                read_failure,
                 shutdown: Some(shutdown_tx),
                 thread: Some(thread),
             }),
             Err(_) => match thread.join() {
                 Ok(Ok(())) => Err(AcpError::TransportClosed),
-                Ok(Err(error)) => Err(from_protocol_error(&error, &[])),
+                Ok(Err(error)) => Err(read_failure
+                    .error()
+                    .unwrap_or_else(|| from_protocol_error(&error, &[]))),
                 Err(_) => Err(AcpError::Internal),
             },
         }
@@ -233,7 +243,7 @@ impl AcpConnection {
         match run_with_timeout(self.options.delete_timeout, future).await {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(error)) if error.code == ErrorCode::RESOURCE_NOT_FOUND => Ok(()),
-            Ok(Err(error)) => Err(from_protocol_error(&error, &self.auth_methods)),
+            Ok(Err(error)) => Err(self.map_error(&error)),
             Err(WaitError::Elapsed) => Err(AcpError::DeleteTimeout),
             Err(WaitError::TimerSpawnFailed) => Err(AcpError::Internal),
         }
@@ -245,13 +255,13 @@ impl AcpConnection {
     /// Call it outside async worker threads.
     pub fn close(mut self) -> Result<(), AcpError> {
         self.signal_shutdown();
-        match self.thread.take() {
-            Some(thread) => match thread.join() {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(from_protocol_error(&error, &[])),
-                Err(_) => Err(AcpError::Internal),
-            },
-            None => Ok(()),
+        let Some(thread) = self.thread.take() else {
+            return Ok(());
+        };
+        match thread.join() {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(self.map_error(&error)),
+            Err(_) => Err(AcpError::Internal),
         }
     }
 
@@ -328,10 +338,16 @@ impl AcpConnection {
     {
         let future = self.cx.send_request(request).block_task();
         match run_with_timeout(limit, future).await {
-            Ok(result) => result.map_err(|error| from_protocol_error(&error, &self.auth_methods)),
+            Ok(result) => result.map_err(|error| self.map_error(&error)),
             Err(WaitError::Elapsed) => Err(timeout),
             Err(WaitError::TimerSpawnFailed) => Err(AcpError::Internal),
         }
+    }
+
+    fn map_error(&self, error: &SdkError) -> AcpError {
+        self.read_failure
+            .error()
+            .unwrap_or_else(|| from_protocol_error(error, &self.auth_methods))
     }
 
     fn signal_shutdown(&mut self) {

@@ -178,6 +178,7 @@ impl CommandTaskError {
         match self {
             Self::StateApply { error, .. } => match error {
                 CoreError::DisplayNameTooLong { .. } => "display-name-too-long",
+                CoreError::SettingsFileRejected(_) => raktar_wire::SETTINGS_FILE_REJECTED,
                 CoreError::BindingRule(error) => binding_rule_error_kind(error),
                 CoreError::StreamPositionOverflow => "stream-position-overflow",
                 CoreError::UnknownEventType(_) => "unknown-event-type",

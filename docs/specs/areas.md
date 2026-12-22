@@ -2,7 +2,7 @@
 
 This file lists the planned behaviour specs for Raktar Code. Each area becomes one spec file with the name shown here. The file name follows the scheme in [README.md](README.md). All names follow [00-overview.md](00-overview.md).
 
-This order lets Slice 1 start early. Slice 1 is one agent session with one provider, visible in the desktop app. Slice 2 adds a second machine and agent threads that drive the product through the tool endpoint. Areas 01 to 16 and 19 have a marked Slice 1 part. Areas 01, 02, 04, 05, 09, 10, 14, 15, 18 and 22 have a marked Slice 2 part. Areas 17, 20, 21 and 23 to 25 come after Slice 2. Later areas at the end are out of scope for now.
+This order lets Slice 1 start early. Slice 1 is one agent session with one provider, visible in the desktop app. Slice 2 adds a second machine and agent threads that drive the product through the tool endpoint. Areas 01 to 16 and 19 have a marked Slice 1 part. Areas 01, 02, 04, 05, 09, 10, 11, 14, 15, 18 and 22 have a marked Slice 2 part. Areas 17, 20, 21 and 23 to 25 come after Slice 2. Later areas at the end are out of scope for now.
 
 ## Reading the table
 

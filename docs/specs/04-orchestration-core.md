@@ -39,6 +39,7 @@ Waiting after Slice 1, in this area:
 - The wait limit of a queued run and the restart choice. Wait with more providers, `05-provider-engine.md` and a later part of this area.
 - Interrupt of one run from a tool caller: later part of this area.
 - Retire thread and the answer to a request by a tool caller: later part of this area.
+- One call from a tool caller that creates several threads: a later part of this area and of `22-tool-gateway-and-secrets.md`.
 - A new worktree for a thread created by a tool caller: `07-projects-workspaces.md` and `22-tool-gateway-and-secrets.md`.
 
 Outside this area:
@@ -140,7 +141,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B40. The server takes a command from a tool caller only when the thread of the tool caller has an in-flight run.
 - B41. The in-flight run of B40 must use the same configured provider as the session tool credential of the tool caller.
 - B42. The state rules of B40 and B41 also hold when the target thread is the thread of the tool caller.
-- B43. The server refuses a command that fails B40 to B42 and changes nothing. The refusal names the thread of the tool caller and its lack of an active run on this configured provider.
+- B43. The server refuses a command that fails B40 to B42 and changes nothing. The refusal says that the tool caller has no active run on its configured provider.
 
 ### Slice 2: Permission limit of a tool caller
 
@@ -152,7 +153,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B49. The server refuses a target thread with a wider permission mode or work style and changes nothing. The refusal names the target thread, its modes and the permission limit of the tool caller.
 - B50. A refusal under B49 creates no approval request.
 - B51. The server checks the permission limit of Send message and Stop thread before the command and again under the thread lock at commit.
-- B52. When a person raises the mode of the target thread between the checks of B51, the server refuses the command at commit and changes nothing. The refusal names the new modes and the permission limit of the tool caller.
+- B52. When a person raises the mode of the target thread between the checks of B51, the server refuses the command at commit and changes nothing. The refusal names the target thread and its new modes. It says that they are above the permission limit of the tool caller.
 - B53. A refusal under B52 records no rejected command id under `03-durable-state.md` B37, so a later try checks again.
 - B54. Create thread from a tool caller with no permission mode or work style inherits both from the thread of the tool caller.
 - B55. Create thread from a tool caller can name a permission mode or work style wider than the permission limit. The server then refuses the command and creates nothing.
@@ -163,11 +164,11 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B57. The new thread of B56 uses the workspace folder of its project. A new worktree waits for a later part of this area.
 - B58. Create thread from a tool caller names an unknown or deleted project. It fails and creates nothing.
 - B59. Create thread from a tool caller needs a title. The new thread takes its first nonblank line. A blank title fails under E4.
-- B60. With a first message, Create thread from a tool caller commits the thread, message and first run together under B4. Without a first message, the thread has status idle and no run.
+- B60. With a first message, Create thread from a tool caller commits the thread, message and first run together under B4. Without a first message, the thread has status idle and no run. A first message with no nonblank text counts as no first message.
 - B61. Create thread from a tool caller with no configured provider and no model takes both from the thread of the tool caller.
-- B62. The tool caller may choose another configured provider and model. When it names the same configured provider as its thread and no model, it takes the model from its thread.
-- B63. When the call names another configured provider and no model, the new thread takes the first model in the model list of that provider.
-- B64. A named model must be in the model list of the chosen configured provider. Upper and lower case do not count. Otherwise the call fails and creates nothing.
+- B62. The tool caller can name a configured provider and a model together. The provider can be the provider of its own thread or another one.
+- B63. A call that names only a configured provider or only a model fails validation and creates nothing.
+- B64. A named model must be in the model list of the chosen configured provider, with exactly the same id. Otherwise the call fails and creates nothing.
 - B65. Create thread from a tool caller fails under E3 when the configured provider is unknown or disabled. When the provider is not ready for another reason, the run fails under B15.
 - B66. A new thread from a tool caller is a top-level thread with no parent thread link and no fork link. It stands on its own.
 
@@ -183,14 +184,14 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B74. When Stop has reached the run, an automatic message becomes a queued run, and a steer message fails.
 - B75. When Stop holds the queue, the server holds a new queued run from a tool caller under B18.
 - B76. A message from a tool caller does not release a held queue under B18. A new run it starts leaves held queued runs held.
-- B77. When the latest non-queued run completes with no stop request, the server releases held queued runs from tool callers. Held queued messages from a user stay held.
+- B77. When a run completes with no stop request, the server releases the held queued runs from tool callers. It does so only when that run is the latest run of the thread. This check ignores queued runs and runs that a cancellation ended before their start. Held queued messages from a user stay held.
 - B78. A pending approval request on the target thread does not block Send message from a tool caller by itself. The delivery rules of this section apply.
 - B79. A valid Send message from a tool caller to a retired thread returns it to the active list. This happens before the run starts, as in B33.
 - B80. A tool caller may send to its own thread.
 
 ### Slice 2: Stop thread by a tool caller
 
-- B81. Stop thread from a tool caller carries a thread id and an optional reason. It serves the stop of the thread under B23 to B27, not the interrupt of one run.
+- B81. Stop thread from a tool caller carries a thread id and an optional reason. It serves the stop of the thread under B23 to B27. The baseline has a second form that interrupts one run, and a call with no choice uses that form. The second form waits for a later part of this area.
 - B82. Stop thread from a tool caller follows B23 to B27. It holds queued runs and cancels pending approval requests. It ends a run whose provider turn has not started at once, as in B26.
 - B83. Stop thread from a tool caller marks that an agent made the stop. It includes the reason when the caller gives one.
 - B84. Stop thread from a tool caller with no in-flight run succeeds and changes no run status. The reply names no run and says no active run.
@@ -203,9 +204,9 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B88. The server trims white space at both ends of a repeat id. It must be nonblank and at most 256 characters. A bad repeat id fails validation and changes nothing.
 - B89. The server keys a repeat id by the session tool credential of the tool caller and the call kind. Two credentials or two call kinds may use the same id without conflict.
 - B90. With no repeat id, every call is a new call and no repeat result returns.
-- B91. A repeat with the same repeat id, call kind and target returns the first result and does no second work.
+- B91. A repeat with the same repeat id, call kind and target returns the first result. It does no second work, except for the case of B93.
 - B92. A repeat of Send message or Stop thread with the same repeat id and a changed target thread fails as a conflict and changes nothing.
-- B93. A repeat of Create thread with the same repeat id and another project fails and creates nothing. Other changed fields return the first result after B95.
+- B93. A repeat of Create thread with the same repeat id and another project fails and creates nothing. Other changed fields return the first result after B95. One case does more. When the first call carried no first message and the repeat carries one, the server commits that message and starts a run.
 - B94. A repeat of Send message or Stop thread with the same repeat id and other changed fields returns the first result after B95. The server ignores the changed fields.
 - B95. Every repeat passes the checks of B40 to B50 and B55 before the first result returns.
 - B96. A repeat that arrives while the first call runs returns the first result and does no second work.
@@ -221,7 +222,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B103. A run points to its user message, which carries the mark. The provider turn receives the message mark, including the id of the thread that sent it.
 - B104. Every client that can read the thread sees the mark of B101 to B103.
 - B105. The agent of the target thread gets a mark line before the message text. The mark line names the sending thread and says an agent sent it, not the user. A blank line separates the mark line and the text.
-- B106. When the text starts with a slash, the agent gets the text alone. The same holds for a currency sign and a word that ends in a letter. So a command stays at the start of the text.
+- B106. A command must stay at the start of the text. So the agent gets the text alone, with no mark line, in two cases. In the first case the text starts with a slash. In the second case it starts with a currency sign, such as `$`, and a name follows at once. The name holds letters, digits, colons, hyphens or underscores, and at least one letter. White space before the slash or the sign does not count.
 
 ## States and transitions
 
@@ -339,7 +340,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - E19. A tool caller command finds an invalid caller state. The state is no in-flight run or a run on another configured provider. It fails with the refusal of B43 and changes nothing.
 - E20. A tool caller command finds the thread of the tool caller missing or deleted. It fails as an unknown thread and changes nothing.
 - E21. Create thread from a tool caller names an unknown or deleted project. It fails and creates nothing.
-- E22. Create thread from a tool caller names a model not in the model list of the chosen configured provider. It fails and creates nothing.
+- E22. Create thread from a tool caller names only a configured provider or only a model. Or it names a model that is not in the model list of the chosen configured provider. It fails and creates nothing.
 - E23. Create thread from a tool caller names a permission mode or work style wider than the permission limit. It fails and creates nothing.
 - E24. Send message from a tool caller has blank text or text over 120,000 characters. It fails validation and changes nothing.
 - E25. Send message from a tool caller uses a steer choice on a thread with no running provider turn. It fails and changes nothing.
@@ -367,15 +368,15 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A13. (B51, B52, B53, E27) Check the limit before command and again at commit. Raise target mode between checks. Check refusal, no change and no stored rejection. Confirm a retry checks again.
 - A14. (B54, B55, E23) Check inherited modes and wider named create modes.
 - A15. (B56, B57, B58, E21) Check default project, chosen project, workspace folder and unknown project.
-- A16. (B59, B60) Check required title, first line, blank title and with or without first message.
-- A17. (B61, B62, B63, B64, B65, E3, E22) Check default provider and model, chosen same provider, chosen other provider first model and named model case. Check bad provider and not-ready run failure.
-- A18. (B66, B101, B102, B103, B104, B105, B106) Check top level thread, marks on thread, message and run, visibility, agent mark line and command prefix skip.
+- A16. (B59, B60) Check required title, first line, blank title and with or without first message. Check a first message of white space only.
+- A17. (B61, B62, B63, B64, B65, E3, E22) Check the default provider and model. Check a provider and model named together for the same and another provider. Check only a provider, only a model, a bad model id and a model in other case. Check bad provider and not-ready run failure.
+- A18. (B66, B101, B102, B103, B104, B105, B106) Check top level thread, marks on thread, message and run, visibility and agent mark line. Check a slash command, a currency sign with a name, an amount such as `$20` and a space before the slash.
 - A19. (B67, B68, B69, B70, B74, B80, E24, E26) Check send fields, trim, blank, overlong, default choice, outcomes, Stop reached and own thread.
 - A20. (B71, B72, B73, E25) Check automatic and queue messages on idle and active threads. Check steer replaces the active attempt and fails with no running turn.
-- A21. (B75, B76, B77, B78, B79) Check held queue, no release, release after a clean run, pending approval and retired target.
+- A21. (B75, B76, B77, B78, B79) Check held queue, no release, pending approval and retired target. Check release after a clean latest run, and a later cancelled run before its start does not stop the release.
 - A22. (B81, B82, B83, B84, B85, B86, E31) Check stop form, queue hold, request cancel, agent mark, no run, running run, own thread and unknown target.
 - A23. (B87, B88, B89, B90, B91, B92, E28, E29) Check optional repeat id, trim, length, key scope, no id, same repeat and conflicting target thread.
-- A24. (B93, B94, B95, B96, B97, B98, E30) Check project conflict, changed fields, checks on repeat, concurrent repeat, failed repeat and restart scope.
+- A24. (B93, B94, B95, B96, B97, B98, E30) Check project conflict, changed fields, checks on repeat, concurrent repeat, failed repeat and restart scope. Check a repeat that adds a first message.
 - A25. (B99, B100) Check committed command stays after caller run ends, caller thread stop, retire or delete, and credential end during call.
 
 ## Open questions

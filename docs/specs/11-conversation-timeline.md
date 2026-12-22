@@ -122,10 +122,10 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 - B38. The row shows a generic name for an agent in three cases. The app does not know the sending thread, a person deleted it, or its title has only white space.
 - B39. The row starts collapsed to one line. That line shows an icon, the sender name, a summary and a toggle. The summary takes the first nonblank line of the message text.
 - B40. Activating the toggle opens the row and shows the message body. Activating it again closes the row.
-- B41. The app keeps the open state in the row only. A row starts collapsed each time the timeline draws it.
+- B41. The app keeps the open state in the row only and saves it nowhere. A row starts collapsed each time the app creates it.
 - B42. An open row shows a control that opens the sending thread. Activating it opens that thread.
 - B43. The row shows no control of B42 when the message names no sending thread. A closed row hides the control.
-- B44. The first message of a thread that an agent made shows the same row.
+- B44. The first message that a tool caller sends with Create thread shows the same row.
 - B45. The status mark of B10 stays the same on a row from an agent thread.
 
 ## States and transitions
@@ -212,7 +212,7 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 - A9. (B30, B31, B32, B33, B34, B35, E12, E13, E14) Older history. Check control, scroll trigger, loading, merge, position, token, end, failure, stale and empty page.
 - A10. (B36, E1) Empty thread shows the note.
 - A11. (E10, E15, E16) Unknown update, delete while open and dropped connection. Check skip, close and kept rows.
-- A12. (B37, B38, B39, B40, B41, B42, B43, B44, B45, E18) Check the row from an agent thread. Check sender names and generic names, folded line, toggle, state reset and first message. Check the sending thread control, the deleted thread case and the status mark.
+- A12. (B37, B38, B39, B40, B41, B42, B43, B44, B45, E18) Check the row from an agent thread. Check sender names and generic names, folded line, toggle, state reset and status mark. Check a thread that an agent made with no first message, then a person sends its first message and that row shows no agent. Check the sending thread control and the deleted thread case.
 
 ## Open questions
 

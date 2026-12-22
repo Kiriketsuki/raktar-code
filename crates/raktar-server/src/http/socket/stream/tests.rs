@@ -1,0 +1,366 @@
+use super::super::frames;
+use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
+use super::catalog::{
+    ReplayError, build_catalog_replay, catalog_snapshot_envelope, catalog_snapshot_frame,
+    cursor_only_update_envelope,
+};
+use super::live::dispatch_live_event;
+use super::{CatalogSubscription, StreamState};
+use crate::command_task::LiveEvent;
+use raktar_messages::{Event, Value};
+use raktar_store::StoredEvent;
+use raktar_wire::{
+    CATALOG_REPLAY_MAX_BYTES, CatalogSnapshot, Envelope, EnvelopeKind, MAX_SOCKET_FRAME_BYTES,
+    SnapshotJoin, SnapshotJoiner, encode_socket, snapshot_part_from_payload,
+};
+use serde_json::{Value as JsonValue, json};
+
+const NON_CATALOG_STREAM: &str = "environment:test";
+const CATALOG_STREAM: &str = "thread:test";
+const NON_CATALOG_TYPE: &str = "environment.display_name_set";
+const BIG_EVENT_TYPE_BYTES: usize = 4_500_000;
+const A41_ROW_COUNT: usize = 50;
+const A41_TITLE_BYTES: usize = 100 * 1024;
+const A42_64_MIB_TITLE_BYTES: usize = 65 * 1024 * 1024;
+
+fn stored(seq: i64, stream: &str, event_type: String) -> StoredEvent {
+    StoredEvent {
+        seq,
+        event_id: format!("event-{seq}"),
+        command_id: None,
+        stream: stream.to_string(),
+        stream_position: 1,
+        event_type,
+        occurred_at: 0,
+        run_id: None,
+        turn_step_id: None,
+        payload: String::new(),
+        schema_version: 1,
+    }
+}
+
+fn catalog_live(sequence: i64) -> LiveEvent {
+    LiveEvent {
+        sequence,
+        event: Event {
+            event_sequence: 0,
+            event_id: format!("event-{sequence}"),
+            command_id: None,
+            stream: CATALOG_STREAM.to_string(),
+            stream_position: 1,
+            event_type: "thread.changed".to_string(),
+            occurred_at: "2027-01-01T00:00:00Z".to_string(),
+            run_id: None,
+            turn_step_id: None,
+            payload: Value::Record(Vec::new()),
+        },
+    }
+}
+
+fn full_subscription(id: &str) -> CatalogSubscription {
+    let mut subscription = CatalogSubscription::new(id.to_string(), 0);
+    let limit = u64::try_from(SUBSCRIPTION_WINDOW_MAX_ITEMS).expect("limit");
+    for cursor in 1..=limit {
+        let frame = cursor_only_update_envelope(id, cursor).expect("frame");
+        assert!(!matches!(
+            subscription.window.push(frame),
+            WindowPush::Overflow
+        ));
+    }
+    subscription
+}
+
+fn held_subscription(id: &str) -> CatalogSubscription {
+    let mut subscription = CatalogSubscription::new(id.to_string(), 0);
+    let snapshot = catalog_snapshot_frame(id, 0).expect("snapshot");
+    subscription.first.push(snapshot);
+    let marker = frames::marker_frame(id, frames::CATALOG_STREAM, None).expect("marker");
+    subscription.first.push(marker);
+    subscription
+}
+
+fn a41_large_catalog_snapshot() -> CatalogSnapshot {
+    let project_title = format!("project-title-{}", "p".repeat(A41_TITLE_BYTES));
+    let thread_title = format!("thread-title-{}", "t".repeat(A41_TITLE_BYTES));
+    let projects = (0..A41_ROW_COUNT)
+        .map(|index| json!({"id": format!("project-{index}"), "title": project_title}))
+        .collect();
+    let threads = (0..A41_ROW_COUNT)
+        .map(|index| json!({"id": format!("thread-{index}"), "title": thread_title}))
+        .collect();
+    CatalogSnapshot {
+        cursor: 7,
+        projects,
+        threads,
+        retired_threads: Vec::new(),
+    }
+}
+
+fn join_snapshot(frames: &[Envelope]) -> JsonValue {
+    let mut joiner = SnapshotJoiner::new();
+    let mut joined = None;
+    for frame in frames {
+        let part = snapshot_part_from_payload(&frame.payload)
+            .expect("part payload")
+            .expect("split part");
+        match joiner.accept(part).expect("accept part") {
+            SnapshotJoin::Pending => {}
+            SnapshotJoin::Complete(payload) => joined = Some(payload),
+        }
+    }
+    joined.expect("joined snapshot")
+}
+
+fn split_subscription(id: &str, cursor: u64, envelope: Envelope) -> CatalogSubscription {
+    let mut subscription = CatalogSubscription::new(id.to_string(), cursor);
+    subscription
+        .first
+        .push_snapshot(envelope)
+        .expect("queue snapshot");
+    let marker = frames::marker_frame(id, frames::CATALOG_STREAM, None).expect("marker");
+    subscription.first.push(marker);
+    subscription
+}
+
+#[test]
+fn non_catalog_event_replays_as_a_cursor_only_update() {
+    let events = [stored(4, NON_CATALOG_STREAM, NON_CATALOG_TYPE.to_string())];
+    let replay = build_catalog_replay("sub", 3, &events).expect("replay");
+    assert_eq!(replay.cursor, 4);
+    assert_eq!(replay.frames.len(), 1);
+    let frame = &replay.frames[0];
+    assert_eq!(frame.kind, EnvelopeKind::Update);
+    assert_eq!(frame.payload, json!({"cursor": 4}));
+}
+
+#[test]
+fn catalog_replay_over_the_byte_bound_falls_back_to_a_snapshot() {
+    let big_type = "a".repeat(BIG_EVENT_TYPE_BYTES);
+    let events = [
+        stored(1, CATALOG_STREAM, big_type.clone()),
+        stored(2, CATALOG_STREAM, big_type),
+    ];
+    assert!(BIG_EVENT_TYPE_BYTES * events.len() > CATALOG_REPLAY_MAX_BYTES);
+    assert!(matches!(
+        build_catalog_replay("sub", 0, &events),
+        Err(ReplayError::SnapshotFallback)
+    ));
+}
+
+#[test]
+fn a37_b185_live_update_waits_after_first_frames_in_cursor_order() {
+    let mut state = StreamState::new();
+    state.subscriptions = vec![held_subscription("sub")];
+    let (mut state, alive) = dispatch_live_event(state, catalog_live(1));
+    assert!(alive);
+    let frames: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0].kind, EnvelopeKind::Snapshot);
+    assert_eq!(frames[1].kind, EnvelopeKind::Marker);
+    assert_eq!(frames[2].kind, EnvelopeKind::Update);
+    assert_eq!(frames[2].payload["cursor"], 1);
+}
+
+#[test]
+fn a38_b187_first_frames_held_overflow_ends_only_that_subscription() {
+    let mut state = StreamState::new();
+    state.subscriptions = vec![
+        held_subscription("held"),
+        CatalogSubscription::new("healthy".to_string(), 1_000),
+    ];
+    for sequence in 1..=1_001 {
+        let (next, alive) = dispatch_live_event(state, catalog_live(sequence));
+        state = next;
+        assert!(alive);
+    }
+    let frames: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
+    let error = frames
+        .iter()
+        .find(|frame| frame.id.as_deref() == Some("held") && frame.kind == EnvelopeKind::Error)
+        .expect("held error");
+    assert_eq!(error.payload["tag"], "internal-error");
+    assert_eq!(error.payload["retryable"], true);
+    assert_eq!(error.payload["details"]["reason"], "window-full");
+    assert!(
+        !frames.iter().any(|frame| {
+            frame.id.as_deref() == Some("held") && frame.kind != EnvelopeKind::Error
+        })
+    );
+    assert!(frames.iter().any(|frame| {
+        frame.id.as_deref() == Some("healthy")
+            && frame.kind == EnvelopeKind::Update
+            && frame.payload["cursor"] == 1_001
+    }));
+
+    let (mut state, alive) = dispatch_live_event(state, catalog_live(1_002));
+    assert!(alive);
+    let frames: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].id.as_deref(), Some("healthy"));
+    assert_eq!(frames[0].payload["cursor"], 1_002);
+}
+
+#[test]
+fn b7_e16_overflow_fails_only_the_full_subscription_and_keeps_the_other() {
+    let mut state = StreamState::new();
+    state.subscriptions = vec![
+        full_subscription("full"),
+        CatalogSubscription::new("healthy".to_string(), 0),
+    ];
+    let (mut state, alive) = dispatch_live_event(state, catalog_live(1_001));
+    assert!(alive);
+    let frames: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
+    assert!(frames.iter().any(|frame| {
+        frame.id.as_deref() == Some("healthy")
+            && frame.kind == EnvelopeKind::Update
+            && frame.payload["cursor"] == 1_001
+    }));
+    assert!(!frames.iter().any(|frame| {
+        frame.id.as_deref() == Some("full")
+            && frame.kind == EnvelopeKind::Update
+            && frame.payload["cursor"] == 1_001
+    }));
+    let error = frames
+        .iter()
+        .find(|frame| frame.id.as_deref() == Some("full") && frame.kind == EnvelopeKind::Error)
+        .expect("full subscription error");
+    assert_eq!(error.name, "catalog");
+    assert_eq!(error.payload["tag"], "internal-error");
+    assert_eq!(error.payload["retryable"], true);
+    assert_eq!(error.payload["details"]["reason"], "window-full");
+
+    let (mut state, alive) = dispatch_live_event(state, catalog_live(1_002));
+    assert!(alive);
+    let frames: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].id.as_deref(), Some("healthy"));
+    assert_eq!(frames[0].payload["cursor"], 1_002);
+    assert_eq!(
+        state.subscriptions.first().map(|sub| sub.id.as_str()),
+        Some("healthy")
+    );
+}
+
+#[test]
+fn a23_b143_b144_b145_marker_cursor_depends_on_stream_and_replay() {
+    assert_eq!(
+        frames::marker_cursor(frames::CATALOG_STREAM, true, 7),
+        Some(7)
+    );
+    assert_eq!(
+        frames::marker_cursor(frames::CATALOG_STREAM, false, 7),
+        None
+    );
+    assert_eq!(frames::marker_cursor(frames::THREAD_STREAM, true, 7), None);
+    assert_eq!(frames::marker_cursor(frames::THREAD_STREAM, false, 7), None);
+}
+
+#[test]
+fn a41_b192_catalog_snapshot_keeps_every_project_and_thread_after_split() {
+    let snapshot = a41_large_catalog_snapshot();
+    let envelope = catalog_snapshot_envelope("sub", &snapshot).expect("snapshot frame");
+    let expected = serde_json::to_value(&snapshot).expect("snapshot value");
+    let mut subscription = CatalogSubscription::new("sub".to_string(), snapshot.cursor);
+    subscription
+        .first
+        .push_snapshot(envelope)
+        .expect("queue snapshot");
+    let frames: Vec<_> = std::iter::from_fn(|| subscription.pop_next_frame()).collect();
+    assert!(frames.len() >= 2);
+    for frame in &frames {
+        assert_eq!(frame.kind, EnvelopeKind::Snapshot);
+        assert!(encode_socket(frame).expect("part fits").len() <= MAX_SOCKET_FRAME_BYTES);
+    }
+    let joined = join_snapshot(&frames);
+    assert_eq!(joined, expected);
+    let rows = joined["projects"].as_array().expect("projects");
+    assert_eq!(rows.len(), A41_ROW_COUNT);
+    assert!(rows.iter().all(|row| {
+        row["title"]
+            .as_str()
+            .is_some_and(|title| title.starts_with("project-title-"))
+    }));
+    let threads = joined["threads"].as_array().expect("threads");
+    assert_eq!(threads.len(), A41_ROW_COUNT);
+}
+
+#[test]
+fn a42_b184_b193_split_snapshot_marker_and_live_update_keep_their_order() {
+    let snapshot = a41_large_catalog_snapshot();
+    let envelope = catalog_snapshot_envelope("sub", &snapshot).expect("snapshot frame");
+    let mut state = StreamState::new();
+    state
+        .subscriptions
+        .push(split_subscription("sub", snapshot.cursor, envelope));
+    let next_cursor = i64::try_from(snapshot.cursor + 1).expect("next cursor");
+    let (mut state, alive) = dispatch_live_event(state, catalog_live(next_cursor));
+    assert!(alive);
+    let frames: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
+    let count = snapshot_part_from_payload(&frames[0].payload)
+        .expect("part payload")
+        .expect("split part")
+        .count;
+    let count = usize::try_from(count).expect("count fits");
+    assert_eq!(frames.len(), count + 2);
+    assert!(
+        frames[..count]
+            .iter()
+            .all(|frame| frame.kind == EnvelopeKind::Snapshot)
+    );
+    assert_eq!(
+        join_snapshot(&frames[..count]),
+        serde_json::to_value(&snapshot).expect("value")
+    );
+    assert_eq!(frames[count].kind, EnvelopeKind::Marker);
+    assert_eq!(frames[count].payload, json!({}));
+    assert_eq!(frames[count + 1].kind, EnvelopeKind::Update);
+    assert_eq!(frames[count + 1].payload["cursor"], snapshot.cursor + 1);
+}
+
+#[test]
+fn a42_b193_snapshot_above_64_mib_stays_open_and_sends_live_update() {
+    let title = "x".repeat(A42_64_MIB_TITLE_BYTES);
+    let payload = json!({
+        "cursor": 0,
+        "projects": [{"id": "project-1", "title": title}],
+        "threads": [],
+        "retired_threads": []
+    });
+    let envelope = Envelope::new(
+        EnvelopeKind::Snapshot,
+        Some("sub".to_string()),
+        "catalog",
+        payload,
+    )
+    .expect("snapshot envelope");
+    let mut state = StreamState::new();
+    state
+        .subscriptions
+        .push(split_subscription("sub", 0, envelope));
+    let (mut state, alive) = dispatch_live_event(state, catalog_live(1));
+    assert!(alive);
+    let mut expected_index = 0_u32;
+    let mut saw_update = false;
+    while let Some(frame) = state.next_frame() {
+        match frame.kind {
+            EnvelopeKind::Snapshot => {
+                let part = snapshot_part_from_payload(&frame.payload)
+                    .expect("part payload")
+                    .expect("split part");
+                assert_eq!(part.index, expected_index);
+                assert!(encode_socket(&frame).expect("part fits").len() <= MAX_SOCKET_FRAME_BYTES);
+                expected_index += 1;
+            }
+            EnvelopeKind::Marker => {}
+            EnvelopeKind::Update => {
+                assert_eq!(frame.payload["cursor"], 1);
+                saw_update = true;
+            }
+            other => panic!("unexpected frame kind: {other:?}"),
+        }
+    }
+    assert!(expected_index > 64);
+    assert!(saw_update);
+    assert_eq!(state.subscriptions.len(), 1);
+    assert_eq!(state.subscriptions[0].id, "sub");
+}

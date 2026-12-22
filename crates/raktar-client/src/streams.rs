@@ -1,8 +1,8 @@
 //! Connection subscription calls and stream events of the wire protocol.
 
 use raktar_wire::{
-    CatalogSnapshot, CatalogUpdate, Envelope, EnvelopeKind, ErrorPayload, Marker, SubscribeRequest,
-    ThreadSnapshot, ThreadUpdate,
+    CatalogSnapshot, CatalogUpdate, Envelope, EnvelopeKind, ErrorPayload, Marker, SnapshotJoin,
+    SnapshotJoiner, SubscribeRequest, ThreadSnapshot, ThreadUpdate, snapshot_part_from_payload,
 };
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -15,6 +15,7 @@ const THREAD_STREAM: &str = "thread";
 const SUBSCRIPTION_STOPPED_MESSAGE: &str = "the connection stopped before the subscription closed";
 const BAD_CATALOG_MESSAGE: &str = "the catalog stream record is not valid";
 const BAD_THREAD_MESSAGE: &str = "the thread stream record is not valid";
+pub(crate) const BAD_SNAPSHOT_MESSAGE: &str = "the split snapshot is not valid";
 const EMPTY_THREAD_ID_MESSAGE: &str = "the thread id is required";
 
 /// One event from the catalog stream.
@@ -86,6 +87,7 @@ pub(crate) struct SubscriptionEntry {
     pub(crate) cursor: Option<u64>,
     pub(crate) stream_text: bool,
     pub(crate) sink: SubscriptionSink,
+    snapshot: SnapshotJoiner,
 }
 
 impl SubscriptionEntry {
@@ -100,6 +102,7 @@ impl SubscriptionEntry {
             cursor,
             stream_text: false,
             sink: SubscriptionSink::Catalog(sink),
+            snapshot: SnapshotJoiner::new(),
         }
     }
 
@@ -116,6 +119,7 @@ impl SubscriptionEntry {
             cursor,
             stream_text,
             sink: SubscriptionSink::Thread(sink),
+            snapshot: SnapshotJoiner::new(),
         }
     }
 
@@ -206,10 +210,68 @@ pub(crate) fn route_envelope(entries: &mut Vec<SubscriptionEntry>, envelope: Env
     let Some(position) = entries.iter().position(|entry| entry.id == id) else {
         return;
     };
-    let Some(entry) = entries.get(position) else {
+    let Some(entry) = entries.get_mut(position) else {
         return;
     };
-    let (remove, delivered) = match &entry.sink {
+    let prepared = prepare_envelope(entry, envelope);
+    match prepared {
+        PreparedEnvelope::Pending => {}
+        PreparedEnvelope::Ready(envelope) => {
+            if !deliver_envelope(entry, envelope) && entries.len() > position {
+                entries.remove(position);
+            }
+        }
+        PreparedEnvelope::ProtocolError => {
+            if entries.len() > position {
+                let removed = entries.remove(position);
+                fail_sink(removed.sink, BAD_SNAPSHOT_MESSAGE);
+            }
+        }
+    }
+}
+
+enum PreparedEnvelope {
+    Pending,
+    Ready(Envelope),
+    ProtocolError,
+}
+
+fn prepare_envelope(entry: &mut SubscriptionEntry, envelope: Envelope) -> PreparedEnvelope {
+    if envelope.kind == EnvelopeKind::Error {
+        return PreparedEnvelope::Ready(envelope);
+    }
+    if envelope.kind == EnvelopeKind::Snapshot {
+        return prepare_snapshot(entry, envelope);
+    }
+    if entry.snapshot.is_joining() {
+        return PreparedEnvelope::ProtocolError;
+    }
+    PreparedEnvelope::Ready(envelope)
+}
+
+fn prepare_snapshot(entry: &mut SubscriptionEntry, mut envelope: Envelope) -> PreparedEnvelope {
+    let part = match snapshot_part_from_payload(&envelope.payload) {
+        Ok(Some(part)) => part,
+        Ok(None) => {
+            if entry.snapshot.is_joining() {
+                return PreparedEnvelope::ProtocolError;
+            }
+            return PreparedEnvelope::Ready(envelope);
+        }
+        Err(_) => return PreparedEnvelope::ProtocolError,
+    };
+    match entry.snapshot.accept(part) {
+        Ok(SnapshotJoin::Pending) => PreparedEnvelope::Pending,
+        Ok(SnapshotJoin::Complete(payload)) => {
+            envelope.payload = payload;
+            PreparedEnvelope::Ready(envelope)
+        }
+        Err(_) => PreparedEnvelope::ProtocolError,
+    }
+}
+
+fn deliver_envelope(entry: &SubscriptionEntry, envelope: Envelope) -> bool {
+    match &entry.sink {
         SubscriptionSink::Catalog(sink) => {
             let event = decode_catalog(envelope);
             let terminal = !matches!(
@@ -218,7 +280,7 @@ pub(crate) fn route_envelope(entries: &mut Vec<SubscriptionEntry>, envelope: Env
                     | CatalogStreamEvent::Update(_)
                     | CatalogStreamEvent::Marker(_)
             );
-            (terminal, sink.send(event).is_ok())
+            !terminal && sink.send(event).is_ok()
         }
         SubscriptionSink::Thread(sink) => {
             let event = decode_thread(envelope);
@@ -228,11 +290,19 @@ pub(crate) fn route_envelope(entries: &mut Vec<SubscriptionEntry>, envelope: Env
                     | ThreadStreamEvent::Update(_)
                     | ThreadStreamEvent::Marker
             );
-            (terminal, sink.send(event).is_ok())
+            !terminal && sink.send(event).is_ok()
         }
-    };
-    if remove || !delivered {
-        entries.remove(position);
+    }
+}
+
+fn fail_sink(sink: SubscriptionSink, message: &'static str) {
+    match sink {
+        SubscriptionSink::Catalog(sender) => {
+            let _ = sender.send(CatalogStreamEvent::Failed(ClientError::protocol(message)));
+        }
+        SubscriptionSink::Thread(sender) => {
+            let _ = sender.send(ThreadStreamEvent::Failed(ClientError::protocol(message)));
+        }
     }
 }
 
@@ -306,4 +376,99 @@ fn failed_thread() -> ThreadStreamEvent {
 
 fn parse<T: serde::de::DeserializeOwned>(payload: Value) -> Option<T> {
     serde_json::from_value(payload).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use raktar_wire::{CatalogSnapshot, Envelope, EnvelopeKind, SnapshotSplitter};
+    use serde_json::json;
+    use tokio::sync::mpsc::error::TryRecvError;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use super::{CatalogStreamEvent, SubscriptionEntry, route_envelope};
+
+    const SUBSCRIPTION_ID: &str = "sub";
+    const SNAPSHOT_TEXT_BYTES: usize = 9 * 1024 * 1024;
+
+    fn split_frames(envelope: &Envelope) -> Vec<Envelope> {
+        let mut splitter = SnapshotSplitter::new(envelope)
+            .expect("splitter")
+            .expect("snapshot splits");
+        let mut frames = Vec::new();
+        while let Some(frame) = splitter.next_part().expect("part") {
+            frames.push(frame);
+        }
+        frames
+    }
+
+    #[test]
+    fn a42_b184_client_holds_split_snapshot_until_the_last_part() {
+        let snapshot = CatalogSnapshot {
+            cursor: 5,
+            projects: vec![json!({
+                "id": "project-1",
+                "title": "x".repeat(SNAPSHOT_TEXT_BYTES)
+            })],
+            threads: Vec::new(),
+            retired_threads: Vec::new(),
+        };
+        let envelope = Envelope::new(
+            EnvelopeKind::Snapshot,
+            Some(SUBSCRIPTION_ID.to_string()),
+            "catalog",
+            serde_json::to_value(&snapshot).expect("snapshot value"),
+        )
+        .expect("snapshot envelope");
+        let frames = split_frames(&envelope);
+        assert!(frames.len() >= 2);
+        let (sender, mut receiver) = unbounded_channel();
+        let mut entries = vec![SubscriptionEntry::catalog(
+            SUBSCRIPTION_ID.to_string(),
+            None,
+            sender,
+        )];
+        for (index, frame) in frames.iter().enumerate() {
+            route_envelope(&mut entries, frame.clone());
+            if index + 1 < frames.len() {
+                assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
+                assert_eq!(entries.len(), 1);
+            }
+        }
+        let event = receiver.try_recv().expect("joined snapshot");
+        assert!(matches!(
+            event,
+            CatalogStreamEvent::Snapshot(ref joined) if *joined == snapshot
+        ));
+        let marker = Envelope::new(
+            EnvelopeKind::Marker,
+            Some(SUBSCRIPTION_ID.to_string()),
+            "catalog",
+            json!({}),
+        )
+        .expect("marker");
+        route_envelope(&mut entries, marker);
+        let event = receiver.try_recv().expect("marker event");
+        assert_eq!(event, CatalogStreamEvent::Marker(None));
+    }
+
+    #[test]
+    fn a42_b184_client_turns_bad_split_into_failed_event() {
+        let (sender, mut receiver) = unbounded_channel();
+        let mut entries = vec![SubscriptionEntry::catalog(
+            SUBSCRIPTION_ID.to_string(),
+            None,
+            sender,
+        )];
+        let malformed = Envelope::new(
+            EnvelopeKind::Snapshot,
+            Some(SUBSCRIPTION_ID.to_string()),
+            "catalog",
+            json!({"snapshot_part": {"index": 1, "count": 2, "chunk": "{}"}}),
+        )
+        .expect("malformed part");
+        route_envelope(&mut entries, malformed);
+        let event = receiver.try_recv().expect("failed event");
+        assert!(matches!(event, CatalogStreamEvent::Failed(_)));
+        assert!(entries.is_empty());
+    }
 }

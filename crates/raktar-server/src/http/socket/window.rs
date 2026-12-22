@@ -46,30 +46,6 @@ pub(super) enum WindowPush {
     Overflow,
 }
 
-pub(super) struct FirstQueue {
-    frames: VecDeque<Envelope>,
-}
-
-impl FirstQueue {
-    pub(super) fn new() -> Self {
-        Self {
-            frames: VecDeque::new(),
-        }
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.frames.clear();
-    }
-
-    pub(super) fn push(&mut self, frame: Envelope) {
-        self.frames.push_back(frame);
-    }
-
-    pub(super) fn pop_front(&mut self) -> Option<Envelope> {
-        self.frames.pop_front()
-    }
-}
-
 pub(super) struct OutputWindow {
     items: VecDeque<WindowItem>,
     bytes: usize,
@@ -202,9 +178,9 @@ fn row_id(change: &serde_json::Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FirstQueue, OutputWindow, SUBSCRIPTION_WINDOW_MAX_BYTES, SUBSCRIPTION_WINDOW_MAX_ITEMS,
-        WindowPush,
+        OutputWindow, SUBSCRIPTION_WINDOW_MAX_BYTES, SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush,
     };
+    use crate::http::socket::stream::first::FirstQueue;
     use raktar_wire::{Envelope, EnvelopeKind, encode_socket};
     use serde_json::json;
 

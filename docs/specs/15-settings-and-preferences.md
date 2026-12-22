@@ -179,7 +179,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B67. The chosen environment lasts only while the Access page stays open. The app saves no choice.
 - B68. The Access page selects the environment that the person chose. When the person chose none, or that environment is no longer in the picker, the page selects the local environment.
 - B69. The selected environment section shows the environment header first. The network exposure part comes after the header. The access lists section comes after the network exposure part.
-- B70. The access lists section header opens and closes the list. The list is closed when the page opens. A settings search that leads to a setting in this section opens it. The app does not save this state.
+- B70. The access lists section header opens and closes the list. The list is closed when the page opens. The app does not save this state.
 - B71. The environment header has a menu with pin or unpin and rename controls.
 - B72. The network exposure part appears only when area 18 allows the exposure control for the selected environment.
 - B73. The Access page shows the access lists section only when the session holds sessions-read or sessions-manage.
@@ -316,7 +316,8 @@ Allowed transitions:
 - Loading moves to Load failed on an error.
 - Updating moves to Change failed on an error.
 - Change failed moves to Confirming when the person selects the switch again.
-- Load failed moves to Loading when the person opens the settings screen again.
+- Change failed moves to Loading when the person opens the Access page again or selects another environment.
+- Load failed moves to Loading when the person opens the Access page again.
 
 Slice 2 access lists:
 
@@ -462,7 +463,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A24. (B49, B50, B51, B52, B53, B54, B55, B56, E10) Open the Environments page with saved entries. Check headings, row layout, controls, failure summary, menu order and failure.
 - A25. (B57, B58, B59, B60, E11, E12) Test rename and remove on an environment row. Check dialogs, disabled and busy states and failures.
 - A26. (B61, B62, B63, B64) Open the route list from the route control and the menu. Check order, fields, marks, reorder, remove and add route.
-- A27. (B65, B66, B67, B68, B69, B70, B71, B72) Open the Access page with several environments. Check picker, choice lifetime, selection fallback, order, section open and close, search open, menu and exposure part.
+- A27. (B65, B66, B67, B68, B69, B70, B71, B72) Open the Access page with several environments. Check picker, choice lifetime, selection fallback, order, section open and close, menu and exposure part.
 - A28. (B73, B74, B75, B76, B77) Open the Access page with each scope combination. Check visibility, note, hidden controls and disabled revoke controls.
 - A29. (B78, B79, B80, B81, B82, B83, B84, B85, E13, E14) Test exposure control load, loopback fallback and Network states. Check running mode, description, confirmation, warning, busy state, restart and failures.
 - A30. (B86, B87, B88, B89, B90, B91) Open Network mode with several addresses. Check summary, rows, default choice, class fallback and saved device state after restart.

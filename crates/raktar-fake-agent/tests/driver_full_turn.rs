@@ -45,6 +45,7 @@ async fn run_full_turn() -> Result<(), Box<dyn std::error::Error>> {
             return Err(format!("fake agent exited with {status}").into());
         }
     } else {
+        // The child may already have exited, so a failed kill or wait is expected.
         let _ = child.kill();
         let _ = child.wait();
     }

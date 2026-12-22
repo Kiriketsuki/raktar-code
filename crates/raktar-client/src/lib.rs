@@ -17,7 +17,7 @@ mod http;
 mod socket;
 mod supervisor;
 
-pub use connection::{ConnectionClient, ConnectionConfig};
+pub use connection::{ConnectionClient, ConnectionConfig, StartupTokenSource};
 pub use error::{ClientError, ClientErrorKind};
 pub use http::HttpClient;
 pub use socket::{Socket, SocketMessage};

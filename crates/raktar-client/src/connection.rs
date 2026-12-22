@@ -1,7 +1,9 @@
 //! Client connection handle with its own Tokio runtime on one thread.
 
 use std::collections::hash_map::RandomState;
+use std::fmt;
 use std::hash::{BuildHasher, Hasher};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,11 +21,23 @@ const SOCKET_CLOSED_MESSAGE: &str = "the socket closed";
 const ATTEMPT_STOPPED_MESSAGE: &str = "the connection attempt stopped";
 const THREAD_STOPPED_MESSAGE: &str = "the client thread stopped";
 
+/// Supplies a fresh startup token for each session start.
+pub type StartupTokenSource = Box<dyn Fn() -> StartupToken + Send + Sync + 'static>;
+
 /// Values needed to open the local connection.
-#[derive(Debug, Clone)]
 pub struct ConnectionConfig {
     pub base_url: String,
-    pub startup_token: StartupToken,
+    pub startup_token_source: StartupTokenSource,
+}
+
+impl fmt::Debug for ConnectionConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ConnectionConfig")
+            .field("base_url", &self.base_url)
+            .field("startup_token_source", &"<supplied>")
+            .finish()
+    }
 }
 
 /// Handle that controls the background client connection.
@@ -56,10 +70,18 @@ impl ConnectionClient {
             .map_err(|_| ClientError::runtime("could not start the client runtime"))?;
         let (control_tx, control_rx) = unbounded_channel();
         let (update_tx, update_rx) = std::sync::mpsc::channel();
+        let startup_token_source: Arc<dyn Fn() -> StartupToken + Send + Sync> =
+            Arc::from(config.startup_token_source);
         let join = std::thread::Builder::new()
             .name(CLIENT_THREAD_NAME.to_string())
             .spawn(move || {
-                let connection = ConnectionLoop::new(config, http, update_tx, control_rx);
+                let connection = ConnectionLoop::new(
+                    config.base_url,
+                    startup_token_source,
+                    http,
+                    update_tx,
+                    control_rx,
+                );
                 runtime.block_on(connection.run());
             })
             .map_err(|_| ClientError::runtime("could not start the client thread"))?;
@@ -91,7 +113,8 @@ impl ConnectionClient {
 }
 
 struct ConnectionLoop {
-    config: ConnectionConfig,
+    base_url: String,
+    startup_token_source: Arc<dyn Fn() -> StartupToken + Send + Sync>,
     http: HttpClient,
     updates: Sender<ConnectionUpdate>,
     controls: UnboundedReceiver<ClientControl>,
@@ -105,13 +128,15 @@ struct ConnectionLoop {
 
 impl ConnectionLoop {
     fn new(
-        config: ConnectionConfig,
+        base_url: String,
+        startup_token_source: Arc<dyn Fn() -> StartupToken + Send + Sync>,
         http: HttpClient,
         updates: Sender<ConnectionUpdate>,
         controls: UnboundedReceiver<ClientControl>,
     ) -> Self {
         Self {
-            config,
+            base_url,
+            startup_token_source,
             http,
             updates,
             controls,
@@ -127,7 +152,12 @@ impl ConnectionLoop {
     async fn run(mut self) {
         self.publish();
         if self.alive {
-            self.attempt = Some(spawn_attempt(&self.http, &self.config, None));
+            self.attempt = Some(spawn_attempt(
+                &self.http,
+                &self.base_url,
+                Arc::clone(&self.startup_token_source),
+                None,
+            ));
         }
         while self.alive {
             let deadline = self
@@ -190,7 +220,8 @@ impl ConnectionLoop {
     fn start_attempt(&mut self) {
         self.attempt = Some(spawn_attempt(
             &self.http,
-            &self.config,
+            &self.base_url,
+            Arc::clone(&self.startup_token_source),
             self.session.clone(),
         ));
     }
@@ -305,27 +336,33 @@ async fn next_event(
 
 fn spawn_attempt(
     http: &HttpClient,
-    config: &ConnectionConfig,
+    base_url: &str,
+    startup_token_source: Arc<dyn Fn() -> StartupToken + Send + Sync>,
     session: Option<SessionToken>,
 ) -> JoinHandle<AttemptResult> {
-    tokio::spawn(attempt_connection(http.clone(), config.clone(), session))
+    tokio::spawn(attempt_connection(
+        http.clone(),
+        base_url.to_string(),
+        startup_token_source,
+        session,
+    ))
 }
 
 async fn attempt_connection(
     http: HttpClient,
-    config: ConnectionConfig,
+    base_url: String,
+    startup_token_source: Arc<dyn Fn() -> StartupToken + Send + Sync>,
     session: Option<SessionToken>,
 ) -> AttemptResult {
     let session = match session {
         Some(token) => token,
         None => {
-            http.start_session(&config.startup_token)
-                .await?
-                .session_token
+            let startup_token = startup_token_source();
+            http.start_session(&startup_token).await?.session_token
         }
     };
     let pass = http.request_pass(&session).await?.pass;
-    let socket = Socket::open(&config.base_url, &pass).await?;
+    let socket = Socket::open(&base_url, &pass).await?;
     Ok(ReadyConnection { socket, session })
 }
 

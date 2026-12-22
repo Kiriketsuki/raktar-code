@@ -189,7 +189,7 @@ fn handle_socket(
     }
 }
 
-fn handle_http(mut stream: TcpStream) {
+fn handle_http(mut stream: TcpStream, tokens: mpsc::Sender<StartupToken>) {
     let request = read_http_request(&mut stream);
     let authorization = request
         .headers
@@ -197,17 +197,24 @@ fn handle_http(mut stream: TcpStream) {
         .find(|(name, _)| name == "authorization")
         .map(|(_, value)| value.as_str());
     let (status, response) = match request.target.as_str() {
-        "/v1/session/start" => (
-            "200 OK",
-            reply_for(
-                &request,
-                json!({
-                    "session_token": SESSION_TEXT,
-                    "scopes": ["state-read"],
-                    "expires_at": TIMESTAMP_TEXT,
-                }),
-            ),
-        ),
+        "/v1/session/start" => {
+            let envelope = decode_http(&request.body).expect("request envelope");
+            let token: StartupToken =
+                serde_json::from_value(envelope.payload["startup_token"].clone())
+                    .expect("startup token");
+            tokens.send(token).expect("report startup token");
+            (
+                "200 OK",
+                reply_for(
+                    &request,
+                    json!({
+                        "session_token": SESSION_TEXT,
+                        "scopes": ["state-read"],
+                        "expires_at": TIMESTAMP_TEXT,
+                    }),
+                ),
+            )
+        }
         "/v1/session/pass" => {
             assert_eq!(authorization, Some("Bearer session-one"));
             (
@@ -231,12 +238,13 @@ fn scripted_connection_handler(
     attempts: Arc<AtomicUsize>,
     connected: mpsc::Sender<usize>,
     drop_signal: Arc<Mutex<Receiver<()>>>,
+    tokens: mpsc::Sender<StartupToken>,
 ) {
     let line = peek_request_line(&stream);
     if line.starts_with("GET /v1/socket") {
         handle_socket(stream, attempts, connected, drop_signal);
     } else {
-        handle_http(stream);
+        handle_http(stream, tokens);
     }
 }
 
@@ -328,6 +336,7 @@ struct ScriptedConnection {
     base_url: String,
     connected: Receiver<usize>,
     drop_signal: mpsc::Sender<()>,
+    tokens: Receiver<StartupToken>,
 }
 
 fn spawn_connection_server() -> ScriptedConnection {
@@ -335,33 +344,51 @@ fn spawn_connection_server() -> ScriptedConnection {
     let (connected_tx, connected_rx) = mpsc::channel();
     let (drop_tx, drop_rx) = mpsc::channel();
     let drop_signal = Arc::new(Mutex::new(drop_rx));
+    let (tokens_tx, tokens_rx) = mpsc::channel();
     let base = spawn_scripted(move |stream| {
         scripted_connection_handler(
             stream,
             Arc::clone(&attempts),
             connected_tx.clone(),
             Arc::clone(&drop_signal),
+            tokens_tx.clone(),
         );
     });
     ScriptedConnection {
         base_url: base,
         connected: connected_rx,
         drop_signal: drop_tx,
+        tokens: tokens_rx,
     }
 }
 
-fn start_connection_client(base_url: String) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
+fn start_connection_client_with<F>(
+    base_url: String,
+    startup_token_source: F,
+) -> (ConnectionClient, Receiver<ConnectionUpdate>)
+where
+    F: Fn() -> StartupToken + Send + Sync + 'static,
+{
     let config = ConnectionConfig {
         base_url,
-        startup_token: StartupToken::new("startup-token"),
+        startup_token_source: Box::new(startup_token_source),
     };
     ConnectionClient::start(config).expect("start client")
+}
+
+fn start_connection_client(base_url: String) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
+    start_connection_client_with(base_url, || StartupToken::new("startup-token"))
 }
 
 #[test]
 fn connection_client_fails_without_backoff_and_recovers_by_manual_retry() {
     let server = spawn_connection_server();
-    let (client, updates) = start_connection_client(server.base_url);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let source_calls = Arc::clone(&calls);
+    let (client, updates) = start_connection_client_with(server.base_url, move || {
+        let call = source_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        StartupToken::new(format!("startup-token-{call}"))
+    });
     let first = updates.recv_timeout(WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
     let failed = recv_state(&updates, ConnectionState::Failed);
@@ -381,6 +408,11 @@ fn connection_client_fails_without_backoff_and_recovers_by_manual_retry() {
             .is_none()
     );
     assert_eq!(server.connected.recv_timeout(WAIT).expect("socket 1"), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let first_token = server.tokens.recv_timeout(WAIT).expect("first token");
+    let second_token = server.tokens.recv_timeout(WAIT).expect("second token");
+    assert_eq!(first_token.expose(), "startup-token-1");
+    assert_eq!(second_token.expose(), "startup-token-2");
     client.shutdown().expect("shutdown");
 }
 
@@ -594,7 +626,7 @@ fn connection_client_fails_without_backoff_on_a_real_authentication_failure() {
     let (_server, base_url, _startup_token) = start_server("blocking");
     let config = ConnectionConfig {
         base_url,
-        startup_token: StartupToken::new("wrong-token"),
+        startup_token_source: Box::new(|| StartupToken::new("wrong-token")),
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
     let first = updates.recv_timeout(WAIT).expect("first update");

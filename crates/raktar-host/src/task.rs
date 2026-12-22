@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use tokio::sync::mpsc::error::TrySendError;
@@ -18,6 +18,7 @@ pub const DEFAULT_EVENT_CAPACITY: usize = 64;
 pub const DEFAULT_INPUT_CAPACITY: usize = 16;
 
 const NOTICE_CHANNEL_CAPACITY: usize = 64;
+const MAX_EXITED_RECORDS: usize = 64;
 const FIRST_PROCESS_ID: u64 = 1;
 const PROCESS_ID_STEP: u64 = 1;
 const MIN_CAPACITY: usize = 1;
@@ -101,7 +102,7 @@ struct CallMessage {
 
 struct HostState {
     processes: HashMap<ProcessId, ProcessEntry>,
-    exited: HashMap<ProcessId, ExitResult>,
+    exited: VecDeque<(ProcessId, ExitResult)>,
     next_id: u64,
 }
 
@@ -124,7 +125,7 @@ async fn run_host_task(
 ) {
     let mut state = HostState {
         processes: HashMap::new(),
-        exited: HashMap::new(),
+        exited: VecDeque::new(),
         next_id: FIRST_PROCESS_ID,
     };
     let (notice_tx, mut notice_rx) = mpsc::channel(NOTICE_CHANNEL_CAPACITY);
@@ -157,7 +158,27 @@ fn handle_notice(notice: HostNotice, state: &mut HostState) {
             task.abort();
         }
     }
-    state.exited.insert(process_id, result);
+    record_exited(&mut state.exited, process_id, result);
+}
+
+fn record_exited(
+    exited: &mut VecDeque<(ProcessId, ExitResult)>,
+    process_id: ProcessId,
+    result: ExitResult,
+) {
+    exited.push_back((process_id, result));
+    if exited.len() > MAX_EXITED_RECORDS {
+        // Drop the oldest record at the cap.
+        let _ = exited.pop_front();
+    }
+}
+
+fn take_exited(
+    exited: &mut VecDeque<(ProcessId, ExitResult)>,
+    process_id: ProcessId,
+) -> Option<ExitResult> {
+    let index = exited.iter().position(|(id, _)| *id == process_id)?;
+    exited.remove(index).map(|(_, result)| result)
 }
 
 fn dispatch_call(
@@ -336,7 +357,7 @@ async fn await_reply(
 }
 
 fn handle_wait_for_exit(
-    state: &HostState,
+    state: &mut HostState,
     process_id: ProcessId,
     config: HostConfig,
     reply: oneshot::Sender<HostReply>,
@@ -346,7 +367,7 @@ fn handle_wait_for_exit(
         tokio::spawn(wait_for_exit(exit, config.wait_timeout_ms, reply));
         return;
     }
-    match state.exited.get(&process_id).copied() {
+    match take_exited(&mut state.exited, process_id) {
         Some(ExitResult::Code(exit_code)) => {
             send_reply(reply, HostReply::ProcessExited { exit_code });
         }
@@ -385,4 +406,26 @@ async fn wait_for_exit(
 fn send_reply(reply: oneshot::Sender<HostReply>, response: HostReply) {
     // The caller may drop its reply receiver before the host replies.
     let _ = reply.send(response);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exited_records_are_taken_and_capped() {
+        let mut exited = VecDeque::new();
+        for id in 0..=MAX_EXITED_RECORDS as u64 {
+            let result = ExitResult::Code(Some(id as i32));
+            record_exited(&mut exited, ProcessId(id), result);
+        }
+        assert_eq!(exited.len(), MAX_EXITED_RECORDS);
+        assert_eq!(take_exited(&mut exited, ProcessId(0)), None);
+        let oldest = ExitResult::Code(Some(1));
+        assert_eq!(take_exited(&mut exited, ProcessId(1)), Some(oldest));
+        assert_eq!(take_exited(&mut exited, ProcessId(1)), None);
+        let newest_id = MAX_EXITED_RECORDS as u64;
+        let newest = ExitResult::Code(Some(MAX_EXITED_RECORDS as i32));
+        assert_eq!(take_exited(&mut exited, ProcessId(newest_id)), Some(newest));
+    }
 }

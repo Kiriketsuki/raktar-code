@@ -118,7 +118,7 @@ impl HostReply {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
 pub enum HostEvent {
     Output {
@@ -130,4 +130,24 @@ pub enum HostEvent {
         process_id: ProcessId,
         exit_code: Option<i32>,
     },
+}
+
+impl fmt::Debug for HostEvent {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Output { stream, bytes, .. } => formatter
+                .debug_struct("Output")
+                .field("stream", stream)
+                .field("byte_count", &bytes.len())
+                .finish(),
+            Self::Exited {
+                process_id,
+                exit_code,
+            } => formatter
+                .debug_struct("Exited")
+                .field("process_id", process_id)
+                .field("exit_code", exit_code)
+                .finish(),
+        }
+    }
 }

@@ -150,4 +150,14 @@ fn debug_text_redacts_environment_values() {
         assert!(text.contains("[redacted]"), "{text}");
         assert!(!text.contains(SECRET), "{text}");
     }
+    const OUTPUT: &[u8] = b"secret-tool-output-bytes";
+    let event = HostEvent::Output {
+        process_id: ProcessId(7),
+        stream: OutputStream::StandardOutput,
+        bytes: OUTPUT.to_vec(),
+    };
+    let text = format!("{event:?}");
+    assert!(text.contains("StandardOutput"), "{text}");
+    assert!(text.contains(&OUTPUT.len().to_string()), "{text}");
+    assert!(!text.contains("secret-tool-output-bytes"), "{text}");
 }

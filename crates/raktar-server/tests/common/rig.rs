@@ -57,7 +57,10 @@ pub struct Rig {
 
 impl Rig {
     pub async fn spawn(name: &str, clock: Arc<TestClock>) -> Self {
-        let home = TempHome::new(name);
+        Self::spawn_in(TempHome::new(name), clock).await
+    }
+
+    pub async fn spawn_in(home: TempHome, clock: Arc<TestClock>) -> Self {
         let identity = load_or_create_environment_identity(&home.path).expect("identity");
         let store = Store::open(state_home::database_path(&home.path)).expect("open store");
         let system = CommandSystem::start(store, identity.clone()).expect("command system");

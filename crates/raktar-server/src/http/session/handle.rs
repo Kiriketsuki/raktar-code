@@ -15,6 +15,7 @@ struct SocketBindingEntry {
 struct SocketBindings {
     next_id: u64,
     entries: Vec<SocketBindingEntry>,
+    live_count: usize,
 }
 
 /// Session binding of one open socket channel.
@@ -123,6 +124,7 @@ impl SessionHandle {
                 generation,
                 close,
             });
+            bindings.live_count = bindings.live_count.saturating_add(1);
             id
         };
         drop(guard);
@@ -164,6 +166,12 @@ impl SessionHandle {
             .into_iter()
             .filter(|entry| entry.id != id)
             .collect();
+        bindings.live_count = bindings.live_count.saturating_sub(1);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn live_binding_count(&self) -> usize {
+        self.bindings.lock().await.live_count
     }
 
     async fn close_generation(&self, generation: u64) {

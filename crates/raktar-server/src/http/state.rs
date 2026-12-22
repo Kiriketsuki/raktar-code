@@ -133,6 +133,11 @@ impl HttpState {
             )
             .await;
     }
+
+    #[cfg(feature = "test-support")]
+    pub async fn live_socket_binding_count(&self) -> usize {
+        self.sessions.live_binding_count().await
+    }
 }
 
 /// Running HTTP server task with graceful shutdown.

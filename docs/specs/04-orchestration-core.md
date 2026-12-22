@@ -234,7 +234,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B112. The table of input limits in Data gives the bounds of this area that no other rule states. A length counts UTF-16 code units.
 - B113. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
 - B114. An input with no maximum length or with the entry None has no bound of its own, as in the baseline.
-- B115. A thread title has at most 1,000 characters and a model has at most 128 characters, both after the trim. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for them. No model of the model list is longer, because `06-provider-onboarding.md` B25 has the same bound.
+- B115. A thread title has at most 1,000 characters, at create and at rename. A model has at most 128 characters. Both count after the trim. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for a title or a model that a client sends. A title from a tool caller has the bound of `22-tool-gateway-and-secrets.md`. No model of the model list is longer, because `06-provider-onboarding.md` B25 has the same bound.
 
 ## States and transitions
 

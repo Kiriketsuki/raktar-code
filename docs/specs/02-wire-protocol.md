@@ -271,7 +271,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 2: Limit of the waiting data of one socket
 
 - B171. The frames that wait on one socket hold at most 64 MiB together. This is 67,108,864 bytes. The sum counts the snapshot, the replay and the live updates of each subscription. A frame counts from when the server queues it until the socket takes it. This is a rule of Raktar Code, not baseline behaviour. The baseline has no limit for this sum.
-- B172. The limits of B7 and B184 hold for each subscription at the same time, and the server checks them first. One subscription holds at most 8 MiB for its snapshot or its replay, and 8 MiB of live updates. So a socket with four subscriptions or fewer never goes above the limit of B171.
+- B172. The limits of B7, B184 and B193 hold for each subscription at the same time, and the server checks them first. One subscription holds at most 8 MiB for its snapshot or its replay, and 8 MiB of live updates. So a socket with four subscriptions or fewer never goes above the limit of B171.
 - B173. A frame that would put the sum above 64 MiB ends its own subscription. The server does not send this frame. No other subscription ends.
 - B174. When a subscription ends under B7 or B173, the server drops its waiting frames. They no longer count. The client loses nothing, because it goes on from the last item that it got. This is a build choice of Raktar Code.
 - B175. The subscription ends with an error frame of tag `internal-error`, and `retryable` is true. Its `details.reason` is `window-full` under B7 and `socket-window-full` under B173.
@@ -289,7 +289,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 1 clarification: First frames of a subscription
 
 - B183. The first frames of a subscription are its snapshot or its replay, never both, and then the marker under B139 to B142. The server sends them all before the first live update of this subscription.
-- B184. A snapshot is one frame under B5. A replay keeps the bound of B35. So the snapshot or the replay of one subscription holds at most 8 MiB. A replay of 1,000 events with its marker always fits.
+- B184. A snapshot of at most 8 MiB is one frame under B5. The server sends a larger one in several frames of at most 8 MiB, and the client shows it after the last one. How the server splits it and how the client joins it is a build choice. The baseline also splits a long message. A replay keeps the bound of B35. A replay of 1,000 events with its marker always fits.
 - B185. The server can commit a live update while first frames still wait. The client gets this update after the last first frame, one time, in cursor order and with no gap. On a stream with no cursor the order is the order of the changes.
 - B186. Under B7 a newer row can replace an older waiting live row. This is no gap. The replacement holds for live updates only, so a live update never replaces a row of the first frames.
 - B187. The updates of B185 count in the window of B7. When they do not fit, the subscription ends under B7 and B175. The client subscribes again. It then gets a replay or a fresh snapshot under B33 and B35.
@@ -305,8 +305,9 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 ### Slice 1 clarification: Size of a snapshot
 
-- B191. The baseline budgets the first page of a thread snapshot that the app receives at 1,048,576 bytes of encoded rows. The row budget is 75 rows when the page has no user turn. With a user turn, the row budget is 500 rows and at most 10 user turns and 150 turn starts. The server always admits the newest row, even when that row alone is larger than the byte budget. One large row can therefore make the snapshot larger than 1 MiB. The rest of the projection has no byte bound. The server sends the snapshot as one WebSocket message. When the client asks for split frames, the server splits a message over 48 KiB into text frames of 48 KiB or less. The client joins the split frames before it reads the message. The server refuses no snapshot for its size.
-- B192. In the baseline, a catalog snapshot has no bound on its number of rows. It has no bound on any field of a row or on the whole message. It holds every active project and every active thread by default. The client can ask for a trim that drops idle subagent rows and settled rows older than the 25 newest. The server sends the snapshot as one WebSocket message. When the client asks for split frames, the server splits a message over 48 KiB into text frames of 48 KiB or less. The client joins the split frames before it reads the message. The server refuses no snapshot for its size.
+- B191. The first page of a thread snapshot holds at most 1 MiB (1,048,576 bytes) of timeline rows, as in the baseline. It always holds the newest row, also when this row alone is larger. The records beside the rows, such as runs and plans, have no such limit.
+- B192. A catalog snapshot has no limit for its size, as in the baseline. It holds every active project and every active thread. The server refuses no snapshot for its size. The baseline can leave some older rows out of it and load them later. That waits for a later part of this area.
+- B193. At most one frame of a snapshot above 8 MiB waits at a time. The server queues the next frame only when the socket has taken the frame before it. Each of these frames counts under B171 when the server queues it, and B173 holds for it. This is a rule of Raktar Code, not baseline behaviour.
 
 ## States and transitions
 
@@ -493,7 +494,8 @@ Edges:
 - A38. (B187) Hold the first frames of a catalog subscription and commit updates of 1,001 different threads. Check that the subscription ends with tag `internal-error` and reason `window-full`. Check that the socket and the other subscriptions stay open. Let the client subscribe again with its last cursor. Check that it gets a fresh snapshot, because the gap is over the bound of B35. Do the same on the thread update channel with 1,001 events that replace no other one.
 - A39. (B188) Use a test feed that drops events when the sending task falls behind. Do this for the catalog and for a thread. Check that the client gets each update in cursor order, with no gap, no copy and no snapshot. Repeat it with more lost events than the window takes. Check the reason `window-full`.
 - A40. (B189, B190) Send a command id, a thread id, a project id, a message id, a run id and a request id. Use 256 characters and then 257 characters for each. Check that the bound itself passes this check. Check that each longer id gets `invalid-request` and changes nothing. Do the same with the thread id of a subscribe.
-- A41. (B191, B192) Use a thread with one row larger than the page budget and a catalog with many rows. Check the limits of B191 and the absent row limit of B192. Check that split frames have 48 KiB or less.
+- A41. (B191, B192) Read a thread with many rows of 100 KiB. Check that the first page holds the newest rows and at most 1 MiB of rows. Read a thread whose newest row is larger than 1 MiB. Check that the first page holds this row. Check that runs and plans arrive in both cases. Read a catalog with many threads and long titles. Check that every active thread arrives.
+- A42. (B171, B172, B173, B184, B193) Subscribe to a catalog whose snapshot is larger than 8 MiB and ask for a marker. Use a client that reads slowly. Check that the client gets the snapshot complete and in order, and the marker after its last frame. Check that never more than one frame of it waits. Do the same with a snapshot larger than 64 MiB. Check that the subscription stays open.
 
 ## Open questions
 
@@ -501,4 +503,3 @@ Edges:
 - Q2. Should the catalog snapshot include retired threads? Area 09 waits for the retired thread section. Owner lane: spec lane for area 09. Blocking requirement: B30. Current default: an empty list. Status: open.
 - Q3. Should the local desktop session use the 30 day lifetime? Owner lane: Owner. Blocking requirement: B18. Current default: 30 days. Status: answered.
 - Q4. Should the replay bounds keep these values? Owner lane: build. Blocking requirement: B35. Current default: 1,000 events and 8 MiB for catalog, 128 events and 1 MiB for thread. Status: open.
-- Q5. How does a catalog snapshot above 8 MiB reach the client? Owner lane: Owner. Blocking requirements: B5 and B184. Current default: the server splits it into several frames, and the client shows it after the last one. Status: open.

@@ -99,7 +99,11 @@ fn a14_readiness_report_is_one_line_on_stdout() {
         "extra stdout: {:?}",
         output.stdout
     );
+    // The finish kill ends the server by signal on Unix, so it has no exit code.
+    #[cfg(windows)]
     assert!(output.exit_code.is_some());
+    #[cfg(unix)]
+    assert!(output.exit_code.is_none());
 }
 
 #[test]

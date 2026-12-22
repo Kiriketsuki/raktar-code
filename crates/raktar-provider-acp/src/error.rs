@@ -20,7 +20,7 @@ pub enum AcpError {
     RejectedRequest,
     MalformedFrame,
     TransportClosed,
-    ModelNotAdvertised,
+    ModelNotAdvertised { model: String },
     TurnAlreadyActive,
     NoActiveTurn,
     InvalidFolder,
@@ -45,7 +45,7 @@ impl AcpError {
             Self::RejectedRequest => "request-rejected",
             Self::MalformedFrame => "malformed-frame",
             Self::TransportClosed => "transport-closed",
-            Self::ModelNotAdvertised => "model-not-advertised",
+            Self::ModelNotAdvertised { .. } => "model-not-advertised",
             Self::TurnAlreadyActive => "turn-already-active",
             Self::NoActiveTurn => "no-active-turn",
             Self::InvalidFolder => "invalid-folder",
@@ -57,29 +57,31 @@ impl AcpError {
     }
 
     /// Safe message with no secret, path or prompt text.
-    pub const fn message(&self) -> &'static str {
+    pub fn message(&self) -> String {
         match self {
-            Self::InitializeTimeout => "agent did not answer initialize in time",
-            Self::SessionNewTimeout => "agent did not answer session new in time",
-            Self::SessionLoadTimeout => "agent did not answer session load in time",
-            Self::SessionResumeTimeout => "agent did not answer session resume in time",
-            Self::DeleteTimeout => "agent did not answer session delete in time",
-            Self::StopTimeout => "agent did not confirm the stop in time",
-            Self::SignInRequired { .. } => "agent requires sign-in",
+            Self::InitializeTimeout => "agent did not answer initialize in time".to_owned(),
+            Self::SessionNewTimeout => "agent did not answer session new in time".to_owned(),
+            Self::SessionLoadTimeout => "agent did not answer session load in time".to_owned(),
+            Self::SessionResumeTimeout => "agent did not answer session resume in time".to_owned(),
+            Self::DeleteTimeout => "agent did not answer session delete in time".to_owned(),
+            Self::StopTimeout => "agent did not confirm the stop in time".to_owned(),
+            Self::SignInRequired { .. } => "agent requires sign-in".to_owned(),
             Self::ReactivationUnsupported => {
-                "agent supports neither session load nor session resume"
+                "agent supports neither session load nor session resume".to_owned()
             }
-            Self::RejectedRequest => "agent rejected the request",
-            Self::MalformedFrame => "agent sent a malformed frame",
-            Self::TransportClosed => "agent connection closed",
-            Self::ModelNotAdvertised => "model is not in the agent model list",
-            Self::TurnAlreadyActive => "a turn is already active",
-            Self::NoActiveTurn => "no turn is active",
-            Self::InvalidFolder => "folder must be an absolute path",
-            Self::InvalidSessionId => "session id must not be empty",
-            Self::NotInitialized => "connection is not initialized",
-            Self::ProtocolError => "agent rejected the request",
-            Self::Internal => "internal driver error",
+            Self::RejectedRequest => "agent rejected the request".to_owned(),
+            Self::MalformedFrame => "agent sent a malformed frame".to_owned(),
+            Self::TransportClosed => "agent connection closed".to_owned(),
+            Self::ModelNotAdvertised { model } => {
+                format!("The agent does not offer model {model}. Choose another model.")
+            }
+            Self::TurnAlreadyActive => "a turn is already active".to_owned(),
+            Self::NoActiveTurn => "no turn is active".to_owned(),
+            Self::InvalidFolder => "folder must be an absolute path".to_owned(),
+            Self::InvalidSessionId => "session id must not be empty".to_owned(),
+            Self::NotInitialized => "connection is not initialized".to_owned(),
+            Self::ProtocolError => "agent rejected the request".to_owned(),
+            Self::Internal => "internal driver error".to_owned(),
         }
     }
 
@@ -94,7 +96,7 @@ impl AcpError {
 
 impl fmt::Display for AcpError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.message())
+        formatter.write_str(&self.message())
     }
 }
 

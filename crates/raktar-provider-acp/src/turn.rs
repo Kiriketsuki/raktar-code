@@ -15,11 +15,21 @@ pub enum WorkStyle {
     PlanOnly,
 }
 
+/// Permission mode of one turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PermissionMode {
+    AskFirst,
+    AcceptEdits,
+    RoutineActions,
+    Unrestricted,
+}
+
 /// Inputs for one turn start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnRequest {
     pub message: String,
     pub model: String,
+    pub permission_mode: PermissionMode,
     pub work_style: WorkStyle,
 }
 

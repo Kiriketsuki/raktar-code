@@ -7,8 +7,8 @@ use agent_client_protocol::v1::schema::{
     Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, SessionUpdate, StopReason, ToolCall,
 };
 use raktar_provider_acp::{
-    AcpConnection, AcpError, AcpOptions, ActivityBody, ActivityItemChange, ActivityKind, TurnEnd,
-    TurnEvent, TurnRequest, TurnStatus, WorkStyle,
+    AcpConnection, AcpError, AcpOptions, ActivityBody, ActivityItemChange, ActivityKind,
+    PermissionMode, TurnEnd, TurnEvent, TurnRequest, TurnStatus, WorkStyle,
 };
 use support::scripted::{ScriptOptions, run_scripted_scenario};
 use support::timeout::TestTimeout;
@@ -22,6 +22,7 @@ fn normal(model: &str) -> TurnRequest {
     TurnRequest {
         message: "Hello".to_owned(),
         model: model.to_owned(),
+        permission_mode: PermissionMode::Unrestricted,
         work_style: WorkStyle::Normal,
     }
 }

@@ -5,9 +5,10 @@ use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, CancelNotification, DeleteSessionRequest, DeleteSessionResponse,
     Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
     NewSessionRequest, NewSessionResponse, PromptRequest, ResumeSessionRequest,
-    ResumeSessionResponse, SessionCapabilities, SessionConfigOption, SessionDeleteCapabilities,
-    SessionForkCapabilities, SessionModeState, SessionNotification, SessionResumeCapabilities,
-    SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    ResumeSessionResponse, SessionCapabilities, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOption, SessionConfigSelectOptions, SessionDeleteCapabilities,
+    SessionForkCapabilities, SessionMode, SessionModeState, SessionNotification,
+    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, ByteStreams, Client, Error, Result};
@@ -64,6 +65,8 @@ pub struct ScriptLog {
     pub set_mode_requests: Vec<SetSessionModeRequest>,
     pub prompt_requests: Vec<PromptRequest>,
     pub cancel_notifications: usize,
+    pub agent_config_options: Option<Vec<SessionConfigOption>>,
+    pub agent_modes: Option<SessionModeState>,
     pub(crate) cancel_sender: Option<oneshot::Sender<()>>,
     pub(crate) ignore_cancel: bool,
 }
@@ -195,17 +198,18 @@ fn script_new_session(
     options: &ScriptOptions,
     log: &SharedLog,
 ) -> Result<()> {
-    log.lock()
-        .expect("script log lock")
-        .new_session_requests
-        .push(request);
+    let (config_options, modes) = {
+        let mut log = log.lock().expect("script log lock");
+        log.new_session_requests.push(request);
+        (log.agent_config_options.clone(), log.agent_modes.clone())
+    };
     if options.require_sign_in {
         return responder.respond_with_error(Error::auth_required());
     }
     responder.respond(
         NewSessionResponse::new(options.new_session_id.clone())
-            .config_options(options.config_options.clone())
-            .modes(options.modes.clone()),
+            .config_options(config_options)
+            .modes(modes),
     )
 }
 
@@ -220,10 +224,11 @@ fn script_load(
         return responder.respond_with_error(Error::method_not_found());
     }
     let session_id = request.session_id.clone();
-    log.lock()
-        .expect("script log lock")
-        .load_requests
-        .push(request);
+    let (config_options, modes) = {
+        let mut log = log.lock().expect("script log lock");
+        log.load_requests.push(request);
+        (log.agent_config_options.clone(), log.agent_modes.clone())
+    };
     if options.require_sign_in {
         return responder.respond_with_error(Error::auth_required());
     }
@@ -232,8 +237,8 @@ fn script_load(
     }
     responder.respond(
         LoadSessionResponse::new()
-            .config_options(options.config_options.clone())
-            .modes(options.modes.clone()),
+            .config_options(config_options)
+            .modes(modes),
     )
 }
 
@@ -246,14 +251,19 @@ fn script_resume(
     if !options.resume {
         return responder.respond_with_error(Error::method_not_found());
     }
-    log.lock()
-        .expect("script log lock")
-        .resume_requests
-        .push(request);
+    let (config_options, modes) = {
+        let mut log = log.lock().expect("script log lock");
+        log.resume_requests.push(request);
+        (log.agent_config_options.clone(), log.agent_modes.clone())
+    };
     if options.require_sign_in {
         return responder.respond_with_error(Error::auth_required());
     }
-    responder.respond(ResumeSessionResponse::new().config_options(options.config_options.clone()))
+    responder.respond(
+        ResumeSessionResponse::new()
+            .config_options(config_options)
+            .modes(modes),
+    )
 }
 
 fn script_delete(
@@ -292,6 +302,40 @@ pub fn flat_model_options(
         )
         .category(SessionConfigOptionCategory::Model),
     ])
+}
+
+pub fn mode_state(current: &str, modes: &[(&str, &str)]) -> SessionModeState {
+    SessionModeState::new(
+        current.to_owned(),
+        modes
+            .iter()
+            .map(|(id, name)| SessionMode::new((*id).to_owned(), *name))
+            .collect(),
+    )
+}
+
+pub fn mode_config_option(current: &str, modes: &[(&str, &str)]) -> SessionConfigOption {
+    let choices = modes
+        .iter()
+        .map(|(id, name)| SessionConfigSelectOption::new((*id).to_owned(), *name))
+        .collect();
+    SessionConfigOption::select(
+        "mode",
+        "Mode",
+        current.to_owned(),
+        SessionConfigSelectOptions::Ungrouped(choices),
+    )
+    .category(SessionConfigOptionCategory::Mode)
+}
+
+pub fn config_with_mode(
+    base: Option<Vec<SessionConfigOption>>,
+    current: &str,
+    modes: &[(&str, &str)],
+) -> Option<Vec<SessionConfigOption>> {
+    let mut options = base.unwrap_or_default();
+    options.push(mode_config_option(current, modes));
+    Some(options)
 }
 
 pub type ModelChoice<'a> = (&'a str, &'a str);
@@ -350,7 +394,12 @@ where
     F: AsyncFnOnce(Result<raktar_provider_acp::AcpConnection, raktar_provider_acp::AcpError>) -> T,
 {
     let (client_pipe, agent_pipe) = memory_pipe();
-    let log: SharedLog = Arc::new(Mutex::new(ScriptLog::default()));
+    let initial_log = ScriptLog {
+        agent_config_options: options.config_options.clone(),
+        agent_modes: options.modes.clone(),
+        ..ScriptLog::default()
+    };
+    let log: SharedLog = Arc::new(Mutex::new(initial_log));
     let agent_log = Arc::clone(&log);
     let agent_future = run_scripted_agent(agent_pipe, options, agent_log);
     let body_future = async move {

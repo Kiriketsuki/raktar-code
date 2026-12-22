@@ -7,7 +7,8 @@ use agent_client_protocol::v1::schema::{
 };
 use raktar_provider_acp::{
     AcpConnection, AcpError, AcpOptions, ActivityBody, ActivityItemChange, ActivityKind,
-    ActivityStatus, PlanStepState, TurnEnd, TurnEvent, TurnRequest, TurnStatus, WorkStyle,
+    ActivityStatus, PermissionMode, PlanStepState, TurnEnd, TurnEvent, TurnRequest, TurnStatus,
+    WorkStyle,
 };
 
 use support::scripted::{ScriptOptions, flat_model_options};
@@ -17,6 +18,7 @@ fn normal(model: &str) -> TurnRequest {
     TurnRequest {
         message: "Hello".to_owned(),
         model: model.to_owned(),
+        permission_mode: PermissionMode::Unrestricted,
         work_style: WorkStyle::Normal,
     }
 }
@@ -162,8 +164,15 @@ fn a6_unlisted_model_fails_the_turn_start() {
             .expect_err("unlisted model")
     });
 
-    assert_eq!(error, AcpError::ModelNotAdvertised);
+    assert_eq!(
+        error,
+        AcpError::ModelNotAdvertised {
+            model: "model-other".to_owned()
+        }
+    );
     assert_eq!(error.tag(), "model-not-advertised");
+    assert!(error.message().contains("model-other"));
+    assert!(error.message().contains("another model"));
     let log = log.lock().expect("script log");
     assert!(log.prompt_requests.is_empty());
     assert!(log.set_config_requests.is_empty());

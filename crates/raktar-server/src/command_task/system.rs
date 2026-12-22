@@ -307,6 +307,7 @@ impl CommandHandle {
         self.live.subscribe()
     }
 
+    #[cfg(feature = "test-support")]
     /// Publish one live event for the socket lag tests.
     pub fn broadcast_live_for_test(&self, live: LiveEvent) -> bool {
         self.live.send(live).is_ok()

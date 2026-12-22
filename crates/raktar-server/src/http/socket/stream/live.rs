@@ -5,7 +5,7 @@ use raktar_wire::{ErrorPayload, ErrorTag};
 
 use super::super::super::respond::{REASON_WINDOW_FULL, reason_payload};
 use super::super::frames::CATALOG_STREAM;
-use super::super::window::WindowPush;
+use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
 use super::catalog::{
     catalog_change_envelope, cursor_only_update_envelope, is_catalog_event, latest_sequence,
 };
@@ -17,6 +17,9 @@ use crate::command_task::{CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
 
 const ERROR_EVENT_SEQUENCE: &str = "committed event sequence is out of range";
+const LAG_READ_LIMIT_EXTRA: usize = 1;
+/// The B7 item limit plus one shows a lag gap that cannot fit the window.
+const LAG_READ_LIMIT: usize = SUBSCRIPTION_WINDOW_MAX_ITEMS + LAG_READ_LIMIT_EXTRA;
 
 enum LiveStep {
     Sent(CatalogSubscription),
@@ -151,21 +154,12 @@ async fn fill_subscription(
     if subscription.cursor >= latest {
         return FillOutcome::Kept(subscription);
     }
-    let Ok(start) = i64::try_from(subscription.cursor) else {
-        log_lag_read_failed();
-        return FillOutcome::Closed;
-    };
-    let Ok(end) = i64::try_from(latest) else {
-        log_lag_read_failed();
-        return FillOutcome::Closed;
-    };
-    let filter = EventFilter {
-        start,
-        end: Some(end),
-        stream: None,
-        event_type: None,
-        command_id: None,
-        limit: None,
+    let filter = match lag_read_filter(subscription.cursor, latest) {
+        Ok(filter) => filter,
+        Err(()) => {
+            log_lag_read_failed();
+            return FillOutcome::Closed;
+        }
     };
     let events = match commands.read_events(filter).await {
         Ok(events) => events,
@@ -174,7 +168,27 @@ async fn fill_subscription(
             return FillOutcome::Closed;
         }
     };
+    if events.len() > SUBSCRIPTION_WINDOW_MAX_ITEMS {
+        return FillOutcome::Failed {
+            id: subscription.id,
+            payload: window_full_error(),
+        };
+    }
     fill_from_events(subscription, &events)
+}
+
+fn lag_read_filter(cursor: u64, latest: u64) -> Result<EventFilter, ()> {
+    let start = i64::try_from(cursor).map_err(|_| ())?;
+    let end = i64::try_from(latest).map_err(|_| ())?;
+    let limit = u32::try_from(LAG_READ_LIMIT).map_err(|_| ())?;
+    Ok(EventFilter {
+        start,
+        end: Some(end),
+        stream: None,
+        event_type: None,
+        command_id: None,
+        limit: Some(limit),
+    })
 }
 
 fn fill_from_events(mut subscription: CatalogSubscription, events: &[StoredEvent]) -> FillOutcome {
@@ -223,4 +237,17 @@ pub(super) fn log_lagged(skipped: u64) {
         skipped = skipped,
         message = "subscription stream lagged behind committed events"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lag_read_filter;
+
+    #[test]
+    fn b188_lag_read_limit_is_the_window_item_limit_plus_one() {
+        let filter = lag_read_filter(3, 2_000).expect("filter");
+        assert_eq!(filter.start, 3);
+        assert_eq!(filter.end, Some(2_000));
+        assert_eq!(filter.limit, Some(1_001));
+    }
 }

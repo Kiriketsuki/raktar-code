@@ -341,20 +341,8 @@ fn a19_removed_lock_file_logs_warning() {
 }
 
 fn write_schema_history(path: &std::path::Path, versions: &[i64]) {
-    let connection = rusqlite::Connection::open(path).expect("raw open");
-    connection
-        .execute_batch(
-            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL);",
-        )
-        .expect("create migrations table");
-    for version in versions {
-        connection
-            .execute(
-                "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
-                rusqlite::params![version, "test migration"],
-            )
-            .expect("insert migration row");
-    }
+    raktar_store::test_support::write_schema_history(path, versions)
+        .expect("write schema migration history");
 }
 
 fn default_home_env_key() -> &'static str {

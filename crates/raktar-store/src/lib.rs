@@ -20,6 +20,8 @@ mod events;
 mod migrations;
 mod open;
 mod read_models;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 mod types;
 
 use rusqlite::Connection;

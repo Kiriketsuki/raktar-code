@@ -119,7 +119,7 @@ fn b11_catalog_opens_one_stream_and_closes_thirty_seconds_after_last_view() {
 }
 
 #[test]
-fn b12_b13_b14_catalog_snapshot_and_ordered_updates_change_rows() {
+fn b12_b13_catalog_snapshot_and_ordered_cursor_updates() {
     let t0 = Instant::now();
     let (view, action) = open_catalog(t0).apply(
         snapshot_event(
@@ -144,7 +144,17 @@ fn b12_b13_b14_catalog_snapshot_and_ordered_updates_change_rows() {
     assert_eq!(view.cursor(), Some(11));
     let (view, _) = view.apply(cursor_update(9), t0);
     assert_eq!(view.cursor(), Some(11));
+}
 
+#[test]
+fn b14_b30_catalog_row_updates_change_project_and_thread_rows() {
+    let t0 = Instant::now();
+    let view = live_catalog(
+        t0,
+        11,
+        vec![row("p1", "one"), row("p2", "two")],
+        vec![row("t1", "a")],
+    );
     let (view, _) = view.apply(
         changed(
             12,
@@ -171,6 +181,7 @@ fn b12_b13_b14_catalog_snapshot_and_ordered_updates_change_rows() {
         t0,
     );
     assert_eq!(view.threads(), &[row("t2", "b")]);
+    assert_eq!(view.retired_threads(), &[row("t1", "a")]);
     let (view, _) = view.apply(removed(15, CATALOG_CHANGE_THREAD_REMOVED, "t2"), t0);
     assert!(view.threads().is_empty());
     let (view, _) = view.apply(removed(16, CATALOG_CHANGE_PROJECT_REMOVED, "p9"), t0);
@@ -445,7 +456,7 @@ fn b19_b20_b18_thread_snapshot_updates_resume_and_replay_failure() {
 }
 
 #[test]
-fn b21_b22_text_delta_utf16_rule_unknown_skip_and_two_mismatch_fallback() {
+fn b21_text_delta_uses_utf16_offsets_and_ignores_duplicates() {
     let t0 = Instant::now();
     let view = live_thread(t0, 5);
     let (view, action) = view.apply(
@@ -479,7 +490,12 @@ fn b21_b22_text_delta_utf16_rule_unknown_skip_and_two_mismatch_fallback() {
         view.projection().expect("projection")["messages"][0]["text"],
         "Hi 😀 there"
     );
+}
 
+#[test]
+fn b21_two_text_delta_mismatches_switch_to_full_updates() {
+    let t0 = Instant::now();
+    let view = live_thread(t0, 5);
     let (view, action) = view.apply(
         ThreadEvent::Update(text_chunk_update(
             7,
@@ -491,7 +507,7 @@ fn b21_b22_text_delta_utf16_rule_unknown_skip_and_two_mismatch_fallback() {
         t0,
     );
     assert_eq!(action, ThreadAction::FreshSnapshot { stream_text: true });
-    assert_eq!(view.cursor(), Some(6));
+    assert_eq!(view.cursor(), Some(5));
     assert_eq!(THREAD_TEXT_LIMIT, 2);
     assert!(!view.full_updates());
 
@@ -513,7 +529,7 @@ fn b21_b22_text_delta_utf16_rule_unknown_skip_and_two_mismatch_fallback() {
 }
 
 #[test]
-fn b23_b24_notes_delay_and_deletion_drops_the_view() {
+fn b23_loading_and_syncing_notes_delay_and_stay() {
     let t0 = Instant::now();
     assert_eq!(NOTE_DELAY, Duration::from_millis(400));
     assert_eq!(NOTE_STAY, Duration::from_millis(400));
@@ -537,6 +553,12 @@ fn b23_b24_notes_delay_and_deletion_drops_the_view() {
     assert_eq!(view.note(), Some(ThreadNote::Syncing));
     let (view, _) = view.apply(ThreadEvent::Tick, t0 + Duration::from_millis(1300));
     assert_eq!(view.note(), None);
+}
+
+#[test]
+fn b23_b24_failed_note_and_deletion_drops_the_view() {
+    let t0 = Instant::now();
+    let view = live_thread(t0, 5);
     let (view, _) = view.apply(
         ThreadEvent::SubscriptionFailed,
         t0 + Duration::from_millis(2000),

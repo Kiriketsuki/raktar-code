@@ -1,9 +1,8 @@
-use std::time::Duration;
-
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::error::{HostError, HostErrorTag};
 use crate::messages::{HostEvent, HostReply, OutputStream, ProcessId, StartProcess};
@@ -13,7 +12,6 @@ use crate::task::HostConfig;
 pub(crate) const CONTROL_CAPACITY: usize = 1;
 const READER_COUNT: usize = 2;
 const READER_DONE_CAPACITY: usize = READER_COUNT;
-const PIPE_DRAIN_TIMEOUT_MS: u64 = 500;
 
 pub(crate) struct ProcessEntry {
     pub(crate) input: Option<mpsc::Sender<InputMessage>>,
@@ -80,7 +78,7 @@ pub(crate) fn spawn_process(
     events: mpsc::Sender<HostEvent>,
     notices: mpsc::Sender<HostNotice>,
 ) -> Result<ProcessEntry, HostError> {
-    let mut tree = ChildTree::spawn(request).map_err(|_| start_failed())?;
+    let mut tree = ChildTree::spawn(request, config).map_err(|_| start_failed())?;
     let stdin = tree.take_stdin().ok_or_else(start_failed)?;
     let stdout = tree.take_stdout().ok_or_else(start_failed)?;
     let stderr = tree.take_stderr().ok_or_else(start_failed)?;
@@ -99,6 +97,7 @@ pub(crate) fn spawn_process(
         control_rx,
         input_close,
         process_id,
+        config.exit_read_timeout_ms,
         WaiterChannels {
             exit_tx,
             events,
@@ -249,6 +248,7 @@ async fn run_waiter(
     mut control: mpsc::Receiver<ControlMessage>,
     input_close: watch::Sender<bool>,
     process_id: ProcessId,
+    exit_read_timeout_ms: u64,
     channels: WaiterChannels,
 ) {
     let WaiterChannels {
@@ -258,15 +258,16 @@ async fn run_waiter(
         mut done_rx,
         cancel_tx,
     } = channels;
-    let wait_result = wait_for_child(&mut tree, &mut control, &input_close).await;
+    let wait_result =
+        wait_for_child(&mut tree, &mut control, &input_close, exit_read_timeout_ms).await;
     let result = match wait_result {
-        Ok(status) => {
-            if !wait_for_readers(&mut done_rx, &mut control).await
+        Ok(outcome) => {
+            if !wait_for_readers(&mut done_rx, &mut control, outcome.output_deadline).await
                 && let Err(_closed) = cancel_tx.send(true)
             {
                 // The readers are gone. No reader needs the cancel signal.
             }
-            ExitResult::Code(status.code())
+            ExitResult::Code(outcome.status.code())
         }
         Err(_) => ExitResult::Failed,
     };
@@ -284,6 +285,7 @@ async fn run_waiter(
 async fn wait_for_readers(
     done_rx: &mut mpsc::Receiver<()>,
     control: &mut mpsc::Receiver<ControlMessage>,
+    deadline: Instant,
 ) -> bool {
     let drain = async {
         let mut drained: usize = 0;
@@ -304,10 +306,7 @@ async fn wait_for_readers(
         }
         true
     };
-    matches!(
-        tokio::time::timeout(Duration::from_millis(PIPE_DRAIN_TIMEOUT_MS), drain).await,
-        Ok(true)
-    )
+    matches!(tokio::time::timeout_at(deadline, drain).await, Ok(true))
 }
 
 async fn finish_process(

@@ -14,6 +14,11 @@ use crate::process::{
 
 pub const DEFAULT_WAIT_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_STOP_GRACE_MS: u64 = 5_000;
+// Spec 05 B151 bounds all post-exit work, including the B143 group wait.
+pub const DEFAULT_EXIT_READ_TIMEOUT_MS: u64 = 5_000;
+// Build choice of Raktar Code under spec 05 B149.
+// This limit stays below HOST_SHUTDOWN_TIMEOUT_MS so the stop path can answer.
+pub const DEFAULT_TREE_END_TOOL_TIMEOUT_MS: u64 = 3_000;
 pub const DEFAULT_OUTPUT_CHUNK_BYTES: usize = 8 * 1024;
 pub const DEFAULT_CALL_CAPACITY: usize = 32;
 pub const DEFAULT_EVENT_CAPACITY: usize = 64;
@@ -33,24 +38,36 @@ const MIN_GIT_TIMEOUT_MS: u64 = 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     pub wait_timeout_ms: u64,
+    pub exit_read_timeout_ms: u64,
+    pub tree_end_tool_timeout_ms: u64,
     pub output_chunk_bytes: usize,
     pub call_capacity: usize,
     pub event_capacity: usize,
     pub input_capacity: usize,
     pub git_executable: String,
     pub git_timeout_ms: u64,
+    #[cfg(test)]
+    pub(crate) refuse_job_object: bool,
+    #[cfg(all(test, windows))]
+    pub(crate) tree_end_tool_program: Option<(String, Vec<String>)>,
 }
 
 impl Default for HostConfig {
     fn default() -> Self {
         Self {
             wait_timeout_ms: DEFAULT_WAIT_TIMEOUT_MS,
+            exit_read_timeout_ms: DEFAULT_EXIT_READ_TIMEOUT_MS,
+            tree_end_tool_timeout_ms: DEFAULT_TREE_END_TOOL_TIMEOUT_MS,
             output_chunk_bytes: DEFAULT_OUTPUT_CHUNK_BYTES,
             call_capacity: DEFAULT_CALL_CAPACITY,
             event_capacity: DEFAULT_EVENT_CAPACITY,
             input_capacity: DEFAULT_INPUT_CAPACITY,
             git_executable: DEFAULT_GIT_EXECUTABLE.to_string(),
             git_timeout_ms: crate::git::DEFAULT_GIT_TIMEOUT_MS,
+            #[cfg(test)]
+            refuse_job_object: false,
+            #[cfg(all(test, windows))]
+            tree_end_tool_program: None,
         }
     }
 }
@@ -59,12 +76,18 @@ impl HostConfig {
     fn sanitized(self) -> Self {
         Self {
             wait_timeout_ms: self.wait_timeout_ms,
+            exit_read_timeout_ms: self.exit_read_timeout_ms,
+            tree_end_tool_timeout_ms: self.tree_end_tool_timeout_ms,
             output_chunk_bytes: self.output_chunk_bytes.max(MIN_BUFFER_BYTES),
             call_capacity: self.call_capacity.max(MIN_CAPACITY),
             event_capacity: self.event_capacity.max(MIN_CAPACITY),
             input_capacity: self.input_capacity.max(MIN_CAPACITY),
             git_executable: self.git_executable,
             git_timeout_ms: self.git_timeout_ms.max(MIN_GIT_TIMEOUT_MS),
+            #[cfg(test)]
+            refuse_job_object: self.refuse_job_object,
+            #[cfg(all(test, windows))]
+            tree_end_tool_program: self.tree_end_tool_program,
         }
     }
 }

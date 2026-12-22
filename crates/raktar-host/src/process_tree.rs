@@ -8,6 +8,10 @@ use process_wrap::tokio::JobObject;
 #[cfg(unix)]
 use process_wrap::tokio::ProcessGroup;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
+#[cfg(windows)]
+use std::ffi::OsString;
+#[cfg(windows)]
+use std::path::PathBuf;
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -15,7 +19,7 @@ use tokio::time::Instant;
 use crate::error::{HostError, HostErrorTag};
 use crate::messages::{HostReply, StartProcess};
 use crate::process::{ControlMessage, send_stop_reply};
-use crate::task::DEFAULT_STOP_GRACE_MS;
+use crate::task::HostConfig;
 
 #[cfg(unix)]
 const SIGNAL_TERM: i32 = 15;
@@ -27,17 +31,51 @@ const SIGNAL_CONTINUE: i32 = 19;
 const ESRCH: i32 = 3;
 const CHILD_POLL_INTERVAL_MS: u64 = 20;
 #[cfg(windows)]
-const JOB_FALLBACK_WARNING: &str =
-    "warning: Windows refused the job object, so the agent starts without a job";
+const TASKKILL_PROGRAM: &str = "taskkill.exe";
+#[cfg(windows)]
+const SYSTEM_ROOT_ENV: &str = "SystemRoot";
+#[cfg(windows)]
+const SYSTEM32_FOLDER: &str = "System32";
+#[cfg(windows)]
+const TASKKILL_PID_ARG: &str = "/PID";
+#[cfg(windows)]
+const TASKKILL_TREE_ARG: &str = "/T";
+#[cfg(windows)]
+const TASKKILL_FORCE_ARG: &str = "/F";
 
 pub(crate) struct ChildTree {
     child: Box<dyn ChildWrapper>,
+    #[cfg(windows)]
+    has_job_object: bool,
+    #[cfg(windows)]
+    tree_end_tool_timeout_ms: u64,
+    #[cfg(all(test, windows))]
+    tree_end_tool_program: Option<(String, Vec<String>)>,
 }
 
 impl ChildTree {
-    pub(crate) fn spawn(request: &StartProcess) -> Result<Self, IoError> {
-        let child = spawn_child(request)?;
-        Ok(Self { child })
+    pub(crate) fn spawn(request: &StartProcess, config: &HostConfig) -> Result<Self, IoError> {
+        #[cfg(test)]
+        let refuse_job_object = config.refuse_job_object;
+        #[cfg(not(test))]
+        let refuse_job_object = false;
+        #[cfg(windows)]
+        {
+            let (child, has_job_object) = spawn_child(request, refuse_job_object)?;
+            Ok(Self {
+                child,
+                has_job_object,
+                tree_end_tool_timeout_ms: config.tree_end_tool_timeout_ms,
+                #[cfg(test)]
+                tree_end_tool_program: config.tree_end_tool_program.clone(),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (config, refuse_job_object);
+            let child = spawn_child(request)?;
+            Ok(Self { child })
+        }
     }
 
     pub(crate) fn take_stdin(&mut self) -> Option<ChildStdin> {
@@ -57,7 +95,7 @@ impl ChildTree {
     }
 
     /// Start the normal end of the tree. Returns false when no member is left.
-    pub(crate) fn request_normal_end(&mut self) -> Result<bool, IoError> {
+    pub(crate) async fn request_normal_end(&mut self) -> Result<bool, IoError> {
         #[cfg(unix)]
         {
             match self.child.signal(SIGNAL_TERM) {
@@ -71,17 +109,54 @@ impl ChildTree {
             if self.child.try_wait()?.is_some() {
                 return Ok(false);
             }
-            self.force_end()?;
+            self.force_end().await?;
             Ok(true)
         }
     }
 
-    pub(crate) fn force_end(&mut self) -> Result<(), IoError> {
+    pub(crate) async fn force_end(&mut self) -> Result<(), IoError> {
+        #[cfg(windows)]
+        if !self.has_job_object {
+            self.force_tree_without_job().await?;
+            return Ok(());
+        }
+        self.end_tree_directly()
+    }
+
+    /// End the processes the child wrapper owns.
+    /// That is the Unix group, the Windows job, or one process without a job.
+    fn end_tree_directly(&mut self) -> Result<(), IoError> {
         match self.child.start_kill() {
             Ok(()) => Ok(()),
             Err(error) if is_group_gone(&error) => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    #[cfg(windows)]
+    async fn force_tree_without_job(&mut self) -> Result<(), IoError> {
+        if self.child.try_wait()?.is_some() {
+            // Spec 05 B149: descendants can stay after the agent exits by itself.
+            return Ok(());
+        }
+        let Some(pid) = self.child.id() else {
+            return Ok(());
+        };
+        #[cfg(test)]
+        let mut command = test_taskkill_command(pid, self.tree_end_tool_program.as_ref());
+        #[cfg(not(test))]
+        let mut command = taskkill_command(pid);
+        let limit = Duration::from_millis(self.tree_end_tool_timeout_ms);
+        let ended_tree = match tokio::time::timeout(limit, command.status()).await {
+            Ok(Ok(status)) => status.success(),
+            Ok(Err(_)) | Err(_) => false,
+        };
+        if ended_tree {
+            return Ok(());
+        }
+        // The tool cannot start, exits nonzero, or hits its limit.
+        // Each case ends the agent directly and the normal wait goes on.
+        self.end_tree_directly()
     }
 
     /// Check whether every process of the tree has ended.
@@ -183,15 +258,19 @@ fn spawn_child(request: &StartProcess) -> Result<Box<dyn ChildWrapper>, IoError>
 }
 
 #[cfg(windows)]
-fn spawn_child(request: &StartProcess) -> Result<Box<dyn ChildWrapper>, IoError> {
+fn spawn_child(
+    request: &StartProcess,
+    refuse_job_object: bool,
+) -> Result<(Box<dyn ChildWrapper>, bool), IoError> {
+    if refuse_job_object {
+        let child = build_windows_command(request, false).spawn()?;
+        return Ok((child, false));
+    }
     let (child, fallback) = spawn_with_job_fallback(
         || build_windows_command(request, true).spawn(),
         || build_windows_command(request, false).spawn(),
     )?;
-    if fallback {
-        write_job_fallback_warning();
-    }
-    Ok(child)
+    Ok((child, !fallback))
 }
 
 #[cfg(windows)]
@@ -219,12 +298,47 @@ fn spawn_with_job_fallback<T>(
 }
 
 #[cfg(windows)]
-fn write_job_fallback_warning() {
-    use std::io::Write;
+fn taskkill_program() -> OsString {
+    let Some(root) = std::env::var_os(SYSTEM_ROOT_ENV) else {
+        return OsString::from(TASKKILL_PROGRAM);
+    };
+    let mut path = PathBuf::from(root);
+    path.push(SYSTEM32_FOLDER);
+    path.push(TASKKILL_PROGRAM);
+    path.into_os_string()
+}
 
-    let mut stderr = std::io::stderr().lock();
-    if writeln!(stderr, "{JOB_FALLBACK_WARNING}").is_err() {
-        // A closed stderr has no place to receive the warning.
+#[cfg(windows)]
+fn build_tool_command(program: OsString, arguments: Vec<String>) -> Command {
+    let mut command = Command::new(program);
+    command
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
+
+#[cfg(windows)]
+fn taskkill_command(pid: u32) -> Command {
+    let pid_text = pid.to_string();
+    let arguments = vec![
+        TASKKILL_PID_ARG.to_string(),
+        pid_text,
+        TASKKILL_TREE_ARG.to_string(),
+        TASKKILL_FORCE_ARG.to_string(),
+    ];
+    build_tool_command(taskkill_program(), arguments)
+}
+
+#[cfg(all(windows, test))]
+fn test_taskkill_command(pid: u32, tool_override: Option<&(String, Vec<String>)>) -> Command {
+    match tool_override {
+        Some((program, arguments)) => {
+            build_tool_command(OsString::from(program.as_str()), arguments.clone())
+        }
+        None => taskkill_command(pid),
     }
 }
 
@@ -233,6 +347,7 @@ struct WaitState {
     end_requested: bool,
     group_ended: bool,
     deadline: Option<Instant>,
+    exit_deadline: Option<Instant>,
     force_sent: bool,
     control_closed: bool,
     replies: Vec<oneshot::Sender<HostReply>>,
@@ -245,6 +360,7 @@ impl WaitState {
             end_requested: false,
             group_ended: false,
             deadline: None,
+            exit_deadline: None,
             force_sent: false,
             control_closed: false,
             replies: Vec::new(),
@@ -252,17 +368,27 @@ impl WaitState {
     }
 }
 
+pub(crate) struct ChildExit {
+    pub(crate) status: ExitStatus,
+    pub(crate) output_deadline: Instant,
+}
+
 pub(crate) async fn wait_for_child(
     tree: &mut ChildTree,
     control: &mut mpsc::Receiver<ControlMessage>,
     input_close: &watch::Sender<bool>,
-) -> Result<ExitStatus, IoError> {
+    exit_read_timeout_ms: u64,
+) -> Result<ChildExit, IoError> {
     let mut state = WaitState::new();
     loop {
-        match run_step(tree, control, input_close, &mut state).await {
+        match run_step(tree, control, input_close, exit_read_timeout_ms, &mut state).await {
             Ok(Some(status)) => {
                 answer_stops(&mut state.replies, HostReply::ProcessStopped);
-                return Ok(status);
+                let output_deadline = state.exit_deadline.unwrap_or_else(Instant::now);
+                return Ok(ChildExit {
+                    status,
+                    output_deadline,
+                });
             }
             Ok(None) => {}
             Err(error) => {
@@ -278,51 +404,70 @@ async fn run_step(
     tree: &mut ChildTree,
     control: &mut mpsc::Receiver<ControlMessage>,
     input_close: &watch::Sender<bool>,
+    exit_read_timeout_ms: u64,
     state: &mut WaitState,
 ) -> Result<Option<ExitStatus>, IoError> {
+    let now = Instant::now();
     if state.leader_exited.is_none() {
         state.leader_exited = tree.leader_exited()?;
+        if state.leader_exited.is_some() {
+            record_exit_deadline(state, exit_read_timeout_ms, now);
+        }
     }
     if state.leader_exited.is_some() && !state.end_requested {
-        begin_natural_end(tree, state)?;
+        begin_natural_end(tree, state).await?;
     }
-    check_force_deadline(tree, state)?;
-    if let Some(status) = state.leader_exited
-        && (state.group_ended || tree.tree_exited()?)
-    {
-        state.group_ended = true;
-        return Ok(Some(status));
+    check_force_deadline(tree, state, now).await?;
+    if let Some(status) = state.leader_exited {
+        if state.group_ended || tree.tree_exited()? {
+            state.group_ended = true;
+            return Ok(Some(status));
+        }
+        if state.exit_deadline.is_some_and(|deadline| now >= deadline) {
+            state.group_ended = true;
+            return Ok(Some(status));
+        }
     }
     tokio::select! {
         _ = tokio::time::sleep(Duration::from_millis(CHILD_POLL_INTERVAL_MS)) => {}
         message = control.recv(), if !state.control_closed => {
-            handle_control(tree, input_close, state, message)?;
+            handle_control(tree, input_close, state, message).await?;
         }
     }
     Ok(None)
 }
 
-fn begin_natural_end(tree: &mut ChildTree, state: &mut WaitState) -> Result<(), IoError> {
+fn record_exit_deadline(state: &mut WaitState, exit_read_timeout_ms: u64, now: Instant) {
+    let deadline = now + Duration::from_millis(exit_read_timeout_ms);
+    state.exit_deadline = Some(deadline);
+    state.deadline = Some(
+        state
+            .deadline
+            .map_or(deadline, |current| current.min(deadline)),
+    );
+}
+
+async fn begin_natural_end(tree: &mut ChildTree, state: &mut WaitState) -> Result<(), IoError> {
     state.end_requested = true;
-    if !tree.request_normal_end()? {
+    if !tree.request_normal_end().await? {
         state.group_ended = true;
     }
     #[cfg(windows)]
     {
         state.force_sent = true;
     }
-    if state.deadline.is_none() && !state.group_ended {
-        let grace = Duration::from_millis(DEFAULT_STOP_GRACE_MS);
-        state.deadline = Some(Instant::now() + grace);
-    }
     Ok(())
 }
 
-fn check_force_deadline(tree: &mut ChildTree, state: &mut WaitState) -> Result<(), IoError> {
+async fn check_force_deadline(
+    tree: &mut ChildTree,
+    state: &mut WaitState,
+    now: Instant,
+) -> Result<(), IoError> {
     let Some(deadline) = state.deadline else {
         return Ok(());
     };
-    if state.force_sent || Instant::now() < deadline {
+    if state.force_sent || now < deadline {
         return Ok(());
     }
     let still_present = if state.group_ended {
@@ -333,13 +478,13 @@ fn check_force_deadline(tree: &mut ChildTree, state: &mut WaitState) -> Result<(
         true
     };
     if still_present {
-        tree.force_end()?;
+        tree.force_end().await?;
     }
     state.force_sent = true;
     Ok(())
 }
 
-fn handle_control(
+async fn handle_control(
     tree: &mut ChildTree,
     input_close: &watch::Sender<bool>,
     state: &mut WaitState,
@@ -348,19 +493,19 @@ fn handle_control(
     match message {
         Some(ControlMessage::Stop { grace_ms, reply }) => {
             close_agent_input(input_close);
-            request_stop(tree, state, grace_ms, reply)
+            request_stop(tree, state, grace_ms, reply).await
         }
         None => {
             state.control_closed = true;
             close_agent_input(input_close);
-            tree.force_end()?;
+            tree.force_end().await?;
             state.force_sent = true;
             Ok(())
         }
     }
 }
 
-fn request_stop(
+async fn request_stop(
     tree: &mut ChildTree,
     state: &mut WaitState,
     grace_ms: u64,
@@ -378,7 +523,7 @@ fn request_stop(
     }
     if state.leader_exited.is_none() && !state.end_requested {
         state.end_requested = true;
-        if !tree.request_normal_end()? {
+        if !tree.request_normal_end().await? {
             state.group_ended = true;
         }
         #[cfg(windows)]

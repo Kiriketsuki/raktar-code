@@ -167,7 +167,7 @@ pub(super) async fn send_error_to(
     outbound.send(frame).await.is_ok()
 }
 
-fn internal_error(message: &'static str) -> ErrorPayload {
+pub(super) fn internal_error(message: &'static str) -> ErrorPayload {
     ErrorPayload::new(ErrorTag::InternalError, message)
 }
 

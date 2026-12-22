@@ -3,12 +3,12 @@
 use raktar_store::{EventFilter, StoredEvent};
 use raktar_wire::{
     CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, CatalogChange, CatalogSnapshot,
-    CatalogUpdate, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, encode_socket,
+    CatalogUpdate, Envelope, EnvelopeKind, ErrorPayload, encode_socket,
 };
 use tokio::sync::mpsc;
 
 use super::super::frames::{self, CATALOG_STREAM};
-use super::live::send_error_to;
+use super::live::{internal_error, send_error_to};
 use super::{
     CatalogSubscription, ERROR_STORE_READ, ERROR_UPDATE_ENCODE, REPLAY_COUNT_EXTRA,
     SUBSCRIPTION_VEC_EXTRA,
@@ -258,8 +258,4 @@ async fn fail_subscribe(
 ) -> (Vec<CatalogSubscription>, bool) {
     let alive = send_error_to(outbound, Some(id.to_string()), CATALOG_STREAM, payload).await;
     (subscriptions, alive)
-}
-
-fn internal_error(message: &'static str) -> ErrorPayload {
-    ErrorPayload::new(ErrorTag::InternalError, message)
 }

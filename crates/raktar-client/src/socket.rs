@@ -114,6 +114,9 @@ impl Socket {
         };
         let chunk = [0_u8; 16 * 1024];
         while stream.try_write(&chunk).is_ok() {}
+        // The failed chunk can leave slack that still fits a small ping frame.
+        let single = [0_u8; 1];
+        while stream.try_write(&single).is_ok() {}
     }
 
     /// Send one subscribe frame with its optional payload fields.

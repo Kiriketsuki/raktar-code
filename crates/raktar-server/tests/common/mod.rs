@@ -182,6 +182,12 @@ pub fn assert_ready_line(line: &str) {
     let value: Value = serde_json::from_str(line).expect("readiness report is json");
     assert_eq!(value["protocol_version"], 1);
     assert_eq!(value["state"], "ready");
+    assert!(
+        value["address"]
+            .as_str()
+            .is_some_and(|address| address.starts_with("http://")),
+        "missing readiness address: {line}"
+    );
 }
 
 impl ServerProcess {

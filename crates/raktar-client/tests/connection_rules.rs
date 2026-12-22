@@ -403,3 +403,27 @@ fn b165_manual_retry_waits_for_readiness_report() {
     assert!(contacts.load(Ordering::SeqCst) > contacts_before);
     block_on_shutdown(client);
 }
+
+#[test]
+fn b160_b164_readiness_report_address_is_used_before_ready_starts_attempt() {
+    let (old_base, old_contacts) = spawn_ready_server("env-old");
+    let (new_base, new_contacts) = spawn_ready_server("env-new");
+    let (client, updates) =
+        start_client_with_source(old_base, false, || Ok(StartupToken::new("startup-token")));
+    let first = updates.recv_timeout(WAIT).expect("first update");
+    assert_eq!(first.state, ConnectionState::Connecting);
+    client
+        .set_server_ready_at(&new_base)
+        .expect("readiness report with address");
+    let connected = recv_until(&updates, |update| {
+        update.state == ConnectionState::Connected
+    });
+    assert_eq!(connected.identity.as_deref(), Some("env-new"));
+    assert_eq!(
+        old_contacts.load(Ordering::SeqCst),
+        0,
+        "the client attempted the old address"
+    );
+    assert!(new_contacts.load(Ordering::SeqCst) >= 1);
+    block_on_shutdown(client);
+}

@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::error::ClientError;
+use crate::failure::FailureReason;
 
 /// Delay range of the first failure.
 pub const FIRST_FAILURE_MIN: Duration = Duration::from_secs(1);
@@ -57,6 +58,7 @@ pub struct ConnectionUpdate {
     pub state: ConnectionState,
     pub failure: Option<ClientError>,
     pub retry_delay: Option<Duration>,
+    pub identity: Option<String>,
 }
 
 /// Work the runtime does after a transition.
@@ -119,6 +121,7 @@ impl Supervisor {
             state: self.state,
             failure: self.failure.clone(),
             retry_delay: self.retry_delay,
+            identity: None,
         }
     }
 
@@ -390,7 +393,10 @@ impl Supervisor {
             .ping_sent_at
             .is_none_or(|at| now.saturating_duration_since(at) >= next.timing.ping_guard);
         if idle && guard_elapsed {
-            let error = ClientError::transport("the connection had no frame for the idle window");
+            let error = ClientError::transport(
+                FailureReason::ConnectionBreak,
+                "the connection had no frame for the idle window",
+            );
             return (next.on_drop(now, error, random), SupervisorEffect::None);
         }
         (next, SupervisorEffect::None)
@@ -470,7 +476,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn temp_error() -> ClientError {
-        ClientError::transport("temporary")
+        ClientError::transport(FailureReason::ConnectionBreak, "temporary")
     }
 
     fn blocking_error() -> ClientError {

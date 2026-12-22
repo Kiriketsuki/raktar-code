@@ -149,6 +149,13 @@ fn a14_real_server_readiness_report_moves_shell_to_running() {
     let started = start_running(&mut item);
     assert_eq!(item.protocol_version(), Some(1));
     assert!(matches!(item.state(), SupervisionState::Running));
+    let port = item.selected_port().expect("selected port");
+    let expected_address = format!("http://127.0.0.1:{port}");
+    assert_eq!(
+        item.readiness_report()
+            .map(|report| report.address.as_str()),
+        Some(expected_address.as_str())
+    );
     item.quit(started.elapsed()).expect("quit");
     assert_eq!(item.state(), &SupervisionState::Idle);
 }

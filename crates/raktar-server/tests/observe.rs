@@ -84,6 +84,12 @@ fn a14_readiness_report_is_one_line_on_stdout() {
     let mut process = spawn_with_secret(&home.path, "127.0.0.1", port);
     let (reports, readiness) = process.wait_for_reports_until_readiness(WAIT_TIMEOUT);
     common::assert_ready_line(&readiness);
+    let readiness_value: serde_json::Value =
+        serde_json::from_str(&readiness).expect("readiness report is json");
+    assert_eq!(
+        readiness_value["address"],
+        format!("http://127.0.0.1:{port}")
+    );
     assert_eq!(
         reports.len(),
         2,

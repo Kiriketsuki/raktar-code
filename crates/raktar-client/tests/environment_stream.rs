@@ -281,6 +281,10 @@ fn b147_b157_e49_non_fitting_snapshot_identity_is_a_blocking_failure() {
     let failed = recv_state(&updates, ConnectionState::Failed);
     let failure = failed.failure.expect("failure reason");
     assert!(failure.is_blocking());
+    assert_eq!(
+        failure.reason(),
+        Some(raktar_client::FailureReason::EnvironmentMismatch)
+    );
     assert!(
         failure.message().contains("environment mismatch"),
         "unexpected reason: {}",

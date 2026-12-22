@@ -15,8 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use raktar_client::{
     ATTEMPT_TIME_LIMIT, ClientError, ClientErrorKind, ConnectionClient, ConnectionConfig,
-    ConnectionState, ConnectionUpdate, HttpClient, KeepAliveTiming, LIVE_DROP_MAX, LIVE_DROP_MIN,
-    SESSION_START_RETRY_DELAY, Socket,
+    ConnectionState, ConnectionUpdate, FailureReason, HttpClient, KeepAliveTiming, LIVE_DROP_MAX,
+    LIVE_DROP_MIN, SESSION_START_RETRY_DELAY, Socket,
 };
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_wire::{
@@ -506,6 +506,7 @@ fn b146_connection_client_reports_a_time_limit_when_the_server_stays_silent() {
     assert!(elapsed < LONG_WAIT, "timeout came too late: {elapsed:?}");
     let failure = reconnecting.failure.expect("failure reason");
     assert!(!failure.is_blocking());
+    assert_eq!(failure.reason(), Some(FailureReason::TimeLimit));
     assert!(
         failure.message().contains("time limit"),
         "unexpected reason: {}",

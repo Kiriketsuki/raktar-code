@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 
 use crate::commands::{CommandRequest, ConnectionSignal, SEND_MESSAGE_TIME_LIMIT, run_command};
 use crate::error::ClientError;
+use crate::failure::FailureReason;
 use crate::http::HttpClient;
 use crate::socket::{Socket, SocketMessage};
 use crate::streams::{
@@ -51,6 +52,7 @@ impl ConnectionLoop {
             expected_environment_identity,
         } = config;
         let startup_token_source: SharedTokenSource = Arc::from(startup_token_source);
+        let identity = expected_environment_identity.clone();
         let kept_identity = Arc::new(std::sync::Mutex::new(expected_environment_identity));
         Self {
             base_url,
@@ -69,6 +71,7 @@ impl ConnectionLoop {
             signal,
             alive: true,
             server_ready: false,
+            identity,
         }
     }
 
@@ -106,7 +109,8 @@ impl ConnectionLoop {
 
     fn publish(&mut self) {
         self.publish_signal();
-        let update = self.supervisor.update();
+        let mut update = self.supervisor.update();
+        update.identity = self.identity.clone();
         if self.last_update.as_ref() == Some(&update) {
             return;
         }
@@ -146,6 +150,9 @@ impl ConnectionLoop {
             Some(ClientControl::ServerReady(ready)) => self.on_server_ready(ready),
             Some(ClientControl::ServerAddress { base_url, http }) => {
                 self.on_server_address(base_url, http);
+            }
+            Some(ClientControl::ServerReadyAt { base_url, http }) => {
+                self.on_server_ready_at(base_url, http);
             }
             Some(ClientControl::Shutdown) | None => self.alive = false,
             Some(ClientControl::Command(request)) => self.on_command(request),
@@ -286,6 +293,11 @@ impl ConnectionLoop {
         self.publish();
     }
 
+    fn on_server_ready_at(&mut self, base_url: String, http: HttpClient) {
+        self.on_server_address(base_url, http);
+        self.on_server_ready(true);
+    }
+
     async fn on_attempt_finished(&mut self, result: Result<AttemptResult, tokio::task::JoinError>) {
         self.attempt = None;
         match result {
@@ -304,7 +316,21 @@ impl ConnectionLoop {
                 close_all_subscriptions(&mut self.subscriptions);
             }
         }
+        self.refresh_identity();
         self.publish();
+    }
+
+    fn refresh_identity(&mut self) {
+        match self.kept_identity.lock() {
+            Ok(kept) => {
+                if let Some(identity) = kept.clone() {
+                    self.identity = Some(identity);
+                }
+            }
+            Err(_) => {
+                // The attempt reports a poisoned lock as its own error. Keep the last identity.
+            }
+        }
     }
 
     async fn send_subscription_frames(&mut self) {
@@ -337,7 +363,10 @@ impl ConnectionLoop {
         };
         match tokio::time::timeout(guard, socket.subscribe(id, name, request)).await {
             Ok(result) => result,
-            Err(_) => Err(ClientError::transport(SOCKET_WRITE_TIME_LIMIT_MESSAGE)),
+            Err(_) => Err(ClientError::transport(
+                FailureReason::TimeLimit,
+                SOCKET_WRITE_TIME_LIMIT_MESSAGE,
+            )),
         }
     }
 
@@ -348,7 +377,10 @@ impl ConnectionLoop {
         };
         match tokio::time::timeout(guard, socket.send(envelope)).await {
             Ok(result) => result,
-            Err(_) => Err(ClientError::transport(SOCKET_WRITE_TIME_LIMIT_MESSAGE)),
+            Err(_) => Err(ClientError::transport(
+                FailureReason::TimeLimit,
+                SOCKET_WRITE_TIME_LIMIT_MESSAGE,
+            )),
         }
     }
 
@@ -371,7 +403,10 @@ impl ConnectionLoop {
             }
             Ok(SocketMessage::Close) => {
                 self.socket = None;
-                self.drop_socket_and_subscriptions(ClientError::transport(SOCKET_CLOSED_MESSAGE));
+                self.drop_socket_and_subscriptions(ClientError::transport(
+                    FailureReason::ConnectionBreak,
+                    SOCKET_CLOSED_MESSAGE,
+                ));
             }
             Err(error) => {
                 self.drop_socket_and_subscriptions(error);
@@ -416,7 +451,10 @@ impl ConnectionLoop {
             Some(socket) => {
                 match tokio::time::timeout(self.timing.ping_guard, socket.send_ping()).await {
                     Ok(result) => result,
-                    Err(_) => Err(ClientError::transport(PING_TIME_LIMIT_MESSAGE)),
+                    Err(_) => Err(ClientError::transport(
+                        FailureReason::TimeLimit,
+                        PING_TIME_LIMIT_MESSAGE,
+                    )),
                 }
             }
             None => return,

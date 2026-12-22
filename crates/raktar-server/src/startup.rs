@@ -111,7 +111,7 @@ async fn run_ready_server(
     if fresh_home {
         wait_for_first_check(&ready_handle).await;
     }
-    if let Err(code) = send_readiness(&config, &identity) {
+    if let Err(code) = send_readiness(&config, &identity, bound_port) {
         http_server.shutdown().await;
         command_system.shutdown().await;
         cleanup_owner_record(&config.home_path, &identity);

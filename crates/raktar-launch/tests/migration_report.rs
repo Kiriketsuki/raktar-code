@@ -160,7 +160,7 @@ fn server_stream_reads_start_step_finish_then_readiness() {
     let start = MigrationStartReport::start(1);
     let step = MigrationStepReport::step(1, 1, 1, true);
     let finish = MigrationFinishReport::finish(1);
-    let ready = ReadinessReport::ready(1);
+    let ready = ReadinessReport::ready(1, "http://127.0.0.1:28173");
     let mut stream = Vec::new();
     write_migration_start_report(&mut stream, &start).expect("write start");
     write_migration_step_report(&mut stream, &step).expect("write step");
@@ -200,7 +200,7 @@ fn server_stream_rejects_malformed_and_unknown_state() {
     );
     assert_eq!(
         read_server_report(Cursor::new(
-            b"{\"protocol_version\":1,\"state\":\"ready\",\"extra\":1}\n".to_vec()
+            b"{\"protocol_version\":1,\"state\":\"ready\",\"address\":\"http://127.0.0.1:1\",\"extra\":1}\n".to_vec()
         )),
         Err(ServerReportError::Malformed)
     );

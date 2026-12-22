@@ -1,6 +1,7 @@
 //! Small controllable server used by the launcher integration tests.
 
 use std::io::Write;
+use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -23,6 +24,10 @@ fn main() -> ExitCode {
     let Ok(LaunchInput::Message(message)) = read_launch_message(std::io::stdin().lock()) else {
         return ExitCode::from(1);
     };
+    let address = format!(
+        "http://{}",
+        SocketAddr::new(message.bind_host, message.port)
+    );
     let home = message.home_path.to_string_lossy();
     if home.contains(PROGRESS_MARKER) {
         if write_migration_reports().is_err() {
@@ -33,7 +38,7 @@ fn main() -> ExitCode {
     if home.contains(NO_READINESS_MARKER) {
         return wait_for_stop_line();
     }
-    let report = ReadinessReport::ready(PROTOCOL_VERSION);
+    let report = ReadinessReport::ready(PROTOCOL_VERSION, address);
     if write_readiness_report(std::io::stdout().lock(), &report).is_err() {
         return ExitCode::from(1);
     }

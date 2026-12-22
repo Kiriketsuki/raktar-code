@@ -63,6 +63,7 @@ pub(crate) enum ClientControl {
     Shutdown,
     ServerReady(bool),
     ServerAddress { base_url: String, http: HttpClient },
+    ServerReadyAt { base_url: String, http: HttpClient },
     Command(CommandRequest),
     Subscribe(SubscriptionEntry),
     Unsubscribe { id: String },
@@ -85,6 +86,7 @@ struct ConnectionLoop {
     signal: watch::Sender<ConnectionSignal>,
     alive: bool,
     server_ready: bool,
+    identity: Option<String>,
 }
 
 impl ConnectionClient {
@@ -137,6 +139,17 @@ impl ConnectionClient {
         let http = HttpClient::new(base_url)?;
         self.controls
             .send(ClientControl::ServerAddress {
+                base_url: base_url.to_string(),
+                http,
+            })
+            .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
+    }
+
+    /// Set the server ready with the address of its readiness report.
+    pub fn set_server_ready_at(&self, base_url: &str) -> Result<(), ClientError> {
+        let http = HttpClient::new(base_url)?;
+        self.controls
+            .send(ClientControl::ServerReadyAt {
                 base_url: base_url.to_string(),
                 http,
             })

@@ -12,13 +12,15 @@ pub const READY_STATE: &str = "ready";
 pub struct ReadinessReport {
     pub protocol_version: u32,
     pub state: String,
+    pub address: String,
 }
 
 impl ReadinessReport {
-    pub fn ready(protocol_version: u32) -> Self {
+    pub fn ready(protocol_version: u32, address: impl Into<String>) -> Self {
         Self {
             protocol_version,
             state: READY_STATE.to_string(),
+            address: address.into(),
         }
     }
 }
@@ -56,6 +58,7 @@ impl ReadinessError {
                 "readiness report field protocol_version is invalid"
             }
             Self::InvalidField("state") => "readiness report field state is invalid",
+            Self::InvalidField("address") => "readiness report field address is invalid",
             Self::InvalidField(_) => "readiness report has an invalid field",
             Self::ReadFailed => "readiness stream read failed",
             Self::EncodeFailed => "could not encode the readiness report",
@@ -106,6 +109,9 @@ fn readiness_line_error(error: LineReadError) -> ReadinessError {
 fn validate_report(report: &ReadinessReport) -> Result<(), ReadinessError> {
     if report.state != READY_STATE {
         return Err(ReadinessError::InvalidField("state"));
+    }
+    if report.address.is_empty() || report.address.chars().any(char::is_control) {
+        return Err(ReadinessError::InvalidField("address"));
     }
     Ok(())
 }

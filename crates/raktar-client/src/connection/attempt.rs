@@ -11,6 +11,7 @@ use raktar_wire::{
 use serde_json::{Map, Value};
 
 use crate::error::{ClientError, ClientErrorKind};
+use crate::failure::FailureReason;
 use crate::http::HttpClient;
 use crate::socket::Socket;
 
@@ -68,14 +69,22 @@ async fn attempt_connection(
     let (mut socket, session, identity) = match limit.run(setup).await {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => return Err(error),
-        Err(_) => return Err(ClientError::transport(TIME_LIMIT_MESSAGE)),
+        Err(_) => {
+            return Err(ClientError::transport(
+                FailureReason::TimeLimit,
+                TIME_LIMIT_MESSAGE,
+            ));
+        }
     };
     let live_limit = AttemptLimit::start(FIRST_LIVE_TIME_LIMIT);
     let snapshot = first_environment_snapshot(&mut socket, &identity);
     match live_limit.run(snapshot).await {
         Ok(Ok(())) => Ok(ReadyConnection { socket, session }),
         Ok(Err(error)) => Err(error),
-        Err(_) => Err(ClientError::transport(TIME_LIMIT_MESSAGE)),
+        Err(_) => Err(ClientError::transport(
+            FailureReason::TimeLimit,
+            TIME_LIMIT_MESSAGE,
+        )),
     }
 }
 
@@ -129,9 +138,10 @@ async fn read_card_identity(
         .map_err(|_| ClientError::runtime("the kept identity lock is poisoned"))?;
     let existing = kept.clone();
     match existing {
-        Some(expected) if expected != identity => {
-            Err(ClientError::protocol(ENVIRONMENT_MISMATCH_MESSAGE))
-        }
+        Some(expected) if expected != identity => Err(ClientError::protocol_with(
+            FailureReason::EnvironmentMismatch,
+            ENVIRONMENT_MISMATCH_MESSAGE,
+        )),
         Some(_) => Ok(identity),
         None => {
             *kept = Some(identity.clone());
@@ -152,7 +162,10 @@ async fn first_environment_snapshot(
         .receive_environment_snapshot(ENVIRONMENT_CONNECTION_ID)
         .await?;
     if snapshot.environment_identity() != Some(expected_identity) {
-        return Err(ClientError::protocol(ENVIRONMENT_MISMATCH_MESSAGE));
+        return Err(ClientError::protocol_with(
+            FailureReason::EnvironmentMismatch,
+            ENVIRONMENT_MISMATCH_MESSAGE,
+        ));
     }
     let unsubscribe = Envelope::new(
         EnvelopeKind::Unsubscribe,
@@ -169,8 +182,9 @@ async fn start_session_with_retry(
     startup_token_source: &SharedTokenSource,
 ) -> Result<SessionToken, ClientError> {
     loop {
-        let startup_token =
-            startup_token_source().map_err(|_| ClientError::input(NO_CREDENTIAL_MESSAGE))?;
+        let startup_token = startup_token_source().map_err(|_| {
+            ClientError::input_with(FailureReason::NoCredential, NO_CREDENTIAL_MESSAGE)
+        })?;
         match http.start_session(&startup_token).await {
             Ok(reply) => return Ok(reply.session_token),
             Err(error) if retries_session_start(&error) => {

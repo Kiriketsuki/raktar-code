@@ -266,7 +266,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - B168. The server answers each ping at once with a pong.
 - B169. The server sends a frame on its own when it has written nothing for 20 seconds.
-- B170. The form of a ping and a pong is a build choice of Raktar Code. Raktar Code uses the ping and pong frames of the WebSocket protocol. The standard is RFC 6455 at https://www.rfc-editor.org/rfc/rfc6455. A ping frame and a pong frame each count as a frame. A ping frame and a pong frame carry no envelope. The baseline uses JSON Ping and Pong text frames.
+- B170. The form of a ping and a pong is a build choice of Raktar Code. Raktar Code uses the ping and pong frames of the WebSocket protocol. The standard is RFC 6455 at https://www.rfc-editor.org/rfc/rfc6455. A ping frame and a pong frame each count as a frame. A ping frame and a pong frame carry no envelope. The baseline uses small messages of its own socket protocol in their place.
 
 ## States and transitions
 

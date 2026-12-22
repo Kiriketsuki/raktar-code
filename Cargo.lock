@@ -4060,6 +4060,7 @@ name = "raktar-fake-agent"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
+ "futures",
  "raktar-provider-acp",
  "tokio",
 ]
@@ -4094,6 +4095,7 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "futures",
+ "serde_json",
 ]
 
 [[package]]

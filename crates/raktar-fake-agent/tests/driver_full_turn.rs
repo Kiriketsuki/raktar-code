@@ -1,7 +1,13 @@
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
+use std::pin::Pin;
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use agent_client_protocol::{AcpAgent, AcpAgentConfig};
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use futures::io::{AsyncRead, AsyncWrite};
 use raktar_provider_acp::{
     AcpConnection, AcpOptions, ActivityBody, ActivityItemChange, ActivityKind, ActivityStatus,
     PermissionMode, TurnEvent, TurnRequest, TurnStatus, WorkStyle,
@@ -18,14 +24,40 @@ async fn full_turn_through_fake_agent_streams_text_and_closes_tool() {
 }
 
 async fn run_full_turn() -> Result<(), Box<dyn std::error::Error>> {
-    let config = AcpAgentConfig::new(env!("CARGO_BIN_EXE_raktar-fake-agent")).args([
-        "--turn-script",
-        "full",
-        "--models",
-        "model-a=Alpha",
-    ]);
-    let agent = AcpAgent::new(config);
-    let mut connection = AcpConnection::open_transport(agent, AcpOptions::default()).await?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_raktar-fake-agent"))
+        .args(["--turn-script", "full", "--models", "model-a=Alpha"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("fake agent stdin is unavailable"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("fake agent stdout is unavailable"))?;
+    let result = run_driver(ChildWriter::new(stdin), ChildReader::new(stdout)).await;
+    if result.is_ok() {
+        let status = child.wait()?;
+        if !status.success() {
+            return Err(format!("fake agent exited with {status}").into());
+        }
+    } else {
+        // The child may already have exited, so a failed kill or wait is expected.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+async fn run_driver<W, R>(outgoing: W, incoming: R) -> Result<(), Box<dyn std::error::Error>>
+where
+    W: AsyncWrite + Send + 'static,
+    R: AsyncRead + Send + 'static,
+{
+    let mut connection = AcpConnection::open(outgoing, incoming, AcpOptions::default()).await?;
     let _initialize = connection.initialize().await?;
     let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
     let session = connection.open_session(folder).await?;
@@ -51,6 +83,98 @@ async fn run_full_turn() -> Result<(), Box<dyn std::error::Error>> {
     connection.close()?;
     assert_full_turn(&events);
     Ok(())
+}
+
+struct ChildWriter {
+    stdin: Option<ChildStdin>,
+}
+
+impl ChildWriter {
+    fn new(stdin: ChildStdin) -> Self {
+        Self { stdin: Some(stdin) }
+    }
+}
+
+impl AsyncWrite for ChildWriter {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "child stdin is closed",
+            )));
+        };
+        Poll::Ready(stdin.write(buf))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Poll::Ready(Ok(()));
+        };
+        Poll::Ready(stdin.flush())
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.stdin.take();
+        Poll::Ready(Ok(()))
+    }
+}
+
+struct ChildReader {
+    receiver: mpsc::UnboundedReceiver<io::Result<Vec<u8>>>,
+    pending: Vec<u8>,
+}
+
+impl ChildReader {
+    fn new(mut stdout: ChildStdout) -> Self {
+        let (sender, receiver) = mpsc::unbounded();
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 4096];
+            loop {
+                match stdout.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if sender.unbounded_send(Ok(buffer[..count].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => {
+                        let _ = sender.unbounded_send(Err(error));
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            receiver,
+            pending: Vec::new(),
+        }
+    }
+}
+
+impl AsyncRead for ChildReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.pending.is_empty() {
+            match self.receiver.poll_next_unpin(cx) {
+                Poll::Ready(Some(Ok(chunk))) => self.pending = chunk,
+                Poll::Ready(Some(Err(error))) => return Poll::Ready(Err(error)),
+                Poll::Ready(None) => return Poll::Ready(Ok(0)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        let count = self.pending.len().min(buf.len());
+        buf[..count].copy_from_slice(&self.pending[..count]);
+        self.pending.drain(..count);
+        Poll::Ready(Ok(count))
+    }
 }
 
 fn assert_full_turn(events: &[TurnEvent]) {

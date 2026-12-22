@@ -1,12 +1,15 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::error::{HostError, HostErrorTag};
 use crate::messages::{HostCall, HostEvent, HostReply, ProcessId, StartProcess};
-use crate::process::{ControlMessage, ExitResult, InputMessage, ProcessEntry, spawn_process};
+use crate::process::{
+    ControlMessage, ExitResult, HostNotice, InputMessage, ProcessEntry, spawn_process,
+};
 
 pub const DEFAULT_WAIT_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_OUTPUT_CHUNK_BYTES: usize = 8 * 1024;
@@ -14,6 +17,7 @@ pub const DEFAULT_CALL_CAPACITY: usize = 32;
 pub const DEFAULT_EVENT_CAPACITY: usize = 64;
 pub const DEFAULT_INPUT_CAPACITY: usize = 16;
 
+const NOTICE_CHANNEL_CAPACITY: usize = 64;
 const FIRST_PROCESS_ID: u64 = 1;
 const PROCESS_ID_STEP: u64 = 1;
 const MIN_CAPACITY: usize = 1;
@@ -97,6 +101,7 @@ struct CallMessage {
 
 struct HostState {
     processes: HashMap<ProcessId, ProcessEntry>,
+    exited: HashMap<ProcessId, ExitResult>,
     next_id: u64,
 }
 
@@ -119,10 +124,24 @@ async fn run_host_task(
 ) {
     let mut state = HostState {
         processes: HashMap::new(),
+        exited: HashMap::new(),
         next_id: FIRST_PROCESS_ID,
     };
-    while let Some(message) = inbox.recv().await {
-        dispatch_call(message, &mut state, config, &events);
+    let (notice_tx, mut notice_rx) = mpsc::channel(NOTICE_CHANNEL_CAPACITY);
+    loop {
+        tokio::select! {
+            message = inbox.recv() => match message {
+                Some(message) => {
+                    dispatch_call(message, &mut state, config, &events, &notice_tx);
+                }
+                None => break,
+            },
+            notice = notice_rx.recv() => {
+                if let Some(notice) = notice {
+                    handle_notice(notice, &mut state);
+                }
+            }
+        }
     }
     for entry in state.processes.values() {
         for task in &entry.tasks {
@@ -131,16 +150,27 @@ async fn run_host_task(
     }
 }
 
+fn handle_notice(notice: HostNotice, state: &mut HostState) {
+    let HostNotice::ProcessExited { process_id, result } = notice;
+    if let Some(entry) = state.processes.remove(&process_id) {
+        for task in &entry.tasks {
+            task.abort();
+        }
+    }
+    state.exited.insert(process_id, result);
+}
+
 fn dispatch_call(
     message: CallMessage,
     state: &mut HostState,
     config: HostConfig,
     events: &mpsc::Sender<HostEvent>,
+    notices: &mpsc::Sender<HostNotice>,
 ) {
     let CallMessage { call, reply } = message;
     match call {
         HostCall::StartProcess(request) => {
-            let response = handle_start_process(state, config, events.clone(), request);
+            let response = handle_start_process(state, config, events, notices, request);
             send_reply(reply, response);
         }
         HostCall::WriteInput { process_id, bytes } => {
@@ -157,7 +187,8 @@ fn dispatch_call(
 fn handle_start_process(
     state: &mut HostState,
     config: HostConfig,
-    events: mpsc::Sender<HostEvent>,
+    events: &mpsc::Sender<HostEvent>,
+    notices: &mpsc::Sender<HostNotice>,
     request: StartProcess,
 ) -> HostReply {
     if let Err(error) = validate_start_process(&request) {
@@ -165,7 +196,13 @@ fn handle_start_process(
     }
     let process_id = ProcessId(state.next_id);
     state.next_id = state.next_id.saturating_add(PROCESS_ID_STEP);
-    match spawn_process(&request, process_id, config, events) {
+    match spawn_process(
+        &request,
+        process_id,
+        config,
+        events.clone(),
+        notices.clone(),
+    ) {
         Ok(entry) => {
             state.processes.insert(process_id, entry);
             HostReply::ProcessStarted { process_id }
@@ -214,12 +251,23 @@ fn handle_write_input(
         send_reply(reply, HostReply::error(HostErrorTag::ProcessInputClosed));
         return;
     };
-    let failure = HostErrorTag::ProcessInputClosed;
-    let build = move |result_tx| InputMessage::Write {
+    let (result_tx, result_rx) = oneshot::channel();
+    let message = InputMessage::Write {
         bytes,
         reply: result_tx,
     };
-    tokio::spawn(forward_request(input, failure, reply, build));
+    match input.try_send(message) {
+        Ok(()) => {
+            let failure = HostErrorTag::ProcessInputClosed;
+            tokio::spawn(await_reply(result_rx, failure, reply));
+        }
+        Err(TrySendError::Full(_)) => {
+            send_reply(reply, HostReply::error(HostErrorTag::ProcessInputQueueFull));
+        }
+        Err(TrySendError::Closed(_)) => {
+            send_reply(reply, HostReply::error(HostErrorTag::ProcessInputClosed));
+        }
+    }
 }
 
 fn handle_close_input(
@@ -231,13 +279,26 @@ fn handle_close_input(
         send_reply(reply, HostReply::error(HostErrorTag::ProcessNotFound));
         return;
     };
-    let Some(input) = entry.input.take() else {
+    let Some(input) = entry.input.as_ref() else {
         send_reply(reply, HostReply::error(HostErrorTag::ProcessInputClosed));
         return;
     };
-    let failure = HostErrorTag::ProcessInputClosed;
-    let build = |result_tx| InputMessage::Close { reply: result_tx };
-    tokio::spawn(forward_request(input, failure, reply, build));
+    let (result_tx, result_rx) = oneshot::channel();
+    let message = InputMessage::Close { reply: result_tx };
+    match input.try_send(message) {
+        Ok(()) => {
+            entry.input = None;
+            let failure = HostErrorTag::ProcessInputClosed;
+            tokio::spawn(await_reply(result_rx, failure, reply));
+        }
+        Err(TrySendError::Full(_)) => {
+            send_reply(reply, HostReply::error(HostErrorTag::ProcessInputQueueFull));
+        }
+        Err(TrySendError::Closed(_)) => {
+            entry.input = None;
+            send_reply(reply, HostReply::error(HostErrorTag::ProcessInputClosed));
+        }
+    }
 }
 
 fn handle_stop_process(
@@ -249,33 +310,27 @@ fn handle_stop_process(
         send_reply(reply, HostReply::error(HostErrorTag::ProcessNotFound));
         return;
     };
-    let failure = HostErrorTag::ProcessStopFailed;
-    let build = |result_tx| ControlMessage::Stop { reply: result_tx };
-    tokio::spawn(forward_request(
-        entry.control.clone(),
-        failure,
-        reply,
-        build,
-    ));
+    let (result_tx, result_rx) = oneshot::channel();
+    let message = ControlMessage::Stop { reply: result_tx };
+    match entry.control.try_send(message) {
+        Ok(()) => {
+            let failure = HostErrorTag::ProcessStopFailed;
+            tokio::spawn(await_reply(result_rx, failure, reply));
+        }
+        Err(TrySendError::Full(_)) | Err(TrySendError::Closed(_)) => {
+            send_reply(reply, HostReply::error(HostErrorTag::ProcessStopFailed));
+        }
+    }
 }
 
-async fn forward_request<T, F>(
-    sender: mpsc::Sender<T>,
+async fn await_reply(
+    result_rx: oneshot::Receiver<HostReply>,
     failure: HostErrorTag,
     reply: oneshot::Sender<HostReply>,
-    build: F,
-) where
-    T: Send + 'static,
-    F: FnOnce(oneshot::Sender<HostReply>) -> T + Send + 'static,
-{
-    let (result_tx, result_rx) = oneshot::channel();
-    let response = if sender.send(build(result_tx)).await.is_err() {
-        HostReply::error(failure)
-    } else {
-        match result_rx.await {
-            Ok(response) => response,
-            Err(_) => HostReply::error(failure),
-        }
+) {
+    let response = match result_rx.await {
+        Ok(response) => response,
+        Err(_) => HostReply::error(failure),
     };
     send_reply(reply, response);
 }
@@ -286,12 +341,20 @@ fn handle_wait_for_exit(
     config: HostConfig,
     reply: oneshot::Sender<HostReply>,
 ) {
-    let Some(entry) = state.processes.get(&process_id) else {
-        send_reply(reply, HostReply::error(HostErrorTag::ProcessNotFound));
+    if let Some(entry) = state.processes.get(&process_id) {
+        let exit = entry.exit.clone();
+        tokio::spawn(wait_for_exit(exit, config.wait_timeout_ms, reply));
         return;
-    };
-    let exit = entry.exit.clone();
-    tokio::spawn(wait_for_exit(exit, config.wait_timeout_ms, reply));
+    }
+    match state.exited.get(&process_id).copied() {
+        Some(ExitResult::Code(exit_code)) => {
+            send_reply(reply, HostReply::ProcessExited { exit_code });
+        }
+        Some(ExitResult::Failed) => {
+            send_reply(reply, HostReply::error(HostErrorTag::ProcessWaitFailed));
+        }
+        None => send_reply(reply, HostReply::error(HostErrorTag::ProcessNotFound)),
+    }
 }
 
 async fn wait_for_exit(
@@ -320,5 +383,6 @@ async fn wait_for_exit(
 }
 
 fn send_reply(reply: oneshot::Sender<HostReply>, response: HostReply) {
+    // The caller may drop its reply receiver before the host replies.
     let _ = reply.send(response);
 }

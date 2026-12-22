@@ -104,6 +104,7 @@ fn host_error_tags_are_stable_kebab_case_values() {
         (Tag::ProcessNotFound, "process-not-found"),
         (Tag::ProcessStartFailed, "process-start-failed"),
         (Tag::ProcessInputClosed, "process-input-closed"),
+        (Tag::ProcessInputQueueFull, "process-input-queue-full"),
         (Tag::ProcessInputWriteFailed, "process-input-write-failed"),
         (Tag::ProcessStopFailed, "process-stop-failed"),
         (Tag::ProcessWaitFailed, "process-wait-failed"),
@@ -123,5 +124,30 @@ fn host_error_tags_are_stable_kebab_case_values() {
         assert_eq!(error.message(), tag.message());
         assert!(!error.message().is_empty());
         assert_round_trip(&error);
+    }
+}
+
+#[test]
+fn debug_text_redacts_environment_values() {
+    const SECRET: &str = "secret-value-for-debug";
+    let variable = EnvironmentVariable {
+        name: "API_KEY".to_string(),
+        value: SECRET.to_string(),
+    };
+    let request = StartProcess {
+        program: "agent".to_string(),
+        arguments: vec!["--flag".to_string()],
+        environment: vec![variable.clone()],
+        working_folder: "/work".to_string(),
+    };
+    let call = HostCall::StartProcess(request.clone());
+    for text in [
+        format!("{variable:?}"),
+        format!("{request:?}"),
+        format!("{call:?}"),
+    ] {
+        assert!(text.contains("API_KEY"), "{text}");
+        assert!(text.contains("[redacted]"), "{text}");
+        assert!(!text.contains(SECRET), "{text}");
     }
 }

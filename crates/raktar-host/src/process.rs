@@ -1,9 +1,10 @@
 use std::io::Error as IoError;
 use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Barrier, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::error::{HostError, HostErrorTag};
@@ -11,6 +12,8 @@ use crate::messages::{HostEvent, HostReply, OutputStream, ProcessId, StartProces
 use crate::task::HostConfig;
 
 const CONTROL_CAPACITY: usize = 1;
+const READER_COUNT: usize = 2;
+const BARRIER_PARTIES: usize = READER_COUNT + 1;
 
 pub(crate) struct ProcessEntry {
     pub(crate) input: Option<mpsc::Sender<InputMessage>>,
@@ -33,6 +36,13 @@ pub(crate) enum ControlMessage {
     Stop { reply: oneshot::Sender<HostReply> },
 }
 
+pub(crate) enum HostNotice {
+    ProcessExited {
+        process_id: ProcessId,
+        result: ExitResult,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExitResult {
     Code(Option<i32>),
@@ -50,6 +60,7 @@ pub(crate) fn spawn_process(
     process_id: ProcessId,
     config: HostConfig,
     events: mpsc::Sender<HostEvent>,
+    notices: mpsc::Sender<HostNotice>,
 ) -> Result<ProcessEntry, HostError> {
     let mut child = build_command(request).spawn().map_err(|_| start_failed())?;
     let stdin = child.stdin.take().ok_or_else(start_failed)?;
@@ -61,33 +72,31 @@ pub(crate) fn spawn_process(
         process_id,
         chunk_bytes: config.output_chunk_bytes,
     };
-    let stdout_reader = tokio::spawn(read_pipe(
+    let barrier = Arc::new(Barrier::new(BARRIER_PARTIES));
+    let stdout_reader = spawn_reader(
         stdout,
         OutputStream::StandardOutput,
         reader_config,
-        events.clone(),
-    ));
-    let stderr_reader = tokio::spawn(read_pipe(
+        &events,
+        &barrier,
+    );
+    let stderr_reader = spawn_reader(
         stderr,
         OutputStream::StandardError,
         reader_config,
-        events.clone(),
-    ));
+        &events,
+        &barrier,
+    );
     let (exit_tx, exit_rx) = watch::channel(None);
     let (control_tx, control_rx) = mpsc::channel(CONTROL_CAPACITY);
     let waiter = tokio::spawn(run_waiter(
-        child,
-        control_rx,
-        exit_tx,
-        events,
-        process_id,
-        vec![stdout_reader, stderr_reader],
+        child, control_rx, exit_tx, events, notices, process_id, barrier,
     ));
     Ok(ProcessEntry {
         input: Some(input_tx),
         control: control_tx,
         exit: exit_rx,
-        tasks: vec![input_task, waiter],
+        tasks: vec![input_task, stdout_reader, stderr_reader, waiter],
     })
 }
 
@@ -109,11 +118,24 @@ fn build_command(request: &StartProcess) -> Command {
     command
 }
 
+fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
+    reader: R,
+    stream: OutputStream,
+    config: ReaderConfig,
+    events: &mpsc::Sender<HostEvent>,
+    barrier: &Arc<Barrier>,
+) -> JoinHandle<()> {
+    let events = events.clone();
+    let barrier = Arc::clone(barrier);
+    tokio::spawn(read_pipe(reader, stream, config, events, barrier))
+}
+
 async fn read_pipe<R: AsyncRead + Unpin>(
     mut reader: R,
     stream: OutputStream,
     config: ReaderConfig,
     events: mpsc::Sender<HostEvent>,
+    barrier: Arc<Barrier>,
 ) {
     let mut buffer = vec![0u8; config.chunk_bytes];
     loop {
@@ -135,15 +157,18 @@ async fn read_pipe<R: AsyncRead + Unpin>(
             Err(_) => break,
         }
     }
+    barrier.wait().await;
 }
 
 async fn run_stdin(mut stdin: ChildStdin, mut inbox: mpsc::Receiver<InputMessage>) {
     while let Some(message) = inbox.recv().await {
         match message {
             InputMessage::Write { bytes, reply } => {
+                // The caller may drop its reply receiver before the write finishes.
                 let _ = reply.send(write_input(&mut stdin, &bytes).await);
             }
             InputMessage::Close { reply } => {
+                // The caller may drop its reply receiver before the close finishes.
                 let _ = reply.send(close_input(&mut stdin).await);
                 break;
             }
@@ -173,31 +198,47 @@ async fn run_waiter(
     mut control: mpsc::Receiver<ControlMessage>,
     exit_tx: watch::Sender<Option<ExitResult>>,
     events: mpsc::Sender<HostEvent>,
+    notices: mpsc::Sender<HostNotice>,
     process_id: ProcessId,
-    readers: Vec<JoinHandle<()>>,
+    barrier: Arc<Barrier>,
 ) {
     let wait_result = wait_for_child(&mut child, &mut control).await;
-    let Ok(status) = wait_result else {
-        let _ = exit_tx.send(Some(ExitResult::Failed));
-        return;
-    };
-    for reader in readers {
-        if reader.await.is_err() {
-            let _ = exit_tx.send(Some(ExitResult::Failed));
-            return;
+    let result = match wait_result {
+        Ok(status) => {
+            barrier.wait().await;
+            ExitResult::Code(status.code())
         }
-    }
-    let exit_code = status.code();
-    if let Err(_closed) = events
-        .send(HostEvent::Exited {
-            process_id,
-            exit_code,
-        })
-        .await
+        Err(_) => ExitResult::Failed,
+    };
+    finish_process(&exit_tx, &events, &notices, process_id, result).await;
+}
+
+async fn finish_process(
+    exit_tx: &watch::Sender<Option<ExitResult>>,
+    events: &mpsc::Sender<HostEvent>,
+    notices: &mpsc::Sender<HostNotice>,
+    process_id: ProcessId,
+    result: ExitResult,
+) {
+    if let ExitResult::Code(exit_code) = result
+        && let Err(_closed) = events
+            .send(HostEvent::Exited {
+                process_id,
+                exit_code,
+            })
+            .await
     {
         // The receiver is gone. Pending waits still receive the exit code.
     }
-    let _ = exit_tx.send(Some(ExitResult::Code(exit_code)));
+    if let Err(_closed) = exit_tx.send(Some(result)) {
+        // The caller may have dropped its exit receiver.
+    }
+    if let Err(_closed) = notices
+        .send(HostNotice::ProcessExited { process_id, result })
+        .await
+    {
+        // The host task is gone. No cleanup is needed.
+    }
 }
 
 async fn wait_for_child(
@@ -214,6 +255,7 @@ async fn wait_for_child(
                         Ok(()) => HostReply::ProcessStopped,
                         Err(_) => HostReply::error(HostErrorTag::ProcessStopFailed),
                     };
+                    // The caller may drop its reply receiver before the stop reply.
                     let _ = reply.send(response);
                 }
                 None => {

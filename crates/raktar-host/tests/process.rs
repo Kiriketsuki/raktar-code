@@ -11,6 +11,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const TEST_WAIT_TIMEOUT_MS: u64 = 5_000;
 const SHORT_WAIT_TIMEOUT_MS: u64 = 400;
 const SHORT_CHUNK_BYTES: usize = 4;
+const LARGE_INPUT_BYTES: usize = 1024 * 1024;
+const INPUT_CALL_TIMEOUT: Duration = Duration::from_millis(200);
+const OTHER_PROCESS_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct TestCommand {
     program: String,
@@ -109,6 +112,25 @@ async fn collect_events(
     (stdout, stderr, exit)
 }
 
+async fn write_until_queue_full(handle: &HostHandle, process_id: ProcessId) -> bool {
+    let payload = vec![b'x'; LARGE_INPUT_BYTES];
+    for _ in 0..4 {
+        let write = HostCall::WriteInput {
+            process_id,
+            bytes: payload.clone(),
+        };
+        match timeout(INPUT_CALL_TIMEOUT, handle.call(write)).await {
+            Ok(HostReply::Error { error })
+                if error.tag() == HostErrorTag::ProcessInputQueueFull =>
+            {
+                return true;
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+    false
+}
+
 #[tokio::test]
 async fn process_spawns_with_environment_folder_arguments_and_exit_code() {
     let folder = std::env::current_dir().expect("current dir");
@@ -204,4 +226,50 @@ async fn process_wait_times_out_and_stop_ends_process() {
         matches!(reply, HostReply::ProcessExited { .. }),
         "{reply:?}"
     );
+}
+
+#[tokio::test]
+async fn process_input_queue_full_does_not_block_other_processes() {
+    let host = spawn_host(HostConfig {
+        wait_timeout_ms: TEST_WAIT_TIMEOUT_MS,
+        input_capacity: 1,
+        ..HostConfig::default()
+    });
+    let folder = std::env::temp_dir();
+    let blocked = started(
+        &host.handle,
+        start_request(long_running(), &folder, Vec::new()),
+    )
+    .await;
+    assert!(
+        write_until_queue_full(&host.handle, blocked).await,
+        "input queue did not report full"
+    );
+    let script = if cfg!(windows) { "exit /b 0" } else { "exit 0" };
+    let second = timeout(
+        OTHER_PROCESS_TIMEOUT,
+        started(
+            &host.handle,
+            start_request(shell(script), &folder, Vec::new()),
+        ),
+    )
+    .await
+    .expect("second process starts in time");
+    let reply = timeout(
+        OTHER_PROCESS_TIMEOUT,
+        host.handle
+            .call(HostCall::WaitForExit { process_id: second }),
+    )
+    .await
+    .expect("second process answers in time");
+    assert_eq!(reply, HostReply::ProcessExited { exit_code: Some(0) });
+    let stop = timeout(
+        OTHER_PROCESS_TIMEOUT,
+        host.handle.call(HostCall::StopProcess {
+            process_id: blocked,
+        }),
+    )
+    .await
+    .expect("stop call answers in time");
+    assert_eq!(stop, HostReply::ProcessStopped);
 }

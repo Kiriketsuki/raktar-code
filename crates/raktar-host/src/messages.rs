@@ -1,14 +1,28 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HostError, HostErrorTag};
 
+const REDACTED: &str = "[redacted]";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProcessId(pub u64);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvironmentVariable {
     pub name: String,
     pub value: String,
+}
+
+impl fmt::Debug for EnvironmentVariable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("EnvironmentVariable")
+            .field("name", &self.name)
+            .field("value", &REDACTED)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,7 +32,7 @@ pub enum OutputStream {
     StandardError,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartProcess {
     pub program: String,
     pub arguments: Vec<String>,
@@ -26,7 +40,19 @@ pub struct StartProcess {
     pub working_folder: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for StartProcess {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StartProcess")
+            .field("program", &self.program)
+            .field("arguments", &self.arguments)
+            .field("environment", &self.environment)
+            .field("working_folder", &self.working_folder)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "kebab-case")]
 pub enum HostCall {
     StartProcess(StartProcess),
@@ -43,6 +69,34 @@ pub enum HostCall {
     WaitForExit {
         process_id: ProcessId,
     },
+}
+
+impl fmt::Debug for HostCall {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StartProcess(request) => formatter
+                .debug_tuple("StartProcess")
+                .field(request)
+                .finish(),
+            Self::WriteInput { process_id, .. } => formatter
+                .debug_struct("WriteInput")
+                .field("process_id", process_id)
+                .field("bytes", &REDACTED)
+                .finish(),
+            Self::CloseInput { process_id } => formatter
+                .debug_struct("CloseInput")
+                .field("process_id", process_id)
+                .finish(),
+            Self::StopProcess { process_id } => formatter
+                .debug_struct("StopProcess")
+                .field("process_id", process_id)
+                .finish(),
+            Self::WaitForExit { process_id } => formatter
+                .debug_struct("WaitForExit")
+                .field("process_id", process_id)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

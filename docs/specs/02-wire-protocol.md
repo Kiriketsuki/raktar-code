@@ -59,11 +59,11 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - B1. The server serves HTTP/1.1 and WebSocket on one loopback listener under `/v1/`. Slice 2 extends the listener to Network mode under B38.
 - B2. Each HTTP body and WebSocket text frame holds one UTF-8 JSON envelope with `version`, `kind`, `id`, `name` and `payload`.
-- B3. Version is 1. Another version gets tag `version-unsupported`, HTTP 426 and a closed socket.
+- B3. Version is 1. Another version gets tag `version-unsupported`, HTTP 426 and a closed socket. A close frame carries no code or reason that a client acts on. It has no meaning beyond the error frame.
 - B4. Clients ignore unknown fields.
-- B5. HTTP bodies are at most 1 MiB and socket frames at most 8 MiB. Oversize gets tag `payload-too-large`, HTTP 413 or a closed socket.
-- B6. Malformed JSON gets tag `invalid-request`. A malformed socket frame closes the socket.
-- B7. A slow subscription stalls at its output window. An overflow fails that subscription with a resumable error. The socket stays open.
+- B5. HTTP bodies are at most 1 MiB and socket frames at most 8 MiB. Oversize gets tag `payload-too-large`, HTTP 413 or a closed socket. The close follows B3.
+- B6. Malformed JSON gets tag `invalid-request`. A malformed socket frame closes the socket. The close follows B3.
+- B7. Each subscription has its own output window of at most 1,000 waiting items and 8 MiB of serialized item bytes. The limits cover one subscription, not the whole socket. An item counts from when the server queues it for that subscription until the server writes its frame to the socket. An item that would put waiting items above 1,000 or waiting bytes above 8 MiB fails that subscription with a resumable error. The item that would overflow is not sent. A newer catalog row for the same project or thread replaces an older waiting row for it. The older row stops counting, and an older row never replaces a newer one. The socket stays open and other subscriptions continue.
 - B8. Commands and reads use HTTP. Subscriptions, snapshots and updates use the WebSocket channel.
 - B9. A state-changing command is HTTP POST `/v1/commands` with kind `command`. Its envelope `id` is its command id.
 - B10. A command gets one reply or error with the same `id` and `name`. A reply carries the cursor after commit.
@@ -85,7 +85,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B20. Pass request is HTTP POST `/v1/session/pass` with `Authorization: Bearer`. The reply has `pass` and `expires_at`. A pass lasts five minutes. A remote session pass request uses its DPoP session token and a proof token under B48.
 - B21. WebSocket `/v1/socket` needs a valid pass for a valid session. A bad pass or session gets HTTP 401 `unauthenticated`. A remote session socket open also needs a proof token under B49.
 - B22. A pass binds the socket to its session and scopes. One pass can open more than one socket until it expires or its session ends. The handshake adds no scope. A remote session pass also binds its possession key under B48.
-- B23. Session expiry or replacement closes its sockets and refuses its token with `unauthenticated`.
+- B23. Session expiry or replacement closes its sockets and refuses its token with `unauthenticated`. The close follows B3.
 
 ### Scopes
 
@@ -98,7 +98,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - B28. Subscribe carries a unique subscription id, stream name and optional cursor. The streams are `catalog` and `thread`, and `thread` carries a thread id. Slice 2 adds the `access` stream under B59.
 - B29. A snapshot comes first, then updates in ascending cursor order. Cursor equals the last event sequence in the message. The `access` stream uses a revision instead of a cursor under B59.
-- B30. Catalog snapshot has cursor, projects, active threads and retired threads. The list is present and empty in Slice 1. Updates report project or thread change or removal with location.
+- B30. Catalog snapshot has cursor, projects, active threads and retired threads. The list is present and empty in Slice 1. Updates report project or thread change or removal with location. A catalog update may have no change. With sparse catalog rows, the server sends a cursor only update when a change moves the cursor but changes no visible row field.
 - B31. Thread snapshot has cursor, projection, optional older_page_token and has_older_items. Thread updates carry one committed thread event.
 - B32. The server sends text chunks only when `stream_text` is set. A chunk has cursor, target_kind, target_id, offset, chunk and recorded_at. Optional fields are final, updated_at and pair_updated_at.
 - B33. Resume sends the last cursor. Thread resume replays missed updates above it then continues live. Catalog resume may send current rows for changed items instead of updates. If replay cannot fill the gap, the server sends a fresh snapshot then live updates.
@@ -119,7 +119,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 2: Proof tokens and session life
 
 - B44. Start, renewal, remote HTTP calls and remote socket opens carry a proof token. Local desktop sends its Bearer token only. The proof binds method, address without query, key, unique id and time within 300 seconds. Renewal and remote HTTP calls bind the session token hash. Socket open binds the pass hash. Start binds no hash. The private key stays on the client.
-- B45. A bad proof never falls back to a plain token. A remote token as plain Bearer gets 401 `unauthenticated` with `details.reason` of `proof-invalid`. Proof failures are in E21 and E23.
+- B45. A bad proof never falls back to a plain token. A remote token as plain Bearer gets 401 `unauthenticated` with `details.reason` of `wrong-proof`. Proof failures are in E21 and E23.
 - B46. A remote token lasts one hour. A remote session ends 30 days after start or renewal. Use does not move the end. Renewal extends the session by 30 days with a new one-hour token. Old tokens last until their own end. Local desktop keeps 30 days and no renewal.
 - B47. Session renewal is HTTP POST `/v1/session/renew`, operation `session-renewal`. Payload has `session_token` and a proof, no `scopes`. The token may be expired. Reply has new `session_token`, same `scopes`, `token_expires_at`, `expires_at`. It needs an active remote session and its bound key.
 - B48. Renewal keeps open sockets open with the same scopes. Sockets stay open after the one-hour token ends. Failed renewal changes no end and consumes no proof id.
@@ -141,6 +141,10 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B58. Own session read is HTTP GET `/v1/session/own`, operation `own-session-read`, no scope. A valid session returns `authenticated` true, `access_session_id`, `scopes`, `expires_at`. Otherwise it returns false, including bad proof.
 - B59. Access stream is subscription stream `access`, scope `sessions-read`, no cursor, snapshot first. Snapshot has `revision`, `invitations`, `sessions` of open invitations and active sessions. A session record has `current`, true for the caller. Updates have `revision`, `kind` `invitation` or `session`, `type` `added`, `changed` or `removed`, and record or id. No message carries invitation code, session token, pass, proof token or key.
 
+### Stream completion marker
+
+- B60. A client asks for a marker with `wait_for_marker` true in the subscribe payload. The server sends no marker without it. Only the `catalog` and `thread` streams send a marker. After the snapshot, the replay or both, and before live updates, the server sends a `marker` frame. A catalog marker after a replay carries `cursor` as the verified end sequence. A catalog marker after a snapshot carries no `cursor`. A thread marker carries no `cursor`. A resume at the cursor with nothing to replay gets a bare marker. Catch up is complete at the marker.
+
 ## States and transitions
 
 Local desktop session states are Active, Replaced and Expired. Active works. Replaced and Expired revoke the session. New to Active on a successful start. Active to Replaced on a new session. Active to Expired at expiry. Replaced or Expired ends bound sockets.
@@ -156,7 +160,7 @@ Subscription states are Idle, Catching Up, Live and Ended. Idle to Catching Up o
 ### Envelope
 
 - `version`: integer, required, visible. Always 1.
-- `kind`: string, required, visible. `command`, `reply`, `error`, `subscribe`, `unsubscribe`, `snapshot` or `update`.
+- `kind`: string, required, visible. `command`, `reply`, `error`, `subscribe`, `unsubscribe`, `snapshot`, `update` or `marker`.
 - `id`: string or null, required, visible. Request id, command id or subscription id.
 - `name`: string, required, visible. Operation or stream name. For an operation, the name is the kebab-case form of the message name in the spec. The operation name comes from the spec of the area that owns the message. A last word `command` in a message name is not part of the operation name. Examples are `create-thread`, `send-message`, `stop-thread` and `rename-thread`. This naming rule is a build choice of Raktar Code, not baseline behaviour.
 - `payload`: object, required, visible. Message body.
@@ -179,12 +183,13 @@ Subscription states are Idle, Catching Up, Live and Ended. Idle to Catching Up o
 ### Stream records
 
 - Catalog snapshot: `cursor`, `projects`, `threads` and `retired_threads`. Required and visible. `retired_threads` is present and empty in Slice 1.
-- Catalog update: `cursor` and `change`. `change` has `type`, optional `location` of `active` or `archived`, and the record or id.
+- Catalog update: `cursor` and optional `change`. `change` has `type`, optional `location` of `active` or `archived`, and the record or id. A cursor only update has `cursor` and no `change`.
 - Thread snapshot: `cursor`, `projection` and optional `older_page_token` and `has_older_items`. Visible.
 - Thread update: `cursor` and one `event` or one `text_chunk`.
 - `text_chunk`: `target_kind` string (`message`, `activity_item` or `plan`), `target_id` string, `offset` integer, `chunk` string and `recorded_at` timestamp. Required and visible.
 - `text_chunk` extras: `final` boolean marks the last chunk. `updated_at` timestamp and `pair_updated_at` timestamp mark updates for the target and its paired activity item. Optional and visible.
 - History page reply: `items`, `next_cursor` and `has_older_items`. Required and visible.
+- Marker record: optional `cursor` integer. Visible. Present on a catalog marker after replay. Absent on a snapshot marker and a thread marker.
 
 ### Slice 2: Remote session and access records
 
@@ -218,9 +223,9 @@ Raktar Code names every envelope, stream and error field. Domain areas name comm
 - Socket open: client to server, WebSocket upgrade `/v1/socket` with the `pass` query parameter. Server binds the socket or returns 401 with an error.
 - Command: client to server, HTTP POST `/v1/commands` with kind `command`, command id in `id` and operation in `name`. Reply carries the same id and name and a `cursor`, or an error.
 - History page: client to server, HTTP GET `/v1/threads/{thread_id}/history` with `cursor`. Reply carries `items`, `next_cursor` and `has_older_items`.
-- Subscribe: client to server, socket kind `subscribe`, subscription id in `id` and `catalog` or `thread` in `name`. Payload has optional `cursor`, `thread_id` and `stream_text`. Reply is a snapshot, update or error frame.
+- Subscribe: client to server, socket kind `subscribe`, subscription id in `id` and `catalog`, `thread` or `access` in `name`. Payload has optional `cursor`, `thread_id`, `stream_text` and `wait_for_marker`. Reply is a snapshot, update, marker or error frame.
 - Unsubscribe: client to server, socket kind `unsubscribe` with the subscription id. No reply.
-- Snapshot, update and error: server to client, socket kinds `snapshot`, `update` and `error` with subscription id and stream name. Snapshot carries a stream record. Update carries a change. Error carries the error record.
+- Snapshot, update, marker and error: server to client, socket kinds `snapshot`, `update`, `marker` and `error` with subscription id and stream name. Snapshot carries a stream record. Update carries a change. Marker carries its record. Error carries the error record.
 
 ### Slice 2: Remote sessions and access
 
@@ -262,18 +267,19 @@ Edges:
 - E13. A subscription or history page for an unknown thread gets `not-found` with `details.reason` of `unknown-thread`.
 - E14. An invalid older page token gets `invalid-request` with `details.reason` of `invalid-cursor`.
 - E15. The client skips an unknown thread event or activity item type and advances its cursor. Later updates still apply.
-- E16. A slow subscription stalls or fails with a resumable error. The socket stays open.
+- E16. A slow subscription stalls or fails with a resumable error at the B7 overflow point. Other subscriptions on the socket continue. The socket stays open.
 - E17. An empty environment catalog snapshot has empty lists and cursor 0.
 - E18. An idle disconnect keeps the session. Reconnect belongs to area 14.
 - E19. A pass request above the session limit gets `conflict` with `details.reason` of `too-many-passes`. The server issues no pass.
 - E20. An expired session token returns 401 `unauthenticated`, `expired-session`. A revoked token gets `revoked-access`. A missing or bad token gets `invalid-session`.
-- E21. A proof failure gets 401 `unauthenticated`. Missing proof gets `proof-required` (B40 for start). Bad syntax, signature, key, method, address or hash gets `proof-invalid`. Time outside 300 seconds gets `proof-time-window`. A repeated id gets `proof-replayed`. All preserve the code except the repeated id under B41.
+- E21. A proof failure gets 401 `unauthenticated`. Missing proof gets `proof-required` (B40 for start). Bad syntax, signature, key, method, address or hash gets `wrong-proof`. Time outside 300 seconds gets `proof-time-window`. A repeated id gets `proof-replayed`. All preserve the code except the repeated id under B41.
 - E22. Remote start with an empty or invalid scope list gets 400 `invalid-request`, `bad-scope`. A request naming only ungranted scopes gets 400 `invalid-request`, `scope-outside-grant`. Both leave the code usable. An unknown, expired, used, revoked or wrong-key code gets 401 `unauthenticated`, `invalid-invitation`. A wrong key leaves a bound code usable by its key.
 - E23. Renewal with `scopes` gets 400 `invalid-request`, `bad-scope`. An unknown token, wrong key or local desktop token gets 401 `unauthenticated`, `invalid-session`. A revoked session gets `revoked-access`. An ended session gets `expired-session`. A repeated proof gets `proof-replayed` and no extension.
 - E24. Invitation create with a scope the caller lacks gets 403 `scope-denied` with `details.required_scope`. Empty, duplicate or unknown scopes get 400 `invalid-request`, `bad-scope`. Binding with no caller key gets 400 `invalid-request`, `caller-key-required`. Revoking an unknown, used, expired or revoked invitation returns 200, `revoked` false.
 - E25. Access session revoke of an unknown or ended session returns 200, `revoked` false. Revoking the caller session gets 409 `conflict`, `own-session`, and stays active.
 - E26. Revoke other access sessions races a remote session start. The start creates no session and gets 401 `unauthenticated`, `revoked-access`. The code is spent.
 - E27. A remote socket open with a bad or missing proof gets 401 `unauthenticated` under E21 and opens no socket.
+- E28. A well-formed socket frame has a kind that the socket does not take, such as `command` or `reply`. The server sends an `error` frame with tag `invalid-request`, the same `id` and `name`, and keeps the socket open. Other subscriptions continue. This is a build choice of Raktar Code, not baseline behaviour.
 
 ## Acceptance criteria
 
@@ -297,6 +303,9 @@ Edges:
 - A18. (B49, B50, B51, E27) Request passes and open sockets. Check five-minute pass, key binding, fresh proof, 401, addresses and logs.
 - A19. (B52, B53, B54, B55, B56, B57, E24, E25, E26) Create and revoke invitations and sessions. Check scopes, binding, fanout, sockets, stream updates, count, race and replies.
 - A20. (B58, B59) Read own session with and without a session. Subscribe to access stream. Check auth states, snapshot, updates, `current` and no secrets.
+- A21. (E28) Send a well-formed socket frame with a kind the socket does not take. Confirm `invalid-request`, same id and name, and an open socket.
+- A22. (B60) Subscribe to catalog and thread with and without `wait_for_marker`. Confirm no marker when absent and marker order, `cursor` and bare resume cases when present.
+- A23. (B30) Apply a catalog cursor only update. Confirm the cursor advances and no row changes.
 
 ## Open questions
 

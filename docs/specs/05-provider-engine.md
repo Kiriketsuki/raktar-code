@@ -27,8 +27,8 @@ Waiting for later specs and areas:
 - Subagents: `13-thread-operations-and-status.md` and a later part of this area.
 - User tool servers and the gateway to other tool servers: `22-tool-gateway-and-secrets.md` and a later part of this area.
 - The tool endpoint over the agent protocol connection itself, for an agent that advertises that transport: a later part of this area.
-- Deferred tool listing for a single agent: a later part of this area.
-- Extra form requests of a single agent: a later part of this area and `12-requests-and-approvals.md`.
+- A short first tool list with a search for the other tools: a later part of this area and of `22-tool-gateway-and-secrets.md`. In this slice the agent gets the whole tool list.
+- Extra form requests of some agents: a later part of this area and `12-requests-and-approvals.md`.
 - Saved agent mode values and prompt instructions for Plan only: a later part of this area.
 - Subagent state and waiting for background work in session tool credentials: a later part of this area.
 - Checkpoints and conversation rollback: `19-git-and-checkpoints.md` and `21-conversation-context.md`.
@@ -142,92 +142,105 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B43. The engine injects the tool endpoint entry into each new agent process under a live worker for the thread.
 - B44. The engine injects no tool endpoint entry for a worker with no thread.
 - B45. The engine reads `agentCapabilities.mcpCapabilities` from the initialize reply.
-- B46. An agent with `agentCapabilities.mcpCapabilities.acp` true waits for a later part of this area.
-- B47. The engine sends the HTTP entry when the agent integration takes HTTP tool servers and `agentCapabilities.mcpCapabilities.http` is true. A person or client cannot change this choice. The provider record has no field for it.
-- B48. Otherwise the engine sends the standard input and output entry.
-- B49. The HTTP entry has name `raktar-code` and type `http`. It holds the tool endpoint address and an `Authorization` header with the Bearer session tool credential.
-- B50. The standard input and output entry has name `raktar-code` and names the program of the tool helper process. The agent starts the helper process. The helper process gets the tool endpoint address and the Bearer session tool credential in its environment.
-- B51. The engine builds the tool endpoint address from the bound listen address of the server and its port, with plain HTTP. It uses the tool endpoint path of `22-tool-gateway-and-secrets.md`.
-- B52. An unspecified bound address of `0.0.0.0` or `::` maps to `127.0.0.1` in the address. An IPv6 address is in brackets.
-- B53. Both bind hosts of `01-environment-runtime.md` B36 and B37 map to the loopback IPv4 address. The entry address is the same in Loopback mode and Network mode. The entry address does not change with the exposure mode.
+- B46. The way over the agent protocol connection itself waits for a later part of this area. An agent that advertises `agentCapabilities.mcpCapabilities.acp` gets the entry of B47 or B48, like any other agent.
+- B47. The engine sends the HTTP entry only to GitHub Copilot CLI and to Command Code, and only when the agent advertises `agentCapabilities.mcpCapabilities.http`. These two agents cannot always use the standard input and output entry.
+- B48. Every other agent gets the standard input and output entry, also when it advertises HTTP. Some agents drop an HTTP entry without an error, so the engine does not rely on the advertised value alone.
+- B49. The engine knows GitHub Copilot CLI by the file name `copilot` of the executable. It knows Command Code by the file name `cmdc`, `command-code` or `commandcode`, or by an argument that is a path into the Command Code package. The match ignores upper and lower case and a Windows program extension.
+- B50. The HTTP entry has name `raktar-code` and type `http`. It holds the tool endpoint address and an `Authorization` header with the Bearer session tool credential.
+- B51. The standard input and output entry has name `raktar-code`. It names the program of the tool helper process and carries the endpoint address and the credential as environment variables of that program.
+- B52. The engine builds the tool endpoint address from the bound listen address of the server and its port, with plain HTTP. It uses the tool endpoint path of `22-tool-gateway-and-secrets.md`.
+- B53. An unspecified bound address of `0.0.0.0` or `::` maps to `127.0.0.1` in the address. An IPv6 address is in brackets.
+- B54. Both bind hosts of `01-environment-runtime.md` B36 and B37 map to the loopback IPv4 address. The entry address is the same in Loopback mode and Network mode. The entry address does not change with the exposure mode.
 
 ### Slice 2: Session tool credential
 
-- B54. The engine issues one session tool credential for a thread and configured provider before it opens a worker session for them.
-- B55. The engine reuses a live credential that matches the thread and configured provider. Otherwise it revokes the credentials of the thread and issues a new one.
-- B56. The server stores only a digest of the credential secret. It keeps the plain secret in memory for injection only. The secret never appears in a log, an activity item, an error or a client-visible record.
-- B57. On worker release or close, the engine revokes the credential and clears the injected entry for the thread. Another live worker or a reserved replacement keeps the credential.
-- B58. When an agent exits and a new agent process starts under the same worker, the engine keeps the credential. It injects the same entry again.
-- B59. A credential stays valid while a request or provider turn uses it at least once in each 24 hours. A successful tool endpoint request refreshes it. A provider turn for its thread refreshes it and restores it when it has expired.
-- B60. A server restart discards every session tool credential. A later worker for the thread issues a new credential.
-- B61. The tool endpoint of this environment accepts the credential for its thread and configured provider. It accepts the credential as a Bearer credential in the `Authorization` header.
+- B55. The engine issues one session tool credential for a thread and configured provider before it opens a worker session for them.
+- B56. The engine reuses a live credential that matches the thread and configured provider. Otherwise it revokes the credentials of the thread and issues a new one.
+- B57. The server stores only a digest of the credential secret. It keeps the plain secret in memory for injection only. The secret never appears in a log, an activity item, an error or a client-visible record.
+- B58. When the engine closes or releases a worker, it revokes the credential of the thread and clears the entry. It keeps the credential when another live worker of the same thread uses it. It also keeps it when a worker that is about to start has claimed it.
+- B59. When an agent exits and a new agent process starts under the same worker, the engine keeps the credential. It injects the same entry again.
+- B60. A credential stays valid while a request or provider turn uses it at least once in each 24 hours. A successful tool endpoint request refreshes it. A provider turn for its thread refreshes it and restores it when it has expired.
+- B61. A server restart discards every session tool credential. A later worker for the thread issues a new credential.
+- B62. The tool endpoint of this environment accepts the credential for its thread and configured provider. It accepts the credential as a Bearer credential in the `Authorization` header.
 
 ### Slice 2: Tool helper process
 
-- B62. The agent starts the tool helper process because the standard input and output entry names its program. The process receives the tool endpoint address and the credential in its environment.
-- B63. When the address or credential is absent, the tool helper writes an error to standard error and exits with code 2.
-- B64. The tool helper reads JSON-RPC messages from standard input, one message per line. It sends each message to the tool endpoint as an HTTP POST with the credential.
-- B65. The tool helper remembers the MCP session id from the endpoint response and the negotiated protocol version. It sends them in headers on later requests, as the Model Context Protocol requires.
-- B66. The tool helper writes each JSON-RPC message from the endpoint to standard output on one line. It forwards streamed event messages as they arrive. It forwards responses from the agent back to the endpoint.
-- B67. For a failed request, the tool helper writes a JSON-RPC error to standard output with code -32603. Its message states the HTTP status or the connection failure. It writes no error for a notification.
-- B68. For a line that is not valid JSON, the tool helper writes a JSON-RPC parse error with code -32700 and a null id.
-- B69. When standard input ends, the tool helper finishes its in-flight calls and exits. The agent sees the standard output of the helper close.
+- B63. The agent starts the tool helper process from the standard input and output entry.
+- B64. When the address or credential is absent, the tool helper writes an error to standard error and exits with code 2.
+- B65. The tool helper reads JSON-RPC messages from standard input, one message per line. It sends each message to the tool endpoint as an HTTP POST with the credential.
+- B66. The tool helper remembers the MCP session id from the endpoint response and the negotiated protocol version. It sends them in headers on later requests, as the Model Context Protocol requires.
+- B67. The tool helper writes each JSON-RPC message from the endpoint to standard output on one line. It forwards streamed event messages as they arrive. It forwards responses from the agent back to the endpoint.
+- B68. For a failed request, the tool helper writes a JSON-RPC error to standard output with code -32603. Its message states the HTTP status or the connection failure. It writes no error for a notification.
+- B69. For a line that is not valid JSON, the tool helper writes a JSON-RPC parse error with code -32700 and a null id.
+- B70. When standard input ends, the tool helper finishes its in-flight calls and exits. The agent sees the standard output of the helper close.
 
 ### Slice 2: Tool endpoint calls
 
-- B70. A permission request for a tool endpoint call records a request kind under B31. A tool kind of other or no kind records request kind command.
-- B71. Under Ask first and Accept edits, a tool endpoint call that is not a read or workspace file change creates a pending approval request. The rules of B33 and B34 apply.
-- B72. Under Routine actions and Unrestricted, a tool endpoint call needs no approval request when no sandbox policy denies it. The engine returns the allow-once option of the agent. When the agent offers no matching option, it returns a cancelled outcome under B39.
-- B73. When a sandbox policy denies a tool endpoint call, the engine sends no approval request. It returns the reject-once option of the agent, or a cancelled outcome when no such option exists.
-- B74. A report from the agent of a tool endpoint call becomes one generic tool item in the thread activity. Its tool name is `raktar-code.<tool>`. It holds the call input, the call output and a status under B24 and B29.
-- B75. The label and icon of the tool item come from the tool list of area 22 when that list holds the tool. Otherwise the label comes from the agent title or the tool name.
-- B76. The tool endpoint adds no separate activity item.
-- B77. A tool endpoint call with no tool call update from the agent adds no activity item.
+- B71. A permission request for a tool endpoint call records a request kind under B31. A tool kind of other or no kind records request kind command.
+- B72. Under Ask first and Accept edits, a tool endpoint call that is not a read or workspace file change creates a pending approval request. The rules of B33 and B34 apply.
+- B73. Under Routine actions and Unrestricted, a tool endpoint call needs no approval request when no sandbox policy denies it. The engine answers it by B108.
+- B74. When a sandbox policy denies a tool endpoint call, the engine sends no approval request. It answers by B109.
+- B75. A report from the agent of a tool endpoint call becomes one generic tool item in the thread activity. Its tool name is `raktar-code.<tool>`. It holds the call input, the call output and a status under B24 and B29.
+- B76. The label and icon of the tool item come from the tool list of area 22 when that list holds the tool. Otherwise the label comes from the agent title or the tool name.
+- B77. The tool endpoint adds no separate activity item.
+- B78. A tool endpoint call with no tool call update from the agent adds no activity item.
+
+### Slice 2: Plan only work style
+
+- B79. The engine injects the same tool endpoint entry and credential under Plan only as under Normal work.
 
 ### Slice 1 clarification: Startup calls
 
-- B78. Each startup call has its own 90 second limit from the time the engine sends it. The startup calls are `initialize`, `session/new`, `session/load` and `session/resume`. The start has no shared limit over all calls.
-- B79. The ACP `authenticate` call has no startup time limit.
+- B80. Each startup call has its own 90 second limit from the time the engine sends it. The startup calls are `initialize`, `session/new`, `session/load` and `session/resume`. The start has no shared limit over all calls.
+- B81. The ACP `authenticate` call has no startup time limit.
 
 ### Slice 1 clarification: Conversation reactivation
 
-- B80. When an agent advertises both `session/load` and `session/resume`, the engine uses `session/load`. It uses `session/resume` only when the agent does not advertise `session/load`.
-- B81. During `session/load`, the agent sends its history again. The engine drops the replayed messages, thoughts, tool calls and plans, because the thread already holds them.
-- B82. After `session/load`, the engine keeps the initialize reply capabilities and the load reply session id, models, config options and mode state. When the load reply omits config options, the engine keeps config options from a config option update received during the load.
+- B82. When an agent advertises both `session/load` and `session/resume`, the engine uses `session/load`. It uses `session/resume` only when the agent does not advertise `session/load`.
+- B83. During `session/load`, the agent sends its history again. The engine drops the replayed messages, thoughts, tool calls and plans, because the thread already holds them.
+- B84. After `session/load`, the engine keeps the initialize reply. It also keeps the session id, the models, the config options and the mode of the load reply.
+- B85. During the load the agent can send a mode update, a config option update and a command list. The engine keeps the last one of each kind. It applies them after the load reply, so they replace the values of the reply.
 
 ### Slice 1 clarification: Initialize reply forms
 
-- B83. The engine never refuses an agent because of the protocol version number. It selects the reply form by the fields of the initialize reply.
-- B84. The version 2 form of the initialize reply holds the member `info`, an object with the string members `name` and `version`.
-- B85. The engine reads every other reply in the version 1 form, whatever number `protocolVersion` carries.
-- B86. A reply that fits neither form fails the start with an error item.
-- B87. An agent that answers in version 2 form to a version 1 offer fails the start and the turn with an error item. This is a rule of Raktar Code, not baseline behaviour. It holds while the build offers version 1 only.
-
-### Slice 1 clarification: Plan only work style
-
-- B88. The engine injects the same tool endpoint entry and credential under Plan only as under Normal work.
+- B86. The engine never refuses an agent because of the protocol version number. It selects the reply form by the fields of the initialize reply. This rule is in force for Slice 1.
+- B87. The version 2 form of the initialize reply holds the member `info`, an object with the string members `name` and `version`.
+- B88. The engine reads every other reply in the version 1 form, whatever number `protocolVersion` carries.
+- B89. A reply that fits neither form fails the start with an error item.
+- B90. An agent that answers in version 2 form to a version 1 offer fails the start and the turn with an error item. This is a rule of Raktar Code, not baseline behaviour. The Slice 1 build offers version 1 only.
 
 ### Slice 1 clarification: Agent process tree
 
-- B89. On Linux and macOS the agent leads a process group of its own.
-- B90. The normal end signal and the forced end signal go to the whole process group, so the children of the agent end too.
-- B91. A process that left the process group can stay.
-- B92. On Windows the engine ends the whole process tree at once by force. No normal end signal comes first.
-- B93. On Windows the job object of the agent also ends a process whose parent has exited.
-- B94. On Linux and macOS the agent process can exit by itself with an error code. The engine then sends the normal end signal to the rest of its process group.
-- B95. The engine closes the input of the agent at the same moment as it sends the end signal.
-- B96. On an orderly close, the engine ends the agent process and its process group by the rules of B89 to B94 for its operating system.
-- B97. When a stop is not confirmed, the engine ends no agent process. The turn stays open. Descendant processes can stay.
-- B98. On a failed worker connection, the engine ends the agent process and its process group by the same rules as an orderly close in B96.
-- B99. On a server shutdown, the engine ends each agent process and its process group by the same rules as an orderly close in B96.
-- B100. On Linux the baseline also starts the agent in a systemd scope. Stopping the scope ends every process in it, including a process that left the process group. This rule waits for a later part of this area and the Slice 1 build leaves it out.
+- B91. On Linux and macOS the agent leads a process group of its own.
+- B92. The normal end signal and the forced end signal go to the whole process group, so the children of the agent end too.
+- B93. A process that left the process group can stay.
+- B94. On Windows the engine ends the whole process tree at once by force. No normal end signal comes first.
+- B95. On Windows the job object of the agent also ends a process whose parent has exited.
+- B96. On Linux and macOS the agent process can exit by itself with an error code. The engine then sends the normal end signal to the rest of its process group.
+- B97. The engine closes the input of the agent at the same moment as it sends the end signal.
+- B98. On an orderly close, the engine ends the agent process and its process group by the rules of B91 to B96 for its operating system.
+- B99. When a stop is not confirmed, the engine ends no agent process. The turn stays open. Descendant processes can stay.
+- B100. On a failed worker connection, the engine ends the agent process and its process group by the same rules as an orderly close in B98.
+- B101. On a server shutdown, the engine closes all workers at the same time, with the steps of an orderly close. The time limit of `01-environment-runtime.md` B34 holds for the whole stop of the server, so it can cut these steps short.
+- B102. On Linux the baseline also starts the agent in a systemd scope. Stopping the scope ends every process in it, including a process that left the process group. This rule waits for a later part of this area and the Slice 1 build leaves it out.
 
 ### Slice 1 clarification: Orderly close
 
-- B101. An orderly close sends ACP `session/close` only when the agent advertises session close. It also requires no restart, no teardown and no native response waiting for the transport. The engine waits up to 10 seconds for the reply. It ignores a failure or a timeout.
-- B102. The engine does not close the agent input before `session/close`. After the `session/close` step or its skip, it closes the runtime connection. It closes the agent input at the same moment as it sends the end signal.
-- B103. On Linux and macOS, after the normal end signal, the engine waits 5 seconds for the agent process and its process group to exit. It then sends the forced end signal to the group.
-- B104. After a failed connection, the engine sends no `session/close` on the closed connection. It closes the runtime connection. On Linux and macOS it gives 1 second from the normal end signal to the forced end signal. On Windows it ends the whole process tree by force at once.
+- B103. An orderly close sends ACP `session/close` when the agent advertises `agentCapabilities.sessionCapabilities.close`. The engine waits up to 10 seconds for the reply. It ignores a failure and a timeout.
+- B104. An orderly close sends no `session/close` when the agent process has ended or waits for a restart. It also sends none when the engine has not finished sending an answer to a request of the agent.
+- B105. The engine does not close the agent input before `session/close`. After the `session/close` step or its skip, it closes the runtime connection. It closes the agent input at the same moment as it sends the end signal.
+- B106. On Linux and macOS, after the normal end signal, the engine waits 5 seconds for the agent process and its process group to exit. It then sends the forced end signal to the group.
+- B107. After a failed connection, the engine sends no `session/close` on the closed connection. It closes the runtime connection. On Linux and macOS it gives 1 second from the normal end signal to the forced end signal. On Windows it ends the whole process tree by force at once.
+
+### Slice 1 clarification: Answers without a person
+
+- B108. When the rules of this area approve an operation without a person, the engine returns the allow-once option of the agent. When the agent offers no allow-once option, the engine returns the allow-always option. When the agent offers neither, the engine returns a cancelled outcome. B38 and B39 stay as they are for the answer of a person.
+- B109. When a policy denies an operation, the engine returns the reject-once option of the agent. When the agent offers no reject-once option, the engine returns a cancelled outcome.
+
+### Slice 1 clarification: Length of one line
+
+- B110. One line of agent output has at most 16 MiB, which is 16,777,216 bytes without the line end. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for a general agent.
+- B111. When a line goes over this bound, the engine ends the connection to the agent with a transport error. It does not wait for the end of the line. It ends the agent process by the rule for a failed worker connection in B100.
 
 ## States and transitions
 
@@ -315,7 +328,7 @@ Internal exchanges:
 
 Agent Client Protocol exchanges:
 
-- Initialize. Server to agent. Content: version, client capabilities and client info. Reply: version and capabilities in the form of B84.
+- Initialize. Server to agent. Content: version, client capabilities and client info. Reply: version and capabilities. B86 to B90 say how the engine reads the reply.
 - New conversation. Server to agent with session/new. Content: folder, extra folders and the tool endpoint entry. Reply: session id and setup values.
 - Reactivate conversation. Server to agent with session/load or session/resume. Content: session id, folder and the tool endpoint entry. Reply: setup values.
 - Prompt. Server to agent with session/prompt. Content: session id and user content. Reply: stop reason.
@@ -346,6 +359,7 @@ Model Context Protocol exchange:
 - E15. The tool helper cannot reach the tool endpoint or gets a non-success HTTP status for a request. For a request it writes JSON-RPC error code -32603 to the agent with a short reason. A notification gets no answer. The helper stays running.
 - E16. The tool helper starts without the address or credential in its environment. It writes a message to standard error and exits with code 2.
 - E17. The tool helper reads a line that is not valid JSON. It writes JSON-RPC error code -32700 with a null id.
+- E18. The agent sends a line over the bound of B110. A running turn fails with a transport error item. Pending requests and their request items become cancelled. The worker stays Ready. The next turn starts a new agent process. During a startup call, the start fails with an error item.
 
 ## Acceptance criteria
 
@@ -361,22 +375,23 @@ Model Context Protocol exchange:
 - A10. (B37, B38, B39, B40, B41, E10) Test approve, decline, no option, stop, close, failure and repeat. Check options, cancellation, expiry and error.
 - A11. (E5, E9, E11) Fail a stop confirmation, start a second turn and send a bad notification. Check timeout, open turn, error item and continued turn.
 - A12. (B42, B43, B44) Open a new conversation, a reactivated conversation and a new agent process under one worker. Check the entry appears in each. Open a worker with no thread and check no entry.
-- A13. (B45, B46, B47, B48) Set the initialize reply `mcpCapabilities` values. Check the `acp` wait, the HTTP entry with HTTP allowed and `http` true, and the other entry otherwise. Check the provider record has no setting for this choice.
-- A14. (B49, B50, B51, B52, B53) Check the HTTP entry name, type, address and auth header. Check the standard input and output entry name, helper program, address and credential environment. Open each bind host and check the address, brackets and no exposure change.
-- A15. (B54, B55, B56, B57, B58) Issue and reuse a credential and close a worker. Check issue before open, reuse on a match, digest storage, revoke and clear on close. Restart the agent under one worker and check the credential stays.
-- A16. (B59, B60, B61, E13, E14) Hold a credential idle for 24 hours, run a request and a turn, then restart the server. Send a bad credential with no request or turn. Check refresh, restore, discard, new issue and HTTP 401.
-- A17. (B62, B63, B64, B65, B66) Start the helper with and without its environment. Send calls, session headers, server messages, agent responses and streamed events. Check exit code 2, headers and stdout lines.
-- A18. (B67, B68, B69, E15, E16, E17) Send a failed request, a notification, a bad line and end input. Check -32603, no notification answer, -32700, in-flight finish and stdout close. Check the helper stays running.
-- A19. (B70, B71, B72, B73) Ask permission for a tool endpoint call under each permission mode and a denying sandbox. Check the request kind, pending approval, allow-once, cancelled on no option, reject-once and cancelled.
-- A20. (B74, B75, B76, B77) Report a tool endpoint call with a listed and an unlisted tool. Check one generic item, tool name, input, output, status, label and no duplicate. Report no tool call update and check no item.
-- A21. (B78, B79, E3) Hold each startup call for 90 seconds and hold `authenticate` longer. Check each call limit, no shared limit and no sign-in limit.
-- A22. (B80, B81, B82) Reactivate with both calls advertised. Check the session/load choice and kept setup data. Replay messages, thoughts, tools and plans during the load. Check all replay drops and the thread history.
-- A23. (B83, B84, B85, B86, B87) Answer initialize with both forms and different protocol version numbers. Send a reply that fits neither form and a version 2 answer to a version 1 offer. Check form reading, refused reply and refused start or turn.
-- A24. (B88) Run Plan only and Normal work. Check the same injected entry and credential in both.
-- A25. (B89, B90, B91, B92, B93, B94) Run an agent and child processes on each operating system. Check the process group, group signals, a process that left the group and the Windows force end. Check a job object process whose parent exited and the group signal after an error exit.
-- A26. (B95, B96, B97, B98, B99, B100) Close an agent on each operating system by orderly close, unconfirmed stop, failed connection and server shutdown. Check the input close moment, ended group, staying process, Windows force and the later Linux scope.
-- A27. (B101, B102, B103, B104) Close a worker with a slow session close, a silent agent and a failed connection. Check the close conditions, 10 seconds, close order, 5 seconds on Linux and macOS and 1 second there.
+- A13. (B45, B46, B47, B48, B49) Set the initialize reply `mcpCapabilities` values. Check GitHub Copilot CLI and Command Code get the HTTP entry when they advertise HTTP. Check another agent that advertises HTTP gets the standard input and output entry. Check an agent that advertises `acp` waits. Check both executable names and the Command Code path argument.
+- A14. (B50, B51, B52, B53, B54) Check the HTTP entry name, type, address and auth header. Check the standard input and output entry name, helper program and environment address and credential. Open each bind host and check the address, brackets and no exposure change.
+- A15. (B55, B56, B57, B58, B59) Issue and reuse a credential and close a worker. Check issue before open, reuse on a match and digest storage. Check revoke and clear on close, kept by a live worker or claimed worker, and kept across agent restart under one worker.
+- A16. (B60, B61, B62, E13, E14) Hold a credential idle for 24 hours, run a request and a turn, then restart the server. Send a bad credential with no request or turn. Check refresh, restore, discard, new issue and HTTP 401.
+- A17. (B63, B64, B65, B66, B67) Start the helper with and without its environment. Send calls, session headers, server messages, agent responses and streamed events. Check exit code 2, headers and stdout lines.
+- A18. (B68, B69, B70, E15, E16, E17) Send a failed request, a notification, a bad line and end input. Check -32603, no notification answer, -32700, in-flight finish and stdout close. Check the helper stays running.
+- A19. (B71, B72, B73, B74, B108, B109) Ask permission for a tool endpoint call under each permission mode and a denying sandbox. Check the request kind, pending approval and allow and deny answers without a person. Use an agent that offers only allow-always and one that offers no fitting option.
+- A20. (B75, B76, B77, B78) Report a tool endpoint call with a listed and an unlisted tool. Check one generic item, tool name, input, output, status, label and no duplicate. Report no tool call update and check no item.
+- A21. (B79) Run Plan only and Normal work. Check the same injected entry and credential in both.
+- A22. (B80, B81, E3) Hold each startup call for 90 seconds and hold `authenticate` longer. Check each call limit, no shared limit and no sign-in limit.
+- A23. (B82, B83, B84, B85) Reactivate with both calls advertised and replay messages, thoughts, tools and plans during the load. Check the `session/load` choice, dropped replay and kept thread history. Check the kept initialize reply and load reply values. Send a mode update, a config option update and a command list during the load and check the last of each replaces the reply values.
+- A24. (B86, B87, B88, B89, B90) Answer initialize with both forms and different protocol version numbers. Send a reply that fits neither form and a version 2 answer to a version 1 offer. Check form reading, refused reply and refused start or turn.
+- A25. (B91, B92, B93, B94, B95, B96) Run an agent and child processes on each operating system. Check the process group, group signals, a process that left the group and the Windows force end. Check a job object process whose parent exited and the group signal after an error exit.
+- A26. (B97, B98, B99, B100, B101, B102) Close an agent on each operating system by orderly close, unconfirmed stop, failed connection and server shutdown. Check the input close moment, ended group, staying process and Windows force. Check all workers close at the same time on server shutdown and the server time limit can cut the steps short. Check the later Linux scope.
+- A27. (B103, B104, B105, B106, B107) Close a worker with a slow session close, a silent agent and a failed connection. Check session close when advertised, no close on ended or pending answer, close order, 5 seconds on Linux and macOS and 1 second there.
 - A28. (E12) Refuse session setup because of the injected entry. Check the failed start, error item, no retry without the entry and credential revocation.
+- A29. (B110, B111, E18) Send an agent output line exactly at 16 MiB bytes and one byte longer. Check the first passes and the second fails with a transport error. Check the failed turn, cancelled pending requests, ready worker, new process on the next turn and failed startup call.
 
 ## Open questions
 

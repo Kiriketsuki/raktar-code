@@ -170,7 +170,7 @@ fn bearer_header(token: &SessionToken) -> Result<HeaderValue, ClientError> {
         .map_err(|_| ClientError::input("the session token is not valid in an HTTP header"))
 }
 
-async fn read_response(response: reqwest::Response) -> Result<(u16, Vec<u8>), ClientError> {
+async fn read_response(mut response: reqwest::Response) -> Result<(u16, Vec<u8>), ClientError> {
     let status = response.status().as_u16();
     let declared = response.content_length();
     if declared
@@ -178,14 +178,22 @@ async fn read_response(response: reqwest::Response) -> Result<(u16, Vec<u8>), Cl
     {
         return Err(ClientError::protocol("the response body is too large"));
     }
-    let bytes = response
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|_| ClientError::transport("the response body could not be read"))?;
-    if bytes.len() > MAX_HTTP_BODY_BYTES {
-        return Err(ClientError::protocol("the response body is too large"));
+        .map_err(|_| ClientError::transport("the response body could not be read"))?
+    {
+        let length = bytes
+            .len()
+            .checked_add(chunk.len())
+            .ok_or_else(|| ClientError::protocol("the response body is too large"))?;
+        if length > MAX_HTTP_BODY_BYTES {
+            return Err(ClientError::protocol("the response body is too large"));
+        }
+        bytes.extend_from_slice(&chunk);
     }
-    Ok((status, bytes.to_vec()))
+    Ok((status, bytes))
 }
 
 fn decode_response(
@@ -224,5 +232,59 @@ fn map_reqwest(error: reqwest::Error) -> ClientError {
         ClientError::transport("could not connect to the server")
     } else {
         ClientError::transport("the request could not be completed")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use crate::error::ClientErrorKind;
+    use raktar_wire::MAX_HTTP_BODY_BYTES;
+
+    const READ_WAIT: Duration = Duration::from_secs(2);
+    const SERVER_HOLD: Duration = Duration::from_secs(10);
+    const LOOPBACK_HOST: &str = "127.0.0.1";
+
+    #[test]
+    fn http_body_without_content_length_stops_at_the_running_size_limit() {
+        let listener = TcpListener::bind((LOOPBACK_HOST, 0)).expect("bind");
+        let address = listener.local_addr().expect("local addr");
+        let (done_tx, done_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = [0_u8; 2048];
+            let _ = stream.read(&mut request);
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            let body = vec![b'x'; MAX_HTTP_BODY_BYTES + 1];
+            let _ = stream.write_all(&body);
+            let _ = stream.flush();
+            let _ = done_rx.recv_timeout(SERVER_HOLD);
+        });
+        let (result_tx, result_rx) = mpsc::channel();
+        let base_url = format!("http://{address}");
+        thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime");
+            let client = HttpClient::new(&base_url).expect("client");
+            let result = runtime.block_on(client.environment_card());
+            let _ = result_tx.send(result);
+        });
+        let outcome = result_rx
+            .recv_timeout(READ_WAIT)
+            .expect("the client must stop at the size limit");
+        let error = outcome.expect_err("the oversized body must be rejected");
+        assert_eq!(error.kind(), &ClientErrorKind::Protocol);
+        assert_eq!(error.message(), "the response body is too large");
+        let _ = done_tx.send(());
     }
 }

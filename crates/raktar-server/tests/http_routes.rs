@@ -3,7 +3,7 @@ mod common;
 use common::http::{request, request_with_declared_length, send_command, start_session};
 use common::{TempHome, derive_token, free_loopback_port, spawn_ready_with_token, unique_secret};
 use raktar_server::profile::build_environment_profile;
-use raktar_wire::MAX_HTTP_BODY_BYTES;
+use raktar_wire::{MAX_HTTP_BODY_BYTES, SERVER_SETTINGS_SAVE};
 use serde_json::{Value, json};
 
 const HOST: &str = "127.0.0.1";
@@ -143,13 +143,13 @@ fn e2_bad_or_missing_session_token_gets_401() {
         port,
         "bad-token",
         "cmd-1",
-        "environment.set_display_name",
+        SERVER_SETTINGS_SAVE,
         json!({"display_name": "Desk"}),
     );
     assert_eq!(response.status, 401);
     let envelope = assert_error_envelope(&response, "unauthenticated");
     assert_eq!(envelope["id"], "cmd-1");
-    assert_eq!(envelope["name"], "environment.set_display_name");
+    assert_eq!(envelope["name"], SERVER_SETTINGS_SAVE);
 
     let good = start_session(port, "").json();
     assert_eq!(good["payload"]["tag"], "unauthenticated");

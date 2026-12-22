@@ -13,13 +13,13 @@ use raktar_server::runtime::RuntimeState;
 use raktar_server::state_home;
 use raktar_server::timestamp::{Clock, ClockError, ServerTime};
 use raktar_store::Store;
+use raktar_wire::SERVER_SETTINGS_SAVE;
 use serde_json::json;
 
 const HOST: &str = "127.0.0.1";
 const SECRET: &str = "http-clock-secret-0123456789abcdef";
 const BASE_SECONDS: i64 = 1_798_761_600;
 const SESSION_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
-const COMMAND_NAME: &str = "environment.set_display_name";
 const SCOPES: [&str; 5] = [
     "state-read",
     "state-operate",
@@ -231,7 +231,7 @@ async fn a5_lifetimes_expiry_and_replacement_follow_the_injected_clock() {
         rig.port,
         &token_one,
         "cmd-old",
-        COMMAND_NAME,
+        SERVER_SETTINGS_SAVE,
         json!({"display_name": "Desk"}),
     );
     assert_eq!(old_command.status, 401);
@@ -247,7 +247,7 @@ async fn a5_lifetimes_expiry_and_replacement_follow_the_injected_clock() {
         rig.port,
         &token_two,
         "cmd-expired",
-        COMMAND_NAME,
+        SERVER_SETTINGS_SAVE,
         json!({"display_name": "Desk"}),
     );
     assert_eq!(expired_command.status, 401);
@@ -269,7 +269,7 @@ async fn a8_full_session_holds_every_scope_and_slice_call_succeeds() {
         rig.port,
         &full_token,
         "cmd-full",
-        COMMAND_NAME,
+        SERVER_SETTINGS_SAVE,
         json!({"display_name": "Work Desk"}),
     );
     assert_eq!(full_command.status, 200);
@@ -295,14 +295,14 @@ async fn e5_missing_scope_gets_scope_denied_and_changes_no_state() {
         rig.port,
         "narrowed-token",
         "cmd-denied",
-        COMMAND_NAME,
+        SERVER_SETTINGS_SAVE,
         json!({"display_name": "Other Desk"}),
     );
     assert_eq!(denied.status, 403);
     let envelope = denied.json();
     assert_eq!(envelope["kind"], "error");
     assert_eq!(envelope["id"], "cmd-denied");
-    assert_eq!(envelope["name"], COMMAND_NAME);
+    assert_eq!(envelope["name"], SERVER_SETTINGS_SAVE);
     assert_eq!(envelope["payload"]["tag"], "scope-denied");
     assert_eq!(envelope["payload"]["retryable"], false);
     assert_eq!(

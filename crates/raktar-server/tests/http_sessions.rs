@@ -2,7 +2,7 @@ mod common;
 
 use common::http::{request, send_command, start_session};
 use common::{TempHome, derive_token, free_loopback_port, spawn_ready_with_token, unique_secret};
-use raktar_wire::Timestamp;
+use raktar_wire::{SERVER_SETTINGS_SAVE, Timestamp};
 use serde_json::{Value, json};
 
 const HOST: &str = "127.0.0.1";
@@ -158,7 +158,7 @@ fn a5_new_session_replaces_the_old_token_and_old_pass_requests_fail() {
         port,
         &first_token,
         "cmd-1",
-        "environment.set_display_name",
+        SERVER_SETTINGS_SAVE,
         json!({"display_name": "Desk"}),
     );
     assert_eq!(old_command.status, 401);

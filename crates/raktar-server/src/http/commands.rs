@@ -2,16 +2,13 @@
 
 use axum::response::Response;
 use raktar_core::Reply;
-use raktar_wire::{ErrorPayload, ErrorTag};
+use raktar_wire::{ErrorPayload, ErrorTag, SERVER_SETTINGS_SAVE};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::respond;
 use super::session::SCOPE_SETTINGS_UPDATE;
-use crate::command_task::{CommandOutcome, SET_DISPLAY_NAME_COMMAND_NAME};
-
-/// Constant operation name of set display name.
-pub const SET_DISPLAY_NAME_OPERATION: &str = SET_DISPLAY_NAME_COMMAND_NAME;
+use crate::command_task::CommandOutcome;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CommandOperation {
@@ -32,7 +29,7 @@ struct SetDisplayNamePayload {
 /// Scope that one command operation requires.
 pub(super) fn required_scope(name: &str) -> Option<&'static str> {
     match name {
-        SET_DISPLAY_NAME_OPERATION => Some(SCOPE_SETTINGS_UPDATE),
+        SERVER_SETTINGS_SAVE => Some(SCOPE_SETTINGS_UPDATE),
         _ => None,
     }
 }
@@ -43,7 +40,7 @@ pub(super) fn parse_operation(
     payload: &Value,
 ) -> Result<CommandOperation, CommandParseError> {
     match name {
-        SET_DISPLAY_NAME_OPERATION => parse_set_display_name(payload),
+        SERVER_SETTINGS_SAVE => parse_set_display_name(payload),
         _ => Err(CommandParseError::UnknownOperation),
     }
 }

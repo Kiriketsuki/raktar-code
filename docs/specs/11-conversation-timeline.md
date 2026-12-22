@@ -16,6 +16,10 @@ In scope for Slice 1:
 - Follow of the live end and one history page load.
 - The empty timeline note.
 
+In scope for Slice 2:
+
+- The row of a message from an agent thread: its sender, folded line and way to the sending thread.
+
 Waiting after Slice 1:
 
 - Thread details: a later part of this area, `07-projects-workspaces.md`, `19-git-and-checkpoints.md`, `24-usage-accounting.md`, `25-observability-and-policy.md`.
@@ -71,7 +75,7 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 
 - B7. Rows follow committed item order from the server. Each row is one message, tool row or folded row.
 - B8. Sending adds a user row at the live end. The commit replaces it in place.
-- B9. A user row shows You, its text with line breaks and its time on hover or focus.
+- B9. A user row shows You, its text with line breaks and its time on hover or focus. B37 replaces the name in Slice 2 for a message from an agent thread.
 - B10. A user row shows its status mark on failure, cancellation or interruption.
 - B11. An assistant row shows the assistant name and Markdown text. Basic Markdown covers paragraphs, headings, lists and code blocks.
 - B12. A completed assistant message with no text shows an empty response note.
@@ -112,6 +116,18 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 - B35. A failed load shows a notice that older history did not load. Rows stay and the control retries. Auto load waits.
 - B36. A thread with no rows and no active run shows an empty note asking the person to send a message.
 
+### Slice 2: Message from an agent thread
+
+- B37. A user row for a message from an agent thread shows the title of the sending thread in place of the person label.
+- B38. The row shows a generic name for an agent in three cases. The app does not know the sending thread, a person deleted it, or its title has only white space.
+- B39. The row starts collapsed to one line. That line shows an icon, the sender name, a summary and a toggle. The summary takes the first nonblank line of the message text after context references become labels.
+- B40. Activating the toggle opens the row and shows the message body. Activating it again closes the row.
+- B41. The app keeps the open state in the row only. A row starts collapsed each time the timeline draws it.
+- B42. An open row shows a control that opens the sending thread. Activating it opens that thread in its environment.
+- B43. The row hides the control of B42 when the message names no sending thread or the app cannot reach the sending environment. A closed row hides the control.
+- B44. The first message of a thread that an agent made shows the same row.
+- B45. The status mark of B10 stays the same on a row from an agent thread.
+
 ## States and transitions
 
 Follow state holds Following or Released. Released keeps an at end flag. An open at the live end starts Following. Navigation away moves Following to Released at the end. Leaving the end band moves Released at the end to Released away from it. Reaching the live end from Released away moves to Following. Released at the end stays Released until it leaves the end band and returns. The scroll to end control moves Released to Following. Content growth keeps Following.
@@ -134,6 +150,7 @@ All fields are visible.
 - Streaming. Boolean, required. True while assistant text arrives.
 - Created at and updated at. Timestamps, required. Row time and update time.
 - Run id. Text, optional. Owning run.
+- Maker and sending thread id. From `04-orchestration-core.md` B101 to B103. They select the row of an agent thread.
 
 ### Activity item
 
@@ -180,6 +197,7 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 - E15. Thread deleted or missing. Area 14 drops the view and area 08 returns home. The timeline closes.
 - E16. Connection not ready. Rows stay and area 14 shows its connection state and syncing note.
 - E17. Follow off with new content. View stays and the scroll to end control stays.
+- E18. A message from an agent thread names a sending thread that the app cannot open. The row shows the sender name or a generic name for an agent, and its text. The row shows no control of B42.
 
 ## Acceptance criteria
 
@@ -194,6 +212,7 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 - A9. (B30, B31, B32, B33, B34, B35, E12, E13, E14) Older history. Check control, scroll trigger, loading, merge, position, token, end, failure, stale and empty page.
 - A10. (B36, E1) Empty thread shows the note.
 - A11. (E10, E15, E16) Unknown update, delete while open and dropped connection. Check skip, close and kept rows.
+- A12. (B37, B38, B39, B40, B41, B42, B43, B44, B45, E18) Check the row from an agent thread. Check sender names and generic names, folded line, toggle, state reset and first message. Check the sending thread control, its hidden cases and the status mark.
 
 ## Open questions
 

@@ -1,3 +1,4 @@
+use crate::settings_file::settings_file_guard;
 use crate::{CoreError, Decision, DecisionState, Reply, trim_white_space, utf16_length};
 use raktar_messages::{
     Event, FromValue, MessageError, ReadModelChange, VALUE_VERSION, Value, record_field, write,
@@ -21,6 +22,7 @@ pub(crate) fn decide_save_server_settings(
     state: &DecisionState,
     command: &SaveServerSettings,
 ) -> Result<Decision, CoreError> {
+    settings_file_guard(state).map_err(CoreError::SettingsFileRejected)?;
     let Some(display_name) = command.display_name.as_deref() else {
         return Ok(Decision {
             events: Vec::new(),

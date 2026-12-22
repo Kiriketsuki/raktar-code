@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use raktar_core::DecisionState;
 use raktar_core::binding_rules::BindingRule;
+use raktar_core::{DecisionState, reject_settings_file};
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
 use raktar_store::{EventFilter, Store, StoredEvent, TargetKind};
@@ -18,6 +18,7 @@ use super::types::{
 };
 use super::{COMMAND_INBOX_CAPACITY, ENVIRONMENT_TARGET_KIND, LIVE_SUBSCRIBER_CAPACITY};
 use crate::follow_up_task::{FollowUpConfig, FollowUpHandle, FollowUpSystem, prepare_queue};
+use crate::settings_file;
 use crate::timestamp::Clock;
 
 #[derive(Clone)]
@@ -83,8 +84,10 @@ impl CommandSystem {
         follow_up_config: FollowUpConfig,
     ) -> Result<Self, CommandSystemError> {
         let state = rebuild_decision_state(&store)?;
+        let (state, settings_file_rejected) =
+            prepare_start_state(&store, state, &environment_identity)?;
         let queue = prepare_follow_up(&mut store, &follow_up_config)?;
-        let (store_handle, store_join) = StoreHandle::spawn(store);
+        let (store_handle, store_join) = StoreHandle::spawn(store, settings_file_rejected);
         let (live, _) = broadcast::channel(LIVE_SUBSCRIBER_CAPACITY);
         let (inbox_tx, inbox_rx) = mpsc::channel(COMMAND_INBOX_CAPACITY);
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -186,6 +189,21 @@ fn log_store_join(result: Result<(), tokio::task::JoinError>) {
             event = "store_task_join_failed",
             message = "store task did not exit cleanly"
         );
+    }
+}
+
+fn prepare_start_state(
+    store: &Store,
+    state: DecisionState,
+    identity: &str,
+) -> Result<(DecisionState, bool), CommandSystemError> {
+    let rejected =
+        settings_file::settings_file_rejected(store).map_err(CommandSystemError::Store)?;
+    if rejected {
+        settings_file::log_settings_file_rejected(identity);
+        Ok((reject_settings_file(state), true))
+    } else {
+        Ok((state, false))
     }
 }
 

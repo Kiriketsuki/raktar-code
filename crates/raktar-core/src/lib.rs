@@ -21,6 +21,7 @@ pub mod binding_rules;
 mod model_list;
 mod provider;
 mod server_settings;
+mod settings_file;
 pub mod text;
 
 use binding_rules::{
@@ -51,6 +52,7 @@ pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
     SaveServerSettings,
 };
+pub use settings_file::{SettingsFileRejected, reject_settings_file, settings_file_guard};
 pub use text::{cut_utf16, trim_white_space, utf16_length};
 
 use raktar_messages::{Event, MessageError, ProviderRecord, ReadModelChange, from_text};
@@ -58,6 +60,7 @@ use raktar_messages::{Event, MessageError, ProviderRecord, ReadModelChange, from
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreError {
     DisplayNameTooLong { units: usize, limit: usize },
+    SettingsFileRejected(SettingsFileRejected),
     BindingRule(BindingRuleError),
     StreamPositionOverflow,
     UnknownEventType(String),
@@ -100,6 +103,7 @@ pub struct DecisionState {
     binding_rules: BindingState,
     environment_stream_position: u64,
     provider_records: Vec<(String, ProviderRecord)>,
+    settings_file_rejected: bool,
 }
 
 impl DecisionState {
@@ -120,6 +124,10 @@ impl DecisionState {
             .iter()
             .find(|(stored_id, _)| stored_id.as_str() == provider_id)
             .map(|(_, record)| record)
+    }
+
+    pub fn settings_file_rejected(&self) -> bool {
+        self.settings_file_rejected
     }
 
     pub(crate) fn replace_provider_record(

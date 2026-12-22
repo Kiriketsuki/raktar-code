@@ -42,7 +42,37 @@ pub fn build_environment_profile(state_home: &Path) -> Result<EnvironmentProfile
         Some(name) => name,
         None => machine_label(),
     };
-    Ok(EnvironmentProfile {
+    Ok(build_profile(
+        environment_identity,
+        display_name,
+        migration_head,
+    ))
+}
+
+/// Build the profile with the display name that the running server holds.
+pub fn build_environment_profile_with_display_name(
+    state_home: &Path,
+    display_name: Option<&str>,
+) -> Result<EnvironmentProfile, IdentityError> {
+    let environment_identity = read_environment_identity(state_home)?;
+    let (_, migration_head) = read_storage_settings(state_home);
+    let display_name = match display_name {
+        Some(name) if !name.is_empty() => name.to_string(),
+        _ => machine_label(),
+    };
+    Ok(build_profile(
+        environment_identity,
+        display_name,
+        migration_head,
+    ))
+}
+
+fn build_profile(
+    environment_identity: String,
+    display_name: String,
+    migration_head: Option<i64>,
+) -> EnvironmentProfile {
+    EnvironmentProfile {
         environment_identity,
         display_name,
         platform: current_platform(),
@@ -50,7 +80,7 @@ pub fn build_environment_profile(state_home: &Path) -> Result<EnvironmentProfile
         protocol_version: crate::PROTOCOL_VERSION,
         migration_head,
         capabilities: BTreeMap::new(),
-    })
+    }
 }
 
 fn read_storage_settings(state_home: &Path) -> (Option<String>, Option<i64>) {

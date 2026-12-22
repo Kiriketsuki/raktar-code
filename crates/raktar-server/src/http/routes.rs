@@ -22,7 +22,7 @@ use super::session::{self, IssuedPass, SessionAccess, SessionError, SessionGrant
 use super::state::HttpState;
 use crate::command_task::{CommandError, CommandHandle};
 use crate::logging::COMPONENT;
-use crate::profile::build_environment_profile;
+use crate::profile::build_environment_profile_with_display_name;
 use crate::timestamp::format_unix_seconds;
 
 const CARD_PATH: &str = "/v1/environment/card";
@@ -64,7 +64,27 @@ async fn environment_card(State(state): State<HttpState>) -> Response {
     if !state.is_ready() {
         return respond::unavailable_response(ENVIRONMENT_CARD_REQUEST);
     }
-    let profile = match build_environment_profile(state.home_path.as_path()) {
+    let Some(commands) = state.command_handle() else {
+        return state.failed(
+            "environment-card-unreadable",
+            None,
+            ENVIRONMENT_CARD_REQUEST,
+        );
+    };
+    let decision = match commands.decision_state().await {
+        Ok(decision) => decision,
+        Err(_) => {
+            return state.failed(
+                "environment-card-unreadable",
+                None,
+                ENVIRONMENT_CARD_REQUEST,
+            );
+        }
+    };
+    let profile = match build_environment_profile_with_display_name(
+        state.home_path.as_path(),
+        decision.display_name(),
+    ) {
         Ok(profile) => profile,
         Err(_) => {
             return state.failed(

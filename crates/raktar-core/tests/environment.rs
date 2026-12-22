@@ -1,8 +1,9 @@
 use raktar_core::binding_rules::{BindingRule, SaveBindingRule};
 use raktar_core::{
     Command, CoreError, DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT,
-    DecisionState, ENVIRONMENT_SETTING_KIND, Reply, SaveServerSettings, apply, cut_utf16, decide,
-    rebuild, trim_white_space, utf16_length,
+    DecisionState, ENVIRONMENT_SETTING_KIND, Reply, SaveServerSettings, SettingsFileRejected,
+    apply, cut_utf16, decide, rebuild, reject_settings_file, settings_file_guard, trim_white_space,
+    utf16_length,
 };
 use raktar_messages::{Event, ReadModelChange, VALUE_VERSION, Value, to_text, write};
 
@@ -361,4 +362,45 @@ fn a22_server_settings_save_omitting_display_name_keeps_saved_value() {
     );
     assert!(omitted.events.is_empty());
     assert!(omitted.read_model_changes.is_empty());
+}
+
+fn rejected_state_with_saved_name() -> DecisionState {
+    let state = DecisionState::default();
+    assert_eq!(settings_file_guard(&state), Ok(()));
+    let saved = decide(&state, &save_server_settings("cmd-1", "evt-1", "Work Desk"))
+        .expect("save display name");
+    let state = apply(state, &saved.events[0]).expect("apply display name");
+    reject_settings_file(state)
+}
+
+#[test]
+fn a45_reject_settings_file_resets_defaults_and_guard_rejects_saves() {
+    let state = rejected_state_with_saved_name();
+    assert!(state.settings_file_rejected());
+    assert_eq!(state.display_name(), None);
+    assert_eq!(settings_file_guard(&state), Err(SettingsFileRejected));
+    let over_limit = "a".repeat(DISPLAY_NAME_LIMIT + 1);
+    for command in [
+        save_server_settings("cmd-2", "evt-2", "Other Desk"),
+        save_server_settings("cmd-3", "evt-3", &over_limit),
+        save_without_display_name("cmd-4", "evt-4"),
+    ] {
+        assert!(matches!(
+            decide(&state, &command),
+            Err(CoreError::SettingsFileRejected(SettingsFileRejected))
+        ));
+    }
+}
+
+#[test]
+fn a45_rejected_settings_file_still_allows_keyboard_binding_saves() {
+    let state = rejected_state_with_saved_name();
+    let decision = decide(
+        &state,
+        &save_new_thread_binding("cmd-k", "evt-k", "primary+m"),
+    )
+    .expect("keyboard binding save is not a settings file save");
+    assert_eq!(decision.events.len(), 1);
+    let next = apply(state, &decision.events[0]).expect("apply keyboard binding");
+    assert!(next.settings_file_rejected());
 }

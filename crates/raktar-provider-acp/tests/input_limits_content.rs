@@ -1,9 +1,8 @@
 mod support;
 
 use agent_client_protocol::v1::schema::{
-    Content, ContentBlock, ContentChunk, EmbeddedResource, EmbeddedResourceResource, ImageContent,
-    ResourceLink, SessionUpdate, StopReason, TextResourceContents, ToolCall, ToolCallContent,
-    ToolCallStatus, ToolKind,
+    ContentBlock, ContentChunk, EmbeddedResource, EmbeddedResourceResource, ImageContent,
+    ResourceLink, SessionUpdate, StopReason, TextResourceContents,
 };
 use raktar_provider_acp::{
     AcpConnection, AcpOptions, ActivityBody, ActivityItemChange, ActivityKind,
@@ -84,13 +83,6 @@ fn text_of(change: &ActivityItemChange) -> &str {
     }
 }
 
-fn tool_output_of(change: &ActivityItemChange) -> Option<&str> {
-    match &change.body {
-        ActivityBody::Tool { output, .. } => output.as_deref(),
-        other => panic!("expected tool body, got {other:?}"),
-    }
-}
-
 fn message_text_of_block(block: ContentBlock) -> String {
     let events = run_updates(vec![SessionUpdate::AgentMessageChunk(ContentChunk::new(
         block,
@@ -98,17 +90,6 @@ fn message_text_of_block(block: ContentBlock) -> String {
     let changes = changes_of(&events, ActivityKind::Message);
     let last = changes.last().expect("message change");
     text_of(last).to_owned()
-}
-
-fn tool_output_of_content(content: Vec<ToolCallContent>) -> Option<String> {
-    let events = run_updates(vec![SessionUpdate::ToolCall(
-        ToolCall::new("tool-1", "Tool")
-            .kind(ToolKind::Read)
-            .status(ToolCallStatus::Completed)
-            .content(content),
-    )]);
-    let changes = changes_of(&events, ActivityKind::FileRead);
-    tool_output_of(changes.last().expect("tool change")).map(str::to_owned)
 }
 
 fn utf16_len(text: &str) -> usize {
@@ -235,22 +216,4 @@ fn b160_content_block_fields_at_bound_stay_whole() {
         message_text_of_block(ContentBlock::ResourceLink(fallback_link)),
         format!("{name}\nfile:///x")
     );
-}
-
-#[test]
-// Spec 05 B153, B160. Input limits row: Content block that is not plain text.
-fn b160_tool_call_non_text_content_shows_as_text_and_cuts_title() {
-    let image = ContentBlock::Image(ImageContent::new("AAAA", "image/png"));
-    let long_title = "L".repeat(TITLE_OR_NAME_LIMIT + 1);
-    let link = ContentBlock::ResourceLink(ResourceLink::new("name", "file:///x").title(long_title));
-    let output = tool_output_of_content(vec![
-        ToolCallContent::Content(Content::new(image)),
-        ToolCallContent::Content(Content::new(link)),
-    ])
-    .expect("tool output");
-    let expected = format!(
-        "image: image/png\n{}\nfile:///x",
-        "L".repeat(TITLE_OR_NAME_LIMIT)
-    );
-    assert_eq!(output, expected);
 }

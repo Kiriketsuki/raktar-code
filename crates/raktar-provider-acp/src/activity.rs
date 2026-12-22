@@ -1,13 +1,12 @@
 //! Plain activity item changes mapped from ACP session updates.
 
 use agent_client_protocol::v1::schema::{
-    ContentChunk, PlanEntry, PlanEntryStatus, PlanUpdate, PlanUpdateContent, SessionUpdate,
-    ToolCall, ToolCallStatus, ToolCallUpdate, ToolKind,
+    ContentBlock, ContentChunk, PlanEntry, PlanEntryStatus, PlanUpdate, PlanUpdateContent,
+    SessionUpdate, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 
 use crate::content::render_content_block;
 use crate::limits::{MAX_MESSAGE_CHUNK_CODE_UNITS, cut_utf16, trim_white_space};
-use crate::tool_output::{bound_raw_output, tool_output};
 use crate::turn::TurnStatus;
 
 const LEGACY_PLAN_KEY: &str = "legacy-plan";
@@ -235,22 +234,24 @@ impl ActivityMapper {
     }
 
     fn text_chunk(&mut self, source: TextSource, chunk: &ContentChunk) -> Vec<ActivityItemChange> {
-        let rendered = render_content_block(&chunk.content);
         let text = match source {
             TextSource::AgentMessage => {
+                let rendered = render_content_block(&chunk.content);
                 let cut = cut_utf16(&rendered, MAX_MESSAGE_CHUNK_CODE_UNITS);
                 if cut.is_empty() {
                     return Vec::new();
                 }
                 cut.to_owned()
             }
-            TextSource::Reasoning => {
-                if rendered.is_empty() {
+            TextSource::Reasoning | TextSource::UserMessage => {
+                let Some(text) = text_content(&chunk.content) else {
+                    return Vec::new();
+                };
+                if source == TextSource::Reasoning && text.is_empty() {
                     return Vec::new();
                 }
-                rendered
+                text.to_owned()
             }
-            TextSource::UserMessage => rendered,
         };
         let mut out = self.close_other_texts(source);
         let message_id = chunk.message_id.as_ref().map(|id| id.to_string());
@@ -460,11 +461,32 @@ fn apply_tool_fields(
         if content_output.is_some() {
             tool.output = content_output;
         } else if let Some(raw) = fields.raw_output.as_ref() {
-            tool.output = Some(bound_raw_output(&raw.to_string()));
+            tool.output = Some(raw.to_string());
         }
     }
 }
 
+fn text_content(content: &ContentBlock) -> Option<&str> {
+    match content {
+        ContentBlock::Text(text) => Some(&text.text),
+        _ => None,
+    }
+}
+fn tool_output(content: &[ToolCallContent], raw_output: Option<String>) -> Option<String> {
+    let mut texts = Vec::new();
+    for entry in content {
+        if let ToolCallContent::Content(inner) = entry
+            && let ContentBlock::Text(text) = &inner.content
+        {
+            texts.push(text.text.clone());
+        }
+    }
+    if texts.is_empty() {
+        raw_output
+    } else {
+        Some(texts.join("\n"))
+    }
+}
 fn normalized_id(value: &str) -> Option<String> {
     let trimmed = trim_white_space(value);
     if trimmed.is_empty() {

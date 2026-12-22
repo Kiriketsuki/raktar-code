@@ -1,15 +1,13 @@
 mod support;
 
 use agent_client_protocol::v1::schema::{
-    Content, ContentBlock, ContentChunk, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
-    PlanMarkdown, PlanRemoved, PlanUpdate, PlanUpdateContent, SessionUpdate, StopReason,
-    TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind,
+    ContentBlock, ContentChunk, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown,
+    PlanRemoved, PlanUpdate, PlanUpdateContent, SessionUpdate, StopReason, TextContent, ToolCall,
+    ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use raktar_provider_acp::{
     AcpConnection, AcpOptions, ActivityBody, ActivityItemChange, ActivityKind, ActivityStatus,
-    MAX_MESSAGE_CHUNK_CODE_UNITS, MAX_TOOL_OUTPUT_TAIL_CODE_UNITS, PlanStepState,
-    TOOL_OUTPUT_TAIL_MARKER, TOOL_OUTPUT_TAIL_MARKER_CODE_UNITS, TurnEvent, TurnRequest, WorkStyle,
+    MAX_MESSAGE_CHUNK_CODE_UNITS, PlanStepState, TurnEvent, TurnRequest, WorkStyle,
 };
 
 use support::scripted::ScriptOptions;
@@ -82,13 +80,6 @@ fn text_of(change: &ActivityItemChange) -> &str {
     }
 }
 
-fn tool_output_of(change: &ActivityItemChange) -> Option<&str> {
-    match &change.body {
-        ActivityBody::Tool { output, .. } => output.as_deref(),
-        other => panic!("expected tool body, got {other:?}"),
-    }
-}
-
 fn tool_input_of(change: &ActivityItemChange) -> Option<&str> {
     match &change.body {
         ActivityBody::Tool { input, .. } => input.as_deref(),
@@ -103,17 +94,6 @@ fn message_text_of_block(block: ContentBlock) -> String {
     let changes = changes_of(&events, ActivityKind::Message);
     let last = changes.last().expect("message change");
     text_of(last).to_owned()
-}
-
-fn tool_output_of_content(content: Vec<ToolCallContent>) -> Option<String> {
-    let events = run_updates(vec![SessionUpdate::ToolCall(
-        ToolCall::new("tool-1", "Tool")
-            .kind(ToolKind::Read)
-            .status(ToolCallStatus::Completed)
-            .content(content),
-    )]);
-    let changes = changes_of(&events, ActivityKind::FileRead);
-    tool_output_of(changes.last().expect("tool change")).map(str::to_owned)
 }
 
 fn utf16_len(text: &str) -> usize {
@@ -183,169 +163,6 @@ fn thought_chunk_drops_empty_and_keeps_long_text() {
 
     let empty_only = run_updates(vec![thought_chunk("")]);
     assert!(changes_of(&empty_only, ActivityKind::Reasoning).is_empty());
-}
-
-#[test]
-// Spec 05 B152, B153, B155. Input limits row: Tool call output text.
-fn tool_output_text_is_trimmed_and_keeps_tail_with_marker() {
-    let trimmed = tool_output_of_content(vec![ToolCallContent::Content(Content::new(
-        ContentBlock::Text(TextContent::new("  hi  ")),
-    ))]);
-    assert_eq!(trimmed.as_deref(), Some("hi"));
-
-    let at_bound = "x".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS);
-    let output = tool_output_of_content(vec![ToolCallContent::Content(Content::new(
-        ContentBlock::Text(TextContent::new(at_bound.clone())),
-    ))])
-    .expect("tool output");
-    assert_eq!(output, at_bound);
-    assert!(!output.starts_with(TOOL_OUTPUT_TAIL_MARKER));
-    assert_eq!(TOOL_OUTPUT_TAIL_MARKER_CODE_UNITS, 28);
-    assert_eq!(utf16_len(TOOL_OUTPUT_TAIL_MARKER), 28);
-
-    let over = "y".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS + 1);
-    let output = tool_output_of_content(vec![ToolCallContent::Content(Content::new(
-        ContentBlock::Text(TextContent::new(over)),
-    ))])
-    .expect("tool output");
-    let expected = format!(
-        "{}{}",
-        TOOL_OUTPUT_TAIL_MARKER,
-        "y".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS)
-    );
-    assert_eq!(output, expected);
-    assert_eq!(utf16_len(&output), 28 + MAX_TOOL_OUTPUT_TAIL_CODE_UNITS);
-}
-
-#[test]
-// Spec 05 B152, B153, B155. Input limits row: Tool call output text.
-fn tool_output_tail_drops_whole_edge_character() {
-    let text = format!("😀{}", "a".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS - 1));
-    assert_eq!(utf16_len(&text), MAX_TOOL_OUTPUT_TAIL_CODE_UNITS + 1);
-    let output = tool_output_of_content(vec![ToolCallContent::Content(Content::new(
-        ContentBlock::Text(TextContent::new(text)),
-    ))])
-    .expect("tool output");
-    let expected = format!(
-        "{}{}",
-        TOOL_OUTPUT_TAIL_MARKER,
-        "a".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS - 1)
-    );
-    assert_eq!(output, expected);
-}
-
-#[test]
-// Spec 05 B152, B153, B155. Input limits row: Tool call output text.
-fn tool_output_other_text_keeps_tail_without_trim() {
-    let raw = serde_json::Value::String("z".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS - 2));
-    let serialized = raw.to_string();
-    assert_eq!(utf16_len(&serialized), MAX_TOOL_OUTPUT_TAIL_CODE_UNITS);
-    let events = run_updates(vec![SessionUpdate::ToolCall(
-        ToolCall::new("tool-1", "Tool")
-            .kind(ToolKind::Read)
-            .status(ToolCallStatus::Completed)
-            .raw_output(raw),
-    )]);
-    let changes = changes_of(&events, ActivityKind::FileRead);
-    let output = tool_output_of(changes.last().expect("tool change")).expect("output");
-    assert_eq!(output, serialized);
-
-    let raw = serde_json::Value::String("w".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS - 1));
-    let serialized = raw.to_string();
-    assert_eq!(utf16_len(&serialized), MAX_TOOL_OUTPUT_TAIL_CODE_UNITS + 1);
-    let events = run_updates(vec![SessionUpdate::ToolCall(
-        ToolCall::new("tool-1", "Tool")
-            .kind(ToolKind::Read)
-            .status(ToolCallStatus::Completed)
-            .raw_output(raw),
-    )]);
-    let changes = changes_of(&events, ActivityKind::FileRead);
-    let output = tool_output_of(changes.last().expect("tool change")).expect("output");
-    let tail: String = serialized
-        .chars()
-        .skip(serialized.chars().count() - MAX_TOOL_OUTPUT_TAIL_CODE_UNITS)
-        .collect();
-    assert_eq!(output, format!("{TOOL_OUTPUT_TAIL_MARKER}{tail}"));
-
-    let events = run_updates(vec![SessionUpdate::ToolCall(
-        ToolCall::new("tool-1", "Tool")
-            .kind(ToolKind::Read)
-            .status(ToolCallStatus::Completed)
-            .raw_output(serde_json::Value::String("  raw  ".to_owned())),
-    )]);
-    let changes = changes_of(&events, ActivityKind::FileRead);
-    assert_eq!(
-        tool_output_of(changes.last().expect("tool change")),
-        Some("\"  raw  \"")
-    );
-}
-
-#[test]
-// Spec 05 B152, B153, B155. Input limits row: Tool call output text.
-fn tool_call_update_output_follows_the_tail_bound() {
-    let tool = SessionUpdate::ToolCall(
-        ToolCall::new("tool-1", "Tool")
-            .kind(ToolKind::Read)
-            .status(ToolCallStatus::InProgress),
-    );
-    let at_bound = serde_json::Value::String("a".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS - 2));
-    let at_bound_text = at_bound.to_string();
-    assert_eq!(utf16_len(&at_bound_text), MAX_TOOL_OUTPUT_TAIL_CODE_UNITS);
-    let events = run_updates(vec![
-        tool.clone(),
-        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-            ToolCallId::new("tool-1"),
-            ToolCallUpdateFields::new()
-                .status(ToolCallStatus::Completed)
-                .raw_output(at_bound),
-        )),
-    ]);
-    let changes = changes_of(&events, ActivityKind::FileRead);
-    let output = tool_output_of(changes.last().expect("tool end")).expect("output");
-    assert_eq!(output, at_bound_text);
-    assert!(!output.starts_with(TOOL_OUTPUT_TAIL_MARKER));
-
-    let over = serde_json::Value::String("b".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS - 1));
-    let over_text = over.to_string();
-    assert_eq!(utf16_len(&over_text), MAX_TOOL_OUTPUT_TAIL_CODE_UNITS + 1);
-    let events = run_updates(vec![
-        tool.clone(),
-        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-            ToolCallId::new("tool-1"),
-            ToolCallUpdateFields::new()
-                .status(ToolCallStatus::Completed)
-                .raw_output(over),
-        )),
-    ]);
-    let changes = changes_of(&events, ActivityKind::FileRead);
-    let output = tool_output_of(changes.last().expect("tool end")).expect("output");
-    let tail: String = over_text
-        .chars()
-        .skip(over_text.chars().count() - MAX_TOOL_OUTPUT_TAIL_CODE_UNITS)
-        .collect();
-    assert_eq!(output, format!("{TOOL_OUTPUT_TAIL_MARKER}{tail}"));
-
-    let text = "c".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS + 1);
-    let events = run_updates(vec![
-        tool,
-        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-            ToolCallId::new("tool-1"),
-            ToolCallUpdateFields::new()
-                .status(ToolCallStatus::Completed)
-                .content(vec![ToolCallContent::Content(Content::new(
-                    ContentBlock::Text(TextContent::new(text)),
-                ))])
-                .raw_output(serde_json::Value::String("raw".to_owned())),
-        )),
-    ]);
-    let changes = changes_of(&events, ActivityKind::FileRead);
-    let output = tool_output_of(changes.last().expect("tool end")).expect("output");
-    let expected = format!(
-        "{}{}",
-        TOOL_OUTPUT_TAIL_MARKER,
-        "c".repeat(MAX_TOOL_OUTPUT_TAIL_CODE_UNITS)
-    );
-    assert_eq!(output, expected);
 }
 
 #[test]

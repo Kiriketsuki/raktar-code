@@ -32,10 +32,6 @@ pub(crate) fn is_model_option(option: &SessionConfigOption) -> bool {
         && !trim_white_space(&option.id.to_string()).is_empty()
 }
 
-pub(crate) fn model_option_index(options: &[SessionConfigOption]) -> Option<usize> {
-    options.iter().position(is_model_option)
-}
-
 pub(crate) fn read_models(options: Option<&[SessionConfigOption]>) -> ModelRead {
     let Some(options) = options else {
         return ModelRead {

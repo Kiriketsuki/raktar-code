@@ -3,17 +3,20 @@ mod support;
 use std::path::PathBuf;
 
 use agent_client_protocol::v1::schema::{
-    ConfigOptionUpdate, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOption, SessionConfigSelectOptions, SessionUpdate,
+    ConfigOptionUpdate, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectGroup,
+    SessionConfigSelectOption, SessionConfigSelectOptions, SessionUpdate, StopReason,
 };
 use raktar_provider_acp::{
-    AcpConnection, AcpOptions, ConfigChoice, ConfigOption, ConfigOptionKind, MAX_CHOICES,
-    MAX_CONFIG_LABEL_CODE_UNITS, MAX_CONFIG_OPTIONS, SessionStart, TurnEnd, TurnEvent, TurnRequest,
-    TurnStatus, WorkStyle,
+    AcpConnection, AcpError, AcpOptions, SessionStart, TurnEnd, TurnEvent, TurnRequest, TurnStatus,
+    WorkStyle,
 };
 
 use support::scripted::{ScriptOptions, run_scripted_scenario};
-use support::turn::run_turn_scenario;
+use support::turn::{TurnScript, run_turn_scenario};
+
+const OVER_256_MODELS: usize = 257;
+const GROUPED_MODELS: usize = 300;
+const GROUP_COUNT: usize = 3;
 
 fn scripted_folder() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -51,32 +54,55 @@ fn model_choices(count: usize, prefix: &str) -> Vec<SessionConfigSelectOption> {
         .collect()
 }
 
-fn valid_options(count: usize) -> Vec<SessionConfigOption> {
-    (0..count)
-        .map(|index| {
-            select_option(
-                &format!("opt-{index}"),
-                &format!("Option {index}"),
-                "v",
-                vec![choice("v", "Value")],
+fn grouped_model_choices(count: usize) -> Vec<SessionConfigSelectGroup> {
+    let per_group = count / GROUP_COUNT;
+    (0..GROUP_COUNT)
+        .map(|group_index| {
+            let options = (0..per_group)
+                .map(|offset| {
+                    let index = group_index * per_group + offset;
+                    choice(&format!("m-{index}"), &format!("Model {index}"))
+                })
+                .collect();
+            SessionConfigSelectGroup::new(
+                format!("group-{group_index}"),
+                format!("Group {group_index}"),
+                options,
             )
         })
         .collect()
 }
 
-fn model_option_count(count: usize, prefix: &str) -> SessionConfigOption {
-    model_option(
-        "model",
-        &format!("{prefix}-{}", count - 1),
-        model_choices(count, prefix),
+fn grouped_model_option(id: &str, current: &str) -> SessionConfigOption {
+    SessionConfigOption::select(
+        id.to_owned(),
+        "Model",
+        current.to_owned(),
+        SessionConfigSelectOptions::Grouped(grouped_model_choices(GROUPED_MODELS)),
     )
+    .category(SessionConfigOptionCategory::Model)
 }
 
-fn select_kind(option: &ConfigOption) -> (&str, &[ConfigChoice]) {
-    match &option.kind {
-        ConfigOptionKind::Select { current, choices } => (current.as_str(), choices.as_slice()),
-        other => panic!("expected select option, got {other:?}"),
-    }
+fn collaboration_mode_option() -> SessionConfigOption {
+    select_option(
+        "collab",
+        "Collaboration",
+        "code",
+        vec![choice("code", "Code")],
+    )
+    .category(SessionConfigOptionCategory::Other(
+        "collaboration_mode".to_owned(),
+    ))
+}
+
+fn speed_option() -> SessionConfigOption {
+    select_option(
+        "speed",
+        "Speed",
+        "fast",
+        vec![choice("slow", "Slow"), choice("fast", "Fast")],
+    )
+    .category(SessionConfigOptionCategory::Speed)
 }
 
 fn open_with(options: Vec<SessionConfigOption>) -> SessionStart {
@@ -94,32 +120,6 @@ fn open_with(options: Vec<SessionConfigOption>) -> SessionStart {
                 .open_session(&folder)
                 .await
                 .expect("open session");
-            connection.close().expect("close");
-            session
-        }
-    });
-    session
-}
-
-fn run_load(options: Vec<SessionConfigOption>, native_id: &str) -> SessionStart {
-    let folder = scripted_folder();
-    let native_id = native_id.to_owned();
-    let script = ScriptOptions {
-        load_session: true,
-        replay_updates: vec![SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(
-            options,
-        ))],
-        ..ScriptOptions::default()
-    };
-    let (session, _log) = run_scripted_scenario(script, AcpOptions::default(), {
-        let folder = folder.clone();
-        async move |connection| {
-            let mut connection = connection.expect("connection");
-            let _initialize = connection.initialize().await.expect("initialize");
-            let session = connection
-                .reactivate_session(&native_id, &folder)
-                .await
-                .expect("reactivate");
             connection.close().expect("close");
             session
         }
@@ -152,143 +152,8 @@ async fn run_turn(connection: &mut AcpConnection, model: &str) -> TurnEnd {
     .await
 }
 
-#[test]
-// Spec 05 B152, B153. Input limits row: New conversation and Reactivate conversation: session id and model list.
-fn model_option_past_the_16_option_bound_keeps_models_and_skips_config_options() {
-    let mut options = valid_options(MAX_CONFIG_OPTIONS);
-    options.push(model_option(
-        "model",
-        "model-b",
-        vec![choice("model-a", "Alpha"), choice("model-b", "Beta")],
-    ));
-    let session = open_with(options);
-    assert_eq!(session.config_options.len(), MAX_CONFIG_OPTIONS);
-    let config_ids: Vec<&str> = session
-        .config_options
-        .iter()
-        .map(|option| option.id.as_str())
-        .collect();
-    assert_eq!(config_ids.first().copied(), Some("opt-0"));
-    assert_eq!(config_ids.last().copied(), Some("opt-15"));
-    let ids: Vec<&str> = session
-        .models
-        .models
-        .iter()
-        .map(|model| model.id.as_str())
-        .collect();
-    assert_eq!(ids, ["model-a", "model-b"]);
-    assert_eq!(session.models.current.as_deref(), Some("model-b"));
-}
-
-#[test]
-// Spec 05 B152, B153. Input limits row: New conversation and Reactivate conversation: session id and model list.
-fn model_option_first_does_not_count_for_the_16_option_limit() {
-    let mut options = vec![model_option_count(MAX_CHOICES + 1, "m")];
-    options.extend(valid_options(MAX_CONFIG_OPTIONS));
-    let session = open_with(options);
-    assert_eq!(session.config_options.len(), MAX_CONFIG_OPTIONS);
-    let config_ids: Vec<&str> = session
-        .config_options
-        .iter()
-        .map(|option| option.id.as_str())
-        .collect();
-    assert_eq!(
-        config_ids,
-        [
-            "opt-0", "opt-1", "opt-2", "opt-3", "opt-4", "opt-5", "opt-6", "opt-7", "opt-8",
-            "opt-9", "opt-10", "opt-11", "opt-12", "opt-13", "opt-14", "opt-15"
-        ]
-    );
-    assert_eq!(session.models.models.len(), MAX_CHOICES + 1);
-    assert_eq!(session.models.current, Some(format!("m-{}", MAX_CHOICES)));
-}
-
-#[test]
-// Spec 05 B152, B153. Input limits row: New conversation and Reactivate conversation: session id and model list.
-fn second_model_category_option_stays_under_config_option_rows() {
-    let long_name = "L".repeat(MAX_CONFIG_LABEL_CODE_UNITS + 1);
-    let second = select_option(
-        "model-2",
-        &long_name,
-        "s-64",
-        model_choices(MAX_CHOICES + 1, "s"),
-    )
-    .category(SessionConfigOptionCategory::Model);
-    let session = open_with(vec![model_option_count(MAX_CHOICES + 1, "m"), second]);
-    assert_eq!(session.models.models.len(), MAX_CHOICES + 1);
-    assert_eq!(session.models.current.as_deref(), Some("m-64"));
-    assert_eq!(session.config_options.len(), 1);
-    let option = &session.config_options[0];
-    assert_eq!(option.id, "model-2");
-    assert_eq!(option.name.len(), MAX_CONFIG_LABEL_CODE_UNITS);
-    assert_eq!(option.name, "L".repeat(MAX_CONFIG_LABEL_CODE_UNITS));
-    let (_, kept) = select_kind(option);
-    assert_eq!(kept.len(), MAX_CHOICES + 1);
-    assert_eq!(kept[0].value, "s-0");
-    assert_eq!(
-        kept[MAX_CHOICES - 1].value,
-        format!("s-{}", MAX_CHOICES - 1)
-    );
-    assert_eq!(kept.last().expect("current extra").value, "s-64");
-}
-
-#[test]
-// Spec 05 B152, B153. Input limits row: New conversation and Reactivate conversation: session id and model list.
-fn model_list_keeps_65_and_257_choices_without_config_option_rows() {
-    for count in [MAX_CHOICES + 1, 257] {
-        let session = open_with(vec![model_option_count(count, "m")]);
-        assert_eq!(session.models.models.len(), count);
-        for (index, model) in session.models.models.iter().enumerate() {
-            assert_eq!(model.id, format!("m-{index}"));
-            assert_eq!(model.name, format!("Model {index}"));
-        }
-        assert_eq!(session.models.current, Some(format!("m-{}", count - 1)));
-        assert!(session.config_options.is_empty());
-    }
-}
-
-#[test]
-// Spec 05 B152, B153. Input limits row: New conversation and Reactivate conversation: session id and model list.
-fn config_update_keeps_model_list_raw_while_config_options_follow_rows() {
-    for count in [MAX_CHOICES + 1, 257] {
-        let mut options = vec![model_option_count(count, "m")];
-        options.extend(valid_options(MAX_CONFIG_OPTIONS));
-        let session = run_load(options, "native-config-update");
-        assert_eq!(session.models.models.len(), count);
-        for (index, model) in session.models.models.iter().enumerate() {
-            assert_eq!(model.id, format!("m-{index}"));
-        }
-        assert_eq!(session.models.current, Some(format!("m-{}", count - 1)));
-        assert_eq!(session.config_options.len(), MAX_CONFIG_OPTIONS);
-        let config_ids: Vec<&str> = session
-            .config_options
-            .iter()
-            .map(|option| option.id.as_str())
-            .collect();
-        assert_eq!(config_ids.first().copied(), Some("opt-0"));
-        assert_eq!(config_ids.last().copied(), Some("opt-15"));
-    }
-}
-
-#[test]
-// Spec 05 B152, B153. Input limits row: New conversation and Reactivate conversation: session id and model list.
-fn changed_option_reply_keeps_model_list_raw() {
-    let mut options = vec![model_option("model", "m-0", model_choices(257, "m"))];
-    options.extend(valid_options(MAX_CONFIG_OPTIONS));
-    let script = ScriptOptions {
-        config_options: Some(options),
-        ..ScriptOptions::default()
-    };
-    let (ends, log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
-        let first = run_turn(connection, "m-256").await;
-        let second = run_turn(connection, "m-128").await;
-        (first, second)
-    });
-    assert_eq!(ends.0.status, TurnStatus::Completed);
-    assert_eq!(ends.1.status, TurnStatus::Completed);
-    let log = log.lock().expect("script log");
-    let values: Vec<(String, String)> = log
-        .set_config_requests
+fn config_values(log: &support::scripted::ScriptLog) -> Vec<(String, String)> {
+    log.set_config_requests
         .iter()
         .map(|request| {
             (
@@ -300,21 +165,173 @@ fn changed_option_reply_keeps_model_list_raw() {
                     .unwrap_or_default(),
             )
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+// Spec 05 B163 to B167, A52. Input limits row: New conversation and Reactivate conversation: session id and model list.
+fn a52_model_option_reads_first_nonblank_model_option_and_hides_model_categories() {
+    let first_blank = select_option("   ", "Blank", "blank-0", vec![choice("blank-0", "Blank")])
+        .category(SessionConfigOptionCategory::Model);
+    let third = model_option(
+        "model-third",
+        "third-only",
+        vec![choice("third-only", "Third")],
+    );
+    let script = ScriptOptions {
+        config_options: Some(vec![
+            first_blank,
+            grouped_model_option("model", "m-0"),
+            third,
+            collaboration_mode_option(),
+            speed_option(),
+        ]),
+        ..ScriptOptions::default()
+    };
+    let ((first_end, third_error), log) = run_turn_scenario(
+        script,
+        AcpOptions::default(),
+        async |connection, session| {
+            assert_eq!(session.models.models.len(), GROUPED_MODELS);
+            for (index, model) in session.models.models.iter().enumerate() {
+                assert_eq!(model.id, format!("m-{index}"));
+            }
+            assert_eq!(session.models.current.as_deref(), Some("m-0"));
+            let config_ids: Vec<&str> = session
+                .config_options
+                .iter()
+                .map(|option| option.id.as_str())
+                .collect();
+            assert_eq!(config_ids, ["speed"]);
+            assert!(session.config_options.iter().all(|option| {
+                option.category.as_deref() != Some("model")
+                    && option.category.as_deref() != Some("collaboration_mode")
+            }));
+            let first_end = run_turn(connection, "m-299").await;
+            let third_error = connection
+                .start_turn(normal("third-only"))
+                .await
+                .expect_err("third model option is not the model option");
+            (first_end, third_error)
+        },
+    );
+    assert_eq!(first_end.status, TurnStatus::Completed);
     assert_eq!(
-        values,
+        third_error,
+        AcpError::ModelNotAdvertised {
+            model: "third-only".to_owned()
+        }
+    );
+    let log = log.lock().expect("script log");
+    assert_eq!(log.prompt_requests.len(), 1);
+    assert_eq!(
+        config_values(&log),
+        vec![("model".to_owned(), "m-299".to_owned())]
+    );
+}
+
+#[test]
+// Spec 05 B163 to B166, A52. Input limits row: New conversation and Reactivate conversation: session id and model list.
+fn a52_config_update_replaces_the_model_list() {
+    let updated = vec![model_option(
+        "model",
+        "m-1",
+        model_choices(GROUPED_MODELS + 1, "m"),
+    )];
+    let script = ScriptOptions {
+        config_options: Some(vec![model_option(
+            "model",
+            "m-0",
+            model_choices(GROUPED_MODELS, "m"),
+        )]),
+        turn: TurnScript::Updates {
+            updates: vec![SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(
+                updated,
+            ))],
+            stop_reason: StopReason::EndTurn,
+        },
+        ..ScriptOptions::default()
+    };
+    let ((first, second), log) =
+        run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+            let first = run_turn(connection, "m-299").await;
+            let second = run_turn(connection, "m-300").await;
+            (first, second)
+        });
+    assert_eq!(first.status, TurnStatus::Completed);
+    assert_eq!(second.status, TurnStatus::Completed);
+    let log = log.lock().expect("script log");
+    assert_eq!(
+        config_values(&log),
         vec![
-            ("model".to_owned(), "m-256".to_owned()),
-            ("model".to_owned(), "m-128".to_owned())
+            ("model".to_owned(), "m-299".to_owned()),
+            ("model".to_owned(), "m-300".to_owned())
         ]
     );
 }
 
 #[test]
-// Spec 05 B19, E20. Input limits row: New conversation and Reactivate conversation: session id and model list.
-fn turn_model_check_accepts_model_past_entry_256() {
+// Spec 05 B163 to B166, A52. Input limits row: New conversation and Reactivate conversation: session id and model list.
+fn a52_changed_option_reply_replaces_the_model_list() {
     let script = ScriptOptions {
-        config_options: Some(vec![model_option("model", "m-0", model_choices(257, "m"))]),
+        config_options: Some(vec![model_option(
+            "model",
+            "m-0",
+            model_choices(GROUPED_MODELS, "m"),
+        )]),
+        config_reply_options: Some(vec![model_option(
+            "model",
+            "m-1",
+            model_choices(GROUPED_MODELS + 1, "m"),
+        )]),
+        ..ScriptOptions::default()
+    };
+    let ((first, second), log) =
+        run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+            let first = run_turn(connection, "m-299").await;
+            let second = run_turn(connection, "m-300").await;
+            (first, second)
+        });
+    assert_eq!(first.status, TurnStatus::Completed);
+    assert_eq!(second.status, TurnStatus::Completed);
+    let log = log.lock().expect("script log");
+    assert_eq!(
+        config_values(&log),
+        vec![
+            ("model".to_owned(), "m-299".to_owned()),
+            ("model".to_owned(), "m-300".to_owned())
+        ]
+    );
+}
+
+#[test]
+// Spec 05 B163, B164, B165. Input limits row: New conversation and Reactivate conversation: session id and model list.
+fn b165_model_list_keeps_65_and_257_choices_raw() {
+    for count in [65, OVER_256_MODELS] {
+        let session = open_with(vec![model_option(
+            "model",
+            &format!("m-{}", count - 1),
+            model_choices(count, "m"),
+        )]);
+        assert_eq!(session.models.models.len(), count);
+        for (index, model) in session.models.models.iter().enumerate() {
+            assert_eq!(model.id, format!("m-{index}"));
+            assert_eq!(model.name, format!("Model {index}"));
+        }
+        assert_eq!(session.models.current, Some(format!("m-{}", count - 1)));
+        assert!(session.config_options.is_empty());
+    }
+}
+
+#[test]
+// Spec 05 B163 to B166. Input limits row: New conversation and Reactivate conversation: session id and model list.
+fn b166_turn_model_check_accepts_model_past_entry_256() {
+    let script = ScriptOptions {
+        config_options: Some(vec![model_option(
+            "model",
+            "m-0",
+            model_choices(OVER_256_MODELS, "m"),
+        )]),
         ..ScriptOptions::default()
     };
     let (end, log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
@@ -322,17 +339,15 @@ fn turn_model_check_accepts_model_past_entry_256() {
     });
     assert_eq!(end.status, TurnStatus::Completed);
     let log = log.lock().expect("script log");
-    assert_eq!(log.prompt_requests.len(), 1);
-    let value = log.set_config_requests[0]
-        .value
-        .as_value_id()
-        .expect("model value");
-    assert_eq!(value.to_string(), "m-256");
+    assert_eq!(
+        config_values(&log),
+        vec![("model".to_owned(), "m-256".to_owned())]
+    );
 }
 
 #[test]
-// Spec 05 B19, E20. Input limits row: New conversation and Reactivate conversation: session id and model list.
-fn turn_model_check_accepts_model_id_with_outer_white_space() {
+// Spec 05 B163 to B166. Input limits row: New conversation and Reactivate conversation: session id and model list.
+fn b166_turn_model_check_accepts_model_id_with_outer_white_space() {
     let script = ScriptOptions {
         config_options: Some(vec![model_option(
             "model",
@@ -345,4 +360,23 @@ fn turn_model_check_accepts_model_id_with_outer_white_space() {
         run_turn(connection, "  spaced-model  ").await
     });
     assert_eq!(end.status, TurnStatus::Completed);
+}
+
+#[test]
+// Spec 05 B167. Input limits row: New conversation and Reactivate conversation: session id and model list.
+fn b167_hides_every_model_and_collaboration_mode_option() {
+    let second = model_option("model-2", "a", vec![choice("a", "A")]);
+    let session = open_with(vec![
+        model_option("model-1", "b", vec![choice("b", "B")]),
+        second,
+        collaboration_mode_option(),
+        speed_option(),
+    ]);
+    let ids: Vec<&str> = session
+        .config_options
+        .iter()
+        .map(|option| option.id.as_str())
+        .collect();
+    assert_eq!(ids, ["speed"]);
+    assert_eq!(session.config_options[0].category.as_deref(), Some("speed"));
 }

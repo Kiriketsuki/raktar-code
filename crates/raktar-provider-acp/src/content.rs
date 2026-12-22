@@ -1,7 +1,7 @@
 //! Text shown for content blocks that are not plain text (spec 05 B160).
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, EmbeddedResource, EmbeddedResourceResource, ResourceLink, ToolCallContent,
+    ContentBlock, EmbeddedResource, EmbeddedResourceResource, ResourceLink,
 };
 
 use crate::limits::{
@@ -13,15 +13,12 @@ use crate::limits::{
 const KIND_IMAGE: &str = "image";
 const KIND_AUDIO: &str = "audio";
 const KIND_RESOURCE: &str = "resource";
-const KIND_DIFF: &str = "diff";
-const KIND_TERMINAL: &str = "terminal";
-const KIND_SESSION: &str = "session";
 const KIND_OTHER: &str = "other";
 const DATA_ADDRESS_PREFIX: &str = "data:";
 const FIELD_SEPARATOR: &str = "\n";
 const DETAIL_SEPARATOR: &str = ", ";
 
-/// Text shown for one content block of an agent message or a tool call (B160).
+/// Text shown for one content block of an agent message (B160).
 pub(crate) fn render_content_block(block: &ContentBlock) -> String {
     match block {
         ContentBlock::Text(text) => text.text.clone(),
@@ -31,26 +28,6 @@ pub(crate) fn render_content_block(block: &ContentBlock) -> String {
         ContentBlock::Audio(audio) => render_other_block(KIND_AUDIO, Some(&audio.mime_type), None),
         ContentBlock::ResourceLink(link) => render_resource_link(link),
         ContentBlock::Resource(resource) => render_resource(resource),
-        _ => render_other_block(KIND_OTHER, None, None),
-    }
-}
-
-/// Text shown for one tool call content entry.
-pub(crate) fn render_tool_content(entry: &ToolCallContent) -> String {
-    match entry {
-        ToolCallContent::Content(inner) => render_content_block(&inner.content),
-        ToolCallContent::Diff(diff) => {
-            let path = diff.path.display().to_string();
-            render_other_block(KIND_DIFF, None, Some(&path))
-        }
-        ToolCallContent::Terminal(terminal) => {
-            let id = terminal.terminal_id.to_string();
-            render_other_block(KIND_TERMINAL, None, Some(&id))
-        }
-        ToolCallContent::Session(session) => {
-            let id = session.session_id.to_string();
-            render_other_block(KIND_SESSION, None, Some(&id))
-        }
         _ => render_other_block(KIND_OTHER, None, None),
     }
 }

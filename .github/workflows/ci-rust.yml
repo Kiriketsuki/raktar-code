@@ -44,3 +44,37 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run tests
         run: cargo test --workspace
+  rust-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          cache: false
+      - name: Restore and save the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # raktar-app stays out since its UI library needs system packages on Linux.
+      - name: Lint with Clippy
+        run: cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo test --workspace --exclude raktar-app
+  rust-macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          cache: false
+      - name: Restore and save the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # raktar-app stays out since its UI library needs system packages on Linux.
+      - name: Lint with Clippy
+        run: cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo test --workspace --exclude raktar-app

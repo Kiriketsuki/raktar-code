@@ -96,11 +96,12 @@ Closing the window exits the process with code 0.
 
 The `Rust` workflow runs on pull requests to `main` and on pushes to `main`.
 It skips changes that touch only Markdown files or the `docs/` folder.
-The workflow has one job, `rust`, on a `windows-latest` runner.
-The job has a 45 minute limit, and it cancels a superseded run of the same pull request.
+The workflow has three jobs, `rust`, `rust-linux` and `rust-macos`.
+The jobs run on `windows-latest`, `ubuntu-latest` and `macos-latest` runners.
+Each job has a 45 minute limit. A new run cancels a superseded run of the same pull request.
 
-The job checks out the repository and installs the toolchain from `rust-toolchain.toml`.
-Then it runs these checks in order:
+Each job checks out the repository and installs the toolchain from `rust-toolchain.toml`.
+The `rust` job runs these checks in order:
 
 ```powershell
 cargo fmt --check
@@ -108,7 +109,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+The `rust-linux` and `rust-macos` jobs run these checks in order:
+
+```sh
+cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
+cargo test --workspace --exclude raktar-app
+```
+
+`raktar-app` stays out of the two Unix jobs since its UI library needs Linux system packages.
+The `rust-linux` and `rust-macos` jobs cover the `cfg(unix)` code and tests.
+
 The `Swatinem/rust-cache` action caches the cargo registry and the `target` directory.
 The cache key includes the Rust version, `Cargo.lock` and the workspace `Cargo.toml` files.
-The job restores the cache before the checks and saves it when the job ends.
+Each job restores the cache before the checks and saves it when the job ends.
 A later run with the same key skips most dependency builds.

@@ -116,7 +116,7 @@ cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
 cargo test --workspace --exclude raktar-app
 ```
 
-`raktar-app` stays out of the two Unix jobs since its UI library needs Linux system packages.
+`raktar-app` stays out of the two Unix jobs. See issue #189 for the follow-up.
 The `rust-linux` and `rust-macos` jobs cover the `cfg(unix)` code and tests.
 
 The `Swatinem/rust-cache` action caches the cargo registry and the `target` directory.

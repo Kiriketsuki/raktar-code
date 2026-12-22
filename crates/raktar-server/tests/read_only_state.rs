@@ -206,6 +206,10 @@ fn take_write_access(path: &Path) -> fs::Permissions {
 }
 
 fn assert_refused_start(home: &Path, expected: &Path) {
+    assert_refused_start_names(home, &[expected]);
+}
+
+fn assert_refused_start_names(home: &Path, expected: &[&Path]) {
     let port = free_loopback_port("127.0.0.1");
     let (code, output) = spawn_exit(home, "127.0.0.1", port);
     assert_eq!(code, Some(i32::from(EXIT_STARTUP_FAILURE)));
@@ -217,11 +221,13 @@ fn assert_refused_start(home: &Path, expected: &Path) {
         .find(|log| log["error_tag"] == WRITE_ACCESS_TAG)
         .expect("write access error log");
     let message = error["message"].as_str().expect("error message text");
-    let expected_text = expected.to_string_lossy();
-    assert!(
-        message.contains(expected_text.as_ref()),
-        "message {message:?} must name {expected:?}"
-    );
+    for path in expected {
+        let expected_text = path.to_string_lossy();
+        assert!(
+            message.contains(expected_text.as_ref()),
+            "message {message:?} must name {path:?}"
+        );
+    }
     let lowered = message.to_lowercase();
     assert!(
         lowered.contains(WRITABLE_TEXT),
@@ -324,4 +330,22 @@ fn a20_writable_state_home_starts_and_keeps_state() {
     let home = TempHome::new("a20-writable");
     let identity = seed_state(&home.path);
     assert_ready_and_keeps_state(&home.path, &identity);
+}
+
+// Spec 03 A20, B41 and B43: both paths block the start and the error names both.
+#[test]
+fn a20_b41_b43_read_only_state_home_and_database_together_names_both() {
+    let home = TempHome::new("a20-home-db");
+    let identity = seed_state(&home.path);
+    let db_path = state_home::database_path(&home.path);
+    let home_guard = FolderWriteDeny::take(&home.path);
+    let db_guard = ReadOnlyAccess::take(&db_path);
+    let before = snapshot_files(&home.path);
+    assert_refused_start_names(&home.path, &[&home.path, &db_path]);
+    assert_eq!(snapshot_files(&home.path), before);
+    db_guard.restore();
+    home_guard.restore();
+    assert_ready_and_keeps_state(&home.path, &identity);
+    drop(db_guard);
+    drop(home_guard);
 }

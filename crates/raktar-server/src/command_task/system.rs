@@ -197,8 +197,9 @@ fn prepare_start_state(
     state: DecisionState,
     identity: &str,
 ) -> Result<(DecisionState, bool), CommandSystemError> {
-    let rejected =
-        settings_file::settings_file_rejected(store).map_err(CommandSystemError::Store)?;
+    // Spec 15 B160 and B161: reject the file when replay or the stored row failed.
+    let rejected = state.settings_file_rejected()
+        || settings_file::settings_file_rejected(store).map_err(CommandSystemError::Store)?;
     if rejected {
         settings_file::log_settings_file_rejected(identity);
         Ok((reject_settings_file(state), true))

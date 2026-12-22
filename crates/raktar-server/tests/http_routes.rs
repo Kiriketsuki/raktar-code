@@ -2,7 +2,7 @@ mod common;
 
 use common::http::{request, request_with_declared_length, send_command, start_session};
 use common::{TempHome, derive_token, free_loopback_port, spawn_ready_with_token, unique_secret};
-use raktar_server::profile::build_environment_profile;
+use raktar_server::profile::build_environment_profile_with_display_name;
 use raktar_wire::{
     COMMANDS_LABEL, CONNECTION_PASS, ENVIRONMENT_CARD_REQUEST, HISTORY_PAGE, MAX_HTTP_BODY_BYTES,
     SERVER_SETTINGS_SAVE, SESSION_START, UNKNOWN_LABEL,
@@ -57,7 +57,7 @@ fn a1_card_ready_returns_reply_envelope_and_unknown_path_suffix_is_not_found() {
     assert_eq!(envelope["kind"], "reply");
     assert_eq!(envelope["id"], Value::Null);
     assert_eq!(envelope["name"], ENVIRONMENT_CARD_REQUEST);
-    let profile = build_environment_profile(&home.path).expect("profile");
+    let profile = build_environment_profile_with_display_name(&home.path, None).expect("profile");
     assert_eq!(
         envelope["payload"],
         serde_json::to_value(&profile).expect("profile JSON")

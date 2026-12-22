@@ -17,7 +17,7 @@ use serde_json::{Value as JsonValue, json};
 
 const NON_CATALOG_STREAM: &str = "environment:test";
 const CATALOG_STREAM: &str = "thread:test";
-const NON_CATALOG_TYPE: &str = "environment.display_name_set";
+const NON_CATALOG_TYPE: &str = "setting.display_name_set";
 const BIG_EVENT_TYPE_BYTES: usize = 4_500_000;
 const A41_ROW_COUNT: usize = 50;
 const A41_TITLE_BYTES: usize = 100 * 1024;

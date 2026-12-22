@@ -1,10 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use raktar_core::{
-    DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, ENVIRONMENT_SETTING_KIND, trim_white_space, utf16_length,
-};
-use raktar_messages::{VALUE_VERSION, Value, read, record_field};
 use raktar_store::Store;
 use serde::Serialize;
 
@@ -34,28 +30,13 @@ pub struct Platform {
     pub machine_kind: Option<String>,
 }
 
-/// Build the current environment profile from stored identity and settings.
-pub fn build_environment_profile(state_home: &Path) -> Result<EnvironmentProfile, IdentityError> {
-    let environment_identity = read_environment_identity(state_home)?;
-    let (display_name, migration_head) = read_storage_settings(state_home);
-    let display_name = match display_name {
-        Some(name) => name,
-        None => machine_label(),
-    };
-    Ok(build_profile(
-        environment_identity,
-        display_name,
-        migration_head,
-    ))
-}
-
 /// Build the profile with the display name that the running server holds.
 pub fn build_environment_profile_with_display_name(
     state_home: &Path,
     display_name: Option<&str>,
 ) -> Result<EnvironmentProfile, IdentityError> {
     let environment_identity = read_environment_identity(state_home)?;
-    let (_, migration_head) = read_storage_settings(state_home);
+    let migration_head = read_migration_head(state_home);
     let display_name = match display_name {
         Some(name) if !name.is_empty() => name.to_string(),
         _ => machine_label(),
@@ -83,35 +64,10 @@ fn build_profile(
     }
 }
 
-fn read_storage_settings(state_home: &Path) -> (Option<String>, Option<i64>) {
+fn read_migration_head(state_home: &Path) -> Option<i64> {
     let database_path = state_home::database_path(state_home);
-    let Ok(store) = Store::open(database_path) else {
-        return (None, None);
-    };
-    let migration_head = Some(store.schema_version());
-    let display_name = match store.read_model_row(ENVIRONMENT_SETTING_KIND, DISPLAY_NAME_KEY) {
-        Ok(Some(record_text)) => decode_display_name(&record_text),
-        Ok(None) | Err(_) => None,
-    };
-    (display_name, migration_head)
-}
-
-fn decode_display_name(record_text: &str) -> Option<String> {
-    let decoded = read(record_text).ok()?;
-    if decoded.value_version != VALUE_VERSION {
-        return None;
-    }
-    let field = record_field(&decoded.value, "display_name").ok()?;
-    let Value::Text(name) = field else {
-        return None;
-    };
-    let trimmed = trim_white_space(name);
-    let valid = !trimmed.is_empty() && utf16_length(trimmed) <= DISPLAY_NAME_LIMIT;
-    if valid {
-        Some(trimmed.to_string())
-    } else {
-        None
-    }
+    let store = Store::open(database_path).ok()?;
+    Some(store.schema_version())
 }
 
 fn machine_label() -> String {

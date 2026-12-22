@@ -5,7 +5,7 @@ use raktar_core::binding_rules::{BINDING_RULE_SAVED_EVENT, BindingRule};
 use raktar_core::{DISPLAY_NAME_SET_EVENT, DecisionState, Reply};
 use raktar_server::command_task::{CommandHandle, CommandOutcome, CommandSystem};
 use raktar_server::environment_parts::read_keyboard_bindings;
-use raktar_server::profile::{EnvironmentProfile, build_environment_profile};
+use raktar_server::profile::{EnvironmentProfile, build_environment_profile_with_display_name};
 use raktar_server::state_home;
 use raktar_store::{EventFilter, Store};
 
@@ -107,7 +107,8 @@ fn commit_initial_state(home: &TempHome, identity: &str) -> (DecisionState, Envi
         );
         assert_eq!(events[0].event_type, DISPLAY_NAME_SET_EVENT);
         assert_eq!(events[1].event_type, BINDING_RULE_SAVED_EVENT);
-        let profile = build_environment_profile(&home.path).expect("profile");
+        let profile = build_environment_profile_with_display_name(&home.path, state.display_name())
+            .expect("profile");
         drop(handle);
         system.shutdown().await;
         (state, profile)
@@ -121,7 +122,8 @@ fn verify_binary_runs(home: &TempHome, before_profile: &EnvironmentProfile) {
         let replay_log = process.wait_for_stderr_line("state_replayed", WAIT_TIMEOUT);
         let log: serde_json::Value = serde_json::from_str(&replay_log).expect("replay log");
         assert_eq!(log["environment_stream_position"], 2);
-        let profile = build_environment_profile(&home.path).expect("profile after binary");
+        let profile = build_environment_profile_with_display_name(&home.path, Some(DISPLAY_NAME))
+            .expect("profile after binary");
         assert_eq!(profile.display_name, before_profile.display_name);
         assert_eq!(
             profile.environment_identity,
@@ -163,7 +165,8 @@ fn assert_restart_state(
                 .effective
                 .contains(&raktar_server_rule(SECONDARY_CHORD))
         );
-        let profile = build_environment_profile(&home.path).expect("profile after restart");
+        let profile = build_environment_profile_with_display_name(&home.path, state.display_name())
+            .expect("profile after restart");
         assert_eq!(profile.display_name, before_profile.display_name);
         assert_eq!(
             profile.environment_identity,

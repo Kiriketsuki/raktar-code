@@ -15,7 +15,7 @@ use raktar_server::command_task::{
     CommandError, CommandHandle, CommandOutcome, CommandPayload, CommandReply, CommandRequest,
     CommandSystem,
 };
-use raktar_server::profile::build_environment_profile;
+use raktar_server::profile::build_environment_profile_with_display_name;
 use raktar_server::state_home;
 use raktar_server::store_task::StoreTaskError;
 use raktar_store::{
@@ -206,7 +206,9 @@ async fn a7_repeated_command_id_returns_stored_reply_and_conflicts() {
         CommandError::Conflict
     );
     assert_eq!(current_state(&handle).await, state_after_first);
-    let profile = build_environment_profile(&home.path).expect("profile");
+    let profile =
+        build_environment_profile_with_display_name(&home.path, state_after_first.display_name())
+            .expect("profile");
     assert_eq!(profile.display_name, DISPLAY_NAME);
     assert_stored_accepted(&home, "cmd-1");
     drop(handle);
@@ -299,20 +301,23 @@ async fn a21_display_name_command_trims_and_shows_host_name_for_empty() {
     let home = TempHome::new("a21-command");
     let (_identity, mut system) = start_home(&home);
     let handle = system.handle();
-    let default_profile = build_environment_profile(&home.path).expect("default profile");
+    let default_profile =
+        build_environment_profile_with_display_name(&home.path, None).expect("default profile");
     assert!(!default_profile.display_name.is_empty());
     let padded = format!("  {DISPLAY_NAME}  ");
     let accepted = set_name(&handle, "cmd-padded", &padded).await;
     assert_eq!(accepted.outcome, accepted_outcome(DISPLAY_NAME, 1));
     let state = current_state(&handle).await;
     assert_eq!(state.display_name(), Some(DISPLAY_NAME));
-    let profile = build_environment_profile(&home.path).expect("profile");
+    let profile = build_environment_profile_with_display_name(&home.path, state.display_name())
+        .expect("profile");
     assert_eq!(profile.display_name, DISPLAY_NAME);
     let empty = set_name(&handle, "cmd-empty", "   ").await;
     assert_eq!(empty.outcome, accepted_outcome("", 2));
     let state = current_state(&handle).await;
     assert_eq!(state.display_name(), Some(""));
-    let profile = build_environment_profile(&home.path).expect("profile");
+    let profile = build_environment_profile_with_display_name(&home.path, state.display_name())
+        .expect("profile");
     assert_eq!(profile.display_name, default_profile.display_name);
     drop(handle);
     system.shutdown().await;
@@ -350,7 +355,8 @@ async fn a2_failed_commit_changes_no_decision_state() {
     assert!(extra.is_err(), "failed commit published: {extra:?}");
     blocker.execute_batch("ROLLBACK").expect("unlock");
     drop(blocker);
-    let profile = build_environment_profile(&home.path).expect("profile");
+    let profile = build_environment_profile_with_display_name(&home.path, initial.display_name())
+        .expect("profile");
     assert_ne!(profile.display_name, DISPLAY_NAME);
     let retry = set_name(&handle, "cmd-fail", DISPLAY_NAME).await;
     assert!(!retry.repeat);
@@ -360,7 +366,8 @@ async fn a2_failed_commit_changes_no_decision_state() {
     assert_eq!(state.environment_stream_position(), 1);
     let event = wait_for(subscriber.recv()).await.expect("published event");
     assert_eq!(event.sequence, 1);
-    let profile = build_environment_profile(&home.path).expect("profile");
+    let profile = build_environment_profile_with_display_name(&home.path, state.display_name())
+        .expect("profile");
     assert_eq!(profile.display_name, DISPLAY_NAME);
     assert_stored_accepted(&home, "cmd-fail");
     drop(handle);

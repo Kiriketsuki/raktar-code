@@ -4,7 +4,8 @@ use raktar_messages::{
     Event, FromValue, MessageError, ReadModelChange, VALUE_VERSION, Value, record_field, write,
 };
 
-pub const DISPLAY_NAME_SET_EVENT: &str = "environment.display_name_set";
+/// Spec 15 B172: the setting prefix marks this event as a settings file event.
+pub const DISPLAY_NAME_SET_EVENT: &str = "setting.display_name_set";
 pub const ENVIRONMENT_SETTING_KIND: &str = "environment_setting";
 pub const DISPLAY_NAME_KEY: &str = "display_name";
 pub const DISPLAY_NAME_LIMIT: usize = 64;
@@ -72,12 +73,15 @@ pub(crate) fn apply_display_name_set(
 ) -> Result<DecisionState, CoreError> {
     let display_name = normalize_display_name(&payload_display_name(&event.payload)?)?;
     let mut next_state = state;
-    next_state.display_name = Some(display_name);
+    if !next_state.settings_file_rejected() {
+        next_state.display_name = Some(display_name);
+    }
     next_state.environment_stream_position = event.stream_position;
     Ok(next_state)
 }
 
 fn normalize_display_name(display_name: &str) -> Result<String, CoreError> {
+    // Spec 15 B166: apply the trim of B42 first, then the display name bound of B43.
     let trimmed = trim_white_space(display_name);
     let units = utf16_length(trimmed);
     if units > DISPLAY_NAME_LIMIT {

@@ -217,6 +217,10 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B93. After the normal end signal, the engine waits 5 seconds for the agent process to exit. It then sends the forced end signal.
 - B94. After a failed connection, the engine sends no `session/close` on the closed connection. It closes the runtime connection and gives 1 second from the normal end signal to the forced end signal.
 
+### Slice 1 clarification: Agent output line limit
+
+- B95. For the Antigravity ACP server provider integration, one line of agent standard output has a limit of 16 MiB bytes. The limit is 16,777,216 bytes and includes the line-feed byte. A line above the limit ends the connection with a transport error.
+
 ## States and transitions
 
 Worker states: ready, stopped and error. A new worker moves to ready on open. An orderly close moves it to stopped. A failed worker connection moves it to error. An agent exit leaves the worker ready.
@@ -334,6 +338,7 @@ Model Context Protocol exchange:
 - E15. The tool helper cannot reach the tool endpoint or gets a non-success HTTP status for a request. For a request it writes JSON-RPC error code -32603 to the agent with a short reason. A notification gets no answer. The helper stays running.
 - E16. The tool helper starts without the address or credential in its environment. It writes a message to standard error and exits with code 2.
 - E17. The tool helper reads a line that is not valid JSON. It writes JSON-RPC error code -32700 with a null id.
+- E18. An Antigravity ACP server agent writes a standard output line above 16 MiB bytes. The line guard ends the connection with a transport error. The engine stops the agent process. An active turn fails with an error item. The worker stays ready and the next turn starts a new agent process.
 
 ## Acceptance criteria
 
@@ -360,6 +365,7 @@ Model Context Protocol exchange:
 - A21. (B80, B81, B82) Answer initialize in both forms with different version numbers. Answer a version 1 offer in version 2 form. Check accepted forms and the refused start.
 - A22. (B86, B87, B88, B89, B90) End an agent on each operating system by orderly close, unconfirmed stop, failed connection and server shutdown. Check ended processes, staying processes and the later Linux scope.
 - A23. (B91, B92, B93, B94) Close a worker with a slow session close, a silent agent and a failed connection. Check the close order, 10 seconds, 5 seconds and 1 second.
+- A24. (B95, E18) Send an Antigravity standard output line at 16 MiB bytes and one byte above the limit. Check decode, transport error, failed turn, ended process, ready worker and new process.
 
 ## Open questions
 

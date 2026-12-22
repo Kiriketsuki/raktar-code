@@ -310,9 +310,9 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B155. Where the table says cut, the server keeps the part within the bound and drops the rest. How a cut treats a character of two code units at its edge is a build choice.
 - B156. A tool call whose changed paths count as unknown is never approved by a folder check under Accept edits.
 - B157. The server waits for the prompt reply with no time limit, as the baseline does for a general agent. A reply, a stop, an agent exit or a failed connection ends the wait.
-- B158. The tool helper waits for the answer of the tool endpoint with no time limit, as in the baseline. An answer, a failed request or the end of standard input ends the wait.
+- B158. The tool helper waits for the answer of the tool endpoint with no time limit, as in the baseline. An answer or a failed request ends the wait.
 - B159. A stored configured provider value outside its bound has its result at the next start. For the id, driver, display name or accent color, the server rejects the whole settings file, uses default settings and keeps the file. A bad driver configuration makes the provider unavailable with an error that names the invalid configuration.
-- B160. A content block of an agent message or of a tool call that is not plain text shows as a short text. This text names the kind of the block and its title, description, address or media type.
+- B160. A content block of an agent message or of a tool call that is not plain text shows as text. A resource that holds text shows its text. A resource link shows its title or name, its description and its address. Any other block shows its kind and the details that it has, such as its media type.
 
 ## States and transitions
 
@@ -400,7 +400,7 @@ The entry is visible to the agent only. It is not a client field.
 | Modes: current mode id, mode ids and mode names | Agent | Trimmed at both ends. Nonblank. No maximum length. | Blank current mode id drops the mode data. A mode with a blank id or name drops that mode. When no mode remains, the server drops the mode data. |
 | Configuration choices: number of options | Agent | At most 16. | The server ignores later options. |
 | Configuration choices: option id | Agent | At least one and at most 256 code units, with no white space at either end. | The server drops a bad or duplicate option. |
-| Configuration choices: label | Agent | Trimmed at both ends, then cut to 256 code units. | The server cuts it. A blank label becomes the option id, or the choice value for a choice. |
+| Configuration choices: label | Agent | Trimmed at both ends, then cut to 256 code units. | The server cuts it. A blank label becomes the option id, or the choice value for a choice. When the choice value is empty, it becomes the choice id. |
 | Configuration choices: description | Agent | Trimmed at both ends, then cut to 1,024 code units. | The server cuts it. |
 | Mode and config option: number of choices | Agent | At most 64. Past 64 the server adds the current choice as one extra row. | The server drops the other choices. |
 | Mode and config option: choice value | Agent | Empty, or the same bound as an option id. | The server drops a bad or duplicate choice. |

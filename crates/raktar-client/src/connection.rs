@@ -423,6 +423,8 @@ fn is_unavailable(error: &ClientError) -> bool {
     )
 }
 
+// Backoff jitter needs spread, not secrecy.
+// A local hash of time and process id avoids a new dependency and a stored seed.
 fn system_random() -> u64 {
     let mut hasher = RandomState::new().build_hasher();
     let nanos = SystemTime::now()

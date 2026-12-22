@@ -5,6 +5,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use raktar_wire::{ErrorTag, HISTORY_PAGE};
 
+use super::id_limit::{ID_TOO_LONG_MESSAGE, id_within_limit};
 use super::respond;
 use super::session::{SCOPE_STATE_READ, SessionAccess};
 use super::state::HttpState;
@@ -16,7 +17,7 @@ const CURSOR_QUERY_PREFIX: &str = "cursor=";
 
 pub(super) async fn history_route(
     State(state): State<HttpState>,
-    Path(_thread_id): Path<String>,
+    Path(thread_id): Path<String>,
     headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Response {
@@ -29,6 +30,9 @@ pub(super) async fn history_route(
     };
     if !session.has_scope(SCOPE_STATE_READ) {
         return respond::scope_denied(None, HISTORY_PAGE, SCOPE_STATE_READ);
+    }
+    if !id_within_limit(&thread_id) {
+        return respond::invalid_request(None, HISTORY_PAGE, ID_TOO_LONG_MESSAGE);
     }
     if validate_cursor_query(query.as_deref()).is_err() {
         let payload = respond::reason_payload(

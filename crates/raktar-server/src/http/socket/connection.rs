@@ -12,6 +12,7 @@ use raktar_wire::{
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
+use super::super::id_limit::{ID_TOO_LONG_MESSAGE, id_within_limit};
 use super::super::session::{SessionAccess, SocketAccess};
 use super::super::state::HttpState;
 use super::SocketTiming;
@@ -366,6 +367,13 @@ async fn handle_text(
             return ReadStep::End(SocketEnd::ProtocolError(failure.error_payload()));
         }
     };
+    if envelope
+        .id
+        .as_deref()
+        .is_some_and(|id| !id_within_limit(id))
+    {
+        return forward_rejected_frame(envelope, control).await;
+    }
     match envelope.kind {
         EnvelopeKind::Subscribe => forward_subscribe(envelope, access, control).await,
         EnvelopeKind::Unsubscribe => forward_unsubscribe(envelope, control).await,
@@ -403,6 +411,22 @@ async fn forward_unsupported(
         StreamCommand::UnsupportedKind {
             id: envelope.id,
             name: envelope.name,
+        },
+    )
+    .await
+}
+
+async fn forward_rejected_frame(
+    envelope: Envelope,
+    control: &mpsc::Sender<StreamCommand>,
+) -> ReadStep {
+    let payload = ErrorPayload::new(ErrorTag::InvalidRequest, ID_TOO_LONG_MESSAGE);
+    forward_control(
+        control,
+        StreamCommand::RejectedFrame {
+            id: envelope.id,
+            name: envelope.name,
+            payload,
         },
     )
     .await

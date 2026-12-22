@@ -6,6 +6,7 @@ use raktar_wire::{Envelope, ErrorPayload, ErrorTag};
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+use super::super::id_limit::{ID_TOO_LONG_MESSAGE, id_within_limit};
 use super::super::respond::{self, REASON_INVALID_CURSOR, REASON_UNKNOWN_THREAD};
 use super::super::session::{SCOPE_STATE_READ, SessionAccess};
 use super::frames::{self, CATALOG_STREAM, THREAD_STREAM};
@@ -38,8 +39,18 @@ pub(super) struct SubscribeRequest {
 
 pub(super) enum StreamCommand {
     Subscribe(SubscribeRequest),
-    Unsubscribe { id: Option<String> },
-    UnsupportedKind { id: Option<String>, name: String },
+    Unsubscribe {
+        id: Option<String>,
+    },
+    UnsupportedKind {
+        id: Option<String>,
+        name: String,
+    },
+    RejectedFrame {
+        id: Option<String>,
+        name: String,
+        payload: ErrorPayload,
+    },
 }
 
 pub(super) struct CatalogSubscription {
@@ -204,6 +215,10 @@ async fn handle_control(
             let alive = queue_error(&mut state, id, &name, payload);
             (state, alive)
         }
+        StreamCommand::RejectedFrame { id, name, payload } => {
+            let alive = queue_error(&mut state, id, &name, payload);
+            (state, alive)
+        }
     }
 }
 
@@ -320,7 +335,11 @@ fn parse_optional_bool(payload: &Value, field: &str) -> Result<bool, ErrorPayloa
 
 fn parse_thread_id(payload: &Value) -> Result<(), ErrorPayload> {
     match payload.get("thread_id") {
-        Some(Value::String(_)) => Ok(()),
+        Some(Value::String(thread_id)) if id_within_limit(thread_id) => Ok(()),
+        Some(Value::String(_)) => Err(ErrorPayload::new(
+            ErrorTag::InvalidRequest,
+            ID_TOO_LONG_MESSAGE,
+        )),
         _ => Err(ErrorPayload::new(
             ErrorTag::InvalidRequest,
             "the thread id is missing",

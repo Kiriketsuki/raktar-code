@@ -4,17 +4,15 @@ mod common;
 
 use std::io::Read;
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use common::{
-    WAIT, answer_http, peek_request_line, read_http_request, spawn_scripted, write_http,
-};
+use common::{WAIT, answer_http, peek_request_line, read_http_request, spawn_scripted, write_http};
 use raktar_client::{
-    ClientError, ConnectionClient, ConnectionConfig, ConnectionState, ConnectionUpdate,
-    HttpClient, KeepAliveTiming,
+    ClientError, ConnectionClient, ConnectionConfig, ConnectionState, ConnectionUpdate, HttpClient,
+    KeepAliveTiming,
 };
 use raktar_wire::{
     ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, SESSION_START,
@@ -169,7 +167,9 @@ fn b154_turning_readiness_off_stops_the_attempt_at_once() {
     });
     let first = updates.recv_timeout(WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
-    let name = request_rx.recv_timeout(WAIT).expect("session start request");
+    let name = request_rx
+        .recv_timeout(WAIT)
+        .expect("session start request");
     assert_eq!(name, SESSION_START);
     let reconnecting = recv_until(&updates, |update| {
         update.state == ConnectionState::Reconnecting

@@ -17,8 +17,8 @@ use raktar_client::{
 };
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_wire::{
-    ConnectionPass, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, SessionToken, StartupToken,
-    decode_http, decode_socket, encode_http, encode_socket,
+    ConnectionPass, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, SERVER_SETTINGS_SAVE,
+    SessionToken, StartupToken, decode_http, decode_socket, encode_http, encode_socket,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -560,13 +560,13 @@ async fn assert_calls(client: &HttpClient, startup_token: &StartupToken) {
     assert_unauthorized(error);
     let payload = json!({"display_name": "  Work Desk  "});
     let command = client
-        .send_command(&session, "cmd-1", "environment.set_display_name", payload)
+        .send_command(&session, "cmd-1", SERVER_SETTINGS_SAVE, payload)
         .await
         .expect("command");
     assert_eq!(command, json!({"cursor": 1, "display_name": "Work Desk"}));
     let payload = json!({"display_name": "Other"});
     let repeated = client
-        .send_command(&session, "cmd-1", "environment.set_display_name", payload)
+        .send_command(&session, "cmd-1", SERVER_SETTINGS_SAVE, payload)
         .await
         .expect("repeat");
     assert_eq!(repeated, command);

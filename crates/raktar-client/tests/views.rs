@@ -191,8 +191,9 @@ fn b14_b30_catalog_row_updates_change_project_and_thread_rows() {
     assert_eq!(view.cursor(), Some(17));
 }
 
+/// Spec 14 A47 checks new rows, unknown removals and an unknown archived move.
 #[test]
-fn b30_b152_b153_catalog_rows_lack_never_force_a_snapshot() {
+fn a47_b30_b152_b153_catalog_rows_lack_never_force_a_snapshot() {
     let t0 = Instant::now();
     let view = live_catalog(t0, 1, vec![row("p1", "one")], vec![row("t1", "a")]);
     let (view, action) = view.apply(

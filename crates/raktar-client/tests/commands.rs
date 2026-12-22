@@ -1,5 +1,6 @@
 //! Command call rules of spec 14 B144, B145, E46 and A42, A43.
 
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -12,7 +13,7 @@ use common::{
     read_http_request, reply_for, spawn_scripted, start_client, wait_connected, write_http,
 };
 use raktar_client::ClientErrorKind;
-use raktar_wire::{SEND_MESSAGE, SERVER_SETTINGS_SAVE};
+use raktar_wire::{Envelope, SEND_MESSAGE, SERVER_SETTINGS_SAVE};
 use serde_json::json;
 
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -23,81 +24,109 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
         .block_on(future)
 }
 
+fn answer_session_or_pass(stream: &mut TcpStream, request: &Envelope) -> bool {
+    let payload = match request.name.as_str() {
+        "session-start" => json!({
+            "session_token": SESSION_TEXT,
+            "scopes": ["state-read", "state-operate"],
+            "expires_at": TIMESTAMP_TEXT,
+        }),
+        "connection-pass" => json!({"pass": PASS_TEXT, "expires_at": TIMESTAMP_TEXT}),
+        _ => return false,
+    };
+    write_http(stream, &reply_for(request, payload));
+    true
+}
+
+struct RetryState {
+    attempts: AtomicUsize,
+    ids: Mutex<Vec<String>>,
+    drop_tx: mpsc::Sender<()>,
+    dropped_tx: mpsc::Sender<()>,
+    reconnected_tx: mpsc::Sender<()>,
+    drop_rx: Mutex<mpsc::Receiver<()>>,
+    dropped_rx: Mutex<mpsc::Receiver<()>>,
+    reconnected_rx: Mutex<mpsc::Receiver<()>>,
+}
+
+impl RetryState {
+    fn new() -> Self {
+        let (drop_tx, drop_rx) = mpsc::channel();
+        let (dropped_tx, dropped_rx) = mpsc::channel();
+        let (reconnected_tx, reconnected_rx) = mpsc::channel();
+        Self {
+            attempts: AtomicUsize::new(0),
+            ids: Mutex::new(Vec::new()),
+            drop_tx,
+            dropped_tx,
+            reconnected_tx,
+            drop_rx: Mutex::new(drop_rx),
+            dropped_rx: Mutex::new(dropped_rx),
+            reconnected_rx: Mutex::new(reconnected_rx),
+        }
+    }
+}
+
+fn spawn_retry_server(state: Arc<RetryState>) -> String {
+    spawn_scripted(move |stream| serve_retry_connection(stream, Arc::clone(&state)))
+}
+
+fn serve_retry_connection(mut stream: TcpStream, state: Arc<RetryState>) {
+    if peek_request_line(&stream).starts_with("GET /v1/socket") {
+        serve_retry_socket(stream, &state);
+        return;
+    }
+    let request = read_http_request(&mut stream);
+    if answer_session_or_pass(&mut stream, &request) {
+        return;
+    }
+    serve_retry_command(&mut stream, &request, &state);
+}
+
+fn serve_retry_socket(stream: TcpStream, state: &RetryState) {
+    let attempt = state.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut ws = accept_websocket(stream);
+    if attempt == 1 {
+        let receiver = state.drop_rx.lock().expect("drop receiver");
+        let _ = receiver.recv_timeout(WAIT);
+        drop(receiver);
+        drop(ws);
+        let _ = state.dropped_tx.send(());
+        return;
+    }
+    let _ = state.reconnected_tx.send(());
+    loop {
+        match ws.read() {
+            Ok(tokio_tungstenite::tungstenite::Message::Close(_)) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+}
+
+fn serve_retry_command(stream: &mut TcpStream, request: &Envelope, state: &RetryState) {
+    let id = request.id.clone().expect("command id");
+    let count = {
+        let mut list = state.ids.lock().expect("ids");
+        list.push(id);
+        list.len()
+    };
+    if count == 1 {
+        let _ = state.drop_tx.send(());
+        let receiver = state.dropped_rx.lock().expect("dropped receiver");
+        let _ = receiver.recv_timeout(WAIT);
+        drop(receiver);
+        return;
+    }
+    let receiver = state.reconnected_rx.lock().expect("reconnected receiver");
+    let _ = receiver.recv_timeout(WAIT);
+    drop(receiver);
+    write_http(stream, &reply_for(request, json!({"cursor": 2})));
+}
+
 #[test]
 fn b144_send_message_repeats_same_command_id_after_break() {
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let ids = Arc::new(Mutex::new(Vec::<String>::new()));
-    let (drop_tx, drop_rx) = mpsc::channel::<()>();
-    let drop_rx = Arc::new(Mutex::new(drop_rx));
-    let (dropped_tx, dropped_rx) = mpsc::channel::<()>();
-    let dropped_rx = Arc::new(Mutex::new(dropped_rx));
-    let (reconnected_tx, reconnected_rx) = mpsc::channel::<()>();
-    let reconnected_rx = Arc::new(Mutex::new(reconnected_rx));
-    let attempts_for_server = Arc::clone(&attempts);
-    let ids_for_server = Arc::clone(&ids);
-    let base = spawn_scripted(move |mut stream| {
-        if peek_request_line(&stream).starts_with("GET /v1/socket") {
-            let attempt = attempts_for_server.fetch_add(1, Ordering::SeqCst) + 1;
-            let mut ws = accept_websocket(stream);
-            if attempt == 1 {
-                let receiver = drop_rx.lock().expect("drop receiver");
-                let _ = receiver.recv_timeout(WAIT);
-                drop(receiver);
-                drop(ws);
-                let _ = dropped_tx.send(());
-            } else {
-                let _ = reconnected_tx.send(());
-                loop {
-                    match ws.read() {
-                        Ok(tokio_tungstenite::tungstenite::Message::Close(_)) | Err(_) => break,
-                        Ok(_) => {}
-                    }
-                }
-            }
-            return;
-        }
-        let request = read_http_request(&mut stream);
-        match request.name.as_str() {
-            "session-start" => write_http(
-                &mut stream,
-                &reply_for(
-                    &request,
-                    json!({
-                        "session_token": SESSION_TEXT,
-                        "scopes": ["state-read", "state-operate"],
-                        "expires_at": TIMESTAMP_TEXT,
-                    }),
-                ),
-            ),
-            "connection-pass" => write_http(
-                &mut stream,
-                &reply_for(
-                    &request,
-                    json!({"pass": PASS_TEXT, "expires_at": TIMESTAMP_TEXT}),
-                ),
-            ),
-            _ => {
-                let id = request.id.clone().expect("command id");
-                let count = {
-                    let mut list = ids_for_server.lock().expect("ids");
-                    list.push(id);
-                    list.len()
-                };
-                if count == 1 {
-                    let _ = drop_tx.send(());
-                    let receiver = dropped_rx.lock().expect("dropped receiver");
-                    let _ = receiver.recv_timeout(WAIT);
-                    drop(receiver);
-                    drop(stream);
-                } else {
-                    let receiver = reconnected_rx.lock().expect("reconnected receiver");
-                    let _ = receiver.recv_timeout(WAIT);
-                    drop(receiver);
-                    write_http(&mut stream, &reply_for(&request, json!({"cursor": 2})));
-                }
-            }
-        }
-    });
+    let state = Arc::new(RetryState::new());
+    let base = spawn_retry_server(Arc::clone(&state));
     let (client, updates) = start_client(base);
     wait_connected(&updates);
     let reply = block_on(async {
@@ -114,61 +143,62 @@ fn b144_send_message_repeats_same_command_id_after_break() {
         .expect("command reply")
     });
     assert_eq!(reply, json!({"cursor": 2}));
-    let ids = ids.lock().expect("ids").clone();
+    let ids = state.ids.lock().expect("ids").clone();
     assert_eq!(ids, vec!["cmd-send".to_string(), "cmd-send".to_string()]);
-    assert!(attempts.load(Ordering::SeqCst) >= 2);
+    assert!(state.attempts.load(Ordering::SeqCst) >= 2);
     client.shutdown().expect("shutdown");
+}
+
+struct DropState {
+    ids: Mutex<Vec<String>>,
+    drop_tx: mpsc::Sender<()>,
+    release_rx: Mutex<mpsc::Receiver<()>>,
+    drop_rx: Mutex<mpsc::Receiver<()>>,
+}
+
+fn spawn_drop_server(state: Arc<DropState>) -> String {
+    spawn_scripted(move |stream| serve_drop_connection(stream, Arc::clone(&state)))
+}
+
+fn serve_drop_connection(mut stream: TcpStream, state: Arc<DropState>) {
+    if peek_request_line(&stream).starts_with("GET /v1/socket") {
+        serve_drop_socket(stream, &state);
+        return;
+    }
+    let request = read_http_request(&mut stream);
+    if answer_session_or_pass(&mut stream, &request) {
+        return;
+    }
+    state
+        .ids
+        .lock()
+        .expect("ids")
+        .push(request.id.clone().expect("command id"));
+    let _ = state.drop_tx.send(());
+    let receiver = state.release_rx.lock().expect("release receiver");
+    let _ = receiver.recv_timeout(WAIT);
+    drop(receiver);
+}
+
+fn serve_drop_socket(stream: TcpStream, state: &DropState) {
+    let ws = accept_websocket(stream);
+    let receiver = state.drop_rx.lock().expect("drop receiver");
+    let _ = receiver.recv_timeout(WAIT);
+    drop(receiver);
+    drop(ws);
 }
 
 #[test]
 fn b145_other_command_ends_when_the_connection_drops() {
     let (drop_tx, drop_rx) = mpsc::channel::<()>();
-    let drop_rx = Arc::new(Mutex::new(drop_rx));
     let (release_tx, release_rx) = mpsc::channel::<()>();
-    let release_rx = Arc::new(Mutex::new(release_rx));
-    let ids = Arc::new(Mutex::new(Vec::<String>::new()));
-    let ids_for_server = Arc::clone(&ids);
-    let base = spawn_scripted(move |mut stream| {
-        if peek_request_line(&stream).starts_with("GET /v1/socket") {
-            let ws = accept_websocket(stream);
-            let receiver = drop_rx.lock().expect("drop receiver");
-            let _ = receiver.recv_timeout(WAIT);
-            drop(receiver);
-            drop(ws);
-            return;
-        }
-        let request = read_http_request(&mut stream);
-        match request.name.as_str() {
-            "session-start" => write_http(
-                &mut stream,
-                &reply_for(
-                    &request,
-                    json!({
-                        "session_token": SESSION_TEXT,
-                        "scopes": ["state-read", "state-operate"],
-                        "expires_at": TIMESTAMP_TEXT,
-                    }),
-                ),
-            ),
-            "connection-pass" => write_http(
-                &mut stream,
-                &reply_for(
-                    &request,
-                    json!({"pass": PASS_TEXT, "expires_at": TIMESTAMP_TEXT}),
-                ),
-            ),
-            _ => {
-                ids_for_server
-                    .lock()
-                    .expect("ids")
-                    .push(request.id.clone().expect("command id"));
-                let _ = drop_tx.send(());
-                let receiver = release_rx.lock().expect("release receiver");
-                let _ = receiver.recv_timeout(WAIT);
-                drop(receiver);
-            }
-        }
+    let state = Arc::new(DropState {
+        ids: Mutex::new(Vec::<String>::new()),
+        drop_tx,
+        release_rx: Mutex::new(release_rx),
+        drop_rx: Mutex::new(drop_rx),
     });
+    let base = spawn_drop_server(Arc::clone(&state));
     let (client, updates) = start_client(base);
     wait_connected(&updates);
     let started = Instant::now();
@@ -190,7 +220,7 @@ fn b145_other_command_ends_when_the_connection_drops() {
     assert!(!error.is_blocking());
     assert!(error.message().contains("dropped"));
     assert_eq!(
-        ids.lock().expect("ids").clone(),
+        state.ids.lock().expect("ids").clone(),
         vec!["cmd-other".to_string()]
     );
     let _ = release_tx.send(());

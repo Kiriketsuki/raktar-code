@@ -110,7 +110,7 @@ async fn b11_file_diff_reads_plain_untracked_file() {
 }
 
 #[tokio::test]
-async fn g1_file_diff_uses_literal_pathspecs() {
+async fn b40_b41_file_diff_uses_literal_pathspecs() {
     let repo = TempRepo::new("g1");
     repo.write_text("a[1].txt", "one\n");
     repo.write_text("a1.txt", "other\n");
@@ -130,7 +130,7 @@ async fn g1_file_diff_uses_literal_pathspecs() {
 }
 
 #[tokio::test]
-async fn g2_file_diff_ignores_external_diff_setting() {
+async fn b30_b31_file_diff_ignores_external_diff_setting() {
     let repo = TempRepo::new("g2");
     repo.write_text("a.txt", "old\n");
     repo.commit("initial");
@@ -283,7 +283,7 @@ fn synthetic_content(line_count: usize, extra_bytes: usize) -> String {
 }
 
 #[tokio::test]
-async fn g9_patch_of_exactly_one_mebibyte_is_complete() {
+async fn b23_e5_patch_of_exactly_one_mebibyte_is_complete() {
     const PROBE_LINES: usize = 300_000;
     let repo = TempRepo::new("g9");
     repo.write_text("exact.txt", "");

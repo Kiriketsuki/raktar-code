@@ -87,11 +87,26 @@ impl TempRepo {
     }
 
     pub fn git(&self, arguments: &[&str]) -> String {
-        let output = Command::new(GIT_NAME)
-            .current_dir(self.path())
-            .args(arguments)
-            .output()
-            .expect("run git");
+        self.git_in("", arguments)
+    }
+
+    pub fn git_in(&self, relative: &str, arguments: &[&str]) -> String {
+        let mut command = Command::new(GIT_NAME);
+        command
+            .current_dir(self.path().join(relative))
+            .args(arguments);
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+        ] {
+            command.env_remove(name);
+        }
+        let output = command.output().expect("run git");
         assert!(
             output.status.success(),
             "git {arguments:?} failed: {}",
@@ -184,6 +199,14 @@ pub fn git_host_config() -> HostConfig {
 pub fn host_config_with_git(git_executable: &str) -> HostConfig {
     HostConfig {
         git_executable: git_executable.to_string(),
+        ..HostConfig::default()
+    }
+}
+
+pub fn host_config_with_git_timeout(git_executable: &str, timeout_ms: u64) -> HostConfig {
+    HostConfig {
+        git_executable: git_executable.to_string(),
+        git_timeout_ms: timeout_ms,
         ..HostConfig::default()
     }
 }

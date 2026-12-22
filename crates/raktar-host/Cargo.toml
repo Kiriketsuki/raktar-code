@@ -16,3 +16,8 @@ tokio = { version = "1.55.0", features = ["macros", "rt"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "git_spec"
+path = "tests/git_spec.rs"
+harness = false

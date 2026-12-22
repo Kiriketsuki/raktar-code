@@ -11,8 +11,9 @@ use crate::task::HostConfig;
 pub const DEFAULT_GIT_TIMEOUT_MS: u64 = 30_000;
 pub const MAX_GIT_LIST_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_GIT_SHORT_OUTPUT_BYTES: usize = 1_000_000;
+pub const MAX_UNTRACKED_FILE_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) const NO_EXTERNAL_HELPERS: [&str; 2] = ["--no-ext-diff", "--no-textconv"];
-const GIT_GLOBAL_ARGUMENTS: [&str; 10] = [
+const GIT_GLOBAL_ARGUMENTS: [&str; 16] = [
     "--no-optional-locks",
     "--no-pager",
     "-c",
@@ -20,9 +21,15 @@ const GIT_GLOBAL_ARGUMENTS: [&str; 10] = [
     "-c",
     "color.ui=false",
     "-c",
+    "color.diff=false",
+    "-c",
     "core.fsmonitor=false",
     "-c",
     "safe.bareRepository=explicit",
+    "-c",
+    "diff.suppressBlankEmpty=false",
+    "-c",
+    "diff.submodule=short",
 ];
 const GIT_ENVIRONMENT: [(&str, &str); 4] = [
     ("LC_ALL", "C"),
@@ -30,7 +37,15 @@ const GIT_ENVIRONMENT: [(&str, &str); 4] = [
     ("GIT_TERMINAL_PROMPT", "0"),
     ("GIT_LITERAL_PATHSPECS", "1"),
 ];
-const GIT_REMOVED_ENVIRONMENT: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
+const GIT_REMOVED_ENVIRONMENT: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+];
 pub(crate) const EXIT_SUCCESS: i32 = 0;
 const EXIT_DETACHED: i32 = 1;
 const EXIT_FATAL: i32 = 128;
@@ -68,37 +83,13 @@ pub(crate) struct GitRunner<'a> {
     pub(crate) program: &'a Path,
 }
 
-pub(crate) enum GitQueryError {
-    OutputLimit,
-    Host(HostError),
-}
-
-impl GitQueryError {
-    pub(crate) fn into_host(self) -> HostError {
-        match self {
-            Self::OutputLimit => git_error(),
-            Self::Host(error) => error,
-        }
-    }
-
-    pub(crate) fn is_output_limit(&self) -> bool {
-        matches!(self, Self::OutputLimit)
-    }
-}
-
-impl From<HostError> for GitQueryError {
-    fn from(error: HostError) -> Self {
-        Self::Host(error)
-    }
-}
-
 impl GitRunner<'_> {
     async fn run_with_limits(
         &self,
         folder: &Path,
         arguments: Vec<String>,
         limits: CaptureLimits,
-    ) -> Result<GitOutput, GitQueryError> {
+    ) -> Result<GitOutput, HostError> {
         let request = StartProcess {
             program: self.program.to_string_lossy().into_owned(),
             arguments,
@@ -106,9 +97,9 @@ impl GitRunner<'_> {
             remove_environment: git_removed_environment(),
             working_folder: folder.to_string_lossy().into_owned(),
         };
-        let capture = capture_process(&request, self.config, DEFAULT_GIT_TIMEOUT_MS, limits)
+        let capture = capture_process(&request, self.config, self.config.git_timeout_ms, limits)
             .await
-            .map_err(|_error| GitQueryError::Host(git_error()))?;
+            .map_err(|_error| git_error())?;
         Ok(GitOutput {
             exit_code: capture.exit_code,
             stdout: capture.stdout,
@@ -122,11 +113,11 @@ impl GitRunner<'_> {
         &self,
         folder: &Path,
         arguments: Vec<String>,
-    ) -> Result<GitOutput, GitQueryError> {
+    ) -> Result<GitOutput, HostError> {
         let limits = CaptureLimits::bounded(MAX_GIT_SHORT_OUTPUT_BYTES);
         let output = self.run_with_limits(folder, arguments, limits).await?;
         if output.stdout_overflow || output.stderr_overflow {
-            return Err(GitQueryError::OutputLimit);
+            return Err(git_error());
         }
         Ok(output)
     }
@@ -135,11 +126,11 @@ impl GitRunner<'_> {
         &self,
         folder: &Path,
         arguments: Vec<String>,
-    ) -> Result<GitOutput, GitQueryError> {
+    ) -> Result<GitOutput, HostError> {
         let limits = CaptureLimits::bounded(MAX_GIT_LIST_OUTPUT_BYTES);
         let output = self.run_with_limits(folder, arguments, limits).await?;
         if output.stdout_overflow || output.stderr_overflow {
-            return Err(GitQueryError::OutputLimit);
+            return Err(git_error());
         }
         Ok(output)
     }
@@ -149,7 +140,7 @@ impl GitRunner<'_> {
         folder: &Path,
         arguments: Vec<String>,
         limit: usize,
-    ) -> Result<GitOutput, GitQueryError> {
+    ) -> Result<GitOutput, HostError> {
         self.run_with_limits(folder, arguments, CaptureLimits::patch(limit))
             .await
     }
@@ -158,7 +149,7 @@ impl GitRunner<'_> {
 pub(crate) async fn repository_info(
     git: &GitRunner<'_>,
     folder: &Path,
-) -> Result<Option<RepositoryInfo>, GitQueryError> {
+) -> Result<Option<RepositoryInfo>, HostError> {
     let arguments = with_globals(vec![
         "rev-parse".to_string(),
         "--show-toplevel".to_string(),
@@ -169,7 +160,7 @@ pub(crate) async fn repository_info(
         if is_not_repository(&output) {
             return Ok(None);
         }
-        return Err(git_error().into());
+        return Err(git_error());
     }
     Ok(Some(parse_repository_info(&output.stdout_text())?))
 }
@@ -178,7 +169,7 @@ fn parse_repository_info(text: &str) -> Result<RepositoryInfo, HostError> {
     let mut lines = text.lines().map(|line| line.trim_end_matches('\r'));
     let root_text = lines.next().ok_or_else(git_error)?;
     let git_dir_text = lines.next().ok_or_else(git_error)?;
-    if root_text.is_empty() || git_dir_text.is_empty() || lines.next().is_some() {
+    if root_text.is_empty() || git_dir_text.is_empty() || lines.any(|line| !line.is_empty()) {
         return Err(git_error());
     }
     Ok(RepositoryInfo {
@@ -199,7 +190,7 @@ fn is_not_repository(output: &GitOutput) -> bool {
 pub(crate) async fn read_branch(
     git: &GitRunner<'_>,
     root: &Path,
-) -> Result<Option<String>, GitQueryError> {
+) -> Result<Option<String>, HostError> {
     let arguments = with_globals(vec![
         "symbolic-ref".to_string(),
         "--quiet".to_string(),
@@ -211,19 +202,19 @@ pub(crate) async fn read_branch(
         Some(EXIT_SUCCESS) => {
             let name = output.stdout_text().trim().to_string();
             if name.is_empty() {
-                return Err(git_error().into());
+                return Err(git_error());
             }
             Ok(Some(name))
         }
         Some(EXIT_DETACHED) => Ok(None),
-        _ => Err(git_error().into()),
+        _ => Err(git_error()),
     }
 }
 
 pub(crate) async fn repository_has_head(
     git: &GitRunner<'_>,
     root: &Path,
-) -> Result<bool, GitQueryError> {
+) -> Result<bool, HostError> {
     let arguments = with_globals(vec![
         "rev-parse".to_string(),
         "--quiet".to_string(),
@@ -234,7 +225,7 @@ pub(crate) async fn repository_has_head(
     match output.exit_code {
         Some(EXIT_SUCCESS) => Ok(true),
         Some(EXIT_DETACHED) => Ok(false),
-        _ => Err(git_error().into()),
+        _ => Err(git_error()),
     }
 }
 
@@ -250,12 +241,18 @@ pub(crate) async fn run_status(
     git: &GitRunner<'_>,
     folder: &Path,
     paths: &[&str],
-) -> Result<GitOutput, GitQueryError> {
+    untracked_all: bool,
+) -> Result<GitOutput, HostError> {
+    let untracked_mode = if untracked_all {
+        "--untracked-files=all"
+    } else {
+        "--untracked-files=normal"
+    };
     let mut arguments = vec![
         "status".to_string(),
         "--porcelain=v1".to_string(),
         "-z".to_string(),
-        "--untracked-files=all".to_string(),
+        untracked_mode.to_string(),
         "--find-renames".to_string(),
     ];
     if !paths.is_empty() {
@@ -267,9 +264,26 @@ pub(crate) async fn run_status(
         return Ok(output);
     }
     if is_index_lock_error(&output) {
-        return Err(HostError::new(HostErrorTag::IndexLocked).into());
+        return Err(HostError::new(HostErrorTag::IndexLocked));
     }
-    Err(git_error().into())
+    Err(git_error())
+}
+
+pub(crate) async fn read_untracked_all(
+    git: &GitRunner<'_>,
+    root: &Path,
+) -> Result<bool, HostError> {
+    let arguments = with_globals(vec![
+        "config".to_string(),
+        "--get".to_string(),
+        "status.showUntrackedFiles".to_string(),
+    ]);
+    let output = git.run_short(root, arguments).await?;
+    match output.exit_code {
+        Some(EXIT_SUCCESS) => Ok(output.stdout_text().trim().eq_ignore_ascii_case("all")),
+        Some(EXIT_DETACHED) => Ok(false),
+        _ => Err(git_error()),
+    }
 }
 
 fn is_index_lock_error(output: &GitOutput) -> bool {
@@ -371,13 +385,23 @@ mod tests {
                 .any(|variable| variable.name == "GIT_LITERAL_PATHSPECS" && variable.value == "1")
         );
         let removed = git_removed_environment();
-        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+        ] {
             assert!(removed.iter().any(|removed_name| removed_name == name));
         }
         let arguments = with_globals(Vec::new());
         for expected in [
             "core.fsmonitor=false",
             "safe.bareRepository=explicit",
+            "diff.suppressBlankEmpty=false",
+            "diff.submodule=short",
             "--no-optional-locks",
         ] {
             assert!(arguments.iter().any(|argument| argument == expected));

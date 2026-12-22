@@ -1,14 +1,15 @@
 use raktar_host::{
     ChangedFile, FileChangeKind, MAX_CONCURRENT_GIT_READS, MAX_GIT_LIST_OUTPUT_BYTES,
-    MAX_GIT_SHORT_OUTPUT_BYTES, MAX_PATCH_BYTES, parse_numstat, parse_status_paths,
-    patch_change_kind,
+    MAX_GIT_SHORT_OUTPUT_BYTES, MAX_PATCH_BYTES, MAX_UNTRACKED_FILE_BYTES, parse_numstat,
+    parse_status_paths, patch_change_kind,
 };
 
 #[test]
-fn git_read_bounds_match_the_owner_values() {
+fn b17_b23_git_read_bounds_match_spec_values() {
     assert_eq!(MAX_PATCH_BYTES, 1_048_576);
     assert_eq!(MAX_GIT_LIST_OUTPUT_BYTES, 16_777_216);
     assert_eq!(MAX_GIT_SHORT_OUTPUT_BYTES, 1_000_000);
+    assert_eq!(MAX_UNTRACKED_FILE_BYTES, 268_435_456);
     assert_eq!(MAX_CONCURRENT_GIT_READS, 4);
 }
 

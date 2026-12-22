@@ -37,6 +37,7 @@ pub struct HostConfig {
     pub event_capacity: usize,
     pub input_capacity: usize,
     pub git_executable: String,
+    pub git_timeout_ms: u64,
 }
 
 impl Default for HostConfig {
@@ -48,6 +49,7 @@ impl Default for HostConfig {
             event_capacity: DEFAULT_EVENT_CAPACITY,
             input_capacity: DEFAULT_INPUT_CAPACITY,
             git_executable: DEFAULT_GIT_EXECUTABLE.to_string(),
+            git_timeout_ms: crate::git::DEFAULT_GIT_TIMEOUT_MS,
         }
     }
 }
@@ -61,6 +63,7 @@ impl HostConfig {
             event_capacity: self.event_capacity.max(MIN_CAPACITY),
             input_capacity: self.input_capacity.max(MIN_CAPACITY),
             git_executable: self.git_executable,
+            git_timeout_ms: self.git_timeout_ms,
         }
     }
 }

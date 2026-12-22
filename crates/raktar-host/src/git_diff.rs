@@ -1,8 +1,9 @@
+use std::fs;
 use std::path::Path;
 
 use crate::error::HostError;
 use crate::git::{
-    EXIT_SUCCESS, GitQueryError, GitRunner, NO_EXTERNAL_HELPERS, RepositoryInfo, git_error,
+    EXIT_SUCCESS, GitRunner, MAX_UNTRACKED_FILE_BYTES, RepositoryInfo, git_error,
     repository_has_head, repository_info, resolve_git, run_status, validate_folder, validate_path,
     with_globals,
 };
@@ -13,6 +14,12 @@ use crate::messages::{ChangedFile, FileChange, FileChangeKind, FileDiff, FileDif
 use crate::task::HostConfig;
 
 const DIFF_PREFIX_ARGUMENTS: [&str; 2] = ["--src-prefix=a/", "--dst-prefix=b/"];
+const DIFF_OPTION_ARGUMENTS: [&str; 4] = [
+    "--no-color",
+    "--submodule=short",
+    "--no-ext-diff",
+    "--no-textconv",
+];
 const NULL_PATH: &str = "/dev/null";
 const EXIT_DIFF_FOUND: i32 = 1;
 
@@ -36,53 +43,39 @@ pub async fn read_file_diff(
         config,
         program: &program,
     };
-    let info = match repository_info(&git, folder).await {
-        Ok(Some(info)) => info,
-        Ok(None) => return Ok(FileDiff::no_change()),
-        Err(error) => return query_failure(error, FileDiff::no_change()),
+    let Some(info) = repository_info(&git, folder).await? else {
+        return Ok(FileDiff::no_change());
     };
-    file_diff_for(&git, &info, request)
-        .await
-        .map_err(GitQueryError::into_host)
+    if is_plain_folder(&info.root, &request.file_path) {
+        return Ok(FileDiff::no_change());
+    }
+    file_diff_for(&git, &info, request).await
 }
 
-fn query_failure(error: GitQueryError, partial: FileDiff) -> Result<FileDiff, HostError> {
-    if error.is_output_limit() {
-        Err(error.into_host())
-    } else {
-        Ok(partial_diff(partial))
-    }
-}
-
-fn partial_on_other(error: GitQueryError, partial: FileDiff) -> Result<FileDiff, GitQueryError> {
-    if error.is_output_limit() {
-        Err(error)
-    } else {
-        Ok(partial_diff(partial))
-    }
+fn is_plain_folder(root: &Path, file_path: &str) -> bool {
+    let path = root.join(file_path);
+    let is_directory = fs::metadata(&path)
+        .map(|metadata| metadata.is_dir())
+        .unwrap_or(false);
+    is_directory && !path.join(".git").is_file()
 }
 
 async fn file_diff_for(
     git: &GitRunner<'_>,
     info: &RepositoryInfo,
     request: &FileDiffRequest,
-) -> Result<FileDiff, GitQueryError> {
+) -> Result<FileDiff, HostError> {
     let previous_path = request
         .previous_path
         .as_deref()
         .filter(|path| !path.is_empty());
-    let has_head = match repository_has_head(git, &info.root).await {
-        Ok(value) => value,
-        Err(error) => return partial_on_other(error, FileDiff::no_change()),
-    };
+    let has_head = repository_has_head(git, &info.root).await?;
     if !has_head {
         return unborn_file_diff(git, info, request).await;
     }
-    let tracked = match tracked_diff(git, info, request, previous_path).await {
-        Ok(Some(diff)) => diff,
-        Ok(None) => FileDiff::no_change(),
-        Err(error) => return partial_on_other(error, FileDiff::no_change()),
-    };
+    let tracked = tracked_diff(git, info, request, previous_path)
+        .await?
+        .unwrap_or_else(FileDiff::no_change);
     finish_file_diff(git, info, request, tracked).await
 }
 
@@ -91,31 +84,34 @@ async fn finish_file_diff(
     info: &RepositoryInfo,
     request: &FileDiffRequest,
     tracked: FileDiff,
-) -> Result<FileDiff, GitQueryError> {
-    let status = match run_status(git, &info.root, &[request.file_path.as_str()]).await {
+) -> Result<FileDiff, HostError> {
+    let status = match run_status(git, &info.root, &[request.file_path.as_str()], true).await {
         Ok(output) => output,
-        Err(error) => return partial_on_other(error, tracked),
+        Err(_error) => return Ok(partial_untracked_failure(tracked)),
     };
     let entries = match parse_status_paths(&status.stdout_text()) {
         Ok(entries) => entries,
-        Err(_error) => return Ok(partial_diff(tracked)),
+        Err(_error) => return Ok(partial_untracked_failure(tracked)),
     };
     let is_untracked = entries
         .iter()
         .any(|entry| entry.is_untracked && entry.path == request.file_path);
     if tracked.file_change.is_none() && is_untracked {
-        return match untracked_diff(git, info, request).await {
-            Ok(diff) => Ok(diff),
-            Err(error) => partial_on_other(error, FileDiff::no_change()),
-        };
+        return untracked_file_diff(git, info, request).await;
     }
     Ok(tracked)
 }
 
-fn partial_diff(diff: FileDiff) -> FileDiff {
+fn partial_untracked_failure(tracked: FileDiff) -> FileDiff {
+    let file_change = tracked.file_change.map(|change| FileChange {
+        added_lines: 0,
+        removed_lines: 0,
+        ..change
+    });
     FileDiff {
+        file_change,
+        patch: tracked.patch,
         is_truncated: true,
-        ..diff
     }
 }
 
@@ -124,13 +120,13 @@ async fn tracked_diff(
     info: &RepositoryInfo,
     request: &FileDiffRequest,
     previous_path: Option<&str>,
-) -> Result<Option<FileDiff>, GitQueryError> {
+) -> Result<Option<FileDiff>, HostError> {
     let arguments = tracked_patch_arguments(request, previous_path);
     let output = git
         .run_patch(&info.root, arguments, MAX_PATCH_BYTES)
         .await?;
     if !output.stdout_overflow && !output.success() {
-        return Err(git_error().into());
+        return Err(git_error());
     }
     if output.stdout.is_empty() && !output.stdout_overflow {
         return Ok(None);
@@ -139,7 +135,7 @@ async fn tracked_diff(
     let numstat_arguments = tracked_numstat_arguments(request, previous_path);
     let numstat_output = git.run_list(&info.root, numstat_arguments).await?;
     if !numstat_output.success() {
-        return Err(git_error().into());
+        return Err(git_error());
     }
     let numstat = parse_numstat(&numstat_output.stdout_text())?;
     let change = build_file_change(request, previous_path, &patch, &numstat);
@@ -171,7 +167,7 @@ fn tracked_numstat_arguments(
 
 fn diff_arguments(ignore_white_space: bool, previous_path: Option<&str>) -> Vec<String> {
     let mut arguments = vec!["diff".to_string()];
-    arguments.extend(NO_EXTERNAL_HELPERS.map(str::to_string));
+    arguments.extend(DIFF_OPTION_ARGUMENTS.map(str::to_string));
     if ignore_white_space {
         arguments.push("--ignore-all-space".to_string());
     }
@@ -218,11 +214,28 @@ fn build_file_change(
     }
 }
 
+async fn untracked_file_diff(
+    git: &GitRunner<'_>,
+    info: &RepositoryInfo,
+    request: &FileDiffRequest,
+) -> Result<FileDiff, HostError> {
+    if is_large_untracked(&info.root, &request.file_path) {
+        return Ok(partial_untracked_failure(FileDiff::no_change()));
+    }
+    untracked_diff(git, info, request).await
+}
+
+fn is_large_untracked(root: &Path, file_path: &str) -> bool {
+    fs::metadata(root.join(file_path))
+        .map(|metadata| metadata.len() > MAX_UNTRACKED_FILE_BYTES)
+        .unwrap_or(false)
+}
+
 async fn untracked_diff(
     git: &GitRunner<'_>,
     info: &RepositoryInfo,
     request: &FileDiffRequest,
-) -> Result<FileDiff, GitQueryError> {
+) -> Result<FileDiff, HostError> {
     let arguments = no_index_arguments(
         request,
         &["diff", "--no-index"],
@@ -233,7 +246,7 @@ async fn untracked_diff(
         .await?;
     if !output.stdout_overflow && !matches!(output.exit_code, Some(EXIT_SUCCESS | EXIT_DIFF_FOUND))
     {
-        return Err(git_error().into());
+        return Err(git_error());
     }
     if output.stdout.is_empty() && !output.stdout_overflow {
         return Ok(FileDiff::no_change());
@@ -246,7 +259,7 @@ async fn untracked_diff(
         numstat_output.exit_code,
         Some(EXIT_SUCCESS | EXIT_DIFF_FOUND)
     ) {
-        return Err(git_error().into());
+        return Err(git_error());
     }
     let numstat = parse_numstat(&numstat_output.stdout_text())?;
     let counts = numstat
@@ -269,7 +282,7 @@ async fn untracked_diff(
 
 fn no_index_arguments(request: &FileDiffRequest, command: &[&str], mode: &[&str]) -> Vec<String> {
     let mut arguments: Vec<String> = command.iter().map(|value| (*value).to_string()).collect();
-    arguments.extend(NO_EXTERNAL_HELPERS.map(str::to_string));
+    arguments.extend(DIFF_OPTION_ARGUMENTS.map(str::to_string));
     if request.ignore_white_space {
         arguments.push("--ignore-all-space".to_string());
     }
@@ -284,20 +297,17 @@ async fn unborn_file_diff(
     git: &GitRunner<'_>,
     info: &RepositoryInfo,
     request: &FileDiffRequest,
-) -> Result<FileDiff, GitQueryError> {
-    let status = match run_status(git, &info.root, &[request.file_path.as_str()]).await {
+) -> Result<FileDiff, HostError> {
+    let status = match run_status(git, &info.root, &[request.file_path.as_str()], true).await {
         Ok(output) => output,
-        Err(error) => return partial_on_other(error, FileDiff::no_change()),
+        Err(_error) => return Ok(partial_untracked_failure(FileDiff::no_change())),
     };
     let entries = match parse_status_paths(&status.stdout_text()) {
         Ok(entries) => entries,
-        Err(_error) => return Ok(partial_diff(FileDiff::no_change())),
+        Err(_error) => return Ok(partial_untracked_failure(FileDiff::no_change())),
     };
     if !entries.iter().any(|entry| entry.path == request.file_path) {
         return Ok(FileDiff::no_change());
     }
-    match untracked_diff(git, info, request).await {
-        Ok(diff) => Ok(diff),
-        Err(error) => partial_on_other(error, FileDiff::no_change()),
-    }
+    untracked_file_diff(git, info, request).await
 }

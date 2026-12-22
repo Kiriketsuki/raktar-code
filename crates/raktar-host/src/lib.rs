@@ -24,7 +24,10 @@ mod task;
 mod task_git;
 
 pub use error::{HostError, HostErrorTag};
-pub use git::{DEFAULT_GIT_TIMEOUT_MS, MAX_GIT_LIST_OUTPUT_BYTES, MAX_GIT_SHORT_OUTPUT_BYTES};
+pub use git::{
+    DEFAULT_GIT_TIMEOUT_MS, MAX_GIT_LIST_OUTPUT_BYTES, MAX_GIT_SHORT_OUTPUT_BYTES,
+    MAX_UNTRACKED_FILE_BYTES,
+};
 pub use git_parse::{
     MAX_PATCH_BYTES, StatusPath, parse_numstat, parse_status_paths, patch_change_kind,
 };

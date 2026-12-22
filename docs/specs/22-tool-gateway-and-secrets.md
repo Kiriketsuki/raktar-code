@@ -35,6 +35,8 @@ Waiting after Slice 2, with the owner of each part:
 - The answer to a request by a tool: a later part of `04-orchestration-core.md` and `12-requests-and-approvals.md`.
 - Proposed plans in thread reads: `05-provider-engine.md` and `11-conversation-timeline.md`.
 - Model options, provider refresh, favorite and hidden models, legacy models and full model catalog listing: a later part of this area and `06-provider-onboarding.md`.
+- The permission modes that a provider does not offer: `05-provider-engine.md` and a later part of this area.
+- A new ready check of a provider with an error before the reply of `show_models`: `06-provider-onboarding.md` and a later part of this area.
 
 Other areas own these parts:
 
@@ -112,9 +114,9 @@ It adds these local terms:
 ### Tool list and access levels
 
 - B31. The tool list of this slice names exactly nine tools. The names are `show_projects`, `show_project`, `show_models`, `show_threads`, `show_thread`, `begin_thread`, `write_to_thread`, `wait_on_thread` and `halt_thread`.
-- B32. The tool list returns the input schema, hints and description of each tool of the list. It returns no tool outside this list.
+- B32. The tool list returns the input schema, hints and description of each tool of the list. It returns no tool outside this list. In the baseline the read hint of the tool that reads a thread is false. A read can mark the result of a child task as delivered. That part waits with child tasks.
 - B33. A tool has one Tool access level of `read` or `change`. Read tools are `show_projects`, `show_project`, `show_models`, `show_threads`, `show_thread` and `wait_on_thread`. Change tools are `begin_thread`, `write_to_thread` and `halt_thread`.
-- B34. The baseline has finer access classes than this slice. Its read class needs no live run. Its act-as-caller class needs a live run. Its change-thread class needs a live run and a target thread within the caller limit. Its start-thread class needs a live run and requested modes within the caller limit. This slice reduces them to the two levels of B33 and the checks of this spec.
+- B34. The baseline has more access levels, for tools that wait. Each tool of this slice keeps the checks that it has in the baseline.
 - B35. A read tool needs a valid session tool credential and an existing caller thread. It does not need an active run on the caller thread. It keeps working after the run of the caller ends while its credential stays live.
 - B36. A change tool needs an active run on the thread of the tool caller. That run must use the configured provider of the session tool credential.
 - B37. A change tool with no active run on the configured provider of its credential fails with label `caller-inactive`. The message says only that the tool caller has no active run on its configured provider. It changes nothing.
@@ -137,7 +139,7 @@ It adds these local terms:
 ### Tool project results
 
 - B50. `show_projects` lists active projects in pages. The list leaves out deleted projects. The order is oldest `created_at` first, then `project_id` ascending.
-- B51. `show_projects` returns entry fields of the Project record under `03-durable-state.md` and `07-projects-workspaces.md`. The fields are `project_id`, `title`, `workspace_root`, `created_at`, `updated_at` and `deleted_at`.
+- B51. `show_projects` returns entry fields of the Project record under `03-durable-state.md` and `07-projects-workspaces.md`. The fields are `project_id`, `title`, `workspace_root`, `created_at` and `updated_at`.
 - B52. `show_project` returns the Project entry of one project. An unknown or deleted project fails with label `invalid-call` and changes nothing.
 
 ### Tool model results
@@ -147,18 +149,18 @@ It adds these local terms:
 - B55. Without `search`, a provider entry lists its first 8 models. The model of the thread of the tool caller stays in the list for its configured provider even when it lies past the first 8.
 - B56. With `search`, a term matches a model when the model id or label holds the term. The match ignores letter case and uses Unicode NFD form for both texts. A term that names the provider id, driver or display name selects every model of that provider when no model matches the term. Every term must match. One provider entry lists up to 8 matches.
 - B57. `not_shown` is present when a provider entry leaves out models. Its value is the count of models left out. A provider entry with no match has an empty `models` list and no `not_shown`.
-- B58. A model entry carries `options` only when the configured provider reports model option descriptors. Each option has an `id`, a list of allowed values and an optional `default`. In Slice 2 no provider reports model option descriptors, so the field is absent.
-- B59. A provider entry carries `modes` only when the provider reports its own non-empty list of supported permission modes. In Slice 2 no provider reports a subset, so every permission mode of area 04 applies.
-- B60. A provider entry has `constraints`. Each entry states one reason the provider cannot start a thread now. The list is empty when the provider is ready.
+- B58. `show_models` names the configured provider and the model of the thread of the tool caller. `begin_thread` uses both when the call names neither.
+- B59. Every permission mode of area 04 applies to every configured provider in this slice, so a provider entry names no modes.
+- B60. A provider entry has `constraints`. Each entry is one reason in safe text why the provider cannot start a thread now. The reasons come from the provider record of `06-provider-onboarding.md`. The provider is disabled, its executable is not found, the record has the status error, or the provider needs a sign-in. A disabled provider has only the first reason. The list is empty when no reason applies.
 - B61. `show_models` returns the permission limit of the tool caller as `permission_mode` and `work_style`.
 
 ### Tool thread list results
 
 - B62. `show_threads` uses the project of the thread of the tool caller by default. `project_id` names another project. `every_project` true uses all projects and returns `project_id` null. When `every_project` is true the server ignores `project_id`.
 - B63. A `project_id` that names an unknown or deleted project fails with label `invalid-call` and changes nothing.
-- B64. `statuses` filters by thread status. An empty list means no status filter. A thread status is `idle` or one of the run status values of `13-thread-operations-and-status.md`.
+- B64. `statuses` filters by thread status. An empty list means no status filter. A thread status is `idle` or a run status value of `13-thread-operations-and-status.md` B5.
 - B65. `title_has` filters by a substring of the thread title. The match ignores letter case and uses Unicode NFC form for both texts.
-- B66. The list shows active threads only. It leaves out retired threads and deleted threads. It shows threads of another project when B62 allows it. It shows threads with wider modes than the caller.
+- B66. The list holds active threads and retired threads. `retired` true keeps only the retired threads, and `retired` false keeps only the active threads. The list leaves out deleted threads. It shows threads of another project when B62 allows it. It shows threads with wider modes than the caller.
 - B67. The order is newest `updated_at` first. A tie orders the higher `thread_id` first.
 - B68. `total` is the count of threads after filters and before the page. `cursor` is an offset into that filtered list. Pages shift when threads change between calls. The server adds rows until the reply would pass 30,000 UTF-8 bytes of JSON. It always returns the first row of a non-empty page.
 - B69. `next_cursor` is null when no thread remains after the page. It is the cursor of the next page otherwise. The next page starts at the first row left out.
@@ -208,11 +210,11 @@ It adds these local terms:
 ### Wait for a thread
 
 - B106. `wait_on_thread` takes a thread id, an optional run id and an optional `wait_limit_ms`. The default `wait_limit_ms` is 30,000. The shortest is 1. The longest is 45,000. Another value fails with label `invalid-call` and changes nothing.
-- B107. Without a run id, `wait_on_thread` picks the newest run of the thread that is not a held queued run. With no such run it returns at once with `run_id` null, `status` `idle` and `timed_out` false.
+- B107. Without a run id, `wait_on_thread` picks the newest run of the thread that is not a held queued run. With no such run it returns at once with `run_id` null, `status` `idle` and `timed_out` false. When a wait with no run id picks a cancelled run and an earlier unheld run exists, it moves to that earlier run. The reply names that earlier run.
 - B108. A named run id that does not exist on the thread fails with label `absent-run` and changes nothing.
 - B109. A wait ends when the chosen run reaches `completed`, `failed`, `interrupted` or `cancelled`. It returns immediately when the run already has one of those statuses.
 - B110. A wait ends at the time limit. It returns `timed_out` true and the run status at that time. The wait does not stop the run or change the thread.
-- B111. A pending question or approval request does not end a wait for a tool caller. The wait continues until the run ends or the time is over. Only an outside client with the question cursor of the baseline receives pending question ids. That client type waits for a later part of this area.
+- B111. A pending question or approval request does not end a wait for a tool caller. The wait continues until the run ends or the time is over. Only an outside client with the question cursor of the baseline receives pending question ids. That client type waits for a later part of this area. The tool caller sees the pending request in `needs_answer` of `show_threads` and in `requests_pending` of `show_thread`. A person answers it.
 - B112. The reply of `wait_on_thread` has `thread_id`, `run_id`, `status` and `timed_out`. `status` is `idle` or a run status value of `13-thread-operations-and-status.md`.
 - B113. The wait has no effect on the target thread. The server stops waiting when the connection of the request closes or the caller thread stops. It sends no reply in that case. The target run continues.
 - B114. When the target thread reaches the deleted state during a wait, the wait fails with label `absent-thread`. It changes nothing.
@@ -302,7 +304,7 @@ Each tool has one display label and the same tool endpoint icon for its timeline
 | `show_project` | Read one project | `read` | Read project | true | false | false | true |
 | `show_models` | List providers, models and modes | `read` | List providers and models | true | false | true | true |
 | `show_threads` | List threads | `read` | List threads | true | false | true | true |
-| `show_thread` | Read one thread timeline | `read` | Read thread | false | false | true | true |
+| `show_thread` | Read one thread timeline | `read` | Read thread | true | false | true | true |
 | `begin_thread` | Create a thread | `change` | Create thread | false | true | false | true |
 | `write_to_thread` | Send to a thread | `change` | Send to thread | false | true | false | true |
 | `wait_on_thread` | Wait for a thread run | `read` | Wait for thread | true | false | true | true |
@@ -329,6 +331,7 @@ All fields are visible. A field that breaks its declared rule fails as a protoco
 
 - `project_id`: text, optional. Default is the project of the thread of the tool caller. Nonblank after trim.
 - `every_project`: boolean, optional, default false.
+- `retired`: boolean, optional. Without it, the list holds both kinds.
 - `statuses`: list of text, optional. At most 10 entries. Each entry is a thread status.
 - `title_has`: text, optional. Trimmed at both ends with white space. Nonblank after trim. At most 256 UTF-16 code units.
 - `cursor`: integer, optional, default 0. Minimum 0.
@@ -387,7 +390,6 @@ Project entry. Fields of the Project record in `03-durable-state.md` and `07-pro
 - `workspace_root`: text, required.
 - `created_at`: timestamp, required.
 - `updated_at`: timestamp, required.
-- `deleted_at`: timestamp or null, required. It is null in a listed entry.
 
 Project page, reply of `show_projects`.
 
@@ -398,8 +400,10 @@ Model catalogue, reply of `show_models`.
 
 - `permission_mode`: text, required. The permission mode of the permission limit of the tool caller.
 - `work_style`: text, required. The work style of the permission limit of the tool caller.
-- `providers`: list of provider entries, required. Each entry has `provider`, `driver`, optional `name`, `models` and `constraints`. It also has optional `not_shown` and optional `modes`.
-- `models`: each model entry has `id` and optional `label`. It has optional `options`. Each option entry has `id`, `values` and optional `default`.
+- `own_provider`: text, required. The configured provider of the thread of the tool caller.
+- `own_model`: text, required. The model of the thread of the tool caller.
+- `providers`: list of provider entries, required. Each entry has `provider`, `driver`, optional `name`, `models` and `constraints`. It also has optional `not_shown`.
+- `models`: each model entry has `id` and optional `label`.
 - `constraints`: list of text, required.
 
 Thread list entry.
@@ -415,6 +419,8 @@ Thread list entry.
 - `model`: text, required.
 - `permission_mode`: text, required.
 - `work_style`: text, required.
+- `retired`: boolean, required. True for a retired thread.
+- `retired_at`: timestamp or null, required. The retirement time of a retired thread.
 - `needs_answer`: boolean, required.
 - `items_total`: integer, required. Minimum 0.
 - `created_at`: timestamp, required.
@@ -430,9 +436,8 @@ Thread list page, reply of `show_threads`.
 
 Thread detail, field `thread` of the reply of `show_thread`.
 
-- `thread_id`, `project_id`, `title`, `link`, `maker`, `status`, `newest_run`, `in_flight_run`, `provider`, `model`, `permission_mode`, `work_style`, `created_at` and `updated_at` as for a thread list entry.
+- `thread_id`, `project_id`, `title`, `link`, `maker`, `status`, `newest_run`, `in_flight_run`, `provider`, `model`, `permission_mode`, `work_style`, `retired`, `retired_at`, `created_at` and `updated_at` as for a thread list entry.
 - `in_flight_run`: text or null, required. The in-flight run of the thread.
-- `retired`: boolean, required. True for a retired thread.
 - `requests_pending`: integer, required. Minimum 0. Count of pending requests of `12-requests-and-approvals.md`.
 - `run_total`: integer, required. Minimum 0.
 - `items_total`: integer, required. Minimum 0.
@@ -608,8 +613,8 @@ Internal exchanges:
 - A7. (B40, B41, B42, B43, B44, B45, B47, B48, B49, E30) Check limit order, defaults, refusals, messages, no approval request and read without limit.
 - A8. (B46, E31, E32) Check limit before command and at commit, target raise, refusal and no stored rejection.
 - A9. (B50, B51, B52, B70, E40) Check project page, record fields, deleted exclusion, unknown project and entry fields.
-- A10. (B53, B54, B55, B56, B57, B58, B59, B60, B61, E48) Check provider entries, labels, short list, pinned model, search, omitted count, constraints and limit.
-- A11. (B62, B63, B64, B65, B66, B67, B68, B69, E41, E42) Check list range, project rules, filters, exclusions, order, totals, cursors and byte budget.
+- A10. (B53, B54, B55, B56, B57, B58, B59, B60, B61, E48) Check providers, labels, short list, pinned model, search, omitted count, own pair, constraints and limit.
+- A11. (B62, B63, B64, B65, B66, B67, B68, B69, E41, E42) Check list range, project rules, filters, retired rows, order, totals, cursors and byte budget.
 - A12. (B71, B72, B73, B74, B75, B76, B77, B78, E43, E44) Check read access, views, order, paging bounds, flags, item selection and unknown thread.
 - A13. (B79, B80, B81, B82, E45, E46, E47) Check text cuts, surrogate pairs, rest reading, note, byte budget and offset past end.
 - A14. (B83, B84, B85, B115) Check recent runs, hidden items, no internal data, no other environment and success form.
@@ -625,5 +630,4 @@ Internal exchanges:
 
 ## Open questions
 
-- Q1. Does Slice 2 return model options in `show_models`? Owner lane: spec lane for areas 22 and 06. Blocking requirement: B58. Current default: the field is absent because the provider data of Slice 2 reports no option descriptors. Status: open.
-- Q2. Should the read tools apply the permission limit of a tool caller? Owner lane: Owner. Blocking requirements: B49, B66 and B84. Current default: the baseline rule, with no permission limit on reads. Status: open.
+This part has no open question. The rules stay as the baseline states them. The Owner has both weak points in access rules for a decision.

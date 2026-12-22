@@ -16,6 +16,12 @@ In scope for Slice 1:
 - Readiness report and readiness wait during startup.
 - Early crash restart and startup refusal handling.
 
+In scope for Slice 2:
+
+- The bind host that the desktop shell sends for each exposure mode.
+- The shell behavior on an exposure mode change, when no usable network address exists and when a network address changes.
+- The bind hosts that the server accepts and refuses.
+
 Waiting for later specs and areas:
 
 - Startup recovery window and its update and release actions wait for `08-desktop-shell-and-frame.md`.
@@ -23,7 +29,8 @@ Waiting for later specs and areas:
 - The baseline marks the first pending step as long when it pre-reads a large database file before an upgrade. This platform speed-up waits for a later part of this area. Slice 1 leaves it out.
 - Remote servers, SSH tunnels and WSL servers wait for `18-environments-and-access.md`.
 - Updates and self-update wait for `08-desktop-shell-and-frame.md`.
-- Exposure modes, tunnels and network reachability wait for `18-environments-and-access.md`.
+- The exposure mode setting, who may change it and the shown network addresses wait for `18-environments-and-access.md`.
+- Tunnels and network reachability wait for `18-environments-and-access.md`.
 - Launcher and deep links wait for `08-desktop-shell-and-frame.md`.
 - Command line and background service launching wait for `18-environments-and-access.md`.
 
@@ -37,11 +44,11 @@ Out of scope for this area:
 ## Actors
 
 - Person. The user at the desktop app who starts the app and reads startup errors.
-- Desktop app. The client that reads the environment card and profile after readiness.
+- Desktop app. The client that reads the environment card and profile after readiness and uses the loopback address of its local server.
 - Desktop shell. The native layer that launches the local server, picks the port and supervises restarts.
 - Server. One server process that owns one state home and serves the environment card.
 - Client. Any program that reads the environment card over HTTP.
-- Outside system. The operating system, its filesystem, its loopback network and its process controls.
+- Outside system. The operating system, its filesystem, its network interfaces and its process controls.
 
 ## Terms
 
@@ -56,6 +63,10 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - Crash backoff. The increasing delay before the desktop shell starts a server again after an early exit.
 - Startup refusal. A deliberate server exit before readiness because startup cannot proceed.
 - Capability record. A set of named flags and values that states what the server can do.
+- Exposure mode. Loopback mode or Network mode of a local server.
+- Loopback mode. Exposure mode where the server listens on the loopback address only.
+- Network mode. Exposure mode where the server also listens for other machines.
+- Usable network address. A non-internal IPv4 address outside 127.0.0.0/8, 169.254.0.0/16 and 198.18.0.0/15.
 
 ## Behaviour
 
@@ -93,7 +104,21 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B32. A startup refusal for an owned state home or an incompatible database stops automatic restarts.
 - B33. On quit the desktop shell asks the local server to stop and waits for it.
 - B34. If the local server does not exit within five seconds, the desktop shell kills it.
-- B35. In Slice 1 the desktop shell always sends a loopback bind host in the local launch message. The server accepts only a loopback bind host: an IPv4 loopback address, the IPv6 loopback address or the name localhost. The server binds the name localhost as the IPv4 loopback address 127.0.0.1. This loopback-only restriction is a Slice 1 rule and not baseline behaviour. Area 18 later allows a network bind host.
+- B35. In Slice 1 the desktop shell always sends a loopback bind host in the local launch message. The server accepts only a loopback bind host: an IPv4 loopback address, the IPv6 loopback address or the name localhost. The server binds the name localhost as the IPv4 loopback address 127.0.0.1. This loopback-only restriction is a Slice 1 rule and not baseline behaviour. Area 18 later allows a network bind host. B36 to B37 replace this rule in Slice 2.
+
+### Slice 2: Exposure modes and bind hosts
+
+- B36. In Slice 2 the desktop shell sends the bind host 127.0.0.1 in Loopback mode. In Network mode it sends the bind host 0.0.0.0.
+- B37. In Slice 2 the server accepts the loopback bind hosts of B35 and the IPv4 wildcard bind host 0.0.0.0. It refuses every other bind host.
+- B38. A server bound to 0.0.0.0 listens on every IPv4 interface.
+- B39. In Network mode the desktop app uses the loopback address 127.0.0.1 and the server port for its own connection.
+- B40. When a launch starts with the saved mode Network mode and no usable address exists, the desktop shell sends the loopback bind host 127.0.0.1. The saved mode stays Network mode.
+- B41. A tailnet IPv4 address is a usable network address. In Network mode the desktop shell sends the bind host 0.0.0.0 when that is the only usable address.
+- B42. A new network address while the server runs does not start the server again. After a launch that used the loopback fallback, the next launch uses 0.0.0.0. This applies when Network mode is the saved mode and a usable address exists.
+- B43. A change of exposure mode saves the new mode and keeps the port of the running server for the new mode. The next launch picks its port by B16 and B17.
+- B44. A change of exposure mode relaunches the desktop app. The relaunch stops the server and starts it again.
+- B45. Selecting the exposure mode that is already saved changes nothing and starts no server again.
+- B46. The port scan of B16 and B17 is the same in both modes. The readiness rules of B24 to B27 and the early crash restart of B28 to B32 are the same too.
 
 ## States and transitions
 
@@ -200,7 +225,10 @@ The server writes this record after it binds its listener and removes it on clea
 - E12. The desktop app quits while the server runs. The desktop asks the server to stop. If it does not exit in five seconds, the desktop kills it.
 - E13. A user or process deletes or replaces the state home lock while a server runs. The server logs an error and warns that another server may share the state home.
 - E14. A missing or closed local launch stream makes the server start with defaults. The server sends no readiness report. The desktop shell times out after three minutes and keeps waiting.
-- E15. A local launch message sends a bind host other than an IPv4 loopback address, the IPv6 loopback address or the name localhost. The server refuses to start with exit code 1. The desktop shell treats the exit as an early exit, as in E10.
+- E15. A local launch message sends a bind host other than an IPv4 loopback address, the IPv6 loopback address or the name localhost. The server refuses to start with exit code 1. The desktop shell treats the exit as an early exit, as in E10. E16 replaces this rule in Slice 2.
+- E16. In Slice 2 a local launch message sends a bind host other than the loopback hosts of B35 or 0.0.0.0. The server refuses to start with exit code 1. The desktop shell treats the exit as an early exit, as in E10. This remaining restriction is a rule of Raktar Code, not baseline behaviour.
+- E17. The person selects Network mode while no usable network address exists. The shell returns an error that names the port. The saved mode stays as before and the running server stays.
+- E18. The restarted server does not become ready in the new mode. The startup failure rules of B28 to B32 and E7 apply.
 
 ## Acceptance criteria
 
@@ -225,6 +253,12 @@ The server writes this record after it binds its listener and removes it on clea
 - A19. Delete the state home lock while the server runs. Check E13.
 - A20. (B35, E15) Send a local launch message with a loopback bind host. Check each accepted loopback form and the localhost binding to 127.0.0.1. Send a network bind host and check exit code 1. Check that the desktop shell treats it as an early exit.
 - A21. (B27) Run pending migrations with progress reports. Check each report field. Check a first start with a new database sends the start and finish reports and no step report.
+- A22. (B36, B37, B38, B39, E16) Launch in Loopback mode and Network mode. Check the bind hosts sent, the IPv4 listener, the desktop app connection and both accepted hosts. Send another host and check exit code 1.
+- A23. (B40, B41) Launch with Network mode saved and no usable address, then with a tailnet address only. Check the loopback bind host with Network mode saved, then 0.0.0.0.
+- A24. (B42) Add a network address in Network mode. Check no restart. Add a usable address after a loopback fallback launch. Check no restart and 0.0.0.0 on the next launch.
+- A25. (B43, B44, B45, E17) Change the exposure mode while the server runs. Check the saved mode, the kept port, the relaunch and the server start. Select the same mode and check no change. Select Network mode without a usable address and check the error and the saved mode.
+- A26. (B46) Run the port scan, readiness check and early crash restart in both modes. Check the same results.
+- A27. (E18) Make the restarted server fail to become ready after a mode change. Check the startup failure rules.
 
 ## Open questions
 

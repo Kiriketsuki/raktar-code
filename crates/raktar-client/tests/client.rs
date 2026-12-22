@@ -19,7 +19,8 @@ use raktar_client::{
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_wire::{
     ConnectionPass, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, SERVER_SETTINGS_SAVE,
-    SessionToken, StartupToken, decode_http, decode_socket, encode_http, encode_socket,
+    SESSION_START, SOCKET_LABEL, SessionToken, StartupToken, UNKNOWN_LABEL, decode_http,
+    decode_socket, encode_http, encode_socket,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -147,9 +148,9 @@ fn write_http(stream: &mut TcpStream, status: &str, body: &[u8]) {
     stream.flush().expect("flush response");
 }
 
-fn error_body(tag: ErrorTag, message: &str) -> Vec<u8> {
+fn error_body(name: &str, tag: ErrorTag, message: &str) -> Vec<u8> {
     let payload = serde_json::to_value(ErrorPayload::new(tag, message)).expect("error payload");
-    let envelope = Envelope::new(EnvelopeKind::Error, None, "socket", payload).expect("envelope");
+    let envelope = Envelope::new(EnvelopeKind::Error, None, name, payload).expect("envelope");
     encode_http(&envelope).expect("encode envelope")
 }
 
@@ -174,6 +175,7 @@ fn handle_socket(
     if attempt == 0 {
         read_http_request(&mut stream);
         let body = error_body(
+            SOCKET_LABEL,
             ErrorTag::Unauthenticated,
             "the connection pass is not valid",
         );
@@ -237,7 +239,7 @@ fn handle_http(mut stream: TcpStream, tokens: mpsc::Sender<StartupToken>) {
         }
         _ => (
             "404 Not Found",
-            error_body(ErrorTag::NotFound, "the route was not found"),
+            error_body(UNKNOWN_LABEL, ErrorTag::NotFound, "the route was not found"),
         ),
     };
     write_http(&mut stream, status, &response);
@@ -513,7 +515,11 @@ fn b143_connection_client_retries_a_session_start_that_answers_unavailable() {
                 let index = starts.fetch_add(1, Ordering::SeqCst);
                 times.lock().expect("times").push(Instant::now());
                 if index < 2 {
-                    let body = error_body(ErrorTag::Unavailable, "the server is not ready");
+                    let body = error_body(
+                        SESSION_START,
+                        ErrorTag::Unavailable,
+                        "the server is not ready",
+                    );
                     write_http(&mut stream, "503 Service Unavailable", &body);
                 } else {
                     let response = reply_for(
@@ -535,7 +541,7 @@ fn b143_connection_client_retries_a_session_start_that_answers_unavailable() {
                 write_http(&mut stream, "200 OK", &response);
             }
             _ => {
-                let body = error_body(ErrorTag::NotFound, "the route was not found");
+                let body = error_body(UNKNOWN_LABEL, ErrorTag::NotFound, "the route was not found");
                 write_http(&mut stream, "404 Not Found", &body);
             }
         }

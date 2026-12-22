@@ -1,5 +1,6 @@
 use raktar_wire::{
-    Envelope, EnvelopeKind, ErrorPayload, ErrorTag, WireFailure, decode_http, encode_http,
+    Envelope, EnvelopeKind, ErrorPayload, ErrorTag, SESSION_START, WireFailure, decode_http,
+    encode_http,
 };
 use serde_json::{Map, Value, json};
 
@@ -57,7 +58,7 @@ fn error_reply_has_expected_shape_for_each_tag() {
         let envelope = Envelope::new(
             EnvelopeKind::Error,
             Some("req-1".into()),
-            "session/start",
+            SESSION_START,
             payload_value,
         )
         .expect("valid error envelope");
@@ -69,7 +70,7 @@ fn error_reply_has_expected_shape_for_each_tag() {
                 "version": 1,
                 "kind": "error",
                 "id": "req-1",
-                "name": "session/start",
+                "name": SESSION_START,
                 "payload": expected_payload
             })
         );

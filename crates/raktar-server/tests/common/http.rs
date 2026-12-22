@@ -2,6 +2,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
+use raktar_wire::{CONNECTION_PASS, SESSION_START};
 use serde_json::{Value, json};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -125,7 +126,7 @@ pub fn start_session(port: u16, startup_token: &str) -> Response {
     let body = envelope(
         "command",
         Some("session-1"),
-        "session/start",
+        SESSION_START,
         json!({"startup_token": startup_token}),
     );
     request(
@@ -138,7 +139,7 @@ pub fn start_session(port: u16, startup_token: &str) -> Response {
 }
 
 pub fn issue_pass(port: u16, session_token: &str) -> Response {
-    let body = envelope("command", Some("pass-1"), "session/pass", json!({}));
+    let body = envelope("command", Some("pass-1"), CONNECTION_PASS, json!({}));
     let authorization = format!("Bearer {session_token}");
     request(
         port,

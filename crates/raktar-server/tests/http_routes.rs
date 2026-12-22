@@ -3,7 +3,10 @@ mod common;
 use common::http::{request, request_with_declared_length, send_command, start_session};
 use common::{TempHome, derive_token, free_loopback_port, spawn_ready_with_token, unique_secret};
 use raktar_server::profile::build_environment_profile;
-use raktar_wire::{MAX_HTTP_BODY_BYTES, SERVER_SETTINGS_SAVE};
+use raktar_wire::{
+    COMMANDS_LABEL, CONNECTION_PASS, ENVIRONMENT_CARD_REQUEST, HISTORY_PAGE, MAX_HTTP_BODY_BYTES,
+    SERVER_SETTINGS_SAVE, SESSION_START, UNKNOWN_LABEL,
+};
 use serde_json::{Value, json};
 
 const HOST: &str = "127.0.0.1";
@@ -53,7 +56,7 @@ fn a1_card_ready_returns_reply_envelope_and_unknown_path_suffix_is_not_found() {
     assert_eq!(envelope["version"], 1);
     assert_eq!(envelope["kind"], "reply");
     assert_eq!(envelope["id"], Value::Null);
-    assert_eq!(envelope["name"], "environment/card");
+    assert_eq!(envelope["name"], ENVIRONMENT_CARD_REQUEST);
     let profile = build_environment_profile(&home.path).expect("profile");
     assert_eq!(
         envelope["payload"],
@@ -62,7 +65,8 @@ fn a1_card_ready_returns_reply_envelope_and_unknown_path_suffix_is_not_found() {
     for path in ["/environment/card", "/v2/environment/card"] {
         let missing = request(port, "GET", path, &[], None);
         assert_eq!(missing.status, 404, "path {path}");
-        assert_error_envelope(&missing, "not-found");
+        let envelope = assert_error_envelope(&missing, "not-found");
+        assert_eq!(envelope["name"], UNKNOWN_LABEL);
     }
     let _ = process.finish();
 }
@@ -79,7 +83,8 @@ fn a1_malformed_json_gets_400_invalid_request() {
         Some(b"{not json"),
     );
     assert_eq!(malformed.status, 400);
-    assert_error_envelope(&malformed, "invalid-request");
+    let envelope = assert_error_envelope(&malformed, "invalid-request");
+    assert_eq!(envelope["name"], COMMANDS_LABEL);
     let _ = process.finish();
 }
 
@@ -91,12 +96,13 @@ fn e9_wrong_version_gets_426_version_unsupported() {
         "version": 2,
         "kind": "command",
         "id": "session-1",
-        "name": "session/start",
+        "name": SESSION_START,
         "payload": {"startup_token": "token"},
     });
     let response = json_request(port, "POST", "/v1/session/start", &wrong_version);
     assert_eq!(response.status, 426);
     let envelope = assert_error_envelope(&response, "version-unsupported");
+    assert_eq!(envelope["name"], SESSION_START);
     assert_eq!(envelope["payload"]["retryable"], false);
     let _ = process.finish();
 }
@@ -125,7 +131,7 @@ fn e2_bad_or_missing_session_token_gets_401() {
     let home = TempHome::new("http-auth");
     let (process, port, _token) = spawn_test_server(&home);
     let pass_body = serde_json::to_vec(&json!({
-        "version": 1, "kind": "command", "id": "pass-1", "name": "session/pass", "payload": {}
+        "version": 1, "kind": "command", "id": "pass-1", "name": CONNECTION_PASS, "payload": {}
     }))
     .expect("pass JSON");
     for headers in [
@@ -137,7 +143,8 @@ fn e2_bad_or_missing_session_token_gets_401() {
     ] {
         let response = request(port, "POST", "/v1/session/pass", &headers, Some(&pass_body));
         assert_eq!(response.status, 401);
-        assert_error_envelope(&response, "unauthenticated");
+        let envelope = assert_error_envelope(&response, "unauthenticated");
+        assert_eq!(envelope["name"], CONNECTION_PASS);
     }
     let response = send_command(
         port,
@@ -153,5 +160,22 @@ fn e2_bad_or_missing_session_token_gets_401() {
 
     let good = start_session(port, "").json();
     assert_eq!(good["payload"]["tag"], "unauthenticated");
+    let _ = process.finish();
+}
+
+#[test]
+fn fixed_routes_use_operation_envelope_names() {
+    let home = TempHome::new("http-fixed-names");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let card = request(port, "GET", CARD_PATH, &[], None).json();
+    assert_eq!(card["name"], ENVIRONMENT_CARD_REQUEST);
+    let started = start_session(port, &startup_token).json();
+    assert_eq!(started["name"], SESSION_START);
+    let bad_start = start_session(port, "").json();
+    assert_eq!(bad_start["name"], SESSION_START);
+    let pass = request(port, "POST", "/v1/session/pass", &[], None).json();
+    assert_eq!(pass["name"], CONNECTION_PASS);
+    let history = request(port, "GET", "/v1/threads/thread-1/history", &[], None).json();
+    assert_eq!(history["name"], HISTORY_PAGE);
     let _ = process.finish();
 }

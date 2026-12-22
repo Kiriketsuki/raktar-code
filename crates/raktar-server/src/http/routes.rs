@@ -9,8 +9,9 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
 use raktar_wire::{
-    ConnectionPass, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, PassReply, SessionStartReply,
-    SessionStartRequest, SessionToken, Timestamp, decode_http,
+    COMMANDS_LABEL, CONNECTION_PASS, ConnectionPass, ENVIRONMENT_CARD_REQUEST, Envelope,
+    EnvelopeKind, ErrorPayload, ErrorTag, PassReply, SESSION_START, SessionStartReply,
+    SessionStartRequest, SessionToken, Timestamp, UNKNOWN_LABEL, decode_http,
 };
 use serde_json::Value;
 
@@ -29,11 +30,6 @@ const SESSION_PASS_PATH: &str = "/v1/session/pass";
 const COMMANDS_PATH: &str = "/v1/commands";
 const SOCKET_PATH: &str = "/v1/socket";
 const HISTORY_PATH: &str = "/v1/threads/{thread_id}/history";
-const CARD_NAME: &str = "environment/card";
-const SESSION_START_NAME: &str = "session/start";
-const SESSION_PASS_NAME: &str = "session/pass";
-const COMMANDS_NAME: &str = "commands";
-const UNKNOWN_ROUTE_NAME: &str = "unknown";
 const UNAUTHENTICATED_SESSION: &str = "the session token is not valid";
 const UNAUTHENTICATED_STARTUP: &str = "the startup token is not valid";
 const INVALID_ENVELOPE_MESSAGE: &str = "the request envelope is not valid";
@@ -65,29 +61,39 @@ pub(super) fn router(state: HttpState) -> Router {
 
 async fn environment_card(State(state): State<HttpState>) -> Response {
     if !state.is_ready() {
-        return respond::unavailable_response(CARD_NAME);
+        return respond::unavailable_response(ENVIRONMENT_CARD_REQUEST);
     }
     let profile = match build_environment_profile(state.home_path.as_path()) {
         Ok(profile) => profile,
-        Err(_) => return state.failed("environment-card-unreadable", None, CARD_NAME),
+        Err(_) => {
+            return state.failed(
+                "environment-card-unreadable",
+                None,
+                ENVIRONMENT_CARD_REQUEST,
+            );
+        }
     };
     match serde_json::to_value(&profile) {
-        Ok(payload) => respond::reply_response(None, CARD_NAME, payload),
-        Err(_) => state.failed("environment-card-encode-failed", None, CARD_NAME),
+        Ok(payload) => respond::reply_response(None, ENVIRONMENT_CARD_REQUEST, payload),
+        Err(_) => state.failed(
+            "environment-card-encode-failed",
+            None,
+            ENVIRONMENT_CARD_REQUEST,
+        ),
     }
 }
 
 async fn session_start(State(state): State<HttpState>, headers: HeaderMap, body: Body) -> Response {
     if !state.is_ready() {
-        return respond::unavailable_response(SESSION_START_NAME);
+        return respond::unavailable_response(SESSION_START);
     }
-    let envelope = match read_envelope(&headers, body, SESSION_START_NAME).await {
+    let envelope = match read_envelope(&headers, body, SESSION_START).await {
         Ok(envelope) => envelope,
         Err(response) => return response,
     };
     let id = envelope.id.clone();
     let name = envelope.name.clone();
-    if envelope.kind != EnvelopeKind::Command || name != SESSION_START_NAME {
+    if envelope.kind != EnvelopeKind::Command || name != SESSION_START {
         return respond::invalid_request(id, &name, INVALID_ENVELOPE_MESSAGE);
     }
     let startup_token = match startup_token_from_payload(&envelope.payload) {
@@ -119,9 +125,9 @@ async fn session_start(State(state): State<HttpState>, headers: HeaderMap, body:
 
 async fn session_pass(State(state): State<HttpState>, headers: HeaderMap, body: Body) -> Response {
     if !state.is_ready() {
-        return respond::unavailable_response(SESSION_PASS_NAME);
+        return respond::unavailable_response(CONNECTION_PASS);
     }
-    let parsed = match read_optional_envelope(&headers, body, SESSION_PASS_NAME).await {
+    let parsed = match read_optional_envelope(&headers, body, CONNECTION_PASS).await {
         Ok(parsed) => parsed,
         Err(response) => return response,
     };
@@ -129,12 +135,12 @@ async fn session_pass(State(state): State<HttpState>, headers: HeaderMap, body: 
         Some(envelope) => {
             let id = envelope.id;
             let name = envelope.name;
-            if envelope.kind != EnvelopeKind::Command || name != SESSION_PASS_NAME {
+            if envelope.kind != EnvelopeKind::Command || name != CONNECTION_PASS {
                 return respond::invalid_request(id, &name, INVALID_ENVELOPE_MESSAGE);
             }
             (id, name)
         }
-        None => (None, SESSION_PASS_NAME.to_string()),
+        None => (None, CONNECTION_PASS.to_string()),
     };
     let Some(session_token) = respond::bearer_token(&headers) else {
         return respond::unauthenticated_response(id, &name, UNAUTHENTICATED_SESSION);
@@ -160,9 +166,9 @@ async fn commands_route(
     body: Body,
 ) -> Response {
     if !state.is_ready() {
-        return respond::unavailable_response(COMMANDS_NAME);
+        return respond::unavailable_response(COMMANDS_LABEL);
     }
-    let envelope = match read_envelope(&headers, body, COMMANDS_NAME).await {
+    let envelope = match read_envelope(&headers, body, COMMANDS_LABEL).await {
         Ok(envelope) => envelope,
         Err(response) => return response,
     };
@@ -249,11 +255,11 @@ async fn execute_command(
 
 async fn not_found(State(state): State<HttpState>) -> Response {
     if !state.is_ready() {
-        return respond::unavailable_response(UNKNOWN_ROUTE_NAME);
+        return respond::unavailable_response(UNKNOWN_LABEL);
     }
     respond::error_response(
         None,
-        UNKNOWN_ROUTE_NAME,
+        UNKNOWN_LABEL,
         ErrorPayload::new(ErrorTag::NotFound, "the route was not found"),
     )
 }

@@ -13,7 +13,7 @@ use raktar_server::runtime::RuntimeState;
 use raktar_server::state_home;
 use raktar_server::timestamp::{Clock, ClockError, ServerTime};
 use raktar_store::Store;
-use raktar_wire::SERVER_SETTINGS_SAVE;
+use raktar_wire::{ENVIRONMENT_CARD_REQUEST, SERVER_SETTINGS_SAVE, SESSION_START};
 use serde_json::json;
 
 const HOST: &str = "127.0.0.1";
@@ -126,7 +126,7 @@ async fn a4_card_returns_503_until_ready_then_200() {
     assert_eq!(card.header("retry-after"), Some("1"));
     let envelope = card.json();
     assert_eq!(envelope["kind"], "error");
-    assert_eq!(envelope["name"], "environment/card");
+    assert_eq!(envelope["name"], ENVIRONMENT_CARD_REQUEST);
     assert_eq!(envelope["payload"]["tag"], "unavailable");
     assert_eq!(envelope["payload"]["retryable"], true);
     let early_start = start_session(rig.port, &token_for_window(window_of(BASE_SECONDS)));
@@ -181,7 +181,7 @@ async fn e1_bad_or_expired_startup_tokens_get_401_and_keep_the_active_session() 
     assert_eq!(expired.json()["payload"]["tag"], "unauthenticated");
     let wrong = derive_startup_token("other-secret-0123456789abcdef", window).expect("wrong token");
     assert_eq!(start_session(rig.port, &wrong).status, 401);
-    let missing = envelope("command", Some("session-1"), "session/start", json!({}));
+    let missing = envelope("command", Some("session-1"), SESSION_START, json!({}));
     let missing_response = request(
         rig.port,
         "POST",

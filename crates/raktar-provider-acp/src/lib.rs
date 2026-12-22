@@ -7,6 +7,7 @@ mod capabilities;
 mod connection;
 mod error;
 mod models;
+mod read_path;
 mod session;
 mod state;
 mod timeout;
@@ -45,3 +46,5 @@ pub const SESSION_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const STOP_CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default wait for a protocol version 1 cancelled stop reason without a stop.
 pub const CANCELLED_STOP_WAIT: Duration = Duration::from_secs(3);
+/// Maximum bytes in one agent output line, without the line end (B112).
+pub const MAX_AGENT_LINE_BYTES: usize = 16 * 1024 * 1024;

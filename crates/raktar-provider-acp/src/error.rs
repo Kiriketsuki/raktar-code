@@ -20,6 +20,7 @@ pub enum AcpError {
     RejectedRequest,
     MalformedFrame,
     TransportClosed,
+    ProtocolVersion2,
     ModelNotAdvertised { model: String },
     TurnAlreadyActive,
     NoActiveTurn,
@@ -45,6 +46,7 @@ impl AcpError {
             Self::RejectedRequest => "request-rejected",
             Self::MalformedFrame => "malformed-frame",
             Self::TransportClosed => "transport-closed",
+            Self::ProtocolVersion2 => "protocol-version-2",
             Self::ModelNotAdvertised { .. } => "model-not-advertised",
             Self::TurnAlreadyActive => "turn-already-active",
             Self::NoActiveTurn => "no-active-turn",
@@ -72,6 +74,9 @@ impl AcpError {
             Self::RejectedRequest => "agent rejected the request".to_owned(),
             Self::MalformedFrame => "agent sent a malformed frame".to_owned(),
             Self::TransportClosed => "agent connection closed".to_owned(),
+            Self::ProtocolVersion2 => {
+                "agent answered initialize in the protocol version 2 form".to_owned()
+            }
             Self::ModelNotAdvertised { model } => {
                 format!("The agent does not offer model {model}. Choose another model.")
             }

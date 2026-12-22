@@ -23,6 +23,7 @@ mod limits;
 mod operations;
 mod secrets;
 mod session;
+mod snapshot_split;
 mod stream;
 mod timestamp;
 
@@ -37,7 +38,7 @@ pub use frame::{
 };
 pub use limits::{
     CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, MAX_HTTP_BODY_BYTES,
-    MAX_SOCKET_FRAME_BYTES, THREAD_REPLAY_MAX_BYTES, THREAD_REPLAY_MAX_EVENTS,
+    MAX_SOCKET_FRAME_BYTES, MIN_SNAPSHOT_PARTS, THREAD_REPLAY_MAX_BYTES, THREAD_REPLAY_MAX_EVENTS,
 };
 pub use operations::{
     ANSWER_APPROVAL_REQUEST, CHECK_REQUEST, COMMANDS_LABEL, CONNECTION_PASS, CREATE_THREAD,
@@ -52,6 +53,10 @@ pub use operations::{
 };
 pub use secrets::{ConnectionPass, SessionToken, StartupToken};
 pub use session::{PassReply, SessionStartReply, SessionStartRequest};
+pub use snapshot_split::{
+    SNAPSHOT_PART_FIELD, SNAPSHOT_SPLIT_CHUNK_BYTES, SnapshotJoin, SnapshotJoiner, SnapshotPart,
+    SnapshotSplitter, snapshot_part_from_payload,
+};
 pub use stream::{
     CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate, HistoryPageReply, Marker,
     SubscribeRequest, TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate,

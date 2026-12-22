@@ -62,6 +62,14 @@ impl Socket {
             .map_err(|_| ClientError::transport("the socket frame could not be sent"))
     }
 
+    /// Send one WebSocket ping frame.
+    pub async fn send_ping(&mut self) -> Result<(), ClientError> {
+        self.stream
+            .send(Message::Ping(Vec::new().into()))
+            .await
+            .map_err(|_| ClientError::transport("the socket ping could not be sent"))
+    }
+
     /// Read the next raw message from the socket.
     pub async fn next_message(&mut self) -> Result<SocketMessage, ClientError> {
         match self.stream.next().await {

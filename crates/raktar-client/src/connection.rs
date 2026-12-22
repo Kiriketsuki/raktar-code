@@ -15,7 +15,9 @@ use tokio::task::JoinHandle;
 use crate::error::{ClientError, ClientErrorKind};
 use crate::http::HttpClient;
 use crate::socket::{Socket, SocketMessage};
-use crate::supervisor::{ConnectionState, ConnectionUpdate, Supervisor, SupervisorEffect};
+use crate::supervisor::{
+    ConnectionState, ConnectionUpdate, KeepAliveTiming, Supervisor, SupervisorEffect,
+};
 
 const CLIENT_THREAD_NAME: &str = "raktar-client";
 const SOCKET_CLOSED_MESSAGE: &str = "the socket closed";
@@ -34,6 +36,7 @@ pub type StartupTokenSource = Box<dyn Fn() -> StartupToken + Send + Sync + 'stat
 pub struct ConnectionConfig {
     pub base_url: String,
     pub startup_token_source: StartupTokenSource,
+    pub keep_alive: KeepAliveTiming,
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -42,6 +45,7 @@ impl fmt::Debug for ConnectionConfig {
             .debug_struct("ConnectionConfig")
             .field("base_url", &self.base_url)
             .field("startup_token_source", &"<supplied>")
+            .field("keep_alive", &self.keep_alive)
             .finish()
     }
 }
@@ -87,6 +91,7 @@ impl ConnectionClient {
                     http,
                     update_tx,
                     control_rx,
+                    config.keep_alive,
                 );
                 runtime.block_on(connection.run());
             })
@@ -139,6 +144,7 @@ impl ConnectionLoop {
         http: HttpClient,
         updates: Sender<ConnectionUpdate>,
         controls: UnboundedReceiver<ClientControl>,
+        timing: KeepAliveTiming,
     ) -> Self {
         Self {
             base_url,
@@ -146,7 +152,7 @@ impl ConnectionLoop {
             http,
             updates,
             controls,
-            supervisor: Supervisor::start(),
+            supervisor: Supervisor::start_with_timing(timing),
             last_update: None,
             session: None,
             socket: None,
@@ -181,7 +187,7 @@ impl ConnectionLoop {
                 LoopEvent::Control(control) => self.on_control(control),
                 LoopEvent::AttemptFinished(result) => self.on_attempt_finished(*result),
                 LoopEvent::Frame(result) => self.on_frame(result),
-                LoopEvent::Deadline => self.on_deadline(),
+                LoopEvent::Deadline => self.on_deadline().await,
             }
         }
     }
@@ -278,23 +284,36 @@ impl ConnectionLoop {
             .on_drop(Instant::now(), error, system_random());
     }
 
-    fn on_deadline(&mut self) {
+    async fn on_deadline(&mut self) {
         let previous = self.supervisor.state();
         let (next, effect) = self
             .supervisor
             .clone()
             .on_tick(Instant::now(), system_random());
         self.supervisor = next;
+        match effect {
+            SupervisorEffect::SendPing => self.send_ping().await,
+            SupervisorEffect::StartAttempt if self.attempt.is_none() => self.start_attempt(),
+            _ => {}
+        }
         if previous == ConnectionState::Connected
             && self.supervisor.state() != ConnectionState::Connected
         {
             // The idle close shuts the socket before the next attempt.
             self.socket = None;
         }
-        if effect == SupervisorEffect::StartAttempt && self.attempt.is_none() {
-            self.start_attempt();
-        }
         self.publish();
+    }
+
+    async fn send_ping(&mut self) {
+        let result = match self.socket.as_mut() {
+            Some(socket) => socket.send_ping().await,
+            None => return,
+        };
+        if let Err(error) = result {
+            self.socket = None;
+            self.drop_socket(error);
+        }
     }
 }
 

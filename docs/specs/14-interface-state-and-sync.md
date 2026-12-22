@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Interface state and sync keeps the desktop app connected to its local environment. It holds one local connection, runs the catalog and thread subscriptions, applies snapshots and updates from a cursor, and reconnects from the last cursor. It also saves sidebar and draft state on the client device.
+Interface state and sync keeps the desktop app connected to each environment entry. It holds one connection for each entry. It runs the catalog and thread subscriptions, applies snapshots and updates from a cursor, and reconnects from the last cursor. It saves sidebar and draft state on the client device.
 
 ## Scope and out of scope
 
@@ -14,10 +14,15 @@ In scope for Slice 1:
 - Gaps, fresh snapshots and reconnect from the last cursor.
 - Saved local interface state for the sidebar and drafts.
 
+In scope for Slice 2:
+
+- Connections, routes, identity check, credential rule and saved state.
+
 Waiting after Slice 1:
 
-- Multiple routes, offline pause, version checks, shared cache, multi tab sync, client commands: this area after Slice 1.
-- Remote routes and access: `18-environments-and-access.md`. Version data: `01-environment-runtime.md` and `02-wire-protocol.md`.
+- Offline pause, version checks, shared cache, multi tab sync and client commands: this area after Slice 2.
+- HTTPS routes, SSH routes, tunnels, hosted relay and device approval: `18-environments-and-access.md`.
+- Environment list, exposure and invitations: `18-environments-and-access.md`. Version data: `01-environment-runtime.md` and `02-wire-protocol.md`.
 - Other subscriptions: settings and providers (`05-provider-engine.md`, `15-settings-and-preferences.md`). Clones (`07-projects-workspaces.md`). Repository and worktrees (`19-git-and-checkpoints.md`). Terminals and previews (`17-terminals-and-previews.md`). Pull requests (`20-pull-requests-and-issues.md`). Workflows and attention queues (`23-scheduling-and-workflows.md`). Resource data (`25-observability-and-policy.md`).
 - Other local interface state: this area and feature areas. Windows and navigation: `08-desktop-shell-and-frame.md`. Search history: `09-sidebar-and-threads.md`. Parked prompt and composer extras: `10-thread-creation-and-composer.md`. Settings and themes: `15-settings-and-preferences.md`. Work panel: `16-work-panel-and-files.md`. Terminals and previews: `17-terminals-and-previews.md`. Closed views and popouts: this area after Slice 1.
 
@@ -35,9 +40,9 @@ Out of scope for this area:
 ## Actors
 
 - Person. User who sees connection state, sidebar and drafts.
-- Desktop app. Client that holds the local connection, streams, cursors and saved state.
+- Desktop app. Client that holds the local connection and each remote connection, streams and cursors.
 - Desktop shell. Native layer that starts the local server and holds app data.
-- Server. Local process that sends snapshots, updates and markers. Wire rules belong to area 02.
+- Server. Process for one environment with snapshots, updates and its card. Wire rules belong to area 02.
 
 ## Terms
 
@@ -50,21 +55,25 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - Connection banner. Composer notice of a missing connection with retry.
 - Saved sidebar state. Local state that restores the sidebar.
 - Saved draft. Local state that restores a draft.
+- Stored route. Stored address.
+- Route class. Loopback, local network or tailnet.
+- Reported address. Server address.
+- Token entry. Saved session token.
 
 ## Behaviour
 
 Connection:
 
-- B1. The app opens one local connection at start and keeps it for the run.
-- B2. The app shows Connecting, Connected, Reconnecting or Failed. It shows the failure reason.
+- B1. The app opens one local connection at start and keeps it for the run. B31 replaces this rule in Slice 2.
+- B2. The app shows Connecting, Connected, Reconnecting or Failed. It shows the failure reason. B32 replaces this rule in Slice 2.
 - B3. The app closes a connection with no frame for 15 seconds and reconnects.
 - B4. A first failure waits 1 to 2 seconds, doubling to five minutes. A live drop retries in 125 to 250 milliseconds. A failure after a live drop waits 2 to 4 seconds.
 - B5. A connection up for 30 seconds or a manual retry resets the delay.
 - B6. A blocking failure puts the connection in Failed with its reason. The app starts no backoff retry.
 - B7. The person can retry from the connection banner while the connection reconnects or fails.
-- B8. While the connection is not ready, both views stay on screen.
-- B9. The composer shows the banner after two seconds without a ready connection. A failure shows it at once.
-- B10. An active thread row shows the connection status instead of work status.
+- B8. While the connection is not ready, both views stay on screen. B46 replaces this rule in Slice 2.
+- B9. The composer shows the banner after two seconds without a ready connection. A failure shows it at once. B47 replaces this rule in Slice 2.
+- B10. An active thread row shows the connection status instead of work status. B48 replaces this rule in Slice 2.
 
 Catalog stream:
 
@@ -95,6 +104,33 @@ Saved local interface state:
 - B29. The app removes a saved draft on send or clear. After a send it links the draft to the new thread until the server thread shows the message or a run. It then removes the record and moves remaining text.
 - B30. The app does not keep a draft with no text and no stored choice.
 
+### Slice 2: Remote connections
+
+- B31. The app opens a connection for each enabled entry at start and closes on switch off, removal or quit. Each entry has one connection and a route change restarts it. One failure changes no other.
+- B32. A connection state is not connected, connecting, connected, reconnecting or failed. The app shows the reason for reconnecting and failed. Off entries are not connected. A blocking failure ends retry.
+- B33. A blocking failure stops retry unless another route failed temporarily. Causes include an ended or revoked session, missing scope, wrong environment and bad token entry. Fix with new entry or invitation. Failed shows the reason and retry repeats it.
+- B34. A temporary failure shows reconnecting with the reason and retries with backoff. Network, timeout, transport, no answer and server authorization errors are temporary. Silent machines are temporary. Other routes still try.
+- B35. Route classes are loopback, local network and tailnet. Stored routes keep saved order. Learned routes go after faster classes. New routes go first among their class. A reorder forgets the last connected route.
+- B36. The app checks all routes with a 2.5 second card read. Checks share a 500 millisecond head start, and a preferred route keeps one. It connects one route at a time with same kind checks racing. A failed route passes to the next. Silent routes try later and rotate.
+- B37. The app remembers the last connected route and tries it first at the next start unless it cooled down. A better route that fails to connect cools down five minutes. A route that drops within 30 seconds or fails as switch target also cools down five minutes.
+- B38. On a later route, the app looks for a better route every minute. It also looks on network change, wake, a better address or remembered route. A better route must answer and pass the check. The app reconnects over it. A silent better route is checked every 120 seconds up to 30 minutes. A transport failure checks the current address every five seconds and switches if silent.
+- B39. The app learns reported addresses from a non local connected environment. Snapshot and discovery updates apply. Empty lists clear learned routes, omitted lists keep them. It skips loopback, saved addresses and blocked routes. A silent current address asks for addresses once. Other addresses become learned routes borrowing the active credential. It drops when unreported or its source goes.
+- B40. Before a route carries a credential, the app compares its public card identity with the entry. It checks before redeeming an invitation code. No credential leaves before this check. A mismatch skips the route. With no match the connection fails configuration and the person adds the entry again. A mismatched first server update also fails, with no row or cache.
+- B41. The owning route, HTTPS and tailnet plain HTTP may carry the token. Another route may carry it only if the token came over plain HTTP on a local network or public address. A token from HTTPS, loopback or the tailnet goes over no other plain HTTP route outside the tailnet. The app skips blocked routes.
+- B42. A remote connection keeps B3 to B6. Each route gets 15 seconds of setup and 75 seconds after synchronization. Network change ends a retry wait without resetting the delay. An app return resets it.
+- B43. The app renews a key bound token 60 seconds before expiry. It renews once on an authentication refusal, unless the host revoked the session or rejected the proof. A temporary failure keeps the old token and retries every five seconds near expiry, then every minute after expiry while the socket stays open. A blocked credential or ended renewal period fails it with that reason. The person starts a new session. Only key bound tokens renew.
+
+### Slice 2: Saved environment entries
+
+- B44. The app saves the entry and token entries in Slice 2 Data. The label follows the live server name. The shell encrypts the catalog with system secure storage. The possession key stays in the device key store. Without secure storage the app reads and writes no catalog. A token never appears in a view, reply, error or log. A missing or bad catalog starts empty and keeps a copy.
+- B45. Removing an entry closes its connection and deletes its record, routes, profiles, credentials, cache and drafts. Removing one route deletes its profile, credential and borrowing learned routes. The last route removes it.
+
+### Slice 2: Environment interface state
+
+- B46. Each environment owns its views, session, streams, cursors and cache. Thread views use environment and thread id. Sidebar keys use environment id. Saved drafts belong to one environment. Stale cursors and foreign updates change no other environment. An away environment keeps held views and drafts on screen.
+- B47. An unready environment shows a composer banner naming it and reconnecting or offline. It shows the reason and retry. It waits two seconds while connecting or reconnecting and appears at once for failure or off. A remote environment shows a disconnect action after 20 seconds. Send is blocked.
+- B48. A working thread in an away environment shows connection status instead of work status. Working means an active run or background work. The row shows Connecting, Reconnecting or Offline. A pending approval mark stays first. Other rows keep work status, time or unread label.
+
 ## States and transitions
 
 Connection states:
@@ -112,6 +148,12 @@ Connection transitions:
 - Reconnecting to Connected on success. Streams resume from cursors.
 - Connecting or Reconnecting to Failed on blocking failure. No backoff retry.
 - Failed to Connecting on retry. Delay resets.
+
+Remote connection states and transitions:
+
+- Not connected. Entry off. Other states and transitions follow Connection states and transitions.
+- Not connected to Connecting on start or switch on.
+- Any state to Not connected on switch off, removal or quit.
 
 Catalog view states:
 
@@ -197,6 +239,31 @@ Storage rules:
 - Both sets stay on the client device only.
 - Writes use the delays above and flush on unload. Saved state loads at start before the sidebar and drafts show.
 
+### Slice 2: Saved environment entry
+
+- Environment id. Text, required, visible.
+- Label. Text, required, visible.
+- Enabled. Boolean, required, visible.
+- Pinned. Boolean, optional, visible.
+- Order. Number, required, visible.
+- Routes. Ordered ids, required, visible.
+- Last route. Text, optional, not shown.
+- Token entries. Map, optional, not shown.
+
+### Slice 2: Stored route
+
+- Route id. Text, required, not shown.
+- Kind. Loopback, local network or tailnet. Required, visible.
+- Address. Text, required, visible.
+- Credential id. Optional text, not shown.
+
+### Slice 2: Token entry
+
+- Credential id. Text, required, not shown.
+- Token. Text, required, secret, not shown.
+- Key bound. Boolean, required, not shown.
+- Expires at. Optional timestamp, not shown.
+
 ## Messages and protocols
 
 This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) and adds no wire messages. Area 02 names wire fields, error tags and server rules.
@@ -205,6 +272,12 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - Thread update channel subscription. App to server. Content: thread id and optional last cursor. Reply: stream of snapshot, ordered updates, text deltas, unknown event markers and marker. Fields belong to area 02.
 - Saved state read and write. App to client storage. Content: saved sidebar state or one draft. Reply: stored value or nothing. Fields belong to this area.
 - No outside tool protocol.
+
+### Slice 2: Remote connection calls
+
+- Environment card read. App to server, HTTP. Reply: card of area 01.
+- Session start and renewal. App to server, HTTP. Fields of area 02. The app stores or replaces the token.
+- Live configuration. Server to app, subscription of area 02. Carries identity, label and reported addresses.
 
 ## Errors and edge cases
 
@@ -221,6 +294,14 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E11. Saved local state is missing, unreadable or corrupt. The app starts from defaults with no drafts.
 - E12. A save write fails. The change stays in memory. The saved copy can be older next start.
 - E13. The device reports offline. The local connection does not pause in Slice 1. Offline pause waits for later.
+- E14. A route fails and another answers. The connection uses the answer.
+- E15. Every route fails temporarily. Reconnecting shows the reason and retries.
+- E16. A route answers with another identity. The app skips it with no credential. Failed shows configuration.
+- E17. A session ends, the host revokes it or renewal ends. Renewal stops and Failed shows the reason.
+- E18. A credential lacks a scope. Failed shows the reason.
+- E19. A token from HTTPS, loopback or tailnet meets a plain local network report. The app refuses it. Empty reports clear learned routes.
+- E20. A bad catalog starts empty with a copy. Entry removal closes its connection and deletes records, cache and drafts.
+- E21. An away environment keeps open views and drafts. The banner names it and the row shows status.
 
 ## Acceptance criteria
 
@@ -241,6 +322,15 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A15. (E8) End the catalog stream early. Check kept rows and growing delay.
 - A16. (E10) Open an absent thread. Check return home.
 - A17. (E13) Report offline. Check local connection does not pause.
+- A18. (B31, B45, E20) Switch, remove, change routes and quit. Check open, close and deletion.
+- A19. (B32, B33, B34, E15, E17, E18) Fail temporarily and block. Check states, reasons, backoff and retry stop.
+- A20. (B35, B36, B37) Use all route classes. Check order, checks, rotation, memory and cooldown.
+- A21. (B38, E14) Make a better route answer. Check switch and silent backoff.
+- A22. (B39, E19) Report addresses. Check learned routes, empty reports and source removal.
+- A23. (B40, E16) Answer with another identity. Check no credential, skip and failure.
+- A24. (B41, E19) Try token sources on route classes. Check allowed and refused routes.
+- A25. (B42, B43, B44, E15, E17, E20) Slow setup, drop, renew and save. Check limits, delays, reset, renewal, encryption and copy.
+- A26. (B46, B47, B48, E21) Use two environments, put one away. Check views, cursors, sidebar, drafts, banner and rows.
 
 ## Open questions
 

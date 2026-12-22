@@ -1,0 +1,341 @@
+//! Client connection handle with its own Tokio runtime on one thread.
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use raktar_wire::{SessionToken, StartupToken};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::task::JoinHandle;
+
+use crate::error::ClientError;
+use crate::http::HttpClient;
+use crate::socket::{Socket, SocketMessage};
+use crate::supervisor::{ConnectionState, ConnectionUpdate, Supervisor, SupervisorEffect};
+
+const CLIENT_THREAD_NAME: &str = "raktar-client";
+const SOCKET_CLOSED_MESSAGE: &str = "the socket closed";
+const ATTEMPT_STOPPED_MESSAGE: &str = "the connection attempt stopped";
+const THREAD_STOPPED_MESSAGE: &str = "the client thread stopped";
+
+/// Values needed to open the local connection.
+#[derive(Debug, Clone)]
+pub struct ConnectionConfig {
+    pub base_url: String,
+    pub startup_token: StartupToken,
+}
+
+/// Handle that controls the background client connection.
+pub struct ConnectionClient {
+    controls: UnboundedSender<ClientControl>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+enum ClientControl {
+    Retry,
+    Shutdown,
+}
+
+type AttemptResult = Result<ReadyConnection, ClientError>;
+
+struct ReadyConnection {
+    socket: Socket,
+    session: SessionToken,
+}
+
+impl ConnectionClient {
+    /// Start the client connection on one background thread.
+    pub fn start(
+        config: ConnectionConfig,
+    ) -> Result<(Self, Receiver<ConnectionUpdate>), ClientError> {
+        let http = HttpClient::new(&config.base_url)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| ClientError::runtime("could not start the client runtime"))?;
+        let (control_tx, control_rx) = unbounded_channel();
+        let (update_tx, update_rx) = std::sync::mpsc::channel();
+        let join = std::thread::Builder::new()
+            .name(CLIENT_THREAD_NAME.to_string())
+            .spawn(move || {
+                let connection = ConnectionLoop::new(config, http, update_tx, control_rx);
+                runtime.block_on(connection.run());
+            })
+            .map_err(|_| ClientError::runtime("could not start the client thread"))?;
+        Ok((
+            Self {
+                controls: control_tx,
+                join: Some(join),
+            },
+            update_rx,
+        ))
+    }
+
+    /// Ask the connection to retry now. Delay resets.
+    pub fn retry(&self) -> Result<(), ClientError> {
+        self.controls
+            .send(ClientControl::Retry)
+            .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
+    }
+
+    /// Stop the background thread and wait for it to exit.
+    pub fn shutdown(mut self) -> Result<(), ClientError> {
+        let sent = self.controls.send(ClientControl::Shutdown);
+        if let Some(join) = self.join.take() {
+            join.join()
+                .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))?;
+        }
+        sent.map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
+    }
+}
+
+struct ConnectionLoop {
+    config: ConnectionConfig,
+    http: HttpClient,
+    updates: Sender<ConnectionUpdate>,
+    controls: UnboundedReceiver<ClientControl>,
+    supervisor: Supervisor,
+    last_update: Option<ConnectionUpdate>,
+    session: Option<SessionToken>,
+    socket: Option<Socket>,
+    attempt: Option<JoinHandle<AttemptResult>>,
+    alive: bool,
+}
+
+impl ConnectionLoop {
+    fn new(
+        config: ConnectionConfig,
+        http: HttpClient,
+        updates: Sender<ConnectionUpdate>,
+        controls: UnboundedReceiver<ClientControl>,
+    ) -> Self {
+        Self {
+            config,
+            http,
+            updates,
+            controls,
+            supervisor: Supervisor::start(),
+            last_update: None,
+            session: None,
+            socket: None,
+            attempt: None,
+            alive: true,
+        }
+    }
+
+    async fn run(mut self) {
+        self.publish();
+        if self.alive {
+            self.attempt = Some(spawn_attempt(&self.http, &self.config, None));
+        }
+        while self.alive {
+            let deadline = self
+                .supervisor
+                .next_deadline()
+                .map(tokio::time::Instant::from_std);
+            let event = next_event(
+                &mut self.attempt,
+                &mut self.socket,
+                &mut self.controls,
+                deadline,
+            )
+            .await;
+            match event {
+                LoopEvent::Control(control) => self.on_control(control),
+                LoopEvent::AttemptFinished(result) => self.on_attempt_finished(*result),
+                LoopEvent::Frame(result) => self.on_frame(result),
+                LoopEvent::Deadline => self.on_deadline(),
+            }
+        }
+    }
+
+    fn publish(&mut self) {
+        let update = self.supervisor.update();
+        if self.last_update.as_ref() == Some(&update) {
+            return;
+        }
+        if self.updates.send(update.clone()).is_err() {
+            self.alive = false;
+            return;
+        }
+        self.last_update = Some(update);
+    }
+
+    fn on_control(&mut self, control: Option<ClientControl>) {
+        match control {
+            Some(ClientControl::Retry) => self.on_retry(),
+            Some(ClientControl::Shutdown) | None => self.alive = false,
+        }
+    }
+
+    fn on_retry(&mut self) {
+        let previous = self.supervisor.state();
+        let (next, effect) = self.supervisor.clone().on_manual_retry(Instant::now());
+        if effect != SupervisorEffect::StartAttempt {
+            return;
+        }
+        if let Some(handle) = self.attempt.take() {
+            handle.abort();
+        }
+        self.socket = None;
+        if previous == ConnectionState::Failed {
+            self.session = None;
+        }
+        self.supervisor = next;
+        self.start_attempt();
+        self.publish();
+    }
+
+    fn start_attempt(&mut self) {
+        self.attempt = Some(spawn_attempt(
+            &self.http,
+            &self.config,
+            self.session.clone(),
+        ));
+    }
+
+    fn on_attempt_finished(&mut self, result: Result<AttemptResult, tokio::task::JoinError>) {
+        self.attempt = None;
+        match result {
+            Ok(Ok(ready)) => {
+                self.session = Some(ready.session);
+                self.socket = Some(ready.socket);
+                self.supervisor = self.supervisor.clone().on_connected(Instant::now());
+            }
+            Ok(Err(error)) => self.fail_attempt(error),
+            Err(_) => self.fail_attempt(ClientError::runtime(ATTEMPT_STOPPED_MESSAGE)),
+        }
+        self.publish();
+    }
+
+    fn fail_attempt(&mut self, error: ClientError) {
+        let (next, _) =
+            self.supervisor
+                .clone()
+                .on_attempt_failed(Instant::now(), error, system_random());
+        self.supervisor = next;
+    }
+
+    fn on_frame(&mut self, result: Result<SocketMessage, ClientError>) {
+        match result {
+            Ok(SocketMessage::Envelope(_)) | Ok(SocketMessage::Ping) | Ok(SocketMessage::Pong) => {
+                self.supervisor = self.supervisor.clone().on_frame(Instant::now());
+            }
+            Ok(SocketMessage::Close) => {
+                self.socket = None;
+                self.drop_socket(ClientError::transport(SOCKET_CLOSED_MESSAGE));
+            }
+            Err(error) => {
+                self.socket = None;
+                self.drop_socket(error);
+            }
+        }
+        self.publish();
+    }
+
+    fn drop_socket(&mut self, error: ClientError) {
+        self.supervisor = self
+            .supervisor
+            .clone()
+            .on_drop(Instant::now(), error, system_random());
+    }
+
+    fn on_deadline(&mut self) {
+        let previous = self.supervisor.state();
+        let (next, effect) = self
+            .supervisor
+            .clone()
+            .on_tick(Instant::now(), system_random());
+        self.supervisor = next;
+        if previous == ConnectionState::Connected
+            && self.supervisor.state() != ConnectionState::Connected
+        {
+            // The idle close shuts the socket before the next attempt.
+            self.socket = None;
+        }
+        if effect == SupervisorEffect::StartAttempt && self.attempt.is_none() {
+            self.start_attempt();
+        }
+        self.publish();
+    }
+}
+
+enum LoopEvent {
+    Control(Option<ClientControl>),
+    AttemptFinished(Box<Result<AttemptResult, tokio::task::JoinError>>),
+    Frame(Result<SocketMessage, ClientError>),
+    Deadline,
+}
+
+async fn next_event(
+    attempt: &mut Option<JoinHandle<AttemptResult>>,
+    socket: &mut Option<Socket>,
+    controls: &mut UnboundedReceiver<ClientControl>,
+    deadline: Option<tokio::time::Instant>,
+) -> LoopEvent {
+    let attempt_future = async {
+        match attempt.as_mut() {
+            Some(handle) => LoopEvent::AttemptFinished(Box::new(handle.await)),
+            None => std::future::pending().await,
+        }
+    };
+    let frame_future = async {
+        match socket.as_mut() {
+            Some(socket) => LoopEvent::Frame(socket.next_message().await),
+            None => std::future::pending().await,
+        }
+    };
+    let deadline_future = async {
+        match deadline {
+            Some(at) => {
+                tokio::time::sleep_until(at).await;
+                LoopEvent::Deadline
+            }
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        event = attempt_future => event,
+        event = frame_future => event,
+        event = deadline_future => event,
+        control = controls.recv() => LoopEvent::Control(control),
+    }
+}
+
+fn spawn_attempt(
+    http: &HttpClient,
+    config: &ConnectionConfig,
+    session: Option<SessionToken>,
+) -> JoinHandle<AttemptResult> {
+    tokio::spawn(attempt_connection(http.clone(), config.clone(), session))
+}
+
+async fn attempt_connection(
+    http: HttpClient,
+    config: ConnectionConfig,
+    session: Option<SessionToken>,
+) -> AttemptResult {
+    let session = match session {
+        Some(token) => token,
+        None => {
+            http.start_session(&config.startup_token)
+                .await?
+                .session_token
+        }
+    };
+    let pass = http.request_pass(&session).await?.pass;
+    let socket = Socket::open(&config.base_url, &pass).await?;
+    Ok(ReadyConnection { socket, session })
+}
+
+fn system_random() -> u64 {
+    let mut hasher = RandomState::new().build_hasher();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.subsec_nanos())
+        .unwrap_or(0);
+    hasher.write_u64(u64::from(nanos));
+    hasher.write_u64(u64::from(std::process::id()));
+    hasher.finish()
+}

@@ -1,0 +1,228 @@
+//! HTTP calls of the wire protocol under `/v1/`.
+
+use std::net::IpAddr;
+
+use raktar_wire::{
+    Envelope, EnvelopeKind, ErrorPayload, MAX_HTTP_BODY_BYTES, PassReply, SessionStartReply,
+    SessionStartRequest, SessionToken, StartupToken, decode_http, encode_http,
+};
+use reqwest::Url;
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use crate::error::ClientError;
+
+const CARD_PATH: &str = "/v1/environment/card";
+const SESSION_START_PATH: &str = "/v1/session/start";
+const SESSION_PASS_PATH: &str = "/v1/session/pass";
+const COMMANDS_PATH: &str = "/v1/commands";
+const CARD_NAME: &str = "environment/card";
+const SESSION_START_NAME: &str = "session/start";
+const SESSION_PASS_NAME: &str = "session/pass";
+const SESSION_START_ID: &str = "session-start";
+const SESSION_PASS_ID: &str = "session-pass";
+const CONTENT_TYPE_JSON: &str = "application/json";
+const BEARER_PREFIX: &str = "Bearer ";
+const ALLOWED_SCHEME: &str = "http";
+const LOCALHOST_NAME: &str = "localhost";
+const HTTP_OK: u16 = 200;
+
+/// HTTP calls of the wire protocol.
+#[derive(Clone)]
+pub struct HttpClient {
+    client: reqwest::Client,
+    base: Url,
+}
+
+impl HttpClient {
+    pub fn new(base_url: &str) -> Result<Self, ClientError> {
+        let base = parse_base_url(base_url)?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .http1_only()
+            .build()
+            .map_err(|_| ClientError::runtime("the HTTP client could not be created"))?;
+        Ok(Self { client, base })
+    }
+
+    pub async fn environment_card(&self) -> Result<Value, ClientError> {
+        let response = self
+            .client
+            .get(self.url(CARD_PATH)?)
+            .send()
+            .await
+            .map_err(map_reqwest)?;
+        let written = read_response(response).await?;
+        Ok(decode_response(written, None, CARD_NAME)?.payload)
+    }
+
+    pub async fn start_session(
+        &self,
+        startup_token: &StartupToken,
+    ) -> Result<SessionStartReply, ClientError> {
+        let payload = serde_json::to_value(SessionStartRequest {
+            startup_token: startup_token.clone(),
+        })
+        .map_err(|_| ClientError::protocol("the request envelope could not be encoded"))?;
+        let reply = self
+            .call(
+                SESSION_START_PATH,
+                SESSION_START_ID,
+                SESSION_START_NAME,
+                payload,
+                None,
+            )
+            .await?;
+        parse_payload(reply)
+    }
+
+    pub async fn request_pass(
+        &self,
+        session_token: &SessionToken,
+    ) -> Result<PassReply, ClientError> {
+        let reply = self
+            .call(
+                SESSION_PASS_PATH,
+                SESSION_PASS_ID,
+                SESSION_PASS_NAME,
+                Value::Object(Map::new()),
+                Some(session_token),
+            )
+            .await?;
+        parse_payload(reply)
+    }
+
+    pub async fn send_command(
+        &self,
+        session_token: &SessionToken,
+        command_id: &str,
+        name: &str,
+        payload: Value,
+    ) -> Result<Value, ClientError> {
+        if command_id.is_empty() || name.is_empty() || !payload.is_object() {
+            return Err(ClientError::input(
+                "the command id, name and payload must be valid",
+            ));
+        }
+        self.call(
+            COMMANDS_PATH,
+            command_id,
+            name,
+            payload,
+            Some(session_token),
+        )
+        .await
+    }
+
+    async fn call(
+        &self,
+        path: &str,
+        id: &str,
+        name: &str,
+        payload: Value,
+        bearer: Option<&SessionToken>,
+    ) -> Result<Value, ClientError> {
+        let envelope = Envelope::new(EnvelopeKind::Command, Some(id.to_string()), name, payload)?;
+        let body = encode_http(&envelope)?;
+        let mut request = self
+            .client
+            .post(self.url(path)?)
+            .header(CONTENT_TYPE, CONTENT_TYPE_JSON)
+            .body(body);
+        if let Some(token) = bearer {
+            request = request.header(AUTHORIZATION, bearer_header(token)?);
+        }
+        let response = request.send().await.map_err(map_reqwest)?;
+        let written = read_response(response).await?;
+        Ok(decode_response(written, Some(id), name)?.payload)
+    }
+
+    fn url(&self, path: &str) -> Result<Url, ClientError> {
+        self.base
+            .join(path)
+            .map_err(|_| ClientError::input("the base URL is not valid"))
+    }
+}
+
+pub(crate) fn parse_base_url(base_url: &str) -> Result<Url, ClientError> {
+    let invalid = || ClientError::input("the base URL must be an HTTP loopback URL");
+    let url = Url::parse(base_url).map_err(|_| invalid())?;
+    if url.scheme() != ALLOWED_SCHEME || !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid());
+    }
+    let host = url.host_str().ok_or_else(invalid)?;
+    let loopback = host.eq_ignore_ascii_case(LOCALHOST_NAME)
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    if !loopback {
+        return Err(invalid());
+    }
+    Ok(url)
+}
+
+fn bearer_header(token: &SessionToken) -> Result<HeaderValue, ClientError> {
+    let text = format!("{BEARER_PREFIX}{}", token.expose());
+    HeaderValue::from_bytes(text.as_bytes())
+        .map_err(|_| ClientError::input("the session token is not valid in an HTTP header"))
+}
+
+async fn read_response(response: reqwest::Response) -> Result<(u16, Vec<u8>), ClientError> {
+    let status = response.status().as_u16();
+    let declared = response.content_length();
+    if declared
+        .is_some_and(|length| usize::try_from(length).unwrap_or(usize::MAX) > MAX_HTTP_BODY_BYTES)
+    {
+        return Err(ClientError::protocol("the response body is too large"));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| ClientError::transport("the response body could not be read"))?;
+    if bytes.len() > MAX_HTTP_BODY_BYTES {
+        return Err(ClientError::protocol("the response body is too large"));
+    }
+    Ok((status, bytes.to_vec()))
+}
+
+fn decode_response(
+    written: (u16, Vec<u8>),
+    expected_id: Option<&str>,
+    expected_name: &str,
+) -> Result<Envelope, ClientError> {
+    let (status, bytes) = written;
+    let envelope = decode_http(&bytes)?;
+    if envelope.kind == EnvelopeKind::Error {
+        let payload: ErrorPayload = serde_json::from_value(envelope.payload)
+            .map_err(|_| ClientError::protocol("the server error envelope is not valid"))?;
+        return Err(ClientError::server(payload));
+    }
+    if envelope.kind != EnvelopeKind::Reply
+        || status != HTTP_OK
+        || envelope.name != expected_name
+        || envelope.id.as_deref() != expected_id
+    {
+        return Err(ClientError::protocol(
+            "the server reply does not match the request",
+        ));
+    }
+    Ok(envelope)
+}
+
+fn parse_payload<T: DeserializeOwned>(payload: Value) -> Result<T, ClientError> {
+    serde_json::from_value(payload)
+        .map_err(|_| ClientError::protocol("the server reply payload is not valid"))
+}
+
+fn map_reqwest(error: reqwest::Error) -> ClientError {
+    if error.is_timeout() {
+        ClientError::transport("the request timed out")
+    } else if error.is_connect() {
+        ClientError::transport("could not connect to the server")
+    } else {
+        ClientError::transport("the request could not be completed")
+    }
+}

@@ -1,0 +1,28 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )
+)]
+
+//! Client side of the Raktar Code wire protocol.
+
+mod connection;
+mod error;
+mod http;
+mod socket;
+mod supervisor;
+
+pub use connection::{ConnectionClient, ConnectionConfig};
+pub use error::{ClientError, ClientErrorKind};
+pub use http::HttpClient;
+pub use socket::{Socket, SocketMessage};
+pub use supervisor::{
+    AFTER_LIVE_DROP_MAX, AFTER_LIVE_DROP_MIN, ConnectionState, ConnectionUpdate, FIRST_FAILURE_MAX,
+    FIRST_FAILURE_MIN, IDLE_CLOSE, LIVE_DROP_MAX, LIVE_DROP_MIN, MAX_RETRY_DELAY,
+    STABLE_CONNECTION, Supervisor, SupervisorEffect,
+};

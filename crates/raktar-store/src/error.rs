@@ -25,6 +25,9 @@ impl ErrorKind {
         }
     }
 }
+pub(crate) fn corrupt(message: &'static str) -> StoreError {
+    StoreError::new(ErrorKind::CorruptRow, message)
+}
 /// Error value returned by every fallible store operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreError {

@@ -1,7 +1,7 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{AuthMethod, AuthMethodAgent};
@@ -106,6 +106,58 @@ fn open_session_returns_native_id_and_models() {
     assert_eq!(request.cwd, folder);
     assert!(request.mcp_servers.is_empty());
     assert!(request.additional_directories.is_empty());
+}
+
+#[test]
+fn b15_wait_for_model_update_sees_an_update_before_subscription() {
+    let script = ScriptOptions {
+        post_new_session_config: flat_model_options(
+            "model-b",
+            &[("model-a", "Alpha"), ("model-b", "Beta")],
+        ),
+        ..ScriptOptions::default()
+    };
+    let folder = scripted_folder();
+    let ((models, elapsed), _log) = run_scripted_scenario(script, AcpOptions::default(), {
+        let folder = folder.clone();
+        async move |connection| {
+            let mut connection = connection.expect("connection");
+            let _initialize = connection.initialize().await.expect("initialize");
+            let session = connection
+                .open_session(&folder)
+                .await
+                .expect("open session");
+            assert_eq!(session.models.models.len(), 0);
+            for _ in 0..10 {
+                yield_to_agent().await;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            let started = Instant::now();
+            let models = connection
+                .wait_for_model_update(0, Duration::from_millis(500))
+                .await;
+            let elapsed = started.elapsed();
+            connection.close().expect("close");
+            (models, elapsed)
+        }
+    });
+    assert!(elapsed < Duration::from_millis(250));
+    assert_eq!(models.models.len(), 2);
+    assert_eq!(models.current.as_deref(), Some("model-b"));
+}
+
+async fn yield_to_agent() {
+    let mut yielded = false;
+    futures::future::poll_fn(move |cx| {
+        if yielded {
+            std::task::Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await;
 }
 
 #[test]

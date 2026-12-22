@@ -2,9 +2,12 @@ mod common;
 mod ready_check_support;
 
 use std::fs;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, PROVIDER_RECORD_SAVED_EVENT};
+use raktar_core::{
+    LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE,
+    PROVIDER_RECORD_KIND, PROVIDER_RECORD_SAVED_EVENT, decode_stored_provider_record,
+};
 use raktar_messages::{LocalAgentEnvironmentVariable, ProviderStatus, SignInStatus, to_text};
 use raktar_server::command_task::CommandSystem;
 use raktar_server::identity::load_or_create_environment_identity;
@@ -16,6 +19,9 @@ use raktar_server::state_home;
 use raktar_store::Store;
 use ready_check_support::*;
 
+const PROVIDER_RECORD_SELECT: &str =
+    "SELECT record_text FROM read_models WHERE kind = ?1 AND \"key\" = ?2";
+
 #[test]
 fn a12_b32_default_check_limits_match_the_spec() {
     assert_eq!(PROVIDER_CHECK_TIMEOUT, Duration::from_secs(60));
@@ -23,6 +29,44 @@ fn a12_b32_default_check_limits_match_the_spec() {
     assert_eq!(PERIODIC_CHECK_INTERVAL, Duration::from_secs(300));
     assert_eq!(PERIODIC_FAILURE_RETRY_INTERVAL, Duration::from_secs(30));
     assert_eq!(SESSION_DELETE_LIMIT, Duration::from_secs(5));
+}
+
+#[test]
+fn b31_e8_production_start_runs_initial_check_on_fresh_home() {
+    let home = common::TempHome::new("ready-startup-fresh");
+    let port = common::free_loopback_port("127.0.0.1");
+    let process = common::spawn_ready(&home.path, "127.0.0.1", port);
+    let connection =
+        rusqlite::Connection::open(state_home::database_path(&home.path)).expect("raw db");
+    connection
+        .busy_timeout(Duration::from_secs(10))
+        .expect("busy timeout");
+    let deadline = Instant::now() + WAIT;
+    let record = loop {
+        let row = connection.query_row(
+            PROVIDER_RECORD_SELECT,
+            rusqlite::params![PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID],
+            |row| row.get::<_, String>(0),
+        );
+        if let Ok(text) = row
+            && let Ok(record) = decode_stored_provider_record(&text)
+            && record.status == ProviderStatus::Warning
+            && !record.found
+            && record.message.as_deref() == Some(PROVIDER_NOT_CONFIGURED_MESSAGE)
+        {
+            break record;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "provider record was not published at start"
+        );
+        std::thread::sleep(POLL);
+    };
+    drop(connection);
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(record.models.len(), 1);
+    assert_eq!(record.models[0].id, "default");
+    process.finish();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

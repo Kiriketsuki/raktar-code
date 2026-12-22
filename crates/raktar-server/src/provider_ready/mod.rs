@@ -18,7 +18,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
 use uuid::Uuid;
 
-use crate::command_task::CommandHandle;
+use crate::command_task::{CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
 use crate::store_task::StoreHandle;
 use crate::timestamp::ServerTime;
@@ -145,14 +145,18 @@ impl ReadyCheckSystem {
 
     pub async fn shutdown(mut self) {
         if let Some(sender) = self.shutdown.take() {
+            // The task may have already stopped before this shutdown.
             let _ = sender.send(());
         }
         if let Some(join) = self.join.take() {
+            // A slow task is detached after the wait limit.
             let _ = tokio::time::timeout(SHUTDOWN_WAIT, join).await;
         }
         if let Some(tasks) = self.host_tasks.take() {
             drop(tasks.links);
+            // The host task may finish after the wait limit.
             let _ = tokio::time::timeout(SHUTDOWN_WAIT, tasks.router_join).await;
+            // The host task may finish after the wait limit.
             let _ = tokio::time::timeout(SHUTDOWN_WAIT, tasks.host_join).await;
         }
     }
@@ -213,11 +217,7 @@ async fn run_ready_task(
     let mut state = ReadyState::new(config.clone(), status, store.settings_file_rejected());
     let mut live = commands.subscribe();
     let mut live_open = true;
-    let run_initial = config.always_run_initial_check || has_stored_provider_rows(&store).await;
-    if run_initial {
-        load_start_record(&mut state, &commands, &store).await;
-        let _ = perform_check(&mut state, &commands, &store, &links, CheckKind::Fresh).await;
-    }
+    run_initial_check(&mut state, &commands, &store, &links).await;
     let mut periodic = tokio::time::interval_at(
         Instant::now() + config.periodic_interval,
         config.periodic_interval,
@@ -233,44 +233,72 @@ async fn run_ready_task(
                 handle_trigger(trigger, &mut state, &commands, &store, &links).await;
             }
             event = live.recv(), if live_open => {
-                match event {
-                    Ok(live_event) if live_event.event.event_type == LOCAL_AGENT_SETTINGS_SAVED_EVENT => {
-                        state.clear_cache();
-                        let _ = perform_check(&mut state, &commands, &store, &links, CheckKind::Fresh).await;
-                    }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => live_open = false,
-                }
+                handle_live_event(event, &mut live_open, &mut state, &commands, &store, &links)
+                    .await;
             }
             _ = periodic.tick() => {
-                update_status(&state.status, |status| {
-                    status.periodic_ticks = status.periodic_ticks.saturating_add(1);
-                });
-                let _ = perform_check(&mut state, &commands, &store, &links, CheckKind::Periodic).await;
+                handle_periodic_tick(&mut state, &commands, &store, &links).await;
             }
             _ = sleep_until_optional(retry_deadline), if retry_deadline.is_some() => {
-                state.retry_at = None;
-                let _ = perform_check(&mut state, &commands, &store, &links, CheckKind::Periodic).await;
+                handle_retry_tick(&mut state, &commands, &store, &links).await;
             }
         }
     }
 }
 
-async fn has_stored_provider_rows(store: &StoreHandle) -> bool {
-    if store.settings_file_rejected() {
-        return false;
+async fn run_initial_check(
+    state: &mut ReadyState,
+    commands: &CommandHandle,
+    store: &StoreHandle,
+    links: &HostLink,
+) {
+    load_start_record(state, commands, store).await;
+    // The record update is published through the command path.
+    perform_check(state, commands, store, links, CheckKind::Fresh).await;
+}
+
+async fn handle_live_event(
+    event: Result<LiveEvent, broadcast::error::RecvError>,
+    live_open: &mut bool,
+    state: &mut ReadyState,
+    commands: &CommandHandle,
+    store: &StoreHandle,
+    links: &HostLink,
+) {
+    match event {
+        Ok(live_event) if live_event.event.event_type == LOCAL_AGENT_SETTINGS_SAVED_EVENT => {
+            state.clear_cache();
+            // The record update is published through the command path.
+            perform_check(state, commands, store, links, CheckKind::Fresh).await;
+        }
+        Ok(_) => {}
+        Err(broadcast::error::RecvError::Lagged(_)) => {}
+        Err(broadcast::error::RecvError::Closed) => *live_open = false,
     }
-    let record_row = store
-        .read_model_row(PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID)
-        .await;
-    if matches!(record_row, Ok(Some(_))) {
-        return true;
-    }
-    let settings_row = store
-        .read_model_row(LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID)
-        .await;
-    matches!(settings_row, Ok(Some(_)))
+}
+
+async fn handle_periodic_tick(
+    state: &mut ReadyState,
+    commands: &CommandHandle,
+    store: &StoreHandle,
+    links: &HostLink,
+) {
+    update_status(&state.status, |status| {
+        status.periodic_ticks = status.periodic_ticks.saturating_add(1);
+    });
+    // The record update is published through the command path.
+    perform_check(state, commands, store, links, CheckKind::Periodic).await;
+}
+
+async fn handle_retry_tick(
+    state: &mut ReadyState,
+    commands: &CommandHandle,
+    store: &StoreHandle,
+    links: &HostLink,
+) {
+    state.retry_at = None;
+    // The record update is published through the command path.
+    perform_check(state, commands, store, links, CheckKind::Periodic).await;
 }
 
 async fn sleep_until_optional(deadline: Option<Instant>) {
@@ -289,7 +317,9 @@ async fn handle_trigger(
 ) {
     match trigger {
         ReadyTrigger::CheckRequest { reply } => {
-            let _ = perform_check(state, commands, store, links, CheckKind::Fresh).await;
+            // The record update is published through the command path.
+            perform_check(state, commands, store, links, CheckKind::Fresh).await;
+            // The requester may have dropped its reply receiver.
             let _ = reply.send(());
         }
     }
@@ -313,6 +343,7 @@ async fn load_start_record(state: &mut ReadyState, commands: &CommandHandle, sto
     match existing {
         Some(record) => state.last_record = Some(record),
         None => {
+            // A check failure is logged by commit_checking.
             let _ = commit_checking(state, commands).await;
         }
     }

@@ -88,6 +88,7 @@ pub struct AcpConnection {
     pub(crate) turn: Option<crate::turn::TurnRuntime>,
     pub(crate) turn_setup: crate::turn_setup::TurnSetupState,
     pub(crate) next_item: u64,
+    session_config_generation: u64,
     read_failure: ReadFailure,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<Result<(), SdkError>>>,
@@ -140,6 +141,7 @@ impl AcpConnection {
                 turn: None,
                 turn_setup: crate::turn_setup::TurnSetupState::default(),
                 next_item: 1,
+                session_config_generation: 0,
                 read_failure,
                 shutdown: Some(shutdown_tx),
                 thread: Some(thread),
@@ -197,6 +199,7 @@ impl AcpConnection {
         self.shared.set_session_id(native_id.clone());
         self.shared
             .apply_response(response.modes.as_ref(), response.config_options.as_deref());
+        self.session_config_generation = self.shared.config_generation();
         self.turn_setup.reset_turn_setup();
         Ok(self.session_start(native_id, support))
     }
@@ -221,6 +224,7 @@ impl AcpConnection {
             Ok((modes, config_options)) => {
                 self.shared
                     .apply_load_response(modes.as_ref(), config_options.as_deref());
+                self.session_config_generation = self.shared.config_generation();
                 self.turn_setup.reset_turn_setup();
                 Ok(self.session_start(native_id.to_owned(), support))
             }
@@ -257,8 +261,11 @@ impl AcpConnection {
         initial_model_count: usize,
         limit: Duration,
     ) -> crate::ModelList {
-        let (_generation, current, receiver) = self.shared.subscribe_config_updates();
-        if initial_model_count <= 1 && current.models.len() > 1 {
+        let (generation, current, receiver) = self.shared.subscribe_config_updates();
+        if initial_model_count > 1
+            || generation > self.session_config_generation
+            || current.models.len() > 1
+        {
             return current;
         }
         let wait = async {

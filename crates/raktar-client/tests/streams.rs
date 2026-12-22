@@ -260,27 +260,28 @@ fn catalog_resume_after_socket_drop_has_no_gap_and_no_duplicate() {
         let (mut socket, catch) = open_catalog_socket(&base, &session, "sub-1", None).await;
         assert_eq!(catch.marker.cursor, None);
         let mut view = view_from_snapshot(t0, &catch);
-        assert_eq!(view.cursor(), Some(0));
+        // The server commits provider ready records at start before this snapshot.
+        let baseline = view.cursor().expect("snapshot cursor");
         send_display_name(&http, &session, "cmd-1", "First").await;
         let update = decode_catalog_update(socket.receive().await.expect("first update").payload);
-        assert_eq!(update.cursor, 1);
+        assert_eq!(update.cursor, baseline + 1);
         let (next, action) = view.apply(CatalogEvent::Update(update), t0);
         view = next;
         assert_eq!(action, CatalogAction::None);
-        assert_eq!(view.cursor(), Some(1));
+        assert_eq!(view.cursor(), Some(baseline + 1));
         drop(socket);
 
         send_display_name(&http, &session, "cmd-2", "Second").await;
         let (_, catch) = open_catalog_socket(&base, &session, "sub-2", view.cursor()).await;
-        assert_eq!(catch.marker.cursor, Some(2));
+        assert_eq!(catch.marker.cursor, Some(baseline + 2));
         assert_eq!(catch.frames.len(), 1, "expected only the missed update");
         let missed = decode_catalog_update(catch.frames[0].payload.clone());
-        assert_eq!(missed.cursor, 2);
+        assert_eq!(missed.cursor, baseline + 2);
         let (next, _) = view.apply(CatalogEvent::Update(missed), t0);
         view = next;
-        let (next, _) = view.apply(CatalogEvent::Marker(Some(2)), t0);
+        let (next, _) = view.apply(CatalogEvent::Marker(Some(baseline + 2)), t0);
         view = next;
-        assert_eq!(view.cursor(), Some(2));
+        assert_eq!(view.cursor(), Some(baseline + 2));
         assert_eq!(view.phase(), CatalogPhase::Live);
     });
 }

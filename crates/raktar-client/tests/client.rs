@@ -760,15 +760,19 @@ async fn assert_calls(client: &HttpClient, startup_token: &StartupToken) {
         .await
         .expect_err("bad session must fail");
     assert_unauthorized(error);
+    // The server start commits provider ready records, so read its cursor first.
+    let baseline = client
+        .send_command(&session, "cmd-before", SERVER_SETTINGS_SAVE, json!({}))
+        .await
+        .expect("baseline command");
+    let baseline_cursor = baseline["cursor"].as_i64().expect("baseline cursor");
     let payload = json!({"display_name": "  Work Desk  "});
     let command = client
         .send_command(&session, "cmd-1", SERVER_SETTINGS_SAVE, payload)
         .await
         .expect("command");
-    assert_eq!(
-        command,
-        json!({"cursor": 1, "settings": {"display_name": "Work Desk"}})
-    );
+    assert_eq!(command["cursor"].as_i64(), Some(baseline_cursor + 1));
+    assert_eq!(command["settings"], json!({"display_name": "Work Desk"}));
     let payload = json!({"display_name": "Other"});
     let repeated = client
         .send_command(&session, "cmd-1", SERVER_SETTINGS_SAVE, payload)

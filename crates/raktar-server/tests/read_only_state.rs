@@ -248,7 +248,12 @@ fn assert_ready_and_keeps_state(home: &Path, identity: &str) {
     let process = spawn_ready(home, "127.0.0.1", port);
     let replay = process.wait_for_stderr_line("state_replayed", WAIT_TIMEOUT);
     let log: serde_json::Value = serde_json::from_str(&replay).expect("replay log");
-    assert_eq!(log["environment_stream_position"], EXPECTED_STREAM_POSITION);
+    // A start check adds provider record events, so the stream position only grows.
+    assert!(
+        log["environment_stream_position"]
+            .as_i64()
+            .is_some_and(|position| position >= EXPECTED_STREAM_POSITION)
+    );
     assert_eq!(common::read_identity(home), identity);
     let _ = process.finish();
 }

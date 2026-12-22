@@ -91,6 +91,10 @@ impl SharedState {
         self.lock().setup.clone()
     }
 
+    pub(crate) fn config_generation(&self) -> u64 {
+        self.lock().config_generation
+    }
+
     pub(crate) fn subscribe_config_updates(
         &self,
     ) -> (u64, crate::ModelList, oneshot::Receiver<()>) {

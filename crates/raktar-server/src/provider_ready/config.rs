@@ -24,8 +24,6 @@ pub struct ReadyCheckConfig {
     pub periodic_interval: Duration,
     pub periodic_retry_interval: Duration,
     pub session_delete_limit: Duration,
-    /// Run the start check even when no provider setting row exists yet.
-    pub always_run_initial_check: bool,
 }
 
 impl Default for ReadyCheckConfig {
@@ -37,7 +35,6 @@ impl Default for ReadyCheckConfig {
             periodic_interval: PERIODIC_CHECK_INTERVAL,
             periodic_retry_interval: PERIODIC_FAILURE_RETRY_INTERVAL,
             session_delete_limit: SESSION_DELETE_LIMIT,
-            always_run_initial_check: true,
         }
     }
 }

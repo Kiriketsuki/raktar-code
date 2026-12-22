@@ -2,14 +2,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, AuthMethod, CancelNotification, DeleteSessionRequest, DeleteSessionResponse,
-    Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
-    NewSessionRequest, NewSessionResponse, PromptRequest, RequestPermissionOutcome,
-    RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities,
-    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
-    SessionConfigSelectOptions, SessionDeleteCapabilities, SessionForkCapabilities, SessionMode,
-    SessionModeState, SessionNotification, SessionResumeCapabilities, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionModeRequest,
+    AgentCapabilities, AuthMethod, CancelNotification, ConfigOptionUpdate, DeleteSessionRequest,
+    DeleteSessionResponse, Implementation, InitializeRequest, InitializeResponse,
+    LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse, PromptRequest,
+    RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
+    ResumeSessionResponse, SessionCapabilities, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOption, SessionConfigSelectOptions, SessionDeleteCapabilities,
+    SessionForkCapabilities, SessionMode, SessionModeState, SessionNotification,
+    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, ByteStreams, Client, Error, Result};
@@ -33,6 +33,7 @@ pub struct ScriptOptions {
     pub new_session_id: String,
     pub config_options: Option<Vec<SessionConfigOption>>,
     pub config_reply_options: Option<Vec<SessionConfigOption>>,
+    pub post_new_session_config: Option<Vec<SessionConfigOption>>,
     pub modes: Option<SessionModeState>,
     pub replay_updates: Vec<SessionUpdate>,
     pub turn: turn::TurnScript,
@@ -52,6 +53,7 @@ impl Default for ScriptOptions {
             new_session_id: "scripted-session".to_owned(),
             config_options: None,
             config_reply_options: None,
+            post_new_session_config: None,
             modes: None,
             replay_updates: Vec::new(),
             turn: turn::TurnScript::default(),
@@ -106,8 +108,8 @@ pub async fn run_scripted_agent(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: NewSessionRequest, responder, _cx| {
-                script_new_session(request, responder, &new.0, &new.1)
+            async move |request: NewSessionRequest, responder, cx| {
+                script_new_session(request, responder, cx, &new.0, &new.1)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -202,6 +204,7 @@ fn script_initialize(
 fn script_new_session(
     request: NewSessionRequest,
     responder: Responder<NewSessionResponse>,
+    cx: ConnectionTo<Client>,
     options: &ScriptOptions,
     log: &SharedLog,
 ) -> Result<()> {
@@ -217,7 +220,15 @@ fn script_new_session(
         NewSessionResponse::new(options.new_session_id.clone())
             .config_options(config_options)
             .modes(modes),
-    )
+    )?;
+    if let Some(update) = &options.post_new_session_config {
+        let notification = SessionNotification::new(
+            options.new_session_id.clone(),
+            SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(update.clone())),
+        );
+        cx.send_notification(notification)?;
+    }
+    Ok(())
 }
 
 fn script_load(

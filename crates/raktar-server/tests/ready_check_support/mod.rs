@@ -74,7 +74,6 @@ pub fn base_config(clock: Arc<AdvanceClock>) -> ReadyCheckConfig {
         periodic_interval: Duration::from_secs(300),
         periodic_retry_interval: Duration::from_secs(30),
         session_delete_limit: Duration::from_secs(2),
-        always_run_initial_check: true,
     }
 }
 

@@ -221,6 +221,11 @@ fn a45_rejected_save_returns_conflict_and_keeps_row() {
     let home = TempHome::new("a45-conflict");
     seed_saved_name(&home);
     write_display_name_row(&home, BAD_RECORD);
+    let before = Store::open(state_home::database_path(&home.path))
+        .expect("open store")
+        .read_events(&EventFilter::default())
+        .expect("events")
+        .len();
     let (process, port, startup_token) = spawn_settings_server(&home);
     let session = http_session(port, &startup_token);
     let too_long = "a".repeat(DISPLAY_NAME_LIMIT + 1);
@@ -238,7 +243,7 @@ fn a45_rejected_save_returns_conflict_and_keeps_row() {
     let _ = process.finish();
     let store = Store::open(state_home::database_path(&home.path)).expect("open store");
     let events = store.read_events(&EventFilter::default()).expect("events");
-    assert_eq!(events.len(), 1);
+    assert_eq!(events.len(), before);
 }
 
 #[test]

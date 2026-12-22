@@ -7,6 +7,7 @@ use common::ws::{Handshake, WebSocketClient, WsRead, connect};
 use common::{
     QUIET_WAIT, TempHome, derive_token, free_loopback_port, spawn_ready_with_token, unique_secret,
 };
+use raktar_server::state_home;
 use raktar_wire::{Envelope, EnvelopeKind, SERVER_SETTINGS_SAVE};
 use serde_json::{Value as JsonValue, json};
 
@@ -19,6 +20,20 @@ fn spawn_test_server(home: &TempHome) -> (common::ServerProcess, u16, String) {
     let token = derive_token(&secret);
     let process = spawn_ready_with_token(&home.path, HOST, port, &secret, &token);
     (process, port, token)
+}
+
+fn latest_sequence(home: &TempHome) -> u64 {
+    let connection =
+        rusqlite::Connection::open(state_home::database_path(&home.path)).expect("raw db");
+    connection
+        .busy_timeout(Duration::from_secs(10))
+        .expect("busy timeout");
+    let latest: i64 = connection
+        .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
+            row.get(0)
+        })
+        .expect("latest event sequence");
+    u64::try_from(latest).expect("latest sequence")
 }
 
 fn start_token(port: u16, startup_token: &str) -> String {
@@ -131,12 +146,13 @@ fn assert_error(
 fn a23_b139_b140_catalog_marker_requires_wait_for_marker() {
     let home = TempHome::new("socket-a23-request");
     let (process, port, startup_token) = spawn_test_server(&home);
+    let base = latest_sequence(&home);
     let session = start_token(port, &startup_token);
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
 
     send_subscribe(&mut client, "absent", "catalog", json!({}));
-    assert_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "absent", 0);
+    assert_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "absent", base);
     expect_timeout(&mut client, QUIET_WAIT);
 
     send_subscribe(
@@ -145,7 +161,7 @@ fn a23_b139_b140_catalog_marker_requires_wait_for_marker() {
         "catalog",
         json!({"wait_for_marker": false}),
     );
-    assert_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "false", 0);
+    assert_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "false", base);
     expect_timeout(&mut client, QUIET_WAIT);
 
     send_subscribe(
@@ -154,7 +170,7 @@ fn a23_b139_b140_catalog_marker_requires_wait_for_marker() {
         "catalog",
         json!({"wait_for_marker": true}),
     );
-    assert_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "true", 0);
+    assert_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "true", base);
     assert_marker(
         &expect_frame(&mut client, FRAME_TIMEOUT),
         "true",
@@ -169,6 +185,7 @@ fn a23_b139_b140_catalog_marker_requires_wait_for_marker() {
 fn a23_b142_catalog_marker_precedes_live_update_after_snapshot() {
     let home = TempHome::new("socket-a23-order");
     let (process, port, startup_token) = spawn_test_server(&home);
+    let base = latest_sequence(&home);
     let session = start_token(port, &startup_token);
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
@@ -191,15 +208,15 @@ fn a23_b142_catalog_marker_precedes_live_update_after_snapshot() {
         "catalog",
         json!({"wait_for_marker": true}),
     );
-    assert_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "live", 0);
+    assert_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "live", base);
     assert_marker(
         &expect_frame(&mut client, FRAME_TIMEOUT),
         "live",
         "catalog",
         None,
     );
-    assert_eq!(set_display_name(port, &session, "cmd-1", "One"), 1);
-    assert_update(&expect_frame(&mut client, FRAME_TIMEOUT), "live", 1);
+    assert_eq!(set_display_name(port, &session, "cmd-1", "One"), base + 1);
+    assert_update(&expect_frame(&mut client, FRAME_TIMEOUT), "live", base + 1);
     expect_timeout(&mut client, QUIET_WAIT);
     let _ = process.finish();
 }
@@ -267,9 +284,10 @@ fn a23_b141_access_and_environment_send_no_marker() {
 fn a23_b142_b143_catalog_replay_marker_has_end_cursor_before_live_updates() {
     let home = TempHome::new("socket-a23-replay");
     let (process, port, startup_token) = spawn_test_server(&home);
+    let base = latest_sequence(&home);
     let session = start_token(port, &startup_token);
-    assert_eq!(set_display_name(port, &session, "cmd-1", "One"), 1);
-    assert_eq!(set_display_name(port, &session, "cmd-2", "Two"), 2);
+    assert_eq!(set_display_name(port, &session, "cmd-1", "One"), base + 1);
+    assert_eq!(set_display_name(port, &session, "cmd-2", "Two"), base + 2);
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
 
@@ -277,33 +295,45 @@ fn a23_b142_b143_catalog_replay_marker_has_end_cursor_before_live_updates() {
         &mut client,
         "replay",
         "catalog",
-        json!({"cursor": 0, "wait_for_marker": true}),
+        json!({"cursor": base, "wait_for_marker": true}),
     );
-    assert_update(&expect_frame(&mut client, FRAME_TIMEOUT), "replay", 1);
-    assert_update(&expect_frame(&mut client, FRAME_TIMEOUT), "replay", 2);
+    assert_update(
+        &expect_frame(&mut client, FRAME_TIMEOUT),
+        "replay",
+        base + 1,
+    );
+    assert_update(
+        &expect_frame(&mut client, FRAME_TIMEOUT),
+        "replay",
+        base + 2,
+    );
     assert_marker(
         &expect_frame(&mut client, FRAME_TIMEOUT),
         "replay",
         "catalog",
-        Some(2),
+        Some(base + 2),
     );
     expect_timeout(&mut client, QUIET_WAIT);
-    assert_eq!(set_display_name(port, &session, "cmd-3", "Three"), 3);
-    assert_update(&expect_frame(&mut client, FRAME_TIMEOUT), "replay", 3);
+    assert_eq!(set_display_name(port, &session, "cmd-3", "Three"), base + 3);
+    assert_update(
+        &expect_frame(&mut client, FRAME_TIMEOUT),
+        "replay",
+        base + 3,
+    );
 
     send_subscribe(
         &mut client,
         "mid",
         "catalog",
-        json!({"cursor": 1, "wait_for_marker": true}),
+        json!({"cursor": base + 1, "wait_for_marker": true}),
     );
-    assert_update(&expect_frame(&mut client, FRAME_TIMEOUT), "mid", 2);
-    assert_update(&expect_frame(&mut client, FRAME_TIMEOUT), "mid", 3);
+    assert_update(&expect_frame(&mut client, FRAME_TIMEOUT), "mid", base + 2);
+    assert_update(&expect_frame(&mut client, FRAME_TIMEOUT), "mid", base + 3);
     assert_marker(
         &expect_frame(&mut client, FRAME_TIMEOUT),
         "mid",
         "catalog",
-        Some(3),
+        Some(base + 3),
     );
     let _ = process.finish();
 }
@@ -312,8 +342,9 @@ fn a23_b142_b143_catalog_replay_marker_has_end_cursor_before_live_updates() {
 fn a23_b144_catalog_snapshot_marker_has_no_cursor() {
     let home = TempHome::new("socket-a23-snapshot");
     let (process, port, startup_token) = spawn_test_server(&home);
+    let base = latest_sequence(&home);
     let session = start_token(port, &startup_token);
-    assert_eq!(set_display_name(port, &session, "cmd-1", "One"), 1);
+    assert_eq!(set_display_name(port, &session, "cmd-1", "One"), base + 1);
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
 
@@ -323,7 +354,11 @@ fn a23_b144_catalog_snapshot_marker_has_no_cursor() {
         "catalog",
         json!({"wait_for_marker": true}),
     );
-    assert_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "snapshot", 1);
+    assert_snapshot(
+        &expect_frame(&mut client, FRAME_TIMEOUT),
+        "snapshot",
+        base + 1,
+    );
     assert_marker(
         &expect_frame(&mut client, FRAME_TIMEOUT),
         "snapshot",
@@ -337,7 +372,7 @@ fn a23_b144_catalog_snapshot_marker_has_no_cursor() {
         "catalog",
         json!({"cursor": 99, "wait_for_marker": true}),
     );
-    assert_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "ahead", 1);
+    assert_snapshot(&expect_frame(&mut client, FRAME_TIMEOUT), "ahead", base + 1);
     assert_marker(
         &expect_frame(&mut client, FRAME_TIMEOUT),
         "ahead",
@@ -351,8 +386,9 @@ fn a23_b144_catalog_snapshot_marker_has_no_cursor() {
 fn a23_b142_b146_resume_at_cursor_gets_bare_marker_before_live_updates() {
     let home = TempHome::new("socket-a23-bare");
     let (process, port, startup_token) = spawn_test_server(&home);
+    let base = latest_sequence(&home);
     let session = start_token(port, &startup_token);
-    assert_eq!(set_display_name(port, &session, "cmd-1", "One"), 1);
+    assert_eq!(set_display_name(port, &session, "cmd-1", "One"), base + 1);
     let pass = pass_for(port, &session);
     let mut client = open_socket(port, &pass);
 
@@ -360,7 +396,7 @@ fn a23_b142_b146_resume_at_cursor_gets_bare_marker_before_live_updates() {
         &mut client,
         "at",
         "catalog",
-        json!({"cursor": 1, "wait_for_marker": true}),
+        json!({"cursor": base + 1, "wait_for_marker": true}),
     );
     assert_marker(
         &expect_frame(&mut client, FRAME_TIMEOUT),
@@ -369,7 +405,7 @@ fn a23_b142_b146_resume_at_cursor_gets_bare_marker_before_live_updates() {
         None,
     );
     expect_timeout(&mut client, QUIET_WAIT);
-    assert_eq!(set_display_name(port, &session, "cmd-2", "Two"), 2);
-    assert_update(&expect_frame(&mut client, FRAME_TIMEOUT), "at", 2);
+    assert_eq!(set_display_name(port, &session, "cmd-2", "Two"), base + 2);
+    assert_update(&expect_frame(&mut client, FRAME_TIMEOUT), "at", base + 2);
     let _ = process.finish();
 }

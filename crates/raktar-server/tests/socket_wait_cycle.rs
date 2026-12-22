@@ -20,6 +20,7 @@ const RELEASE_LIMIT: Duration = Duration::from_secs(2);
 const RELEASE_POLL: Duration = Duration::from_millis(20);
 const STALL_SETTLE: Duration = Duration::from_millis(500);
 const BURST_EVENTS: usize = 200;
+const STARTUP_PROVIDER_RECORD_EVENTS: usize = 2;
 const BURST_SUBSCRIPTIONS: usize = 41;
 const REPLAY_EVENTS: usize = 1_000;
 const REPLAY_SUBSCRIPTIONS: usize = 128;
@@ -130,7 +131,7 @@ fn a1_wait_cycle_a_subscribe_burst_all_gets_replies_and_later_snapshot() {
     let home = TempHome::new("socket-wait-cycle-a");
     seed_events(
         &home,
-        BURST_EVENTS,
+        BURST_EVENTS - STARTUP_PROVIDER_RECORD_EVENTS,
         "environment:seed",
         raktar_core::DISPLAY_NAME_SET_EVENT,
     );

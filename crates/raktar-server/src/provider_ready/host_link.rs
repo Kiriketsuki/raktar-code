@@ -134,6 +134,7 @@ impl HostProcess {
         self.stopped = true;
         self.input = None;
         self.output = None;
+        // The process may already be gone, so this stop needs no reply.
         let _ = self
             .host
             .call(HostCall::StopProcess {
@@ -158,6 +159,7 @@ impl Drop for HostProcess {
         let routes = Arc::clone(&self.routes);
         let process_id = self.process_id;
         tokio::spawn(async move {
+            // The dropped process may already be gone. Cleanup is best effort.
             let _ = host
                 .call(HostCall::StopProcess {
                     process_id,
@@ -181,6 +183,7 @@ async fn run_writer(
             break;
         }
     }
+    // The process may have ended already. Close is best effort.
     let _ = host.call(HostCall::CloseInput { process_id }).await;
 }
 

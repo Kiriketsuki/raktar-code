@@ -364,8 +364,8 @@ async fn a10_stop_action_runs_ahead_of_pending_steer() {
     let home = TempHome::new("actions-a10");
     let actions = vec![
         action_row("steer", "cmd-steer", "t1", TEST_STEER_KIND, 1_000, 1_000),
-        action_row("other", "cmd-other", "t1", TEST_SUCCEED_KIND, 1_001, 1_001),
-        action_row("stop", "cmd-stop", "t1", TEST_STOP_KIND, 1_002, 1_002),
+        action_row("stop", "cmd-stop", "t1", TEST_STOP_KIND, 1_001, 1_001),
+        action_row("other", "cmd-other", "t1", TEST_SUCCEED_KIND, 1_002, 1_002),
     ];
     commit_actions(&home, actions);
     let executor = RecordingExecutor::new();

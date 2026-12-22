@@ -25,9 +25,9 @@ pub mod text;
 
 pub use action_queue::{
     ActionQueue, ActionQueueError, MAX_ACTION_ATTEMPTS, PROCESS_ENDED_REASON, QueueKinds,
-    QueuedAction, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, cancel_action, claim, enqueue,
-    fail_unknown_kind, next_eligible_action, record_failure, record_success, retry_delay_ms,
-    startup_recovery, stop_exception,
+    QueuedAction, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, STEER_ACTION_KIND, STOP_ACTION_KIND,
+    cancel_action, claim, enqueue, fail_unknown_kind, next_eligible_action, record_failure,
+    record_success, retry_delay_ms, startup_recovery, stop_exception,
 };
 pub use keyboard::{
     BindingPlatform, KEYBOARD_BINDING_KIND, KEYBOARD_BINDING_RESET_EVENT,

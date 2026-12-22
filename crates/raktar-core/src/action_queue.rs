@@ -4,10 +4,13 @@ pub const RETRY_BASE_DELAY_MS: i64 = 100;
 pub const RETRY_MAX_DELAY_MS: i64 = 30_000;
 pub const MAX_ACTION_ATTEMPTS: u64 = 5;
 pub const PROCESS_ENDED_REASON: &str = "server process ended";
+pub const STOP_ACTION_KIND: &str = "turn.stop";
+pub const STEER_ACTION_KIND: &str = "turn.steer";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct QueueKinds {
     pub stop: Vec<String>,
+    pub steer: Vec<String>,
     pub start_run: Vec<String>,
     pub process_bound: Vec<String>,
 }
@@ -15,6 +18,11 @@ pub struct QueueKinds {
 impl QueueKinds {
     pub fn with_stop(mut self, kind: &str) -> Self {
         self.stop.push(kind.to_string());
+        self
+    }
+
+    pub fn with_steer(mut self, kind: &str) -> Self {
+        self.steer.push(kind.to_string());
         self
     }
 
@@ -30,6 +38,10 @@ impl QueueKinds {
 
     fn is_stop(&self, kind: &str) -> bool {
         contains_kind(&self.stop, kind)
+    }
+
+    fn is_steer(&self, kind: &str) -> bool {
+        contains_kind(&self.steer, kind)
     }
 
     fn is_start_run(&self, kind: &str) -> bool {
@@ -146,16 +158,13 @@ pub fn next_eligible_action(
     thread_id: &str,
     now_ms: i64,
 ) -> (ActionQueue, Option<QueuedAction>) {
-    if thread_busy(&state, thread_id) {
+    let Some(candidate) = pending_candidate(&state, thread_id) else {
+        return (state, None);
+    };
+    if blocked_by_running(&state, thread_id, &candidate.kind) {
         return (state, None);
     }
-    // A pending stop holds ready later actions until its retry delay ends, per spec B22 and B23.
-    let candidate = first_pending(&state, thread_id, Some(&state.kinds))
-        .or_else(|| first_pending(&state, thread_id, None));
-    let next = match candidate {
-        Some(action) if action.available_at_ms <= now_ms => Some(action.clone()),
-        _ => None,
-    };
+    let next = (candidate.available_at_ms <= now_ms).then(|| candidate.clone());
     (state, next)
 }
 
@@ -164,37 +173,43 @@ pub fn stop_exception(
     thread_id: &str,
     now_ms: i64,
 ) -> (ActionQueue, Option<QueuedAction>) {
-    if thread_busy(&state, thread_id) {
-        return (state, None);
-    }
-    let stop = match first_pending(&state, thread_id, Some(&state.kinds)) {
-        Some(action) if action.available_at_ms <= now_ms => Some(action.clone()),
+    let (state, candidate) = next_eligible_action(state, thread_id, now_ms);
+    let stop = match candidate {
+        Some(action) if state.kinds.is_stop(&action.kind) => Some(action),
         _ => None,
     };
     (state, stop)
 }
 
-fn thread_busy(state: &ActionQueue, thread_id: &str) -> bool {
-    state
-        .actions
-        .iter()
-        .any(|action| action.thread_id == thread_id && action.status == ActionStatus::Running)
+fn blocked_by_running(state: &ActionQueue, thread_id: &str, kind: &str) -> bool {
+    let candidate_is_stop = state.kinds.is_stop(kind);
+    state.actions.iter().any(|action| {
+        action.thread_id == thread_id
+            && action.status == ActionStatus::Running
+            && !(candidate_is_stop && state.kinds.is_steer(&action.kind))
+    })
 }
 
-fn first_pending<'a>(
-    state: &'a ActionQueue,
-    thread_id: &str,
-    stop_kinds: Option<&QueueKinds>,
-) -> Option<&'a QueuedAction> {
-    state
+fn pending_candidate<'a>(state: &'a ActionQueue, thread_id: &str) -> Option<&'a QueuedAction> {
+    let mut pending: Vec<&QueuedAction> = state
         .actions
         .iter()
-        .filter(|action| {
-            action.thread_id == thread_id
-                && action.status == ActionStatus::Pending
-                && stop_kinds.is_none_or(|kinds| kinds.is_stop(&action.kind))
-        })
-        .min_by(|left, right| action_order(left, right))
+        .filter(|action| action.thread_id == thread_id && action.status == ActionStatus::Pending)
+        .collect();
+    pending.sort_by(|left, right| action_order(left, right));
+    let first = pending.first().copied()?;
+    if state.kinds.is_stop(&first.kind) || !state.kinds.is_steer(&first.kind) {
+        return Some(first);
+    }
+    for action in pending.iter().copied().skip(1) {
+        if state.kinds.is_stop(&action.kind) {
+            return Some(action);
+        }
+        if !state.kinds.is_steer(&action.kind) {
+            break;
+        }
+    }
+    Some(first)
 }
 
 fn action_order(left: &QueuedAction, right: &QueuedAction) -> std::cmp::Ordering {
@@ -231,11 +246,7 @@ pub fn claim(
         return (state, Err(failure));
     }
     let thread_id = action.thread_id.clone();
-    let other_running = state
-        .actions
-        .iter()
-        .any(|other| other.thread_id == thread_id && other.status == ActionStatus::Running);
-    if other_running {
+    if blocked_by_running(&state, &thread_id, &action.kind) {
         return (state, Err(ActionQueueError::ThreadBusy { thread_id }));
     }
     let Some(next_attempt) = action.attempt_count.checked_add(1) else {

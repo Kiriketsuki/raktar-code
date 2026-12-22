@@ -149,6 +149,8 @@ Out of scope for now:
 - Connection supervisor. Client part that picks routes and retries.
 - Remote connection. One connection from an app to an environment on another machine.
 - Environment entry. One environment in the environment list of a client.
+- Environment mark. The sign on a thread row or a project entry that shows its environment.
+- Switched-on environment. The local environment, or an environment entry that the person has not switched off.
 - Welcome gate. First-run check for provider onboarding and import.
 - Welcome completion record. Saved record that ends first-run setup.
 - Attention queue. Ordered list of items waiting for a person or agent.

@@ -1,7 +1,14 @@
 //! Local desktop session and connection pass state.
 
+mod handle;
+
+pub use handle::{SessionHandle, SocketAccess};
+
+use std::fmt;
+
 pub const SESSION_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
 pub const PASS_LIFETIME_SECONDS: i64 = 5 * 60;
+pub const MAX_LIVE_PASSES_PER_SESSION: usize = 64;
 pub const SCOPE_STATE_READ: &str = "state-read";
 pub const SCOPE_STATE_OPERATE: &str = "state-operate";
 pub const SCOPE_SETTINGS_UPDATE: &str = "settings-update";
@@ -18,18 +25,20 @@ pub const LOCAL_DESKTOP_SCOPES: [&str; 5] = [
 
 const SECRET_TOKEN_BYTES: usize = 32;
 const SECRET_TOKEN_TEXT_LENGTH: usize = SECRET_TOKEN_BYTES * 2;
+const REDACTED: &str = "[redacted]";
 
 /// Failure while handling a session or connection pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionError {
     Unauthenticated,
+    TooManyPasses,
     RandomSource,
     Overflow,
     Timestamp,
 }
 
 /// Issued local desktop session secret and its visible fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct SessionGrant {
     pub token: String,
     pub scopes: Vec<String>,
@@ -37,10 +46,31 @@ pub struct SessionGrant {
 }
 
 /// Issued connection pass secret and its expiry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct IssuedPass {
     pub pass: String,
     pub expires_at: i64,
+}
+
+impl fmt::Debug for SessionGrant {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SessionGrant")
+            .field("token", &REDACTED)
+            .field("scopes", &self.scopes)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+impl fmt::Debug for IssuedPass {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("IssuedPass")
+            .field("pass", &REDACTED)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// Session view used for scope checks.
@@ -55,86 +85,58 @@ impl SessionAccess {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct SessionRecord {
     token: String,
     scopes: Vec<String>,
     expires_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct PassRecord {
     pass: String,
     session_token: String,
     expires_at: i64,
 }
 
+impl fmt::Debug for SessionRecord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SessionRecord")
+            .field("token", &REDACTED)
+            .field("scopes", &self.scopes)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+impl fmt::Debug for PassRecord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PassRecord")
+            .field("pass", &REDACTED)
+            .field("session_token", &REDACTED)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 /// In-memory sessions and passes. One session is active at a time.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, Default)]
 pub struct SessionRegistry {
     active: Option<SessionRecord>,
     passes: Vec<PassRecord>,
+    generation: u64,
 }
 
-/// Owner of the in-memory session state.
-pub struct SessionHandle {
-    registry: tokio::sync::Mutex<SessionRegistry>,
-}
-
-impl SessionHandle {
-    pub fn new(registry: SessionRegistry) -> Self {
-        Self {
-            registry: tokio::sync::Mutex::new(registry),
-        }
-    }
-
-    pub async fn start_session(
-        &self,
-        token: String,
-        scopes: Vec<String>,
-        now_seconds: i64,
-    ) -> Result<SessionGrant, SessionError> {
-        let mut guard = self.registry.lock().await;
-        let current = std::mem::take(&mut *guard);
-        let (next, result) = start_session(current, token, scopes, now_seconds);
-        *guard = next;
-        result
-    }
-
-    pub async fn issue_pass(
-        &self,
-        session_token: &str,
-        pass: String,
-        now_seconds: i64,
-    ) -> Result<IssuedPass, SessionError> {
-        let mut guard = self.registry.lock().await;
-        let current = std::mem::take(&mut *guard);
-        let (next, result) = issue_pass(current, session_token, pass, now_seconds);
-        *guard = next;
-        result
-    }
-
-    pub async fn authenticate(&self, token: &str, now_seconds: i64) -> Option<SessionAccess> {
-        let guard = self.registry.lock().await;
-        authenticate_session(&guard, token, now_seconds)
-    }
-
-    pub async fn validate_pass(&self, pass: &str, now_seconds: i64) -> Option<SessionAccess> {
-        let guard = self.registry.lock().await;
-        validate_pass(&guard, pass, now_seconds)
-    }
-
-    #[cfg(feature = "test-support")]
-    pub async fn install_session(&self, token: String, scopes: Vec<String>, expires_at: i64) {
-        let mut guard = self.registry.lock().await;
-        *guard = SessionRegistry {
-            active: Some(SessionRecord {
-                token,
-                scopes,
-                expires_at,
-            }),
-            passes: Vec::new(),
-        };
+impl fmt::Debug for SessionRegistry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SessionRegistry")
+            .field("active", &self.active)
+            .field("passes", &self.passes)
+            .field("generation", &self.generation)
+            .finish()
     }
 }
 
@@ -171,6 +173,9 @@ pub fn start_session(
     let Some(expires_at) = now_seconds.checked_add(SESSION_LIFETIME_SECONDS) else {
         return (registry, Err(SessionError::Overflow));
     };
+    let Some(generation) = registry.generation.checked_add(1) else {
+        return (registry, Err(SessionError::Overflow));
+    };
     let next = SessionRegistry {
         active: Some(SessionRecord {
             token: token.clone(),
@@ -178,6 +183,7 @@ pub fn start_session(
             expires_at,
         }),
         passes: Vec::new(),
+        generation,
     };
     let grant = SessionGrant {
         token,
@@ -200,15 +206,34 @@ pub fn issue_pass(
     let Some(expires_at) = now_seconds.checked_add(PASS_LIFETIME_SECONDS) else {
         return (registry, Err(SessionError::Overflow));
     };
+    let SessionRegistry {
+        active,
+        passes,
+        generation,
+    } = registry;
+    let mut live_passes: Vec<PassRecord> = passes
+        .into_iter()
+        .filter(|existing| existing.expires_at > now_seconds)
+        .collect();
+    if live_passes.len() >= MAX_LIVE_PASSES_PER_SESSION {
+        let next = SessionRegistry {
+            active,
+            passes: live_passes,
+            generation,
+        };
+        return (next, Err(SessionError::TooManyPasses));
+    }
     let record = PassRecord {
         pass: pass.clone(),
         session_token: session_token.to_string(),
         expires_at,
     };
-    let mut next = registry;
-    next.passes
-        .retain(|existing| existing.expires_at > now_seconds);
-    next.passes.push(record);
+    live_passes.push(record);
+    let next = SessionRegistry {
+        active,
+        passes: live_passes,
+        generation,
+    };
     let issued = IssuedPass { pass, expires_at };
     (next, Ok(issued))
 }
@@ -253,6 +278,11 @@ pub fn validate_pass(
     })
 }
 
+fn expired_active_generation(registry: &SessionRegistry, now_seconds: i64) -> Option<u64> {
+    let active = registry.active.as_ref()?;
+    (now_seconds >= active.expires_at).then_some(registry.generation)
+}
+
 fn constant_time_eq(left: &str, right: &str) -> bool {
     let left = left.as_bytes();
     let right = right.as_bytes();
@@ -269,8 +299,9 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        LOCAL_DESKTOP_SCOPES, PASS_LIFETIME_SECONDS, SESSION_LIFETIME_SECONDS, SessionRegistry,
-        authenticate_session, issue_pass, local_desktop_scopes, start_session, validate_pass,
+        LOCAL_DESKTOP_SCOPES, MAX_LIVE_PASSES_PER_SESSION, PASS_LIFETIME_SECONDS,
+        SESSION_LIFETIME_SECONDS, SessionError, SessionRegistry, authenticate_session, issue_pass,
+        local_desktop_scopes, start_session, validate_pass,
     };
 
     const NOW: i64 = 1_798_761_600;
@@ -323,5 +354,70 @@ mod tests {
             authenticate_session(&registry, "session-one", NOW + SESSION_LIFETIME_SECONDS)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn owner_hardening_credential_records_redact_debug_text() {
+        use super::{PassRecord, SessionRecord};
+
+        let session_secret = "session-secret-debug-check";
+        let pass_secret = "pass-secret-debug-check";
+        let (registry, result) = start_session(
+            SessionRegistry::default(),
+            session_secret.to_string(),
+            local_desktop_scopes(),
+            NOW,
+        );
+        let grant = result.expect("session grant");
+        let (registry, result) = issue_pass(registry, session_secret, pass_secret.to_string(), NOW);
+        let issued = result.expect("issued pass");
+        let record = SessionRecord {
+            token: session_secret.to_string(),
+            scopes: local_desktop_scopes(),
+            expires_at: NOW,
+        };
+        let pass = PassRecord {
+            pass: pass_secret.to_string(),
+            session_token: session_secret.to_string(),
+            expires_at: NOW,
+        };
+        for (label, text) in [
+            ("SessionGrant", format!("{grant:?}")),
+            ("IssuedPass", format!("{issued:?}")),
+            ("SessionRecord", format!("{record:?}")),
+            ("PassRecord", format!("{pass:?}")),
+            ("SessionRegistry", format!("{registry:?}")),
+        ] {
+            assert!(
+                !text.contains(session_secret) && !text.contains(pass_secret),
+                "{label} debug leaked a credential: {text}"
+            );
+            assert!(
+                text.contains("redacted"),
+                "{label} debug must mark the credential redacted: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a14_e19_pass_limit_refuses_an_extra_live_pass() {
+        let mut registry = started_registry("session-limit");
+        for index in 0..MAX_LIVE_PASSES_PER_SESSION {
+            let (next, result) =
+                issue_pass(registry, "session-limit", format!("pass-{index}"), NOW);
+            registry = next;
+            result.expect("pass within the session limit");
+        }
+        let (limited, result) =
+            issue_pass(registry, "session-limit", "pass-extra".to_string(), NOW);
+        assert_eq!(result.err(), Some(SessionError::TooManyPasses));
+        assert!(validate_pass(&limited, "pass-extra", NOW).is_none());
+        assert!(validate_pass(&limited, "pass-0", NOW).is_some());
+
+        let later = NOW + PASS_LIFETIME_SECONDS;
+        let (reopened, result) =
+            issue_pass(limited, "session-limit", "pass-late".to_string(), later);
+        result.expect("expired passes free slots");
+        assert!(validate_pass(&reopened, "pass-late", later).is_some());
     }
 }

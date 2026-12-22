@@ -94,12 +94,12 @@ fn catalog_snapshot_round_trips_with_empty_retired_threads() {
 fn catalog_update_round_trips_record_and_id_changes() {
     let active = CatalogUpdate {
         cursor: 8,
-        change: CatalogChange {
+        change: Some(CatalogChange {
             change_type: "thread-changed".into(),
             location: Some(CatalogLocation::Active),
             record: Some(json!({"id": "thread-1", "title": "first"})),
             id: None,
-        },
+        }),
     };
     round_trip(
         &active,
@@ -114,12 +114,12 @@ fn catalog_update_round_trips_record_and_id_changes() {
     );
     let removed = CatalogUpdate {
         cursor: 9,
-        change: CatalogChange {
+        change: Some(CatalogChange {
             change_type: "project-removed".into(),
             location: None,
             record: None,
             id: Some("project-1".into()),
-        },
+        }),
     };
     round_trip(
         &removed,
@@ -127,6 +127,15 @@ fn catalog_update_round_trips_record_and_id_changes() {
     );
     let archived = serde_json::to_value(CatalogLocation::Archived).expect("location");
     assert_eq!(archived, json!("archived"));
+}
+
+#[test]
+fn catalog_update_round_trips_cursor_only_update() {
+    let update = CatalogUpdate {
+        cursor: 10,
+        change: None,
+    };
+    round_trip(&update, json!({"cursor": 10}));
 }
 
 #[test]

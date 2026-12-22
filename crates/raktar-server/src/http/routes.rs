@@ -27,6 +27,8 @@ const CARD_PATH: &str = "/v1/environment/card";
 const SESSION_START_PATH: &str = "/v1/session/start";
 const SESSION_PASS_PATH: &str = "/v1/session/pass";
 const COMMANDS_PATH: &str = "/v1/commands";
+const SOCKET_PATH: &str = "/v1/socket";
+const HISTORY_PATH: &str = "/v1/threads/{thread_id}/history";
 const CARD_NAME: &str = "environment/card";
 const SESSION_START_NAME: &str = "session/start";
 const SESSION_PASS_NAME: &str = "session/pass";
@@ -35,6 +37,8 @@ const UNKNOWN_ROUTE_NAME: &str = "unknown";
 const UNAUTHENTICATED_SESSION: &str = "the session token is not valid";
 const UNAUTHENTICATED_STARTUP: &str = "the startup token is not valid";
 const INVALID_ENVELOPE_MESSAGE: &str = "the request envelope is not valid";
+const TOO_MANY_PASSES_REASON: &str = "too-many-passes";
+const TOO_MANY_PASSES_MESSAGE: &str = "the session holds too many live passes";
 
 enum StartupTokenInput {
     Missing,
@@ -43,6 +47,7 @@ enum StartupTokenInput {
 
 enum RequestFailure {
     Unauthenticated,
+    TooManyPasses,
     Internal,
 }
 
@@ -52,6 +57,8 @@ pub(super) fn router(state: HttpState) -> Router {
         .route(SESSION_START_PATH, post(session_start))
         .route(SESSION_PASS_PATH, post(session_pass))
         .route(COMMANDS_PATH, post(commands_route))
+        .route(SOCKET_PATH, get(super::socket::socket_route))
+        .route(HISTORY_PATH, get(super::history::history_route))
         .fallback(not_found)
         .with_state(state)
 }
@@ -106,6 +113,7 @@ async fn session_start(State(state): State<HttpState>, headers: HeaderMap, body:
             respond::unauthenticated_response(id, &name, UNAUTHENTICATED_STARTUP)
         }
         Err(RequestFailure::Internal) => state.failed("session-start-failed", id, &name),
+        Err(RequestFailure::TooManyPasses) => state.failed("session-start-failed", id, &name),
     }
 }
 
@@ -136,6 +144,12 @@ async fn session_pass(State(state): State<HttpState>, headers: HeaderMap, body: 
         Err(RequestFailure::Unauthenticated) => {
             respond::unauthenticated_response(id, &name, UNAUTHENTICATED_SESSION)
         }
+        Err(RequestFailure::TooManyPasses) => respond::conflict_with_reason(
+            id,
+            &name,
+            TOO_MANY_PASSES_REASON,
+            TOO_MANY_PASSES_MESSAGE,
+        ),
         Err(RequestFailure::Internal) => state.failed("pass-issue-failed", id, &name),
     }
 }
@@ -319,6 +333,7 @@ async fn issue_pass(state: &HttpState, session_token: &str) -> Result<IssuedPass
         .await
         .map_err(|error| match error {
             SessionError::Unauthenticated => RequestFailure::Unauthenticated,
+            SessionError::TooManyPasses => RequestFailure::TooManyPasses,
             _ => RequestFailure::Internal,
         })
 }

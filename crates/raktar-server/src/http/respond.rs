@@ -12,6 +12,8 @@ const CONTENT_TYPE_JSON: &str = "application/json";
 const RETRY_AFTER_VALUE: &str = "1";
 const BEARER_PREFIX: &str = "Bearer ";
 const FALLBACK_INTERNAL_ERROR: &[u8] = br#"{"version":1,"kind":"error","id":null,"name":"internal","payload":{"tag":"internal-error","message":"internal server error","retryable":true}}"#;
+pub const REASON_UNKNOWN_THREAD: &str = "unknown-thread";
+pub const REASON_INVALID_CURSOR: &str = "invalid-cursor";
 
 pub fn reply_response(id: Option<String>, name: &str, payload: Value) -> Response {
     encode_envelope(
@@ -81,16 +83,37 @@ pub fn unauthenticated_response(id: Option<String>, name: &str, message: &str) -
 }
 
 pub fn scope_denied(id: Option<String>, name: &str, required_scope: &str) -> Response {
+    error_response(id, name, scope_denied_payload(required_scope))
+}
+
+pub fn scope_denied_payload(required_scope: &str) -> ErrorPayload {
     let mut details = Map::new();
     details.insert(
         "required_scope".to_string(),
         Value::String(required_scope.to_string()),
     );
-    let payload = ErrorPayload::new(
+    ErrorPayload::new(
         ErrorTag::ScopeDenied,
         "the session lacks the required scope",
     )
-    .with_details(details);
+    .with_details(details)
+}
+
+pub fn reason_payload(tag: ErrorTag, message: &str, reason: &str) -> ErrorPayload {
+    let mut details = Map::new();
+    details.insert("reason".to_string(), Value::String(reason.to_string()));
+    ErrorPayload::new(tag, message).with_details(details)
+}
+
+pub fn conflict_with_reason(
+    id: Option<String>,
+    name: &str,
+    reason: &str,
+    message: &str,
+) -> Response {
+    let mut details = Map::new();
+    details.insert("reason".to_string(), Value::String(reason.to_string()));
+    let payload = ErrorPayload::new(ErrorTag::Conflict, message).with_details(details);
     error_response(id, name, payload)
 }
 

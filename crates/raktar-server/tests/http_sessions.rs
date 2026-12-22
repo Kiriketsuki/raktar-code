@@ -136,7 +136,7 @@ fn e1_wrong_missing_and_empty_startup_token_returns_401() {
 }
 
 #[test]
-fn a5_new_session_replaces_the_old_token_and_old_pass_requests_fail() {
+fn a6_new_session_replaces_the_old_token_and_old_pass_requests_fail() {
     let home = TempHome::new("session-replace");
     let (process, port, startup_token) = spawn_test_server(&home);
     let first = start_with_unknown_fields(port, &startup_token).json();
@@ -194,5 +194,29 @@ fn e6_non_string_startup_token_gets_400_invalid_request() {
     assert_eq!(envelope["id"], "session-1");
     assert_eq!(envelope["payload"]["tag"], "invalid-request");
     assert_eq!(envelope["payload"]["retryable"], false);
+    let _ = process.finish();
+}
+
+#[test]
+fn a14_e19_pass_limit_returns_conflict_too_many_passes() {
+    let home = TempHome::new("session-limit");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session_token =
+        start_with_unknown_fields(port, &startup_token).json()["payload"]["session_token"]
+            .as_str()
+            .expect("session token")
+            .to_string();
+    for _ in 0..raktar_server::http::session::MAX_LIVE_PASSES_PER_SESSION {
+        assert_eq!(pass_with_envelope(port, &session_token).status, 200);
+    }
+    let refused = pass_with_envelope(port, &session_token);
+    assert_eq!(refused.status, 409);
+    let envelope = refused.json();
+    assert_eq!(envelope["kind"], "error");
+    assert_eq!(envelope["id"], "pass-1");
+    assert_eq!(envelope["name"], "session/pass");
+    assert_eq!(envelope["payload"]["tag"], "conflict");
+    assert_eq!(envelope["payload"]["retryable"], false);
+    assert_eq!(envelope["payload"]["details"]["reason"], "too-many-passes");
     let _ = process.finish();
 }

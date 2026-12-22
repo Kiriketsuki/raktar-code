@@ -1,4 +1,6 @@
-use raktar_store::{ActionRecord, CommitRequest, CommitResult, Store, StoreError};
+use raktar_store::{
+    ActionRecord, CommitRequest, CommitResult, EventFilter, Store, StoreError, StoredEvent,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -42,6 +44,14 @@ enum StoreRequest {
         action: ActionRecord,
         reply: oneshot::Sender<Result<(), StoreError>>,
     },
+    ReadEvents {
+        filter: EventFilter,
+        reply: oneshot::Sender<Result<Vec<StoredEvent>, StoreError>>,
+    },
+    LatestSequence {
+        reply: oneshot::Sender<Result<i64, StoreError>>,
+    },
+    Shutdown,
 }
 
 impl StoreHandle {
@@ -74,32 +84,76 @@ impl StoreHandle {
             Err(_) => Err(StoreTaskError::Unavailable),
         }
     }
+
+    pub async fn read_events(
+        &self,
+        filter: EventFilter,
+    ) -> Result<Vec<StoredEvent>, StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.requests
+            .send(StoreRequest::ReadEvents { filter, reply })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
+    pub async fn latest_sequence(&self) -> Result<i64, StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.requests
+            .send(StoreRequest::LatestSequence { reply })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        if self.requests.send(StoreRequest::Shutdown).await.is_err() {
+            tracing::debug!(
+                component = COMPONENT,
+                event = "store_shutdown_unavailable",
+                message = "store task already stopped"
+            );
+        }
+    }
 }
 
 async fn run_store_task(mut store: Store, mut inbox: mpsc::Receiver<StoreRequest>) {
     while let Some(request) = inbox.recv().await {
         match request {
             StoreRequest::Commit { request, reply } => {
-                let result = store.commit(request);
-                if reply.send(result).is_err() {
-                    // The command task may drop its reply channel before the commit returns.
-                    tracing::debug!(
-                        component = COMPONENT,
-                        event = "store_reply_dropped",
-                        message = "commit reply receiver dropped"
-                    );
-                }
+                send_store_reply(reply, store.commit(request), "commit");
             }
             StoreRequest::SaveAction { action, reply } => {
-                let result = store.save_action(&action);
-                if reply.send(result).is_err() {
-                    tracing::debug!(
-                        component = COMPONENT,
-                        event = "store_reply_dropped",
-                        message = "save action reply receiver dropped"
-                    );
-                }
+                send_store_reply(reply, store.save_action(&action), "save action");
             }
+            StoreRequest::ReadEvents { filter, reply } => {
+                send_store_reply(reply, store.read_events(&filter), "event read");
+            }
+            StoreRequest::LatestSequence { reply } => {
+                send_store_reply(reply, store.latest_sequence(), "latest sequence");
+            }
+            StoreRequest::Shutdown => return,
         }
+    }
+}
+
+fn send_store_reply<T>(
+    reply: oneshot::Sender<Result<T, StoreError>>,
+    result: Result<T, StoreError>,
+    operation: &'static str,
+) {
+    if reply.send(result).is_err() {
+        tracing::debug!(
+            component = COMPONENT,
+            event = "store_reply_dropped",
+            operation = operation,
+            message = "store reply receiver dropped"
+        );
     }
 }

@@ -66,6 +66,10 @@ impl HttpState {
         self.ready.load(Ordering::Acquire)
     }
 
+    pub(super) fn command_handle(&self) -> Option<CommandHandle> {
+        self.commands.lock().ok().and_then(|guard| guard.clone())
+    }
+
     fn log_error(&self, event: &'static str, error_tag: &'static str, message: &str) {
         tracing::error!(
             component = COMPONENT,
@@ -128,6 +132,11 @@ impl HttpState {
                 expires_at,
             )
             .await;
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn live_socket_binding_count(&self) -> usize {
+        self.sessions.live_binding_count().await
     }
 }
 

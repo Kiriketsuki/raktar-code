@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 pub mod http;
+pub mod rig;
+pub mod ws;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Write};

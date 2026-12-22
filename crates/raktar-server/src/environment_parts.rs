@@ -9,6 +9,7 @@ use raktar_wire::SETTINGS_FILE_REJECTED;
 use serde::{Deserialize, Serialize};
 
 use crate::logging::COMPONENT;
+use crate::profile::{EnvironmentProfile, build_profile_from_parts};
 use crate::settings_file::{SETTINGS_FILE_REJECTED_MESSAGE, decode_display_name};
 use crate::store_task::{StoreHandle, StoreTaskError};
 
@@ -44,6 +45,57 @@ pub struct KeyboardBindingProblemRecord {
 pub struct KeyboardBindingsRecord {
     pub effective: Vec<KeyboardBindingRuleRecord>,
     pub problems: Vec<KeyboardBindingProblemRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderModelRecord {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_flag: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderRecord {
+    pub provider_id: String,
+    pub status: String,
+    pub found: bool,
+    pub version: Option<String>,
+    pub sign_in_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    pub checked_at: String,
+    pub models: Vec<ProviderModelRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalAgentVariable {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalAgentSettings {
+    pub provider_id: String,
+    pub enabled: bool,
+    pub executable: String,
+    pub arguments: Vec<String>,
+    pub environment_variables: Vec<LocalAgentVariable>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupReport {
+    pub start_folder: String,
+    pub start_folder_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_project_created: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_thread: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_thread_created: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +139,19 @@ pub async fn read_server_settings(
         }),
         None => Ok(ServerSettings::default()),
     }
+}
+
+/// Build the environment profile from the current storage and settings.
+pub async fn read_environment_profile(
+    store: &StoreHandle,
+    environment_identity: &str,
+) -> Result<EnvironmentProfile, EnvironmentPartsError> {
+    let settings = read_server_settings(store).await?;
+    Ok(build_profile_from_parts(
+        environment_identity.to_string(),
+        Some(settings.display_name.as_str()),
+        Some(store.schema_version()),
+    ))
 }
 
 fn rejected_server_settings() -> ServerSettings {
@@ -160,4 +225,25 @@ fn log_binding_problems(effective: &EffectiveBindings) {
             message = problem.message.as_str()
         );
     }
+}
+
+/// Engine issue #94 replaces this stub body.
+pub async fn provider_records(
+    _store: &StoreHandle,
+) -> Result<Vec<ProviderRecord>, EnvironmentPartsError> {
+    Ok(Vec::new())
+}
+
+/// Engine issue #94 replaces this stub body.
+pub async fn local_agent_settings(
+    _store: &StoreHandle,
+) -> Result<Vec<LocalAgentSettings>, EnvironmentPartsError> {
+    Ok(Vec::new())
+}
+
+/// Engine issue #94 agrees the stub. Engine issue #104 replaces this stub body.
+pub async fn startup_report(
+    _store: &StoreHandle,
+) -> Result<Option<StartupReport>, EnvironmentPartsError> {
+    Ok(None)
 }

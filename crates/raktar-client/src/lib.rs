@@ -28,14 +28,14 @@ pub use catalog_view::{
 };
 pub use commands::{SEND_MESSAGE_RETRY_LIMIT, SEND_MESSAGE_TIME_LIMIT};
 pub use connection::{
-    ATTEMPT_TIME_LIMIT, ConnectionClient, ConnectionConfig, SESSION_START_RETRY_DELAY,
-    StartupTokenSource,
+    ATTEMPT_TIME_LIMIT, ConnectionClient, ConnectionConfig, FIRST_LIVE_TIME_LIMIT,
+    SESSION_START_RETRY_DELAY, StartupTokenSource,
 };
 pub use error::{ClientError, ClientErrorKind};
 pub use http::HttpClient;
 pub use settings::{BindingProblem, BindingReply, BindingRule};
 pub use socket::{CatchUp, Socket, SocketMessage};
-pub use streams::{CatalogStreamEvent, Subscription, ThreadStreamEvent};
+pub use streams::{CatalogStreamEvent, EnvironmentStreamEvent, Subscription, ThreadStreamEvent};
 pub use supervisor::{
     AFTER_LIVE_DROP_MAX, AFTER_LIVE_DROP_MIN, ConnectionState, ConnectionUpdate, FIRST_FAILURE_MAX,
     FIRST_FAILURE_MIN, IDLE_CLOSE, KeepAliveTiming, LIVE_DROP_MAX, LIVE_DROP_MIN, MAX_RETRY_DELAY,

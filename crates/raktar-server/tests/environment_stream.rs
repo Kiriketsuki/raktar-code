@@ -1,0 +1,231 @@
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::http::{issue_pass, send_command, start_session};
+use common::rig::{Rig, TestClock, token_for_seconds};
+use common::ws::{Handshake, WebSocketClient, WsRead, connect};
+use common::{QUIET_WAIT, read_identity};
+use raktar_core::PROVIDER_RECORD_CHANGED_EVENT;
+use raktar_messages::{Event, Value};
+use raktar_server::command_task::LiveEvent;
+use raktar_server::profile::build_environment_profile_with_display_name;
+use raktar_wire::{Envelope, EnvelopeKind, KEYBOARD_BINDING_SAVE, SERVER_SETTINGS_SAVE};
+use serde_json::{Value as JsonValue, json};
+
+const BASE_SECONDS: i64 = 1_798_761_600;
+const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const SUBSCRIPTION_ID: &str = "env-sub";
+const THREAD_ACTION: &str = "new_thread";
+const OTHER_CHORD: &str = "primary+m";
+const OLD_CHORD: &str = "primary+n";
+const THREAD_CONDITION: &str = "terminal_not_focused";
+
+fn session_token(port: u16) -> String {
+    let response = start_session(port, &token_for_seconds(BASE_SECONDS));
+    assert_eq!(response.status, 200);
+    response.json()["payload"]["session_token"]
+        .as_str()
+        .expect("session token")
+        .to_string()
+}
+
+fn open_socket(port: u16, session: &str) -> WebSocketClient {
+    let response = issue_pass(port, session);
+    assert_eq!(response.status, 200);
+    let pass = response.json()["payload"]["pass"]
+        .as_str()
+        .expect("pass")
+        .to_string();
+    match connect(port, &format!("/v1/socket?pass={pass}")) {
+        Handshake::Open(client) => client,
+        Handshake::Rejected(response) => panic!("socket rejected: {:?}", response.json()),
+    }
+}
+
+fn expect_frame(client: &mut WebSocketClient) -> Envelope {
+    match client.recv(FRAME_TIMEOUT) {
+        WsRead::Frame(envelope) => envelope,
+        WsRead::Closed => panic!("socket closed while waiting for a frame"),
+        WsRead::Timeout => panic!("timed out waiting for a frame"),
+    }
+}
+
+fn expect_timeout(client: &mut WebSocketClient) {
+    match client.recv(QUIET_WAIT) {
+        WsRead::Timeout => {}
+        WsRead::Frame(envelope) => panic!("unexpected frame: {envelope:?}"),
+        WsRead::Closed => panic!("socket closed while expecting quiet"),
+    }
+}
+
+fn subscribe_environment(client: &mut WebSocketClient, payload: JsonValue) {
+    client.send_envelope(
+        EnvelopeKind::Subscribe,
+        Some(SUBSCRIPTION_ID),
+        "environment",
+        payload,
+    );
+}
+
+fn expect_snapshot(client: &mut WebSocketClient) -> JsonValue {
+    let snapshot = expect_frame(client);
+    assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
+    assert_eq!(snapshot.name, "environment");
+    assert_eq!(snapshot.id.as_deref(), Some(SUBSCRIPTION_ID));
+    assert!(snapshot.payload.get("cursor").is_none());
+    snapshot.payload
+}
+
+fn expect_update(client: &mut WebSocketClient) -> (String, JsonValue) {
+    let update = expect_frame(client);
+    assert_eq!(update.kind, EnvelopeKind::Update);
+    assert_eq!(update.name, "environment");
+    assert_eq!(update.id.as_deref(), Some(SUBSCRIPTION_ID));
+    assert!(update.payload.get("cursor").is_none());
+    let part = update.payload["part"]
+        .as_str()
+        .expect("update part")
+        .to_string();
+    (part, update.payload["value"].clone())
+}
+
+async fn spawn_rig(name: &str) -> Rig {
+    let clock = TestClock::new(BASE_SECONDS);
+    Rig::spawn(name, Arc::clone(&clock)).await.ready().await
+}
+
+fn rule(action: &str, chord: &str) -> JsonValue {
+    json!({"action": action, "chord": chord, "condition": THREAD_CONDITION})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a26_b148_b150_b151_b152_b153_b166_environment_snapshot_has_all_parts_and_no_marker() {
+    let rig = spawn_rig("environment-snapshot").await;
+    let session = session_token(rig.port);
+    let mut client = open_socket(rig.port, &session);
+    subscribe_environment(&mut client, json!({"wait_for_marker": true}));
+    let payload = expect_snapshot(&mut client);
+    let profile =
+        build_environment_profile_with_display_name(&rig.home.path, None).expect("profile");
+    assert_eq!(
+        payload["environment_profile"],
+        serde_json::to_value(&profile).expect("profile value")
+    );
+    assert_eq!(
+        payload["environment_profile"]["environment_identity"],
+        read_identity(&rig.home.path)
+    );
+    assert_eq!(payload["server_settings"], json!({"display_name": ""}));
+    assert_eq!(payload["keyboard_bindings"]["problems"], json!([]));
+    assert_eq!(
+        payload["keyboard_bindings"]["effective"]
+            .as_array()
+            .expect("effective bindings")
+            .len(),
+        6
+    );
+    assert_eq!(payload["provider_records"], json!([]));
+    assert_eq!(payload["local_agent_settings"], json!([]));
+    assert_eq!(payload["startup_report"], JsonValue::Null);
+    expect_timeout(&mut client);
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b149_environment_stream_requires_state_read_scope() {
+    let rig = spawn_rig("environment-scope").await;
+    rig.state
+        .install_test_session("operate-only", &["state-operate"], BASE_SECONDS + 1_000)
+        .await;
+    let mut client = open_socket(rig.port, "operate-only");
+    subscribe_environment(&mut client, json!({}));
+    let error = expect_frame(&mut client);
+    assert_eq!(error.kind, EnvelopeKind::Error);
+    assert_eq!(error.name, "environment");
+    assert_eq!(error.id.as_deref(), Some(SUBSCRIPTION_ID));
+    assert_eq!(error.payload["tag"], "scope-denied");
+    assert_eq!(error.payload["details"]["required_scope"], "state-read");
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a27_b155_b156_b158_b165_environment_sends_updates_for_lane_parts() {
+    let rig = spawn_rig("environment-updates").await;
+    let session = session_token(rig.port);
+    let mut client = open_socket(rig.port, &session);
+    subscribe_environment(&mut client, json!({}));
+    let snapshot = expect_snapshot(&mut client);
+    let identity = snapshot["environment_profile"]["environment_identity"].clone();
+
+    let saved = send_command(
+        rig.port,
+        &session,
+        "cmd-1",
+        SERVER_SETTINGS_SAVE,
+        json!({"display_name": "Work Desk"}),
+    );
+    assert_eq!(saved.status, 200);
+    let (part, value) = expect_update(&mut client);
+    assert_eq!(part, "server_settings");
+    assert_eq!(value, json!({"display_name": "Work Desk"}));
+    let (part, value) = expect_update(&mut client);
+    assert_eq!(part, "environment_profile");
+    assert_eq!(value["display_name"], "Work Desk");
+    assert_eq!(value["environment_identity"], identity);
+    expect_timeout(&mut client);
+
+    let saved = send_command(
+        rig.port,
+        &session,
+        "cmd-2",
+        KEYBOARD_BINDING_SAVE,
+        json!({
+            "binding": rule(THREAD_ACTION, OTHER_CHORD),
+            "replaced_binding": rule(THREAD_ACTION, OLD_CHORD),
+        }),
+    );
+    assert_eq!(saved.status, 200);
+    let (part, value) = expect_update(&mut client);
+    assert_eq!(part, "keyboard_bindings");
+    let effective = value["effective"].as_array().expect("effective bindings");
+    assert!(
+        effective.iter().any(|binding| {
+            binding["action"] == THREAD_ACTION && binding["chord"] == OTHER_CHORD
+        })
+    );
+    assert_eq!(value["problems"], json!([]));
+    expect_timeout(&mut client);
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a27_b157_provider_record_notice_sends_all_provider_records() {
+    let rig = spawn_rig("environment-provider").await;
+    let session = session_token(rig.port);
+    let mut client = open_socket(rig.port, &session);
+    subscribe_environment(&mut client, json!({}));
+    let snapshot = expect_snapshot(&mut client);
+    assert_eq!(snapshot["provider_records"], json!([]));
+    let live = LiveEvent {
+        sequence: 1,
+        event: Event {
+            event_sequence: 0,
+            event_id: "provider-event-1".to_string(),
+            command_id: None,
+            stream: "environment:test".to_string(),
+            stream_position: 1,
+            event_type: PROVIDER_RECORD_CHANGED_EVENT.to_string(),
+            occurred_at: "2027-01-01T00:00:00Z".to_string(),
+            run_id: None,
+            turn_step_id: None,
+            payload: Value::Record(Vec::new()),
+        },
+    };
+    assert!(rig.system.handle().broadcast_live_for_test(live));
+    let (part, value) = expect_update(&mut client);
+    assert_eq!(part, "provider_records");
+    assert_eq!(value, json!([]));
+    rig.shutdown().await;
+}

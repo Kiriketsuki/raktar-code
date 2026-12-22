@@ -142,12 +142,43 @@ pub fn send_envelope(ws: &mut TestWebSocket, envelope: &Envelope) {
 }
 
 pub fn start_client(base: String) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
+    start_client_with_identity(base, None)
+}
+
+pub fn start_client_with_identity(
+    base: String,
+    expected_environment_identity: Option<&str>,
+) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
     let config = ConnectionConfig {
         base_url: base,
-        startup_token_source: Box::new(|| StartupToken::new("startup-token")),
+        startup_token_source: Box::new(|| Ok(StartupToken::new("startup-token"))),
         keep_alive: KeepAliveTiming::default(),
+        expected_environment_identity: expected_environment_identity.map(str::to_string),
     };
     ConnectionClient::start(config).expect("start client")
+}
+
+pub fn accept_environment_handshake(ws: &mut TestWebSocket) -> String {
+    let subscribe = read_envelope(ws);
+    assert_eq!(subscribe.kind, EnvelopeKind::Subscribe);
+    assert_eq!(subscribe.name, "environment");
+    let id = subscribe.id.expect("environment subscription id");
+    let snapshot = Envelope::new(
+        EnvelopeKind::Snapshot,
+        Some(id.clone()),
+        "environment",
+        json!({
+            "environment_profile": {"environment_identity": "env-1"},
+            "server_settings": {"display_name": ""},
+            "keyboard_bindings": {"effective": [], "problems": []},
+            "provider_records": [],
+            "local_agent_settings": [],
+            "startup_report": null,
+        }),
+    )
+    .expect("environment snapshot");
+    send_envelope(ws, &snapshot);
+    id
 }
 
 pub fn wait_connected(updates: &Receiver<ConnectionUpdate>) {

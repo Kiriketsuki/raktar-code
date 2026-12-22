@@ -2,8 +2,8 @@
 
 use futures::{SinkExt, StreamExt};
 use raktar_wire::{
-    ConnectionPass, Envelope, EnvelopeKind, ErrorPayload, ErrorTag, Marker, SnapshotJoin,
-    SnapshotJoiner, SubscribeRequest, decode_http, decode_socket, encode_socket,
+    ConnectionPass, Envelope, EnvelopeKind, EnvironmentSnapshot, ErrorPayload, ErrorTag, Marker,
+    SnapshotJoin, SnapshotJoiner, SubscribeRequest, decode_http, decode_socket, encode_socket,
     snapshot_part_from_payload,
 };
 use reqwest::Url;
@@ -17,6 +17,7 @@ use crate::http::parse_base_url;
 use crate::streams::BAD_SNAPSHOT_MESSAGE;
 
 const SOCKET_PATH: &str = "/v1/socket";
+const BAD_ENVIRONMENT_SNAPSHOT_MESSAGE: &str = "the environment snapshot record is not valid";
 const SOCKET_SCHEME: &str = "ws";
 const PASS_QUERY_KEY: &str = "pass";
 const HTTP_BAD_REQUEST: u16 = 400;
@@ -104,6 +105,41 @@ impl Socket {
                 SocketMessage::Ping | SocketMessage::Pong => {}
                 SocketMessage::Close => {
                     return Err(ClientError::transport("the socket closed"));
+                }
+            }
+        }
+    }
+
+    /// Wait for the first environment profile snapshot, ignoring other subscriptions.
+    pub(crate) async fn receive_environment_snapshot(
+        &mut self,
+        subscription_id: &str,
+    ) -> Result<EnvironmentSnapshot, ClientError> {
+        let mut joiner = SnapshotJoiner::new();
+        loop {
+            let envelope = self.receive().await?;
+            if envelope.id.as_deref() != Some(subscription_id) {
+                continue;
+            }
+            let Some(envelope) = fold_snapshot_frame(&mut joiner, envelope)? else {
+                continue;
+            };
+            match envelope.kind {
+                EnvelopeKind::Snapshot => {
+                    return serde_json::from_value(envelope.payload)
+                        .map_err(|_| ClientError::protocol(BAD_ENVIRONMENT_SNAPSHOT_MESSAGE));
+                }
+                EnvelopeKind::Error => {
+                    let payload: ErrorPayload =
+                        serde_json::from_value(envelope.payload).map_err(|_| {
+                            ClientError::protocol("the server error envelope is not valid")
+                        })?;
+                    return Err(ClientError::server(payload));
+                }
+                _ => {
+                    return Err(ClientError::protocol(
+                        "the environment stream did not send a snapshot first",
+                    ));
                 }
             }
         }

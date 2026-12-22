@@ -1,5 +1,7 @@
 //! Keep-alive checks of spec 14 A37, A38, A39 and E47 against a scripted server.
 
+mod common;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,6 +19,8 @@ use raktar_wire::{
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
+
+use common::accept_environment_handshake;
 
 const HOST: &str = "127.0.0.1";
 const WAIT: Duration = Duration::from_secs(10);
@@ -207,8 +211,9 @@ fn start_client(
 ) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
     let config = ConnectionConfig {
         base_url,
-        startup_token_source: Box::new(|| StartupToken::new("startup-token")),
+        startup_token_source: Box::new(|| Ok(StartupToken::new("startup-token"))),
         keep_alive,
+        expected_environment_identity: None,
     };
     ConnectionClient::start(config).expect("start client")
 }
@@ -249,6 +254,7 @@ fn handle_quiet(
     send_frame_after_ping: bool,
 ) {
     let mut ws = accept_websocket(stream);
+    let _ = accept_environment_handshake(&mut ws);
     // The test channel may already be closed at cleanup.
     let _ = events.send(ServerEvent::Connected {
         attempt,
@@ -343,6 +349,7 @@ fn handle_a38(
     stop: Arc<Mutex<Receiver<()>>>,
 ) {
     let mut ws = accept_websocket(stream);
+    let _ = accept_environment_handshake(&mut ws);
     // The test channel may already be closed at cleanup.
     let _ = events.send(ServerEvent::Connected {
         attempt,

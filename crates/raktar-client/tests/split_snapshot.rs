@@ -5,8 +5,8 @@ use std::time::Instant;
 mod common;
 
 use common::{
-    TestWebSocket, WAIT, accept_websocket, answer_http, peek_request_line, read_envelope,
-    send_envelope, spawn_scripted, start_client, wait_connected,
+    TestWebSocket, WAIT, accept_environment_handshake, accept_websocket, answer_http,
+    peek_request_line, read_envelope, send_envelope, spawn_scripted, start_client, wait_connected,
 };
 use raktar_client::{
     CatalogEvent, CatalogPhase, CatalogStreamEvent, CatalogView, CatchUp, HttpClient, Socket,
@@ -100,10 +100,17 @@ async fn next_catalog_event(
         .expect("event")
 }
 
-fn spawn_catalog_snapshot_server(snapshot: CatalogSnapshot, update_cursor: Option<u64>) -> String {
+fn spawn_catalog_snapshot_server(
+    snapshot: CatalogSnapshot,
+    update_cursor: Option<u64>,
+    with_environment: bool,
+) -> String {
     spawn_scripted(move |mut stream| {
         if peek_request_line(&stream).starts_with("GET /v1/socket") {
             let mut ws = accept_websocket(stream);
+            if with_environment {
+                let _ = accept_environment_handshake(&mut ws);
+            }
             let subscribe = read_envelope(&mut ws);
             let id = subscribe.id.expect("subscription id");
             send_catalog_snapshot_and_marker(&mut ws, &id, &snapshot, update_cursor);
@@ -117,6 +124,7 @@ fn spawn_thread_snapshot_server(payload: Value) -> String {
     spawn_scripted(move |mut stream| {
         if peek_request_line(&stream).starts_with("GET /v1/socket") {
             let mut ws = accept_websocket(stream);
+            let _ = accept_environment_handshake(&mut ws);
             let subscribe = read_envelope(&mut ws);
             let id = subscribe.id.expect("subscription id");
             send_split_snapshot(&mut ws, &id, "thread", payload.clone());
@@ -149,7 +157,7 @@ fn assert_catalog_view_has_rows(snapshot: CatalogSnapshot) {
 fn a41_b192_client_joins_split_catalog_snapshot_with_every_row() {
     let snapshot = large_catalog_snapshot();
     let expected = snapshot.clone();
-    let base = spawn_catalog_snapshot_server(snapshot.clone(), None);
+    let base = spawn_catalog_snapshot_server(snapshot.clone(), None, true);
     let (client, updates) = start_client(base);
     wait_connected(&updates);
     let mut subscription = client.subscribe_catalog(None).expect("subscribe catalog");
@@ -179,7 +187,7 @@ fn a42_b184_b193_client_joins_split_catalog_before_marker_and_update() {
     let snapshot = large_catalog_snapshot();
     let expected = snapshot.clone();
     let update_cursor = snapshot.cursor + 1;
-    let base = spawn_catalog_snapshot_server(snapshot.clone(), Some(update_cursor));
+    let base = spawn_catalog_snapshot_server(snapshot.clone(), Some(update_cursor), true);
     let (client, updates) = start_client(base);
     wait_connected(&updates);
     let mut subscription = client.subscribe_catalog(None).expect("subscribe catalog");
@@ -206,7 +214,7 @@ fn a42_b184_b193_client_joins_split_catalog_before_marker_and_update() {
 fn a42_b184_socket_receive_until_marker_joins_split_catalog_snapshot() {
     let snapshot = large_catalog_snapshot();
     let expected = serde_json::to_value(&snapshot).expect("snapshot value");
-    let base = spawn_catalog_snapshot_server(snapshot.clone(), None);
+    let base = spawn_catalog_snapshot_server(snapshot.clone(), None, false);
     block_on(async {
         let http = HttpClient::new(&base).expect("http client");
         let session = http

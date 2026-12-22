@@ -218,6 +218,10 @@ fn prepare_follow_up(
 }
 
 impl CommandHandle {
+    pub(crate) fn store_handle(&self) -> StoreHandle {
+        self.store.clone()
+    }
+
     pub async fn save_server_settings(
         &self,
         command_id: &str,

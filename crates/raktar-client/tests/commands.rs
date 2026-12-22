@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 mod common;
 
 use common::{
-    PASS_TEXT, SESSION_TEXT, TIMESTAMP_TEXT, WAIT, accept_websocket, peek_request_line,
-    read_http_request, reply_for, spawn_scripted, start_client, wait_connected, write_http,
+    PASS_TEXT, SESSION_TEXT, TIMESTAMP_TEXT, WAIT, accept_environment_handshake, accept_websocket,
+    peek_request_line, read_http_request, reply_for, spawn_scripted, start_client, wait_connected,
+    write_http,
 };
 use raktar_client::ClientErrorKind;
 use raktar_wire::{Envelope, SEND_MESSAGE, SERVER_SETTINGS_SAVE};
@@ -86,6 +87,7 @@ fn serve_retry_connection(mut stream: TcpStream, state: Arc<RetryState>) {
 fn serve_retry_socket(stream: TcpStream, state: &RetryState) {
     let attempt = state.attempts.fetch_add(1, Ordering::SeqCst) + 1;
     let mut ws = accept_websocket(stream);
+    let _ = accept_environment_handshake(&mut ws);
     if attempt == 1 {
         let receiver = state.drop_rx.lock().expect("drop receiver");
         let _ = receiver.recv_timeout(WAIT);
@@ -181,7 +183,8 @@ fn serve_drop_connection(mut stream: TcpStream, state: Arc<DropState>) {
 }
 
 fn serve_drop_socket(stream: TcpStream, state: &DropState) {
-    let ws = accept_websocket(stream);
+    let mut ws = accept_websocket(stream);
+    let _ = accept_environment_handshake(&mut ws);
     let receiver = state.drop_rx.lock().expect("drop receiver");
     let _ = receiver.recv_timeout(WAIT);
     drop(receiver);

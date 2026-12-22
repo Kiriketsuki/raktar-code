@@ -75,8 +75,13 @@ pub(super) async fn run_socket(
     let (frame_tx, frame_rx) = mpsc::channel(FRAME_REQUEST_CAPACITY);
     let (write_notices_tx, write_notices_rx) = mpsc::channel(WRITE_NOTICE_CAPACITY);
     let events = commands.subscribe();
+    let environment_identity = state.environment_identity.clone();
     let stream_task = tokio::spawn(stream::run_stream_task(
-        commands, events, control_rx, frame_rx,
+        commands,
+        events,
+        control_rx,
+        frame_rx,
+        environment_identity,
     ));
     let context = ConnectionContext {
         state: &state,

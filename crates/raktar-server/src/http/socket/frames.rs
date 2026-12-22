@@ -6,6 +6,7 @@ use serde::Serialize;
 
 pub(super) const CATALOG_STREAM: &str = "catalog";
 pub(super) const THREAD_STREAM: &str = "thread";
+pub(super) const ENVIRONMENT_STREAM: &str = raktar_wire::ENVIRONMENT_STREAM;
 /// Frame requests that one socket writer has in flight with its stream task.
 pub(super) const FRAME_REQUEST_CAPACITY: usize = 1;
 pub(super) const STREAM_COMMAND_CAPACITY: usize = 16;

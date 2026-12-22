@@ -255,13 +255,11 @@ fn a23_b141_access_and_environment_send_no_marker() {
         "environment",
         json!({"wait_for_marker": true}),
     );
-    assert_error(
-        &expect_frame(&mut client, FRAME_TIMEOUT),
-        Some("env-sub"),
-        "environment",
-        "invalid-request",
-        None,
-    );
+    let snapshot = expect_frame(&mut client, FRAME_TIMEOUT);
+    assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
+    assert_eq!(snapshot.id.as_deref(), Some("env-sub"));
+    assert_eq!(snapshot.name, "environment");
+    expect_timeout(&mut client, QUIET_WAIT);
     let _ = process.finish();
 }
 

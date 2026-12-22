@@ -1,5 +1,7 @@
 //! Client tests against a scripted server and the real server on loopback.
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -24,6 +26,8 @@ use raktar_wire::{
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
+
+use common::accept_environment_handshake;
 
 const WAIT: Duration = Duration::from_secs(10);
 const LONG_WAIT: Duration = Duration::from_secs(25);
@@ -183,6 +187,7 @@ fn handle_socket(
         return;
     }
     let mut ws = accept_websocket(stream);
+    let _ = accept_environment_handshake(&mut ws);
     connected.send(attempt).expect("report connection");
     if attempt == 1 {
         let receiver = drop_signal.lock().expect("drop signal lock");
@@ -379,18 +384,19 @@ fn start_connection_client_with<F>(
     startup_token_source: F,
 ) -> (ConnectionClient, Receiver<ConnectionUpdate>)
 where
-    F: Fn() -> StartupToken + Send + Sync + 'static,
+    F: Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static,
 {
     let config = ConnectionConfig {
         base_url,
         startup_token_source: Box::new(startup_token_source),
         keep_alive: KeepAliveTiming::default(),
+        expected_environment_identity: None,
     };
     ConnectionClient::start(config).expect("start client")
 }
 
 fn start_connection_client(base_url: String) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
-    start_connection_client_with(base_url, || StartupToken::new("startup-token"))
+    start_connection_client_with(base_url, || Ok(StartupToken::new("startup-token")))
 }
 
 #[test]
@@ -400,7 +406,7 @@ fn connection_client_fails_without_backoff_and_recovers_by_manual_retry() {
     let source_calls = Arc::clone(&calls);
     let (client, updates) = start_connection_client_with(server.base_url, move || {
         let call = source_calls.fetch_add(1, Ordering::SeqCst) + 1;
-        StartupToken::new(format!("startup-token-{call}"))
+        Ok(StartupToken::new(format!("startup-token-{call}")))
     });
     let first = updates.recv_timeout(WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
@@ -501,6 +507,7 @@ fn b143_connection_client_retries_a_session_start_that_answers_unavailable() {
         let line = peek_request_line(&stream);
         if line.starts_with("GET /v1/socket") {
             let mut ws = accept_websocket(stream);
+            let _ = accept_environment_handshake(&mut ws);
             connected_tx.send(()).expect("report socket");
             loop {
                 match ws.read() {
@@ -769,8 +776,9 @@ fn connection_client_fails_without_backoff_on_a_real_authentication_failure() {
     let (_server, base_url, _startup_token) = start_server("blocking");
     let config = ConnectionConfig {
         base_url,
-        startup_token_source: Box::new(|| StartupToken::new("wrong-token")),
+        startup_token_source: Box::new(|| Ok(StartupToken::new("wrong-token"))),
         keep_alive: KeepAliveTiming::default(),
+        expected_environment_identity: None,
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
     let first = updates.recv_timeout(WAIT).expect("first update");

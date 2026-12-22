@@ -364,6 +364,8 @@ impl AcpConnection {
 
 impl Drop for AcpConnection {
     fn drop(&mut self) {
+        // Drop cannot return the cancel error. The connection may already be closed.
+        let _ = self.shared.cancel_pending();
         self.signal_shutdown();
     }
 }

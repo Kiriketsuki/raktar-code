@@ -19,6 +19,8 @@ use super::timeout::{TEST_TIMEOUT, TestTimeout, block_on_with_limit};
 use super::transport::{PipeEnd, memory_pipe};
 use super::turn::{self, script_prompt, script_set_config, script_set_mode};
 
+const CLOSED_PIPE_ERROR: &str = "memory pipe closed";
+
 pub struct ScriptOptions {
     pub agent_name: String,
     pub agent_version: String,
@@ -381,7 +383,7 @@ pub fn run_scripted_scenario<F, T>(
 where
     F: AsyncFnOnce(Result<raktar_provider_acp::AcpConnection, raktar_provider_acp::AcpError>) -> T,
 {
-    match run_scripted_scenario_with_limit(options, acp_options, TEST_TIMEOUT, body) {
+    match run_scripted_scenario_with_limit(options, acp_options, TEST_TIMEOUT, false, body) {
         Ok(result) => result,
         Err(TestTimeout) => panic!("test timed out after {TEST_TIMEOUT:?}"),
     }
@@ -391,6 +393,7 @@ pub fn run_scripted_scenario_with_limit<F, T>(
     options: ScriptOptions,
     acp_options: raktar_provider_acp::AcpOptions,
     limit: Duration,
+    allow_closed_pipe: bool,
     body: F,
 ) -> Result<(T, SharedLog), TestTimeout>
 where
@@ -416,48 +419,10 @@ where
     };
     let (agent_result, body_result) =
         block_on_with_limit(futures::future::join(agent_future, body_future), limit)?;
-    agent_result.expect("scripted agent connection");
-    Ok((body_result, log))
-}
-
-pub fn run_scripted_scenario_lenient<F, T>(
-    options: ScriptOptions,
-    acp_options: raktar_provider_acp::AcpOptions,
-    body: F,
-) -> (T, SharedLog)
-where
-    F: AsyncFnOnce(Result<raktar_provider_acp::AcpConnection, raktar_provider_acp::AcpError>) -> T,
-{
-    let (client_pipe, agent_pipe) = memory_pipe();
-    let initial_log = ScriptLog {
-        agent_config_options: options.config_options.clone(),
-        agent_modes: options.modes.clone(),
-        ..ScriptLog::default()
-    };
-    let log: SharedLog = Arc::new(Mutex::new(initial_log));
-    let agent_log = Arc::clone(&log);
-    let agent_future = run_scripted_agent(agent_pipe, options, agent_log);
-    let body_future = async move {
-        let connection = raktar_provider_acp::AcpConnection::open(
-            client_pipe.writer,
-            client_pipe.reader,
-            acp_options,
-        )
-        .await;
-        body(connection).await
-    };
-    match block_on_with_limit(
-        futures::future::join(agent_future, body_future),
-        TEST_TIMEOUT,
-    ) {
-        Ok((agent_result, body_result)) => {
-            if let Err(error) = agent_result
-                && !error.to_string().contains("memory pipe closed")
-            {
-                panic!("scripted agent connection failed: {error}");
-            }
-            (body_result, log)
-        }
-        Err(TestTimeout) => panic!("test timed out after {TEST_TIMEOUT:?}"),
+    if let Err(error) = agent_result
+        && !(allow_closed_pipe && error.to_string().contains(CLOSED_PIPE_ERROR))
+    {
+        panic!("scripted agent connection failed: {error}");
     }
+    Ok((body_result, log))
 }

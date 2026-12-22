@@ -12,7 +12,8 @@ use raktar_provider_acp::{
     WorkStyle,
 };
 
-use support::scripted::{ScriptOptions, run_scripted_scenario_lenient};
+use support::scripted::{ScriptOptions, run_scripted_scenario_with_limit};
+use support::timeout::{TEST_TIMEOUT, TestTimeout};
 use support::transport::run_raw_scenario;
 use support::turn::{
     PermissionScript, TurnScript, permission_option, raw_permission_failure_peer,
@@ -334,8 +335,12 @@ fn a10_close_cancels_pending_request() {
         )],
     );
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
-    let ((), log) =
-        run_scripted_scenario_lenient(script, AcpOptions::default(), async move |connection| {
+    let ((), log) = match run_scripted_scenario_with_limit(
+        script,
+        AcpOptions::default(),
+        TEST_TIMEOUT,
+        true,
+        async move |connection| {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
             let _session = connection.open_session(&folder).await.expect("session");
@@ -347,7 +352,11 @@ fn a10_close_cancels_pending_request() {
                 }
             }
             connection.close().expect("close");
-        });
+        },
+    ) {
+        Ok(result) => result,
+        Err(TestTimeout) => panic!("test timed out after {TEST_TIMEOUT:?}"),
+    };
     let log = log.lock().expect("script log");
     assert_eq!(log.permission_outcomes.len(), 1);
     assert_eq!(

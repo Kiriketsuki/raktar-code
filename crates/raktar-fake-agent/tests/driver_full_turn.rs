@@ -63,6 +63,7 @@ where
     let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
     let session = connection.open_session(folder).await?;
     assert_eq!(session.models.models.len(), 1);
+    // The permission mode rules (spec 05 B32 to B36) belong to issue 95. The driver asks in each mode for now.
     connection
         .start_turn(TurnRequest {
             message: "Run the full scripted turn".to_owned(),

@@ -338,7 +338,7 @@ where
         connection.close().expect("close");
         result
     };
-    run_scripted_scenario_with_limit(options, acp_options, limit, body)
+    run_scripted_scenario_with_limit(options, acp_options, limit, false, body)
 }
 
 async fn raw_timeout_peer(mut peer: PipeEnd, capabilities: &'static str) {

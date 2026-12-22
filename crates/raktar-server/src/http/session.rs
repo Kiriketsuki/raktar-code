@@ -1,0 +1,327 @@
+//! Local desktop session and connection pass state.
+
+pub const SESSION_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
+pub const PASS_LIFETIME_SECONDS: i64 = 5 * 60;
+pub const SCOPE_STATE_READ: &str = "state-read";
+pub const SCOPE_STATE_OPERATE: &str = "state-operate";
+pub const SCOPE_SETTINGS_UPDATE: &str = "settings-update";
+pub const SCOPE_PROVIDERS_CONFIGURE: &str = "providers-configure";
+pub const SCOPE_FILES_READ: &str = "files-read";
+/// Every scope that a local desktop session holds in Slice 1.
+pub const LOCAL_DESKTOP_SCOPES: [&str; 5] = [
+    SCOPE_STATE_READ,
+    SCOPE_STATE_OPERATE,
+    SCOPE_SETTINGS_UPDATE,
+    SCOPE_PROVIDERS_CONFIGURE,
+    SCOPE_FILES_READ,
+];
+
+const SECRET_TOKEN_BYTES: usize = 32;
+const SECRET_TOKEN_TEXT_LENGTH: usize = SECRET_TOKEN_BYTES * 2;
+
+/// Failure while handling a session or connection pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionError {
+    Unauthenticated,
+    RandomSource,
+    Overflow,
+    Timestamp,
+}
+
+/// Issued local desktop session secret and its visible fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionGrant {
+    pub token: String,
+    pub scopes: Vec<String>,
+    pub expires_at: i64,
+}
+
+/// Issued connection pass secret and its expiry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuedPass {
+    pub pass: String,
+    pub expires_at: i64,
+}
+
+/// Session view used for scope checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionAccess {
+    scopes: Vec<String>,
+}
+
+impl SessionAccess {
+    pub fn has_scope(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|granted| granted == scope)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionRecord {
+    token: String,
+    scopes: Vec<String>,
+    expires_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PassRecord {
+    pass: String,
+    session_token: String,
+    expires_at: i64,
+}
+
+/// In-memory sessions and passes. One session is active at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SessionRegistry {
+    active: Option<SessionRecord>,
+    passes: Vec<PassRecord>,
+}
+
+/// Owner of the in-memory session state.
+pub struct SessionHandle {
+    registry: tokio::sync::Mutex<SessionRegistry>,
+}
+
+impl SessionHandle {
+    pub fn new(registry: SessionRegistry) -> Self {
+        Self {
+            registry: tokio::sync::Mutex::new(registry),
+        }
+    }
+
+    pub async fn start_session(
+        &self,
+        token: String,
+        scopes: Vec<String>,
+        now_seconds: i64,
+    ) -> Result<SessionGrant, SessionError> {
+        let mut guard = self.registry.lock().await;
+        let current = std::mem::take(&mut *guard);
+        let (next, result) = start_session(current, token, scopes, now_seconds);
+        *guard = next;
+        result
+    }
+
+    pub async fn issue_pass(
+        &self,
+        session_token: &str,
+        pass: String,
+        now_seconds: i64,
+    ) -> Result<IssuedPass, SessionError> {
+        let mut guard = self.registry.lock().await;
+        let current = std::mem::take(&mut *guard);
+        let (next, result) = issue_pass(current, session_token, pass, now_seconds);
+        *guard = next;
+        result
+    }
+
+    pub async fn authenticate(&self, token: &str, now_seconds: i64) -> Option<SessionAccess> {
+        let guard = self.registry.lock().await;
+        authenticate_session(&guard, token, now_seconds)
+    }
+
+    pub async fn validate_pass(&self, pass: &str, now_seconds: i64) -> Option<SessionAccess> {
+        let guard = self.registry.lock().await;
+        validate_pass(&guard, pass, now_seconds)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn install_session(&self, token: String, scopes: Vec<String>, expires_at: i64) {
+        let mut guard = self.registry.lock().await;
+        *guard = SessionRegistry {
+            active: Some(SessionRecord {
+                token,
+                scopes,
+                expires_at,
+            }),
+            passes: Vec::new(),
+        };
+    }
+}
+
+/// Build the full scope list of a local desktop session.
+pub fn local_desktop_scopes() -> Vec<String> {
+    LOCAL_DESKTOP_SCOPES
+        .iter()
+        .map(|scope| (*scope).to_string())
+        .collect()
+}
+
+/// Read random bytes from the operating system and format them as hex text.
+pub fn generate_secret_token() -> Result<String, SessionError> {
+    let mut bytes = [0_u8; SECRET_TOKEN_BYTES];
+    getrandom::fill(&mut bytes).map_err(|_| SessionError::RandomSource)?;
+    Ok(encode_hex(&bytes))
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(SECRET_TOKEN_TEXT_LENGTH);
+    for byte in bytes {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
+/// Replace the active session and drop every pass of the old session.
+pub fn start_session(
+    registry: SessionRegistry,
+    token: String,
+    scopes: Vec<String>,
+    now_seconds: i64,
+) -> (SessionRegistry, Result<SessionGrant, SessionError>) {
+    let Some(expires_at) = now_seconds.checked_add(SESSION_LIFETIME_SECONDS) else {
+        return (registry, Err(SessionError::Overflow));
+    };
+    let next = SessionRegistry {
+        active: Some(SessionRecord {
+            token: token.clone(),
+            scopes: scopes.clone(),
+            expires_at,
+        }),
+        passes: Vec::new(),
+    };
+    let grant = SessionGrant {
+        token,
+        scopes,
+        expires_at,
+    };
+    (next, Ok(grant))
+}
+
+/// Issue one pass bound to the active session.
+pub fn issue_pass(
+    registry: SessionRegistry,
+    session_token: &str,
+    pass: String,
+    now_seconds: i64,
+) -> (SessionRegistry, Result<IssuedPass, SessionError>) {
+    if authenticate_session(&registry, session_token, now_seconds).is_none() {
+        return (registry, Err(SessionError::Unauthenticated));
+    }
+    let Some(expires_at) = now_seconds.checked_add(PASS_LIFETIME_SECONDS) else {
+        return (registry, Err(SessionError::Overflow));
+    };
+    let record = PassRecord {
+        pass: pass.clone(),
+        session_token: session_token.to_string(),
+        expires_at,
+    };
+    let mut next = registry;
+    next.passes
+        .retain(|existing| existing.expires_at > now_seconds);
+    next.passes.push(record);
+    let issued = IssuedPass { pass, expires_at };
+    (next, Ok(issued))
+}
+
+/// Check a session token against the active session and clock.
+pub fn authenticate_session(
+    registry: &SessionRegistry,
+    token: &str,
+    now_seconds: i64,
+) -> Option<SessionAccess> {
+    let session = registry.active.as_ref()?;
+    if now_seconds >= session.expires_at {
+        return None;
+    }
+    if !constant_time_eq(&session.token, token) {
+        return None;
+    }
+    Some(SessionAccess {
+        scopes: session.scopes.clone(),
+    })
+}
+
+/// Check a pass against its session and clock.
+pub fn validate_pass(
+    registry: &SessionRegistry,
+    pass: &str,
+    now_seconds: i64,
+) -> Option<SessionAccess> {
+    let session = registry.active.as_ref()?;
+    if now_seconds >= session.expires_at {
+        return None;
+    }
+    let record = registry
+        .passes
+        .iter()
+        .find(|record| now_seconds < record.expires_at && constant_time_eq(&record.pass, pass))?;
+    if !constant_time_eq(&record.session_token, &session.token) {
+        return None;
+    }
+    Some(SessionAccess {
+        scopes: session.scopes.clone(),
+    })
+}
+
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+    let difference = left
+        .iter()
+        .zip(right.iter())
+        .fold(0_u8, |acc, (a, b)| acc | (a ^ b));
+    difference == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        LOCAL_DESKTOP_SCOPES, PASS_LIFETIME_SECONDS, SESSION_LIFETIME_SECONDS, SessionRegistry,
+        authenticate_session, issue_pass, local_desktop_scopes, start_session, validate_pass,
+    };
+
+    const NOW: i64 = 1_798_761_600;
+
+    fn started_registry(token: &str) -> SessionRegistry {
+        let (registry, result) = start_session(
+            SessionRegistry::default(),
+            token.to_string(),
+            local_desktop_scopes(),
+            NOW,
+        );
+        result.expect("start session");
+        registry
+    }
+
+    #[test]
+    fn b20_b22_pass_is_bound_to_its_session_and_expires_after_five_minutes() {
+        let registry = started_registry("session-one");
+        let (registry, result) = issue_pass(registry, "session-one", "pass-one".to_string(), NOW);
+        let issued = result.expect("issue pass");
+        assert_eq!(issued.expires_at, NOW + PASS_LIFETIME_SECONDS);
+        assert!(validate_pass(&registry, "pass-one", NOW).is_some());
+        assert!(validate_pass(&registry, "pass-one", NOW + PASS_LIFETIME_SECONDS - 1).is_some());
+        assert!(validate_pass(&registry, "pass-one", NOW + PASS_LIFETIME_SECONDS).is_none());
+        assert!(validate_pass(&registry, "wrong-pass", NOW).is_none());
+
+        let (replaced, _) = start_session(
+            registry,
+            "session-two".to_string(),
+            local_desktop_scopes(),
+            NOW,
+        );
+        assert!(validate_pass(&replaced, "pass-one", NOW).is_none());
+        assert!(authenticate_session(&replaced, "session-one", NOW).is_none());
+        assert!(authenticate_session(&replaced, "session-two", NOW).is_some());
+    }
+
+    #[test]
+    fn b18_b26_b27_full_session_holds_every_scope_and_expires_at_thirty_days() {
+        let registry = started_registry("session-one");
+        let access = authenticate_session(&registry, "session-one", NOW).expect("session");
+        for scope in LOCAL_DESKTOP_SCOPES {
+            assert!(access.has_scope(scope));
+        }
+        assert!(
+            authenticate_session(&registry, "session-one", NOW + SESSION_LIFETIME_SECONDS - 1)
+                .is_some()
+        );
+        assert!(
+            authenticate_session(&registry, "session-one", NOW + SESSION_LIFETIME_SECONDS)
+                .is_none()
+        );
+    }
+}

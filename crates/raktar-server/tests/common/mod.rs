@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod http;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::TcpListener;
@@ -142,6 +144,20 @@ pub fn spawn_server(input: Option<&str>, env: &[(&str, &str)]) -> ServerProcess 
 
 pub fn spawn_ready(home: &Path, host: &str, port: u16) -> ServerProcess {
     let process = spawn_with_secret(home, host, port);
+    let line = process.wait_for_readiness_line(WAIT_TIMEOUT);
+    assert_ready_line(&line);
+    process
+}
+
+pub fn spawn_ready_with_token(
+    home: &Path,
+    host: &str,
+    port: u16,
+    secret: &str,
+    token: &str,
+) -> ServerProcess {
+    let message = launch_line(home, host, port, secret, token);
+    let process = spawn_server(Some(&message), &[]);
     let line = process.wait_for_readiness_line(WAIT_TIMEOUT);
     assert_ready_line(&line);
     process

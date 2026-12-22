@@ -1,0 +1,198 @@
+//! Shared HTTP server state and serving task.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+use crate::command_task::CommandHandle;
+use crate::logging::COMPONENT;
+use crate::runtime::RuntimeState;
+use crate::timestamp::Clock;
+
+use super::routes;
+use super::session::{SessionHandle, SessionRegistry};
+
+/// Shared state for the HTTP routes of one server process.
+#[derive(Clone)]
+pub struct HttpState {
+    pub(super) home_path: Arc<PathBuf>,
+    pub(super) environment_identity: Arc<str>,
+    pub(super) runtime: Arc<RuntimeState>,
+    pub(super) clock: Arc<dyn Clock>,
+    pub(super) ready: Arc<AtomicBool>,
+    pub(super) sessions: Arc<SessionHandle>,
+    pub(super) commands: Arc<StdMutex<Option<CommandHandle>>>,
+}
+
+impl HttpState {
+    pub fn new(
+        home_path: PathBuf,
+        environment_identity: String,
+        runtime: RuntimeState,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            home_path: Arc::new(home_path),
+            environment_identity: Arc::from(environment_identity),
+            runtime: Arc::new(runtime),
+            clock,
+            ready: Arc::new(AtomicBool::new(false)),
+            sessions: Arc::new(SessionHandle::new(SessionRegistry::default())),
+            commands: Arc::new(StdMutex::new(None)),
+        }
+    }
+
+    /// Open the routes once startup and migrations have finished.
+    pub fn mark_ready(&self, commands: CommandHandle) {
+        match self.commands.lock() {
+            Ok(mut guard) => *guard = Some(commands),
+            Err(_) => {
+                self.log_error(
+                    "http_state_lock_failed",
+                    "state-lock-poisoned",
+                    "command handle lock is poisoned",
+                );
+                return;
+            }
+        }
+        self.ready.store(true, Ordering::Release);
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    fn log_error(&self, event: &'static str, error_tag: &'static str, message: &str) {
+        tracing::error!(
+            component = COMPONENT,
+            event = event,
+            environment_identity = self.environment_identity.as_ref(),
+            error_tag = error_tag,
+            message = message
+        );
+    }
+
+    fn log_command_error(
+        &self,
+        event: &'static str,
+        error_tag: &'static str,
+        command_id: &str,
+        message: &str,
+    ) {
+        tracing::error!(
+            component = COMPONENT,
+            event = event,
+            environment_identity = self.environment_identity.as_ref(),
+            error_tag = error_tag,
+            command_id = command_id,
+            message = message
+        );
+    }
+
+    pub(super) fn failed(
+        &self,
+        error_tag: &'static str,
+        id: Option<String>,
+        name: &str,
+    ) -> axum::response::Response {
+        self.log_error(error_tag, error_tag, "the request could not be completed");
+        super::respond::internal_error_response(id, name)
+    }
+
+    pub(super) fn command_failed(
+        &self,
+        error_tag: &'static str,
+        command_id: &str,
+        id: Option<String>,
+        name: &str,
+    ) -> axum::response::Response {
+        self.log_command_error(
+            "command_failed",
+            error_tag,
+            command_id,
+            "command could not be completed",
+        );
+        super::respond::internal_error_response(id, name)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn install_test_session(&self, token: &str, scopes: &[&str], expires_at: i64) {
+        self.sessions
+            .install_session(
+                token.to_string(),
+                scopes.iter().map(|scope| (*scope).to_string()).collect(),
+                expires_at,
+            )
+            .await;
+    }
+}
+
+/// Running HTTP server task with graceful shutdown.
+pub struct HttpServer {
+    shutdown: Option<oneshot::Sender<()>>,
+    join: Option<JoinHandle<()>>,
+    environment_identity: String,
+}
+
+impl HttpServer {
+    pub fn spawn(listener: TcpListener, state: HttpState) -> Self {
+        let environment_identity = state.environment_identity.to_string();
+        let task_identity = environment_identity.clone();
+        let signal_identity = environment_identity.clone();
+        let router = routes::router(state);
+        let (shutdown, shutdown_rx) = oneshot::channel();
+        let join = tokio::spawn(async move {
+            let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+                if shutdown_rx.await.is_err() {
+                    tracing::debug!(
+                        component = COMPONENT,
+                        event = "http_shutdown_signal_dropped",
+                        environment_identity = signal_identity.as_str(),
+                        message = "shutdown signal dropped"
+                    );
+                }
+            });
+            if server.await.is_err() {
+                tracing::error!(
+                    component = COMPONENT,
+                    event = "http_serve_failed",
+                    environment_identity = task_identity.as_str(),
+                    error_tag = "http-serve-failed",
+                    message = "HTTP server stopped with an error"
+                );
+            }
+        });
+        Self {
+            shutdown: Some(shutdown),
+            join: Some(join),
+            environment_identity,
+        }
+    }
+
+    pub async fn shutdown(&mut self) {
+        if let Some(sender) = self.shutdown.take()
+            && sender.send(()).is_err()
+        {
+            tracing::debug!(
+                component = COMPONENT,
+                event = "http_shutdown_receiver_gone",
+                environment_identity = self.environment_identity.as_str(),
+                message = "HTTP server task already stopped"
+            );
+        }
+        if let Some(join) = self.join.take()
+            && join.await.is_err()
+        {
+            tracing::warn!(
+                component = COMPONENT,
+                event = "http_task_join_failed",
+                environment_identity = self.environment_identity.as_str(),
+                message = "HTTP server task did not exit cleanly"
+            );
+        }
+    }
+}

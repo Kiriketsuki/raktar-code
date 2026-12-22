@@ -49,7 +49,6 @@ Out of scope for now:
 - State home lock. Exclusive lock that lets one server own a state home.
 - Environment card. HTTP record of identity, platform and capabilities.
 - Environment profile. Live record of identity, settings and capabilities.
-- Environment profile stream. Live stream of the environment profile, the server settings, the keyboard bindings and the provider records of one environment.
 - Main window. The one application window that shows the sidebar and the open view.
 - Top bar. The bar at the top of the main window with the project title, thread title and sidebar control.
 - Sidebar. The left pane of the main window that holds the thread list.
@@ -86,6 +85,7 @@ Out of scope for now:
 - Catalog. Projects, threads, unread counts and pins.
 - Catalog stream. Snapshots and ordered catalog updates.
 - Thread update channel. Stream of one thread with snapshot and updates.
+- Environment profile stream. Live stream of the environment profile, the server settings, the keyboard bindings and the provider records of one environment.
 - Connection pass. Short lived pass that opens socket channel.
 - Scope. Named permission for a group of operations.
 - Access session. Authenticated client or environment session.

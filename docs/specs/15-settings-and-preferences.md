@@ -40,15 +40,18 @@ Waiting for later parts of this area:
 - Environment sharing waits for a later part of this area. Partner environment links belong to `18-environments-and-access.md`.
 - Tunnels, HTTPS through the tailnet proxy and SSH settings wait for a later part of this area.
 - Hosted relay settings wait for a later part of this area.
-- Device approval waits for a later part of this area.
-- The map view and the machine kind controls of the environment list wait for a later part of this area.
+- Device approval, and the confirmation before a person ends a device that it added, wait for a later part of this area.
+- The map view and the type of the machine with its icon wait for a later part of this area.
 - The environment icon control, version row, update actions, load balancing and pull request routing wait for later parts.
 - The disclosure of the permissions of the current connection waits for a later part of this area.
 - The switch that turns the local environment off waits for a later part of `01-environment-runtime.md`, `08-desktop-shell-and-frame.md` and this area.
 - QR codes for invitation links wait for `26-mobile-app.md`.
 - WSL backend settings wait for a later part of this area.
 - The preview tunnel row waits for `17-terminals-and-previews.md`.
-- The outside tool client entry and the local MCP address row wait for `22-tool-gateway-and-secrets.md`.
+- The outside tool client entry waits for `22-tool-gateway-and-secrets.md`.
+- The local tool endpoint address and the menu entry that copies it wait for `22-tool-gateway-and-secrets.md`.
+- The menu entry that copies a trace id waits for `25-observability-and-policy.md`.
+- A direct link to the Access page of one environment waits for a later part of this area.
 - Managed policy notices wait for `25-observability-and-policy.md`.
 - Maintenance and cleanup wait for a later part of this area. Cleanup belongs to `03-durable-state.md` and diagnostics to `25-observability-and-policy.md`.
 - Experimental features wait for a later part of this area. Each feature belongs to its owning area.
@@ -154,8 +157,8 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B48. The environment list section has an add environment action. The action opens the add environment dialog of area 18.
 - B49. When pinned entries exist, the list starts with a heading for pinned entries. A second heading marks where the remaining entries begin.
 - B50. A change to a saved environment entry or its connection state updates the environment list at once.
-- B51. Each environment row shows a small environment icon before the display name. The icon is the same for every environment. The route and connection details of area 18 sit below the name.
-- B52. The row subtitle holds a control with the number of routes.
+- B51. Each environment row shows a small environment icon before the display name. The route and connection details of area 18 sit below the name.
+- B52. The row subtitle holds a route control. With two or more routes it shows their number.
 - B53. A row shows a pin control, a switch and an actions menu on its right side in that order.
 - B54. A switched off environment row dims its icon, display name and subtitle. Its controls keep full contrast.
 - B55. A row with a connection failure shows a failure summary below its subtitle. A details control opens the failure details and the retry action of area 18.
@@ -163,9 +166,9 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B57. While a remove action runs, the pin control, switch and actions menu of that row are disabled. The remove action shows a busy label.
 - B58. The rename action opens a rename dialog with a name field, a cancel control and a save control.
 - B59. The rename dialog disables save in three cases. The trimmed name equals the current name, is longer than the limit of B43, or a blocking reason of area 18 applies.
-- B60. While a rename save runs, the name field is disabled and save shows a busy label.
-- B61. The route count control of B52 and the routes entry of the actions menu both open the route list of the environment entry.
-- B62. The route list shows one row for each saved route in its saved order. Each row shows the route fields of area 18. It marks the active route as in use. It marks a route whose credential the host rejected.
+- B60. While a rename save runs, the name field and the save control are disabled, and save shows a busy label.
+- B61. The route control of B52 and the routes entry of the actions menu both open the route list of the environment entry.
+- B62. The route list shows one row for each route of the environment entry, saved and reported, in the route order of `14-interface-state-and-sync.md`. Each row shows the route fields of area 18. It marks the active route as in use. It marks a route whose credential the server rejected.
 - B63. Each route row has a reorder control. A saved route row has a remove control when another saved route remains. A reported route has no remove control. Removing a route asks for confirmation.
 - B64. The route list ends with an add route action. The action opens the add route dialog of area 18.
 
@@ -176,7 +179,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B67. The chosen environment lasts only while the Access page stays open. The app saves no choice.
 - B68. The Access page selects the environment that the person chose. When the person chose none, or that environment is no longer in the picker, the page selects the local environment.
 - B69. The selected environment section shows the environment header first. The network exposure part comes after the header. The access lists section comes after the network exposure part.
-- B70. The access lists section header opens and closes the list. The list is closed when the page opens. The app does not save this state.
+- B70. The access lists section header opens and closes the list. The list is closed when the page opens. A settings search that leads to a setting in this section opens it. The app does not save this state.
 - B71. The environment header has a menu with pin or unpin and rename controls.
 - B72. The network exposure part appears only when area 18 allows the exposure control for the selected environment.
 - B73. The Access page shows the access lists section only when the session holds sessions-read or sessions-manage.
@@ -194,7 +197,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B82. Selecting the switch opens a confirmation dialog instead of changing the mode. The dialog uses the confirmation content of area 18.
 - B83. The Network mode confirmation includes the plain connection warning of area 18. This is a rule of Raktar Code, not baseline behaviour.
 - B84. The confirm control shows a busy label while the change runs. The confirm and cancel controls are disabled while the change runs.
-- B85. After a successful change the app restarts through the startup flow of area 08. While the app starts again, the person sees the startup screen of area 08.
+- B85. After a successful change the app restarts through the startup flow of area 08. Meanwhile the person sees the boot screen or the connection state of `08-desktop-shell-and-frame.md` B3.
 
 ### Slice 2: Network addresses and default link address
 
@@ -210,38 +213,38 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B92. The access lists section header has a create invitation control when the session holds sessions-manage.
 - B93. The create invitation control opens a dialog with a label field, a permissions section, a cancel control and a create control in that order.
 - B94. The label field is optional and receives focus when the dialog opens.
-- B95. The permissions section has a read only preset control and a standard preset control. Activating one replaces the scope selection with the result of area 18 for that preset.
-- B96. Toggling a scope check box updates the selected list, the notices and the create control at once.
-- B97. The empty selection notice and the sessions-manage warning of area 18 follow the current scope selection.
+- B95. The permissions section has a read only preset control, a standard preset control and the scope check boxes of area 18. The dialog opens with the scopes of the standard preset selected.
+- B96. Activating a preset control replaces the scope selection with the result of area 18 for that preset. Toggling a scope check box changes the selection at once.
+- B97. The empty selection notice, the disabled create control and the sessions-manage warning of area 18 follow the current selection.
 - B98. The create control shows a busy label while a create call runs. The label field, preset controls, scope check boxes, cancel control and create control are disabled during the call.
 - B99. Pressing Enter in the label field starts the create call when at least one scope is selected. Enter during text composition does nothing.
-- B100. The create invitation dialog shows the plain connection warning of area 18 when the default link address is outside the tailnet. This is a rule of Raktar Code, not baseline behaviour.
+- B100. The create invitation dialog shows the plain connection warning of area 18 when the app can make an invitation link. It shows it when the default link address is outside the tailnet. For an environment on another machine the app makes no link, so the dialog shows no warning. This is a rule of Raktar Code, not baseline behaviour.
 - B101. When create succeeds, the dialog closes. On a client with sessions-read the new invitation row opens its share panel at once. The row shows under the section header while the section stays closed.
 - B102. On a client without sessions-read, the create dialog closes and the page shows no invitation row or code.
 - B103. The share panel shows the invitation link of the chosen address. It offers a control that copies the link and a control that copies the code.
 - B104. When area 18 makes no invitation link, the row offers the code only. The app shows no share control or share panel.
 - B105. The share panel offers every reachable address as a radio choice, including the loopback address. A choice changes the link of the panel only. It starts at the saved default link address.
 - B106. The share panel shows the plain connection warning of area 18 when its selected link address is outside the tailnet. This is a rule of Raktar Code, not baseline behaviour.
-- B107. A copy control shows a copied mark after a successful copy. Only the control for that value shows the mark.
+- B107. A copy control shows a copied mark after a successful copy. Only the control for that value shows the mark. The mark goes away after two seconds.
 - B108. A row without the in-memory invitation code shows the note of area 18. It shows no share or copy control.
 
 ### Slice 2: Invitation and access session display
 
 - B109. Invitation rows come before rows for access sessions in the access lists. The list orders invitations by creation time, newest first.
 - B110. An invitation row shows a status mark with the creation time as a tooltip. Its title is the label when set, or a default invitation title.
-- B111. The invitation row shows the time left until expiry with the exact expiry time as a tooltip. It also shows a scope summary control.
-- B112. The scope summary control shows the count of granted scopes. Opening it shows the granted scope names.
+- B111. The invitation row shows the time left until expiry with the exact expiry time as a tooltip. It also shows a scope count control.
+- B112. The scope count control shows the count of granted scopes. Opening it shows the granted scope names.
 - B113. An invitation row with an in-memory code shows its share or copy control and its revoke control. The share control opens or closes the share panel of that row.
 - B114. Rows for access sessions come after invitation rows. The row for the session of the caller comes first. Rows for connected sessions come next. The list orders the rest by start time, newest first.
 - B115. A row for an access session shows a status mark with a status tooltip. The tooltip says connected for the caller session and a connected session. Otherwise it gives the last connected time when known, or says the session never connected.
 - B116. When a live session has a last connected time, its status tooltip also shows the connected duration.
 - B117. The title line of the session of the caller carries a mark for the caller session.
-- B118. A row for an access session shows the fields of area 18 on a line after its title. The line ends with a scope summary control of B112.
+- B118. A row for an access session shows the fields of area 18 on a line after its title. The line ends with a scope count control of B112.
 - B119. A row that area 18 allows a person to revoke shows a revoke control at its end.
 
 ### Slice 2: Revoke controls
 
-- B120. No revoke action on the Access page asks for confirmation.
+- B120. In this slice no revoke action on the Access page asks for a confirmation.
 - B121. A row revoke control is disabled while its call runs and shows a busy label.
 - B122. The control to revoke other access sessions sits in the access lists section header before the create invitation control.
 - B123. The control to revoke other access sessions shows a busy label while its call runs. It is disabled while its call runs and when a loaded access session list has no session other than the session of the caller.
@@ -251,7 +254,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 - B125. The access lists follow the access stream for the selected environment when the session holds sessions-read. An invitation or session change from another client updates the lists without a reload.
 - B126. The access lists section header shows the count of rows for access sessions. It adds the count of invitation rows when at least one exists. Before the snapshot arrives, the count shows zero.
-- B127. While the access stream has no snapshot yet, the expanded list shows no rows and no empty message.
+- B127. While the access stream loads, the expanded list shows no rows and no empty message.
 - B128. When the person expands a snapshot with no invitations and no sessions, the list shows an empty message.
 
 ## States and transitions
@@ -300,7 +303,8 @@ Slice 2 network exposure control:
 - Network. The switch shows Network mode.
 - Confirming. A confirmation dialog waits for the person.
 - Updating. A change call runs.
-- Failed. The last change or load failed.
+- Load failed. The exposure state did not load. The switch stays disabled and the row shows the error.
+- Change failed. The last change did not work. The switch shows the mode in which the server runs.
 
 Allowed transitions:
 
@@ -309,21 +313,26 @@ Allowed transitions:
 - Confirming moves to the current mode when the person cancels.
 - Confirming moves to Updating when the person confirms.
 - Updating moves to Loading when the app restarts.
-- Loading or Updating moves to Failed on an error.
-- Failed moves to Confirming when the person selects the switch again.
+- Loading moves to Load failed on an error.
+- Updating moves to Change failed on an error.
+- Change failed moves to Confirming when the person selects the switch again.
+- Load failed moves to Loading when the person opens the settings screen again.
 
 Slice 2 access lists:
 
 - Loading. No snapshot has arrived.
 - Ready. A snapshot is present.
-- Failed. A stream or call error is present.
+- Failed. The access stream failed.
 
 Allowed transitions:
 
 - Loading moves to Ready when the snapshot arrives.
 - Ready stays Ready when an update arrives.
 - Ready moves to Loading when the selected environment changes.
-- Loading or Ready moves to Failed on a stream error or a failed call.
+- Loading or Ready moves to Failed on a stream error.
+- Failed moves to Loading when the app subscribes again or the selected environment changes.
+
+A failed call keeps the lists Ready and shows the error line of E16 to E18.
 
 Slice 2 access lists section:
 
@@ -342,7 +351,6 @@ Slice 2 invitation form:
 - Closed. The create invitation dialog is not shown.
 - Open. The dialog waits for input.
 - Creating. A create call runs.
-- Failed. The last create call failed.
 
 Allowed transitions:
 
@@ -350,8 +358,7 @@ Allowed transitions:
 - Open moves to Closed when the person cancels.
 - Open moves to Creating when the person submits.
 - Creating moves to Closed on success.
-- Creating moves to Failed on failure.
-- Failed moves to Open when the person edits or submits again.
+- Creating moves to Open on a failure and keeps the values of the form (E15).
 
 ## Data
 
@@ -384,9 +391,11 @@ This area owns no provider data or onboarding fields. The providers page holds t
 
 The client device stores one default link address choice with its local interface state.
 
-- Class: `loopback`, `local network` or `tailnet`. Required. Visible. The class of the default address.
+- Class: `loopback`, `local network` or `tailnet`. Optional. Visible. The class of the default address.
 
-The record lives on the client device. Exposure mode belongs to area 18. Access invitations and access sessions belong to area 18. Reported addresses belong to areas 14 and 18. This area adds no server record.
+The record is absent until the person sets a default link address.
+
+The record lives on the client device. Exposure mode belongs to area 18. Access invitations and access sessions belong to area 18. The reachable addresses belong to area 18. This area adds no server record.
 
 ## Messages and protocols
 
@@ -397,7 +406,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - Keyboard binding reset: a client sends the default binding and the binding to replace. Each names its action, chord and optional condition.
 - Keyboard binding update: after a save or reset, every client of the environment shows the effective bindings. The update arrives on the environment profile stream of `02-wire-protocol.md`.
 - Provider onboarding entry action: the settings screen opens the provider onboarding flow of area 06. This area owns no fields.
-- Access page reads and changes: the page reads the access stream. The page sends Access invitation create, Access invitation revoke, Access session revoke and Other access sessions revoke. Area 02 owns the encoding, scopes and errors. This area adds no message.
+- Access page reads and changes: the page reads the access stream. The page reads the scopes of its own session through Own session read of `02-wire-protocol.md`. The page sends Access invitation create, Access invitation revoke, Access session revoke and Other access sessions revoke. Area 02 owns the encoding, scopes and errors. This area adds no message.
 - Default link address read and save: the desktop app reads and saves the default link address through the device layer of area 14. No server message exists. Field names belong to Raktar Code. The transport is a build choice.
 - Exposure mode read and change: the Access page uses the exposure mode messages of area 18. This area adds no message.
 - This area speaks no outside protocol. Area 06 drives the local ACP agent over the Agent Client Protocol. Docs: https://agentclientprotocol.com/.
@@ -423,7 +432,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - E17. A revoke session call fails. The row stays. An error line appears above the list and an error notice shows the cause. Its revoke control is enabled again.
 - E18. A call that revokes other access sessions fails. An error line appears above the list and an error notice shows the cause. The control is enabled again.
 - E19. A copy action fails. The app opens a reveal dialog with the full value and shows an error notice.
-- E20. The access stream fails. An error line appears at the top of the expanded list.
+- E20. The access stream fails. An error line appears at the top of the expanded list. When no snapshot arrived before the failure, the list also shows the empty message.
 
 ## Acceptance criteria
 
@@ -452,15 +461,15 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A23. (B46, B47, B48) Open the Environments page from settings. Check navigation group, one list section and add environment action.
 - A24. (B49, B50, B51, B52, B53, B54, B55, B56, E10) Open the Environments page with saved entries. Check headings, row layout, controls, failure summary, menu order and failure.
 - A25. (B57, B58, B59, B60, E11, E12) Test rename and remove on an environment row. Check dialogs, disabled and busy states and failures.
-- A26. (B61, B62, B63, B64) Open the route list from the count control and the menu. Check order, fields, marks, reorder, remove and add route.
-- A27. (B65, B66, B67, B68, B69, B70, B71, B72) Open the Access page with several environments. Check picker, choice lifetime, selection fallback, order, closed section, menu and exposure part.
+- A26. (B61, B62, B63, B64) Open the route list from the route control and the menu. Check order, fields, marks, reorder, remove and add route.
+- A27. (B65, B66, B67, B68, B69, B70, B71, B72) Open the Access page with several environments. Check picker, choice lifetime, selection fallback, order, section open and close, search open, menu and exposure part.
 - A28. (B73, B74, B75, B76, B77) Open the Access page with each scope combination. Check visibility, note, hidden controls and disabled revoke controls.
 - A29. (B78, B79, B80, B81, B82, B83, B84, B85, E13, E14) Test exposure control load, loopback fallback and Network states. Check running mode, description, confirmation, warning, busy state, restart and failures.
 - A30. (B86, B87, B88, B89, B90, B91) Open Network mode with several addresses. Check summary, rows, default choice, class fallback and saved device state after restart.
-- A31. (B92, B93, B94, B95, B96, B97, B98, B99, B100, E15) Open the create invitation dialog. Check fields, focus, presets, check boxes, notices, warning, busy state, Enter and failure.
-- A32. (B101, B102, B103, B104, B105, B106, B107, B108, E19) Create an invitation on two clients and open the page for an environment on another machine. Check share panel, no-link state, loopback choice, warning, copy states, other client and failures.
-- A33. (B109, B110, B111, B112, B113) Open the access lists with several invitations. Check invitation order, row display, tooltips, scope summary, share and revoke controls.
-- A34. (B114, B115, B116, B117, B118, B119) Open the access lists with current, connected and other sessions. Check order, row layout, marks, tooltips, scope summary and revoke placement.
+- A31. (B92, B93, B94, B95, B96, B97, B98, B99, B100, E15) Open the create invitation dialog. Check fields, focus, initial standard scopes, presets, check boxes, notices, disabled create, warning, busy state, Enter and failure.
+- A32. (B101, B102, B103, B104, B105, B106, B107, B108, E19) Create an invitation on two clients and open the page for an environment on another machine. Check share panel, no-link state, loopback choice, warning, copy states, mark timeout, other client and failures.
+- A33. (B109, B110, B111, B112, B113) Open the access lists with several invitations. Check invitation order, row display, tooltips, scope count, share and revoke controls.
+- A34. (B114, B115, B116, B117, B118, B119) Open the access lists with current, connected and other sessions. Check order, row layout, marks, tooltips, scope count and revoke placement.
 - A35. (B120, B121, B122, B123, B124, E16, E17, E18) Use each revoke action with permission. Check no confirmation, control order, disabled and busy states, success notice and failures.
 - A36. (B125, B126, B127, B128, E20) Open the access lists before and after a snapshot from another client. Check live update, summary count, loading state, empty message and failure.
 

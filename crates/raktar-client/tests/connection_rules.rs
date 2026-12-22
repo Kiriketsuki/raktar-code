@@ -245,7 +245,7 @@ fn b165_turning_readiness_off_stops_the_attempt_at_once() {
     assert_eq!(contacts, 2);
     assert_eq!(token_calls.load(Ordering::SeqCst), 1);
     let started = Instant::now();
-    client.set_server_ready(false).expect("turn readiness off");
+    client.set_server_not_ready().expect("turn readiness off");
     let stopped = recv_until(&updates, |update| update.retry_delay.is_none());
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(stopped.state, ConnectionState::Reconnecting);
@@ -319,7 +319,7 @@ fn a52_b164_b165_e50_server_end_waits_for_next_report() {
     let connected_contacts = contacts.load(Ordering::SeqCst);
     assert_eq!(connected_contacts, 3);
     assert_eq!(token_calls.load(Ordering::SeqCst), 1);
-    client.set_server_ready(false).expect("turn readiness off");
+    client.set_server_not_ready().expect("turn readiness off");
     let waiting = recv_until(&updates, |update| {
         update.state == ConnectionState::Reconnecting
     });
@@ -360,7 +360,7 @@ fn b165_failed_state_new_report_at_same_address_starts_no_attempt() {
     );
     assert_eq!(contacts.load(Ordering::SeqCst), 1);
     assert_eq!(token_calls.load(Ordering::SeqCst), 0);
-    client.set_server_ready(false).expect("turn readiness off");
+    client.set_server_not_ready().expect("turn readiness off");
     client
         .set_server_ready_at(&base)
         .expect("turn readiness on");
@@ -395,7 +395,7 @@ fn b165_manual_retry_waits_for_readiness_report() {
         update.state == ConnectionState::Reconnecting
     });
     let contacts_before = contacts.load(Ordering::SeqCst);
-    client.set_server_ready(false).expect("turn readiness off");
+    client.set_server_not_ready().expect("turn readiness off");
     let _ = recv_until(&updates, |update| {
         update.state == ConnectionState::Reconnecting && update.retry_delay.is_none()
     });
@@ -435,23 +435,5 @@ fn b160_b164_readiness_report_address_is_used_before_ready_starts_attempt() {
         "the client attempted the old address"
     );
     assert!(new_contacts.load(Ordering::SeqCst) >= 1);
-    block_on_shutdown(client);
-}
-
-#[test]
-fn b164_set_server_ready_true_without_address_starts_no_attempt() {
-    let (base, contacts) = spawn_ready_server("env-1");
-    let (client, updates) =
-        start_client_with_source(base, false, || Ok(StartupToken::new("startup-token")));
-    let first = updates.recv_timeout(WAIT).expect("first update");
-    assert_eq!(first.state, ConnectionState::Connecting);
-    client
-        .set_server_ready(true)
-        .expect("ready signal with no address");
-    assert!(
-        updates.recv_timeout(QUIET).is_err(),
-        "ready signal with no address started an attempt"
-    );
-    assert_eq!(contacts.load(Ordering::SeqCst), 0);
     block_on_shutdown(client);
 }

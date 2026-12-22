@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -121,16 +120,11 @@ pub(super) fn write_migration_repeat(
     }
 }
 
-pub(super) fn send_readiness(
-    config: &ServerConfig,
-    identity: &str,
-    bound_port: u16,
-) -> Result<(), ExitCode> {
+pub(super) fn send_readiness(config: &ServerConfig, identity: &str) -> Result<(), ExitCode> {
     if !config.emit_readiness {
         return Ok(());
     }
-    let address = format!("http://{}", SocketAddr::new(config.bind_host, bound_port));
-    let report = ReadinessReport::ready(crate::PROTOCOL_VERSION, address);
+    let report = ReadinessReport::ready(crate::PROTOCOL_VERSION);
     let stdout = std::io::stdout();
     if let Err(error) = write_readiness_report(stdout.lock(), &report) {
         return Err(fail_startup(identity, error.tag(), error.message()));

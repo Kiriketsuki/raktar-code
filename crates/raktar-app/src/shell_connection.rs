@@ -138,10 +138,13 @@ impl LocalConnectionShell {
     }
 
     fn sync_readiness(&mut self) -> Result<(), ShellConnectionError> {
-        match self.launcher.readiness_report().cloned() {
-            Some(report) => self.forward_ready(&report.address),
-            None => self.forward_not_ready(),
+        if self.launcher.readiness_report().is_none() {
+            return self.forward_not_ready();
         }
+        let Some(address) = self.launcher.local_address().map(str::to_string) else {
+            return self.forward_not_ready();
+        };
+        self.forward_ready(&address)
     }
 
     fn forward_ready(&mut self, address: &str) -> Result<(), ShellConnectionError> {
@@ -161,7 +164,7 @@ impl LocalConnectionShell {
     fn forward_not_ready(&mut self) -> Result<(), ShellConnectionError> {
         if self.forwarded_ready {
             if let Some(client) = self.client.as_ref() {
-                client.set_server_ready(false)?;
+                client.set_server_not_ready()?;
             }
             self.forwarded_ready = false;
         }

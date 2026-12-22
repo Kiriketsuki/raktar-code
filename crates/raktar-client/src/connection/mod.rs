@@ -61,7 +61,7 @@ pub struct ConnectionClient {
 pub(crate) enum ClientControl {
     Retry,
     Shutdown,
-    ServerReady(bool),
+    ServerNotReady,
     ServerAddress { base_url: String, http: HttpClient },
     ServerReadyAt { base_url: String, http: HttpClient },
     Command(CommandRequest),
@@ -126,13 +126,10 @@ impl ConnectionClient {
             .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
     }
 
-    /// Turn server readiness off. Use set_server_ready_at for a ready report.
-    pub fn set_server_ready(&self, ready: bool) -> Result<(), ClientError> {
-        if ready {
-            return Ok(());
-        }
+    /// Turn server readiness off.
+    pub fn set_server_not_ready(&self) -> Result<(), ClientError> {
         self.controls
-            .send(ClientControl::ServerReady(false))
+            .send(ClientControl::ServerNotReady)
             .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
     }
 
@@ -147,7 +144,7 @@ impl ConnectionClient {
             .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
     }
 
-    /// Set the server ready with the address of its readiness report.
+    /// Set the server ready at the loopback address of the local server.
     pub fn set_server_ready_at(&self, base_url: &str) -> Result<(), ClientError> {
         let http = HttpClient::new(base_url)?;
         self.controls

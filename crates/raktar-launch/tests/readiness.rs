@@ -6,17 +6,13 @@ use raktar_launch::{
 };
 
 #[test]
-fn b164_readiness_round_trip_writes_address_and_reads_report() {
-    let report = ReadinessReport::ready(1, "http://127.0.0.1:28173");
+fn readiness_round_trip_writes_and_reads_report() {
+    let report = ReadinessReport::ready(1);
     assert_eq!(report.state, READY_STATE);
-    assert_eq!(report.address, "http://127.0.0.1:28173");
     let mut bytes = Vec::new();
     write_readiness_report(&mut bytes, &report).expect("write readiness report");
     let text = String::from_utf8(bytes).expect("readiness line is utf8");
-    assert_eq!(
-        text,
-        "{\"protocol_version\":1,\"state\":\"ready\",\"address\":\"http://127.0.0.1:28173\"}\n"
-    );
+    assert_eq!(text, "{\"protocol_version\":1,\"state\":\"ready\"}\n");
     let parsed = read_readiness_report(Cursor::new(text.as_bytes())).expect("read readiness");
     assert_eq!(parsed, report);
 }
@@ -24,34 +20,20 @@ fn b164_readiness_round_trip_writes_address_and_reads_report() {
 #[test]
 fn readiness_rejects_missing_field_wrong_type_and_unknown_field() {
     let cases = [
+        ("{\"state\":\"ready\"}\n", ReadinessError::Malformed),
         (
-            "{\"state\":\"ready\",\"address\":\"http://127.0.0.1:1\"}\n",
+            "{\"protocol_version\":\"1\",\"state\":\"ready\"}\n",
             ReadinessError::Malformed,
         ),
+        ("{\"protocol_version\":1}\n", ReadinessError::Malformed),
         (
-            "{\"protocol_version\":\"1\",\"state\":\"ready\",\"address\":\"http://127.0.0.1:1\"}\n",
-            ReadinessError::Malformed,
-        ),
-        (
-            "{\"protocol_version\":1,\"address\":\"http://127.0.0.1:1\"}\n",
-            ReadinessError::Malformed,
-        ),
-        (
-            "{\"protocol_version\":1,\"state\":\"ready\"}\n",
-            ReadinessError::Malformed,
-        ),
-        (
-            "{\"protocol_version\":1,\"state\":\"ready\",\"address\":\"http://127.0.0.1:1\",\"extra\":1}\n",
+            "{\"protocol_version\":1,\"state\":\"ready\",\"extra\":1}\n",
             ReadinessError::Malformed,
         ),
         ("not json\n", ReadinessError::Malformed),
         (
-            "{\"protocol_version\":1,\"state\":\"starting\",\"address\":\"http://127.0.0.1:1\"}\n",
+            "{\"protocol_version\":1,\"state\":\"starting\"}\n",
             ReadinessError::InvalidField("state"),
-        ),
-        (
-            "{\"protocol_version\":1,\"state\":\"ready\",\"address\":\"\"}\n",
-            ReadinessError::InvalidField("address"),
         ),
         ("\n", ReadinessError::Malformed),
     ];
@@ -87,27 +69,11 @@ fn readiness_writer_rejects_invalid_state() {
     let report = ReadinessReport {
         protocol_version: 1,
         state: "starting".to_string(),
-        address: "http://127.0.0.1:1".to_string(),
     };
     let mut bytes = Vec::new();
     assert_eq!(
         write_readiness_report(&mut bytes, &report),
         Err(ReadinessError::InvalidField("state"))
-    );
-    assert!(bytes.is_empty());
-}
-
-#[test]
-fn b164_readiness_writer_rejects_an_invalid_address() {
-    let report = ReadinessReport {
-        protocol_version: 1,
-        state: READY_STATE.to_string(),
-        address: String::new(),
-    };
-    let mut bytes = Vec::new();
-    assert_eq!(
-        write_readiness_report(&mut bytes, &report),
-        Err(ReadinessError::InvalidField("address"))
     );
     assert!(bytes.is_empty());
 }

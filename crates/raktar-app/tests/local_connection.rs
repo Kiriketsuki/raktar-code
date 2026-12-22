@@ -225,7 +225,7 @@ fn e5_e7_e8_startup_notice_keeps_the_connection_state() {
 }
 
 #[test]
-fn a48_a52_shell_wires_readiness_report_address_and_identity() {
+fn a48_a52_shell_wires_local_loopback_address_and_identity() {
     let _guard = test_lock();
     let home = TempHome::new("connect");
     let mut shell = shell_for(&home);
@@ -241,11 +241,9 @@ fn a48_a52_shell_wires_readiness_report_address_and_identity() {
         thread::sleep(POLL_INTERVAL);
     }
     let port = shell.launcher().selected_port().expect("selected port");
-    let report = shell
-        .launcher()
-        .readiness_report()
-        .expect("readiness report");
-    assert_eq!(report.address, format!("http://127.0.0.1:{port}"));
+    let expected = format!("http://127.0.0.1:{port}");
+    assert_eq!(shell.launcher().local_address(), Some(expected.as_str()));
+    assert!(shell.launcher().readiness_report().is_some());
     assert!(
         shell
             .view()

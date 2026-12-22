@@ -151,13 +151,23 @@ fn a14_real_server_readiness_report_moves_shell_to_running() {
     assert!(matches!(item.state(), SupervisionState::Running));
     let port = item.selected_port().expect("selected port");
     let expected_address = format!("http://127.0.0.1:{port}");
-    assert_eq!(
-        item.readiness_report()
-            .map(|report| report.address.as_str()),
-        Some(expected_address.as_str())
-    );
+    assert_eq!(item.local_address(), Some(expected_address.as_str()));
     item.quit(started.elapsed()).expect("quit");
     assert_eq!(item.state(), &SupervisionState::Idle);
+}
+
+#[test]
+fn b164_local_address_uses_loopback_host_for_another_bind_host() {
+    let _guard = test_lock();
+    let home = TempHome::new("bind-host-local-address");
+    let mut config = LauncherConfig::new(home.path.clone());
+    config.bind_host = "::1".parse().expect("address");
+    let mut item = LocalServerLauncher::with_binary(config, helper_binary()).expect("launcher");
+    let started = start_running(&mut item);
+    let port = item.selected_port().expect("selected port");
+    let expected = format!("http://127.0.0.1:{port}");
+    assert_eq!(item.local_address(), Some(expected.as_str()));
+    item.quit(started.elapsed()).expect("quit");
 }
 
 #[test]

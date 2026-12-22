@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -106,6 +106,7 @@ pub struct LocalServerLauncher {
     selected_port: Option<u16>,
     protocol_version: Option<u32>,
     readiness: Option<ReadinessReport>,
+    local_address: Option<String>,
 }
 
 impl LocalServerLauncher {
@@ -134,6 +135,7 @@ impl LocalServerLauncher {
             selected_port: None,
             protocol_version: None,
             readiness: None,
+            local_address: None,
         })
     }
 
@@ -152,6 +154,11 @@ impl LocalServerLauncher {
     /// Readiness report of the running server process.
     pub fn readiness_report(&self) -> Option<&ReadinessReport> {
         self.readiness.as_ref()
+    }
+
+    /// Loopback address of the running local server with its picked port.
+    pub fn local_address(&self) -> Option<&str> {
+        self.local_address.as_deref()
     }
 
     /// Startup secret of this app run for the client token source.
@@ -176,6 +183,7 @@ impl LocalServerLauncher {
             self.selected_port = None;
             self.protocol_version = None;
             self.readiness = None;
+            self.local_address = None;
         }
         let mut effects = self.apply_events(now, events);
         let ticked = self.supervision.apply(now, SupervisionEvent::Tick);
@@ -191,6 +199,7 @@ impl LocalServerLauncher {
         self.selected_port = None;
         self.protocol_version = None;
         self.readiness = None;
+        self.local_address = None;
         let stop_timeout = outcome.effects.iter().find_map(|effect| match effect {
             SupervisionEffect::StopServer { timeout } => Some(*timeout),
             _ => None,
@@ -280,6 +289,10 @@ impl LocalServerLauncher {
         self.selected_port = Some(port);
         self.protocol_version = None;
         self.readiness = None;
+        self.local_address = Some(format!(
+            "http://{}",
+            SocketAddr::new(LOOPBACK_BIND_HOST, port)
+        ));
         Ok(())
     }
 
@@ -289,5 +302,6 @@ impl LocalServerLauncher {
         self.selected_port = None;
         self.protocol_version = None;
         self.readiness = None;
+        self.local_address = None;
     }
 }

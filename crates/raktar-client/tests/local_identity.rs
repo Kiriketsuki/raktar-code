@@ -431,7 +431,7 @@ fn a49_local_identity_retry_and_app_restart() {
     let _ = recv_until(&updates, |update| {
         update.state == ConnectionState::Connected
     });
-    client.set_server_ready(false).expect("turn readiness off");
+    client.set_server_not_ready().expect("turn readiness off");
     *snapshot.lock().expect("snapshot identity") = "env-b".to_string();
     client
         .set_server_ready_at(&base)
@@ -443,7 +443,7 @@ fn a49_local_identity_retry_and_app_restart() {
     let sockets = counts.sockets.load(Ordering::SeqCst);
     let tokens = token_calls.load(Ordering::SeqCst);
     *card.lock().expect("card identity") = "env-b".to_string();
-    client.set_server_ready(false).expect("turn readiness off");
+    client.set_server_not_ready().expect("turn readiness off");
     client
         .set_server_ready_at(&base)
         .expect("turn readiness on");

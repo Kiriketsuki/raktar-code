@@ -146,7 +146,7 @@ impl ConnectionLoop {
     async fn on_control(&mut self, control: Option<ClientControl>) {
         match control {
             Some(ClientControl::Retry) => self.on_retry(),
-            Some(ClientControl::ServerReady(ready)) => self.on_server_ready(ready),
+            Some(ClientControl::ServerNotReady) => self.on_server_ready(false),
             Some(ClientControl::ServerAddress { base_url, http }) => {
                 self.on_server_address(base_url, http);
             }

@@ -206,7 +206,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B90. With no repeat id, every call is a new call and no repeat result returns.
 - B91. A repeat with the same repeat id, call kind and target returns the first result. It does no second work, except for the case of B93.
 - B92. A repeat of Send message or Stop thread with the same repeat id and a changed target thread fails as a conflict and changes nothing.
-- B93. A repeat of Create thread with the same repeat id and another project fails and creates nothing. Other changed fields return the first result after B95. One case does more. When the first call carried no first message and the repeat carries one, the server commits that message and starts a run.
+- B93. A repeat of Create thread with the same repeat id and another project fails and creates nothing. Other changed fields return the first result after B95. One case does more. When the first call carried no first message and the repeat carries one, the server commits that message and starts a run. The reply then names the new run.
 - B94. A repeat of Send message or Stop thread with the same repeat id and other changed fields returns the first result after B95. The server ignores the changed fields.
 - B95. Every repeat passes the checks of B40 to B50 and B55 before the first result returns.
 - B96. A repeat that arrives while the first call runs returns the first result and does no second work.
@@ -376,7 +376,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A21. (B75, B76, B77, B78, B79) Check held queue, no release, pending approval and retired target. Check release after a clean latest run, and a later cancelled run before its start does not stop the release.
 - A22. (B81, B82, B83, B84, B85, B86, E31) Check stop form, queue hold, request cancel, agent mark, no run, running run, own thread and unknown target.
 - A23. (B87, B88, B89, B90, B91, B92, E28, E29) Check optional repeat id, trim, length, key scope, no id, same repeat and conflicting target thread.
-- A24. (B93, B94, B95, B96, B97, B98, E30) Check project conflict, changed fields, checks on repeat, concurrent repeat, failed repeat and restart scope. Check a repeat that adds a first message.
+- A24. (B93, B94, B95, B96, B97, B98, E30) Check project conflict, changed fields, checks on repeat, concurrent repeat, failed repeat and restart scope. Check that a repeat that adds a first message starts one run and names it in the reply.
 - A25. (B99, B100) Check committed command stays after caller run ends, caller thread stop, retire or delete, and credential end during call.
 
 ## Open questions

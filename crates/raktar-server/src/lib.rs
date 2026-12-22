@@ -16,6 +16,7 @@
 pub mod command_task;
 pub mod error;
 pub mod follow_up_task;
+pub mod http;
 pub mod identity;
 mod lock;
 mod logging;

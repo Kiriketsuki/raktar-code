@@ -54,6 +54,11 @@ pub fn now() -> Result<ServerTime, ClockError> {
     })
 }
 
+pub(crate) fn format_unix_seconds(seconds: i64) -> Result<String, ClockError> {
+    let seconds = u64::try_from(seconds).map_err(|_| ClockError)?;
+    format_utc(seconds)
+}
+
 pub trait Clock: Send + Sync {
     fn now(&self) -> Result<ServerTime, ClockError>;
 }

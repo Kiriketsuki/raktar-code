@@ -15,7 +15,7 @@ pub const LIVE_SUBSCRIBER_CAPACITY: usize = 256;
 
 const ENVIRONMENT_TARGET_KIND: raktar_store::TargetKind = raktar_store::TargetKind::Project;
 const ENVIRONMENT_STREAM_PREFIX: &str = "environment:";
-const SET_DISPLAY_NAME_COMMAND_NAME: &str = "environment.set_display_name";
+pub(crate) const SET_DISPLAY_NAME_COMMAND_NAME: &str = "environment.set_display_name";
 const DISPLAY_NAME_FIELD: &str = "display_name";
 const DISPLAY_NAME_SET_REPLY_TAG: &str = "display_name_set";
 const DISPLAY_NAME_TOO_LONG_TAG: &str = "display-name-too-long";

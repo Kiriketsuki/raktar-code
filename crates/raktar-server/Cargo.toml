@@ -9,10 +9,13 @@ repository.workspace = true
 test-support = []
 
 [dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+getrandom = "0.4.4"
 raktar-core = { path = "../raktar-core" }
 raktar-launch = { path = "../raktar-launch" }
 raktar-messages = { path = "../raktar-messages" }
 raktar-store = { path = "../raktar-store" }
+raktar-wire = { path = "../raktar-wire" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

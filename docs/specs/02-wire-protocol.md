@@ -118,7 +118,7 @@ Subscription states are Idle, Catching Up, Live and Ended. Idle to Catching Up o
 - `version`: integer, required, visible. Always 1.
 - `kind`: string, required, visible. `command`, `reply`, `error`, `subscribe`, `unsubscribe`, `snapshot` or `update`.
 - `id`: string or null, required, visible. Request id, command id or subscription id.
-- `name`: string, required, visible. Operation or stream name. For an operation, the name is the kebab-case form of the message name in the spec. Examples are `create-thread`, `send-message` and `stop-thread`. This naming rule is a build choice of Raktar Code, not baseline behaviour.
+- `name`: string, required, visible. Operation or stream name. For an operation, the name is the kebab-case form of the message name in the spec. The operation name comes from the spec of the area that owns the message. A last word `command` in a message name is not part of the operation name. Examples are `create-thread`, `send-message`, `stop-thread` and `rename-thread`. This naming rule is a build choice of Raktar Code, not baseline behaviour.
 - `payload`: object, required, visible. Message body.
 
 ### Error payload

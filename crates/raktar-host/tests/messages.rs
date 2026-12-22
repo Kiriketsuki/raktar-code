@@ -1,8 +1,8 @@
 use std::fmt::Debug;
 
 use raktar_host::{
-    EnvironmentVariable, HostCall, HostError, HostErrorTag as Tag, HostEvent, HostReply,
-    OutputStream, ProcessId, StartProcess,
+    DEFAULT_STOP_GRACE_MS, EnvironmentVariable, HostCall, HostError, HostErrorTag as Tag,
+    HostEvent, HostReply, OutputStream, ProcessId, StartProcess,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -40,7 +40,10 @@ fn check_calls() {
             bytes: vec![0, 1, 255],
         },
         HostCall::CloseInput { process_id },
-        HostCall::StopProcess { process_id },
+        HostCall::StopProcess {
+            process_id,
+            grace_ms: DEFAULT_STOP_GRACE_MS,
+        },
         HostCall::WaitForExit { process_id },
     ];
     for call in &calls {

@@ -62,6 +62,8 @@ pub const PAYLOAD_FIELD_ACTION: &str = "action";
 pub const PAYLOAD_FIELD_CHORD: &str = "chord";
 /// Payload field name for the optional condition of a keyboard binding rule in spec 15.
 pub const PAYLOAD_FIELD_CONDITION: &str = "condition";
+/// Reason and problem kind for a rejected settings file in spec 15.
+pub const SETTINGS_FILE_REJECTED: &str = "settings-file-rejected";
 /// Wire operation name for the file content read message in spec 16.
 pub const FILE_CONTENT_READ: &str = "file-content-read";
 /// Wire operation name for the repository state read message in spec 19.

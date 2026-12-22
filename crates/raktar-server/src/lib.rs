@@ -24,6 +24,7 @@ mod logging;
 pub mod owner;
 pub mod profile;
 pub mod runtime;
+mod settings_file;
 mod startup;
 pub mod state_home;
 pub mod store_task;

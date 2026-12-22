@@ -5,15 +5,24 @@ use raktar_core::binding_rules::{
     effective_bindings,
 };
 use raktar_core::{DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND};
-use raktar_messages::{VALUE_VERSION, Value, read, record_field};
+use raktar_wire::SETTINGS_FILE_REJECTED;
 use serde::{Deserialize, Serialize};
 
 use crate::logging::COMPONENT;
+use crate::settings_file::{SETTINGS_FILE_REJECTED_MESSAGE, decode_display_name};
 use crate::store_task::{StoreHandle, StoreTaskError};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ServerSettings {
     pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<SettingsFileProblemRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsFileProblemRecord {
+    pub kind: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,15 +72,30 @@ impl EnvironmentPartsError {
 pub async fn read_server_settings(
     store: &StoreHandle,
 ) -> Result<ServerSettings, EnvironmentPartsError> {
+    if store.settings_file_rejected() {
+        return Ok(rejected_server_settings());
+    }
     let row = store
         .read_model_row(ENVIRONMENT_SETTING_KIND, DISPLAY_NAME_KEY)
         .await
         .map_err(EnvironmentPartsError::Store)?;
     match row {
         Some(record_text) => Ok(ServerSettings {
-            display_name: decode_display_name(&record_text)?,
+            display_name: decode_display_name(&record_text)
+                .map_err(|_| EnvironmentPartsError::Decode)?,
+            problem: None,
         }),
         None => Ok(ServerSettings::default()),
+    }
+}
+
+fn rejected_server_settings() -> ServerSettings {
+    ServerSettings {
+        display_name: String::new(),
+        problem: Some(SettingsFileProblemRecord {
+            kind: SETTINGS_FILE_REJECTED.to_string(),
+            message: SETTINGS_FILE_REJECTED_MESSAGE.to_string(),
+        }),
     }
 }
 
@@ -99,19 +123,6 @@ async fn read_saved_binding_rules(
         saved.push(rule);
     }
     Ok(saved)
-}
-
-fn decode_display_name(record_text: &str) -> Result<String, EnvironmentPartsError> {
-    let decoded = read(record_text).map_err(|_| EnvironmentPartsError::Decode)?;
-    if decoded.value_version != VALUE_VERSION {
-        return Err(EnvironmentPartsError::Decode);
-    }
-    let field = record_field(&decoded.value, DISPLAY_NAME_KEY)
-        .map_err(|_| EnvironmentPartsError::Decode)?;
-    match field {
-        Value::Text(display_name) => Ok(display_name.clone()),
-        _ => Err(EnvironmentPartsError::Decode),
-    }
 }
 
 fn effective_record(effective: EffectiveBindings) -> KeyboardBindingsRecord {

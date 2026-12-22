@@ -39,6 +39,7 @@ pub enum WsRead {
 pub struct WebSocketClient {
     stream: TcpStream,
     pending: Vec<u8>,
+    close_frame_seen: bool,
 }
 
 pub fn connect(port: u16, path: &str) -> Handshake {
@@ -68,6 +69,7 @@ pub fn connect(port: u16, path: &str) -> Handshake {
     Handshake::Open(WebSocketClient {
         stream,
         pending: rest,
+        close_frame_seen: false,
     })
 }
 
@@ -132,6 +134,10 @@ fn read_response_body(
 }
 
 impl WebSocketClient {
+    pub fn close_frame_seen(&self) -> bool {
+        self.close_frame_seen
+    }
+
     pub fn send_envelope(
         &mut self,
         kind: EnvelopeKind,
@@ -187,7 +193,10 @@ impl WebSocketClient {
                     let envelope = decode_socket(&payload).expect("server frame decodes");
                     return WsRead::Frame(envelope);
                 }
-                OPCODE_CLOSE => return WsRead::Closed,
+                OPCODE_CLOSE => {
+                    self.close_frame_seen = true;
+                    return WsRead::Closed;
+                }
                 OPCODE_PING | OPCODE_PONG | OPCODE_CONTINUATION => {}
                 OPCODE_BINARY => panic!("unexpected binary server frame"),
                 _ => panic!("unexpected server frame opcode {opcode}"),

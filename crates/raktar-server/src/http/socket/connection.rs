@@ -19,6 +19,7 @@ use crate::command_task::CommandHandle;
 use crate::logging::COMPONENT;
 
 const SESSION_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+const CLOSE_FRAME_WAIT: Duration = Duration::from_millis(250);
 const UNSUPPORTED_KIND_MESSAGE: &str = "the socket frame kind is not supported";
 const BINARY_FRAME_MESSAGE: &str = "socket frames must be text";
 
@@ -33,6 +34,12 @@ enum SocketEnd {
 enum ReadStep {
     Continue,
     End(SocketEnd),
+}
+
+struct ConnectionContext<'a> {
+    state: &'a HttpState,
+    generation: u64,
+    access: &'a SessionAccess,
 }
 
 pub(super) async fn run_socket(
@@ -56,11 +63,14 @@ pub(super) async fn run_socket(
         control_rx,
         outbound_tx.clone(),
     ));
+    let context = ConnectionContext {
+        state: &state,
+        generation,
+        access: &access,
+    };
     connection_loop(
         socket,
-        &state,
-        generation,
-        &access,
+        &context,
         close,
         &control_tx,
         &outbound_tx,
@@ -81,9 +91,7 @@ pub(super) async fn run_socket(
 
 async fn connection_loop(
     socket: WebSocket,
-    state: &HttpState,
-    generation: u64,
-    access: &SessionAccess,
+    context: &ConnectionContext<'_>,
     close: oneshot::Receiver<()>,
     control: &mpsc::Sender<StreamCommand>,
     outbound: &mpsc::Sender<Envelope>,
@@ -91,16 +99,47 @@ async fn connection_loop(
 ) {
     let (mut sender, mut receiver) = socket.split();
     let end = tokio::select! {
-        end = read_loop(&mut receiver, access, control, outbound) => end,
+        end = read_loop(&mut receiver, context.access, control, outbound) => end,
         _ = write_loop(&mut sender, outbound_rx) => SocketEnd::Closed,
-        _ = watch_loop(close, state, generation) => SocketEnd::Closed,
+        _ = watch_loop(close, context.state, context.generation) => SocketEnd::Closed,
     };
-    finish_socket(&mut sender, end).await;
+    finish_socket(&mut sender, &mut receiver, end).await;
 }
 
-async fn finish_socket(sender: &mut SocketSender, end: SocketEnd) {
-    if let SocketEnd::ProtocolError(payload) = end {
-        send_frame_error(sender, payload).await;
+async fn finish_socket(sender: &mut SocketSender, receiver: &mut SocketReceiver, end: SocketEnd) {
+    let SocketEnd::ProtocolError(payload) = end else {
+        return;
+    };
+    send_frame_error(sender, payload).await;
+    close_with_peer(sender, receiver).await;
+}
+
+async fn close_with_peer(sender: &mut SocketSender, receiver: &mut SocketReceiver) {
+    if sender.send(Message::Close(None)).await.is_err() {
+        tracing::debug!(
+            component = COMPONENT,
+            event = "socket_close_send_failed",
+            message = "socket close frame could not be sent"
+        );
+    }
+    if tokio::time::timeout(CLOSE_FRAME_WAIT, wait_peer_close(receiver))
+        .await
+        .is_err()
+    {
+        tracing::debug!(
+            component = COMPONENT,
+            event = "socket_close_wait_timed_out",
+            message = "socket peer did not close in time"
+        );
+    }
+}
+
+async fn wait_peer_close(receiver: &mut SocketReceiver) {
+    while let Some(message) = receiver.next().await {
+        match message {
+            Ok(Message::Close(_)) | Err(_) => return,
+            Ok(_) => {}
+        }
     }
 }
 

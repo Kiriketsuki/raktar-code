@@ -231,3 +231,38 @@ async fn a1_wait_cycle_b_replacement_releases_a_stalled_socket_binding() {
     drop(client);
     rig.shutdown().await;
 }
+
+fn expect_closed_with_close_frame(client: &mut WebSocketClient, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for close");
+        match client.recv(remaining) {
+            WsRead::Closed => break,
+            WsRead::Frame(_) => {}
+            WsRead::Timeout => panic!("timed out waiting for close"),
+        }
+    }
+    assert!(
+        client.close_frame_seen(),
+        "server closed the socket without a close frame"
+    );
+}
+
+#[test]
+fn b2_protocol_error_sends_a_close_frame_before_the_socket_ends() {
+    let home = TempHome::new("socket-b2-close");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session = start_token(port, &startup_token);
+    let pass = pass_for(port, &session);
+    let mut client = open_socket(port, &pass);
+    client.send_raw_text("{not json");
+    for _ in 0..8 {
+        client.send_raw_text("unread client data");
+    }
+    let frame = expect_frame(&mut client, FRAME_TIMEOUT);
+    assert_eq!(frame.kind, EnvelopeKind::Error);
+    assert_eq!(frame.payload["tag"], "invalid-request");
+    expect_closed_with_close_frame(&mut client, FRAME_TIMEOUT);
+    let _ = process.finish();
+}

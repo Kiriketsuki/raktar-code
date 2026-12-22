@@ -1,0 +1,503 @@
+//! Pure thread view of spec 14 B17 to B24.
+
+use std::time::{Duration, Instant};
+
+use raktar_wire::{
+    THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, TextChunk, TextChunkTargetKind, ThreadSnapshot,
+    ThreadUpdate,
+};
+use serde_json::Value;
+
+/// Time a closed thread view stays in memory. Spec 14 B18.
+pub const THREAD_KEEP_DELAY: Duration = Duration::from_secs(5 * 60);
+/// Delay before a timeline note appears. Spec 14 B23.
+pub const NOTE_DELAY: Duration = Duration::from_millis(400);
+/// Minimum time a timeline note stays visible. Spec 14 B23.
+pub const NOTE_STAY: Duration = Duration::from_millis(400);
+/// Number of text delta mismatches before full updates. Spec 14 B21.
+pub const THREAD_TEXT_LIMIT: u8 = 2;
+
+const EVENT_TYPE_FIELD: &str = "type";
+// Projection field names for text targets. A build choice of Raktar Code.
+const MESSAGES_FIELD: &str = "messages";
+const MESSAGE_ID_FIELD: &str = "message_id";
+const ACTIVITY_ITEMS_FIELD: &str = "activity_items";
+const ACTIVITY_ITEM_ID_FIELD: &str = "item_id";
+const PLANS_FIELD: &str = "plans";
+const PLAN_ID_FIELD: &str = "plan_id";
+const TEXT_FIELD: &str = "text";
+
+/// Predicate that says whether a thread event type is known.
+pub type ThreadEventClassifier = fn(&str) -> bool;
+
+/// Default classifier from the wire event list.
+pub fn default_event_classifier(event_type: &str) -> bool {
+    THREAD_EVENT_TYPES.contains(&event_type)
+}
+
+/// State of the thread view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadPhase {
+    Empty,
+    Held,
+    Synchronizing,
+    Live,
+    Deleted,
+}
+
+/// Note shown at the timeline end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadNote {
+    Loading,
+    Syncing,
+    Failed,
+}
+
+/// Work the app does after a thread event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadAction {
+    None,
+    Subscribe {
+        cursor: Option<u64>,
+        stream_text: bool,
+    },
+    FreshSnapshot {
+        stream_text: bool,
+    },
+    Unsubscribe,
+}
+
+/// Input event of the pure thread view.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ThreadEvent {
+    ViewOpened,
+    ViewClosed,
+    Snapshot(ThreadSnapshot),
+    Update(ThreadUpdate),
+    Marker,
+    ReplayFailed,
+    SubscriptionFailed,
+    StreamClosed,
+    Reconnect,
+    Tick,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct NoteTracker {
+    condition: Option<ThreadNote>,
+    since: Option<Instant>,
+    visible: Option<ThreadNote>,
+    shown_at: Option<Instant>,
+}
+
+impl NoteTracker {
+    fn new() -> Self {
+        Self {
+            condition: None,
+            since: None,
+            visible: None,
+            shown_at: None,
+        }
+    }
+
+    fn visible(&self) -> Option<ThreadNote> {
+        self.visible
+    }
+
+    fn update(&mut self, desired: Option<ThreadNote>, now: Instant) {
+        if desired != self.condition {
+            self.condition = desired;
+            self.since = desired.map(|_| now);
+        }
+        if let (Some(note), Some(shown)) = (self.visible, self.shown_at) {
+            let stay_end = shown.checked_add(NOTE_STAY).unwrap_or(now);
+            if now < stay_end || self.condition == Some(note) {
+                return;
+            }
+            self.visible = None;
+            self.shown_at = None;
+        }
+        let (Some(condition), Some(since)) = (self.condition, self.since) else {
+            return;
+        };
+        let appear_at = since.checked_add(NOTE_DELAY).unwrap_or(now);
+        if now >= appear_at && self.visible.is_none() {
+            self.visible = Some(condition);
+            self.shown_at = Some(now);
+        }
+    }
+}
+
+/// Local copy of one thread projection and its update cursor.
+#[derive(Debug, Clone)]
+pub struct ThreadView {
+    projection: Option<Value>,
+    older_page_token: Option<String>,
+    has_older_items: bool,
+    cursor: Option<u64>,
+    phase: ThreadPhase,
+    events: Vec<Value>,
+    views: u32,
+    stream_open: bool,
+    keep_until: Option<Instant>,
+    full_updates: bool,
+    mismatches: u8,
+    failed: bool,
+    awaiting_snapshot: bool,
+    note: NoteTracker,
+    classifier: ThreadEventClassifier,
+}
+
+impl ThreadView {
+    pub fn new() -> Self {
+        Self::with_classifier(default_event_classifier)
+    }
+
+    /// Build a view with a caller supplied event classifier.
+    pub fn with_classifier(classifier: ThreadEventClassifier) -> Self {
+        Self {
+            projection: None,
+            older_page_token: None,
+            has_older_items: false,
+            cursor: None,
+            phase: ThreadPhase::Empty,
+            events: Vec::new(),
+            views: 0,
+            stream_open: false,
+            keep_until: None,
+            full_updates: false,
+            mismatches: 0,
+            failed: false,
+            awaiting_snapshot: false,
+            note: NoteTracker::new(),
+            classifier,
+        }
+    }
+
+    pub fn projection(&self) -> Option<&Value> {
+        self.projection.as_ref()
+    }
+
+    pub fn older_page_token(&self) -> Option<&str> {
+        self.older_page_token.as_deref()
+    }
+
+    pub fn has_older_items(&self) -> bool {
+        self.has_older_items
+    }
+
+    pub fn cursor(&self) -> Option<u64> {
+        self.cursor
+    }
+
+    pub fn phase(&self) -> ThreadPhase {
+        self.phase
+    }
+
+    pub fn events(&self) -> &[Value] {
+        &self.events
+    }
+
+    pub fn note(&self) -> Option<ThreadNote> {
+        self.note.visible()
+    }
+
+    pub fn full_updates(&self) -> bool {
+        self.full_updates
+    }
+
+    /// Apply one event with a caller supplied clock value.
+    pub fn apply(mut self, event: ThreadEvent, now: Instant) -> (Self, ThreadAction) {
+        let action = match event {
+            ThreadEvent::ViewOpened => self.on_view_opened(),
+            ThreadEvent::ViewClosed => self.on_view_closed(now),
+            ThreadEvent::Snapshot(snapshot) => self.on_snapshot(snapshot),
+            ThreadEvent::Update(update) => self.on_update(update),
+            ThreadEvent::Marker => self.on_marker(),
+            ThreadEvent::ReplayFailed => self.on_replay_failed(),
+            ThreadEvent::SubscriptionFailed => self.on_subscription_failed(),
+            ThreadEvent::StreamClosed => self.on_stream_closed(),
+            ThreadEvent::Reconnect => self.on_reconnect(),
+            ThreadEvent::Tick => self.on_tick(now),
+        };
+        let desired = self.desired_note();
+        self.note.update(desired, now);
+        (self, action)
+    }
+
+    fn desired_note(&self) -> Option<ThreadNote> {
+        if self.phase == ThreadPhase::Deleted {
+            return None;
+        }
+        if self.failed {
+            return Some(ThreadNote::Failed);
+        }
+        if self.phase != ThreadPhase::Synchronizing {
+            return None;
+        }
+        if self.projection.is_some() {
+            Some(ThreadNote::Syncing)
+        } else {
+            Some(ThreadNote::Loading)
+        }
+    }
+
+    fn on_view_opened(&mut self) -> ThreadAction {
+        if self.phase == ThreadPhase::Deleted {
+            return ThreadAction::None;
+        }
+        if self.views > 0 {
+            self.views = self.views.saturating_add(1);
+            return ThreadAction::None;
+        }
+        self.views = 1;
+        self.keep_until = None;
+        let stream_text = !self.full_updates;
+        if self.stream_open {
+            self.phase = ThreadPhase::Synchronizing;
+            return ThreadAction::None;
+        }
+        self.stream_open = true;
+        self.phase = ThreadPhase::Synchronizing;
+        if let Some(cursor) = self.cursor {
+            self.awaiting_snapshot = false;
+            return ThreadAction::Subscribe {
+                cursor: Some(cursor),
+                stream_text,
+            };
+        }
+        self.awaiting_snapshot = true;
+        ThreadAction::Subscribe {
+            cursor: None,
+            stream_text,
+        }
+    }
+
+    fn on_view_closed(&mut self, now: Instant) -> ThreadAction {
+        if self.phase == ThreadPhase::Deleted {
+            return ThreadAction::None;
+        }
+        if self.views == 0 {
+            return ThreadAction::None;
+        }
+        self.views = self.views.saturating_sub(1);
+        if self.views > 0 {
+            return ThreadAction::None;
+        }
+        self.keep_until = Some(now.checked_add(THREAD_KEEP_DELAY).unwrap_or(now));
+        self.phase = if self.projection.is_some() {
+            ThreadPhase::Held
+        } else {
+            ThreadPhase::Empty
+        };
+        if self.stream_open {
+            self.stream_open = false;
+            ThreadAction::Unsubscribe
+        } else {
+            ThreadAction::None
+        }
+    }
+
+    fn on_tick(&mut self, now: Instant) -> ThreadAction {
+        if self.phase == ThreadPhase::Deleted {
+            return ThreadAction::None;
+        }
+        let due = self.keep_until.is_some_and(|at| now >= at);
+        if self.views == 0 && due {
+            self.projection = None;
+            self.older_page_token = None;
+            self.has_older_items = false;
+            self.cursor = None;
+            self.events.clear();
+            self.phase = ThreadPhase::Empty;
+            self.keep_until = None;
+            self.full_updates = false;
+            self.mismatches = 0;
+            self.failed = false;
+            self.awaiting_snapshot = false;
+        }
+        ThreadAction::None
+    }
+
+    fn on_snapshot(&mut self, snapshot: ThreadSnapshot) -> ThreadAction {
+        self.projection = Some(snapshot.projection);
+        self.older_page_token = snapshot.older_page_token;
+        self.has_older_items = snapshot.has_older_items.unwrap_or(false);
+        self.cursor = Some(snapshot.cursor);
+        self.events.clear();
+        self.failed = false;
+        self.awaiting_snapshot = false;
+        self.phase = ThreadPhase::Synchronizing;
+        ThreadAction::None
+    }
+
+    fn on_marker(&mut self) -> ThreadAction {
+        if self.awaiting_snapshot || self.cursor.is_none() {
+            return ThreadAction::None;
+        }
+        self.phase = ThreadPhase::Live;
+        self.failed = false;
+        ThreadAction::None
+    }
+
+    fn on_replay_failed(&mut self) -> ThreadAction {
+        self.awaiting_snapshot = true;
+        self.phase = ThreadPhase::Synchronizing;
+        ThreadAction::FreshSnapshot {
+            stream_text: !self.full_updates,
+        }
+    }
+
+    fn on_subscription_failed(&mut self) -> ThreadAction {
+        self.failed = true;
+        self.phase = ThreadPhase::Synchronizing;
+        ThreadAction::None
+    }
+
+    fn on_stream_closed(&mut self) -> ThreadAction {
+        self.stream_open = false;
+        if self.phase != ThreadPhase::Deleted {
+            self.phase = if self.projection.is_some() {
+                ThreadPhase::Held
+            } else {
+                ThreadPhase::Empty
+            };
+        }
+        ThreadAction::None
+    }
+
+    fn on_reconnect(&mut self) -> ThreadAction {
+        if self.phase == ThreadPhase::Deleted || self.views == 0 {
+            return ThreadAction::None;
+        }
+        self.stream_open = true;
+        self.phase = ThreadPhase::Synchronizing;
+        let stream_text = !self.full_updates;
+        if !self.awaiting_snapshot
+            && let Some(cursor) = self.cursor
+        {
+            return ThreadAction::Subscribe {
+                cursor: Some(cursor),
+                stream_text,
+            };
+        }
+        self.awaiting_snapshot = true;
+        ThreadAction::Subscribe {
+            cursor: None,
+            stream_text,
+        }
+    }
+
+    fn on_update(&mut self, update: ThreadUpdate) -> ThreadAction {
+        if self.phase == ThreadPhase::Deleted || self.awaiting_snapshot {
+            return ThreadAction::None;
+        }
+        let Some(current) = self.cursor else {
+            self.awaiting_snapshot = true;
+            self.phase = ThreadPhase::Synchronizing;
+            return ThreadAction::FreshSnapshot {
+                stream_text: !self.full_updates,
+            };
+        };
+        if update.cursor <= current {
+            return ThreadAction::None;
+        }
+        if let Some(event) = update.event {
+            return self.on_event(update.cursor, event);
+        }
+        if let Some(chunk) = update.text_chunk {
+            return self.on_text_chunk(update.cursor, chunk);
+        }
+        self.cursor = Some(update.cursor);
+        ThreadAction::None
+    }
+
+    fn on_event(&mut self, cursor: u64, event: Value) -> ThreadAction {
+        let event_type = event
+            .get(EVENT_TYPE_FIELD)
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !(self.classifier)(event_type) {
+            self.cursor = Some(cursor);
+            return ThreadAction::None;
+        }
+        if event_type == THREAD_DELETED_EVENT {
+            self.cursor = Some(cursor);
+            self.projection = None;
+            self.older_page_token = None;
+            self.has_older_items = false;
+            self.events.clear();
+            self.phase = ThreadPhase::Deleted;
+            self.stream_open = false;
+            self.keep_until = None;
+            self.failed = false;
+            return ThreadAction::Unsubscribe;
+        }
+        self.events.push(event);
+        self.cursor = Some(cursor);
+        ThreadAction::None
+    }
+
+    fn on_text_chunk(&mut self, cursor: u64, chunk: TextChunk) -> ThreadAction {
+        let applied = match self.projection.as_mut() {
+            Some(projection) => apply_chunk(projection, &chunk),
+            None => false,
+        };
+        if !applied {
+            return self.on_mismatch();
+        }
+        self.cursor = Some(cursor);
+        ThreadAction::None
+    }
+
+    fn on_mismatch(&mut self) -> ThreadAction {
+        self.mismatches = self.mismatches.saturating_add(1);
+        if self.mismatches >= THREAD_TEXT_LIMIT {
+            self.full_updates = true;
+        }
+        self.awaiting_snapshot = true;
+        self.phase = ThreadPhase::Synchronizing;
+        ThreadAction::FreshSnapshot {
+            stream_text: !self.full_updates,
+        }
+    }
+}
+
+impl Default for ThreadView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn apply_chunk(projection: &mut Value, chunk: &TextChunk) -> bool {
+    let Some(text) = target_text(projection, chunk.target_kind, &chunk.target_id) else {
+        return false;
+    };
+    let length = u64::try_from(text.encode_utf16().count()).unwrap_or(u64::MAX);
+    if length != chunk.offset {
+        return false;
+    }
+    text.push_str(&chunk.chunk);
+    true
+}
+
+fn target_text<'a>(
+    projection: &'a mut Value,
+    kind: TextChunkTargetKind,
+    target_id: &str,
+) -> Option<&'a mut String> {
+    let (collection, id_field) = match kind {
+        TextChunkTargetKind::Message => (MESSAGES_FIELD, MESSAGE_ID_FIELD),
+        TextChunkTargetKind::ActivityItem => (ACTIVITY_ITEMS_FIELD, ACTIVITY_ITEM_ID_FIELD),
+        TextChunkTargetKind::Plan => (PLANS_FIELD, PLAN_ID_FIELD),
+    };
+    let rows = projection.get_mut(collection)?.as_array_mut()?;
+    let row = rows
+        .iter_mut()
+        .find(|row| row.get(id_field).and_then(Value::as_str) == Some(target_id))?;
+    let text = row.get_mut(TEXT_FIELD)?;
+    match text {
+        Value::String(value) => Some(value),
+        _ => None,
+    }
+}

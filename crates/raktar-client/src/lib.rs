@@ -11,13 +11,19 @@
 
 //! Client side of the Raktar Code wire protocol.
 
+mod catalog_view;
 mod connection;
 mod error;
 mod http;
 mod settings;
 mod socket;
 mod supervisor;
+mod thread_view;
 
+pub use catalog_view::{
+    CATALOG_CLOSE_DELAY, CatalogAction, CatalogEvent, CatalogPhase, CatalogView,
+    SNAPSHOT_RESUME_MAX_AGE, SnapshotStamp,
+};
 pub use connection::{
     ATTEMPT_TIME_LIMIT, ConnectionClient, ConnectionConfig, SESSION_START_RETRY_DELAY,
     StartupTokenSource,
@@ -30,4 +36,8 @@ pub use supervisor::{
     AFTER_LIVE_DROP_MAX, AFTER_LIVE_DROP_MIN, ConnectionState, ConnectionUpdate, FIRST_FAILURE_MAX,
     FIRST_FAILURE_MIN, IDLE_CLOSE, KeepAliveTiming, LIVE_DROP_MAX, LIVE_DROP_MIN, MAX_RETRY_DELAY,
     PING_AFTER_SILENCE, PING_CLOSE_GUARD, STABLE_CONNECTION, Supervisor, SupervisorEffect,
+};
+pub use thread_view::{
+    NOTE_DELAY, NOTE_STAY, THREAD_KEEP_DELAY, THREAD_TEXT_LIMIT, ThreadAction, ThreadEvent,
+    ThreadEventClassifier, ThreadNote, ThreadPhase, ThreadView, default_event_classifier,
 };

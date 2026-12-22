@@ -256,7 +256,7 @@ fn b147_connected_waits_for_the_first_fitting_snapshot() {
 }
 
 #[test]
-fn b147_b157_non_fitting_snapshot_identity_is_a_blocking_failure() {
+fn b147_b157_e49_non_fitting_snapshot_identity_is_a_blocking_failure() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let server_attempts = Arc::clone(&attempts);
     let base = spawn_scripted(move |stream| {

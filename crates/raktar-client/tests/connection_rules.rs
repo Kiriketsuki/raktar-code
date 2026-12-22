@@ -128,6 +128,39 @@ fn spawn_ready_server(identity: &'static str) -> (String, Arc<AtomicUsize>) {
     (base, contacts)
 }
 
+fn spawn_internal_error_server() -> (String, Receiver<String>, Arc<AtomicUsize>) {
+    let (request_tx, request_rx) = mpsc::channel();
+    let contacts = Arc::new(AtomicUsize::new(0));
+    let server_contacts = Arc::clone(&contacts);
+    let base = spawn_scripted(move |mut stream| {
+        if peek_request_line(&stream).starts_with("GET /v1/socket") {
+            let mut ws = accept_websocket(stream);
+            let _ = accept_environment_handshake_for(&mut ws, "env-1");
+            loop {
+                match ws.read() {
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            return;
+        }
+        server_contacts.fetch_add(1, Ordering::SeqCst);
+        if answer_environment_card(&mut stream, "env-1") {
+            return;
+        }
+        let request = read_http_request(&mut stream);
+        let _ = request_tx.send(request.name.clone());
+        let payload =
+            serde_json::to_value(ErrorPayload::new(ErrorTag::InternalError, "server error"))
+                .expect("error payload");
+        let envelope = Envelope::new(EnvelopeKind::Error, None, request.name.clone(), payload)
+            .expect("error envelope");
+        let body = encode_http(&envelope).expect("encode error reply");
+        write_http(&mut stream, &body);
+    });
+    (base, request_rx, contacts)
+}
+
 #[test]
 fn a51_b163_environment_card_read_sends_no_authorization_header() {
     let (head_tx, head_rx) = mpsc::channel();
@@ -189,27 +222,7 @@ fn b164_b165_no_attempt_and_no_token_while_readiness_is_off() {
 
 #[test]
 fn b165_turning_readiness_off_stops_the_attempt_at_once() {
-    let (request_tx, request_rx) = mpsc::channel();
-    let requests = Arc::new(AtomicUsize::new(0));
-    let server_requests = Arc::clone(&requests);
-    let base = spawn_scripted(move |mut stream| {
-        if peek_request_line(&stream).starts_with("GET /v1/socket") {
-            return;
-        }
-        server_requests.fetch_add(1, Ordering::SeqCst);
-        if answer_environment_card(&mut stream, "env-1") {
-            return;
-        }
-        let request = read_http_request(&mut stream);
-        let _ = request_tx.send(request.name.clone());
-        let payload =
-            serde_json::to_value(ErrorPayload::new(ErrorTag::InternalError, "server error"))
-                .expect("error payload");
-        let envelope = Envelope::new(EnvelopeKind::Error, None, request.name.clone(), payload)
-            .expect("error envelope");
-        let body = encode_http(&envelope).expect("encode error reply");
-        write_http(&mut stream, &body);
-    });
+    let (base, request_rx, requests) = spawn_internal_error_server();
     let token_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&token_calls);
     let (client, updates) = start_client_with_source(base, true, move || {
@@ -287,7 +300,7 @@ fn b165_turning_readiness_on_starts_an_attempt_at_once() {
 }
 
 #[test]
-fn a52_b164_b165_server_end_waits_for_next_report() {
+fn a52_b164_b165_e50_server_end_waits_for_next_report() {
     let (base, contacts) = spawn_ready_server("env-1");
     let token_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&token_calls);
@@ -361,35 +374,7 @@ fn b165_failed_state_new_report_at_same_address_starts_no_attempt() {
 
 #[test]
 fn b165_manual_retry_waits_for_readiness_report() {
-    let (session_tx, session_rx) = mpsc::channel();
-    let contacts = Arc::new(AtomicUsize::new(0));
-    let server_contacts = Arc::clone(&contacts);
-    let base = spawn_scripted(move |mut stream| {
-        if peek_request_line(&stream).starts_with("GET /v1/socket") {
-            let mut ws = accept_websocket(stream);
-            let _ = accept_environment_handshake_for(&mut ws, "env-1");
-            loop {
-                match ws.read() {
-                    Ok(Message::Close(_)) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
-            return;
-        }
-        server_contacts.fetch_add(1, Ordering::SeqCst);
-        if answer_environment_card(&mut stream, "env-1") {
-            return;
-        }
-        let request = read_http_request(&mut stream);
-        let _ = session_tx.send(());
-        let payload =
-            serde_json::to_value(ErrorPayload::new(ErrorTag::InternalError, "server error"))
-                .expect("error payload");
-        let envelope = Envelope::new(EnvelopeKind::Error, None, request.name.clone(), payload)
-            .expect("error envelope");
-        let body = encode_http(&envelope).expect("encode error reply");
-        write_http(&mut stream, &body);
-    });
+    let (base, session_rx, contacts) = spawn_internal_error_server();
     let token_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&token_calls);
     let (client, updates) = start_client_with_source(base, true, move || {
@@ -397,7 +382,7 @@ fn b165_manual_retry_waits_for_readiness_report() {
         Ok(StartupToken::new("startup-token"))
     });
     let _first = updates.recv_timeout(WAIT).expect("first update");
-    session_rx.recv_timeout(WAIT).expect("first session start");
+    let _ = session_rx.recv_timeout(WAIT).expect("first session start");
     let _reconnecting = recv_until(&updates, |update| {
         update.state == ConnectionState::Reconnecting
     });
@@ -414,7 +399,7 @@ fn b165_manual_retry_waits_for_readiness_report() {
     assert_eq!(contacts.load(Ordering::SeqCst), contacts_before);
     assert!(session_rx.try_recv().is_err());
     client.set_server_ready(true).expect("turn readiness on");
-    session_rx.recv_timeout(WAIT).expect("attempt after report");
+    let _ = session_rx.recv_timeout(WAIT).expect("attempt after report");
     assert!(contacts.load(Ordering::SeqCst) > contacts_before);
     block_on_shutdown(client);
 }

@@ -232,7 +232,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B139. A client asks for a marker with `wait_for_marker` true in the subscribe payload.
 - B140. The server sends no marker without that request.
 - B141. Only the `catalog` and `thread` streams send a marker. The `access` stream sends no marker. The environment profile stream named `environment` sends no marker.
-- B142. After the snapshot, the replay or both, and before live updates, the server sends a `marker` frame.
+- B142. After the snapshot or the replay, and before live updates, the server sends a `marker` frame.
 - B143. A catalog marker after a replay carries `cursor` equal to the verified end sequence.
 - B144. A catalog marker after a snapshot carries no `cursor`.
 - B145. A thread marker carries no `cursor`.
@@ -270,8 +270,8 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 ### Slice 2: Limit of the waiting data of one socket
 
-- B171. The frames that wait on one socket hold at most 64 MiB together. This is 67,108,864 bytes. The sum counts the first frames and the live updates of all its subscriptions. A frame counts from when the server queues it until the socket takes it. This is a rule of Raktar Code, not baseline behaviour. The baseline has no limit for this sum.
-- B172. The limits of B7 and B184 hold for each subscription at the same time, and the server checks them first. One subscription holds at most 8 MiB of first frames and 8 MiB of live updates. So a socket with four subscriptions or fewer never goes above the limit of B171.
+- B171. The frames that wait on one socket hold at most 64 MiB together. This is 67,108,864 bytes. The sum counts the snapshot, the replay and the live updates of each subscription. A frame counts from when the server queues it until the socket takes it. This is a rule of Raktar Code, not baseline behaviour. The baseline has no limit for this sum.
+- B172. The limits of B7 and B184 hold for each subscription at the same time, and the server checks them first. One subscription holds at most 8 MiB for its snapshot or its replay, and 8 MiB of live updates. So a socket with four subscriptions or fewer never goes above the limit of B171.
 - B173. A frame that would put the sum above 64 MiB ends its own subscription. The server does not send this frame. No other subscription ends.
 - B174. When a subscription ends under B7 or B173, the server drops its waiting frames. They no longer count. The client loses nothing, because it goes on from the last item that it got. This is a build choice of Raktar Code.
 - B175. The subscription ends with an error frame of tag `internal-error`, and `retryable` is true. Its `details.reason` is `window-full` under B7 and `socket-window-full` under B173.
@@ -288,15 +288,15 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 ### Slice 1 clarification: First frames of a subscription
 
-- B183. The first frames of a subscription are its snapshot or its replay, and then the marker when the client asked for one. The server sends them all before the first live update of this subscription.
-- B184. A snapshot is one frame under B5. A replay keeps the bound of B35. So the first frames of one subscription hold at most 8 MiB, and a replay of 1,000 events with its marker always fits.
+- B183. The first frames of a subscription are its snapshot or its replay, never both, and then the marker under B139 to B142. The server sends them all before the first live update of this subscription.
+- B184. A snapshot is one frame under B5. A replay keeps the bound of B35. So the snapshot or the replay of one subscription holds at most 8 MiB. A replay of 1,000 events with its marker always fits.
 - B185. The server can commit a live update while first frames still wait. The client gets this update after the last first frame, one time, in cursor order and with no gap. On a stream with no cursor the order is the order of the changes.
 - B186. Under B7 a newer row can replace an older waiting live row. This is no gap. The replacement holds for live updates only, so a live update never replaces a row of the first frames.
 - B187. The updates of B185 count in the window of B7. When they do not fit, the subscription ends under B7 and B175. The client subscribes again. It then gets a replay or a fresh snapshot under B33 and B35.
 
 ### Slice 1 clarification: Lag inside the server
 
-- B188. A client gets each update of its subscription in cursor order and with no gap, or the subscription ends with the error of B175. A snapshot in the middle of a subscription never comes from a lag inside the server. The way in which the server fills a lag is a build choice. For example, it reads the lost events from the event log, from the cursor of the subscription on. It sends them as live updates, and B187 holds for them.
+- B188. On the catalog stream and the thread update channel, a client gets each update in cursor order and with no gap. Otherwise the subscription ends with the error of B175. A snapshot in the middle of a subscription never comes from a lag inside the server. The way in which the server fills a lag is a build choice. For example, it reads the lost events from the event log, from the cursor of the subscription on. It sends them as live updates, and B187 holds for them.
 
 ## States and transitions
 
@@ -481,7 +481,7 @@ Edges:
 - A36. (B183, B184) Resume the catalog with a gap of exactly 1,000 events and ask for a marker. Use a client that reads nothing at first. Check that the subscription stays open. Let the client read. Check that the replay arrives, and then the marker with the end cursor of the gap.
 - A37. (B185, B186) Resume the catalog with a gap of exactly 1,000 events, with a client that reads nothing at first. Commit two updates of a thread that has an older row in the replay. Check that the subscription stays open. Let the client read. Check the older row in the replay, then the marker, and then the newest row one time. Check that the cursor never goes back.
 - A38. (B187) Hold the first frames of a catalog subscription and commit updates of 1,001 different threads. Check that the subscription ends with tag `internal-error` and reason `window-full`. Check that the socket and the other subscriptions stay open. Let the client subscribe again with its last cursor. Check that it gets a fresh snapshot, because the gap is over the bound of B35. Do the same on the thread update channel with 1,001 events that replace no other one.
-- A39. (B188) Let the task that sends a subscription fall behind the live feed until it loses events, for the catalog and for a thread. Check that the client gets each update in cursor order, with no gap, no copy and no snapshot. Repeat it with more lost events than the window takes. Check the reason `window-full`.
+- A39. (B188) Use a test feed that drops events when the sending task falls behind. Do this for the catalog and for a thread. Check that the client gets each update in cursor order, with no gap, no copy and no snapshot. Repeat it with more lost events than the window takes. Check the reason `window-full`.
 
 ## Open questions
 

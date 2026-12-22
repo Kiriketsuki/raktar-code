@@ -4,6 +4,7 @@ use crate::DecisionState;
 use crate::server_settings::DISPLAY_NAME_SET_EVENT;
 
 /// Spec 15 B172: every setting event starts with this prefix.
+/// A build choice of Raktar Code.
 /// A version that does not know the setting can still tell it is a setting event.
 pub const SETTING_EVENT_PREFIX: &str = "setting.";
 

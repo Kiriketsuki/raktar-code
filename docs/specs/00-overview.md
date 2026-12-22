@@ -160,6 +160,9 @@ Out of scope for now:
 - Tool. Action exposed to an agent or outside client.
 - Tool endpoint. Outside tool protocol surface on an environment.
 - Outside tool client. Client that calls the tool endpoint.
+- Tool caller. An agent thread that calls a tool of the tool endpoint.
+- Repeat id. The id that a tool caller can send with a call, so that a second try returns the first result.
+- Permission limit. The widest permission mode and work style that a tool caller can give to a thread or act on.
 
 ## Subsystems
 

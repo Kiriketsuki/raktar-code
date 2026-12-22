@@ -98,7 +98,7 @@ File diff:
 - B30. The file diff turns off every external diff program, for the patch and for the line counts. It uses the Git option `--no-ext-diff`.
 - B31. The file diff turns off every text conversion, for the patch and for the line counts. It uses the Git option `--no-textconv`.
 - B32. The line counts of repository state run no external diff program and no text conversion. The Git command `git diff-index` gives them in this way.
-- B33. No query of the two reads runs the file system monitor of Git. The setting `core.fsmonitor` is false for each of them. The settings of a repository can name a program for it. The baseline leaves this setting in force for the queries that find untracked files for a file diff. For these queries this is a rule of Raktar Code, not baseline behaviour.
+- B33. No query of the two reads runs the file system monitor of Git. The setting `core.fsmonitor` is false for each of them. The settings of a repository can name a program for it. The baseline leaves this setting in force for some queries of a file diff. For these queries this is a rule of Raktar Code, not baseline behaviour.
 - B34. The server sets `safe.bareRepository` to `explicit` for each query. So Git opens no bare repository that it finds inside a project folder, and the settings of that repository do not count. Git before version 2.38 ignores this setting.
 - B35. The server removes inherited variables of its own process that select a repository, such as `GIT_DIR` and `GIT_WORK_TREE`. So Git finds the repository from the folder of the read.
 - B36. Git takes no optional lock for these queries, with `GIT_OPTIONAL_LOCKS` set to 0.

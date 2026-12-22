@@ -293,21 +293,16 @@ async fn b149_a47_without_job_orderly_close_ends_running_tree() {
     drop(guard);
 }
 
-#[tokio::test]
-async fn b149_a47_tree_end_tool_timeout_ends_agent_and_replies_stopped() {
-    let tool_folder = temp_folder("tree-tool-timeout");
-    let tool_pid_file = tool_folder.path.join("tool.pid");
-    let tool_script = tool_folder.path.join("hang.ps1");
-    let script = format!(
-        "$PID | Set-Content -Path {}; Start-Sleep -Seconds {STAY_SECONDS}\n",
-        ps_quote(&tool_pid_file.to_string_lossy())
-    );
-    std::fs::write(&tool_script, script).expect("write tool script");
-    let (_folder, command) = tree_agent(
-        "tool-hang-agent",
-        &format!("Start-Sleep -Seconds {STAY_SECONDS}"),
-    );
-    let mut host = spawn_host(HostConfig {
+struct HangingTreeSetup {
+    tool_folder: TempDir,
+    agent_folder: TempDir,
+    tool_pid_file: PathBuf,
+    host: HostTask,
+    command: TestCommand,
+}
+
+fn hang_tool_host_config(tool_script: &std::path::Path) -> HostConfig {
+    HostConfig {
         wait_timeout_ms: TEST_WAIT_TIMEOUT_MS,
         exit_read_timeout_ms: SHORT_EXIT_READ_TIMEOUT_MS,
         tree_end_tool_timeout_ms: SHORT_TREE_END_TOOL_TIMEOUT_MS,
@@ -322,7 +317,41 @@ async fn b149_a47_tree_end_tool_timeout_ends_agent_and_replies_stopped() {
         )),
         refuse_job_object: true,
         ..HostConfig::default()
-    });
+    }
+}
+
+fn hanging_tree_setup() -> HangingTreeSetup {
+    let tool_folder = temp_folder("tree-tool-timeout");
+    let tool_pid_file = tool_folder.path.join("tool.pid");
+    let tool_script = tool_folder.path.join("hang.ps1");
+    let script = format!(
+        "$PID | Set-Content -Path {}; Start-Sleep -Seconds {STAY_SECONDS}\n",
+        ps_quote(&tool_pid_file.to_string_lossy())
+    );
+    std::fs::write(&tool_script, script).expect("write tool script");
+    let (agent_folder, command) = tree_agent(
+        "tool-hang-agent",
+        &format!("Start-Sleep -Seconds {STAY_SECONDS}"),
+    );
+    let host = spawn_host(hang_tool_host_config(&tool_script));
+    HangingTreeSetup {
+        tool_folder,
+        agent_folder,
+        tool_pid_file,
+        host,
+        command,
+    }
+}
+
+#[tokio::test]
+async fn b149_a47_tree_end_tool_timeout_ends_agent_and_replies_stopped() {
+    let HangingTreeSetup {
+        tool_folder: _tool_folder,
+        agent_folder: _agent_folder,
+        tool_pid_file,
+        mut host,
+        command,
+    } = hanging_tree_setup();
     let process_id = started(&host.handle, start_request(command)).await;
     let (direct, orphan) = wait_for_pids(&mut host.events, process_id).await;
     let guard = ProcessGuard::new(&[direct, orphan]);

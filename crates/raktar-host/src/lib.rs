@@ -11,19 +11,31 @@
 //! Host process control behind plain data messages and local executable resolution.
 
 mod error;
+mod git;
+mod git_diff;
+mod git_parse;
+mod git_state;
 mod messages;
 mod process;
+mod process_capture;
 mod process_tree;
 mod resolve;
 mod task;
+mod task_git;
 
 pub use error::{HostError, HostErrorTag};
+pub use git::{DEFAULT_GIT_TIMEOUT_MS, MAX_GIT_LIST_OUTPUT_BYTES, MAX_GIT_SHORT_OUTPUT_BYTES};
+pub use git_parse::{
+    MAX_PATCH_BYTES, StatusPath, parse_numstat, parse_status_paths, patch_change_kind,
+};
 pub use messages::{
-    EnvironmentVariable, HostCall, HostEvent, HostReply, OutputStream, ProcessId, StartProcess,
+    ChangedFile, EnvironmentVariable, FileChange, FileChangeKind, FileDiff, FileDiffRequest,
+    HostCall, HostEvent, HostReply, OutputStream, ProcessId, RepositoryState,
+    RepositoryStateRequest, StartProcess,
 };
 pub use resolve::{resolve_executable, trim_outer_white_space};
 pub use task::{
-    DEFAULT_CALL_CAPACITY, DEFAULT_EVENT_CAPACITY, DEFAULT_INPUT_CAPACITY,
+    DEFAULT_CALL_CAPACITY, DEFAULT_EVENT_CAPACITY, DEFAULT_GIT_EXECUTABLE, DEFAULT_INPUT_CAPACITY,
     DEFAULT_OUTPUT_CHUNK_BYTES, DEFAULT_STOP_GRACE_MS, DEFAULT_WAIT_TIMEOUT_MS, HostConfig,
-    HostEvents, HostHandle, HostTask, spawn_host,
+    HostEvents, HostHandle, HostTask, MAX_CONCURRENT_GIT_READS, spawn_host,
 };

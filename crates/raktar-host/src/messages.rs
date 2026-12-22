@@ -15,6 +15,99 @@ pub struct EnvironmentVariable {
     pub value: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryStateRequest {
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedFile {
+    pub path: String,
+    pub added_lines: u64,
+    pub removed_lines: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryState {
+    pub is_repository: bool,
+    pub repository_root: Option<String>,
+    pub branch_name: Option<String>,
+    pub has_working_tree_changes: bool,
+    pub changed_files: Vec<ChangedFile>,
+    pub added_lines: u64,
+    pub removed_lines: u64,
+}
+
+impl RepositoryState {
+    pub fn not_a_repository() -> Self {
+        Self {
+            is_repository: false,
+            repository_root: None,
+            branch_name: None,
+            has_working_tree_changes: false,
+            changed_files: Vec::new(),
+            added_lines: 0,
+            removed_lines: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDiffRequest {
+    pub folder: String,
+    pub file_path: String,
+    #[serde(default)]
+    pub previous_path: Option<String>,
+    #[serde(default)]
+    pub ignore_white_space: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileChangeKind {
+    Added,
+    Deleted,
+    Changed,
+    Renamed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    pub previous_path: Option<String>,
+    pub change_kind: FileChangeKind,
+    pub added_lines: u64,
+    pub removed_lines: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDiff {
+    pub file_change: Option<FileChange>,
+    pub patch: String,
+    pub is_truncated: bool,
+}
+
+impl FileDiff {
+    pub fn no_change() -> Self {
+        Self {
+            file_change: None,
+            patch: String::new(),
+            is_truncated: false,
+        }
+    }
+}
+
+impl fmt::Debug for FileDiff {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FileDiff")
+            .field("file_change", &self.file_change)
+            .field("patch_bytes", &self.patch.len())
+            .field("is_truncated", &self.is_truncated)
+            .finish()
+    }
+}
+
 impl fmt::Debug for EnvironmentVariable {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -37,6 +130,8 @@ pub struct StartProcess {
     pub program: String,
     pub arguments: Vec<String>,
     pub environment: Vec<EnvironmentVariable>,
+    #[serde(default)]
+    pub remove_environment: Vec<String>,
     pub working_folder: String,
 }
 
@@ -47,6 +142,7 @@ impl fmt::Debug for StartProcess {
             .field("program", &self.program)
             .field("arguments", &self.arguments)
             .field("environment", &self.environment)
+            .field("remove_environment", &self.remove_environment)
             .field("working_folder", &self.working_folder)
             .finish()
     }
@@ -70,6 +166,8 @@ pub enum HostCall {
     WaitForExit {
         process_id: ProcessId,
     },
+    ReadRepositoryState(RepositoryStateRequest),
+    ReadFileDiff(FileDiffRequest),
 }
 
 impl fmt::Debug for HostCall {
@@ -100,6 +198,14 @@ impl fmt::Debug for HostCall {
                 .debug_struct("WaitForExit")
                 .field("process_id", process_id)
                 .finish(),
+            Self::ReadRepositoryState(request) => formatter
+                .debug_tuple("ReadRepositoryState")
+                .field(request)
+                .finish(),
+            Self::ReadFileDiff(request) => formatter
+                .debug_tuple("ReadFileDiff")
+                .field(request)
+                .finish(),
         }
     }
 }
@@ -112,6 +218,8 @@ pub enum HostReply {
     InputClosed,
     ProcessStopped,
     ProcessExited { exit_code: Option<i32> },
+    RepositoryState { state: RepositoryState },
+    FileDiff { diff: FileDiff },
     Error { error: HostError },
 }
 

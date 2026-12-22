@@ -1,12 +1,12 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::error::{HostError, HostErrorTag};
+use crate::error::HostErrorTag;
 use crate::messages::{HostCall, HostEvent, HostReply, ProcessId, StartProcess};
 use crate::process::{
     ControlMessage, ExitResult, HostNotice, InputMessage, ProcessEntry, spawn_process,
@@ -18,6 +18,8 @@ pub const DEFAULT_OUTPUT_CHUNK_BYTES: usize = 8 * 1024;
 pub const DEFAULT_CALL_CAPACITY: usize = 32;
 pub const DEFAULT_EVENT_CAPACITY: usize = 64;
 pub const DEFAULT_INPUT_CAPACITY: usize = 16;
+pub const DEFAULT_GIT_EXECUTABLE: &str = "git";
+pub const MAX_CONCURRENT_GIT_READS: usize = 4;
 
 const NOTICE_CHANNEL_CAPACITY: usize = 64;
 const HOST_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
@@ -27,13 +29,14 @@ const PROCESS_ID_STEP: u64 = 1;
 const MIN_CAPACITY: usize = 1;
 const MIN_BUFFER_BYTES: usize = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     pub wait_timeout_ms: u64,
     pub output_chunk_bytes: usize,
     pub call_capacity: usize,
     pub event_capacity: usize,
     pub input_capacity: usize,
+    pub git_executable: String,
 }
 
 impl Default for HostConfig {
@@ -44,6 +47,7 @@ impl Default for HostConfig {
             call_capacity: DEFAULT_CALL_CAPACITY,
             event_capacity: DEFAULT_EVENT_CAPACITY,
             input_capacity: DEFAULT_INPUT_CAPACITY,
+            git_executable: DEFAULT_GIT_EXECUTABLE.to_string(),
         }
     }
 }
@@ -56,6 +60,7 @@ impl HostConfig {
             call_capacity: self.call_capacity.max(MIN_CAPACITY),
             event_capacity: self.event_capacity.max(MIN_CAPACITY),
             input_capacity: self.input_capacity.max(MIN_CAPACITY),
+            git_executable: self.git_executable,
         }
     }
 }
@@ -111,6 +116,7 @@ struct HostState {
     processes: HashMap<ProcessId, ProcessEntry>,
     exited: VecDeque<(ProcessId, ExitResult)>,
     next_id: u64,
+    git_reads: Arc<Semaphore>,
 }
 
 pub fn spawn_host(config: HostConfig) -> HostTask {
@@ -134,13 +140,14 @@ async fn run_host_task(
         processes: HashMap::new(),
         exited: VecDeque::new(),
         next_id: FIRST_PROCESS_ID,
+        git_reads: Arc::new(Semaphore::new(MAX_CONCURRENT_GIT_READS)),
     };
     let (notice_tx, mut notice_rx) = mpsc::channel(NOTICE_CHANNEL_CAPACITY);
     loop {
         tokio::select! {
             message = inbox.recv() => match message {
                 Some(message) => {
-                    dispatch_call(message, &mut state, config, &events, &notice_tx);
+                    dispatch_call(message, &mut state, &config, &events, &notice_tx);
                 }
                 None => break,
             },
@@ -219,7 +226,7 @@ fn take_exited(
 fn dispatch_call(
     message: CallMessage,
     state: &mut HostState,
-    config: HostConfig,
+    config: &HostConfig,
     events: &mpsc::Sender<HostEvent>,
     notices: &mpsc::Sender<HostNotice>,
 ) {
@@ -240,17 +247,23 @@ fn dispatch_call(
         HostCall::WaitForExit { process_id } => {
             handle_wait_for_exit(state, process_id, config, reply);
         }
+        HostCall::ReadRepositoryState(request) => {
+            crate::task_git::handle_read_repository_state(config, &state.git_reads, request, reply);
+        }
+        HostCall::ReadFileDiff(request) => {
+            crate::task_git::handle_read_file_diff(config, &state.git_reads, request, reply);
+        }
     }
 }
 
 fn handle_start_process(
     state: &mut HostState,
-    config: HostConfig,
+    config: &HostConfig,
     events: &mpsc::Sender<HostEvent>,
     notices: &mpsc::Sender<HostNotice>,
     request: StartProcess,
 ) -> HostReply {
-    if let Err(error) = validate_start_process(&request) {
+    if let Err(error) = crate::process_tree::validate_start_process(&request) {
         return HostReply::Error { error };
     }
     let process_id = ProcessId(state.next_id);
@@ -268,42 +281,6 @@ fn handle_start_process(
         }
         Err(error) => HostReply::Error { error },
     }
-}
-
-fn validate_start_process(request: &StartProcess) -> Result<(), HostError> {
-    let program = Path::new(&request.program);
-    if request.program.trim().is_empty() || request.program.contains('\0') || !program.is_absolute()
-    {
-        return Err(HostError::new(HostErrorTag::InvalidProgram));
-    }
-    #[cfg(windows)]
-    if crate::resolve::is_batch_file(program) {
-        return Err(HostError::new(HostErrorTag::BatchFileUnsupported));
-    }
-    if request
-        .arguments
-        .iter()
-        .any(|argument| argument.contains('\0'))
-    {
-        return Err(HostError::new(HostErrorTag::InvalidArgument));
-    }
-    let folder = Path::new(&request.working_folder);
-    if request.working_folder.trim().is_empty()
-        || request.working_folder.contains('\0')
-        || !folder.is_absolute()
-    {
-        return Err(HostError::new(HostErrorTag::InvalidWorkingFolder));
-    }
-    let bad_environment = request.environment.iter().any(|variable| {
-        variable.name.is_empty()
-            || variable.name.contains('=')
-            || variable.name.contains('\0')
-            || variable.value.contains('\0')
-    });
-    if bad_environment {
-        return Err(HostError::new(HostErrorTag::InvalidEnvironment));
-    }
-    Ok(())
 }
 
 fn handle_write_input(
@@ -432,7 +409,7 @@ async fn await_reply(
 fn handle_wait_for_exit(
     state: &mut HostState,
     process_id: ProcessId,
-    config: HostConfig,
+    config: &HostConfig,
     reply: oneshot::Sender<HostReply>,
 ) {
     if let Some(entry) = state.processes.get(&process_id) {
@@ -476,7 +453,7 @@ async fn wait_for_exit(
     send_reply(reply, response);
 }
 
-fn send_reply(reply: oneshot::Sender<HostReply>, response: HostReply) {
+pub(crate) fn send_reply(reply: oneshot::Sender<HostReply>, response: HostReply) {
     // The caller may drop its reply receiver before the host replies.
     let _ = reply.send(response);
 }
@@ -523,6 +500,7 @@ mod tests {
             processes,
             exited: VecDeque::new(),
             next_id: 2,
+            git_reads: Arc::new(Semaphore::new(MAX_CONCURRENT_GIT_READS)),
         };
         let (first_reply, _first_receiver) = oneshot::channel();
         handle_stop_process(&mut state, id, DEFAULT_STOP_GRACE_MS, first_reply);
@@ -577,6 +555,7 @@ mod tests {
             processes,
             exited: VecDeque::new(),
             next_id: 2,
+            git_reads: Arc::new(Semaphore::new(MAX_CONCURRENT_GIT_READS)),
         };
         tokio::time::timeout(Duration::from_secs(2), shutdown_host(&mut state))
             .await

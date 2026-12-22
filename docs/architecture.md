@@ -35,7 +35,7 @@ The table lists each crate, its purpose, its allowed dependencies and the later 
 | `raktar-store` | SQLite event log, read models, repeat-safe command records and follow-up action queue. It stores text and holds no rule. | `rusqlite` | Rust |
 | `raktar-host` | One message interface for process control, pseudo-terminals, Git commands and file watching. | `serde`, `serde_json`, `tokio`, later `portable-pty` and `notify` | Blood |
 | `raktar-provider-acp` | ACP provider protocol driver for one provider worker. It uses the official ACP types and connection engine. | `agent-client-protocol` without default features, `futures` | Rust |
-| `raktar-server` | One environment server process. It owns tasks, command order, storage, host link and provider workers. | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp`, `tokio`, `axum`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` | Rust |
+| `raktar-server` | One environment server process. It owns tasks, command order, storage, host link and provider workers. | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp`, `tokio`, `axum`, `futures`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` | Rust |
 | `raktar-client` | Client side of the wire protocol for the desktop app and tests. It owns connection, access session, subscriptions and cursor resume. | `raktar-wire`, `serde`, `serde_json`, `tokio`, `reqwest`, `tokio-tungstenite` | Rust |
 | `raktar-fake-agent` | Small fake ACP agent binary. Tests use it as one local ACP agent. | `agent-client-protocol` with `stdio`, `tokio` | Rust |
 | `raktar-app` | Native desktop app and desktop shell. The crate exists on main as an empty window. It is a client of one local server. | `raktar-client`, `raktar-wire`, `gpui`, `gpui_platform`, `serde`, `serde_json`, `getrandom` | Rust |
@@ -77,7 +77,7 @@ The core depends on no other crate.
 | `raktar-store` | None | `rusqlite` with `bundled` |
 | `raktar-host` | None | `serde`, `serde_json`, `tokio`, later `portable-pty` and `notify` |
 | `raktar-provider-acp` | None | `agent-client-protocol` without default features, `futures` |
-| `raktar-server` | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp` | `tokio`, `axum` with `ws`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` |
+| `raktar-server` | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp` | `tokio`, `axum` with `ws`, `futures` without default features, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` |
 | `raktar-client` | `raktar-wire` | `tokio`, `reqwest` without default features, `tokio-tungstenite`, `serde`, `serde_json` |
 | `raktar-fake-agent` | None | `agent-client-protocol` with `stdio`, `tokio` |
 | `raktar-app` | `raktar-client`, `raktar-wire` | `gpui`, `gpui_platform`, `serde`, `serde_json`, `getrandom` |
@@ -354,7 +354,7 @@ The bundled SQLite binding also appears because the store enables it.
 |:---|:---|:---|:---|:---|
 | `tokio` | 1.55.0 | MIT | server, host, client, fake-agent | Async runtime with process, TCP and channel support. |
 | `agent-client-protocol` | 5.9.0 | Apache-2.0 | provider-acp, fake-agent | Official ACP SDK types and stable v1 connection engine. |
-| `futures` | 0.3.34 | MIT OR Apache-2.0 | provider-acp | Line stream transport over host byte channels. |
+| `futures` | 0.3.34 | MIT OR Apache-2.0 | provider-acp, server | Line stream transport over host byte channels. Split the socket into read and write halves. |
 | `axum` | 0.8.9 | MIT | server | HTTP server and WebSocket upgrade on loopback. |
 | `tokio-tungstenite` | 0.30.0 | MIT | client | WebSocket client for the socket channel. |
 | `reqwest` | 0.13.5 | MIT OR Apache-2.0 | client | HTTP client for unary wire calls without TLS features. |

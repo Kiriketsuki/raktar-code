@@ -43,6 +43,7 @@ Waiting after Slice 1:
 - Adding a project on another environment from the picker: `07-projects-workspaces.md` and `18-environments-and-access.md`.
 - The setting that keeps the composer strip in active threads: a later part of `15-settings-and-preferences.md`.
 - The choice among several enabled providers: a later part of this area and `06-provider-onboarding.md`.
+- The setting for the project order, with its order by creation time and its manual order: later parts of `15-settings-and-preferences.md` and `09-sidebar-and-threads.md`. This slice has the default order of B40.
 
 Outside this area:
 
@@ -135,7 +136,7 @@ It adds these local terms.
 - B37. Each project of each environment has an entry of its own. The picker merges no projects that share a repository or a folder path.
 - B38. Each entry shows the project icon and the project display name.
 - B39. An entry for a project on another environment shows the environment mark of `09-sidebar-and-threads.md` with the environment name. It shows the mark and name when the picker lists projects of more than one environment. An entry for the local environment shows no environment mark. The baseline shows only an icon with the name as its hint. The form is a build choice of Raktar Code.
-- B40. The entry for the project of the draft comes first. The other entries sort by the newest user message of their threads, then by thread update time. An entry for a project with no thread sorts by project update time. Equal times sort by project title.
+- B40. The entry for the project of the draft comes first. The other entries sort by their activity time, with the newest first. The activity time of an entry is the newest time among its threads. A thread counts with the time of the newest message that a person wrote in it. A thread with no such message counts with its creation time. An entry with no thread counts with the update time of its project. Equal times sort by project title, then by environment id and project workspace root.
 - B41. The picker has a search field that filters entries by project display name. The search trims outer white space and ignores letter case and accent composition.
 - B42. While the search field has nonblank text, the picker hides the add-project entry.
 - B43. When no entry matches the search, the picker shows an empty note.
@@ -149,7 +150,7 @@ It adds these local terms.
 
 - B49. Selecting another project moves the draft to the selected project when the draft has nonblank text and its first send is not in progress. The draft keeps its id, route, text and permission mode. It takes the selected project and its environment.
 - B50. A draft whose provider or model the person chose keeps that choice when it moves. Otherwise the draft takes the provider and model choice of a new draft in the selected project.
-- B51. The environment of the selected project can lack the provider or the model of the draft. Then the chooser takes the enabled provider of that environment and a model by B7. The first send uses the choice that the chooser shows.
+- B51. The environment of the selected project can lack the configured provider of the draft, or have it switched off. Then the chooser takes the enabled provider of that environment and a model by B7. When the provider is there and lacks only the chosen model, the draft keeps its model choice. The chooser then shows that model as unavailable. A choice of the default model entry of `06-provider-onboarding.md` B28 is the exception and takes a model by B7. The first send uses the choice that the chooser shows.
 - B52. When the draft has no nonblank text, selecting another project opens the draft of that project. The app reuses an empty draft of that project or creates one. The current draft stays.
 - B53. When a draft replaces the draft of the selected project, the app removes the old empty draft. An old draft with text stays saved.
 - B54. When the first send is in progress, selecting another project opens a draft of that project. The sending draft keeps its Promoting state and its link to its new thread.
@@ -172,7 +173,7 @@ It adds these local terms.
 ### Slice 2: Draft heading, top bar and environment changes
 
 - B64. The draft heading and the top bar show no environment mark and no environment name. The composer shows the environment mark under B65.
-- B65. When the draft has an available project and its environment is on another machine, the composer shows the environment mark of `09-sidebar-and-threads.md`. For the local environment the composer shows no mark.
+- B65. When the draft has an available project in a switched-on environment on another machine, the composer shows the environment mark of `09-sidebar-and-threads.md`. For the local environment and for a switched-off environment the composer shows no mark.
 - B66. A started thread shows no environment mark at the composer. The baseline has a setting that shows it there. That setting waits for `15-settings-and-preferences.md`.
 - B67. The project of the draft is unavailable when it is gone from the catalog of its environment. The draft heading shows the project picker or the add-project control. The top bar shows only the draft title.
 - B68. Removing the environment of a draft removes the draft under `14-interface-state-and-sync.md` B118. An open draft route returns to the home route and replaces history.
@@ -288,13 +289,13 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A7. (B26, B27, E12, E13) Use Stop with empty and with filled composer during a run. Check the composer Stop, Stop command, pending state, repeat guard, ten second notice and Stop with no run.
 - A8. (B31, B32, E7) Wait for the thread to show the message or a run. Check draft removal. Force a first send failure and check Saved.
 - A9. (B33, B34, B35, B36, B37, B38, B39) Open a draft picker with three switched-on environments, two entries and the local one. Add an away entry and a switched-off entry. Check entries, icon, name, mark, hint and no merging.
-- A10. (B40, B41, B42, B43, B44, B45, B46, E25, E26) Test order, search, letters, accents, no match, keys, selection and the current entry. Check the empty note and hidden add-project entry.
+- A10. (B40, B41, B42, B43, B44, B45, B46, E25, E26) Test order with person messages, agent-only messages, no-message threads, no threads and equal times. Check search, letters, accents, keys, selection, the current entry, empty note and hidden add entry.
 - A11. (B47, B48, E20, E27) Test the add-project entry, no switched-on environment, a no-text draft move and no picker. Check the add flow and kept draft.
-- A12. (B49, B50, B51, B52, B53, B54, E23) Move drafts with and without text and with an existing draft. Try first send in progress, explicit choices and a missing provider or model.
+- A12. (B49, B50, B51, B52, B53, B54, E23) Move drafts with and without text and with an existing draft. Try a missing provider, a switched-off provider, a provider that lacks only the chosen model and a choice of the default model entry. Try first send in progress too. Check the shown choice, the first send choice and the kept drafts.
 - A13. (B55, B56, B57, B58, E18) Check permission mode default, provider records by environment, loading state, no provider and settings page.
 - A14. (B59, B60, B61, B62, B63, E16, E17, E19) Check send destination, connection states, scope, lost reply repeat, failure and stop, queue and steer. Check the away notice, disabled send and thread error.
 - A15. (B64, B67, B68, B69, E21, E22, E24) Check heading, top bar, unavailable project, environment removal and switch off. Check the home return, banner and blocked send.
-- A16. (B65, B66) Open a draft and a started thread on another machine and the local environment. Check the composer mark for the draft and no mark for the started thread.
+- A16. (B65, B66) Open a draft and a started thread on another machine and the local environment. Check the composer mark for the draft and no mark for the started thread. Switch off the environment of the draft. Check that the mark goes.
 
 ## Open questions
 

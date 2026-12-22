@@ -17,6 +17,10 @@ In scope for Slice 1:
 - The welcome gate on a first-run workspace.
 - The simple provider ready check step in the welcome gate.
 
+In scope for Slice 2:
+
+- The allowed workspace folders of a remote session.
+
 Waiting after Slice 1 in this area:
 
 - Watched folders, also called tracked folders, wait for a later part of `07-projects-workspaces.md`.
@@ -85,9 +89,14 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 
 - B12. In Slice 1 a thread has no worktree. Every thread runs in the workspace root of its project.
 - B13. A turn whose workspace root is missing or not a directory fails with an error that names the folder. The turn uses no other folder.
-- B14. An allowed workspace folder follows the definition in `00-overview.md`. The server resolves symlinks before it checks the folder.
-- B15. A file diff allows a folder inside an allowed workspace folder, including the server start folder. A folder outside the set fails with reason `folder-not-allowed` and returns no data.
+- B14. An allowed workspace folder follows the definition in `00-overview.md`. The server resolves symlinks before it checks the folder. It resolves a directory junction of Windows in the same way.
+- B15. A file diff allows a folder inside an allowed workspace folder, including the server start folder. A folder outside the set fails with reason `folder-not-allowed` and returns no data. For a remote session, `16-work-panel-and-files.md` B44 limits the start folder.
 - B27. In Slice 1 a workspace file write requires a folder inside a project workspace root.
+
+### Slice 1 clarification: Startup project and allowed workspace folders
+
+- B28. The server that the desktop app starts creates no startup project and no startup thread. Only a server that a person starts from the command line can create them for its start folder. In the baseline, an environment variable can change this for the desktop app. This slice leaves that variable out.
+- B29. The root of a file system, of a drive or of a network share is no allowed workspace folder. This holds also when it is the workspace root of a project. Such a project adds no allowed workspace folder at all. For the local desktop session, the server start folder is an exception. It counts under B15 also when it is such a root.
 
 ### Welcome gate
 
@@ -198,6 +207,8 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - A9. (B16, B17, B18, B19, B20) Start on a new state home with a startup project and an existing project. Start again with a startup project that has no thread and with a direct route. Confirm gate show and skip.
 - A10. (B21, B22, B23, B24, B25, B26, E15) Open the welcome gate with checking, ready and not ready records. Confirm fields, live updates, start enablement and both start actions.
 - A11. (E13, E14) Fail the local settings read and delay startup evidence past four seconds. Confirm both recovery notices and their actions.
+- A12. (B28) Start the desktop app on a new state home. Check that the catalog holds no project and no thread. Check that the startup report names no startup project and no startup thread.
+- A13. (B14, B15, B29) Add a project with the root of a drive or of the file system as its workspace root. Start the server in another folder. Check that a file diff in this root and in a folder inside it fails with `folder-not-allowed`. Check that a file content read of a remote session fails the same way in both folders. Start the server at such a root and check that the local desktop session reads a file diff there. On Windows, use a directory junction in a project that leads to a folder outside as the folder of a file diff. Check that it fails with `folder-not-allowed`.
 
 ## Open questions
 

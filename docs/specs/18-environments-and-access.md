@@ -13,6 +13,7 @@ In scope for Slice 2:
 - Access invitations, the invitation link and the typed invitation code.
 - The access session list and the revoke actions.
 - Adding an environment on a second machine.
+- The limit texts that the invitation dialog shows for file reads and both presets.
 
 Waiting for later parts and areas:
 
@@ -157,6 +158,12 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 - B71. The server stores only a digest of each invitation code, not the code itself. This is a rule of Raktar Code, not baseline behaviour. The baseline stores the code itself, and it keeps the stored code after use and after expiry.
 - B72. The server compares a typed invitation code by digesting it and matching the stored digest. This is a rule of Raktar Code, not baseline behaviour.
 - B73. The invitation code never appears in stored state, a log, an error reply, an access stream record or another read reply. Storing only the digest is a rule of Raktar Code, not baseline behaviour.
+- B139. Beside the scope `files-read`, the app shows a text. It says that the holder can read files inside the project folders of this environment. It says that this scope opens no other file.
+- B140. Beside the read only preset, the app shows a text. It says that the holder can read the threads, and files inside the project folders only. It says that the holder can start no agent.
+- B141. Beside the standard preset, the app shows a text. It says that the holder can start an agent. It says that an agent can read each file that the account of the server can read, also outside the project folders.
+- B142. The dialog of `15-settings-and-preferences.md` for a new invitation shows these texts all the time, whatever the selection is. When the caller does not hold a scope of a preset, the text of the preset leaves out what this scope allows. The exact words are a build choice.
+- B143. The texts of B139 to B141 are rules of Raktar Code, not baseline behaviour. The baseline shows a short text beside each scope and none beside a preset. Its text for file reads names no limit, because the baseline has none.
+- B144. A holder of `state-operate` can also add a project with another folder. This folder then counts as an Allowed workspace folder, unless it is a root under `07-projects-workspaces.md` B29. So the limit of `16-work-panel-and-files.md` B43 does not stop a holder of `state-operate`.
 
 ### Invitation link and typed code
 
@@ -392,7 +399,9 @@ This area uses the wire protocol of `02-wire-protocol.md`. That spec owns every 
 - A29. (B123, B124, B125, B126, B132, B134, E12, E26) Open the list with and without `sessions-manage`. Try own revoke and same and different key revokes. Subscribe to the access stream without `sessions-read`. Confirm disabled controls, conflict, end scope, revoke controls and the denied subscription.
 - A30. (B127, B128, B129, B130, B131, B133, E13, E14) End the local desktop session from a remote session and call revoke others. Confirm the reply, local app failure, new session, count, ended invitations and stream removal.
 - A31. (B135, B136, B137, B138, E15, E16) Revoke and expire a remote session. Confirm the second machine sees Failed reason and next call tag, reads the advice and gets access again with a new invitation.
+- A32. (B139, B140, B141, B142, B143) Open the dialog. Check the three texts and their meaning. Clear the selection and check that the texts stay. Open the dialog in a session that holds only `state-read` and `sessions-manage`. Check that the text of the read only preset names no files. Check that the text of the standard preset names no agent.
+- A33. (B144) A remote session with the standard preset adds a project for another folder that is no root. It then reads a file in that folder and gets the contents.
 
 ## Open questions
 
-- Q1. Should the server have its own certificate, with its fingerprint in the invitation link for the app to check? Owner lane: Owner. Blocking requirements: B33, B74 and B82. Current default: plain local network connections stay allowed with the warning of B34 to B36. This is a proposal for later, not baseline behaviour. A typed code cannot carry the fingerprint. Status: open.
+- Q1. Should the server have its own certificate, with its fingerprint in the invitation link for the app to check? Owner lane: Owner. Blocking requirements: B33, B74 and B82. Current default: plain local network connections stay allowed with the warning of B34 to B36. This is a proposal for later, not baseline behaviour. A typed code cannot carry the fingerprint. Status: answered. Answer: not in Slice 2. A plain connection on a local network stays as in the baseline, with the warning of B34 to B36. A certificate with its fingerprint in the invitation link is a possible later feature.

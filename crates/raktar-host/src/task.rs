@@ -28,6 +28,7 @@ const FIRST_PROCESS_ID: u64 = 1;
 const PROCESS_ID_STEP: u64 = 1;
 const MIN_CAPACITY: usize = 1;
 const MIN_BUFFER_BYTES: usize = 1;
+const MIN_GIT_TIMEOUT_MS: u64 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
@@ -63,7 +64,7 @@ impl HostConfig {
             event_capacity: self.event_capacity.max(MIN_CAPACITY),
             input_capacity: self.input_capacity.max(MIN_CAPACITY),
             git_executable: self.git_executable,
-            git_timeout_ms: self.git_timeout_ms,
+            git_timeout_ms: self.git_timeout_ms.max(MIN_GIT_TIMEOUT_MS),
         }
     }
 }

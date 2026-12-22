@@ -1,5 +1,8 @@
 mod git_support;
 
+use std::fs;
+use std::path::Path;
+
 use git_support::{
     TempRepo, host_config_with_git, missing_git_program, read_diff, read_state, spawn_git_host,
 };
@@ -12,6 +15,36 @@ fn no_change() -> FileDiff {
         file_change: None,
         patch: String::new(),
         is_truncated: false,
+    }
+}
+
+fn create_folder_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, link);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "symbolic links are unsupported",
+        ))
+    }
+}
+
+fn remove_folder_symlink(link: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        fs::remove_dir(link)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::remove_file(link)
     }
 }
 
@@ -349,4 +382,30 @@ async fn a10_index_lock_missing_git_and_untracked_scan_failure() {
         .expect_err("index locked");
     assert_eq!(error.tag(), HostErrorTag::IndexLocked); // E8
     assert_eq!(error.tag().as_str(), "index-locked");
+}
+
+#[tokio::test]
+async fn b42_file_diff_reads_tracked_symlink_to_folder() {
+    let repo = TempRepo::new("b42-symlink");
+    repo.write_text("target/file.txt", "one\n");
+    repo.write_text("target2/file.txt", "two\n");
+    repo.commit("initial");
+    let link = repo.path().join("link");
+    if create_folder_symlink(Path::new("target"), &link).is_err() {
+        // Skip on hosts that deny symbolic link creation.
+        return;
+    }
+    repo.git(&["add", "link"]);
+    repo.git(&["commit", "-q", "-m", "add link"]);
+    remove_folder_symlink(&link).expect("remove folder symlink");
+    create_folder_symlink(Path::new("target2"), &link).expect("replace folder symlink");
+    let host = spawn_git_host();
+    let diff = read_diff(&host.handle, &repo.folder(), "link", None, false)
+        .await
+        .expect("symlink diff");
+    let change = diff.file_change.expect("symlink change");
+    assert_eq!(change.path, "link");
+    assert_eq!(change.change_kind, FileChangeKind::Changed);
+    assert!(diff.patch.contains("-target"));
+    assert!(diff.patch.contains("+target2"));
 }

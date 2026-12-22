@@ -54,8 +54,8 @@ pub async fn read_file_diff(
 
 fn is_plain_folder(root: &Path, file_path: &str) -> bool {
     let path = root.join(file_path);
-    let is_directory = fs::metadata(&path)
-        .map(|metadata| metadata.is_dir())
+    let is_directory = fs::symlink_metadata(&path)
+        .map(|metadata| metadata.file_type().is_dir())
         .unwrap_or(false);
     is_directory && !path.join(".git").is_file()
 }

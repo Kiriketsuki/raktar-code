@@ -168,6 +168,7 @@ fn respond(kind: &str, mode: &str, cwd: &Path, path: &str) -> i32 {
         .and_then(|text| text.parse::<u64>().ok())
     {
         thread::sleep(Duration::from_millis(ms));
+        let _ = std::io::stdout().write_all(&default_output(kind, cwd, path));
         return 0;
     }
     if let Some(code) = mode

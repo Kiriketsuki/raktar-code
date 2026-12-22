@@ -5,10 +5,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::{QUIET_WAIT, TempHome, WAIT_TIMEOUT};
-use raktar_core::{
-    DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, DecisionState, KEYBOARD_BINDING_KIND,
-    KEYBOARD_BINDING_RESET_EVENT, KEYBOARD_BINDING_SAVED_EVENT, KeyboardBindingRule, Reply,
+use raktar_core::binding_rules::{
+    BINDING_RULE_KIND, BINDING_RULE_RESET_EVENT, BINDING_RULE_SAVED_EVENT, BindingRule,
+    decode_saved_binding_rule, effective_bindings,
 };
+use raktar_core::{DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, DecisionState, Reply};
 use raktar_messages::{Event, VALUE_VERSION, Value, from_text};
 use raktar_server::command_task::{
     CommandError, CommandHandle, CommandOutcome, CommandPayload, CommandReply, CommandRequest,
@@ -366,73 +367,212 @@ async fn a2_failed_commit_changes_no_decision_state() {
     system.shutdown().await;
 }
 
-fn rule(chord: &str) -> KeyboardBindingRule {
-    KeyboardBindingRule {
+fn rule(chord: &str) -> BindingRule {
+    BindingRule {
         action: "new_thread".to_string(),
         chord: chord.to_string(),
         condition: Some("terminal_not_focused".to_string()),
     }
 }
 
+fn sidebar_rule(chord: &str) -> BindingRule {
+    BindingRule {
+        action: "sidebar_show_hide".to_string(),
+        chord: chord.to_string(),
+        condition: None,
+    }
+}
+
+fn stored_rules(home: &TempHome) -> Vec<BindingRule> {
+    store_at(home)
+        .read_model_rows(BINDING_RULE_KIND)
+        .expect("binding rows")
+        .iter()
+        .map(|row| decode_saved_binding_rule(&row.record_text).expect("decode saved rule"))
+        .collect()
+}
+
 #[tokio::test]
-async fn keyboard_binding_save_and_reset_publish_events_and_update_read_models() {
+async fn keyboard_binding_save_publishes_event_and_updates_read_models() {
     let home = TempHome::new("keyboard-command");
     let (_identity, mut system) = start_home(&home);
     let handle = system.handle();
     let mut subscriber = handle.subscribe();
     let default_rule = rule("primary+n");
     let saved = rule("primary+m");
+    let kept = rule("primary+shift+o");
     let reply =
         wait_for(handle.save_keyboard_binding("cmd-k1", saved.clone(), Some(default_rule.clone())))
             .await
             .expect("save binding reply");
+    let CommandOutcome::Accepted {
+        reply: Reply::BindingRuleSaved {
+            effective,
+            problems,
+        },
+        cursor,
+    } = reply.outcome
+    else {
+        panic!("binding save reply expected");
+    };
+    assert_eq!(cursor, 1);
+    assert!(problems.is_empty());
     assert_eq!(
-        reply.outcome,
-        CommandOutcome::Accepted {
-            reply: Reply::KeyboardBindingSaved {
-                binding: saved.clone()
-            },
-            cursor: 1,
-        }
+        effective,
+        effective_bindings(&[kept.clone(), saved.clone()]).bindings
     );
     let event = wait_for(subscriber.recv()).await.expect("saved event");
     assert_eq!(event.sequence, 1);
-    assert_eq!(event.event.event_type, KEYBOARD_BINDING_SAVED_EVENT);
+    assert_eq!(event.event.event_type, BINDING_RULE_SAVED_EVENT);
+    assert_eq!(event.event.stream_position, 1);
+    assert_rows_match_state(&home, &handle, &[kept, saved]).await;
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn keyboard_binding_reset_publishes_event_and_updates_read_models() {
+    let home = TempHome::new("keyboard-reset");
+    let (_identity, mut system) = start_home(&home);
+    let handle = system.handle();
+    let mut subscriber = handle.subscribe();
+    let default_rule = rule("primary+n");
+    let saved = rule("primary+m");
+    let kept = rule("primary+shift+o");
+    let _ =
+        wait_for(handle.save_keyboard_binding("cmd-k1", saved.clone(), Some(default_rule.clone())))
+            .await
+            .expect("seed save");
+    let _ = wait_for(subscriber.recv()).await.expect("seed event");
+    let reset = wait_for(handle.reset_keyboard_binding("cmd-k2", default_rule.clone(), saved))
+        .await
+        .expect("reset binding reply");
+    let CommandOutcome::Accepted {
+        reply: Reply::BindingRuleReset {
+            effective,
+            problems,
+        },
+        cursor,
+    } = reset.outcome
+    else {
+        panic!("binding reset reply expected");
+    };
+    assert_eq!(cursor, 2);
+    assert!(problems.is_empty());
+    let expected_saved = [kept, default_rule];
+    assert_eq!(effective, effective_bindings(&expected_saved).bindings);
+    let event = wait_for(subscriber.recv()).await.expect("reset event");
+    assert_eq!(event.sequence, 2);
+    assert_eq!(event.event.event_type, BINDING_RULE_RESET_EVENT);
+    assert_eq!(event.event.stream_position, 2);
+    assert_rows_match_state(&home, &handle, &expected_saved).await;
+    drop(handle);
+    system.shutdown().await;
+}
+
+async fn assert_rows_match_state(
+    home: &TempHome,
+    handle: &CommandHandle,
+    expected: &[BindingRule],
+) {
+    let state = current_state(handle).await;
+    assert_eq!(state.saved_binding_rules(), expected);
+    assert_eq!(stored_rules(home), state.saved_binding_rules());
+}
+
+#[tokio::test]
+async fn display_name_then_binding_use_sequential_stream_positions() {
+    let home = TempHome::new("binding-stream-position");
+    let (_identity, mut system) = start_home(&home);
+    let handle = system.handle();
+    let first = set_name(&handle, "cmd-name", DISPLAY_NAME).await;
+    assert_eq!(first.outcome, accepted_outcome(DISPLAY_NAME, 1));
+    let saved = rule("primary+m");
+    let reply =
+        wait_for(handle.save_keyboard_binding("cmd-rule", saved.clone(), Some(rule("primary+n"))))
+            .await
+            .expect("binding reply");
+    let CommandOutcome::Accepted { cursor, .. } = reply.outcome else {
+        panic!("binding save expected");
+    };
+    assert_eq!(cursor, 2);
     let state = current_state(&handle).await;
-    assert_eq!(state.saved_keyboard_bindings().len(), 1);
-    assert_eq!(state.saved_keyboard_bindings()[0].binding, saved);
-    let store = store_at(&home);
+    assert_eq!(state.environment_stream_position(), 2);
+    let events = wait_for(handle.read_events(EventFilter::default()))
+        .await
+        .expect("stored events");
     assert_eq!(
-        store
-            .read_model_rows(KEYBOARD_BINDING_KIND)
+        events
+            .iter()
+            .map(|event| event.stream_position)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(events[0].event_type, DISPLAY_NAME_SET_EVENT);
+    assert_eq!(events[1].event_type, BINDING_RULE_SAVED_EVENT);
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn issue_164_two_saves_keep_distinct_rows_and_matching_state() {
+    let home = TempHome::new("issue-164-end-to-end");
+    let (_identity, mut system) = start_home(&home);
+    let handle = system.handle();
+    let b = sidebar_rule("primary+x");
+    let d = sidebar_rule("primary+b");
+    let save_b = wait_for(handle.save_keyboard_binding("cmd-b", b.clone(), Some(d.clone())))
+        .await
+        .expect("save B");
+    assert!(matches!(save_b.outcome, CommandOutcome::Accepted { .. }));
+    assert_rows_match_state(&home, &handle, std::slice::from_ref(&b)).await;
+    let save_d = wait_for(handle.save_keyboard_binding("cmd-d", d.clone(), None))
+        .await
+        .expect("save D");
+    assert!(matches!(save_d.outcome, CommandOutcome::Accepted { .. }));
+    let expected = [b.clone(), d.clone()];
+    assert_rows_match_state(&home, &handle, &expected).await;
+    let rows = store_at(&home)
+        .read_model_rows(BINDING_RULE_KIND)
+        .expect("binding rows");
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0].key, rows[1].key);
+    let active = wait_for(raktar_server::environment_parts::read_keyboard_bindings(
+        &system.store_handle(),
+    ))
+    .await
+    .expect("read keyboard bindings");
+    assert!(active.problems.is_empty());
+    assert!(active.effective.iter().any(|rule| rule.chord == b.chord));
+    assert!(active.effective.iter().any(|rule| rule.chord == d.chord));
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn issue_164_reset_keeps_rows_and_state_in_agreement() {
+    let home = TempHome::new("issue-164-reset");
+    let (_identity, mut system) = start_home(&home);
+    let handle = system.handle();
+    let b = sidebar_rule("primary+x");
+    let d = sidebar_rule("primary+b");
+    let _ = wait_for(handle.save_keyboard_binding("cmd-b", b.clone(), Some(d.clone())))
+        .await
+        .expect("save B");
+    let _ = wait_for(handle.save_keyboard_binding("cmd-d", d.clone(), None))
+        .await
+        .expect("save D");
+    let reset = wait_for(handle.reset_keyboard_binding("cmd-reset", d.clone(), b.clone()))
+        .await
+        .expect("reset B");
+    assert!(matches!(reset.outcome, CommandOutcome::Accepted { .. }));
+    assert_rows_match_state(&home, &handle, std::slice::from_ref(&d)).await;
+    assert_eq!(
+        store_at(&home)
+            .read_model_rows(BINDING_RULE_KIND)
             .expect("binding rows")
             .len(),
         1
-    );
-
-    let reset =
-        wait_for(handle.reset_keyboard_binding("cmd-k2", default_rule.clone(), saved.clone()))
-            .await
-            .expect("reset binding reply");
-    assert_eq!(
-        reset.outcome,
-        CommandOutcome::Accepted {
-            reply: Reply::KeyboardBindingReset {
-                binding: default_rule,
-            },
-            cursor: 2,
-        }
-    );
-    let event = wait_for(subscriber.recv()).await.expect("reset event");
-    assert_eq!(event.sequence, 2);
-    assert_eq!(event.event.event_type, KEYBOARD_BINDING_RESET_EVENT);
-    let state = current_state(&handle).await;
-    assert!(state.saved_keyboard_bindings().is_empty());
-    assert!(
-        store
-            .read_model_rows(KEYBOARD_BINDING_KIND)
-            .expect("binding rows")
-            .is_empty()
     );
     drop(handle);
     system.shutdown().await;

@@ -1,4 +1,5 @@
-use raktar_core::{CoreError, KeyboardBindingRule, Reply};
+use raktar_core::binding_rules::{BindingRule, BindingRuleError};
+use raktar_core::{CoreError, Reply};
 use raktar_messages::{Event, MessageError};
 use raktar_store::{StoreError, TargetKind};
 
@@ -11,13 +12,13 @@ pub enum CommandPayload {
     SaveServerSettings {
         display_name: Option<String>,
     },
-    SaveKeyboardBinding {
-        binding: KeyboardBindingRule,
-        replaced_binding: Option<KeyboardBindingRule>,
+    SaveBindingRule {
+        binding: BindingRule,
+        replaced_binding: Option<BindingRule>,
     },
-    ResetKeyboardBinding {
-        default_binding: KeyboardBindingRule,
-        replaced_binding: KeyboardBindingRule,
+    ResetBindingRule {
+        default_binding: BindingRule,
+        replaced_binding: BindingRule,
     },
 }
 
@@ -177,12 +178,23 @@ impl CommandTaskError {
         match self {
             Self::StateApply { error, .. } => match error {
                 CoreError::DisplayNameTooLong { .. } => "display-name-too-long",
-                CoreError::KeyboardBindingActionEmpty => "keyboard-binding-action-empty",
-                CoreError::KeyboardBindingChordEmpty => "keyboard-binding-chord-empty",
+                CoreError::BindingRule(error) => binding_rule_error_kind(error),
                 CoreError::StreamPositionOverflow => "stream-position-overflow",
                 CoreError::UnknownEventType(_) => "unknown-event-type",
                 CoreError::Message(_) => "message-error",
             },
         }
+    }
+}
+
+fn binding_rule_error_kind(error: &BindingRuleError) -> &'static str {
+    match error {
+        BindingRuleError::ChordOutOfRange { .. } => "binding-rule-chord-out-of-range",
+        BindingRuleError::ConditionOutOfRange { .. } => "binding-rule-condition-out-of-range",
+        BindingRuleError::UnknownAction { .. } => "binding-rule-unknown-action",
+        BindingRuleError::BindingListFull => "binding-rule-list-full",
+        BindingRuleError::UnknownEventType(_) => "binding-rule-unknown-event-type",
+        BindingRuleError::MalformedEventPayload => "binding-rule-malformed-event-payload",
+        BindingRuleError::Message(_) => "message-error",
     }
 }

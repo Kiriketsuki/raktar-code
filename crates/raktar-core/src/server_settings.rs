@@ -28,6 +28,7 @@ pub(crate) fn decide_save_server_settings(
             reply: Reply::ServerSettingsSaved {
                 display_name: state.display_name().unwrap_or_default().to_string(),
             },
+            dropped_rule_count: 0,
         });
     };
     let display_name = normalize_display_name(display_name)?;
@@ -59,6 +60,7 @@ pub(crate) fn decide_save_server_settings(
         events: vec![event],
         read_model_changes,
         reply: Reply::ServerSettingsSaved { display_name },
+        dropped_rule_count: 0,
     })
 }
 

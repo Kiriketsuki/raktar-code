@@ -1,12 +1,14 @@
 //! Read functions for the server settings and keyboard bindings of an environment.
 
-use raktar_core::{
-    DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, KEYBOARD_BINDING_KIND, KeyboardBindingRule,
-    SavedKeyboardBinding, decode_saved_keyboard_binding,
+use raktar_core::binding_rules::{
+    BINDING_RULE_KIND, BindingRule, EffectiveBindings, decode_saved_binding_rule,
+    effective_bindings,
 };
+use raktar_core::{DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND};
 use raktar_messages::{VALUE_VERSION, Value, read, record_field};
 use serde::{Deserialize, Serialize};
 
+use crate::logging::COMPONENT;
 use crate::store_task::{StoreHandle, StoreTaskError};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -23,13 +25,16 @@ pub struct KeyboardBindingRuleRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SavedKeyboardBindingRecord {
-    pub action: String,
-    pub chord: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub condition: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub replaces: Option<KeyboardBindingRuleRecord>,
+pub struct KeyboardBindingProblemRecord {
+    pub kind: String,
+    pub place: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct KeyboardBindingsRecord {
+    pub effective: Vec<KeyboardBindingRuleRecord>,
+    pub problems: Vec<KeyboardBindingProblemRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,21 +75,30 @@ pub async fn read_server_settings(
     }
 }
 
-/// Read the saved keyboard binding rules of the environment.
-pub async fn read_saved_keyboard_bindings(
+/// Read the effective keyboard bindings and the unreadable rule problems.
+pub async fn read_keyboard_bindings(
     store: &StoreHandle,
-) -> Result<Vec<SavedKeyboardBindingRecord>, EnvironmentPartsError> {
+) -> Result<KeyboardBindingsRecord, EnvironmentPartsError> {
+    let saved = read_saved_binding_rules(store).await?;
+    let effective = effective_bindings(&saved);
+    log_binding_problems(&effective);
+    Ok(effective_record(effective))
+}
+
+async fn read_saved_binding_rules(
+    store: &StoreHandle,
+) -> Result<Vec<BindingRule>, EnvironmentPartsError> {
     let rows = store
-        .read_model_rows(KEYBOARD_BINDING_KIND)
+        .read_model_rows(BINDING_RULE_KIND)
         .await
         .map_err(EnvironmentPartsError::Store)?;
-    let mut bindings = Vec::with_capacity(rows.len());
+    let mut saved = Vec::with_capacity(rows.len());
     for row in rows {
-        let saved = decode_saved_keyboard_binding(&row.record_text)
+        let rule = decode_saved_binding_rule(&row.record_text)
             .map_err(|_| EnvironmentPartsError::Decode)?;
-        bindings.push(saved_binding_record(saved));
+        saved.push(rule);
     }
-    Ok(bindings)
+    Ok(saved)
 }
 
 fn decode_display_name(record_text: &str) -> Result<String, EnvironmentPartsError> {
@@ -100,20 +114,39 @@ fn decode_display_name(record_text: &str) -> Result<String, EnvironmentPartsErro
     }
 }
 
-fn saved_binding_record(saved: SavedKeyboardBinding) -> SavedKeyboardBindingRecord {
-    let SavedKeyboardBinding { binding, replaces } = saved;
-    SavedKeyboardBindingRecord {
-        action: binding.action,
-        chord: binding.chord,
-        condition: binding.condition,
-        replaces: replaces.map(rule_record),
+fn effective_record(effective: EffectiveBindings) -> KeyboardBindingsRecord {
+    KeyboardBindingsRecord {
+        effective: effective.bindings.into_iter().map(rule_record).collect(),
+        problems: effective.problems.into_iter().map(problem_record).collect(),
     }
 }
 
-fn rule_record(rule: KeyboardBindingRule) -> KeyboardBindingRuleRecord {
+fn rule_record(rule: BindingRule) -> KeyboardBindingRuleRecord {
     KeyboardBindingRuleRecord {
         action: rule.action,
         chord: rule.chord,
         condition: rule.condition,
+    }
+}
+
+fn problem_record(
+    problem: raktar_core::binding_rules::BindingProblem,
+) -> KeyboardBindingProblemRecord {
+    KeyboardBindingProblemRecord {
+        kind: problem.kind,
+        place: problem.place,
+        message: problem.message,
+    }
+}
+
+fn log_binding_problems(effective: &EffectiveBindings) {
+    for problem in &effective.problems {
+        tracing::warn!(
+            component = COMPONENT,
+            event = "binding_rule_unreadable",
+            kind = problem.kind.as_str(),
+            place = problem.place,
+            message = problem.message.as_str()
+        );
     }
 }

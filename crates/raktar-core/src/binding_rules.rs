@@ -7,9 +7,10 @@ mod rules;
 
 pub use chord::BindingPlatform;
 pub use codec::decode_saved_binding_rule;
+pub use condition::evaluate_condition;
 pub use rules::{
-    binding_for_chord, effective_bindings, effective_bindings_with_actions, normalize_binding_rule,
-    reset_default_binding,
+    binding_candidates_for_chord, binding_for_chord, effective_bindings,
+    effective_bindings_with_actions, normalize_binding_rule, reset_default_binding,
 };
 
 use codec::{
@@ -130,7 +131,6 @@ pub enum BindingRuleError {
     ConditionOutOfRange { units: usize, limit: usize },
     UnknownAction { action: String },
     BindingListFull,
-    StreamPositionOverflow,
     UnknownEventType(String),
     MalformedEventPayload,
     Message(MessageError),
@@ -185,16 +185,11 @@ pub struct BindingDecision {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BindingState {
     saved: Vec<BindingRule>,
-    environment_stream_position: u64,
 }
 
 impl BindingState {
     pub fn saved(&self) -> &[BindingRule] {
         &self.saved
-    }
-
-    pub fn environment_stream_position(&self) -> u64 {
-        self.environment_stream_position
     }
 }
 
@@ -209,16 +204,18 @@ pub fn default_bindings_for_action(action: &str) -> Option<Vec<BindingRule>> {
 pub fn decide(
     state: &BindingState,
     command: &BindingCommand,
+    stream_position: u64,
 ) -> Result<BindingDecision, BindingRuleError> {
     match command {
-        BindingCommand::Save(command) => decide_save(state, command),
-        BindingCommand::Reset(command) => decide_reset(state, command),
+        BindingCommand::Save(command) => decide_save(state, command, stream_position),
+        BindingCommand::Reset(command) => decide_reset(state, command, stream_position),
     }
 }
 
 fn decide_save(
     state: &BindingState,
     command: &SaveBindingRule,
+    stream_position: u64,
 ) -> Result<BindingDecision, BindingRuleError> {
     let binding = normalize_binding_rule(&command.binding)?;
     let replaced = command
@@ -226,7 +223,6 @@ fn decide_save(
         .as_ref()
         .map(normalize_binding_rule)
         .transpose()?;
-    let stream_position = next_stream_position(state)?;
     let plan = plan_save(state.saved(), &binding, replaced.as_ref())?;
     let payload = saved_event_payload(&binding, replaced.as_ref(), &plan.added_defaults);
     let ids = EventIds {
@@ -249,10 +245,10 @@ fn decide_save(
 fn decide_reset(
     state: &BindingState,
     command: &ResetBindingRule,
+    stream_position: u64,
 ) -> Result<BindingDecision, BindingRuleError> {
     let default_binding = normalize_binding_rule(&command.default_binding)?;
     let replaced = normalize_binding_rule(&command.replaced_binding)?;
-    let stream_position = next_stream_position(state)?;
     let plan = plan_save(state.saved(), &default_binding, Some(&replaced))?;
     let payload = reset_event_payload(&default_binding, &replaced, &plan.added_defaults);
     let ids = EventIds {
@@ -277,13 +273,6 @@ struct EventIds<'a> {
     event_id: &'a str,
     stream: &'a str,
     occurred_at: &'a str,
-}
-
-fn next_stream_position(state: &BindingState) -> Result<u64, BindingRuleError> {
-    state
-        .environment_stream_position
-        .checked_add(1)
-        .ok_or(BindingRuleError::StreamPositionOverflow)
 }
 
 fn finish_decision(
@@ -352,7 +341,6 @@ pub fn apply(state: BindingState, event: &Event) -> Result<BindingState, Binding
         apply_save_plan(state.saved(), &rule, replaced.as_ref(), &added_defaults)?;
     let mut next = state;
     next.saved = next_saved;
-    next.environment_stream_position = event.stream_position;
     Ok(next)
 }
 

@@ -2,6 +2,8 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::process::Command;
 use std::time::SystemTime;
 
 use common::{TempHome, WAIT_TIMEOUT, free_loopback_port, parse_logs, spawn_exit, spawn_ready};
@@ -104,10 +106,7 @@ struct ReadOnlyAccess {
 
 impl ReadOnlyAccess {
     fn take(path: &Path) -> Self {
-        let original = fs::metadata(path).expect("metadata").permissions();
-        let mut readonly = original.clone();
-        readonly.set_readonly(true);
-        fs::set_permissions(path, readonly).expect("set read-only access");
+        let original = take_write_access(path);
         Self {
             path: path.to_path_buf(),
             original,
@@ -123,6 +122,87 @@ impl Drop for ReadOnlyAccess {
     fn drop(&mut self) {
         let _ = fs::set_permissions(&self.path, self.original.clone());
     }
+}
+
+struct FolderWriteDeny {
+    path: PathBuf,
+    #[cfg(not(windows))]
+    original: fs::Permissions,
+}
+
+impl FolderWriteDeny {
+    fn take(path: &Path) -> Self {
+        #[cfg(windows)]
+        {
+            run_icacls(path, &["/deny", "*S-1-1-0:(WD,AD)"]);
+            Self {
+                path: path.to_path_buf(),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let original = take_write_access(path);
+            Self {
+                path: path.to_path_buf(),
+                original,
+            }
+        }
+    }
+
+    fn restore(&self) {
+        #[cfg(windows)]
+        {
+            run_icacls(&self.path, &["/remove:d", "*S-1-1-0"]);
+        }
+        #[cfg(not(windows))]
+        {
+            fs::set_permissions(&self.path, self.original.clone()).expect("restore permissions");
+        }
+    }
+}
+
+impl Drop for FolderWriteDeny {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            let _ = Command::new("icacls")
+                .arg(&self.path)
+                .args(["/remove:d", "*S-1-1-0"])
+                .status();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = fs::set_permissions(&self.path, self.original.clone());
+        }
+    }
+}
+
+#[cfg(windows)]
+fn run_icacls(path: &Path, args: &[&str]) {
+    let status = Command::new("icacls")
+        .arg(path)
+        .args(args)
+        .status()
+        .expect("run icacls");
+    assert!(status.success(), "icacls failed for {args:?}");
+}
+
+#[cfg(unix)]
+fn take_write_access(path: &Path) -> fs::Permissions {
+    use std::os::unix::fs::PermissionsExt;
+    let original = fs::metadata(path).expect("metadata").permissions();
+    let mode = original.mode() & !0o222;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("set read-only access");
+    original
+}
+
+#[cfg(not(unix))]
+fn take_write_access(path: &Path) -> fs::Permissions {
+    let original = fs::metadata(path).expect("metadata").permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(path, readonly).expect("set read-only access");
+    original
 }
 
 fn assert_refused_start(home: &Path, expected: &Path) {
@@ -179,12 +259,23 @@ fn remove_if_exists(path: &Path) {
 fn e14_read_only_state_home_refuses_start_and_changes_no_file() {
     let home = TempHome::new("a20-home");
     let identity = seed_state(&home.path);
-    let guard = ReadOnlyAccess::take(&home.path);
+    let guard = FolderWriteDeny::take(&home.path);
     let before = snapshot_files(&home.path);
     assert_refused_start(&home.path, &home.path);
     assert_eq!(snapshot_files(&home.path), before);
     guard.restore();
     assert_ready_and_keeps_state(&home.path, &identity);
+    drop(guard);
+}
+
+#[cfg(windows)]
+#[test]
+fn a20_windows_state_home_read_only_attribute_with_normal_access_starts() {
+    let home = TempHome::new("a20-win-attr");
+    let identity = seed_state(&home.path);
+    let guard = ReadOnlyAccess::take(&home.path);
+    assert_ready_and_keeps_state(&home.path, &identity);
+    guard.restore();
     drop(guard);
 }
 

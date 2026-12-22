@@ -2,9 +2,12 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use uuid::Uuid;
+
 use crate::state_home;
 
 const WRITE_ACCESS_TAG: &str = "state-not-writable";
+const WRITE_PROBE_PREFIX: &str = ".raktar-write-probe-";
 
 pub(super) struct WriteAccessError {
     blocked: Vec<PathBuf>,
@@ -30,16 +33,13 @@ impl WriteAccessError {
 }
 
 pub(super) fn check_state_write_access(state_home: &Path) -> Result<(), WriteAccessError> {
-    let mut targets = vec![
-        state_home.to_path_buf(),
-        state_home::database_path(state_home),
-    ];
+    let mut targets = vec![state_home::database_path(state_home)];
     targets.extend(state_home::database_journal_paths(state_home));
+    targets.push(state_home.to_path_buf());
     let mut blocked = Vec::new();
     for path in targets {
-        match has_write_access(&path) {
-            Ok(true) => {}
-            Ok(false) | Err(_) => blocked.push(path),
+        if !has_write_access(&path) {
+            blocked.push(path);
         }
     }
     if blocked.is_empty() {
@@ -49,17 +49,29 @@ pub(super) fn check_state_write_access(state_home: &Path) -> Result<(), WriteAcc
     }
 }
 
-fn has_write_access(path: &Path) -> io::Result<bool> {
+fn has_write_access(path: &Path) -> bool {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
-        Err(error) => return Err(error),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
     };
-    if metadata.permissions().readonly() {
-        return Ok(false);
-    }
     if metadata.is_dir() {
-        return Ok(true);
+        return directory_has_write_access(path);
     }
-    Ok(OpenOptions::new().write(true).open(path).is_ok())
+    OpenOptions::new().write(true).open(path).is_ok()
+}
+
+fn directory_has_write_access(path: &Path) -> bool {
+    let probe_path = path.join(format!("{WRITE_PROBE_PREFIX}{}", Uuid::new_v4()));
+    let created = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe_path);
+    match created {
+        Ok(file) => {
+            drop(file);
+            fs::remove_file(&probe_path).is_ok()
+        }
+        Err(_) => false,
+    }
 }

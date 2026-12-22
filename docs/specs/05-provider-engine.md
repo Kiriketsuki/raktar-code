@@ -28,6 +28,7 @@ Waiting for later specs and areas:
 - User tool servers and the gateway to other tool servers: `22-tool-gateway-and-secrets.md` and a later part of this area.
 - The tool endpoint over the agent protocol connection itself, for an agent that advertises that transport: a later part of this area.
 - A short first tool list with a search for the other tools: a later part of this area and of `22-tool-gateway-and-secrets.md`. In this slice the agent gets the whole tool list.
+- The list of commands that an agent offers: a later part of this area and `10-thread-creation-and-composer.md`.
 - Extra form requests of some agents: a later part of this area and `12-requests-and-approvals.md`.
 - Saved agent mode values and prompt instructions for Plan only: a later part of this area.
 - Subagent state and waiting for background work in session tool credentials: a later part of this area.
@@ -182,7 +183,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B74. Under Routine actions and Unrestricted, a tool endpoint call needs no approval request when no sandbox policy denies it. The engine answers it by B110.
 - B75. When a sandbox policy denies a tool endpoint call, the engine sends no approval request. It answers by B111.
 - B76. A report from the agent of a tool endpoint call becomes one generic tool item in the thread activity. Its tool name is `raktar-code.<tool>`. It holds the call input, the call output and a status under B24 and B29.
-- B77. The label and icon of the tool item come from the tool list of area 22 when that list holds the tool. Otherwise the label is the tool name, with a space for each underscore and hyphen.
+- B77. The label and icon of the tool item come from the tool list of area 22 when that list holds the tool. Otherwise the label is the `<tool>` part of the tool name, with one space for each group of underscores and hyphens.
 - B78. The tool endpoint adds no separate activity item.
 - B79. A tool endpoint call with no tool call update from the agent adds no activity item.
 
@@ -200,8 +201,8 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B83. When an agent advertises both `session/load` and `session/resume`, the engine uses `session/load`. It uses `session/resume` only when the agent does not advertise `session/load`. A new agent process under a live worker also reactivates the conversation with the same choice of the call.
 - B84. During `session/load`, the agent sends its history again. The engine drops the replayed messages, thoughts, tool calls and plans, because the thread already holds them.
 - B85. After `session/load`, the engine keeps the initialize reply. It also keeps the session id, the models, the config options and the mode of the load reply.
-- B86. When a new worker loads the conversation, the agent can send a mode update, a config option update and a command list during the load. The engine keeps the last one of each kind. It applies them after the load reply, so they replace the values of the reply.
-- B87. When a new agent process under a live worker loads the conversation, the reply can hold no config options. The engine then uses a config option update of the load. It drops a mode update and a command list of that load.
+- B86. When a new worker loads the conversation, the agent can send a mode update and a config option update during the load. The engine keeps the last one of each kind. It applies them after the load reply, so they replace the values of the reply.
+- B87. A new agent process under a live worker can also load the conversation. Then the engine uses the last config option update of the load only when the reply holds no config options. It drops a mode update of that load.
 
 ### Slice 1 clarification: Initialize reply forms
 
@@ -384,11 +385,11 @@ Model Context Protocol exchange:
 - A17. (B64, B65, B66, B67, B68) Start the helper with and without its environment. Send calls, session headers, server messages, agent responses and streamed events. Check exit code 2, headers and stdout lines.
 - A18. (B69, B70, B71, E15, E16, E17) Send a failed request, a notification, a bad line and end input. Check -32603, no notification answer, -32700, in-flight finish and stdout close. Check the helper stays running.
 - A19. (B72, B73, B74, B75, B110, B111) Ask permission for a tool endpoint call under each permission mode and a denying sandbox. Check the request kind, pending approval and allow and deny answers without a person. Use an agent that offers only allow-always and one that offers no fitting option.
-- A20. (B76, B77, B78, B79) Report a tool endpoint call with a listed and an unlisted tool. Check one generic item, tool name, input, output, status, label and no duplicate. Check the fallback label turns underscores and hyphens into spaces. Report no tool call update and check no item.
+- A20. (B76, B77, B78, B79) Report a tool endpoint call with a listed and an unlisted tool. Check one generic item, tool name, input, output, status, label and no duplicate. Check the fallback label is the `<tool>` part with one space for each group of underscores and hyphens. Report no tool call update and check no item.
 - A21. (B80) Run Plan only and Normal work. Check the same injected entry and credential in both.
 - A22. (B81, B82, E3) Hold each startup call for 90 seconds and hold `authenticate` longer. Check each call limit, no shared limit and no sign-in limit.
-- A23. (B84, B85, B86) Reactivate with a new worker and replay messages, thoughts, tools and plans during the load. Check the `session/load` choice, dropped replay and kept thread history. Check the kept initialize reply and load reply values. Send a mode update, a config option update and a command list during the worker load. Check the last of each replaces the reply values.
-- A24. (B83, B87) Restart the agent process under a live worker and load the conversation. Check the same call choice as a new worker. Send a mode update, a config option update and a command list during that load. Check a reply with no config options keeps the last config option update. Check a reply with config options drops it, the mode update and the command list.
+- A23. (B83, B84, B85, B86) Reactivate with a new worker and replay messages, thoughts, tools and plans during the load. Check the `session/load` choice, dropped replay and kept thread history. Check the kept initialize reply and load reply values. Send a mode update and a config option update during the worker load. Check the last of each replaces the reply values.
+- A24. (B83, B87) Restart the agent process under a live worker and load the conversation. Check the same call choice as a new worker. Send a mode update and a config option update during that load. Check a reply with no config options keeps the last config option update. Check a reply with config options drops it and the mode update.
 - A25. (B88, B89, B90, B91, B92) Answer initialize with both forms and different protocol version numbers. Send a reply that fits neither form and a version 2 answer to a version 1 offer. Check form reading, refused reply and refused start or turn.
 - A26. (B93, B94, B95, B96, B97, B98) Run an agent and child processes on each operating system. Check the process group, group signals, a process that left the group and the Windows force end. Check a job object process whose parent exited and the group signal after an error exit.
 - A27. (B99, B100, B101, B102, B103, B104) Close an agent on each operating system by orderly close, unconfirmed stop, failed connection and server shutdown. Check the input close moment, ended group, staying process and Windows force. Check all workers close at the same time on server shutdown and the server time limit can cut the steps short. Check the later Linux scope.
@@ -398,6 +399,6 @@ Model Context Protocol exchange:
 
 ## Open questions
 
-- Q1. What startup timeout should the ACP worker use? Owner lane: build. Blocking requirement: B8 and E3. Current default: 90 seconds. Status: open.
+- Q1. What startup timeout should the ACP worker use? Owner lane: build. Blocking requirement: B8 and E3. Current default: 90 seconds for each startup call, as in B81. Status: answered.
 - Q2. What stop confirmation timeout should a turn use? Owner lane: build. Blocking requirement: B28 and E5. Current default: 10 seconds. Status: open.
 - Q3. Should Slice 1 support a model change during an existing thread? Owner lane: spec lane for area 13. Blocking requirement: B19. Current default: no model change mid thread in Slice 1. Status: open.

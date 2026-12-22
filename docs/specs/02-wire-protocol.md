@@ -294,6 +294,10 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B186. Under B7 a newer row can replace an older waiting live row. This is no gap. The replacement holds for live updates only, so a live update never replaces a row of the first frames.
 - B187. The updates of B185 count in the window of B7. When they do not fit, the subscription ends under B7 and B175. The client subscribes again. It then gets a replay or a fresh snapshot under B33 and B35.
 
+### Slice 1 clarification: Lag inside the server
+
+- B188. A client gets each update of its subscription in cursor order and with no gap, or the subscription ends with the error of B175. A snapshot in the middle of a subscription never comes from a lag inside the server. The way in which the server fills a lag is a build choice. For example, it reads the lost events from the event log, from the cursor of the subscription on. It sends them as live updates, and B187 holds for them.
+
 ## States and transitions
 
 Local desktop session states are Active, Replaced and Expired. Active works. Replaced and Expired revoke the session. New to Active on a successful start. Active to Replaced on a new session. Active to Expired at expiry. Replaced or Expired ends bound sockets.
@@ -477,6 +481,7 @@ Edges:
 - A36. (B183, B184) Resume the catalog with a gap of exactly 1,000 events and ask for a marker. Use a client that reads nothing at first. Check that the subscription stays open. Let the client read. Check that the replay arrives, and then the marker with the end cursor of the gap.
 - A37. (B185, B186) Resume the catalog with a gap of exactly 1,000 events, with a client that reads nothing at first. Commit two updates of a thread that has an older row in the replay. Check that the subscription stays open. Let the client read. Check the older row in the replay, then the marker, and then the newest row one time. Check that the cursor never goes back.
 - A38. (B187) Hold the first frames of a catalog subscription and commit updates of 1,001 different threads. Check that the subscription ends with tag `internal-error` and reason `window-full`. Check that the socket and the other subscriptions stay open. Let the client subscribe again with its last cursor. Check that it gets a fresh snapshot, because the gap is over the bound of B35. Do the same on the thread update channel with 1,001 events that replace no other one.
+- A39. (B188) Let the task that sends a subscription fall behind the live feed until it loses events, for the catalog and for a thread. Check that the client gets each update in cursor order, with no gap, no copy and no snapshot. Repeat it with more lost events than the window takes. Check the reason `window-full`.
 
 ## Open questions
 

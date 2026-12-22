@@ -20,6 +20,7 @@ Waiting for later specs and areas:
 
 - Startup recovery window and its update and release actions wait for `08-desktop-shell-and-frame.md`.
 - The connecting screen step progress and long-step note wait for `08-desktop-shell-and-frame.md`.
+- The baseline marks the first pending step as long when it pre-reads a large database file before an upgrade. This platform speed-up waits for a later part of this area. Slice 1 leaves it out.
 - Remote servers, SSH tunnels and WSL servers wait for `18-environments-and-access.md`.
 - Updates and self-update wait for `08-desktop-shell-and-frame.md`.
 - Exposure modes, tunnels and network reachability wait for `18-environments-and-access.md`.
@@ -84,7 +85,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B24. The server sends the readiness report after the server holds the lock, migrations finish and the listener accepts commands.
 - B25. The desktop shell treats the local server as ready only after it receives the readiness report.
 - B26. The desktop shell waits up to three minutes for the readiness report.
-- B27. The server sends migration reports on the private control stream that carries the readiness report. The server sends a start report when pending migrations begin. It sends one progress report for each migration step and one finish report. Each step report carries the step number, the step count and a long-step flag. On a first start with a new database the server sends no step reports. A repeat report carries no visible change. While reports arrive, the desktop shell keeps waiting past the readiness limit.
+- B27. The server sends migration reports on the private control stream that carries the readiness report. The server sends a start report when pending migrations begin. It sends one progress report for each migration step and one finish report. Each step report carries the step number, the step count and a long-step flag. The server keeps a fixed list of long migration steps. The list holds the steps that scan or rewrite every stored item, event or message. On a first start with a new database the server sends the start report and the finish report, with no step report between them. A repeat report carries no visible change. While reports arrive, the desktop shell keeps waiting past the readiness limit.
 - B28. An early server exit before readiness starts a new server after a crash backoff delay.
 - B29. Crash backoff starts at half a second, doubles each failed start and caps at ten seconds.
 - B30. A successful readiness report resets the crash backoff delay to its starting value.
@@ -223,7 +224,7 @@ The server writes this record after it binds its listener and removes it on clea
 - A18. Send a malformed local launch message and launch with a missing stream. Check E10 and E14.
 - A19. Delete the state home lock while the server runs. Check E13.
 - A20. (B35, E15) Send a local launch message with a loopback bind host. Check each accepted loopback form and the localhost binding to 127.0.0.1. Send a network bind host and check exit code 1. Check that the desktop shell treats it as an early exit.
-- A21. (B27) Run pending migrations with progress reports. Check each report field. Check a first start with a new database sends no step reports.
+- A21. (B27) Run pending migrations with progress reports. Check each report field. Check a first start with a new database sends the start and finish reports and no step report.
 
 ## Open questions
 

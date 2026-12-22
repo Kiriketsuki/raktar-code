@@ -105,6 +105,7 @@ Out of scope for now:
 - Changed file. One changed path with line counts in repository state.
 - File change. One file in a file diff with its change kind and line counts.
 - File diff. Computed patch and change data for one file.
+- File preview. Read-only view of one file in a work panel tab.
 - Retired thread. Thread moved out of active list after work ends.
 - Last visit time. Timestamp of the latest recorded visit to a thread.
 - Compaction. Shortening history to fit context limit.
@@ -124,6 +125,8 @@ Out of scope for now:
 - Permission mode. Ask first, accept edits, routine actions or unrestricted.
 - Work style. Normal work or plan only.
 - Work panel. Side pane for diffs, files and terminals.
+- Work panel tab. One view inside the work panel.
+- Path reference. A link in a message or activity item that names a file path and an optional line number.
 - Parked prompt. Saved prompt draft for later restore.
 - Settings. Values for server, environment, project or client.
 - Local interface state. State kept on the client device.

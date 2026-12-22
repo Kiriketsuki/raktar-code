@@ -101,6 +101,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B34. Unsubscribe stops a stream with no reply. A stream error ends the subscription, keeps the socket open and uses the same id and name.
 - B35. The server bounds catalog replay by 1,000 events and 8 MiB. It may send current rows for changed items, else a fresh snapshot. The server bounds thread replay by 128 events and 1 MiB, else a fresh snapshot.
 - B36. HTTP GET `/v1/threads/{thread_id}/history` with an opaque cursor returns items, next_cursor and has_older_items. next_cursor is null when no older items remain.
+- B37. A session holds at most 64 live connection passes. A pass request above that limit gets `conflict` with `details.reason` of `too-many-passes` and issues no pass. This limit is a hardening rule of Raktar Code, not baseline behaviour. A normal client asks for one pass for each socket connect, so it does not reach the limit within the five-minute pass life.
 
 ## States and transitions
 
@@ -192,6 +193,7 @@ Edges:
 - E16. A slow subscription stalls or fails with a resumable error. The socket stays open.
 - E17. An empty environment catalog snapshot has empty lists and cursor 0.
 - E18. An idle disconnect keeps the session. Reconnect belongs to area 14.
+- E19. A pass request above the session limit gets `conflict` with `details.reason` of `too-many-passes`. The server issues no pass.
 
 ## Acceptance criteria
 
@@ -208,6 +210,7 @@ Edges:
 - A11. (B33, B35, E10) Resume from last and old cursors. Confirm replay and snapshot fallback.
 - A12. (B34) Unsubscribe and force a stream error. Confirm no unsubscribe reply, error frame and open socket.
 - A13. (B36, E14, E15, E17, E18) Test history pages, an unknown thread event or activity item type, an empty catalog and an idle disconnect. Confirm errors, skip, cursor 0 and session life.
+- A14. (B37, E19) Open 64 live passes for one session and request one more. Confirm the last request gets `conflict` with `details.reason` of `too-many-passes` and no pass.
 
 ## Open questions
 

@@ -4,9 +4,8 @@ use std::collections::VecDeque;
 
 use raktar_wire::{Envelope, SnapshotSplitter, WireFailure};
 
+use super::ERROR_SNAPSHOT_PART;
 use crate::logging::COMPONENT;
-
-const ERROR_SNAPSHOT_PART: &str = "could not build the next snapshot part";
 
 enum FirstItem {
     Frame(Envelope),
@@ -15,12 +14,16 @@ enum FirstItem {
 
 pub(in crate::http::socket) struct FirstQueue {
     items: VecDeque<FirstItem>,
+    #[cfg(test)]
+    fail_split_once: bool,
 }
 
 impl FirstQueue {
     pub(in crate::http::socket) fn new() -> Self {
         Self {
             items: VecDeque::new(),
+            #[cfg(test)]
+            fail_split_once: false,
         }
     }
 
@@ -48,25 +51,37 @@ impl FirstQueue {
         }
     }
 
-    pub(in crate::http::socket) fn pop_front(&mut self) -> Option<Envelope> {
+    pub(in crate::http::socket) fn pop_front(&mut self) -> Result<Option<Envelope>, WireFailure> {
         loop {
-            match self.items.front()? {
+            let Some(front) = self.items.front() else {
+                return Ok(None);
+            };
+            match front {
                 FirstItem::Frame(_) => {
                     let Some(FirstItem::Frame(frame)) = self.items.pop_front() else {
-                        return None;
+                        return Ok(None);
                     };
-                    return Some(frame);
+                    return Ok(Some(frame));
                 }
                 FirstItem::Split(_) => match self.pop_split_part() {
-                    Ok(Some(frame)) => return Some(frame),
+                    Ok(Some(frame)) => return Ok(Some(frame)),
                     Ok(None) => {}
-                    Err(error) => log_split_error(error),
+                    Err(error) => {
+                        log_split_error(error);
+                        return Err(error);
+                    }
                 },
             }
         }
     }
 
     fn pop_split_part(&mut self) -> Result<Option<Envelope>, WireFailure> {
+        #[cfg(test)]
+        if self.fail_split_once {
+            self.fail_split_once = false;
+            self.items.pop_front();
+            return Err(WireFailure::InvalidEnvelope);
+        }
         let next = match self.items.front_mut() {
             Some(FirstItem::Split(splitter)) => splitter.next_part(),
             _ => return Ok(None),
@@ -82,6 +97,11 @@ impl FirstQueue {
                 Err(error)
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::http::socket) fn fail_next_split_part(&mut self) {
+        self.fail_split_once = true;
     }
 
     #[cfg(test)]
@@ -145,14 +165,17 @@ mod tests {
             .push_snapshot(envelope.clone())
             .expect("queue snapshot");
         assert_eq!(queue.queued_frames(), 1);
-        let frame = queue.pop_front().expect("single frame");
+        let frame = queue
+            .pop_front()
+            .expect("pop single")
+            .expect("single frame");
         assert_eq!(frame, envelope);
         assert!(
             snapshot_part_from_payload(&frame.payload)
                 .expect("payload")
                 .is_none()
         );
-        assert!(queue.pop_front().is_none());
+        assert!(queue.pop_front().expect("pop empty").is_none());
     }
 
     #[test]
@@ -174,7 +197,7 @@ mod tests {
         let mut expected_count = None;
         loop {
             assert_eq!(queue.queued_frames(), 0);
-            let Some(frame) = queue.pop_front() else {
+            let Some(frame) = queue.pop_front().expect("pop part") else {
                 break;
             };
             let part = snapshot_part_from_payload(&frame.payload)
@@ -191,6 +214,6 @@ mod tests {
             expected_index += 1;
         }
         assert_eq!(expected_index, expected_count.expect("part count"));
-        assert!(queue.pop_front().is_none());
+        assert!(queue.pop_front().expect("pop empty").is_none());
     }
 }

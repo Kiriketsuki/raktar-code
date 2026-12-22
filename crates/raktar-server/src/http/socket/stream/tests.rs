@@ -265,7 +265,9 @@ fn a41_b192_catalog_snapshot_keeps_every_project_and_thread_after_split() {
         .first
         .push_snapshot(envelope)
         .expect("queue snapshot");
-    let frames: Vec<_> = std::iter::from_fn(|| subscription.pop_next_frame()).collect();
+    let mut state = StreamState::new();
+    state.subscriptions.push(subscription);
+    let frames: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
     assert!(frames.len() >= 2);
     for frame in &frames {
         assert_eq!(frame.kind, EnvelopeKind::Snapshot);
@@ -363,4 +365,32 @@ fn a42_b193_snapshot_above_64_mib_stays_open_and_sends_live_update() {
     assert!(saw_update);
     assert_eq!(state.subscriptions.len(), 1);
     assert_eq!(state.subscriptions[0].id, "sub");
+}
+
+#[test]
+fn n1_snapshot_part_failure_ends_subscription_with_internal_error() {
+    let snapshot = a41_large_catalog_snapshot();
+    let envelope = catalog_snapshot_envelope("sub", &snapshot).expect("snapshot frame");
+    let mut failing = split_subscription("sub", snapshot.cursor, envelope);
+    failing.first.fail_next_split_part();
+    let healthy = CatalogSubscription::new("healthy".to_string(), snapshot.cursor);
+    let mut state = StreamState::new();
+    state.subscriptions.push(failing);
+    state.subscriptions.push(healthy);
+    let next_cursor = i64::try_from(snapshot.cursor + 1).expect("next cursor");
+    let (mut state, alive) = dispatch_live_event(state, catalog_live(next_cursor));
+    assert!(alive);
+    let error = state.next_frame().expect("error frame");
+    assert_eq!(error.kind, EnvelopeKind::Error);
+    assert_eq!(error.id.as_deref(), Some("sub"));
+    assert_eq!(error.name, "catalog");
+    assert_eq!(error.payload["tag"], "internal-error");
+    assert_eq!(error.payload["retryable"], true);
+    let update = state.next_frame().expect("healthy update");
+    assert_eq!(update.kind, EnvelopeKind::Update);
+    assert_eq!(update.id.as_deref(), Some("healthy"));
+    assert_eq!(update.payload["cursor"], snapshot.cursor + 1);
+    assert!(state.next_frame().is_none());
+    assert_eq!(state.subscriptions.len(), 1);
+    assert_eq!(state.subscriptions[0].id, "healthy");
 }

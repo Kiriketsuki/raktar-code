@@ -20,11 +20,12 @@ mod live;
 
 use catalog::subscribe_catalog;
 use first::FirstQueue;
-use live::{dispatch_live_event, fill_lag, log_lagged};
+use live::{dispatch_live_event, fill_lag, internal_error, log_lagged};
 
 const ERROR_STORE_READ: &str = "the subscription could not read the event log";
 const ERROR_UPDATE_ENCODE: &str = "could not encode a subscription update";
 const ERROR_OUTPUT_WINDOW_FULL: &str = "the subscription output window is full";
+const ERROR_SNAPSHOT_PART: &str = "could not build the next snapshot part";
 const UNKNOWN_THREAD_MESSAGE: &str = "the thread was not found";
 const UNSUPPORTED_KIND_MESSAGE: &str = "the socket frame kind is not supported";
 const ERROR_FRAME_ENCODE_MESSAGE: &str = "could not encode an error frame";
@@ -72,9 +73,26 @@ impl CatalogSubscription {
         }
     }
 
-    pub(super) fn pop_next_frame(&mut self) -> Option<Envelope> {
-        self.first.pop_front().or_else(|| self.window.pop_front())
+    fn pop_next_frame(&mut self) -> PopFrame {
+        match self.first.pop_front() {
+            Ok(Some(frame)) => PopFrame::Frame(frame),
+            Ok(None) => match self.window.pop_front() {
+                Some(frame) => PopFrame::Frame(frame),
+                None => PopFrame::Empty,
+            },
+            Err(_) => {
+                self.first.clear();
+                self.window.clear();
+                PopFrame::Failed
+            }
+        }
     }
+}
+
+enum PopFrame {
+    Frame(Envelope),
+    Empty,
+    Failed,
 }
 
 pub(super) struct StreamState {
@@ -116,14 +134,33 @@ impl StreamState {
             let Some(subscription) = self.subscriptions.get_mut(index) else {
                 continue;
             };
-            if let Some(frame) = subscription.pop_next_frame() {
-                self.next_window = index.saturating_add(1);
-                self.wrap_next_window();
-                return Some(frame);
+            match subscription.pop_next_frame() {
+                PopFrame::Frame(frame) => {
+                    self.next_window = index.saturating_add(1);
+                    self.wrap_next_window();
+                    return Some(frame);
+                }
+                PopFrame::Empty => {}
+                PopFrame::Failed => {
+                    let id = subscription.id.clone();
+                    return self.fail_subscription(index, id);
+                }
             }
         }
         self.wrap_next_window();
         None
+    }
+
+    fn fail_subscription(&mut self, index: usize, id: String) -> Option<Envelope> {
+        if index < self.subscriptions.len() {
+            self.subscriptions.remove(index);
+        }
+        self.wrap_next_window();
+        let payload = internal_error(ERROR_SNAPSHOT_PART);
+        if !queue_error(self, Some(id), CATALOG_STREAM, payload) {
+            return None;
+        }
+        self.direct.pop_front()
     }
 
     pub(super) fn remove_subscription(&mut self, id: Option<String>) {

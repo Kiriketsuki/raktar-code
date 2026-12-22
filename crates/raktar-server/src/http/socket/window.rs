@@ -299,8 +299,13 @@ mod tests {
         ));
         assert!(queued(&mut window, thread_row_frame(3, THREAD_ROW_ID, 0)));
         assert_eq!(window.item_count(), 1);
-        let frames: Vec<_> =
-            std::iter::from_fn(|| first.pop_front().or_else(|| window.pop_front())).collect();
+        let frames: Vec<_> = std::iter::from_fn(|| {
+            first
+                .pop_front()
+                .expect("first frame")
+                .or_else(|| window.pop_front())
+        })
+        .collect();
         assert_eq!(frames.len(), 3);
         assert_eq!(frames[0].payload["cursor"], 1);
         assert_eq!(frames[1].kind, EnvelopeKind::Marker);

@@ -29,6 +29,7 @@ Waiting after Slice 1. A later part of this area owns these sidebar parts.
 - Grouping and thread groups: `07-projects-workspaces.md` and `13-thread-operations-and-status.md`.
 - Project groups that span several environments: `07-projects-workspaces.md` and `18-environments-and-access.md`.
 - The editor for the row layout and the icon-only form of the environment mark: `15-settings-and-preferences.md` and this area.
+- The project icon on a row: `07-projects-workspaces.md`.
 - The icon by the type of the machine: `18-environments-and-access.md`.
 - The card with the details of a row on hover: a later part of this area.
 - Working section and its order by latest user-authored message or run request time: these sidebar parts.
@@ -88,7 +89,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B14. A title change updates the title and thread update time. It does not change row order. The latest activity time changes only when it uses the thread update time.
 - B15. Every active thread row shows the area 14 connection state instead of work status while the connection is not ready. An idle row shows none.
 - B16. The sidebar header has a new thread action. Its label names its purpose and its tooltip gives the area 08 new thread shortcut.
-- B17. Selecting it opens the project draft through area 10. It reuses an empty project draft. Otherwise it creates one. It opens the draft route. In Slice 2 the draft gets its project from B53 to B55.
+- B17. Selecting it opens the project draft through area 10. It reuses an empty project draft. Otherwise it creates one. It opens the draft route. In Slice 2 the draft gets its project from B52 to B54.
 - B18. The new thread action is disabled when no project exists. In Slice 2 a project of any switched-on environment counts, including a held project of an away environment.
 - B19. A row menu offers Rename. Double click and F2 on a focused row also start rename. Rename needs the `state-operate` scope. Without it the menu entry disables and other triggers do nothing.
 - B20. Rename puts the title into a rename field with the title selected. Enter or focus loss commits. Escape cancels and keeps the old title.
@@ -106,7 +107,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 ### Slice 2: List across environments
 
 - B31. A switched-on environment that is away keeps the rows it holds in the list under area 14 B126.
-- B32. A switched-on environment that the person removes shows no rows. A switched-on environment that the person switches off shows no rows. A thread of it that is open stays on screen under area 14 B127 to B129.
+- B32. An environment entry that the person switches off or removes shows no rows. A thread of a switched off entry that is open stays on screen under area 14 B127 to B129.
 - B33. A switched-on environment that has not connected since the app started shows the rows it holds under area 14. When it holds no row, it shows no rows.
 - B34. All active rows of all switched-on environments form one list and sort by B3.
 - B35. The times for B3 come from the server of the environment of each thread. The app does not correct a difference between the clocks of two servers.
@@ -135,26 +136,25 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 
 ### Slice 2: New thread action across environments
 
-- B52. The app reads the project that the person used last on this device from the saved local value.
-- B53. When a thread is open, the new draft gets the project and environment of that thread.
-- B54. When a draft is open and no thread, the new draft gets the project and environment of that draft.
-- B55. When neither is open, the new draft gets the default project and its environment.
-- B56. The default project is the project that the person used last on this device when it is still an active project. Otherwise it is the first active project in the saved project order.
+- B52. When a thread is open, the new draft gets the project and environment of that thread.
+- B53. When a draft is open and no thread, the new draft gets the project and environment of that draft.
+- B54. When neither is open, the new draft gets the default project and its environment.
+- B55. The default project is the first project in the saved project order of `14-interface-state-and-sync.md`. A project that the saved order does not name comes after the named projects, in the order of the project list.
 
 ### Slice 2: Empty list across environments
 
-- B57. When the list is empty and at least one project exists, the empty note states that there are no threads yet.
-- B58. When the list is empty and no project exists, the empty note states that there are no projects yet.
-- B59. The empty note does not wait for an environment that is still connecting.
-- B60. When the person removes the only switched-on environment with rows, the list shows the note of B57 or B58 for the remaining environments.
+- B56. When the list is empty and at least one project exists, the empty note states that there are no threads yet.
+- B57. When the list is empty and no project exists, the empty note states that there are no projects yet.
+- B58. The empty note does not wait for an environment that is still connecting.
+- B59. When the person removes the only switched-on environment with rows, the list shows the note of B56 or B57 for the remaining environments.
 
 ### Slice 2: Row identity and unread state across environments
 
-- B61. Rows of different environments use separate keys of environment id and thread id. A shared thread id gives separate rows.
-- B62. A row takes its project from the environment id and project id of its thread. A shared project name or repository gives separate rows.
-- B63. The app sends the Visit thread command of area 13 to the server of the environment of the thread.
-- B64. While the environment of the open thread is away, the app keeps the visit pending and sends it when the connection returns.
-- B65. Unread state of each row follows area 13. The saved last visit time uses keys of environment id and thread id under area 14 B123.
+- B60. Rows of different environments use separate keys of environment id and thread id. A shared thread id gives separate rows.
+- B61. A row takes its project from the environment id and project id of its thread. A shared project name or repository gives separate rows.
+- B62. The app sends the Visit thread command of area 13 to the server of the environment of the thread.
+- B63. While the environment of the open thread is away, the app keeps the visit pending and sends it when the connection returns.
+- B64. Unread state of each row follows area 13. The saved last visit time uses keys of environment id and thread id under area 14 B123.
 
 ## States and transitions
 
@@ -226,10 +226,6 @@ All fields below are visible to the client.
 - Environment display name. Text, required. Visible as the environment mark. It comes from the environment entry of `14-interface-state-and-sync.md`, or from the environment profile for the local environment.
 - Project name. Text, required. Visible on the top line of the row.
 
-### Slice 2: Project that the person used last
-
-- Project that the person used last on this device. Environment id and project id, optional, not shown. It is local interface state of `14-interface-state-and-sync.md`.
-
 ## Messages and protocols
 
 - Catalog stream. Server to client through `02-wire-protocol.md` and the area 14 catalog view. It carries the snapshot and ordered updates. Fields belong to area 02. This area adds no reply.
@@ -263,12 +259,12 @@ All fields below are visible to the client.
 - E12. Navigation fails after delete. The app shows an error notice. The thread stays deleted.
 - E13. New thread action with no project. It is disabled and changes nothing.
 - E14. Rename or delete with no ready connection. Area 14 shows connection state and the app sends no command.
-- E15. Project with no active thread. The sidebar shows an empty note and no rows. In Slice 2 the note covers every switched-on environment and B57 to B60 state it.
+- E15. Project with no active thread. The sidebar shows an empty note and no rows. In Slice 2 the note covers every switched-on environment and B56 to B59 state it.
 - E16. The session of the environment of the thread has no `state-operate` scope. The Rename and Delete entries show disabled. F2 and double click do nothing. The app sends no command.
 - E17. A Rename thread or Delete thread command for a thread of another environment lacks the `state-operate` scope of the session with that environment. The server replies `scope-denied` and changes nothing.
 - E18. The new thread action runs while the environment of the project is away. The draft gets that project and environment. Send stays blocked under area 14 B132.
 - E19. The person deletes the open thread in an environment. Another environment has a thread in a project with the same name. That thread does not count for B27. With no remaining thread in the project and environment of the deleted thread, the app opens home.
-- E20. The person removes the only switched-on environment with rows. Its rows, projects and drafts leave. The list shows the note of B57 or B58 for the remaining environments.
+- E20. The person removes the only switched-on environment with rows. Its rows, projects and drafts leave. The list shows the note of B56 or B57 for the remaining environments.
 - E21. The session of the environment of the thread loses `state-operate` scope during a rename. The field closes and keeps the old title. The app sends no command.
 - E22. The open thread of an away environment receives a visit. The visit stays pending. The app sends it when the connection to that environment returns.
 
@@ -302,10 +298,10 @@ All fields below are visible to the client.
 - A26. (B37, B38) Rows in several environments with a pending request. Check three lines, top line project name and status or time, middle title, bottom environment mark and pending mark at the top line end.
 - A27. (B45, B46, B47, B48, B49, B50, E16, E17, E21) Threads of another environment and of an away environment. Try open, rename and delete with and without scope. Check route, target server, scope source, disabled entries, lost scope, no command and `scope-denied`.
 - A28. (B51, E19) Delete an open thread beside a thread of the same project name in another environment. Check fallback stays in the same environment and project or opens home.
-- A29. (B17, B18, B52, B53, B54, B55, B56, E18) New thread with thread open, draft open, neither, no project, away and switched-off environments. Check saved project, project, environment, default, disabled state and blocked send.
-- A30. (E15, B57, B58, B59, B60, E20) Empty list with projects, no projects, a connecting environment and removal of the only environment with rows. Check the empty note.
-- A31. (B61, B62) Two environments with the same thread id, project name and repository. Check separate rows and keys.
-- A32. (B63, B64, B65, E22) Open and leave threads of another environment and of an away environment. Check visit target, pending visit, resend and unread state.
+- A29. (B17, B18, B52, B53, B54, B55, E18) New thread with thread open, draft open, neither, no project, away and switched-off environments. Check project, environment, default, disabled state and blocked send.
+- A30. (E15, B56, B57, B58, B59, E20) Empty list with projects, no projects, a connecting environment and removal of the only environment with rows. Check the empty note.
+- A31. (B60, B61) Two environments with the same thread id, project name and repository. Check separate rows and keys.
+- A32. (B62, B63, B64, E22) Open and leave threads of another environment and of an away environment. Check visit target, pending visit, resend and unread state.
 
 ## Open questions
 

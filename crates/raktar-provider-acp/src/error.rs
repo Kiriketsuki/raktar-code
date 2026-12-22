@@ -59,36 +59,29 @@ impl AcpError {
     /// Safe message with no secret, path or prompt text.
     pub fn message(&self) -> String {
         match self {
+            Self::InitializeTimeout => "agent did not answer initialize in time".to_owned(),
+            Self::SessionNewTimeout => "agent did not answer session new in time".to_owned(),
+            Self::SessionLoadTimeout => "agent did not answer session load in time".to_owned(),
+            Self::SessionResumeTimeout => "agent did not answer session resume in time".to_owned(),
+            Self::DeleteTimeout => "agent did not answer session delete in time".to_owned(),
+            Self::StopTimeout => "agent did not confirm the stop in time".to_owned(),
+            Self::SignInRequired { .. } => "agent requires sign-in".to_owned(),
+            Self::ReactivationUnsupported => {
+                "agent supports neither session load nor session resume".to_owned()
+            }
+            Self::RejectedRequest => "agent rejected the request".to_owned(),
+            Self::MalformedFrame => "agent sent a malformed frame".to_owned(),
+            Self::TransportClosed => "agent connection closed".to_owned(),
             Self::ModelNotAdvertised { model } => {
                 format!("The agent does not offer model {model}. Choose another model.")
             }
-            _ => self.static_message().to_owned(),
-        }
-    }
-
-    const fn static_message(&self) -> &'static str {
-        match self {
-            Self::InitializeTimeout => "agent did not answer initialize in time",
-            Self::SessionNewTimeout => "agent did not answer session new in time",
-            Self::SessionLoadTimeout => "agent did not answer session load in time",
-            Self::SessionResumeTimeout => "agent did not answer session resume in time",
-            Self::DeleteTimeout => "agent did not answer session delete in time",
-            Self::StopTimeout => "agent did not confirm the stop in time",
-            Self::SignInRequired { .. } => "agent requires sign-in",
-            Self::ReactivationUnsupported => {
-                "agent supports neither session load nor session resume"
-            }
-            Self::RejectedRequest => "agent rejected the request",
-            Self::MalformedFrame => "agent sent a malformed frame",
-            Self::TransportClosed => "agent connection closed",
-            Self::ModelNotAdvertised { .. } => "model is not in the agent model list",
-            Self::TurnAlreadyActive => "a turn is already active",
-            Self::NoActiveTurn => "no turn is active",
-            Self::InvalidFolder => "folder must be an absolute path",
-            Self::InvalidSessionId => "session id must not be empty",
-            Self::NotInitialized => "connection is not initialized",
-            Self::ProtocolError => "agent rejected the request",
-            Self::Internal => "internal driver error",
+            Self::TurnAlreadyActive => "a turn is already active".to_owned(),
+            Self::NoActiveTurn => "no turn is active".to_owned(),
+            Self::InvalidFolder => "folder must be an absolute path".to_owned(),
+            Self::InvalidSessionId => "session id must not be empty".to_owned(),
+            Self::NotInitialized => "connection is not initialized".to_owned(),
+            Self::ProtocolError => "agent rejected the request".to_owned(),
+            Self::Internal => "internal driver error".to_owned(),
         }
     }
 

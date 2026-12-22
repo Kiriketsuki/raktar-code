@@ -56,6 +56,10 @@ fn answer_internal_environment(ws: &mut TestWebSocket, identity: &str) -> String
     assert_eq!(subscribe.name, "environment");
     let id = subscribe.id.expect("internal subscription id");
     send_environment_snapshot(ws, &id, identity, "");
+    let unsubscribe = read_envelope(ws);
+    assert_eq!(unsubscribe.kind, EnvelopeKind::Unsubscribe);
+    assert_eq!(unsubscribe.name, "environment");
+    assert_eq!(unsubscribe.id.as_deref(), Some(id.as_str()));
     id
 }
 
@@ -123,6 +127,13 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
         .block_on(future)
 }
 
+fn assert_unsubscribed(unsub_rx: &Receiver<Envelope>, expected_id: &str) {
+    let unsubscribe = unsub_rx.recv_timeout(WAIT).expect("unsubscribe frame");
+    assert_eq!(unsubscribe.kind, EnvelopeKind::Unsubscribe);
+    assert_eq!(unsubscribe.name, "environment");
+    assert_eq!(unsubscribe.id.as_deref(), Some(expected_id));
+}
+
 #[test]
 fn b147_b150_b155_client_environment_subscription_applies_snapshot_and_update() {
     let (unsub_tx, unsub_rx) = mpsc::channel();
@@ -168,10 +179,37 @@ fn b147_b150_b155_client_environment_subscription_applies_snapshot_and_update() 
     assert_eq!(update.part, EnvironmentPart::ServerSettings);
     assert_eq!(update.value["display_name"], "New");
     drop(subscription);
-    let unsubscribe = unsub_rx.recv_timeout(WAIT).expect("unsubscribe frame");
+    assert_unsubscribed(&unsub_rx, &expected_id);
+    client.shutdown().expect("shutdown");
+}
+
+#[test]
+fn b147_first_snapshot_wait_unsubscribes_the_environment_stream() {
+    let (unsub_tx, unsub_rx) = mpsc::channel();
+    let base = spawn_scripted(move |stream| {
+        let unsub_tx = unsub_tx.clone();
+        answer_http_or_socket(stream, move |ws| {
+            let subscribe = read_envelope(ws);
+            assert_eq!(subscribe.kind, EnvelopeKind::Subscribe);
+            assert_eq!(subscribe.name, "environment");
+            let id = subscribe.id.expect("internal subscription id");
+            send_environment_snapshot(ws, &id, IDENTITY, "");
+            let unsubscribe = read_envelope(ws);
+            let _ = unsub_tx.send((id, unsubscribe));
+            loop {
+                match ws.read() {
+                    Ok(tokio_tungstenite::tungstenite::Message::Close(_)) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        });
+    });
+    let (client, updates) = start_client(base, Some(IDENTITY));
+    recv_state(&updates, ConnectionState::Connected);
+    let (id, unsubscribe) = unsub_rx.recv_timeout(WAIT).expect("unsubscribe frame");
     assert_eq!(unsubscribe.kind, EnvelopeKind::Unsubscribe);
     assert_eq!(unsubscribe.name, "environment");
-    assert_eq!(unsubscribe.id.as_deref(), Some(expected_id.as_str()));
+    assert_eq!(unsubscribe.id.as_deref(), Some(id.as_str()));
     client.shutdown().expect("shutdown");
 }
 

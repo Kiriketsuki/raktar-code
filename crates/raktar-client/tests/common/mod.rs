@@ -180,6 +180,10 @@ pub fn accept_environment_handshake(ws: &mut TestWebSocket) -> String {
     )
     .expect("environment snapshot");
     send_envelope(ws, &snapshot);
+    let unsubscribe = read_envelope(ws);
+    assert_eq!(unsubscribe.kind, EnvelopeKind::Unsubscribe);
+    assert_eq!(unsubscribe.name, "environment");
+    assert_eq!(unsubscribe.id.as_deref(), Some(id.as_str()));
     id
 }
 

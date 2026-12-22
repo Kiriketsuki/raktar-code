@@ -674,6 +674,13 @@ async fn first_environment_snapshot(
     {
         return Err(ClientError::protocol(ENVIRONMENT_MISMATCH_MESSAGE));
     }
+    let unsubscribe = Envelope::new(
+        EnvelopeKind::Unsubscribe,
+        Some(ENVIRONMENT_CONNECTION_ID.to_string()),
+        ENVIRONMENT_STREAM,
+        Value::Object(Map::new()),
+    )?;
+    socket.send(&unsubscribe).await?;
     Ok(())
 }
 

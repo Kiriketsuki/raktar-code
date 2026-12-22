@@ -12,8 +12,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use raktar_client::{
-    ClientError, ClientErrorKind, ConnectionClient, ConnectionConfig, ConnectionState,
-    ConnectionUpdate, HttpClient, LIVE_DROP_MAX, LIVE_DROP_MIN, Socket,
+    ATTEMPT_TIME_LIMIT, ClientError, ClientErrorKind, ConnectionClient, ConnectionConfig,
+    ConnectionState, ConnectionUpdate, HttpClient, LIVE_DROP_MAX, LIVE_DROP_MIN,
+    SESSION_START_RETRY_DELAY, Socket,
 };
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_wire::{
@@ -24,6 +25,7 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
 const WAIT: Duration = Duration::from_secs(10);
+const LONG_WAIT: Duration = Duration::from_secs(25);
 const QUIET: Duration = Duration::from_millis(500);
 const HOST: &str = "127.0.0.1";
 const TIMESTAMP_TEXT: &str = "2026-12-22T00:00:00Z";
@@ -42,7 +44,15 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 }
 
 fn recv_state(receiver: &Receiver<ConnectionUpdate>, state: ConnectionState) -> ConnectionUpdate {
-    let deadline = Instant::now() + WAIT;
+    recv_state_within(receiver, state, WAIT)
+}
+
+fn recv_state_within(
+    receiver: &Receiver<ConnectionUpdate>,
+    state: ConnectionState,
+    wait: Duration,
+) -> ConnectionUpdate {
+    let deadline = Instant::now() + wait;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         assert!(!remaining.is_zero(), "timed out waiting for {state:?}");
@@ -446,6 +456,107 @@ fn connection_client_reconnects_after_a_live_drop() {
             .is_none()
     );
     assert_eq!(server.connected.recv_timeout(WAIT).expect("socket 2"), 2);
+    client.shutdown().expect("shutdown");
+}
+
+#[test]
+fn connection_client_reports_a_time_limit_when_the_server_stays_silent() {
+    let base_url = spawn_scripted(|mut stream| {
+        let _request = read_http_request(&mut stream);
+        thread::sleep(Duration::from_secs(30));
+    });
+    let (client, updates) = start_connection_client(base_url);
+    let first = updates.recv_timeout(WAIT).expect("first update");
+    assert_eq!(first.state, ConnectionState::Connecting);
+    let started = Instant::now();
+    let reconnecting = recv_state_within(&updates, ConnectionState::Reconnecting, LONG_WAIT);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= ATTEMPT_TIME_LIMIT,
+        "timeout came too early: {elapsed:?}"
+    );
+    assert!(elapsed < LONG_WAIT, "timeout came too late: {elapsed:?}");
+    let failure = reconnecting.failure.expect("failure reason");
+    assert!(!failure.is_blocking());
+    assert!(
+        failure.message().contains("time limit"),
+        "unexpected reason: {}",
+        failure.message()
+    );
+    assert!(reconnecting.retry_delay.is_some());
+    client.shutdown().expect("shutdown");
+}
+
+#[test]
+fn connection_client_retries_a_session_start_that_answers_unavailable() {
+    let session_starts = Arc::new(AtomicUsize::new(0));
+    let start_times = Arc::new(Mutex::new(Vec::new()));
+    let (connected_tx, connected_rx) = mpsc::channel();
+    let starts = Arc::clone(&session_starts);
+    let times = Arc::clone(&start_times);
+    let base_url = spawn_scripted(move |mut stream| {
+        let line = peek_request_line(&stream);
+        if line.starts_with("GET /v1/socket") {
+            let mut ws = accept_websocket(stream);
+            connected_tx.send(()).expect("report socket");
+            loop {
+                match ws.read() {
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            return;
+        }
+        let request = read_http_request(&mut stream);
+        match request.target.as_str() {
+            "/v1/session/start" => {
+                let index = starts.fetch_add(1, Ordering::SeqCst);
+                times.lock().expect("times").push(Instant::now());
+                if index < 2 {
+                    let body = error_body(ErrorTag::Unavailable, "the server is not ready");
+                    write_http(&mut stream, "503 Service Unavailable", &body);
+                } else {
+                    let response = reply_for(
+                        &request,
+                        json!({
+                            "session_token": SESSION_TEXT,
+                            "scopes": ["state-read"],
+                            "expires_at": TIMESTAMP_TEXT,
+                        }),
+                    );
+                    write_http(&mut stream, "200 OK", &response);
+                }
+            }
+            "/v1/session/pass" => {
+                let response = reply_for(
+                    &request,
+                    json!({"pass": PASS_TEXT, "expires_at": TIMESTAMP_TEXT}),
+                );
+                write_http(&mut stream, "200 OK", &response);
+            }
+            _ => {
+                let body = error_body(ErrorTag::NotFound, "the route was not found");
+                write_http(&mut stream, "404 Not Found", &body);
+            }
+        }
+    });
+    let (client, updates) = start_connection_client(base_url);
+    let first = updates.recv_timeout(WAIT).expect("first update");
+    assert_eq!(first.state, ConnectionState::Connecting);
+    let connected = recv_state(&updates, ConnectionState::Connected);
+    assert!(connected.failure.is_none());
+    connected_rx.recv_timeout(WAIT).expect("socket opened");
+    assert_eq!(session_starts.load(Ordering::SeqCst), 3);
+    let times = start_times.lock().expect("times").clone();
+    assert_eq!(times.len(), 3);
+    for pair in times.windows(2) {
+        let gap = pair[1].saturating_duration_since(pair[0]);
+        assert!(gap >= SESSION_START_RETRY_DELAY, "retry too early: {gap:?}");
+        assert!(
+            gap < SESSION_START_RETRY_DELAY + Duration::from_secs(1),
+            "retry too late: {gap:?}"
+        );
+    }
     client.shutdown().expect("shutdown");
 }
 

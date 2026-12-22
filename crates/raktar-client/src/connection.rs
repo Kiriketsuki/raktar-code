@@ -2,16 +2,17 @@
 
 use std::collections::hash_map::RandomState;
 use std::fmt;
+use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use raktar_wire::{SessionToken, StartupToken};
+use raktar_wire::{ErrorTag, SessionToken, StartupToken};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
-use crate::error::ClientError;
+use crate::error::{ClientError, ClientErrorKind};
 use crate::http::HttpClient;
 use crate::socket::{Socket, SocketMessage};
 use crate::supervisor::{ConnectionState, ConnectionUpdate, Supervisor, SupervisorEffect};
@@ -20,6 +21,11 @@ const CLIENT_THREAD_NAME: &str = "raktar-client";
 const SOCKET_CLOSED_MESSAGE: &str = "the socket closed";
 const ATTEMPT_STOPPED_MESSAGE: &str = "the connection attempt stopped";
 const THREAD_STOPPED_MESSAGE: &str = "the client thread stopped";
+const TIME_LIMIT_MESSAGE: &str = "the attempt reached its time limit";
+/// Time limit of one local connection attempt. Spec 14 B74.
+pub const ATTEMPT_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+/// Wait between session start retries while the server answers unavailable.
+pub const SESSION_START_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Supplies a fresh startup token for each session start.
 pub type StartupTokenSource = Box<dyn Fn() -> StartupToken + Send + Sync + 'static>;
@@ -354,16 +360,67 @@ async fn attempt_connection(
     startup_token_source: Arc<dyn Fn() -> StartupToken + Send + Sync>,
     session: Option<SessionToken>,
 ) -> AttemptResult {
+    let limit = AttemptLimit::start();
+    let setup = setup_connection(http, base_url, startup_token_source, session);
+    match limit.run(setup).await {
+        Ok(result) => result,
+        Err(_) => Err(ClientError::transport(TIME_LIMIT_MESSAGE)),
+    }
+}
+
+/// One time limit for the whole attempt. A later issue can extend it.
+struct AttemptLimit {
+    deadline: tokio::time::Instant,
+}
+
+impl AttemptLimit {
+    fn start() -> Self {
+        let now = tokio::time::Instant::now();
+        let deadline = now.checked_add(ATTEMPT_TIME_LIMIT).unwrap_or(now);
+        Self { deadline }
+    }
+
+    async fn run<F: Future>(&self, future: F) -> Result<F::Output, tokio::time::error::Elapsed> {
+        tokio::time::timeout_at(self.deadline, future).await
+    }
+}
+
+async fn setup_connection(
+    http: HttpClient,
+    base_url: String,
+    startup_token_source: Arc<dyn Fn() -> StartupToken + Send + Sync>,
+    session: Option<SessionToken>,
+) -> AttemptResult {
     let session = match session {
         Some(token) => token,
-        None => {
-            let startup_token = startup_token_source();
-            http.start_session(&startup_token).await?.session_token
-        }
+        None => start_session_with_retry(&http, &startup_token_source).await?,
     };
     let pass = http.request_pass(&session).await?.pass;
     let socket = Socket::open(&base_url, &pass).await?;
     Ok(ReadyConnection { socket, session })
+}
+
+async fn start_session_with_retry(
+    http: &HttpClient,
+    startup_token_source: &Arc<dyn Fn() -> StartupToken + Send + Sync>,
+) -> Result<SessionToken, ClientError> {
+    loop {
+        let startup_token = startup_token_source();
+        match http.start_session(&startup_token).await {
+            Ok(reply) => return Ok(reply.session_token),
+            Err(error) if is_unavailable(&error) => {
+                tokio::time::sleep(SESSION_START_RETRY_DELAY).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn is_unavailable(error: &ClientError) -> bool {
+    matches!(
+        error.kind(),
+        ClientErrorKind::Server(payload) if payload.tag == ErrorTag::Unavailable
+    )
 }
 
 fn system_random() -> u64 {

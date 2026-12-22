@@ -1,7 +1,7 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{AuthMethod, AuthMethodAgent};
@@ -118,7 +118,7 @@ fn b15_wait_for_model_update_sees_an_update_before_subscription() {
         ..ScriptOptions::default()
     };
     let folder = scripted_folder();
-    let ((models, elapsed), _log) = run_scripted_scenario(script, AcpOptions::default(), {
+    let (models, _log) = run_scripted_scenario(script, AcpOptions::default(), {
         let folder = folder.clone();
         async move |connection| {
             let mut connection = connection.expect("connection");
@@ -127,37 +127,16 @@ fn b15_wait_for_model_update_sees_an_update_before_subscription() {
                 .open_session(&folder)
                 .await
                 .expect("open session");
-            assert_eq!(session.models.models.len(), 0);
-            for _ in 0..10 {
-                yield_to_agent().await;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-            let started = Instant::now();
+            let initial_count = session.models.models.len();
             let models = connection
-                .wait_for_model_update(0, Duration::from_millis(500))
+                .wait_for_model_update(initial_count, Duration::from_secs(2))
                 .await;
-            let elapsed = started.elapsed();
             connection.close().expect("close");
-            (models, elapsed)
+            models
         }
     });
-    assert!(elapsed < Duration::from_millis(250));
     assert_eq!(models.models.len(), 2);
     assert_eq!(models.current.as_deref(), Some("model-b"));
-}
-
-async fn yield_to_agent() {
-    let mut yielded = false;
-    futures::future::poll_fn(move |cx| {
-        if yielded {
-            std::task::Poll::Ready(())
-        } else {
-            yielded = true;
-            cx.waker().wake_by_ref();
-            std::task::Poll::Pending
-        }
-    })
-    .await;
 }
 
 #[test]

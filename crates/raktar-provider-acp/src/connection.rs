@@ -262,10 +262,12 @@ impl AcpConnection {
         limit: Duration,
     ) -> crate::ModelList {
         let (generation, current, receiver) = self.shared.subscribe_config_updates();
-        if initial_model_count > 1
-            || generation > self.session_config_generation
-            || current.models.len() > 1
-        {
+        if update_already_present(
+            initial_model_count,
+            generation,
+            self.session_config_generation,
+            &current,
+        ) {
             return current;
         }
         let wait = async {
@@ -390,6 +392,15 @@ impl AcpConnection {
     }
 }
 
+fn update_already_present(
+    initial_model_count: usize,
+    generation: u64,
+    session_generation: u64,
+    current: &crate::ModelList,
+) -> bool {
+    initial_model_count > 1 || generation > session_generation || current.models.len() > 1
+}
+
 impl Drop for AcpConnection {
     fn drop(&mut self) {
         // Drop cannot return the cancel error. The connection may already be closed.
@@ -470,5 +481,31 @@ fn validated_session_id(session_id: &SessionId) -> Result<String, AcpError> {
         Err(AcpError::MalformedFrame)
     } else {
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::update_already_present;
+    use crate::{Model, ModelList};
+
+    fn models(count: usize) -> ModelList {
+        ModelList {
+            models: (0..count)
+                .map(|index| Model {
+                    id: format!("m{index}"),
+                    name: format!("Model {index}"),
+                })
+                .collect(),
+            current: Some("m0".to_string()),
+        }
+    }
+
+    #[test]
+    fn b15_an_update_before_the_subscription_skips_the_wait() {
+        assert!(update_already_present(1, 1, 0, &models(1)));
+        assert!(!update_already_present(1, 0, 0, &models(1)));
+        assert!(update_already_present(0, 0, 0, &models(2)));
+        assert!(update_already_present(2, 0, 0, &models(2)));
     }
 }

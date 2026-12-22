@@ -285,67 +285,132 @@ fn assert_binding_reply(
     }
 }
 
+fn binding_rule(chord: &str) -> Value {
+    rule(THREAD_ACTION, chord, THREAD_CONDITION)
+}
+
+fn send_binding_save(
+    port: u16,
+    session: &str,
+    id: &str,
+    binding: Value,
+    replaced: Option<Value>,
+) -> common::http::Response {
+    send_command(
+        port,
+        session,
+        id,
+        KEYBOARD_BINDING_SAVE,
+        save_payload(binding, replaced),
+    )
+}
+
+fn send_binding_reset(
+    port: u16,
+    session: &str,
+    id: &str,
+    default: Value,
+    replaced: Value,
+) -> common::http::Response {
+    send_command(
+        port,
+        session,
+        id,
+        KEYBOARD_BINDING_RESET,
+        reset_payload(default, replaced),
+    )
+}
+
+fn assert_binding_reply_ok(
+    response: &common::http::Response,
+    cursor: i64,
+    len: usize,
+    present: &[Value],
+    absent: &[Value],
+) {
+    assert_eq!(response.status, 200);
+    assert_binding_reply(&response.json()["payload"], cursor, len, present, absent);
+}
+
 #[test]
-fn keyboard_binding_save_replace_reset_over_the_commands_route() {
-    let home = TempHome::new("command-keyboard");
+fn keyboard_binding_save_replace_over_the_commands_route() {
+    let home = TempHome::new("command-keyboard-save");
     let (process, port, startup_token) = spawn_test_server(&home);
     let session = start_http_session(port, &startup_token);
-    let default = rule(THREAD_ACTION, PRIMARY_CHORD, THREAD_CONDITION);
-    let secondary = rule(THREAD_ACTION, SECONDARY_CHORD, THREAD_CONDITION);
-    let binding = rule(THREAD_ACTION, OTHER_CHORD, THREAD_CONDITION);
-    let response = send_command(
+    let default = binding_rule(PRIMARY_CHORD);
+    let secondary = binding_rule(SECONDARY_CHORD);
+    let binding = binding_rule(OTHER_CHORD);
+    let response = send_binding_save(
         port,
         &session,
         "cmd-k1",
-        KEYBOARD_BINDING_SAVE,
-        save_payload(binding.clone(), Some(default.clone())),
+        binding.clone(),
+        Some(default.clone()),
     );
-    assert_eq!(response.status, 200);
-    assert_binding_reply(
-        &response.json()["payload"],
+    assert_binding_reply_ok(
+        &response,
         1,
         6,
         &[binding.clone(), secondary.clone()],
         std::slice::from_ref(&default),
     );
-    let replacement = rule(THREAD_ACTION, THIRD_CHORD, THREAD_CONDITION);
-    let response = send_command(
+    let replacement = binding_rule(THIRD_CHORD);
+    let response = send_binding_save(
         port,
         &session,
         "cmd-k2",
-        KEYBOARD_BINDING_SAVE,
-        save_payload(replacement.clone(), Some(binding.clone())),
+        replacement.clone(),
+        Some(binding.clone()),
     );
-    assert_eq!(response.status, 200);
-    assert_binding_reply(
-        &response.json()["payload"],
+    assert_binding_reply_ok(
+        &response,
         2,
         6,
         &[replacement.clone(), secondary.clone()],
         &[binding, default.clone()],
     );
-    let response = send_command(
+    let _ = process.finish();
+}
+
+#[test]
+fn keyboard_binding_reset_and_invalid_save_over_the_commands_route() {
+    let home = TempHome::new("command-keyboard-reset");
+    let (process, port, startup_token) = spawn_test_server(&home);
+    let session = start_http_session(port, &startup_token);
+    let default = binding_rule(PRIMARY_CHORD);
+    let secondary = binding_rule(SECONDARY_CHORD);
+    let binding = binding_rule(OTHER_CHORD);
+    let saved = send_binding_save(
+        port,
+        &session,
+        "cmd-k1",
+        binding.clone(),
+        Some(default.clone()),
+    );
+    assert_eq!(saved.status, 200);
+    let replacement = binding_rule(THIRD_CHORD);
+    let replaced = send_binding_save(port, &session, "cmd-k2", replacement.clone(), Some(binding));
+    assert_eq!(replaced.status, 200);
+    let response = send_binding_reset(
         port,
         &session,
         "cmd-k3",
-        KEYBOARD_BINDING_RESET,
-        reset_payload(default.clone(), replacement.clone()),
+        default.clone(),
+        replacement.clone(),
     );
-    assert_eq!(response.status, 200);
-    assert_binding_reply(
-        &response.json()["payload"],
+    assert_binding_reply_ok(
+        &response,
         3,
         6,
         &[default.clone(), secondary],
         &[replacement],
     );
-    let invalid = rule(THREAD_ACTION, "", THREAD_CONDITION);
-    let refused = send_command(
+    let refused = send_binding_save(
         port,
         &session,
         "cmd-k4",
-        KEYBOARD_BINDING_SAVE,
-        save_payload(invalid, None),
+        rule(THREAD_ACTION, "", THREAD_CONDITION),
+        None,
     );
     assert_eq!(refused.status, 400);
     assert_error_tag(&refused, "invalid-request");

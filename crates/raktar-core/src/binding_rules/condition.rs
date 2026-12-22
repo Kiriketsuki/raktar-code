@@ -107,7 +107,8 @@ fn push_word_tokens(word: &str, tokens: &mut Vec<Token>) -> Option<()> {
         return Some(());
     }
     let mut repeated_not = 0usize;
-    // Joined not words count each not, so the shortest run form meets B152.
+    // A joined word such as notnot counts as several not. With spaces,
+    // 65 times not does not fit in the 256 character condition limit of spec 15 B152.
     for chunk in word.as_bytes().chunks(KEYWORD_NOT.len()) {
         if chunk != KEYWORD_NOT.as_bytes() {
             repeated_not = 0;

@@ -158,10 +158,10 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 
 - B56. The engine issues one session tool credential for a thread and configured provider before it opens a worker session for them.
 - B57. The engine reuses a live credential that matches the thread and configured provider. Otherwise it revokes the credentials of the thread and issues a new one.
-- B58. The server stores only a digest of the credential secret. It keeps the plain secret in memory for injection only. The secret never appears in a log, an activity item, an error or a client-visible record.
+- B58. The server stores only a digest of the credential secret. It keeps the plain secret in memory for injection only. The server itself never writes the secret into a log, an activity item, an error or a client-visible record.
 - B59. When the engine closes or releases a worker, it revokes the credential of the thread and clears the entry. It keeps the credential when another live worker of the same thread uses it. It also keeps it when a worker that is about to start has claimed it.
 - B60. When an agent exits and a new agent process starts under the same worker, the engine keeps the credential. It injects the same entry again.
-- B61. A credential stays valid while a request or provider turn uses it at least once in each 24 hours. A successful tool endpoint request refreshes it. A provider turn for its thread refreshes it and restores it when it has expired.
+- B61. A credential stays valid while a request or provider turn uses it at least once in each 24 hours. A successful tool endpoint request refreshes it. A provider turn for its thread refreshes it while it is live.
 - B62. A server restart discards every session tool credential. A later worker for the thread issues a new credential.
 - B63. The tool endpoint of this environment accepts the credential for its thread and configured provider. It accepts the credential as a Bearer credential in the `Authorization` header.
 
@@ -190,6 +190,15 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 ### Slice 2: Plan only work style
 
 - B80. The engine injects the same tool endpoint entry and credential under Plan only as under Normal work.
+
+### Slice 2: Expired credential and error output
+
+- B114. An expired session tool credential stays expired. When the next turn of its thread starts, the engine revokes it and issues a new credential. This is a rule of Raktar Code, not baseline behaviour. In the baseline, the turn makes the old credential valid again.
+- B115. The running agent process holds only the old credential. So the engine ends this process as in an orderly close and starts a new agent process under the same worker. The new process gets the entry with the new credential. It reactivates the conversation by B83, and then the turn starts.
+- B116. An agent that advertises neither `session/load` nor `session/resume` cannot reactivate the conversation. For this agent the engine keeps the running process and issues no new credential. The turn runs, and each tool endpoint call of the agent gets HTTP 401 until a new worker opens. This is a rule of Raktar Code.
+- B117. When the new agent process does not start, the turn fails with an error item under E2 or E3. When it cannot load the conversation, the turn fails under the reload error of B16. The turn also fails under E12 when the agent refuses the injected entry.
+- B118. The engine removes the exact value of the session tool credential from the error output of an agent. It does this before it stores, logs or shows any part of that output. It also finds a value that arrives in two parts, and it removes the value before it cuts the output to a shorter excerpt. This is a rule of Raktar Code, not baseline behaviour. The baseline removes only values with a known form, such as a value after the word Bearer.
+- B119. The engine keeps the last 4,096 characters of agent standard error as the error output of a failed agent process. This excerpt enters the process exit error and its message. The server log records the process exit error. A person or client sees only a safe error item and the Last error field of the Provider worker record. Both name the process exit and point to the server log. The kept error output is not in an error item, an activity item or a client-visible record.
 
 ### Slice 1 clarification: Startup calls
 
@@ -255,7 +264,7 @@ Turn states: running, completed, failed, interrupted and cancelled. The engine a
 
 Approval request states: pending, resolved, cancelled and expired. An agent ask creates a pending request. The request flow resolves a request when it accepts an answer. Area 12 owns which answers count. A stop or an agent exit cancels a pending request. An orderly close cancels pending approval requests. A failed worker connection or a server restart expires pending approval requests.
 
-Session tool credential states: live, expired and revoked. A new credential is live. No successful request or provider turn for 24 hours moves it to expired. A provider turn for its thread moves an expired credential to live. A worker close, a thread revoke or a server restart revokes it. Only a live credential authenticates a request.
+Session tool credential states: live, expired and revoked. A new credential is live. No successful request or provider turn for 24 hours moves it to expired. An expired credential moves to revoked when the next turn of its thread starts. A worker close, a thread revoke or a server restart revokes it. Only a live credential authenticates a request.
 
 ## Data
 
@@ -358,7 +367,7 @@ Model Context Protocol exchange:
 - E11. The engine ignores an undecodable ACP session update and the turn continues.
 - E12. An agent refuses `session/new`, `session/load` or `session/resume` because of the injected tool endpoint entry. The conversation does not open or resume. The start and turn fail with an error item. The engine sends no retry without the entry. It revokes a session tool credential issued for that attempt.
 - E13. A call to the tool endpoint has a missing, malformed, unknown, expired or revoked credential. The tool endpoint returns HTTP 401 under `22-tool-gateway-and-secrets.md` and includes no credential value.
-- E14. A credential has no successful request or provider turn for 24 hours. Its next tool endpoint request fails with HTTP 401 and the credential stays expired. A provider turn for its thread restores it.
+- E14. A credential has no successful request or provider turn for 24 hours. Its next tool endpoint request fails with HTTP 401 and the credential stays expired. The next turn of its thread gets a new credential by B114.
 - E15. The tool helper cannot reach the tool endpoint or gets a non-success HTTP status for a request. For a request it writes JSON-RPC error code -32603 to the agent with a short reason. A notification gets no answer. The helper stays running.
 - E16. The tool helper starts without the address or credential in its environment. It writes a message to standard error and exits with code 2.
 - E17. The tool helper reads a line that is not valid JSON. It writes JSON-RPC error code -32700 with a null id.
@@ -380,8 +389,8 @@ Model Context Protocol exchange:
 - A12. (B42, B43, B44) Open a new conversation, a reactivated conversation and a new agent process under one worker. Check the entry appears in each. Open a worker with no thread and check no entry.
 - A13. (B45, B46, B47, B48, B49, B50) Set the initialize reply `mcpCapabilities` values. Check GitHub Copilot CLI and Command Code get the HTTP entry when they advertise HTTP. Check another agent that advertises HTTP gets the standard input and output entry. Check an agent that advertises `acp` gets the entry of B47 or B48. Check each matching executable name, the Command Code path forms, `copilot.bat` and a path that does not fit.
 - A14. (B51, B52, B53, B54, B55) Check the HTTP entry name, type, address and auth header. Check the standard input and output entry name, helper program and environment address and credential. Open each bind host and check the address, brackets and no exposure change.
-- A15. (B56, B57, B58, B59, B60) Issue and reuse a credential and close a worker. Check issue before open, reuse on a match and digest storage. Check revoke and clear on close, kept by a live worker or claimed worker, and kept across agent restart under one worker.
-- A16. (B61, B62, B63, E13, E14) Hold a credential idle for 24 hours, run a request and a turn, then restart the server. Send a bad credential with no request or turn. Check refresh, restore, discard, new issue and HTTP 401.
+- A15. (B56, B57, B58, B59, B60) Issue and reuse a credential and close a worker. Check issue before open, reuse on a match and digest storage. Check the server itself writes no secret into a log, activity item, error or client-visible record. Check revoke and clear on close, kept by a live worker or claimed worker, and kept across agent restart under one worker.
+- A16. (B61, B62, B63, E13, E14) Run a request and a turn while a credential is live, then restart the server. Hold another credential idle for 24 hours and send a request. Send a bad credential with no request or turn. Check live refresh, expired 401, discard, new issue and HTTP 401.
 - A17. (B64, B65, B66, B67, B68) Start the helper with and without its environment. Send calls, session headers, server messages, agent responses and streamed events. Check exit code 2, headers and stdout lines.
 - A18. (B69, B70, B71, E15, E16, E17) Send a failed request, a notification, a bad line and end input. Check -32603, no notification answer, -32700, in-flight finish and stdout close. Check the helper stays running.
 - A19. (B72, B73, B74, B75, B110, B111) Ask permission for a tool endpoint call under each permission mode and a denying sandbox. Check the request kind, pending approval and allow and deny answers without a person. Use an agent that offers only allow-always and one that offers no fitting option.
@@ -396,6 +405,10 @@ Model Context Protocol exchange:
 - A28. (B105, B106, B107, B108, B109) Close a worker with a slow session close, a silent agent and a failed connection. Check session close when advertised, no close on ended or pending answer and close order. Check up to 5 seconds on Linux and macOS and 5 seconds for a failed connection. Check Windows force.
 - A29. (E12) Refuse session setup because of the injected entry. Check the failed start, error item, no retry without the entry and credential revocation.
 - A30. (B112, B113, E18) Send an agent output line exactly at 16 MiB bytes and one byte longer. Check the first passes and the second fails with a transport error. Check the failed turn, cancelled pending requests, ready worker, new process on the next turn and failed startup call.
+- A31. (B114, B115, E14) Hold a credential idle for 24 hours and start the next turn with an agent that can load its conversation. Check revoke and new issue, orderly close, new process with the new entry and reactivation by B83. Check the old credential fails with HTTP 401.
+- A32. (B114, B116, E13, E14) Hold a credential idle for 24 hours and start the next turn with an agent that offers neither load nor resume. Check the running process stays, the engine issues no new credential and the turn runs. Check each tool endpoint call gets HTTP 401 until a new worker opens.
+- A33. (B114, B115, B117, B16, E2, E3, E12) Start the new process after an expired credential and fail its start, then fail its load. Check the turn error item under E2 or E3 for start failure and under B16 or E12 for load failure.
+- A34. (B118, B119) Have an agent print the exact credential value to its error output in one part and in two parts. Check removal before storage, logging and display, and before excerpt shortening. Check the kept output is the last 4,096 characters and the person sees only safe error text.
 
 ## Open questions
 

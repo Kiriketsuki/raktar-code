@@ -420,7 +420,7 @@ Edges:
 - A7. (B20, B21, B22, E2, E3) Open two sockets with one pass. Try bad passes and tokens. Confirm lifetime, binding and 401.
 - A8. (B24, B25, B26, B27, E5) Call operations with a full and narrowed session. Confirm full session scopes, slice call scopes, details and no state change.
 - A9. (B28, B29, B30, B31, E13) Subscribe to catalog and one thread. Confirm snapshot, records, cursors and unknown-thread.
-- A10. (B32) Subscribe with and without `stream_text`. Confirm chunks arrive only when asked with the listed fields.
+- A10. (B32) Subscribe with and without `stream_text`. Confirm chunks arrive only when asked with the listed fields. Check the offset in UTF-16 code units. Send a text that does not continue the earlier one. Check an item update in place of a chunk.
 - A11. (B33, B35, E10) Resume from last and old cursors. Confirm replay and snapshot fallback.
 - A12. (B34) Unsubscribe and force a stream error. Confirm no unsubscribe reply, error frame and open socket.
 - A13. (B36, E14, E15, E17, E18) Test history pages, an unknown thread event or activity item type, an empty catalog and an idle disconnect. Confirm errors, skip, cursor 0 and session life.

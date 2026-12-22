@@ -1,50 +1,56 @@
-//! Live event fan out, lag resync and subscription error frames.
+//! Live event fan out, lag fill and subscription error frames.
 
+use raktar_store::{EventFilter, StoredEvent};
 use raktar_wire::{ErrorPayload, ErrorTag};
 
+use super::super::super::respond::{REASON_WINDOW_FULL, reason_payload};
 use super::super::frames::CATALOG_STREAM;
-use super::super::window::WindowPush;
+use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
 use super::catalog::{
-    catalog_change_envelope, catalog_marker_frame, catalog_snapshot_frame,
-    cursor_only_update_envelope, is_catalog_event, latest_sequence,
+    catalog_change_envelope, cursor_only_update_envelope, is_catalog_event, latest_sequence,
 };
 use super::{
     CatalogSubscription, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ, ERROR_UPDATE_ENCODE,
-    StreamState, error_frame,
+    StreamState, queue_error,
 };
 use crate::command_task::{CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
 
-const ERROR_FRAME_OVERFLOW_MESSAGE: &str = "the subscription error frame exceeds the output window";
+const ERROR_EVENT_SEQUENCE: &str = "committed event sequence is out of range";
+const LAG_READ_LIMIT_EXTRA: usize = 1;
+/// The B7 item limit plus one shows a lag gap that cannot fit the window.
+const LAG_READ_LIMIT: usize = SUBSCRIPTION_WINDOW_MAX_ITEMS + LAG_READ_LIMIT_EXTRA;
 
 enum LiveStep {
     Sent(CatalogSubscription),
-    Failed(CatalogSubscription),
+    Failed { id: String, payload: ErrorPayload },
+}
+
+enum FillOutcome {
+    Kept(CatalogSubscription),
+    Failed { id: String, payload: ErrorPayload },
     Closed,
 }
 
 pub(super) fn dispatch_live_event(mut state: StreamState, live: LiveEvent) -> (StreamState, bool) {
     let Ok(sequence) = u64::try_from(live.sequence) else {
-        tracing::error!(
-            component = COMPONENT,
-            event = "live_event_sequence_invalid",
-            error_tag = "internal-error",
-            message = "committed event sequence is out of range"
-        );
+        log_sequence_invalid();
         return (state, false);
     };
     let subscriptions = std::mem::take(&mut state.subscriptions);
     let mut kept = Vec::with_capacity(subscriptions.len());
     for subscription in subscriptions {
-        if !subscription.active || sequence <= subscription.cursor {
+        if sequence <= subscription.cursor {
             kept.push(subscription);
             continue;
         }
         match forward_live_update(subscription, sequence, &live) {
-            LiveStep::Sent(next) | LiveStep::Failed(next) => kept.push(next),
-            LiveStep::Closed => {
-                state.subscriptions = kept;
-                return (state, false);
+            LiveStep::Sent(next) => kept.push(next),
+            LiveStep::Failed { id, payload } => {
+                if !queue_error(&mut state, Some(id), CATALOG_STREAM, payload) {
+                    state.subscriptions = kept;
+                    return (state, false);
+                }
             }
         }
     }
@@ -53,83 +59,84 @@ pub(super) fn dispatch_live_event(mut state: StreamState, live: LiveEvent) -> (S
 }
 
 fn forward_live_update(
-    mut subscription: CatalogSubscription,
+    subscription: CatalogSubscription,
     sequence: u64,
     live: &LiveEvent,
 ) -> LiveStep {
-    let frame_result = if is_catalog_event(&live.event.stream) {
-        catalog_change_envelope(&subscription.id, sequence, live.event.event_type.clone())
+    forward_live_parts(
+        subscription,
+        sequence,
+        &live.event.stream,
+        &live.event.event_type,
+    )
+}
+
+fn forward_live_parts(
+    mut subscription: CatalogSubscription,
+    sequence: u64,
+    stream: &str,
+    event_type: &str,
+) -> LiveStep {
+    let frame_result = if is_catalog_event(stream) {
+        catalog_change_envelope(&subscription.id, sequence, event_type.to_string())
     } else {
         cursor_only_update_envelope(&subscription.id, sequence)
     };
     let Ok(frame) = frame_result else {
-        return fail_live_subscription(subscription, ERROR_UPDATE_ENCODE);
+        return fail_subscription(subscription, internal_error(ERROR_UPDATE_ENCODE));
     };
     match subscription.window.push(frame) {
         WindowPush::Queued | WindowPush::StaleRow => {
             subscription.cursor = sequence;
             LiveStep::Sent(subscription)
         }
-        WindowPush::Overflow => fail_live_subscription(subscription, ERROR_OUTPUT_WINDOW_FULL),
+        WindowPush::Overflow => fail_subscription(subscription, window_full_error()),
     }
 }
 
-fn fail_live_subscription(
-    mut subscription: CatalogSubscription,
-    message: &'static str,
-) -> LiveStep {
-    let payload = internal_error(message);
-    let Some(frame) = error_frame(Some(subscription.id.clone()), CATALOG_STREAM, &payload) else {
-        return LiveStep::Closed;
-    };
+fn fail_subscription(mut subscription: CatalogSubscription, payload: ErrorPayload) -> LiveStep {
+    subscription.first.clear();
     subscription.window.clear();
-    match subscription.window.push(frame) {
-        WindowPush::Queued | WindowPush::StaleRow => {
-            subscription.active = false;
-            LiveStep::Failed(subscription)
-        }
-        WindowPush::Overflow => {
-            tracing::error!(
-                component = COMPONENT,
-                event = "subscription_error_frame_dropped",
-                error_tag = "internal-error",
-                message = ERROR_FRAME_OVERFLOW_MESSAGE
-            );
-            LiveStep::Closed
-        }
+    LiveStep::Failed {
+        id: subscription.id,
+        payload,
     }
 }
 
-pub(super) async fn resync_catalog(
+fn window_full_error() -> ErrorPayload {
+    reason_payload(
+        ErrorTag::InternalError,
+        ERROR_OUTPUT_WINDOW_FULL,
+        REASON_WINDOW_FULL,
+    )
+}
+
+pub(super) async fn fill_lag(
     commands: &CommandHandle,
-    state: StreamState,
+    mut state: StreamState,
 ) -> (StreamState, bool) {
-    let cursor = match latest_sequence(commands).await {
-        Ok(cursor) => cursor,
+    if state.subscriptions.is_empty() {
+        return (state, true);
+    }
+    let latest = match latest_sequence(commands).await {
+        Ok(latest) => latest,
         Err(()) => {
-            tracing::error!(
-                component = COMPONENT,
-                event = "stream_resync_read_failed",
-                error_tag = "internal-error",
-                message = ERROR_STORE_READ
-            );
+            log_lag_read_failed();
             return (state, false);
         }
     };
-    resync_with_cursor(state, cursor)
-}
-
-pub(super) fn resync_with_cursor(mut state: StreamState, cursor: u64) -> (StreamState, bool) {
     let subscriptions = std::mem::take(&mut state.subscriptions);
     let mut kept = Vec::with_capacity(subscriptions.len());
     for subscription in subscriptions {
-        if !subscription.active {
-            kept.push(subscription);
-            continue;
-        }
-        match resync_subscription(subscription, cursor) {
-            LiveStep::Sent(next) | LiveStep::Failed(next) => kept.push(next),
-            LiveStep::Closed => {
+        match fill_subscription(commands, subscription, latest).await {
+            FillOutcome::Kept(next) => kept.push(next),
+            FillOutcome::Failed { id, payload } => {
+                if !queue_error(&mut state, Some(id), CATALOG_STREAM, payload) {
+                    state.subscriptions = kept;
+                    return (state, false);
+                }
+            }
+            FillOutcome::Closed => {
                 state.subscriptions = kept;
                 return (state, false);
             }
@@ -139,33 +146,88 @@ pub(super) fn resync_with_cursor(mut state: StreamState, cursor: u64) -> (Stream
     (state, true)
 }
 
-fn resync_subscription(mut subscription: CatalogSubscription, cursor: u64) -> LiveStep {
-    let Some(frame) = catalog_snapshot_frame(&subscription.id, cursor) else {
-        return fail_live_subscription(subscription, ERROR_UPDATE_ENCODE);
-    };
-    let marker = if subscription.wait_for_marker {
-        match catalog_marker_frame(&subscription.id, None) {
-            Some(frame) => Some(frame),
-            None => return fail_live_subscription(subscription, ERROR_UPDATE_ENCODE),
+async fn fill_subscription(
+    commands: &CommandHandle,
+    subscription: CatalogSubscription,
+    latest: u64,
+) -> FillOutcome {
+    if subscription.cursor >= latest {
+        return FillOutcome::Kept(subscription);
+    }
+    let filter = match lag_read_filter(subscription.cursor, latest) {
+        Ok(filter) => filter,
+        Err(()) => {
+            log_lag_read_failed();
+            return FillOutcome::Closed;
         }
-    } else {
-        None
     };
-    subscription.window.clear();
-    for frame in std::iter::once(frame).chain(marker) {
-        match subscription.window.push(frame) {
-            WindowPush::Queued | WindowPush::StaleRow => {}
-            WindowPush::Overflow => {
-                return fail_live_subscription(subscription, ERROR_OUTPUT_WINDOW_FULL);
-            }
+    let events = match commands.read_events(filter).await {
+        Ok(events) => events,
+        Err(_) => {
+            log_lag_read_failed();
+            return FillOutcome::Closed;
+        }
+    };
+    if events.len() > SUBSCRIPTION_WINDOW_MAX_ITEMS {
+        return FillOutcome::Failed {
+            id: subscription.id,
+            payload: window_full_error(),
+        };
+    }
+    fill_from_events(subscription, &events)
+}
+
+fn lag_read_filter(cursor: u64, latest: u64) -> Result<EventFilter, ()> {
+    let start = i64::try_from(cursor).map_err(|_| ())?;
+    let end = i64::try_from(latest).map_err(|_| ())?;
+    let limit = u32::try_from(LAG_READ_LIMIT).map_err(|_| ())?;
+    Ok(EventFilter {
+        start,
+        end: Some(end),
+        stream: None,
+        event_type: None,
+        command_id: None,
+        limit: Some(limit),
+    })
+}
+
+fn fill_from_events(mut subscription: CatalogSubscription, events: &[StoredEvent]) -> FillOutcome {
+    for stored in events {
+        let Ok(sequence) = u64::try_from(stored.seq) else {
+            log_sequence_invalid();
+            return FillOutcome::Closed;
+        };
+        if sequence <= subscription.cursor {
+            continue;
+        }
+        match forward_live_parts(subscription, sequence, &stored.stream, &stored.event_type) {
+            LiveStep::Sent(next) => subscription = next,
+            LiveStep::Failed { id, payload } => return FillOutcome::Failed { id, payload },
         }
     }
-    subscription.cursor = cursor;
-    LiveStep::Sent(subscription)
+    FillOutcome::Kept(subscription)
 }
 
 pub(super) fn internal_error(message: &'static str) -> ErrorPayload {
     ErrorPayload::new(ErrorTag::InternalError, message)
+}
+
+fn log_lag_read_failed() {
+    tracing::error!(
+        component = COMPONENT,
+        event = "stream_lag_read_failed",
+        error_tag = "internal-error",
+        message = ERROR_STORE_READ
+    );
+}
+
+fn log_sequence_invalid() {
+    tracing::error!(
+        component = COMPONENT,
+        event = "live_event_sequence_invalid",
+        error_tag = "internal-error",
+        message = ERROR_EVENT_SEQUENCE
+    );
 }
 
 pub(super) fn log_lagged(skipped: u64) {
@@ -175,4 +237,17 @@ pub(super) fn log_lagged(skipped: u64) {
         skipped = skipped,
         message = "subscription stream lagged behind committed events"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lag_read_filter;
+
+    #[test]
+    fn b188_lag_read_limit_is_the_window_item_limit_plus_one() {
+        let filter = lag_read_filter(3, 2_000).expect("filter");
+        assert_eq!(filter.start, 3);
+        assert_eq!(filter.end, Some(2_000));
+        assert_eq!(filter.limit, Some(1_001));
+    }
 }

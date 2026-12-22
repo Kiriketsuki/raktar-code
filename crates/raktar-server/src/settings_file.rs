@@ -12,7 +12,8 @@ use crate::logging::COMPONENT;
 pub(crate) const SETTINGS_FILE_REJECTED_MESSAGE: &str = "The server rejected the stored settings, so default settings apply and a save of these settings fails.";
 const SETTINGS_FILE_REJECTED_EVENT: &str = "settings_file_rejected";
 
-/// Collect one result for each stored value of the settings file.
+/// Spec 15 B160 and B166 to B170: collect one result for each stored value.
+/// Spec 15 B168: an absent row applies the default and adds no result.
 /// The engine lane adds provider records and local agent settings here in #94.
 pub(crate) fn settings_file_value_results(
     store: &Store,
@@ -40,6 +41,8 @@ fn display_name_value_result(
 }
 
 pub(crate) fn decode_display_name(record_text: &str) -> Result<String, SettingsFileRejected> {
+    // Spec 15 B160, B166 and B167: a bad record or a bad value kind rejects the file.
+    // Spec 15 B169: unknown fields in the record are ignored.
     let decoded = read(record_text).map_err(|_| SettingsFileRejected)?;
     if decoded.value_version != VALUE_VERSION {
         return Err(SettingsFileRejected);
@@ -52,6 +55,7 @@ pub(crate) fn decode_display_name(record_text: &str) -> Result<String, SettingsF
 }
 
 fn normalize_stored_display_name(name: &str) -> Result<String, SettingsFileRejected> {
+    // Spec 15 B166 and B42: trim first, then apply the display name bound of B43.
     let trimmed = trim_white_space(name);
     if utf16_length(trimmed) > DISPLAY_NAME_LIMIT {
         return Err(SettingsFileRejected);

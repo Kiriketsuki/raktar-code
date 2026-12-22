@@ -449,7 +449,7 @@ fn raw_event_text(event_type: &str, stream_position: u64) -> String {
 }
 
 #[test]
-fn b160_rebuild_rejects_bad_last_display_name_event_and_replays_later_events() {
+fn a47_b160_b166_b174_rebuild_rejects_bad_last_display_name_event_and_replays_later_events() {
     let over_limit = "a".repeat(DISPLAY_NAME_LIMIT + 1);
     let texts = vec![
         display_name_event_text(&over_limit, 1),
@@ -468,7 +468,7 @@ fn b160_rebuild_rejects_bad_last_display_name_event_and_replays_later_events() {
 }
 
 #[test]
-fn b160_rebuild_uses_last_display_name_event_when_late_value_is_good() {
+fn a47_b174_rebuild_uses_last_display_name_event_when_late_value_is_good() {
     let over_limit = "a".repeat(DISPLAY_NAME_LIMIT + 1);
     let texts = vec![
         display_name_event_text(&over_limit, 1),
@@ -481,7 +481,7 @@ fn b160_rebuild_uses_last_display_name_event_when_late_value_is_good() {
 }
 
 #[test]
-fn b160_rebuild_rejects_file_when_last_display_name_event_is_bad() {
+fn a47_b160_b166_b174_rebuild_rejects_file_when_last_display_name_event_is_bad() {
     let over_limit = "a".repeat(DISPLAY_NAME_LIMIT + 1);
     let texts = vec![
         display_name_event_text("Work Desk", 1),
@@ -494,7 +494,7 @@ fn b160_rebuild_rejects_file_when_last_display_name_event_is_bad() {
 }
 
 #[test]
-fn b160_rebuild_ignores_unknown_setting_event_and_keeps_value() {
+fn a47_b171_b172_b173_rebuild_ignores_unknown_setting_event_and_keeps_value() {
     let unknown_type = format!("{SETTING_EVENT_PREFIX}future_value");
     let texts = vec![
         display_name_event_text("Work Desk", 1),
@@ -507,7 +507,7 @@ fn b160_rebuild_ignores_unknown_setting_event_and_keeps_value() {
 }
 
 #[test]
-fn b160_rebuild_still_stops_at_failure_of_other_event_type() {
+fn a47_e12_rebuild_still_stops_at_failure_of_other_event_type() {
     let over_limit = "a".repeat(DISPLAY_NAME_LIMIT + 1);
     let texts = vec![
         display_name_event_text(&over_limit, 1),

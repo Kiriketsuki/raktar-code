@@ -237,6 +237,8 @@ pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
     let last_settings = last_setting_event_indexes(&events);
     let mut state = DecisionState::default();
     for (index, event) in events.iter().enumerate() {
+        // Spec 15 B171 to B174: setting events use the replay hook.
+        // Spec 03 E12: every other unknown event type keeps the stop.
         if settings_file::is_setting_event_type(&event.event_type) {
             let is_last = last_settings.get(event.event_type.as_str()) == Some(&index);
             let Some(next) = replay_setting_event(state, event, is_last) else {
@@ -250,6 +252,7 @@ pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
     Ok(state)
 }
 
+// Spec 15 B174: only the last event of each known setting holds its stored value.
 fn last_setting_event_indexes(events: &[Event]) -> std::collections::HashMap<&str, usize> {
     let mut last = std::collections::HashMap::new();
     for (index, event) in events.iter().enumerate() {

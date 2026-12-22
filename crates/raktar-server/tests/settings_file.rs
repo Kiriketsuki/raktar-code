@@ -13,13 +13,13 @@ use common::{
 };
 use raktar_core::binding_rules::{BindingRule, SaveBindingRule};
 use raktar_core::{
-    Command, DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, DecisionState,
-    ENVIRONMENT_SETTING_KIND, SETTING_EVENT_PREFIX, decide,
+    Command, CoreError, DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT,
+    DecisionState, ENVIRONMENT_SETTING_KIND, SETTING_EVENT_PREFIX, decide,
 };
 use raktar_messages::{
     Event, VALUE_VERSION, Value as MessageValue, to_text, write as write_message,
 };
-use raktar_server::command_task::{CommandOutcome, CommandSystem};
+use raktar_server::command_task::{CommandOutcome, CommandSystem, CommandSystemError};
 use raktar_server::environment_parts::read_server_settings;
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::state_home;
@@ -34,6 +34,7 @@ const CARD_PATH: &str = "/v1/environment/card";
 const BASE_SECONDS: i64 = 1_798_761_600;
 const SAVED_NAME: &str = "Work Desk";
 const OTHER_NAME: &str = "Other Desk";
+// Spec 15 B160 and B167: a malformed stored record rejects the file.
 const BAD_RECORD: &str = "SECRET-BAD-DISPLAY-NAME";
 const WARNING_EVENT: &str = "settings_file_rejected";
 const NARROW_SCOPES: &[&str] = &["state-read", "state-operate"];
@@ -364,6 +365,8 @@ async fn a45_save_checks_scope_then_rejection_and_keyboard_saves_still_work() {
     rig.shutdown().await;
 }
 
+// Spec 15 A46 to A48: B160, B166 to B170, B171 to B174.
+// The tests cover stored values, unknown setting events and the last value.
 fn setting_event(event_type: &str, stream_position: u64, payload: MessageValue) -> Event {
     Event {
         event_sequence: 0,
@@ -379,6 +382,14 @@ fn setting_event(event_type: &str, stream_position: u64, payload: MessageValue) 
     }
 }
 
+fn raw_event(event_type: &str, stream_position: u64) -> Event {
+    setting_event(
+        event_type,
+        stream_position,
+        MessageValue::Record(Vec::new()),
+    )
+}
+
 fn display_name_event(name: &str, stream_position: u64) -> Event {
     let payload = MessageValue::Record(vec![(
         DISPLAY_NAME_KEY.to_string(),
@@ -388,11 +399,7 @@ fn display_name_event(name: &str, stream_position: u64) -> Event {
 }
 
 fn unknown_setting_event(event_type: &str, stream_position: u64) -> Event {
-    setting_event(
-        event_type,
-        stream_position,
-        MessageValue::Record(Vec::new()),
-    )
+    raw_event(event_type, stream_position)
 }
 
 fn binding_event(stream_position: u64) -> Event {
@@ -456,7 +463,7 @@ fn seed_settings_file(home: &TempHome, events: &[Event], row_name: &str) {
 }
 
 #[test]
-fn b160_too_long_display_name_event_rejects_file_and_server_starts() {
+fn a46_b160_b166_too_long_display_name_event_rejects_file_and_server_starts() {
     let home = TempHome::new("b160-event-too-long");
     let too_long = "a".repeat(DISPLAY_NAME_LIMIT + 1);
     let events = [display_name_event(&too_long, 1), binding_event(2)];
@@ -484,7 +491,7 @@ fn b160_too_long_display_name_event_rejects_file_and_server_starts() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b160_too_long_display_name_event_shows_problem_and_blocks_save() {
+async fn a46_b160_b166_too_long_display_name_event_shows_problem_and_blocks_save() {
     let home = TempHome::new("b160-event-problem");
     let too_long = "a".repeat(DISPLAY_NAME_LIMIT + 1);
     let events = [display_name_event(&too_long, 1), binding_event(2)];
@@ -514,7 +521,7 @@ async fn b160_too_long_display_name_event_shows_problem_and_blocks_save() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b160_unknown_setting_event_ignored_at_start() {
+async fn a47_b171_b172_b173_unknown_setting_event_ignored_at_start() {
     let home = TempHome::new("b160-unknown-setting");
     let unknown_type = format!("{SETTING_EVENT_PREFIX}future_value");
     let events = [
@@ -537,7 +544,7 @@ async fn b160_unknown_setting_event_ignored_at_start() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b160_unknown_setting_event_stays_in_log_after_save_and_restart() {
+async fn a47_b173_unknown_setting_event_stays_in_log_after_save_and_restart() {
     let home = TempHome::new("b160-unknown-kept");
     let unknown_type = format!("{SETTING_EVENT_PREFIX}future_value");
     let events = [
@@ -583,8 +590,27 @@ async fn b160_unknown_setting_event_stays_in_log_after_save_and_restart() {
     system.shutdown().await;
 }
 
+#[test]
+fn a47_e12_unknown_non_setting_event_fails_start() {
+    let home = TempHome::new("a47-e12-unknown");
+    let events = [raw_event("environment.future_value", 1)];
+    seed_settings_file(&home, &events, SAVED_NAME);
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&home.path)).expect("store");
+    let error = match CommandSystem::start(store, identity) {
+        Ok(_) => panic!("unknown event stops start"),
+        Err(error) => error,
+    };
+    assert_eq!(
+        error,
+        CommandSystemError::Replay(CoreError::UnknownEventType(
+            "environment.future_value".to_string()
+        ))
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b160_later_good_display_name_event_replaces_bad_one() {
+async fn a47_b174_later_good_display_name_event_replaces_bad_one() {
     let home = TempHome::new("b160-replaced");
     let too_long = "a".repeat(DISPLAY_NAME_LIMIT + 1);
     let events = [
@@ -610,7 +636,7 @@ async fn b160_later_good_display_name_event_replaces_bad_one() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b160_display_name_event_at_limit_passes_and_whitespace_only_is_empty() {
+async fn a48_b166_b168_display_name_event_at_limit_passes_and_whitespace_only_is_empty() {
     let at_limit = "a".repeat(DISPLAY_NAME_LIMIT);
     let cases = [
         (format!("  {at_limit}  "), at_limit.clone()),
@@ -637,7 +663,7 @@ async fn b160_display_name_event_at_limit_passes_and_whitespace_only_is_empty() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b160_start_row_check_trims_then_counts() {
+async fn a46_a48_b160_b166_b168_start_row_check_trims_then_counts() {
     let at_limit = "a".repeat(DISPLAY_NAME_LIMIT);
     let cases = [
         (format!("  {at_limit}  "), Some(at_limit.clone())),

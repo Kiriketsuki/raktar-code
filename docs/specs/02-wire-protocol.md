@@ -114,7 +114,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 2: Network mode and calls without a valid session
 
 - B38. In Network mode the server accepts calls from any client that can reach a network address of the environment. Area 01 owns the bind host.
-- B39. Call rights and scope rights do not depend on the caller address.
+- B39. Call rights and scope rights do not depend on the caller address. The tool endpoint has its own rule for the address in `22-tool-gateway-and-secrets.md` B132.
 - B40. Environment card request, Session start, Remote session start, Session renewal and Own session read need no valid session.
 - B41. Every other call without a valid session gets HTTP 401 `unauthenticated`.
 
@@ -363,7 +363,7 @@ Raktar Code names every envelope, stream and error field. Domain areas name comm
 - Environment card request: client to server, HTTP GET `/v1/environment/card`. Reply is status 200 with a reply envelope, early 503 with `Retry-After: 1` or an error envelope.
 - Session start: client to server, HTTP POST `/v1/session/start` with kind `command` and `startup_token`. Reply carries `session_token`, `scopes` and `expires_at`, or an error.
 - Connection pass: client to server, HTTP POST `/v1/session/pass` with `Authorization: Bearer`. Reply carries `pass` and `expires_at`, or an error.
-- Socket open: client to server, WebSocket upgrade `/v1/socket` with the `pass` query parameter. Server binds the socket or returns 401 with an error.
+- Socket open: client to server, WebSocket upgrade `/v1/socket` with the `pass` query parameter. Server binds the socket, or it returns 401 or 409 with an error.
 - Command: client to server, HTTP POST `/v1/commands` with kind `command`, command id in `id` and operation in `name`. Reply carries the same id and name and a `cursor`, or an error.
 - History page: client to server, HTTP GET `/v1/threads/{thread_id}/history` with `cursor`. Reply carries `items`, `next_cursor` and `has_older_items`.
 - Subscribe: client to server, socket kind `subscribe`, subscription id in `id` and `catalog`, `thread`, `access` or `environment` in `name`. Payload has optional `cursor`, `thread_id`, `stream_text` and `wait_for_marker`. Reply is a snapshot, update, marker or error frame.
@@ -464,8 +464,8 @@ Edges:
 - A31. (B168) Send a ping on an open socket. Check the server answers at once with a pong.
 - A32. (B169) Write nothing on an open socket for 20 seconds. Check the server sends a frame on its own. Write a frame before 20 seconds and check the server waits.
 - A33. (B170) Use the wire form in the section. Check ping and pong are RFC 6455 control frames that carry no envelope. Check both count as a frame for B3.
-- A34. (B171, B172, B173, B174, B175, B176, B177, E29): nine subscriptions on one socket, and a client that stops reading. Eight windows hold exactly 8 MiB each. No subscription ends at a sum of exactly 64 MiB. One more item on the ninth subscription ends only this one, with its tag and reason. After the client reads again, the other eight deliver all their items, and the ninth resumes with no gap. Also fill one window alone and check the reason `window-full`.
-- A35. (B178, B179, B180, B181, B182, E30): 32 sockets open, the 33rd gets the reply with no upgrade. A second session can open a socket at that time. After one close, the next open works at once, with the same pass. For a remote session, the same proof token fails on the second try, and a fresh one works.
+- A34. (B171, B172, B173, B174, B175, B176, B177, E29) Open nine subscriptions on one socket with a client that stops reading. Fill eight windows with exactly 8 MiB each. Check that no subscription ends at a sum of exactly 64 MiB. Queue one more item on the ninth subscription. Check that only this subscription ends, with tag `internal-error` and reason `socket-window-full`. Let the client read again. Check that the other eight deliver all their items and that the ninth resumes with no gap. Fill one window alone above its limit and check the reason `window-full`.
+- A35. (B178, B179, B180, B181, B182, E30) Open 32 sockets for one session. Check that the 33rd open gets HTTP 409 `conflict` with reason `too-many-sockets` and no upgrade. Check that the 32 sockets stay open and that a second session can open a socket. Close one socket and open a new one at once with the same pass. For a remote session, send the proof token of the refused open again and check the refusal. Check that a fresh proof token works. Cut the network of a client with no close. Check that its place becomes free when the server notices the end.
 
 ## Open questions
 

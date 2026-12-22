@@ -158,9 +158,10 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B54. Create thread from a tool caller with no permission mode or work style inherits both from the thread of the tool caller.
 - B55. Create thread from a tool caller can name a permission mode or work style wider than the permission limit. The server then refuses the command and creates nothing.
 - B107. The server checks the permission limit of Create thread from a tool caller before the command and again at commit. The second check uses the modes that the thread of the tool caller has at commit. This is a rule of Raktar Code, not baseline behaviour. The baseline checks this limit one time, before the command.
-- B108. The second check of B107 also holds for a mode or a work style that the new thread inherits under B54. It also holds for the commit of a repeat that adds a first message under B93.
+- B108. The second check of B107 also holds for a mode or a work style that the new thread inherits under B54. It also holds for the commit of a repeat that adds a first message under B93. The baseline already makes a second check for such a repeat.
 - B109. A person can make the modes of the thread of the tool caller narrower between the two checks. When the new thread is then above the permission limit, the server refuses the command at commit and creates nothing. The refusal names the modes of the new thread and the permission limit.
 - B110. A refusal under B109 records no rejected command id under `03-durable-state.md` B37, so a later try checks again.
+- B111. The second check of B51 uses the modes that both threads have at commit. The baseline uses the new modes of the target thread, but it keeps the permission limit of the first check. The new permission limit at commit is a rule of Raktar Code, not baseline behaviour.
 
 ### Slice 2: Create thread by a tool caller
 
@@ -349,7 +350,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - E24. Send message from a tool caller has blank text or text over 120,000 characters. It fails validation and changes nothing.
 - E25. Send message from a tool caller uses a steer choice on a thread with no running provider turn. It fails and changes nothing.
 - E26. Send message from a tool caller uses a steer choice on a run that Stop reached. It fails and changes nothing.
-- E27. Send message or Stop thread from a tool caller reaches a target thread with wider modes. The same holds when a person raises target modes before commit. It fails and changes nothing.
+- E27. Send message or Stop thread from a tool caller reaches a target thread with wider modes. The same holds when a person raises target modes before commit. It fails and changes nothing. The same holds when a person makes the modes of the thread of the tool caller narrower before commit.
 - E28. A repeat id is blank or over 256 characters. It fails validation and changes nothing.
 - E29. A repeat id on Send message or Stop thread names a thread other than the target of the stored command id. It fails as a conflict and changes nothing.
 - E30. A repeat of Create thread with the same repeat id names another project. It fails and creates nothing.
@@ -383,7 +384,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A23. (B87, B88, B89, B90, B91, B92, E28, E29) Check optional repeat id, trim, length, key scope, no id, same repeat and conflicting target thread.
 - A24. (B93, B94, B95, B96, B97, B98, E30) Check project conflict, changed fields, checks on repeat, concurrent repeat, failed repeat and restart scope. Check that a repeat that adds a first message starts one run and names it in the reply.
 - A25. (B99, B100) Check committed command stays after caller run ends, caller thread stop, retire or delete, and credential end during call.
-- A26. (B107, B108, B109, B110, E32): with a named mode, with an inherited mode and with a repeat that adds a first message. Check that a try after the refusal works with the new limit.
+- A26. (B107, B108, B109, B110, B111, E32) Make the modes of the thread of the tool caller narrower between the two checks. Do this for a named mode, for an inherited mode and for a repeat that adds a first message. Check that the server creates nothing and starts no run. Check that the refusal names the modes of the new thread and the permission limit. Check that a later try works with the new limit. Do the same for Send message and Stop thread.
 
 ## Open questions
 

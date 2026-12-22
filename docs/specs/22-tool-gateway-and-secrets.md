@@ -138,7 +138,7 @@ It adds these local terms:
 - B43. `begin_thread` with a work style wider than the permission limit fails with label `work-style-above-limit` and creates nothing.
 - B44. `write_to_thread` and `halt_thread` act on a target thread only when its permission mode and work style are equal to or narrower than the permission limit.
 - B45. `write_to_thread` or `halt_thread` to a wider target fails with label `permission-above-limit` or `work-style-above-limit`. The server creates no approval request.
-- B46. The server checks the limit of `write_to_thread` and `halt_thread` before the command and again at commit under the thread lock. A person may raise target modes between the checks. The server then refuses at commit with the label of B45 and changes nothing.
+- B46. The server checks the limit of `write_to_thread` and `halt_thread` before the command and again at commit under the thread lock. A person may raise target modes between the checks. The server then refuses at commit with the label of B45 and changes nothing. The second check also uses the permission limit at commit, as `04-orchestration-core.md` B111 says.
 - B47. The refusal message names the target thread, its modes and the permission limit of the tool caller. A refusal at commit names the new modes of the target thread. The message states that they are above the permission limit of the tool caller. A `begin_thread` refusal names the mode or the work style of the new thread and the permission limit.
 - B48. A refusal under B42, B43, B45, B46 or B140 stores no rejected command id. A later try checks the limit again.
 - B49. `show_projects`, `show_project`, `show_models`, `show_threads`, `show_thread` and `wait_on_thread` do not check the permission limit. They reach threads of another project and threads with wider modes.
@@ -656,8 +656,8 @@ Internal exchanges:
 - A21. (B116, B117, B118, B119, B120, B121, B122, B123, B124, E13) Check failure forms, schema errors, unknown tool, labels, messages and unexpected endpoint fault.
 - A22. (B125, B126, B127, E14, E49, E50) Check history concurrency, reply bytes, wait limits, repeat id, queued history calls and closed tools.
 - A23. (B128, B129, B130, B131) Check credential warning, trace span, stop failure warning and no secret in logs.
-- A24. (B132, B133, B134, B135, B136, B137, B138, E7, E51, E52): in both modes, try a loopback address and a network address of the server machine. Also try another machine, each with a good credential and with none. Send each header from a loopback address. Check the reply, the log warning, that no tool runs and that the idle time of the credential does not start again.
-- A25. (B139, B140, E53).
+- A24. (B132, B133, B134, B135, B136, B137, B138, E7, E51, E52) In Network mode, call the endpoint from a loopback address. Also call it from a network address of the server machine and from another machine. Use a good credential and no credential each time. Send a `Forwarded` and an `X-Forwarded-For` header from a loopback address with a good credential. Check the reply, the log warning and that no tool runs. Check that a refused request does not start the idle time of the credential again. Send a request through a plain port forward on the server machine and check that the endpoint accepts it. Run an agent in both modes and check that its tools work.
+- A25. (B139, B140, E53) Make the modes of the thread of the tool caller narrower between the two checks of `begin_thread`. Check the labels `permission-above-limit` and `work-style-above-limit`, also for an inherited mode. Check that no thread exists after the refusal and that a later try works with the new limit.
 
 ## Open questions
 

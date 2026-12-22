@@ -269,7 +269,7 @@ Saved local interface state:
 ### Slice 2: Limits of the wire protocol
 
 - B149. A socket open that the server refuses with `too-many-sockets` is a temporary failure. The connection enters the Reconnecting state with the reason connection limit and follows B3 to B6. This is a rule of Raktar Code, because the limit is a rule of Raktar Code too.
-- B150. A subscription that ends with `window-full` or `socket-window-full` keeps its rows or messages on screen. The app subscribes again with the waits of E8 and E9. The connection stays Connected.
+- B150. When a subscription ends with `window-full` or `socket-window-full`, its rows or messages stay on screen. The app subscribes again with the waits of E8 and E9. The connection stays Connected.
 
 ## States and transitions
 
@@ -541,7 +541,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A43. (B145) Run another command with no limit while connected. Check it ends only at an answer, B3 close or drop. Check the build choice note.
 - A44. (B146) Slow local setup past 15 seconds and slow the first snapshot past 75 seconds. Check each limit ends the attempt.
 - A45. (B147) Open a socket and hold the first environment profile snapshot. Check the connection shows Connecting on the first attempt or Reconnecting after a failure. Deliver the snapshot with the right identity and check Connected.
-- A46. (B149, B150, E48): refuse a socket open with this reason, and check the state, the reason and the waits. End one subscription with each of the two reasons, and check the kept rows, the new subscribe and the state Connected.
+- A46. (B149, B150, E48) Refuse a socket open with `too-many-sockets`. Check the state Reconnecting, the reason connection limit and the waits of B3 to B6. End one subscription with `window-full` and another one with `socket-window-full`. Check that the rows and messages stay and that the app subscribes again. Check that the connection stays Connected.
 
 ## Open questions
 

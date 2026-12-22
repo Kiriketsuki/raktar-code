@@ -7,11 +7,10 @@ use raktar_wire::{
 };
 
 use super::super::frames::{self, CATALOG_STREAM};
-use super::super::window::{OutputWindow, WindowPush};
 use super::live::internal_error;
 use super::{
-    CatalogSubscription, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ, ERROR_UPDATE_ENCODE,
-    REPLAY_COUNT_EXTRA, StreamState, queue_error,
+    CatalogSubscription, ERROR_STORE_READ, ERROR_UPDATE_ENCODE, REPLAY_COUNT_EXTRA, StreamState,
+    queue_error,
 };
 use crate::command_task::{CommandHandle, ENVIRONMENT_STREAM_PREFIX};
 use crate::logging::COMPONENT;
@@ -76,11 +75,10 @@ fn open_catalog_with_snapshot(
     } else {
         None
     };
-    let mut subscription = CatalogSubscription::new(id.clone(), cursor, wait_for_marker);
-    for frame in std::iter::once(frame).chain(marker) {
-        if push_frame(&mut subscription.window, frame).is_err() {
-            return fail_subscribe(state, &id, ERROR_OUTPUT_WINDOW_FULL);
-        }
+    let mut subscription = CatalogSubscription::new(id.clone(), cursor);
+    subscription.first.push(frame);
+    if let Some(marker) = marker {
+        subscription.first.push(marker);
     }
     state.subscriptions.push(subscription);
     (state, true)
@@ -95,29 +93,18 @@ fn send_replay_and_register(
     let end_cursor = replay.cursor;
     let marker_cursor =
         frames::marker_cursor(CATALOG_STREAM, !replay.frames.is_empty(), end_cursor);
-    let mut subscription = CatalogSubscription::new(id.clone(), end_cursor, wait_for_marker);
+    let mut subscription = CatalogSubscription::new(id.clone(), end_cursor);
     for frame in replay.frames {
-        if push_frame(&mut subscription.window, frame).is_err() {
-            return fail_subscribe(state, &id, ERROR_OUTPUT_WINDOW_FULL);
-        }
+        subscription.first.push(frame);
     }
     if wait_for_marker {
         let Some(frame) = catalog_marker_frame(&id, marker_cursor) else {
             return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE);
         };
-        if push_frame(&mut subscription.window, frame).is_err() {
-            return fail_subscribe(state, &id, ERROR_OUTPUT_WINDOW_FULL);
-        }
+        subscription.first.push(frame);
     }
     state.subscriptions.push(subscription);
     (state, true)
-}
-
-fn push_frame(window: &mut OutputWindow, frame: Envelope) -> Result<(), ()> {
-    match window.push(frame) {
-        WindowPush::Queued | WindowPush::StaleRow => Ok(()),
-        WindowPush::Overflow => Err(()),
-    }
 }
 
 pub(super) fn catalog_snapshot_frame(id: &str, cursor: u64) -> Option<Envelope> {
@@ -279,7 +266,7 @@ mod tests {
     use raktar_wire::{CATALOG_REPLAY_MAX_EVENTS, EnvelopeKind};
 
     #[test]
-    fn a23_b7_catalog_replay_marker_overflow_fails_the_subscription() {
+    fn a36_b183_b184_catalog_replay_at_bound_with_marker_fits() {
         let limit = u64::try_from(CATALOG_REPLAY_MAX_EVENTS).expect("limit");
         let mut frames = Vec::new();
         for cursor in 1..=limit {
@@ -292,11 +279,18 @@ mod tests {
         let (mut state, alive) =
             send_replay_and_register(StreamState::new(), "sub".to_string(), replay, true);
         assert!(alive);
-        let frame = state.next_frame().expect("error frame");
-        assert_eq!(frame.kind, EnvelopeKind::Error);
-        assert_eq!(frame.id.as_deref(), Some("sub"));
-        assert_eq!(frame.name, "catalog");
-        assert_eq!(frame.payload["tag"], "internal-error");
-        assert_eq!(frame.payload["retryable"], true);
+        let drained: Vec<_> = std::iter::from_fn(|| state.next_frame()).collect();
+        let updates = CATALOG_REPLAY_MAX_EVENTS;
+        assert_eq!(drained.len(), updates + 1);
+        assert!(
+            drained[..updates]
+                .iter()
+                .all(|frame| frame.kind == EnvelopeKind::Update)
+        );
+        assert_eq!(drained[updates - 1].payload["cursor"], limit);
+        let marker = &drained[updates];
+        assert_eq!(marker.kind, EnvelopeKind::Marker);
+        assert_eq!(marker.id.as_deref(), Some("sub"));
+        assert_eq!(marker.payload["cursor"], limit);
     }
 }

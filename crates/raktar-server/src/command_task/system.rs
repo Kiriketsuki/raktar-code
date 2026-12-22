@@ -307,6 +307,11 @@ impl CommandHandle {
         self.live.subscribe()
     }
 
+    /// Publish one live event for the socket lag tests.
+    pub fn broadcast_live_for_test(&self, live: LiveEvent) -> bool {
+        self.live.send(live).is_ok()
+    }
+
     pub async fn latest_sequence(&self) -> Result<i64, crate::store_task::StoreTaskError> {
         self.store.latest_sequence().await
     }

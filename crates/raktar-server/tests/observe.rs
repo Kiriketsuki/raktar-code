@@ -1,13 +1,15 @@
 mod common;
 
 use std::fs;
-use std::io::Cursor;
+use std::path::Path;
 
 use common::{
     QUIET_WAIT, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, parse_logs,
     spawn_server, spawn_with_secret, state_home_contains, unique_secret,
 };
-use raktar_launch::{ServerReport, read_server_report};
+use raktar_launch::{
+    MIGRATION_FINISH_STATE, MIGRATION_START_STATE, MIGRATION_STEP_STATE, ServerReport,
+};
 use raktar_messages::{VALUE_VERSION, Value, write};
 use raktar_server::profile::build_environment_profile;
 use raktar_server::state_home;
@@ -79,28 +81,15 @@ fn a14_readiness_report_is_one_line_on_stdout() {
     let home = TempHome::new("a14");
     let port = free_loopback_port("127.0.0.1");
     let mut process = spawn_with_secret(&home.path, "127.0.0.1", port);
-    let mut saw_progress = false;
-    loop {
-        let line = process
-            .wait_for_stdout_line(WAIT_TIMEOUT)
-            .expect("stdout report");
-        match read_server_report(Cursor::new(line.as_bytes())).expect("parse report") {
-            Some(ServerReport::MigrationProgress(report)) => {
-                assert_eq!(report.protocol_version, 1);
-                saw_progress = true;
-            }
-            Some(ServerReport::Readiness(report)) => {
-                assert_eq!(report.protocol_version, 1);
-                assert_eq!(report.state, "ready");
-                break;
-            }
-            None => panic!("stdout ended before readiness"),
-        }
-    }
-    assert!(
-        saw_progress,
-        "fresh state home must report migration progress"
+    let (reports, readiness) = process.wait_for_reports_until_readiness(WAIT_TIMEOUT);
+    common::assert_ready_line(&readiness);
+    assert_eq!(
+        reports.len(),
+        2,
+        "fresh state home must send start and finish only"
     );
+    assert_migration_start(&reports[0]);
+    assert_migration_finish(&reports[1]);
     assert!(process.is_running());
     let extra = process.wait_for_stdout_line(QUIET_WAIT);
     assert!(extra.is_err(), "unexpected extra stdout line: {extra:?}");
@@ -111,6 +100,83 @@ fn a14_readiness_report_is_one_line_on_stdout() {
         output.stdout
     );
     assert!(output.exit_code.is_some());
+}
+
+#[test]
+fn a21_pending_migrations_send_start_step_and_finish_reports() {
+    let home = TempHome::new("a21-pending");
+    let db_path = state_home::database_path(&home.path);
+    assert_eq!(
+        Store::open(&db_path)
+            .expect("create schema")
+            .schema_version(),
+        3
+    );
+    rollback_database_to_schema_one(&db_path);
+    let port = free_loopback_port("127.0.0.1");
+    let process = spawn_with_secret(&home.path, "127.0.0.1", port);
+    let (reports, readiness) = process.wait_for_reports_until_readiness(WAIT_TIMEOUT);
+    common::assert_ready_line(&readiness);
+    assert_eq!(reports.len(), 4, "unexpected reports: {reports:?}");
+    assert_migration_start(&reports[0]);
+    assert_migration_step(&reports[1], 1, 2, false);
+    assert_migration_step(&reports[2], 2, 2, false);
+    assert_migration_finish(&reports[3]);
+    let extra = process.wait_for_stdout_line(QUIET_WAIT);
+    assert!(extra.is_err(), "unexpected extra stdout line: {extra:?}");
+    let output = process.finish();
+    assert!(
+        output.stdout.is_empty(),
+        "extra stdout: {:?}",
+        output.stdout
+    );
+}
+
+fn assert_migration_start(report: &ServerReport) {
+    match report {
+        ServerReport::MigrationStart(report) => {
+            assert_eq!(report.protocol_version, 1);
+            assert_eq!(report.state, MIGRATION_START_STATE);
+        }
+        other => panic!("expected migration start report, got {other:?}"),
+    }
+}
+
+fn assert_migration_step(
+    report: &ServerReport,
+    step_number: u32,
+    step_count: u32,
+    long_step: bool,
+) {
+    match report {
+        ServerReport::MigrationStep(report) => {
+            assert_eq!(report.protocol_version, 1);
+            assert_eq!(report.state, MIGRATION_STEP_STATE);
+            assert_eq!(report.step_number, step_number);
+            assert_eq!(report.step_count, step_count);
+            assert_eq!(report.long_step, long_step);
+        }
+        other => panic!("expected migration step report, got {other:?}"),
+    }
+}
+
+fn assert_migration_finish(report: &ServerReport) {
+    match report {
+        ServerReport::MigrationFinish(report) => {
+            assert_eq!(report.protocol_version, 1);
+            assert_eq!(report.state, MIGRATION_FINISH_STATE);
+        }
+        other => panic!("expected migration finish report, got {other:?}"),
+    }
+}
+
+fn rollback_database_to_schema_one(db_path: &Path) {
+    let connection = rusqlite::Connection::open(db_path).expect("raw open");
+    connection
+        .execute_batch(
+            "DROP INDEX events_stream_seq; DROP INDEX events_type_seq; DROP INDEX events_command_id_seq; DROP INDEX command_records_target; DROP TABLE follow_up_actions; DELETE FROM schema_migrations WHERE version >= 2;",
+        )
+        .expect("roll back to schema one");
 }
 
 #[test]

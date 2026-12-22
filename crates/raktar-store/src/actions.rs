@@ -1,5 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
+use crate::Store;
 use crate::error::{ErrorKind, StoreError};
 
 const ACTION_COLUMNS: &str = "action_id, command_id, thread_id, kind, request_body, status, attempt_count, available_at, owner, created_at, updated_at, completed_at, last_error";
@@ -181,6 +182,28 @@ pub(crate) fn update_action(
         ));
     }
     Ok(())
+}
+
+impl Store {
+    /// Read one stored follow-up action.
+    pub fn action(&self, action_id: &str) -> Result<Option<ActionRecord>, StoreError> {
+        load_action(&self.connection, action_id)
+    }
+
+    /// Read all stored follow-up actions in creation order.
+    pub fn actions(&self) -> Result<Vec<ActionRecord>, StoreError> {
+        load_actions(&self.connection, None)
+    }
+
+    /// Read stored follow-up actions of one thread in creation order.
+    pub fn actions_for_thread(&self, thread_id: &str) -> Result<Vec<ActionRecord>, StoreError> {
+        load_actions(&self.connection, Some(thread_id))
+    }
+
+    /// Write all mutable fields of one follow-up action row.
+    pub fn save_action(&mut self, action: &ActionRecord) -> Result<(), StoreError> {
+        update_action(&self.connection, action)
+    }
 }
 
 fn map_action_row(row: &Row<'_>) -> rusqlite::Result<RawActionRecord> {

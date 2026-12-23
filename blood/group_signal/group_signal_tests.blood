@@ -71,7 +71,9 @@ priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.P
         continue(turn + 1)
     }
     assert leader > 1
-    assert waited && sent && gone
+    assert waited
+    assert sent
+    assert gone
     if ignores { assert alive } else { assert late }
 }
 priv fn check_guard(way: Way) -> () needs { std.sys.ProcSys, GroupKill } {

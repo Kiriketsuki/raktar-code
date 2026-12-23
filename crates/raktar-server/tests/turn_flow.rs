@@ -2,6 +2,8 @@ mod common;
 mod provider_worker_support;
 mod turn_support;
 
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use provider_worker_support::{
@@ -18,6 +20,10 @@ const TEXT_FIELD: &str = "text";
 const MAKER_FIELD: &str = "maker";
 const ROLE_FIELD: &str = "role";
 const CREATED_AT_FIELD: &str = "created_at";
+const PID_FILE_NAME: &str = "agent.pid";
+const PID_FILE_WAIT: Duration = Duration::from_secs(5);
+const PROCESS_EXIT_WAIT: Duration = Duration::from_secs(5);
+const PROCESS_POLL: Duration = Duration::from_millis(20);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a4_b14_turn_streams_activity_and_ends_without_approval() {
@@ -239,6 +245,8 @@ async fn b26_b127_stop_while_agent_hangs_in_start_ends_the_run_at_once() {
     let rig = start_rig("turn-stop-start", config).await;
     let binary = fake_agent_path();
     let request_log = turn_support::request_log(&rig, "requests-stop.txt");
+    let pid_file = rig.home.path.join(PID_FILE_NAME);
+    let pid_file_text = pid_file.to_string_lossy().into_owned();
     save_agent(
         &rig,
         "cmd-agent",
@@ -249,6 +257,8 @@ async fn b26_b127_stop_while_agent_hangs_in_start_ends_the_run_at_once() {
                 "end-turn",
                 "--slow-handshake-ms",
                 "5000",
+                "--pid-file",
+                &pid_file_text,
                 "--request-log",
                 &request_log,
             ]),
@@ -268,6 +278,7 @@ async fn b26_b127_stop_while_agent_hangs_in_start_ends_the_run_at_once() {
     .await;
     let log_path = std::path::PathBuf::from(&request_log);
     wait_log_line(&log_path, "initialize").await;
+    let agent_pid = wait_pid_file(&pid_file).await;
     let started = Instant::now();
     let reply = turn_support::stop_thread(&handle, "cmd-stop-1", "thread-1").await;
     assert!(matches!(reply, RunReply::ThreadStopped { run_id: Some(_) }));
@@ -297,6 +308,7 @@ async fn b26_b127_stop_while_agent_hangs_in_start_ends_the_run_at_once() {
     assert_eq!(action.kind, START_TURN_ACTION_KIND);
     assert_eq!(action.attempt_count, 1);
     assert!(!turn_support::has_log_line(&request_log, "session/prompt"));
+    wait_process_ended(agent_pid).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     let projection = turn_support::projection_of(&rig, "thread-1")
         .await
@@ -311,4 +323,55 @@ async fn b26_b127_stop_while_agent_hangs_in_start_ends_the_run_at_once() {
         THREAD_STATUS_INTERRUPTED
     );
     stop_rig(rig).await;
+}
+
+async fn wait_pid_file(path: &Path) -> u32 {
+    let deadline = Instant::now() + PID_FILE_WAIT;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the agent pid file"
+        );
+        tokio::time::sleep(PROCESS_POLL).await;
+    }
+}
+
+async fn wait_process_ended(pid: u32) {
+    let deadline = Instant::now() + PROCESS_EXIT_WAIT;
+    loop {
+        if !process_alive(pid) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the agent process stayed alive after the stop"
+        );
+        tokio::time::sleep(PROCESS_POLL).await;
+    }
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    let filter = format!("PID eq {pid}");
+    let output = Command::new("tasklist.exe")
+        .args(["/FI", &filter, "/NH", "/FO", "CSV"])
+        .output()
+        .expect("tasklist runs");
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.contains(&format!("\"{pid}\""))
+}
+
+#[cfg(not(windows))]
+fn process_alive(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }

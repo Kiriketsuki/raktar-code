@@ -38,6 +38,7 @@ Outside this area:
 - Thread update channel, snapshots, updates, text chunks and history page: `02-wire-protocol.md`. Cursor handling, reconnect and thread view cache: `14-interface-state-and-sync.md`.
 - Top bar frame, route and window title: `08-desktop-shell-and-frame.md`. Project icon and title: `07-projects-workspaces.md`.
 - Composer and send: `10-thread-creation-and-composer.md`. Durable item records: `03-durable-state.md`. Thread list rows: `09-sidebar-and-threads.md`.
+- Place, time and close of a notice: `08-desktop-shell-and-frame.md` B49 and B50.
 - No outside protocol runs here. Areas 05 and 06 drive the Agent Client Protocol. Docs: https://agentclientprotocol.com/
 
 ## Actors

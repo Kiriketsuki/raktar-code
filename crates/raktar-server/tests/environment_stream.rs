@@ -290,11 +290,13 @@ async fn a27_b162_b163_local_agent_settings_update_redacts_secrets() {
                 name: "PLAIN".to_string(),
                 value: "visible".to_string(),
                 sensitive: false,
+                redacted: false,
             },
             LocalAgentEnvironmentVariable {
                 name: "SECRET".to_string(),
                 value: "hidden".to_string(),
                 sensitive: true,
+                redacted: false,
             },
         ],
     };
@@ -315,8 +317,8 @@ async fn a27_b162_b163_local_agent_settings_update_redacts_secrets() {
             "executable": "agent",
             "arguments": ["--models", "a=Alpha"],
             "environment_variables": [
-                {"name": "PLAIN", "value": "visible"},
-                {"name": "SECRET"}
+                {"name": "PLAIN", "value": "visible", "sensitive": false, "redacted": false},
+                {"name": "SECRET", "sensitive": true, "redacted": true}
             ]
         }])
     );

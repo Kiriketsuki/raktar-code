@@ -3,10 +3,12 @@ mod live;
 mod project_create;
 mod provider;
 mod reset;
+mod sensitive_edits;
 mod system;
 mod task_loop;
 mod thread_commands;
 mod types;
+mod value_lifecycle;
 
 pub use system::{CommandHandle, CommandSystem};
 pub use types::{
@@ -21,6 +23,8 @@ pub const LIVE_SUBSCRIBER_CAPACITY: usize = 256;
 const ENVIRONMENT_TARGET_KIND: raktar_store::TargetKind = raktar_store::TargetKind::Project;
 pub(crate) const ENVIRONMENT_STREAM_PREFIX: &str = "environment:";
 pub(crate) const PROJECT_STREAM_PREFIX: &str = "project:";
+pub(crate) const LOCAL_AGENT_SETTINGS_COMMAND_NAME: &str = raktar_wire::LOCAL_AGENT_SETTINGS_UPDATE;
+pub(crate) const LOCAL_AGENT_SETTINGS_REPLY_TAG: &str = "local_agent_settings_saved";
 const DISPLAY_NAME_FIELD: &str = "display_name";
 const SERVER_SETTINGS_SAVED_REPLY_TAG: &str = "server_settings_saved";
 const SETTINGS_FILE_NOT_REJECTED_TAG: &str = raktar_wire::SETTINGS_FILE_NOT_REJECTED;

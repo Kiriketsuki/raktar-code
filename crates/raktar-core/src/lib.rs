@@ -42,8 +42,8 @@ pub use action_queue::{
 pub use local_agent_settings::{
     ENVIRONMENT_NAME_MAX_CHARS, LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT,
     LOCAL_PROVIDER_ID, LocalAgentSettingsDecision, PROVIDER_ID_MAX_CHARS, SaveLocalAgentSettings,
-    decode_local_agent_settings, is_valid_environment_name, is_valid_provider_id,
-    normalize_environment_name, normalize_local_agent_settings,
+    ValueRecordChange, decode_local_agent_settings, is_valid_environment_name,
+    is_valid_provider_id, normalize_environment_name, normalize_local_agent_settings,
 };
 pub use model_list::{
     AgentModel, AgentModelOptions, AgentModels, DEFAULT_MODEL_ID, MODEL_ID_MAX_CHARS,

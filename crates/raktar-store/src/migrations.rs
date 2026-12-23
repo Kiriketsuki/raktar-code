@@ -26,6 +26,7 @@ pub(crate) struct Migration {
 const INITIAL_SCHEMA_VERSION: i64 = 1;
 const INDEXES_SCHEMA_VERSION: i64 = 2;
 const ACTIONS_SCHEMA_VERSION: i64 = 3;
+const DATA_MIGRATIONS_SCHEMA_VERSION: i64 = 4;
 const NO_MIGRATION_VERSION: i64 = 0;
 
 const INITIAL_SCHEMA: &str = "\
@@ -49,6 +50,10 @@ CREATE INDEX follow_up_actions_thread ON follow_up_actions (thread_id, status);
 CREATE INDEX follow_up_actions_status ON follow_up_actions (status, available_at);
 ";
 
+const DATA_MIGRATIONS_SCHEMA: &str = "\
+CREATE TABLE data_migrations (name TEXT PRIMARY KEY);
+";
+
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: INITIAL_SCHEMA_VERSION,
@@ -66,6 +71,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: ACTIONS_SCHEMA_VERSION,
         name: "follow-up actions",
         sql: ACTIONS_SCHEMA,
+        long_step: false,
+    },
+    Migration {
+        version: DATA_MIGRATIONS_SCHEMA_VERSION,
+        name: "data migrations",
+        sql: DATA_MIGRATIONS_SCHEMA,
         long_step: false,
     },
 ];

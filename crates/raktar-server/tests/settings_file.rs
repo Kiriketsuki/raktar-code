@@ -14,10 +14,12 @@ use common::{
 use raktar_core::binding_rules::{BindingRule, SaveBindingRule};
 use raktar_core::{
     Command, CoreError, DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT,
-    DecisionState, ENVIRONMENT_SETTING_KIND, SETTING_EVENT_PREFIX, decide,
+    DecisionState, ENVIRONMENT_SETTING_KIND, LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE,
+    PROVIDER_RECORD_SAVED_EVENT, SETTING_EVENT_PREFIX, decide,
 };
 use raktar_messages::{
-    Event, VALUE_VERSION, Value as MessageValue, to_text, write as write_message,
+    Event, FromValue, ProviderRecordChanged, ProviderStatus, SignInStatus, VALUE_VERSION,
+    Value as MessageValue, to_text, write as write_message,
 };
 use raktar_server::command_task::{CommandOutcome, CommandSystem, CommandSystemError};
 use raktar_server::environment_parts::read_server_settings;
@@ -221,8 +223,8 @@ fn a45_rejected_save_returns_conflict_and_keeps_row() {
     let home = TempHome::new("a45-conflict");
     seed_saved_name(&home);
     write_display_name_row(&home, BAD_RECORD);
-    let before = Store::open(state_home::database_path(&home.path))
-        .expect("open store")
+    let store = Store::open(state_home::database_path(&home.path)).expect("open store");
+    let before = store
         .read_events(&EventFilter::default())
         .expect("events")
         .len();
@@ -243,7 +245,23 @@ fn a45_rejected_save_returns_conflict_and_keeps_row() {
     let _ = process.finish();
     let store = Store::open(state_home::database_path(&home.path)).expect("open store");
     let events = store.read_events(&EventFilter::default()).expect("events");
-    assert_eq!(events.len(), before);
+    assert_eq!(events.len(), before + 1);
+    let record_event = events.last().expect("provider record event");
+    assert_eq!(record_event.event_type, PROVIDER_RECORD_SAVED_EVENT);
+    let decoded =
+        raktar_messages::from_text::<Event>(&record_event.payload).expect("decode record event");
+    let changed =
+        ProviderRecordChanged::from_value(decoded.payload).expect("provider record payload");
+    assert_eq!(changed.provider_id, LOCAL_PROVIDER_ID);
+    assert_eq!(changed.record.status, ProviderStatus::Warning);
+    assert!(!changed.record.found);
+    assert_eq!(
+        changed.record.message.as_deref(),
+        Some(PROVIDER_NOT_CONFIGURED_MESSAGE)
+    );
+    assert_eq!(changed.record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(changed.record.models.len(), 1);
+    assert_eq!(changed.record.models[0].id, "default");
 }
 
 #[test]

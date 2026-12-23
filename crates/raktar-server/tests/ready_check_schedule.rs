@@ -5,8 +5,9 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use raktar_core::{
-    LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE,
-    PROVIDER_RECORD_KIND, PROVIDER_RECORD_SAVED_EVENT, decode_stored_provider_record,
+    DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID,
+    PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_RECORD_KIND, PROVIDER_RECORD_SAVED_EVENT,
+    decode_stored_provider_record,
 };
 use raktar_messages::{LocalAgentEnvironmentVariable, ProviderStatus, SignInStatus, to_text};
 use raktar_server::command_task::CommandSystem;
@@ -261,5 +262,115 @@ async fn a13_e10_ready_check_needs_no_network() {
     assert_eq!(record.message, None);
     let serialized = format!("{record:?}");
     assert!(!serialized.contains("127.0.0.1:1"));
+    stop_rig(rig).await;
+}
+
+fn seed_bad_display_name(home: &common::TempHome) {
+    drop(Store::open(state_home::database_path(&home.path)).expect("schema"));
+    let connection =
+        rusqlite::Connection::open(state_home::database_path(&home.path)).expect("raw db");
+    connection
+        .execute(
+            UPSERT_SETTING_ROW,
+            rusqlite::params![ENVIRONMENT_SETTING_KIND, DISPLAY_NAME_KEY, "rkm1 1 broken"],
+        )
+        .expect("seed bad display name");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b7_rejected_settings_file_publishes_warning_provider_record() {
+    let clock = AdvanceClock::new();
+    let config = base_config(clock.clone());
+    let home = common::TempHome::new("ready-b7-rejected");
+    seed_bad_display_name(&home);
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&home.path)).expect("store");
+    let mut system = CommandSystem::start_with_follow_up(store, identity, follow_up(clock.clone()))
+        .expect("system");
+    let state = system.handle().decision_state().await.expect("state");
+    assert!(state.settings_file_rejected());
+    let mut live = system.handle().subscribe();
+    let handle = system.start_ready_check(config);
+    let rig = ReadyRig {
+        home,
+        system,
+        clock,
+        handle,
+    };
+    let record = wait_for_record(&rig, |record| {
+        record.status == ProviderStatus::Warning
+            && !record.found
+            && record.message.as_deref() == Some(PROVIDER_NOT_CONFIGURED_MESSAGE)
+    })
+    .await;
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    assert_eq!(record.models.len(), 1);
+    assert_eq!(record.models[0].id, "default");
+    let mut seen = false;
+    for _ in 0..200 {
+        match live.try_recv() {
+            Ok(event) if event.event.event_type == PROVIDER_RECORD_SAVED_EVENT => {
+                seen = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {
+                tokio::time::sleep(POLL).await;
+            }
+            Err(error) => panic!("live event wait failed: {error:?}"),
+        }
+    }
+    assert!(seen, "provider record update was not published");
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a19_e8_unreadable_saved_provider_record_starts_checking_and_keeps_settings_file() {
+    let clock = AdvanceClock::new();
+    let config = base_config(clock.clone());
+    let home = common::TempHome::new("ready-a19-unreadable");
+    drop(Store::open(state_home::database_path(&home.path)).expect("schema"));
+    let binary = fake_agent_path();
+    let settings = agent_settings(
+        &binary,
+        &["--models", "a=Alpha,b=Beta", "--slow-handshake-ms", "600"],
+    );
+    let settings_text = to_text(&settings).expect("encode local agent settings");
+    {
+        let connection =
+            rusqlite::Connection::open(state_home::database_path(&home.path)).expect("raw db");
+        connection
+            .execute(
+                UPSERT_SETTING_ROW,
+                rusqlite::params![LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, settings_text],
+            )
+            .expect("seed local agent settings");
+        connection
+            .execute(
+                UPSERT_SETTING_ROW,
+                rusqlite::params![PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID, "rkm1 1 broken"],
+            )
+            .expect("seed unreadable provider record");
+    }
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&home.path)).expect("store");
+    let mut system = CommandSystem::start_with_follow_up(store, identity, follow_up(clock.clone()))
+        .expect("system");
+    let state = system.handle().decision_state().await.expect("state");
+    assert!(!state.settings_file_rejected());
+    let handle = system.start_ready_check(config);
+    let rig = ReadyRig {
+        home,
+        system,
+        clock,
+        handle,
+    };
+    let checking = wait_for_record(&rig, |record| {
+        record.status == ProviderStatus::Warning && !record.found && record.message.is_none()
+    })
+    .await;
+    assert_eq!(checking.sign_in_status, SignInStatus::Unknown);
+    let ready = wait_ready(&rig).await;
+    assert_eq!(ready.models.len(), 2);
     stop_rig(rig).await;
 }

@@ -12,6 +12,7 @@ use agent_client_protocol::v1::schema::{
 };
 use futures::channel::{mpsc, oneshot};
 
+use crate::ModelList;
 use crate::approval::{
     ApprovalDecision, ApprovalRequest, kind_for_tool, prompt_for_update, response_for,
 };
@@ -40,8 +41,8 @@ struct SharedInner {
     setup: SessionSetupData,
     load_mode_update: Option<String>,
     load_config_options: Option<Vec<SessionConfigOption>>,
-    config_generation: u64,
-    config_waiters: Vec<oneshot::Sender<()>>,
+    config_update_received: bool,
+    model_waiters: Vec<oneshot::Sender<ModelList>>,
     active_turn: Option<ActiveTurnShared>,
     next_request: u64,
 }
@@ -60,6 +61,8 @@ impl SharedState {
         inner.setup = SessionSetupData::default();
         inner.load_mode_update = None;
         inner.load_config_options = None;
+        inner.config_update_received = false;
+        inner.model_waiters.clear();
     }
 
     pub(crate) fn begin_loading(&self, session_id: String) {
@@ -69,6 +72,8 @@ impl SharedState {
         inner.setup = SessionSetupData::default();
         inner.load_mode_update = None;
         inner.load_config_options = None;
+        inner.config_update_received = false;
+        inner.model_waiters.clear();
     }
 
     pub(crate) fn end_loading(&self) {
@@ -81,6 +86,8 @@ impl SharedState {
         inner.setup = SessionSetupData::default();
         inner.load_mode_update = None;
         inner.load_config_options = None;
+        inner.config_update_received = false;
+        inner.model_waiters.clear();
     }
 
     pub(crate) fn set_session_id(&self, session_id: String) {
@@ -91,21 +98,15 @@ impl SharedState {
         self.lock().setup.clone()
     }
 
-    pub(crate) fn config_generation(&self) -> u64 {
-        self.lock().config_generation
-    }
-
-    pub(crate) fn subscribe_config_updates(
-        &self,
-    ) -> (u64, crate::ModelList, oneshot::Receiver<()>) {
+    /// Subscribe for the next config option update with more than one model.
+    pub(crate) fn subscribe_model_updates(&self) -> Option<oneshot::Receiver<ModelList>> {
         let mut inner = self.lock();
+        if inner.setup.models.models.len() > 1 {
+            return None;
+        }
         let (sender, receiver) = oneshot::channel();
-        inner.config_waiters.push(sender);
-        (
-            inner.config_generation,
-            inner.setup.models.clone(),
-            receiver,
-        )
+        inner.model_waiters.push(sender);
+        Some(receiver)
     }
 
     pub(crate) fn set_current_mode(&self, mode_id: &str) {
@@ -121,7 +122,9 @@ impl SharedState {
         if let Some(modes) = modes {
             inner.setup.modes = crate::session::read_modes(Some(modes));
         }
-        if let Some(options) = config_options {
+        if let Some(options) = config_options
+            && !inner.config_update_received
+        {
             apply_config_options(&mut inner, options);
         }
     }
@@ -136,7 +139,7 @@ impl SharedState {
             inner.setup.modes = crate::session::read_modes(Some(modes));
         }
         if let Some(options) = inner.load_config_options.take() {
-            inner.setup.update_config_options(&options);
+            apply_config_options(&mut inner, &options);
         } else if let Some(options) = config_options {
             apply_config_options(&mut inner, options);
         }
@@ -276,6 +279,7 @@ impl SharedState {
                 if inner.loading_session {
                     inner.load_config_options = Some(update.config_options.clone());
                 } else {
+                    inner.config_update_received = true;
                     apply_config_options(&mut inner, &update.config_options);
                 }
             }
@@ -308,11 +312,14 @@ impl SharedState {
 
 fn apply_config_options(inner: &mut SharedInner, options: &[SessionConfigOption]) {
     inner.setup.update_config_options(options);
-    inner.config_generation = inner.config_generation.wrapping_add(1);
-    let waiters = std::mem::take(&mut inner.config_waiters);
+    if inner.setup.models.models.len() <= 1 {
+        return;
+    }
+    let waiters = std::mem::take(&mut inner.model_waiters);
+    let models = inner.setup.models.clone();
     for waiter in waiters {
         // A waiter may have already timed out and dropped its receiver.
-        let _ = waiter.send(());
+        let _ = waiter.send(models.clone());
     }
 }
 

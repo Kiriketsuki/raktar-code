@@ -1,4 +1,4 @@
-//! Tool call output text and its limits (spec 05 B171 to B179).
+//! Tool call output and input text and their limits (spec 05 B171 to B180).
 
 use agent_client_protocol::v1::schema::{ContentBlock, ToolCallContent};
 use serde_json::{Map, Value};
@@ -25,6 +25,8 @@ const TEXT_FIELD: &str = "text";
 const MESSAGE_FIELD: &str = "message";
 const RESULT_FIELD: &str = "result";
 const STRUCTURED_CONTENT_FIELD: &str = "structuredContent";
+const IS_ERROR_FIELD: &str = "isError";
+const META_FIELD: &str = "_meta";
 const TYPE_FIELD: &str = "type";
 const BLOCK_TYPE_TEXT: &str = "text";
 const COMMAND_TEXT_FIELDS: [&str; 6] = [
@@ -36,6 +38,12 @@ const COMMAND_TEXT_FIELDS: [&str; 6] = [
     MESSAGE_FIELD,
 ];
 const BOUNDED_RAW_FIELDS: [&str; 4] = [CONTENT_FIELD, STDOUT_FIELD, STDERR_FIELD, OUTPUT_FIELD];
+const MCP_RESULT_FIELDS: [&str; 4] = [
+    CONTENT_FIELD,
+    STRUCTURED_CONTENT_FIELD,
+    IS_ERROR_FIELD,
+    META_FIELD,
+];
 const BLOCK_DETAIL_FIELDS: [&str; 7] = [
     "mimeType",
     "mime_type",
@@ -56,12 +64,35 @@ pub(crate) fn build_tool_output(
     raw_output: Option<&Value>,
     content: &[ToolCallContent],
 ) -> Option<String> {
+    let bounded_raw = raw_output.map(bound_raw_output_fields);
     let output = if command {
-        command_output(raw_output, content)
+        command_output(bounded_raw.as_ref(), content)
     } else {
-        generic_output(raw_output, content)
+        generic_output(bounded_raw.as_ref(), content)
     };
     output.map(limit_output_bytes)
+}
+
+/// Build the input text of one tool call, cut at the byte limit (B180).
+pub(crate) fn build_tool_input(raw_input: &Value) -> String {
+    let text = match raw_input {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    limit_output_bytes(text)
+}
+
+fn bound_raw_output_fields(value: &Value) -> Value {
+    let Value::Object(map) = value else {
+        return value.clone();
+    };
+    let mut bounded = map.clone();
+    for field in BOUNDED_RAW_FIELDS {
+        if let Some(Value::String(text)) = map.get(field) {
+            bounded.insert(field.to_owned(), Value::String(bound_raw_field(text)));
+        }
+    }
+    Value::Object(bounded)
 }
 
 fn command_output(raw_output: Option<&Value>, content: &[ToolCallContent]) -> Option<String> {
@@ -105,25 +136,21 @@ fn command_record_text(map: &Map<String, Value>) -> Option<String> {
 }
 
 fn command_field_output(map: &Map<String, Value>, field: &str, value: &str) -> String {
-    let first = bounded_field(field, value);
     if field != STDOUT_FIELD {
-        return first;
+        return value.to_owned();
     }
     let stderr = map
         .get(STDERR_FIELD)
         .and_then(Value::as_str)
         .filter(|text| !trim_white_space(text).is_empty());
     match stderr {
-        Some(stderr) => format!(
-            "{first}{FIELD_SEPARATOR}{}",
-            bounded_field(STDERR_FIELD, stderr)
-        ),
-        None => first,
+        Some(stderr) => format!("{value}{FIELD_SEPARATOR}{stderr}"),
+        None => value.to_owned(),
     }
 }
 
-fn bounded_field(field: &str, value: &str) -> String {
-    if !BOUNDED_RAW_FIELDS.contains(&field) || utf16_length(value) <= MAX_TOOL_OUTPUT_CODE_UNITS {
+fn bound_raw_field(value: &str) -> String {
+    if utf16_length(value) <= MAX_TOOL_OUTPUT_CODE_UNITS {
         return value.to_owned();
     }
     let tail = tail_utf16(value, MAX_TOOL_OUTPUT_CODE_UNITS);
@@ -246,17 +273,24 @@ fn generic_object_output(value: &Value, map: &Map<String, Value>) -> Option<Stri
     if let Some(record) = mcp_wrapped_record(map) {
         return mcp_output_from_record(record, false);
     }
-    if map.contains_key(CONTENT_FIELD) {
+    if is_mcp_result_record(map) {
         return mcp_output_from_record(map, true);
     }
     Some(value.to_string())
+}
+
+fn is_mcp_result_record(map: &Map<String, Value>) -> bool {
+    map.contains_key(CONTENT_FIELD)
+        && map
+            .keys()
+            .all(|key| MCP_RESULT_FIELDS.contains(&key.as_str()))
 }
 
 fn mcp_wrapped_record(map: &Map<String, Value>) -> Option<&Map<String, Value>> {
     let Value::Object(record) = map.get(RESULT_FIELD)? else {
         return None;
     };
-    record.contains_key(CONTENT_FIELD).then_some(record)
+    is_mcp_result_record(record).then_some(record)
 }
 
 fn mcp_output_from_record(record: &Map<String, Value>, content_first: bool) -> Option<String> {
@@ -288,11 +322,7 @@ fn mcp_content_output(record: &Map<String, Value>) -> McpContentOutput {
             let has_text = !trim_white_space(text).is_empty();
             McpContentOutput {
                 has_text,
-                rendered: if has_text {
-                    Some(bounded_field(CONTENT_FIELD, text))
-                } else {
-                    None
-                },
+                rendered: non_blank_text(text),
             }
         }
         Value::Array(blocks) => mcp_content_blocks_output(blocks),

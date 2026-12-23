@@ -22,6 +22,7 @@ const PERMISSION_TOOL_CALL_ID: &str = "scripted-tool";
 pub struct PermissionScript {
     pub title: String,
     pub kind: ToolKind,
+    pub raw_input: Option<serde_json::Value>,
     pub options: Vec<PermissionOption>,
 }
 
@@ -137,12 +138,14 @@ fn run_permission(cx: &ConnectionTo<Client>, log: &SharedLog, run: PermissionRun
         stop_reason,
     } = run;
     send_updates(cx, &session_id, &before)?;
-    let tool_call = ToolCallUpdate::new(
-        ToolCallId::new(PERMISSION_TOOL_CALL_ID),
-        ToolCallUpdateFields::new()
-            .title(permission.title.clone())
-            .kind(permission.kind),
-    );
+    let fields = ToolCallUpdateFields::new()
+        .title(permission.title.clone())
+        .kind(permission.kind);
+    let fields = match &permission.raw_input {
+        Some(value) => fields.raw_input(value.clone()),
+        None => fields,
+    };
+    let tool_call = ToolCallUpdate::new(ToolCallId::new(PERMISSION_TOOL_CALL_ID), fields);
     let request = RequestPermissionRequest::new(session_id.clone(), tool_call, permission.options);
     log.lock()
         .expect("script log lock")
@@ -269,7 +272,7 @@ fn run_wait_cancel(
     })
 }
 
-async fn wait_delay(delay: Duration) -> Result<()> {
+pub(super) async fn wait_delay(delay: Duration) -> Result<()> {
     let (sender, receiver) = oneshot::channel();
     std::thread::Builder::new()
         .name("scripted-agent-delay".to_owned())

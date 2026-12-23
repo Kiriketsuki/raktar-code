@@ -132,6 +132,13 @@ fn raw_field(field: &str, value: String) -> Value {
     }
 }
 
+fn raw_field_with_extra(field: &str, value: String) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert(field.to_owned(), json!(value));
+    map.insert("foo".to_owned(), json!("extra"));
+    Value::Object(map)
+}
+
 #[test]
 // Spec 05 B171, A55. Updates replace only the output source that they carry.
 fn b171_command_update_keeps_omitted_source() {
@@ -421,6 +428,110 @@ fn b179_mcp_result_non_text_block_shows_kind() {
     )
     .expect("non-text block output");
     assert!(image.contains("image"));
+}
+
+#[test]
+// Spec 05 B175, B179, A59. Content with a field outside the result record shows JSON text.
+fn b179_a59_content_with_extra_field_shows_json_text() {
+    let raw = json!({"content": "short", "foo": "bar"});
+    let output = run_generic(Some(raw.clone()), vec![]).expect("json output");
+    let parsed: Value = serde_json::from_str(&output).expect("json text");
+    assert_eq!(parsed, raw);
+    let wrapped = json!({"result": {"content": "short", "foo": "bar"}});
+    let output = run_generic(Some(wrapped.clone()), vec![]).expect("wrapped json output");
+    let parsed: Value = serde_json::from_str(&output).expect("wrapped json text");
+    assert_eq!(parsed, wrapped);
+}
+
+#[test]
+// Spec 05 B179. The four result record fields keep the record form.
+fn b179_result_record_allows_the_four_fields() {
+    let raw = json!({
+        "content": [{"type": "text", "text": "mcp text"}],
+        "structuredContent": {"answer": 42},
+        "isError": false,
+        "_meta": {"source": "test"}
+    });
+    assert_eq!(run_generic(Some(raw), vec![]), Some("mcp text".to_owned()));
+}
+
+#[test]
+// Spec 05 B177, B179, A59. Generic JSON text cuts each raw output field before encoding.
+fn a59_b177_generic_raw_output_fields_keep_tail_in_json_text() {
+    let at_bound = "a".repeat(MAX_TOOL_OUTPUT_CODE_UNITS);
+    let over = format!("x{}", "a".repeat(MAX_TOOL_OUTPUT_CODE_UNITS));
+    let cut = format!(
+        "{TOOL_OUTPUT_TAIL_MARKER}{}",
+        "a".repeat(MAX_TOOL_OUTPUT_CODE_UNITS)
+    );
+    for field in ["content", "stdout", "stderr", "output"] {
+        let output = run_generic(Some(raw_field_with_extra(field, at_bound.clone())), vec![])
+            .expect("at bound json output");
+        let parsed: Value = serde_json::from_str(&output).expect("at bound json text");
+        assert_eq!(
+            parsed.get(field).and_then(Value::as_str),
+            Some(at_bound.as_str())
+        );
+        assert_eq!(parsed.get("foo").and_then(Value::as_str), Some("extra"));
+        let output = run_generic(Some(raw_field_with_extra(field, over.clone())), vec![])
+            .expect("cut json output");
+        let parsed: Value = serde_json::from_str(&output).expect("cut json text");
+        assert_eq!(
+            parsed.get(field).and_then(Value::as_str),
+            Some(cut.as_str())
+        );
+        assert_eq!(parsed.get("foo").and_then(Value::as_str), Some("extra"));
+    }
+}
+
+#[test]
+// Spec 05 B177, B179, A59. A raw output with only content cuts its string text.
+fn a59_b177_content_only_string_keeps_tail() {
+    let at_bound = "a".repeat(MAX_TOOL_OUTPUT_CODE_UNITS);
+    assert_eq!(
+        run_generic(Some(json!({"content": at_bound.clone()})), vec![]),
+        Some(at_bound)
+    );
+    let text = format!("z{}", "a".repeat(9_000));
+    let expected = format!(
+        "{TOOL_OUTPUT_TAIL_MARKER}{}",
+        "a".repeat(MAX_TOOL_OUTPUT_CODE_UNITS)
+    );
+    assert_eq!(
+        run_generic(Some(json!({"content": text.clone()})), vec![]),
+        Some(expected)
+    );
+}
+
+#[test]
+// Spec 05 B177, B179, A59. The content list of an MCP result record has no cut.
+fn a59_b179_mcp_result_list_content_has_no_cut() {
+    let text = "t".repeat(9_000);
+    let raw = json!({"content": [{"type": "text", "text": text.clone()}]});
+    assert_eq!(run_generic(Some(raw), vec![]), Some(text));
+}
+
+#[test]
+// Spec 05 B175, B177, B179, A59. A record inside result has no field cut.
+fn a59_b177_nested_result_record_has_no_cut() {
+    let stdout = "s".repeat(9_000);
+    let raw = json!({"result": {"stdout": stdout}});
+    let output = run_generic(Some(raw.clone()), vec![]).expect("json output");
+    let parsed: Value = serde_json::from_str(&output).expect("json text");
+    assert_eq!(
+        parsed.pointer("/result/stdout").and_then(Value::as_str),
+        Some(stdout.as_str())
+    );
+    assert!(!output.contains(TOOL_OUTPUT_TAIL_MARKER));
+    assert_eq!(run_command(Some(raw), vec![]), Some(stdout));
+    let content = "m".repeat(9_000);
+    assert_eq!(
+        run_generic(
+            Some(json!({"result": {"content": content.clone()}})),
+            vec![]
+        ),
+        Some(content)
+    );
 }
 
 #[test]

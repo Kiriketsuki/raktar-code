@@ -229,3 +229,104 @@ async fn a11_b33_b34_cache_is_reused_until_expiry_and_check_request_bypasses_it(
     wait_counter(&counter, 3).await;
     stop_rig(rig).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a18_b15_b45_one_model_update_does_not_end_the_wait() {
+    let clock = AdvanceClock::new();
+    let mut config = base_config(clock.clone());
+    config.model_update_wait = Duration::from_millis(400);
+    let rig = start_rig("ready-a18-one-model", clock, config).await;
+    wait_initial_record(&rig).await;
+    let binary = fake_agent_path();
+    let settings = agent_settings(
+        &binary,
+        &[
+            "--update-models",
+            "c=Gamma",
+            "--model-update-delay-ms",
+            "30",
+        ],
+    );
+    let started = Instant::now();
+    save_agent(&rig, "cmd-a18-one-model", settings).await;
+    let record = wait_ready(&rig).await;
+    assert!(
+        started.elapsed() >= Duration::from_millis(350),
+        "one model update ended the wait early"
+    );
+    let pairs = model_pairs(&record);
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(
+        entry(&pairs, "c"),
+        &("c".to_string(), "Gamma".to_string(), true)
+    );
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a18_b45_duplicate_model_ids_end_wait_early_and_record_has_one_model() {
+    let clock = AdvanceClock::new();
+    let mut config = base_config(clock.clone());
+    config.model_update_wait = Duration::from_secs(3);
+    let rig = start_rig("ready-a18-dup", clock, config).await;
+    wait_initial_record(&rig).await;
+    let binary = fake_agent_path();
+    let settings = agent_settings(
+        &binary,
+        &[
+            "--update-models",
+            "a=Alpha,a=Beta",
+            "--model-update-delay-ms",
+            "30",
+        ],
+    );
+    let started = Instant::now();
+    save_agent(&rig, "cmd-a18-dup", settings).await;
+    let record = wait_ready(&rig).await;
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let pairs = model_pairs(&record);
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(
+        entry(&pairs, "a"),
+        &("a".to_string(), "Alpha".to_string(), true)
+    );
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a18_b15_two_models_on_open_does_not_wait() {
+    let clock = AdvanceClock::new();
+    let mut config = base_config(clock.clone());
+    config.model_update_wait = Duration::from_secs(3);
+    let rig = start_rig("ready-a18-open-two", clock, config).await;
+    wait_initial_record(&rig).await;
+    let binary = fake_agent_path();
+    let settings = agent_settings(&binary, &["--models", "a=Alpha,b=Beta"]);
+    let started = Instant::now();
+    save_agent(&rig, "cmd-a18-open-two", settings).await;
+    let record = wait_ready(&rig).await;
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(record.models.len(), 2);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a18_b47_e5_timeout_during_wait_fails_with_timeout_record() {
+    let clock = AdvanceClock::new();
+    let mut config = base_config(clock.clone());
+    config.check_timeout = Duration::from_millis(250);
+    config.model_update_wait = Duration::from_millis(500);
+    let rig = start_rig("ready-a18-b47", clock, config).await;
+    wait_initial_record(&rig).await;
+    let binary = fake_agent_path();
+    let settings = agent_settings(&binary, &["--slow-handshake-ms", "120"]);
+    save_agent(&rig, "cmd-a18-b47", settings).await;
+    let record = wait_for_record(&rig, |record| {
+        record.message.as_deref() == Some(PROVIDER_TIMEOUT_MESSAGE)
+    })
+    .await;
+    assert_eq!(record.status, ProviderStatus::Warning);
+    assert!(record.found);
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    stop_rig(rig).await;
+}

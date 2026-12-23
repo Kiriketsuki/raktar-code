@@ -168,9 +168,6 @@ pub struct RecordEntry {
 
 pub async fn current_records(rig: &ReadyRig) -> Vec<RecordEntry> {
     let store = rig.system.store_handle();
-    if store.settings_file_rejected() {
-        return Vec::new();
-    }
     let row = store
         .read_model_row(PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID)
         .await

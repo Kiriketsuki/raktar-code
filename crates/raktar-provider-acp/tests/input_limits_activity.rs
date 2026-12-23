@@ -7,8 +7,10 @@ use agent_client_protocol::v1::schema::{
 };
 use raktar_provider_acp::{
     AcpConnection, AcpOptions, ActivityBody, ActivityItemChange, ActivityKind, ActivityStatus,
-    MAX_MESSAGE_CHUNK_CODE_UNITS, PlanStepState, TurnEvent, TurnRequest, WorkStyle,
+    MAX_MESSAGE_CHUNK_CODE_UNITS, MAX_TOOL_OUTPUT_BYTES, PlanStepState, TOOL_OUTPUT_END_MARKER,
+    TurnEvent, TurnRequest, WorkStyle,
 };
+use serde_json::{Value, json};
 
 use support::scripted::ScriptOptions;
 use support::turn::{TurnScript, run_turn_scenario, text_chunk, thought_chunk};
@@ -85,6 +87,22 @@ fn tool_input_of(change: &ActivityItemChange) -> Option<&str> {
         ActivityBody::Tool { input, .. } => input.as_deref(),
         other => panic!("expected tool body, got {other:?}"),
     }
+}
+
+fn tool_input_for(kind: ToolKind, raw_input: Value) -> Option<String> {
+    let events = run_updates(vec![SessionUpdate::ToolCall(
+        ToolCall::new("t1", "Run")
+            .kind(kind)
+            .status(ToolCallStatus::Completed)
+            .raw_input(raw_input),
+    )]);
+    let activity_kind = if kind == ToolKind::Execute {
+        ActivityKind::Command
+    } else {
+        ActivityKind::OtherTool
+    };
+    let tools = changes_of(&events, activity_kind);
+    tool_input_of(tools.last().expect("tool change")).map(str::to_owned)
 }
 
 fn message_text_of_block(block: ContentBlock) -> String {
@@ -363,4 +381,48 @@ fn tool_call_input_and_plan_text_have_no_bound() {
         }
         _ => panic!("expected proposed plan body"),
     }
+}
+
+#[test]
+// Spec 05 B180, A58. Tool input text keeps at most 262,144 bytes from the start.
+fn a58_b180_tool_input_cut_keeps_start_and_end_marker() {
+    let prefix_len = MAX_TOOL_OUTPUT_BYTES - TOOL_OUTPUT_END_MARKER.len();
+    let at_bound = "a".repeat(MAX_TOOL_OUTPUT_BYTES);
+    let one_past = "a".repeat(MAX_TOOL_OUTPUT_BYTES + 1);
+    for kind in [ToolKind::Execute, ToolKind::Other] {
+        assert_eq!(
+            tool_input_for(kind, json!(at_bound.clone())).expect("at bound input"),
+            at_bound
+        );
+        let input = tool_input_for(kind, json!(one_past.clone())).expect("one past input");
+        assert_eq!(input.len(), MAX_TOOL_OUTPUT_BYTES);
+        assert!(input.ends_with(TOOL_OUTPUT_END_MARKER));
+        assert_eq!(
+            input.get(..prefix_len).expect("prefix"),
+            "a".repeat(prefix_len).as_str()
+        );
+    }
+    let command = format!("START{}", "c".repeat(300_000));
+    let input = tool_input_for(ToolKind::Execute, json!(command)).expect("command input");
+    assert!(input.starts_with("START"));
+    assert_eq!(input.len(), MAX_TOOL_OUTPUT_BYTES);
+    assert!(input.ends_with(TOOL_OUTPUT_END_MARKER));
+}
+
+#[test]
+// Spec 05 B180, A58. A tool input that is not text is cut as its JSON text.
+fn a58_b180_tool_input_record_is_cut_as_json_text() {
+    let prefix_len = MAX_TOOL_OUTPUT_BYTES - TOOL_OUTPUT_END_MARKER.len();
+    let overhead = json!({"x": ""}).to_string().len();
+    let raw = json!({"x": "r".repeat(300_000 - overhead)});
+    let json_text = raw.to_string();
+    assert_eq!(json_text.len(), 300_000);
+    let input = tool_input_for(ToolKind::Other, raw).expect("record input");
+    assert_eq!(input.len(), MAX_TOOL_OUTPUT_BYTES);
+    assert!(input.ends_with(TOOL_OUTPUT_END_MARKER));
+    let expected = format!(
+        "{}{TOOL_OUTPUT_END_MARKER}",
+        json_text.get(..prefix_len).expect("json prefix")
+    );
+    assert_eq!(input, expected);
 }

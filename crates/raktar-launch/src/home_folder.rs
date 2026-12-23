@@ -15,15 +15,22 @@ const UNIX_HOME_VAR: &str = "HOME";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomeFolderError {
     Unavailable,
+    NotFolder,
 }
 
 impl HomeFolderError {
     pub fn tag(self) -> &'static str {
-        "home-folder-unavailable"
+        match self {
+            Self::Unavailable => "home-folder-unavailable",
+            Self::NotFolder => "home-folder-not-a-folder",
+        }
     }
 
     pub fn message(self) -> &'static str {
-        "the home folder of the person is unavailable"
+        match self {
+            Self::Unavailable => "the home folder of the person is unavailable",
+            Self::NotFolder => "the home folder of the person is not a folder",
+        }
     }
 }
 

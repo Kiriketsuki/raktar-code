@@ -157,6 +157,7 @@ impl LocalServerLauncher {
         if matches!(config.configured_port, Some(port) if port < MIN_PORT) {
             return Err(LauncherError::Port(PortScanError::InvalidPort));
         }
+        check_working_folder(&working_folder).map_err(LauncherError::HomeFolder)?;
         let home_path = absolute_path(&config.home_path)?;
         let binary = absolute_path(&binary)?;
         let secret = StartupSecret::generate().map_err(LauncherError::Secret)?;
@@ -346,4 +347,12 @@ impl LocalServerLauncher {
 
 fn absolute_path(path: &Path) -> Result<PathBuf, LauncherError> {
     std::path::absolute(path).map_err(|error| LauncherError::PathFailed(error.kind()))
+}
+
+fn check_working_folder(working_folder: &Path) -> Result<(), HomeFolderError> {
+    let metadata = std::fs::metadata(working_folder).map_err(|_| HomeFolderError::NotFolder)?;
+    if !metadata.is_dir() {
+        return Err(HomeFolderError::NotFolder);
+    }
+    Ok(())
 }

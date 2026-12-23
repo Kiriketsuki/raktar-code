@@ -23,6 +23,10 @@ const STATE_DB_FILE: &str = "state.db";
 const EXAMPLE_EXE_STEM: &str = "launcher_probe_server";
 const WORKING_FOLDER_FILE: &str = "probe-working-folder.txt";
 const INCOMPATIBLE_SCHEMA_VERSIONS: [i64; 4] = [1, 2, 3, 4];
+#[cfg(windows)]
+const HOME_FOLDER_VAR: &str = "USERPROFILE";
+#[cfg(not(windows))]
+const HOME_FOLDER_VAR: &str = "HOME";
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 static LAUNCHER_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -209,6 +213,21 @@ fn f1_relative_binary_path_resolves_against_app_folder() {
     assert!(matches!(item.state(), SupervisionState::Running));
     assert!(state_home.path.join(OWNER_RECORD_FILE).is_file());
     item.quit(started.elapsed()).expect("quit");
+}
+
+#[test]
+fn f2_missing_home_folder_path_returns_not_folder_error() {
+    let _guard = test_lock();
+    let state_home = TempHome::new("f2-missing-home-folder");
+    let missing_home = state_home.path.join("missing-home");
+    let config = LauncherConfig::new(state_home.path.clone());
+    let env = |name: &str| (name == HOME_FOLDER_VAR).then(|| missing_home.clone().into_os_string());
+    let error = match LocalServerLauncher::with_binary_and_env(config, helper_binary(), env) {
+        Ok(_) => panic!("missing home folder path must fail"),
+        Err(error) => error,
+    };
+    assert_eq!(error, LauncherError::HomeFolder(HomeFolderError::NotFolder));
+    assert_eq!(error.tag(), "home-folder-not-a-folder");
 }
 
 #[test]

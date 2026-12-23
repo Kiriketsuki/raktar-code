@@ -73,4 +73,9 @@ fn home_folder_error_exposes_tag_and_message() {
         HomeFolderError::Unavailable.message(),
         "the home folder of the person is unavailable"
     );
+    assert_eq!(HomeFolderError::NotFolder.tag(), "home-folder-not-a-folder");
+    assert_eq!(
+        HomeFolderError::NotFolder.message(),
+        "the home folder of the person is not a folder"
+    );
 }

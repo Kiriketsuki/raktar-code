@@ -27,7 +27,7 @@ fn project_folders(home: &TempHome) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
 fn a8_b14_b15_b27_e12_file_diff_and_workspace_write_folder_checks() {
     let home = TempHome::new("workspace-a8");
     let (project, subfolder, start, outside) = project_folders(&home);
-    let folders = AllowedWorkspaceFolders::local_session(&start, &[project.clone()])
+    let folders = AllowedWorkspaceFolders::local_session(&start, std::slice::from_ref(&project))
         .expect("build local folders");
     assert!(folders.allows_folder(&project).expect("project root"));
     assert!(folders.allows_folder(&subfolder).expect("subfolder"));

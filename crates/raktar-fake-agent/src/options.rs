@@ -82,6 +82,7 @@ pub enum TurnScript {
     WaitCancel,
     ExitPermission,
     AnswerThenExit,
+    AskThenEnd,
     StreamText,
 }
 
@@ -103,6 +104,7 @@ impl TurnScript {
             "wait-cancel" => Ok(Self::WaitCancel),
             "exit-permission" => Ok(Self::ExitPermission),
             "answer-then-exit" => Ok(Self::AnswerThenExit),
+            "ask-then-end" => Ok(Self::AskThenEnd),
             "stream-text" => Ok(Self::StreamText),
             other => Err(format!("unknown turn script: {other}")),
         }

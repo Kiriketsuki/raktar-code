@@ -1,8 +1,45 @@
 use super::*;
 use raktar_core::{
-    RELEASE_WORKER_ACTION_KIND, RetireBlocker, RetireThread, THREAD_REACTIVATED_EVENT,
-    THREAD_STATUS_COMPLETED, THREAD_STATUS_QUEUED,
+    ATTEMPT_STATUS_COMPLETED, ATTEMPT_UPDATED_EVENT, RELEASE_WORKER_ACTION_KIND, RUN_UPDATED_EVENT,
+    RetireBlocker, RetireThread, THREAD_REACTIVATED_EVENT, THREAD_STATUS_COMPLETED,
+    THREAD_STATUS_QUEUED, thread_stream,
 };
+use raktar_messages::{Event, ToValue};
+
+fn finish_run_without_ending_requests(state: DecisionState) -> DecisionState {
+    let mut run = state.run(RUN_ID).expect("run").clone();
+    run.status = THREAD_STATUS_COMPLETED.to_string();
+    run.completed_at = Some(TIME_3.to_string());
+    let run_event = Event {
+        event_sequence: 0,
+        event_id: "evt-manual-run-end".to_string(),
+        command_id: None,
+        stream: thread_stream(THREAD_ID),
+        stream_position: 100,
+        event_type: RUN_UPDATED_EVENT.to_string(),
+        occurred_at: TIME_3.to_string(),
+        run_id: Some(RUN_ID.to_string()),
+        turn_step_id: None,
+        payload: run.to_value(),
+    };
+    let state = apply(state, &run_event).expect("apply run end");
+    let mut attempt = state.attempt(ATTEMPT_ID).expect("attempt").clone();
+    attempt.status = ATTEMPT_STATUS_COMPLETED.to_string();
+    attempt.completed_at = Some(TIME_3.to_string());
+    let attempt_event = Event {
+        event_sequence: 0,
+        event_id: "evt-manual-attempt-end".to_string(),
+        command_id: None,
+        stream: thread_stream(THREAD_ID),
+        stream_position: 101,
+        event_type: ATTEMPT_UPDATED_EVENT.to_string(),
+        occurred_at: TIME_3.to_string(),
+        run_id: Some(RUN_ID.to_string()),
+        turn_step_id: None,
+        payload: attempt.to_value(),
+    };
+    apply(state, &attempt_event).expect("apply attempt end")
+}
 
 fn retire_command(command_id: &str, occurred_at: &str) -> Command {
     Command::RetireThread(RetireThread {
@@ -50,13 +87,7 @@ fn a8_b29_e11_e12_e13_retire_refuses_each_blocker_and_stays_active() {
     )
     .expect("pending request");
     let state = apply_run(state, &pending);
-    let (state, _) = turn_ended(
-        state,
-        "cmd-end",
-        RUN_ID,
-        ATTEMPT_ID,
-        TurnEndState::Completed,
-    );
+    let state = finish_run_without_ending_requests(state);
     assert!(state.pending_request_mark(THREAD_ID).is_some());
     let error = decide(&state, &retire_command("cmd-retire-request", TIME_3))
         .expect_err("pending request blocks retire");

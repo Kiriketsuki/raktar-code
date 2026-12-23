@@ -124,6 +124,35 @@ pub enum ProviderEvent {
     },
 }
 
+/// Provider results that enter the command task through the bounded inbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderInput {
+    TurnStarted {
+        thread_id: String,
+        run_id: String,
+        attempt_id: String,
+        provider_conversation_id: String,
+    },
+    Activity {
+        thread_id: String,
+        run_id: String,
+        attempt_id: String,
+        turn_id: String,
+        item: ProviderActivityItem,
+    },
+    TurnEnded {
+        thread_id: String,
+        run_id: String,
+        attempt_id: String,
+        status: ProviderTurnStatus,
+    },
+    TurnStartFailed {
+        run_id: String,
+        attempt_id: String,
+        error: FailureItem,
+    },
+}
+
 /// Snapshot of the plain records the provider workers keep.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProviderSnapshot {

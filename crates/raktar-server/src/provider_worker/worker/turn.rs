@@ -7,17 +7,18 @@ use raktar_provider_acp::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::data::{
-    ApprovalRequestRecord, ApprovalStatus, ConversationStatus, ProviderEvent, ProviderTurnStatus,
-    TurnContext, TurnRecord, WorkerStatus,
+    ApprovalRequestRecord, ApprovalStatus, ConversationStatus, ProviderEvent, ProviderInput,
+    ProviderTurnStatus, TurnContext, TurnRecord, WorkerStatus,
 };
 use super::super::policy;
 use super::start::acp_failure;
 use super::state::{failure, lock_state, timestamp, update_approval_status, upsert_turn};
 use super::{
-    AgentRuntime, EVENT_AUTO_APPROVAL_FAILED, EVENT_PENDING_CANCEL_FAILED, FinishedTurn,
-    MSG_NO_ACTIVE_TURN, MSG_REQUEST_NOT_FOUND, MSG_TURN_ALREADY_ACTIVE, PendingEntry,
-    TAG_NO_ACTIVE_TURN, TAG_PROMPT_ERROR, TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT,
-    TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE, TurnExit, TurnStep, WorkerActor, WorkerCommand,
+    AgentRuntime, EVENT_AUTO_APPROVAL_FAILED, EVENT_PENDING_CANCEL_FAILED,
+    EVENT_REFUSED_CANCEL_FAILED, FinishedTurn, MSG_NO_ACTIVE_TURN, MSG_REQUEST_NOT_FOUND,
+    MSG_TURN_ALREADY_ACTIVE, PendingEntry, TAG_NO_ACTIVE_TURN, TAG_PROMPT_ERROR,
+    TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT, TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE,
+    TurnExit, TurnStep, WorkerActor, WorkerCommand,
 };
 
 impl WorkerActor {
@@ -41,7 +42,7 @@ impl WorkerActor {
                     self.handle_turn_event(&mut runtime, &turn, event).await
                 }
                 TurnStep::Event(Err(error)) => {
-                    self.fail_transport_turn(&turn, &error);
+                    self.fail_transport_turn(&turn, &error).await;
                     TurnExit::Ended {
                         close_connection: true,
                     }
@@ -51,7 +52,7 @@ impl WorkerActor {
                 }
                 TurnStep::Command(None) => {
                     self.cancel_pending(ApprovalStatus::Cancelled);
-                    self.finish_cancelled_turn(&turn);
+                    self.finish_cancelled_turn(&turn).await;
                     self.close_runtime_idle(runtime).await;
                     return true;
                 }
@@ -83,7 +84,7 @@ impl WorkerActor {
     ) -> TurnExit {
         match event {
             TurnEvent::Activity(change) => {
-                self.emit_activity(turn, change);
+                self.emit_activity(turn, change).await;
                 TurnExit::Continue
             }
             TurnEvent::ApprovalRequest(request) => {
@@ -91,7 +92,7 @@ impl WorkerActor {
                 TurnExit::Continue
             }
             TurnEvent::End(end) => {
-                let finished = self.finish_turn(turn, end);
+                let finished = self.finish_turn(turn, end).await;
                 TurnExit::Ended {
                     close_connection: finished.transport_closed,
                 }
@@ -122,7 +123,7 @@ impl WorkerActor {
             }
             WorkerCommand::Close { reply } => {
                 self.cancel_pending(ApprovalStatus::Cancelled);
-                self.finish_cancelled_turn(turn);
+                self.finish_cancelled_turn(turn).await;
                 self.finish_worker_close().await;
                 let _ = reply.send(());
                 TurnExit::Closed
@@ -163,7 +164,7 @@ impl WorkerActor {
                     error: acp_failure(&error),
                 });
                 if error == AcpError::TransportClosed {
-                    self.fail_transport_turn(turn, &error);
+                    self.fail_transport_turn(turn, &error).await;
                     TurnExit::Ended {
                         close_connection: true,
                     }
@@ -181,18 +182,18 @@ impl WorkerActor {
     ) -> TurnExit {
         loop {
             match runtime.connection.next_turn_event().await {
-                Ok(TurnEvent::Activity(change)) => self.emit_activity(turn, change),
+                Ok(TurnEvent::Activity(change)) => self.emit_activity(turn, change).await,
                 Ok(TurnEvent::ApprovalRequest(request)) => {
                     self.handle_approval(runtime, turn, request).await;
                 }
                 Ok(TurnEvent::End(end)) => {
-                    let finished = self.finish_turn(turn, end);
+                    let finished = self.finish_turn(turn, end).await;
                     return TurnExit::Ended {
                         close_connection: finished.transport_closed,
                     };
                 }
                 Err(error) => {
-                    self.fail_transport_turn(turn, &error);
+                    self.fail_transport_turn(turn, &error).await;
                     return TurnExit::Ended {
                         close_connection: true,
                     };
@@ -303,16 +304,24 @@ impl WorkerActor {
         }
     }
 
-    fn emit_activity(&self, turn: &TurnContext, change: ActivityItemChange) {
+    async fn emit_activity(&self, turn: &TurnContext, change: ActivityItemChange) {
         self.publish(ProviderEvent::Activity {
             thread_id: self.thread_id.clone(),
             conversation_id: self.conversation_id.clone(),
             turn_id: turn.turn_id.clone(),
-            item: change,
+            item: change.clone(),
         });
+        self.send_provider_input(ProviderInput::Activity {
+            thread_id: turn.request.thread_id.clone(),
+            run_id: turn.request.run_id.clone(),
+            attempt_id: turn.request.attempt_id.clone(),
+            turn_id: turn.turn_id.clone(),
+            item: change,
+        })
+        .await;
     }
 
-    fn finish_turn(&mut self, turn: &TurnContext, end: TurnEnd) -> FinishedTurn {
+    async fn finish_turn(&mut self, turn: &TurnContext, end: TurnEnd) -> FinishedTurn {
         self.cancel_pending(ApprovalStatus::Cancelled);
         if let Some(error) = end.pending_cancel_error {
             self.log_event(EVENT_PENDING_CANCEL_FAILED, error.tag());
@@ -321,7 +330,7 @@ impl WorkerActor {
         let failure_item = match end.error_item {
             Some(change) => {
                 let (change, failure_item) = clean_error_item(change);
-                self.emit_activity(turn, change);
+                self.emit_activity(turn, change).await;
                 failure_item
             }
             None => None,
@@ -329,11 +338,11 @@ impl WorkerActor {
         let transport_closed = failure_item
             .as_ref()
             .is_some_and(|item| item.tag == TAG_TRANSPORT_CLOSED);
-        self.complete_turn(turn, status, failure_item);
+        self.complete_turn(turn, status, failure_item).await;
         FinishedTurn { transport_closed }
     }
 
-    fn fail_transport_turn(&mut self, turn: &TurnContext, error: &AcpError) {
+    async fn fail_transport_turn(&mut self, turn: &TurnContext, error: &AcpError) {
         self.cancel_pending(ApprovalStatus::Cancelled);
         let failure_item = FailureItem {
             tag: if error.tag() == TAG_TRANSPORT_CLOSED {
@@ -355,15 +364,41 @@ impl WorkerActor {
                 message: failure_item.message.clone(),
             },
         };
-        self.emit_activity(turn, change);
-        self.complete_turn(turn, ProviderTurnStatus::Failed, Some(failure_item));
+        self.emit_activity(turn, change).await;
+        self.complete_turn(turn, ProviderTurnStatus::Failed, Some(failure_item))
+            .await;
     }
 
-    pub(super) fn finish_cancelled_turn(&mut self, turn: &TurnContext) {
-        self.complete_turn(turn, ProviderTurnStatus::Cancelled, None);
+    pub(super) async fn finish_cancelled_turn(&mut self, turn: &TurnContext) {
+        self.complete_turn(turn, ProviderTurnStatus::Cancelled, None)
+            .await;
     }
 
-    fn complete_turn(
+    pub(super) async fn cancel_refused_turn(
+        &mut self,
+        mut runtime: AgentRuntime,
+        turn: &TurnContext,
+    ) {
+        self.cancel_pending(ApprovalStatus::Cancelled);
+        match runtime.connection.stop_turn().await {
+            Ok(()) => {
+                let status = match discard_until_end(&mut runtime).await {
+                    Some(end) => map_turn_status(end.status),
+                    None => ProviderTurnStatus::Interrupted,
+                };
+                self.complete_turn(turn, status, None).await;
+                self.agent = Some(runtime);
+            }
+            Err(error) => {
+                self.log_warning(EVENT_REFUSED_CANCEL_FAILED, error.tag());
+                self.close_runtime(runtime).await;
+                self.complete_turn(turn, ProviderTurnStatus::Interrupted, None)
+                    .await;
+            }
+        }
+    }
+
+    async fn complete_turn(
         &mut self,
         turn: &TurnContext,
         status: ProviderTurnStatus,
@@ -389,6 +424,13 @@ impl WorkerActor {
             self.publish_worker();
         }
         self.active_turn = None;
+        self.send_provider_input(ProviderInput::TurnEnded {
+            thread_id: turn.request.thread_id.clone(),
+            run_id: turn.request.run_id.clone(),
+            attempt_id: turn.request.attempt_id.clone(),
+            status,
+        })
+        .await;
         self.publish(ProviderEvent::TurnEnded {
             thread_id: self.thread_id.clone(),
             conversation_id: self.conversation_id.clone(),
@@ -416,6 +458,16 @@ fn map_turn_status(status: TurnStatus) -> ProviderTurnStatus {
         TurnStatus::Failed => ProviderTurnStatus::Failed,
         TurnStatus::Interrupted => ProviderTurnStatus::Interrupted,
         TurnStatus::Cancelled => ProviderTurnStatus::Cancelled,
+    }
+}
+
+async fn discard_until_end(runtime: &mut AgentRuntime) -> Option<TurnEnd> {
+    loop {
+        match runtime.connection.next_turn_event().await {
+            Ok(TurnEvent::End(end)) => return Some(end),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
     }
 }
 

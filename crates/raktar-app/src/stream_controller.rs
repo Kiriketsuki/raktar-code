@@ -384,7 +384,7 @@ fn map_catalog_stream_event(event: CatalogStreamEvent) -> (CatalogEvent, bool, b
         CatalogStreamEvent::Update(update) => (CatalogEvent::Update(update), false, true),
         CatalogStreamEvent::Marker(cursor) => (CatalogEvent::Marker(cursor), false, true),
         // A stream error keeps the rows and starts the retry wait of E8.
-        CatalogStreamEvent::Error(_payload) | CatalogStreamEvent::Failed(_error) => {
+        CatalogStreamEvent::Error(_) | CatalogStreamEvent::Failed(_) => {
             (CatalogEvent::StreamClosed, true, false)
         }
         CatalogStreamEvent::Closed => (CatalogEvent::StreamClosed, true, false),

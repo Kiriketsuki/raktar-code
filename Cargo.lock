@@ -4403,10 +4403,10 @@ dependencies = [
  "raktar-launch",
  "raktar-store",
  "raktar-wire",
-"serde",
-"serde_json",
-"unicode-segmentation",
-"windows-registry",
+ "serde",
+ "serde_json",
+ "unicode-segmentation",
+ "windows-registry",
 ]
 
 [[package]]

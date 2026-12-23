@@ -122,7 +122,7 @@ impl MainWindow {
     fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
         let after = self.current_thread_id();
         if before != after {
-            if let Some(message) = set_shell_thread(&**cx, after.clone()) {
+            if let Some(message) = set_shell_thread(cx, after.clone()) {
                 open_error_window(cx, ErrorOrigin::Running, message);
             }
             let route = after;

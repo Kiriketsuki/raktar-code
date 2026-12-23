@@ -191,14 +191,14 @@ fn b62_a14_selection_over_two_table_cells(cx: &mut TestAppContext) {
             view.model().selected_text().map(str::to_string)
         })
         .expect("first cell selection");
-    assert!(!first.is_empty() && first.contains("beta"));
+    assert!(!first.is_empty() && first.contains("alpha"));
     select_text(cx, "message-text-selectable-4");
     let second = view
         .read_with(cx, |view, _| {
             view.model().selected_text().map(str::to_string)
         })
         .expect("second cell selection");
-    assert!(!second.is_empty() && second.contains("delta"));
+    assert!(!second.is_empty() && second.contains("gamma"));
     cx.simulate_keystrokes("ctrl-c");
     let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(clipboard, Some(second));

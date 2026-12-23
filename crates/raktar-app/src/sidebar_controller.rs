@@ -257,5 +257,5 @@ impl MainWindow {
 }
 
 fn persist_sidebar_open(open: bool, cx: &mut Context<MainWindow>) {
-    set_sidebar_open(&mut **cx, open);
+    set_sidebar_open(cx, open);
 }

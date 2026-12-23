@@ -216,7 +216,7 @@ pub struct MainWindow {
 
 impl MainWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let should_poll = has_shell(&**cx);
+        let should_poll = has_shell(cx);
         let poll_task = if should_poll {
             cx.spawn(async move |this, cx| {
                 loop {
@@ -235,7 +235,7 @@ impl MainWindow {
         } else {
             Task::ready(())
         };
-        let saved_open = saved_sidebar_open(&**cx);
+        let saved_open = saved_sidebar_open(cx);
         Self {
             state: MainViewState::new(),
             view: RouteView::new(),
@@ -281,7 +281,7 @@ impl MainWindow {
             flush_state_on_close(cx);
             true
         });
-        if let Some(message) = snapshot_error(&**cx) {
+        if let Some(message) = snapshot_error(cx) {
             open_error_window(cx, ErrorOrigin::Running, message);
         }
         self.applied_title = None;
@@ -317,7 +317,7 @@ impl MainWindow {
     }
 
     pub fn poll_at(&mut self, now: Duration, cx: &mut Context<Self>) {
-        let events = drain_shell_events(&**cx);
+        let events = drain_shell_events(cx);
         let mut changed = false;
         for event in events {
             changed |= self.apply_shell_event(event, now, cx);
@@ -386,11 +386,11 @@ impl MainWindow {
         self.resize_sidebar_frame(viewport_width(window), window, cx);
         let (bounds, maximized) = window_bounds_of(window);
         let now = runtime_now(&*cx);
-        bounds_changed(&mut **cx, bounds, maximized, now);
+        bounds_changed(cx, bounds, maximized, now);
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if let Some(message) = retry_shell(&**cx) {
+        if let Some(message) = retry_shell(cx) {
             open_error_window(cx, ErrorOrigin::Running, message);
         }
     }

@@ -201,6 +201,28 @@ fn b191_b206_b207_a45_first_page_holds_newest_three_large_items() {
 }
 
 #[test]
+fn b191_b205_first_page_uses_the_order_of_gapped_ordinals() {
+    const RUN_GAP: u64 = 1_u64 << 32;
+    const FIRST_ITEM: u64 = 7;
+    let mut items = Vec::new();
+    let mut runs = Vec::new();
+    for index in 0..12_u64 {
+        let id = format!("start-{index}");
+        let ordinal = index * RUN_GAP + FIRST_ITEM;
+        items.push(item(&id, ordinal, "user", 0));
+        runs.push(run_record(usize::try_from(index).expect("index fits"), &id));
+    }
+    let projection = first_page(items, runs).expect("first page");
+    assert_eq!(projection.items.len(), 10);
+    let oldest = 2 * RUN_GAP + FIRST_ITEM;
+    let newest = 11 * RUN_GAP + FIRST_ITEM;
+    assert_eq!(projection.items.first().expect("first").ordinal, oldest);
+    assert_eq!(projection.items.last().expect("last").ordinal, newest);
+    let token = oldest.to_string();
+    assert_eq!(token_text(&projection), Some(token.as_str()));
+}
+
+#[test]
 fn b191_b207_first_page_always_holds_the_newest_item_above_512_kib() {
     let items = vec![
         item("old", 0, "agent", 0),

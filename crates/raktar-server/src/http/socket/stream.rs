@@ -69,6 +69,7 @@ pub(super) struct CatalogSubscription {
     pub(super) window: OutputWindow,
     pub(super) kind: SubscriptionKind,
     pub(super) event_stream: Option<String>,
+    pub(super) stream_text: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +98,7 @@ impl CatalogSubscription {
             window: OutputWindow::new(),
             kind: SubscriptionKind::Catalog,
             event_stream: None,
+            stream_text: false,
         }
     }
 
@@ -108,6 +110,7 @@ impl CatalogSubscription {
             window: OutputWindow::new(),
             kind: SubscriptionKind::Environment,
             event_stream: None,
+            stream_text: false,
         }
     }
 
@@ -119,7 +122,13 @@ impl CatalogSubscription {
             window: OutputWindow::new(),
             kind: SubscriptionKind::Thread,
             event_stream: Some(event_stream),
+            stream_text: false,
         }
+    }
+
+    pub(super) fn with_stream_text(mut self, stream_text: bool) -> Self {
+        self.stream_text = stream_text;
+        self
     }
 
     pub(super) fn stream_name(&self) -> &'static str {
@@ -368,8 +377,20 @@ async fn handle_subscribe(
             id,
             thread_id,
             cursor,
+            stream_text,
             wait_for_marker,
-        } => subscribe_thread(commands, state, id, thread_id, cursor, wait_for_marker).await,
+        } => {
+            subscribe_thread(
+                commands,
+                state,
+                id,
+                thread_id,
+                cursor,
+                stream_text,
+                wait_for_marker,
+            )
+            .await
+        }
     }
 }
 
@@ -386,6 +407,7 @@ enum SubscriptionPlan {
         id: String,
         thread_id: String,
         cursor: Option<u64>,
+        stream_text: bool,
         wait_for_marker: bool,
     },
 }
@@ -398,7 +420,7 @@ fn plan_subscription(
     validate_stream_name(request)?;
     validate_scope(request)?;
     let cursor = parse_subscribe_cursor(&request.payload)?;
-    parse_optional_bool(&request.payload, "stream_text")?;
+    let stream_text = parse_optional_bool(&request.payload, "stream_text")?;
     let wait_for_marker = parse_optional_bool(&request.payload, WAIT_FOR_MARKER_FIELD)?;
     let thread_id = thread_id_for_request(request)?;
     require_unique_id(id, subscriptions)?;
@@ -407,6 +429,7 @@ fn plan_subscription(
         id,
         thread_id,
         cursor,
+        stream_text,
         wait_for_marker,
     ))
 }
@@ -467,6 +490,7 @@ fn build_subscription_plan(
     id: &str,
     thread_id: Option<String>,
     cursor: Option<u64>,
+    stream_text: bool,
     wait_for_marker: bool,
 ) -> SubscriptionPlan {
     if let Some(thread_id) = thread_id {
@@ -474,6 +498,7 @@ fn build_subscription_plan(
             id: id.to_string(),
             thread_id,
             cursor,
+            stream_text,
             wait_for_marker,
         };
     }

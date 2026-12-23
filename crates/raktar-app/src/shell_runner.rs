@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use raktar_client::{ClientError, CreateProjectInput};
 
 use crate::add_step_model::{ProjectCreateCall, ProjectCreateRequest, ProjectCreateResult};
+use crate::environment_data::EnvironmentViewData;
 use crate::launcher::MigrationReport;
 use crate::local_connection::LocalConnectionView;
 use crate::route_view::{CatalogData, ThreadData};
@@ -33,6 +34,7 @@ pub enum ShellEvent {
     Snapshot(ShellSnapshot),
     Catalog(CatalogData),
     Thread(Option<ThreadData>),
+    Environment(EnvironmentViewData),
     Error(ShellConnectionError),
 }
 
@@ -201,7 +203,10 @@ fn run_worker(
     while keep_stepping {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
             Ok(ShellCommand::Quit) => break,
-            Ok(ShellCommand::Sync) => emit(&events, ShellEvent::Snapshot(snapshot(&shell))),
+            Ok(ShellCommand::Sync) => {
+                shell.resend_notices();
+                emit(&events, ShellEvent::Snapshot(snapshot(&shell)));
+            }
             Ok(ShellCommand::Retry) => {
                 if let Err(error) = shell.retry() {
                     emit(&events, ShellEvent::Error(error));
@@ -267,6 +272,7 @@ fn emit_step_outcome(
         match notice {
             StreamNotice::Catalog(data) => emit(events, ShellEvent::Catalog(data)),
             StreamNotice::Thread(data) => emit(events, ShellEvent::Thread(data)),
+            StreamNotice::Environment(data) => emit(events, ShellEvent::Environment(data)),
         }
     }
     let next = snapshot(shell);

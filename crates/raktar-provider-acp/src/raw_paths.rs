@@ -228,4 +228,61 @@ mod tests {
         assert_eq!(request.changed_paths, ChangedPaths::Unknown);
         assert!(request.paths_unknown);
     }
+
+    #[test]
+    // Spec 05 B193 and the differential run A3.
+    fn a3_kind_null_in_update_clears_and_in_request_leaves_out() {
+        let mut tracker = ToolPathTracker::default();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": "Edit",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "kind": null,
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let cleared = tracker.approval_request("r1".to_owned(), "c");
+        assert_eq!(cleared.tool_kind, ApprovalToolKind::Other);
+
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "kind": "edit",
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "toolCall": {"toolCallId": "c", "kind": null},
+            }),
+        );
+        let request_null = tracker.approval_request("r2".to_owned(), "c");
+        assert_eq!(request_null.tool_kind, ApprovalToolKind::Edit);
+    }
 }

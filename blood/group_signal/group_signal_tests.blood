@@ -59,6 +59,7 @@ priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.P
             stage = 3
             late = read_until(mut child, mut out, "late\n", true)?
         };
+        stage = 0
         Option.None
     } catch {
         e => Option.Some(e),

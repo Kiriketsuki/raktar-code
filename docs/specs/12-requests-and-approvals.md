@@ -226,4 +226,4 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 ## Open questions
 
 - Q1. Should the composer also show the pending approval card and its actions in Slice 1? Owner lane: spec lane for areas 10 and 11. Blocking requirement: B2 and B5. Status: answered. Answer: no, as in the baseline. The card shows in the timeline only, and the composer shows the words of B23.
-- Q2. What exact words should the stale notice show? Owner lane: build. Blocking requirement: B17. Current default: a short notice that the run must stop or restart before an answer can arrive. Status: open.
+- Q2. What exact words should the stale notice show? Owner lane: build. Blocking requirement: B17. Current default: a short notice that the run must stop or restart before an answer can arrive. Status: answered. Answer: the words are a build choice, and B17 gives their meaning.

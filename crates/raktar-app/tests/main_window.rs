@@ -431,3 +431,86 @@ fn o1_b7_b162_failed_mismatch_shows_note_and_retry_at_once(cx: &mut TestAppConte
     assert!(tree.contains("Another environment answers at the local address"));
     assert!(tree.contains("Retry local connection"));
 }
+
+#[gpui::test]
+fn o1_r2_n1_retry_focus_keeps_after_state_change(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_main_window_visual(cx, "notice-focus");
+    send_shell_event(
+        &mut visual,
+        window,
+        shell_snapshot(ConnectionState::Connected, None),
+        Duration::from_secs(0),
+    );
+    let break_error = ClientError::transport(FailureReason::ConnectionBreak, "connection break");
+    send_shell_event(
+        &mut visual,
+        window,
+        shell_snapshot(ConnectionState::Reconnecting, Some(break_error)),
+        Duration::from_secs(1),
+    );
+    poll_main(&mut visual, window, Duration::from_secs(3));
+    draw_window(&mut visual);
+    let focus = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.notice_focus().clone()
+    });
+    with_main_view(&mut visual, window, |_view, window, cx| {
+        window.focus(&focus, cx);
+    });
+    draw_window(&mut visual);
+    assert!(with_main_view(&mut visual, window, |view, window, _cx| {
+        view.notice_focus().is_focused(window)
+    }));
+    let mismatch =
+        ClientError::protocol_with(FailureReason::EnvironmentMismatch, "environment mismatch");
+    send_shell_event(
+        &mut visual,
+        window,
+        shell_snapshot(ConnectionState::Failed, Some(mismatch)),
+        Duration::from_secs(4),
+    );
+    draw_window(&mut visual);
+    assert!(visual.debug_bounds("standing-notice-retry").is_some());
+    assert!(with_main_view(&mut visual, window, |view, window, _cx| {
+        view.notice_focus().is_focused(window)
+    }));
+}
+
+#[gpui::test]
+fn o1_r2_n1_retry_focus_moves_to_visible_root_when_notice_goes(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_main_window_visual(cx, "notice-focus-lost");
+    send_shell_event(
+        &mut visual,
+        window,
+        shell_snapshot(ConnectionState::Connected, None),
+        Duration::from_secs(0),
+    );
+    let break_error = ClientError::transport(FailureReason::ConnectionBreak, "connection break");
+    send_shell_event(
+        &mut visual,
+        window,
+        shell_snapshot(ConnectionState::Reconnecting, Some(break_error)),
+        Duration::from_secs(1),
+    );
+    poll_main(&mut visual, window, Duration::from_secs(3));
+    draw_window(&mut visual);
+    let focus = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.notice_focus().clone()
+    });
+    with_main_view(&mut visual, window, |_view, window, cx| {
+        window.focus(&focus, cx);
+    });
+    draw_window(&mut visual);
+    send_shell_event(
+        &mut visual,
+        window,
+        shell_snapshot(ConnectionState::Connected, None),
+        Duration::from_secs(4),
+    );
+    draw_window(&mut visual);
+    assert!(visual.debug_bounds("standing-notice").is_none());
+    with_main_view(&mut visual, window, |view, window, _cx| {
+        assert!(!view.notice_focus().is_focused(window));
+        assert!(view.root_focus().is_focused(window));
+        assert!(view.root_focus().is_rendered(window));
+    });
+}

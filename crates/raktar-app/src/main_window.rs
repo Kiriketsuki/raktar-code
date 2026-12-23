@@ -253,6 +253,8 @@ pub struct MainWindow {
     close_focus: FocusHandle,
     retry_focus: FocusHandle,
     pub(crate) home_focus: FocusHandle,
+    pub(crate) notice_focus: FocusHandle,
+    pub(crate) root_focus: FocusHandle,
     _poll_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -293,6 +295,8 @@ impl MainWindow {
             close_focus: cx.focus_handle(),
             retry_focus: cx.focus_handle(),
             home_focus: cx.focus_handle(),
+            notice_focus: cx.focus_handle(),
+            root_focus: cx.focus_handle(),
             _poll_task: poll_task,
             _subscriptions: Vec::new(),
         }
@@ -303,6 +307,10 @@ impl MainWindow {
             view.on_bounds_changed(window, cx);
         });
         self._subscriptions.push(subscription);
+        let focus_lost = cx.on_focus_lost(window, |view, window, cx| {
+            view.restore_focus_after_loss(window, cx);
+        });
+        self._subscriptions.push(focus_lost);
         window.on_window_should_close(cx, |window, cx| {
             save_placement_on_close(window, cx);
             true
@@ -322,6 +330,12 @@ impl MainWindow {
         }
         self.applied_title = None;
         self.apply_window_title(window);
+    }
+
+    fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.root_focus.is_rendered(window) {
+            window.focus(&self.root_focus, cx);
+        }
     }
 
     pub fn poll_at(&mut self, now: Duration, cx: &mut Context<Self>) {
@@ -454,9 +468,11 @@ impl Render for MainWindow {
             render_top_bar_content(&theme, &top_bar_content),
         );
         let mut root = div()
+            .id("main-window-root")
             .flex()
             .flex_col()
             .size_full()
+            .track_focus(&self.root_focus)
             .bg(rgb(theme.palette.background))
             .child(top_bar);
         if self.app_shown
@@ -464,18 +480,20 @@ impl Render for MainWindow {
         {
             root = root.child(notice);
         }
-        root.child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .w_full()
-                .items_center()
-                .justify_center()
-                .p(px(MAIN_CONTENT_PADDING))
-                .child(main_area),
-        )
+        root.child(main_content_area(main_area))
     }
+}
+
+fn main_content_area(child: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .p(px(MAIN_CONTENT_PADDING))
+        .child(child)
 }
 
 fn render_main_content(

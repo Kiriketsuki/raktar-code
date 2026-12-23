@@ -33,6 +33,14 @@ impl MainWindow {
         &self.home_focus
     }
 
+    pub fn notice_focus(&self) -> &FocusHandle {
+        &self.notice_focus
+    }
+
+    pub fn root_focus(&self) -> &FocusHandle {
+        &self.root_focus
+    }
+
     pub fn open_route(&mut self, route: Route, cx: &mut Context<Self>) {
         self.app_shown = true;
         let before = self.current_thread_id();
@@ -79,7 +87,7 @@ impl MainWindow {
         self.current_notice = notice;
         self.notice_view = match next {
             Some((kind, label, retry_visible)) => {
-                let retry_focus = cx.focus_handle();
+                let retry_focus = self.notice_focus.clone();
                 let view = StandingNoticeView::new(kind, label);
                 let view = if retry_visible {
                     view.with_retry(

@@ -160,6 +160,7 @@ fn control_button(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .flex()
         .items_center()
         .justify_center()

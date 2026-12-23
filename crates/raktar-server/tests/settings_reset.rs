@@ -408,16 +408,29 @@ fn append_setting_event(
     store.commit(request).expect("append setting event");
 }
 
-fn event_signatures(events: &[raktar_store::StoredEvent]) -> Vec<(i64, String, u64, String)> {
+#[derive(Debug, PartialEq, Eq)]
+struct EventSignature {
+    seq: i64,
+    event_id: String,
+    stream_position: u64,
+    event_type: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct OldEventSnapshot {
+    old_len: usize,
+    old_signatures: Vec<EventSignature>,
+    base: u64,
+}
+
+fn event_signatures(events: &[raktar_store::StoredEvent]) -> Vec<EventSignature> {
     events
         .iter()
-        .map(|event| {
-            (
-                event.seq,
-                event.event_id.clone(),
-                u64::try_from(event.stream_position).expect("position fits"),
-                event.event_type.clone(),
-            )
+        .map(|event| EventSignature {
+            seq: event.seq,
+            event_id: event.event_id.clone(),
+            stream_position: u64::try_from(event.stream_position).expect("position fits"),
+            event_type: event.event_type.clone(),
         })
         .collect()
 }
@@ -498,11 +511,15 @@ async fn seed_a52_saved_state(home: &TempHome, identity: &str) {
     system.shutdown().await;
 }
 
-fn old_event_snapshot(home: &TempHome) -> (usize, Vec<(i64, String, u64, String)>, u64) {
+fn old_event_snapshot(home: &TempHome) -> OldEventSnapshot {
     let store = Store::open(state_home::database_path(&home.path)).expect("store");
     let events = store.read_events(&EventFilter::default()).expect("events");
     let base = events_stream_position(&events);
-    (events.len(), event_signatures(&events), base)
+    OldEventSnapshot {
+        old_len: events.len(),
+        old_signatures: event_signatures(&events),
+        base,
+    }
 }
 
 fn bad_display_payload(name: &str) -> MessageValue {
@@ -531,9 +548,9 @@ fn append_a52_bad_tail(home: &TempHome, base: u64, too_long: &str) {
 
 async fn reset_a52_rejected_home(home: &TempHome, identity: &str) -> u64 {
     seed_a52_saved_state(home, identity).await;
-    let (_, _, base) = old_event_snapshot(home);
+    let snapshot = old_event_snapshot(home);
     let too_long = "a".repeat(DISPLAY_NAME_LIMIT + 1);
-    append_a52_bad_tail(home, base, &too_long);
+    append_a52_bad_tail(home, snapshot.base, &too_long);
     let mut system = start_system(home, identity);
     assert!(
         current_state(&system.handle())
@@ -545,18 +562,14 @@ async fn reset_a52_rejected_home(home: &TempHome, identity: &str) -> u64 {
         .expect("reset");
     assert!(matches!(reset.outcome, CommandOutcome::Accepted { .. }));
     system.shutdown().await;
-    base
+    snapshot.base
 }
 
-fn assert_a52_reset_events(
-    home: &TempHome,
-    old_len: usize,
-    old_signatures: &[(i64, String, u64, String)],
-) {
+fn assert_a52_reset_events(home: &TempHome, old: &OldEventSnapshot) {
     let store = Store::open(state_home::database_path(&home.path)).expect("store");
     let events = store.read_events(&EventFilter::default()).expect("events");
-    assert_eq!(event_signatures(&events[..old_len]), old_signatures);
-    assert_eq!(events.len(), old_len + 3);
+    assert_eq!(event_signatures(&events[..old.old_len]), old.old_signatures);
+    assert_eq!(events.len(), old.old_len + 3);
     let reset_event = events.last().expect("reset event");
     assert_eq!(reset_event.event_type, SETTINGS_FILE_RESET_EVENT);
 }
@@ -572,9 +585,9 @@ async fn a52_b177_b178_b179_b180_reset_keeps_old_events_and_keeps_other_data() {
     ensure_store_schema(&home);
     let identity = load_or_create_environment_identity(&home.path).expect("identity");
     seed_a52_saved_state(&home, &identity).await;
-    let (old_len, old_signatures, base) = old_event_snapshot(&home);
+    let snapshot = old_event_snapshot(&home);
     let too_long = "a".repeat(DISPLAY_NAME_LIMIT + 1);
-    append_a52_bad_tail(&home, base, &too_long);
+    append_a52_bad_tail(&home, snapshot.base, &too_long);
     let mut system = start_system(&home, &identity);
     let handle = system.handle();
     let rejected = current_state(&handle).await;
@@ -589,7 +602,7 @@ async fn a52_b177_b178_b179_b180_reset_keeps_old_events_and_keeps_other_data() {
     assert!(!state.settings_file_rejected());
     assert_eq!(state.display_name(), None);
     assert_a52_binding_and_project(&state);
-    assert_a52_reset_events(&home, old_len, &old_signatures);
+    assert_a52_reset_events(&home, &snapshot);
     assert_eq!(stored_display_name_row(&home), None);
     assert_a52_default_settings(&system).await;
     system.shutdown().await;

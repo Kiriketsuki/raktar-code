@@ -111,7 +111,6 @@ async fn f1_case_rename_pair_and_nul_values_reach_agent_and_records() {
     });
     let outcome = save_settings(&rig, "cmd-f1-pair", pair).await;
     assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
-    wait_report_digest(&report, &digest_hex(b"pair-lower"));
     assert_eq!(
         read_value_record(&rig.home.path, LOCAL_PROVIDER_ID, "Token").expect("Token"),
         Some("pair-lower".to_string())

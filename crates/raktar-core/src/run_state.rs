@@ -16,8 +16,8 @@ pub(crate) struct PendingApprovalRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RunBuilder {
-    before: DecisionState,
+pub(crate) struct RunBuilder<'a> {
+    before: &'a DecisionState,
     pub(crate) state: DecisionState,
     pub(crate) events: Vec<raktar_messages::Event>,
     pub(crate) queued_actions: Vec<raktar_messages::ActionRequest>,
@@ -28,15 +28,15 @@ pub(crate) struct RunBuilder {
     next_event_index: usize,
 }
 
-impl RunBuilder {
+impl<'a> RunBuilder<'a> {
     pub(crate) fn new(
-        state: &DecisionState,
+        state: &'a DecisionState,
         command_id: &str,
         event_id: &str,
         occurred_at: &str,
     ) -> Self {
         Self {
-            before: state.clone(),
+            before: state,
             state: state.clone(),
             events: Vec::new(),
             queued_actions: Vec::new(),
@@ -73,30 +73,47 @@ impl RunBuilder {
             turn_step_id: None,
             payload,
         };
-        let next = apply(self.state.clone(), &event)?;
+        let previous = std::mem::take(&mut self.state);
+        let next = apply(previous, &event)?;
         self.state = next;
         self.events.push(event);
         Ok(())
     }
 
     pub(crate) fn finish(self, reply: RunReply) -> Result<RunDecision, CoreError> {
-        let read_model_changes = read_model_changes(&self.before, &self.state, &self.events)?;
+        let RunBuilder {
+            before,
+            state,
+            events,
+            queued_actions,
+            cancelled_action_ids,
+            ..
+        } = self;
+        let read_model_changes = read_model_changes(before, &state, &events)?;
         Ok(RunDecision {
-            events: self.events,
+            events,
             read_model_changes,
-            queued_actions: self.queued_actions,
-            cancelled_action_ids: self.cancelled_action_ids,
+            queued_actions,
+            cancelled_action_ids,
             reply,
         })
     }
 
     pub(crate) fn finish_as_decision(self, reply: Reply) -> Result<Decision, CoreError> {
-        let read_model_changes = read_model_changes(&self.before, &self.state, &self.events)?;
+        let RunBuilder {
+            before,
+            state,
+            events,
+            queued_actions,
+            cancelled_action_ids,
+            ..
+        } = self;
+        let read_model_changes = read_model_changes(before, &state, &events)?;
         Ok(Decision {
-            events: self.events,
+            events,
             read_model_changes,
-            queued_actions: self.queued_actions,
-            cancelled_action_ids: self.cancelled_action_ids,
+            queued_actions,
+            cancelled_action_ids,
             reply,
             dropped_rule_count: 0,
         })
@@ -361,7 +378,7 @@ pub(crate) fn queued_runs(state: &DecisionState, thread_id: &str) -> Vec<RunReco
 }
 
 pub(crate) fn advance_queue(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
 ) -> Result<Option<String>, CoreError> {
     if latest_in_flight(&builder.state, thread_id).is_some() {
@@ -396,7 +413,7 @@ pub(crate) fn advance_queue(
 }
 
 fn emit_queued_run_start(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
     run: &mut RunRecord,
 ) -> Result<(), CoreError> {
@@ -443,7 +460,7 @@ fn left_queue_by_start(run: &RunRecord) -> bool {
 }
 
 fn emit_queued_message_item(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
     run_id: &str,
     run_ordinal: u64,

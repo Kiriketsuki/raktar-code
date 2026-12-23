@@ -238,7 +238,29 @@ fn b191_b207_first_page_always_holds_the_newest_item_above_512_kib() {
 }
 
 #[test]
-fn a45_first_page_reads_the_same_items_in_a_second_session() {
+fn b205_b206_first_page_does_not_count_a_message_without_maker_as_person() {
+    let mut items = Vec::new();
+    let mut runs = Vec::new();
+    for index in 0..12_u64 {
+        let id = format!("start-{index}");
+        let mut entry = item(&id, index, "agent", 0);
+        entry.body = Value::Record(vec![
+            ("role".to_string(), Value::Text("assistant".to_string())),
+            ("text".to_string(), Value::Text("Hi".to_string())),
+            (
+                "created_at".to_string(),
+                Value::Text("2027-01-01T00:00:00Z".to_string()),
+            ),
+        ]);
+        items.push(entry);
+        runs.push(run_record(usize::try_from(index).expect("index fits"), &id));
+    }
+    let projection = first_page(items, runs).expect("first page");
+    assert_eq!(projection.items.len(), 12);
+}
+
+#[test]
+fn a45_first_page_fills_cloned_data_two_times_with_the_same_items() {
     let (items, runs) = series(20, 4, |_| "user");
     let first = first_page(items.clone(), runs.clone()).expect("first page");
     let second = first_page(items, runs).expect("second read");

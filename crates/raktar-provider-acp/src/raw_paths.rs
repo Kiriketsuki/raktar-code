@@ -137,7 +137,7 @@ fn record_content(call: &mut ToolCallData, value: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::approval::{ApprovalToolKind, ToolPathTracker};
+    use crate::approval::{ApprovalToolKind, ChangedPaths, ToolPathTracker};
     use serde_json::json;
 
     #[test]
@@ -176,5 +176,46 @@ mod tests {
         );
         let second = tracker.approval_request("r2".to_owned(), "c");
         assert_eq!(second.tool_kind, ApprovalToolKind::Execute);
+    }
+
+    #[test]
+    // Spec 05 B191 and the differential run A2.
+    fn a2_damaged_update_gives_only_the_mark() {
+        let mut tracker = ToolPathTracker::default();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": "Edit original",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "title": "Damaged title",
+                    "kind": "read",
+                    "rawInput": {"path": ["/tmp/inside.txt"]},
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let request = tracker.approval_request("r1".to_owned(), "c");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
+        assert_eq!(request.prompt, "Edit original");
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+        assert!(request.paths_unknown);
     }
 }

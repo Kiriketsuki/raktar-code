@@ -74,6 +74,15 @@ impl TurnEndState {
             Self::Cancelled => THREAD_STATUS_CANCELLED,
         }
     }
+
+    pub fn attempt_status(&self) -> &'static str {
+        match self {
+            Self::Completed => ATTEMPT_STATUS_COMPLETED,
+            Self::Failed => ATTEMPT_STATUS_FAILED,
+            Self::Interrupted => ATTEMPT_STATUS_INTERRUPTED,
+            Self::Cancelled => ATTEMPT_STATUS_CANCELLED,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -159,7 +159,7 @@ pub fn decide_turn_ended(
         updated_run.to_value(),
     )?;
     let mut updated_attempt = attempt;
-    updated_attempt.status = end_status.clone();
+    updated_attempt.status = input.state.attempt_status().to_string();
     updated_attempt.completed_at = Some(input.occurred_at.clone());
     builder.emit(
         ATTEMPT_UPDATED_EVENT,

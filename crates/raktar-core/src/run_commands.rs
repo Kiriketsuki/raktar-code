@@ -433,7 +433,7 @@ fn stop_before_turn(
         .attempt(&attempt_id)
         .cloned()
         .ok_or(CoreError::Run(RunError::AttemptNotFound))?;
-    attempt.status = THREAD_STATUS_INTERRUPTED.to_string();
+    attempt.status = ATTEMPT_STATUS_INTERRUPTED.to_string();
     attempt.completed_at = Some(builder.occurred_at.clone());
     builder.emit(
         ATTEMPT_UPDATED_EVENT,

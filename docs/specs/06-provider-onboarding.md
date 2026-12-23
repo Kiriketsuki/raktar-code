@@ -137,14 +137,14 @@ Allowed transitions:
 
 ## Data
 
-All fields below are visible to clients. The check cache lives in server memory only. A restart starts with an empty check cache.
+All fields below are visible to clients. A sensitive value of an environment variable is the one exception, as `15-settings-and-preferences.md` B190 says. The check cache lives in server memory only. A restart starts with an empty check cache.
 
 ### Local agent settings
 
 - Enabled. Boolean, required, default true.
 - Executable. String, optional, default empty. The server trims white space at both ends with the character set of B42 in `15-settings-and-preferences.md`.
 - Arguments. List of strings, optional, default empty. Each item passes as one argument without a shell.
-- Environment variables. List of name and value pairs, optional, default empty. They apply to executable search and the agent.
+- Environment variables. List, optional, default empty. Each entry has a name, a value, a sensitive flag and an optional redacted flag, as in `05-provider-engine.md`. They apply to executable search and the agent.
 
 ### Provider record
 
@@ -182,7 +182,7 @@ All fields below are visible to clients. The check cache lives in server memory 
 - Provider record read. Client to server. Reply: the provider record list.
 - Provider record update. Server to subscribed clients. Content: all provider records of the environment. It follows a check or settings change that alters a record. The update arrives on the environment profile stream of `02-wire-protocol.md`.
 - Check request. Client to server. Content: optional configured provider id. It asks for a fresh check and model list. Reply: updated provider records.
-- Local agent settings update. Client to server. Content: enabled flag, executable, arguments and environment variables. Reply: saved settings and a new ready check.
+- Local agent settings update. Client to server. Content: enabled flag, executable, arguments and environment variables. Each variable carries its name, its sensitive flag, and its value or the redacted flag. Reply: saved settings with no sensitive value, and a new ready check. `15-settings-and-preferences.md` B192 to B196 state what a save does with a sensitive value.
 
 This area names provider record, check request and settings fields. Transport, scope and error tags belong to `02-wire-protocol.md`.
 

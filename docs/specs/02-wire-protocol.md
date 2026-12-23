@@ -255,7 +255,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B159. The environment profile stream has no cursor and no replay.
 - B160. After a reconnect, the client subscribes again and gets a fresh snapshot.
 - B161. The environment profile stream sends no completion marker.
-- B162. In the environment profile snapshot and update, a sensitive environment variable in the local agent settings shows its name only. Its value is secret and redacted.
+- B162. In the environment profile snapshot and update, a sensitive environment variable of the local agent shows its name, its sensitive flag and its redacted flag. Its value is secret and never shows.
 - B163. In the environment profile snapshot and update, a plain environment variable in the local agent settings keeps its visible value.
 - B164. The output window of B7 holds for the environment profile stream. This is a rule of Raktar Code, not baseline behaviour.
 - B165. A change of the display name sends an update for the server settings and one for the environment profile. The baseline sends a fresh snapshot instead, so these two updates are a build choice of Raktar Code.

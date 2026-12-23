@@ -251,7 +251,7 @@ pub(crate) fn decide_delete_thread(
 }
 
 fn cancel_runs_for_delete(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
     runs: &[RunRecord],
 ) -> Result<(), CoreError> {
@@ -266,7 +266,7 @@ fn cancel_runs_for_delete(
 }
 
 fn cancel_pending_requests_for_delete(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
     pending: Vec<(String, String)>,
 ) -> Result<(), CoreError> {
@@ -287,7 +287,7 @@ fn cancel_pending_requests_for_delete(
 }
 
 fn emit_thread_deleted(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
     command: &DeleteThread,
 ) -> Result<(), CoreError> {
@@ -305,7 +305,7 @@ fn emit_thread_deleted(
 }
 
 pub(crate) fn cancel_run_and_attempt(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
     run: &RunRecord,
     clear_queued_message: bool,

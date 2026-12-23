@@ -28,6 +28,8 @@ pub(crate) fn decide_save_server_settings(
         return Ok(Decision {
             events: Vec::new(),
             read_model_changes: Vec::new(),
+            queued_actions: Vec::new(),
+            cancelled_action_ids: Vec::new(),
             reply: Reply::ServerSettingsSaved {
                 display_name: state.display_name().unwrap_or_default().to_string(),
             },
@@ -62,6 +64,8 @@ pub(crate) fn decide_save_server_settings(
     Ok(Decision {
         events: vec![event],
         read_model_changes,
+        queued_actions: Vec::new(),
+        cancelled_action_ids: Vec::new(),
         reply: Reply::ServerSettingsSaved { display_name },
         dropped_rule_count: 0,
     })

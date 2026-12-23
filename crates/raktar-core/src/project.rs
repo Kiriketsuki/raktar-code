@@ -89,6 +89,8 @@ pub(crate) fn decide_create_project(
     Ok(Decision {
         events: vec![event],
         read_model_changes: vec![read_model_change],
+        queued_actions: Vec::new(),
+        cancelled_action_ids: Vec::new(),
         reply: Reply::ProjectCreated { project: record },
         dropped_rule_count: 0,
     })

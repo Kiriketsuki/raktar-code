@@ -1,0 +1,183 @@
+use crate::run_state::{decode_payload, thread_id_from_stream};
+use crate::run_types::*;
+use crate::thread::{
+    THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT,
+    THREAD_RETIRED_EVENT,
+};
+use crate::{CoreError, DecisionState};
+use raktar_messages::{
+    AttemptRecord, MessageError, MessageRecord, PendingRequestSummary, ReadModelChange, RunRecord,
+    ThreadRecord, ToValue, from_text, to_text,
+};
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+struct Touched {
+    threads: BTreeSet<String>,
+    messages: BTreeSet<String>,
+    runs: BTreeSet<String>,
+    attempts: BTreeSet<String>,
+    marks: BTreeSet<String>,
+}
+
+pub(crate) fn read_model_changes(
+    before: &DecisionState,
+    after: &DecisionState,
+    events: &[raktar_messages::Event],
+) -> Result<Vec<ReadModelChange>, CoreError> {
+    let touched = collect_touched(events)?;
+    let mut changes = Vec::new();
+    collect_thread_changes(before, after, &touched, &mut changes)?;
+    collect_record_changes(before, after, &touched, &mut changes)?;
+    collect_mark_changes(before, after, &touched, &mut changes)?;
+    Ok(changes)
+}
+
+fn collect_touched(events: &[raktar_messages::Event]) -> Result<Touched, CoreError> {
+    let mut touched = Touched::default();
+    for event in events {
+        match event.event_type.as_str() {
+            THREAD_CREATED_EVENT
+            | THREAD_RENAMED_EVENT
+            | THREAD_RETIRED_EVENT
+            | THREAD_DELETED_EVENT
+            | THREAD_REACTIVATED_EVENT => {
+                let record: ThreadRecord = decode_payload(event.payload.clone())?;
+                touched.threads.insert(record.thread_id);
+            }
+            MESSAGE_SENT_EVENT => {
+                let record: MessageRecord = decode_payload(event.payload.clone())?;
+                touched.messages.insert(record.message_id);
+            }
+            RUN_CREATED_EVENT | RUN_UPDATED_EVENT => {
+                let record: RunRecord = decode_payload(event.payload.clone())?;
+                touched.threads.insert(record.thread_id.clone());
+                touched.runs.insert(record.run_id);
+            }
+            ATTEMPT_CREATED_EVENT | ATTEMPT_UPDATED_EVENT => {
+                let record: AttemptRecord = decode_payload(event.payload.clone())?;
+                touched.attempts.insert(record.attempt_id);
+            }
+            APPROVAL_REQUEST_PENDING_EVENT | APPROVAL_REQUEST_ENDED_EVENT => {
+                let thread_id = thread_id_from_stream(&event.stream)?;
+                touched.marks.insert(thread_id.to_string());
+            }
+            other => return Err(CoreError::UnknownEventType(other.to_string())),
+        }
+    }
+    Ok(touched)
+}
+
+fn collect_thread_changes(
+    before: &DecisionState,
+    after: &DecisionState,
+    touched: &Touched,
+    changes: &mut Vec<ReadModelChange>,
+) -> Result<(), CoreError> {
+    for thread_id in &touched.threads {
+        if before.thread(thread_id) == after.thread(thread_id) {
+            continue;
+        }
+        if let Some(record) = after.thread(thread_id) {
+            let text = encode_record(record)?;
+            changes.push(put_change(THREAD_RECORD_KIND, thread_id, text));
+        }
+    }
+    Ok(())
+}
+
+fn collect_record_changes(
+    before: &DecisionState,
+    after: &DecisionState,
+    touched: &Touched,
+    changes: &mut Vec<ReadModelChange>,
+) -> Result<(), CoreError> {
+    for message_id in &touched.messages {
+        if before.message(message_id) != after.message(message_id) {
+            if let Some(record) = after.message(message_id) {
+                changes.push(put_change(
+                    MESSAGE_RECORD_KIND,
+                    message_id,
+                    encode_record(record)?,
+                ));
+            }
+        }
+    }
+    for run_id in &touched.runs {
+        if before.run(run_id) != after.run(run_id) {
+            if let Some(record) = after.run(run_id) {
+                changes.push(put_change(RUN_RECORD_KIND, run_id, encode_record(record)?));
+            }
+        }
+    }
+    for attempt_id in &touched.attempts {
+        if before.attempt(attempt_id) != after.attempt(attempt_id) {
+            if let Some(record) = after.attempt(attempt_id) {
+                changes.push(put_change(
+                    ATTEMPT_RECORD_KIND,
+                    attempt_id,
+                    encode_record(record)?,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_mark_changes(
+    before: &DecisionState,
+    after: &DecisionState,
+    touched: &Touched,
+    changes: &mut Vec<ReadModelChange>,
+) -> Result<(), CoreError> {
+    for thread_id in &touched.marks {
+        let old = before.pending_request_mark(thread_id);
+        let new = after.pending_request_mark(thread_id);
+        if old == new {
+            continue;
+        }
+        match new {
+            Some(summary) => {
+                let text = encode_record(summary)?;
+                changes.push(put_change(
+                    PENDING_REQUEST_MARK_RECORD_KIND,
+                    thread_id,
+                    text,
+                ));
+            }
+            None => changes.push(ReadModelChange::Delete {
+                kind: PENDING_REQUEST_MARK_RECORD_KIND.to_string(),
+                key: thread_id.clone(),
+            }),
+        }
+    }
+    Ok(())
+}
+
+fn put_change(kind: &str, key: &str, record_text: String) -> ReadModelChange {
+    ReadModelChange::Put {
+        kind: kind.to_string(),
+        key: key.to_string(),
+        record_text,
+    }
+}
+
+fn encode_record<T: ToValue>(value: &T) -> Result<String, CoreError> {
+    to_text(value).map_err(|error| CoreError::Message(MessageError::Write(error)))
+}
+
+pub fn read_run_record(record_text: &str) -> Result<RunRecord, CoreError> {
+    from_text(record_text).map_err(CoreError::Message)
+}
+
+pub fn read_attempt_record(record_text: &str) -> Result<AttemptRecord, CoreError> {
+    from_text(record_text).map_err(CoreError::Message)
+}
+
+pub fn read_message_record(record_text: &str) -> Result<MessageRecord, CoreError> {
+    from_text(record_text).map_err(CoreError::Message)
+}
+
+pub fn read_pending_request_mark(record_text: &str) -> Result<PendingRequestSummary, CoreError> {
+    from_text(record_text).map_err(CoreError::Message)
+}

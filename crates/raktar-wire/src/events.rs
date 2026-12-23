@@ -12,5 +12,31 @@ pub const CATALOG_CHANGE_THREAD_REMOVED: &str = "thread-removed";
 pub const CATALOG_ROW_ID_FIELD: &str = "id";
 /// Thread event type that marks the thread deleted.
 pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
+/// Thread event type that marks the thread active again.
+pub const THREAD_REACTIVATED_EVENT: &str = "thread.reactivated";
+/// Thread event type of one user message.
+pub const MESSAGE_SENT_EVENT: &str = "message.sent";
+/// Thread event type that creates a run.
+pub const RUN_CREATED_EVENT: &str = "run.created";
+/// Thread event type that changes a run.
+pub const RUN_UPDATED_EVENT: &str = "run.updated";
+/// Thread event type that creates an attempt.
+pub const ATTEMPT_CREATED_EVENT: &str = "attempt.created";
+/// Thread event type that changes an attempt.
+pub const ATTEMPT_UPDATED_EVENT: &str = "attempt.updated";
+/// Thread event type of a pending approval request.
+pub const APPROVAL_REQUEST_PENDING_EVENT: &str = "approval_request.pending";
+/// Thread event type of the end of an approval request.
+pub const APPROVAL_REQUEST_ENDED_EVENT: &str = "approval_request.ended";
 /// Thread event types that a client knows and keeps in order.
-pub const THREAD_EVENT_TYPES: [&str; 1] = [THREAD_DELETED_EVENT];
+pub const THREAD_EVENT_TYPES: [&str; 9] = [
+    THREAD_DELETED_EVENT,
+    THREAD_REACTIVATED_EVENT,
+    MESSAGE_SENT_EVENT,
+    RUN_CREATED_EVENT,
+    RUN_UPDATED_EVENT,
+    ATTEMPT_CREATED_EVENT,
+    ATTEMPT_UPDATED_EVENT,
+    APPROVAL_REQUEST_PENDING_EVENT,
+    APPROVAL_REQUEST_ENDED_EVENT,
+];

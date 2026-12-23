@@ -16,6 +16,7 @@ use crate::boot_view::{
     BootContent, ConnectionContent, MainContent, MainViewState, fatal_effect_message,
 };
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
+use crate::draft_host::DraftHost;
 use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
@@ -267,6 +268,7 @@ pub struct MainWindow {
     pub(crate) sidebar_toggle_focus: FocusHandle,
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
+    pub(crate) drafts: DraftHost,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
@@ -318,6 +320,7 @@ impl MainWindow {
             sidebar_toggle_focus: cx.focus_handle(),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
+            drafts: DraftHost::new(),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
             notice_view: None,
@@ -344,6 +347,9 @@ impl MainWindow {
             view.restore_focus_after_loss(window, cx);
         });
         self._subscriptions.push(focus_lost);
+        let parts = self.open_parts.clone();
+        let draft_subscription = self.drafts.install(window, cx, parts);
+        self._subscriptions.push(draft_subscription);
         window.on_window_should_close(cx, |window, cx| {
             save_placement_on_close(window, cx);
             flush_state_on_close(cx);
@@ -428,7 +434,9 @@ impl MainWindow {
                 true
             }
             ShellEvent::Snapshot(snapshot) => {
+                let old_identity = self.state.connection.identity.clone();
                 self.state.apply_snapshot(snapshot);
+                self.on_environment_identity_changed(old_identity, cx);
                 true
             }
             ShellEvent::Catalog(data) => {
@@ -480,13 +488,14 @@ impl MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = current_theme(cx);
+        self.apply_draft_composer_requests(window, cx);
         self.apply_window_title(window);
         let now = runtime_now(&*cx);
         let content = self.state.content(now);
         let retry_click =
             cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.retry(cx));
         let main_area = if self.app_shown {
-            self.render_route_area(&theme, cx)
+            self.render_route_area(&theme, window, cx)
         } else {
             render_main_content(&theme, content, &self.retry_focus, retry_click)
         };

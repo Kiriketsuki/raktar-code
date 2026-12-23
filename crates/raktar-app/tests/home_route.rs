@@ -11,7 +11,7 @@ use gpui::{
 };
 use jiff::Timestamp;
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
-use raktar_app::draft_view::{DRAFT_NEW_THREAD_ID, DRAFT_VIEW_ID};
+use raktar_app::draft_view::{DRAFT_COMPOSER_ID, DRAFT_HEADING_ID, DRAFT_VIEW_ID};
 use raktar_app::home_route::HomeContent;
 use raktar_app::home_view::{HOME_ADD_CONTROL_ID, HOME_NOTE_ID, HOME_RETRY_CONTROL_ID};
 use raktar_app::local_connection::LocalConnectionView;
@@ -351,7 +351,8 @@ fn b44_b45_a23_empty_home_shows_one_control_and_opens_first_project_draft(cx: &m
     let route = route_of(&mut visual, window);
     assert!(matches!(route, Route::Draft { .. }));
     assert!(visual.debug_bounds(DRAFT_VIEW_ID).is_some());
-    assert!(visual.debug_bounds(DRAFT_NEW_THREAD_ID).is_some());
+    assert!(visual.debug_bounds(DRAFT_HEADING_ID).is_some());
+    assert!(visual.debug_bounds(DRAFT_COMPOSER_ID).is_some());
     assert!(!dir.path.join(DRAFTS_FILE).exists());
 }
 
@@ -412,7 +413,8 @@ fn b41_e16_a22_home_draft_open_failure_shows_error_and_retry_opens_draft(cx: &mu
     support::draw(&mut visual);
     assert!(matches!(route_of(&mut visual, window), Route::Draft { .. }));
     assert!(visual.debug_bounds(DRAFT_VIEW_ID).is_some());
-    assert!(visual.debug_bounds(DRAFT_NEW_THREAD_ID).is_some());
+    assert!(visual.debug_bounds(DRAFT_HEADING_ID).is_some());
+    assert!(visual.debug_bounds(DRAFT_COMPOSER_ID).is_some());
 }
 
 #[gpui::test]

@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::add_step;
 use crate::client_ids::{new_draft_id, random_id_source};
-use crate::draft_view::{DraftViewContent, draft_content, render_draft_view};
+use crate::draft_view::{DraftRenderInput, render_draft_view};
 use crate::error_notice::ErrorOrigin;
 use crate::home_route::{HomeContent, HomeDraftRequest};
 use crate::home_view::{ClickAction, HomeActions, render_home_content};
@@ -57,7 +57,12 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().open(route);
         self.sync_thread(before, cx);
+        if self.route_is_missing_draft(cx) {
+            self.replace_route(Route::Home, window, cx);
+            return;
+        }
         self.maybe_start_home_draft(cx);
+        self.sync_composer_for_route(cx);
         cx.notify();
     }
 
@@ -67,7 +72,12 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().replace(route);
         self.sync_thread(before, cx);
+        if self.route_is_missing_draft(cx) {
+            self.replace_route(Route::Home, window, cx);
+            return;
+        }
         self.maybe_start_home_draft(cx);
+        self.sync_composer_for_route(cx);
         cx.notify();
     }
 
@@ -127,7 +137,12 @@ impl MainWindow {
         self.view.route().thread_id().map(str::to_string)
     }
 
-    pub(crate) fn render_route_area(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_route_area(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let home_click = cx
             .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
         let add_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| {
@@ -141,31 +156,13 @@ impl MainWindow {
             home_click: Box::new(home_click),
             add_click: Box::new(add_click),
             retry_click: Box::new(retry_click),
-            draft_content: self.draft_content(cx),
+            draft: self.draft_render_input(window, cx),
             home_note: self.home_note,
         };
         render_route_content(theme, self.view.result(), input)
     }
 
-    fn draft_content(&self, cx: &App) -> DraftViewContent {
-        let Some(draft_id) = self.view.route().draft_id() else {
-            return DraftViewContent {
-                project_title: None,
-            };
-        };
-        let Some(runtime) = cx.try_global::<AppRuntime>() else {
-            return DraftViewContent {
-                project_title: None,
-            };
-        };
-        draft_content(
-            draft_id,
-            self.view.catalog(),
-            &runtime.state_writer.state().drafts,
-        )
-    }
-
-    fn maybe_start_home_draft(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn maybe_start_home_draft(&mut self, cx: &mut Context<Self>) {
         if self.view.route() != &Route::Home {
             return;
         }
@@ -197,10 +194,11 @@ impl MainWindow {
             .clone()
             .complete_home_draft(request.request_id, result);
         self.sync_thread(before, cx);
+        self.sync_composer_for_route(cx);
         cx.notify();
     }
 
-    fn open_project_draft(
+    pub(crate) fn open_project_draft(
         &self,
         project_id: &str,
         cx: &mut Context<Self>,
@@ -271,7 +269,7 @@ pub(crate) struct RouteRenderInput<'a> {
     pub home_click: ClickAction,
     pub add_click: ClickAction,
     pub retry_click: ClickAction,
-    pub draft_content: DraftViewContent,
+    pub draft: Option<DraftRenderInput>,
     pub home_note: Option<&'static str>,
 }
 
@@ -292,9 +290,10 @@ pub(crate) fn render_route_content(
                 note: input.home_note,
             },
         ),
-        RouteResult::Ready(RouteContent::Draft { .. }) => {
-            render_draft_view(theme, &input.draft_content)
-        }
+        RouteResult::Ready(RouteContent::Draft { .. }) => match input.draft {
+            Some(draft) => render_draft_view(theme, draft),
+            None => div(),
+        },
         RouteResult::Ready(RouteContent::Thread { .. }) => {
             plain_route_view(theme, texts::THREAD_PLACEHOLDER_TEXT)
         }

@@ -100,6 +100,10 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.on_new_thread_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if handle_escape_key(&self.open_parts, event, window, cx) {
             cx.stop_propagation();
         }
@@ -148,7 +152,7 @@ impl MainWindow {
             cfg!(not(target_os = "macos")),
             &focus,
             leading,
-            render_top_bar_content(theme, &self.view.top_bar()),
+            render_top_bar_content(theme, &self.top_bar_content(cx)),
             move |window| {
                 if start_move {
                     window.start_window_move();
@@ -171,7 +175,11 @@ impl MainWindow {
             .flex_1()
             .w_full()
             .min_h(px(0.0));
-        let content = main_content_area(main_area);
+        let content = if self.view.route().draft_id().is_some() {
+            main_area
+        } else {
+            main_content_area(main_area)
+        };
         match view.sidebar {
             SidebarMode::Docked => row.child(render_sidebar_panel(theme)).child(content),
             SidebarMode::Overlay => {

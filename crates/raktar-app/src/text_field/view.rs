@@ -49,6 +49,7 @@ pub struct TextFieldProps {
     pub width: f32,
     pub max_height: f32,
     pub invalid: bool,
+    pub enter_inserts_line_break: bool,
 }
 
 impl TextFieldProps {
@@ -58,6 +59,7 @@ impl TextFieldProps {
             width: theme::TEXT_FIELD_DEFAULT_WIDTH,
             max_height: theme::TEXT_FIELD_MAX_HEIGHT,
             invalid: false,
+            enter_inserts_line_break: false,
         }
     }
 
@@ -73,6 +75,11 @@ impl TextFieldProps {
 
     pub fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
+        self
+    }
+
+    pub fn enter_inserts_line_break(mut self, enabled: bool) -> Self {
+        self.enter_inserts_line_break = enabled;
         self
     }
 }
@@ -297,6 +304,15 @@ impl TextFieldView {
         self.layout.borrow().height()
     }
 
+    pub fn height(&self) -> f32 {
+        let layout = self.layout.borrow();
+        field_height(&layout)
+    }
+
+    pub fn width(&self) -> f32 {
+        self.props.width
+    }
+
     pub fn visible_rows(&self) -> Vec<VisibleRow> {
         let model = self.model.borrow();
         self.layout.borrow().visible_rows(&model)
@@ -331,6 +347,18 @@ impl TextFieldView {
         self.store_model(next, false, window, cx);
     }
 
+    /// Set a new value with a fresh undo history and no window notification.
+    pub fn set_value_quiet(&mut self, text: &str, cx: &mut Context<Self>) {
+        let now = self.now_ms(cx);
+        let current = self.take_model();
+        let next = current.set_value(text, now);
+        *self.model.borrow_mut() = next;
+        self.scroll_remainder = 0.0;
+        self.layout.borrow_mut().follow_cursor();
+        self.sync_layout();
+        cx.notify();
+    }
+
     /// Restores a value that comes back.
     ///
     /// The cursor moves to the end and the undo history keeps one new step.
@@ -351,13 +379,19 @@ impl TextFieldView {
 
     pub fn set_width(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
         self.props.width = width;
-        self.sync_layout(window);
+        self.sync_layout();
+        cx.notify();
+    }
+
+    pub fn set_width_quiet(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.props.width = width;
+        self.sync_layout();
         cx.notify();
     }
 
     pub fn set_max_height(&mut self, max_height: f32, window: &mut Window, cx: &mut Context<Self>) {
         self.props.max_height = max_height;
-        self.sync_layout(window);
+        self.sync_layout();
         cx.notify();
     }
 
@@ -387,7 +421,7 @@ impl TextFieldView {
         )
     }
 
-    pub(super) fn sync_layout(&self, _window: &Window) {
+    pub(super) fn sync_layout(&self) {
         let model = self.model.borrow();
         let config = layout_config(&model, &self.props);
         self.layout
@@ -406,7 +440,7 @@ impl TextFieldView {
         *self.model.borrow_mut() = next;
         self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
-        self.sync_layout(window);
+        self.sync_layout();
         cx.notify();
         let changed = self.model.borrow().text_revision() != before_revision;
         if changed {
@@ -441,7 +475,7 @@ impl TextFieldView {
         }
         self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
-        self.sync_layout(window);
+        self.sync_layout();
         cx.notify();
         if changed {
             window.notify_text_input_changed(&self.focus_handle);
@@ -550,6 +584,12 @@ impl TextFieldView {
         if composition_open {
             let now = self.now_ms(cx);
             self.edit_model(window, cx, |model| model.commit_composition(None, now));
+        }
+        if self.props.enter_inserts_line_break && !composition_open {
+            let now = self.now_ms(cx);
+            self.edit_model(window, cx, |model| model.insert_line_break(now));
+            cx.stop_propagation();
+            return;
         }
         cx.emit(TextEvent::Key(key_event(
             TextKey::Enter,

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::local_state::{
     Draft, DueWrites, LocalState, SavedThreadTexts, SidebarState, WriteSchedule, flush_writes,
     retry_failed_writes, schedule_draft_write, schedule_sidebar_write, schedule_thread_text_write,
-    take_due_writes,
+    set_draft_text as set_draft_text_in_state, take_due_writes,
 };
 use crate::storage::LocalStateStore;
 
@@ -146,6 +146,12 @@ impl StateWriteRunner {
 
     pub fn set_drafts(&mut self, drafts: BTreeMap<String, Draft>, now_ms: i64) {
         self.state.drafts = drafts;
+        self.schedule = schedule_draft_write(self.schedule, now_ms);
+    }
+
+    pub fn set_draft_text(&mut self, draft_id: &str, text: String, now_ms: i64) {
+        let state = std::mem::take(&mut self.state);
+        self.state = set_draft_text_in_state(state, draft_id, text);
         self.schedule = schedule_draft_write(self.schedule, now_ms);
     }
 

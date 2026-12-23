@@ -1,58 +1,80 @@
-//! GPUI view for the plain draft route placeholder of spec 10 B3.
+//! GPUI view for the draft route of spec 10 B1 to B5, B34, B67 and B70 to B72.
 
-use std::collections::BTreeMap;
+use gpui::{Div, Entity, IntoElement, ParentElement, Styled, div, px, rgb};
 
-use gpui::{Div, InteractiveElement, ParentElement, Styled, div, px, rgb};
-
-use crate::catalog_data::CatalogData;
-use crate::local_state::Draft;
+use crate::composer_view::ComposerView;
+use crate::draft_model::{DraftHeading, DraftViewContent, draft_composer_top};
 use crate::texts;
-use crate::theme::{CONTENT_GAP, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, Theme};
+use crate::theme::{CONTENT_GAP, TEXT_SIZE_HEADING, Theme};
 
 pub const DRAFT_VIEW_ID: &str = "draft-view";
-pub const DRAFT_NEW_THREAD_ID: &str = "draft-new-thread";
+pub const DRAFT_HEADING_ID: &str = "draft-heading";
+pub const DRAFT_COMPOSER_ID: &str = "draft-composer";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DraftViewContent {
-    pub project_title: Option<String>,
+pub struct DraftRenderInput {
+    pub content: DraftViewContent,
+    pub composer: Option<Entity<ComposerView>>,
+    pub composer_height: f32,
+    pub window_height: f32,
+    pub area_height: f32,
 }
 
-pub fn draft_content(
-    draft_id: &str,
-    catalog: &CatalogData,
-    drafts: &BTreeMap<String, Draft>,
-) -> DraftViewContent {
-    let project_title = drafts
-        .get(draft_id)
-        .and_then(|draft| catalog.project(&draft.project_id))
-        .map(|project| project.title.trim().to_string())
-        .filter(|title| !title.is_empty());
-    DraftViewContent { project_title }
+pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
+    let heading_text = match input.content.heading {
+        DraftHeading::Project(title) => title,
+        DraftHeading::Unavailable => texts::DRAFT_PROJECT_UNAVAILABLE_TEXT.to_string(),
+    };
+    let top = draft_composer_top(
+        input.area_height,
+        input.window_height,
+        input.composer_height,
+    );
+    let heading_bottom = (input.area_height - top + CONTENT_GAP).max(0.0);
+    let view = draft_frame().child(draft_heading(theme, heading_text, heading_bottom));
+    match input.composer {
+        Some(composer) => view.child(draft_composer(composer, top)),
+        None => view,
+    }
 }
 
-pub fn render_draft_view(theme: &Theme, content: &DraftViewContent) -> Div {
-    let mut inner = div()
+fn draft_frame() -> Div {
+    div()
         .id(DRAFT_VIEW_ID)
         .debug_selector(|| DRAFT_VIEW_ID.to_string())
+        .relative()
+        .flex_1()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+}
+
+fn draft_heading(theme: &Theme, heading_text: String, heading_bottom: f32) -> Div {
+    div()
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(heading_bottom))
         .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(CONTENT_GAP));
-    if let Some(title) = &content.project_title {
-        inner = inner.child(
+        .justify_center()
+        .child(
             div()
+                .id(DRAFT_HEADING_ID)
+                .debug_selector(|| DRAFT_HEADING_ID.to_string())
                 .text_size(px(TEXT_SIZE_HEADING))
                 .text_color(rgb(theme.palette.foreground))
-                .child(title.clone()),
-        );
-    }
-    let inner = inner.child(
-        div()
-            .id(DRAFT_NEW_THREAD_ID)
-            .debug_selector(|| DRAFT_NEW_THREAD_ID.to_string())
-            .text_size(px(TEXT_SIZE_BODY))
-            .text_color(rgb(theme.palette.foreground))
-            .child(texts::DRAFT_NEW_THREAD_TEXT),
-    );
-    div().child(inner)
+                .child(heading_text),
+        )
+}
+
+fn draft_composer(composer: Entity<ComposerView>, top: f32) -> Div {
+    div()
+        .id(DRAFT_COMPOSER_ID)
+        .debug_selector(|| DRAFT_COMPOSER_ID.to_string())
+        .absolute()
+        .top(px(top))
+        .left(px(0.0))
+        .right(px(0.0))
+        .flex()
+        .justify_center()
+        .child(composer)
 }

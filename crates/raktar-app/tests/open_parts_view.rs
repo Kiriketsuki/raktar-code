@@ -7,7 +7,7 @@ use gpui::{
 };
 use raktar_app::dialog::{Dialog, DialogEvent, DialogView};
 use raktar_app::menu::{MenuEntry, MenuEvent, MenuView};
-use raktar_app::open_parts_state::{OpenPartsState, escape_is_free};
+use raktar_app::{OpenPartsState, escape_is_free};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -215,4 +215,130 @@ fn a25_repeat_after_last_close_is_not_free_for_stop(cx: &mut TestAppContext) {
     support::key_up(cx, "escape");
     support::press(cx, "escape");
     assert_eq!(fixture.stops.get(), 1);
+}
+
+struct PlainRoot;
+
+impl Render for PlainRoot {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full()
+    }
+}
+
+#[gpui::test]
+fn a25_dropped_menu_view_leaves_state_and_frees_escape(cx: &mut TestAppContext) {
+    let state = support::open_parts(cx);
+    let (_, cx) = cx.add_window_view(|_window, _cx| PlainRoot);
+    support::activate(cx);
+    let parts = state.clone();
+    let view = cx.new_window_entity(move |_window, cx| MenuView::new(cx, parts));
+    cx.update_window_entity(&view, |menu, window, cx| {
+        menu.open(vec![MenuEntry::new("Rename")], window, cx)
+    });
+    assert_eq!(stack_len(&state, cx), 1);
+    assert!(!escape_is_free(&state, false, cx));
+    drop(view);
+    cx.update(|_, _| {});
+    cx.run_until_parked();
+    assert!(state.read_with(cx, |state, _| state.is_empty()));
+    assert!(escape_is_free(&state, false, cx));
+}
+
+struct DropHarness {
+    lower: Entity<DialogView>,
+    top: Option<Entity<DialogView>>,
+    background: FocusHandle,
+}
+
+impl Render for DropHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div()
+            .size_full()
+            .relative()
+            .child(div().id("background").track_focus(&self.background))
+            .child(self.lower.clone());
+        if let Some(top) = self.top.clone() {
+            root = root.child(top);
+        }
+        root.into_any_element()
+    }
+}
+
+struct DropFixture {
+    root: Entity<DropHarness>,
+    lower: Entity<DialogView>,
+    top: Entity<DialogView>,
+    background: FocusHandle,
+    state: Entity<OpenPartsState>,
+}
+
+fn drop_fixture(cx: &mut TestAppContext) -> (DropFixture, &mut VisualTestContext) {
+    let state = support::open_parts(cx);
+    let lower_parts = state.clone();
+    let top_parts = state.clone();
+    let lower = cx.update(move |cx| cx.new(move |cx| DialogView::new(cx, lower_parts)));
+    let top = cx.update(move |cx| cx.new(move |cx| DialogView::new(cx, top_parts)));
+    let background = cx.update(|cx| cx.focus_handle());
+    let lower_for_window = lower.clone();
+    let top_for_window = top.clone();
+    let background_for_window = background.clone();
+    let (root, window) = cx.add_window_view(move |_window, _cx| DropHarness {
+        lower: lower_for_window,
+        top: Some(top_for_window),
+        background: background_for_window,
+    });
+    window.update(|window, cx| window.focus(&background, cx));
+    (
+        DropFixture {
+            root,
+            lower,
+            top,
+            background,
+            state,
+        },
+        window,
+    )
+}
+
+#[gpui::test]
+fn a25_dropped_busy_dialog_leaves_state_and_lower_closes_first(cx: &mut TestAppContext) {
+    let (fixture, cx) = drop_fixture(cx);
+    support::activate(cx);
+    let DropFixture {
+        root,
+        lower,
+        top,
+        background,
+        state,
+    } = fixture;
+    let mut events = cx.events::<DialogEvent, DialogView>(&lower);
+    let lower_model = Dialog::new("Lower", "Lower text", "Close lower");
+    lower.update_in(cx, |dialog, window, cx| {
+        dialog.open(lower_model, window, cx)
+    });
+    support::draw(cx);
+    let top_model = Dialog::new("Top", "Top text", "Close top");
+    top.update_in(cx, |dialog, window, cx| {
+        dialog.open(top_model, window, cx);
+        dialog.set_busy(true, window, cx);
+    });
+    support::draw(cx);
+    assert_eq!(stack_len(&state, cx), 2);
+    assert!(!escape_is_free(&state, false, cx));
+    root.update_in(cx, |harness, _window, _cx| {
+        harness.top = None;
+    });
+    drop(top);
+    support::draw(cx);
+    assert_eq!(stack_len(&state, cx), 1);
+    assert!(lower.read_with(cx, |dialog, _| dialog.is_open()));
+    cx.update(|window, cx| window.focus_next(cx));
+    support::draw(cx);
+    support::press(cx, "escape");
+    support::draw(cx);
+    assert_eq!(events.try_recv().ok(), Some(DialogEvent::Cancelled));
+    assert!(!lower.read_with(cx, |dialog, _| dialog.is_open()));
+    assert!(state.read_with(cx, |state, _| state.is_empty()));
+    assert!(cx.update(|window, _| background.is_focused(window)));
+    assert!(escape_is_free(&state, false, cx));
 }

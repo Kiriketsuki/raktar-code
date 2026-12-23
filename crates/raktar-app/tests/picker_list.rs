@@ -198,3 +198,76 @@ fn a25_picker_list_outside_press_on_opener_does_not_reopen(cx: &mut TestAppConte
     support::draw(cx);
     assert!(list.read_with(cx, |list, _| list.is_open()));
 }
+
+struct FocusHarness {
+    list: Entity<PickerListView>,
+    first: FocusHandle,
+    second: FocusHandle,
+}
+
+impl Render for FocusHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .relative()
+            .child(div().id("first").track_focus(&self.first))
+            .child(div().id("second").track_focus(&self.second))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(10.))
+                    .left(px(10.))
+                    .child(self.list.clone()),
+            )
+    }
+}
+
+fn focus_fixture(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<PickerListView>,
+    FocusHandle,
+    FocusHandle,
+    &mut VisualTestContext,
+) {
+    let state = support::open_parts(cx);
+    let parts = state.clone();
+    let list = cx.update(move |cx| cx.new(move |cx| PickerListView::new(cx, parts)));
+    let first = cx.update(|cx| cx.focus_handle());
+    let second = cx.update(|cx| cx.focus_handle());
+    let list_for_window = list.clone();
+    let first_for_window = first.clone();
+    let second_for_window = second.clone();
+    let (_, window) = cx.add_window_view(move |_window, _cx| FocusHarness {
+        list: list_for_window,
+        first: first_for_window,
+        second: second_for_window,
+    });
+    (list, first, second, window)
+}
+
+#[gpui::test]
+fn a25_picker_list_second_open_keeps_first_focus_return(cx: &mut TestAppContext) {
+    let (list, first, second, cx) = focus_fixture(cx);
+    support::activate(cx);
+    cx.update(|window, cx| window.focus(&first, cx));
+    support::draw(cx);
+    list.update_in(cx, |list, window, cx| {
+        list.open(entries(), Some(0), window, cx)
+    });
+    support::draw(cx);
+    list.update_in(cx, |list, window, cx| {
+        list.open(entries(), Some(0), window, cx)
+    });
+    support::draw(cx);
+    cx.update(|window, cx| window.focus(&second, cx));
+    support::draw(cx);
+    list.update_in(cx, |list, window, cx| {
+        list.open(entries(), Some(0), window, cx)
+    });
+    support::draw(cx);
+    support::press(cx, "escape");
+    support::draw(cx);
+    assert!(!list.read_with(cx, |list, _| list.is_open()));
+    assert!(cx.update(|window, _| first.is_focused(window)));
+}

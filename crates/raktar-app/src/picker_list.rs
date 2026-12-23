@@ -1,11 +1,11 @@
-use crate::list_panel::{ListPanelView, PickerMode};
+use crate::list_panel::{ListPanelState, PanelHost, render_panel};
 use crate::open_parts_state::OpenPartsState;
 use crate::panel_model::{PanelModel, select_at, step};
-use gpui::{Context, Entity, Window};
+use crate::shared_texts::PICKER_LIST_LABEL;
+use gpui::prelude::*;
+use gpui::{Context, Entity, EventEmitter, Role, Subscription, Window};
 
 pub use crate::list_panel::ListEvent as PickerEvent;
-
-pub type PickerListView = ListPanelView<PickerMode>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerEntry {
@@ -113,9 +113,37 @@ impl PanelModel for PickerList {
     }
 }
 
-impl ListPanelView<PickerMode> {
+pub struct PickerListView {
+    panel: ListPanelState<PickerList>,
+    _release: Subscription,
+}
+
+impl EventEmitter<PickerEvent> for PickerListView {}
+
+impl PanelHost for PickerListView {
+    type Model = PickerList;
+
+    const CONTAINER_ROLE: Role = Role::ListBox;
+    const ROW_ROLE: Role = Role::ListBoxOption;
+    const LABEL: &'static str = PICKER_LIST_LABEL;
+    const PREFIX: &'static str = "picker-entry";
+
+    fn panel(&self) -> &ListPanelState<PickerList> {
+        &self.panel
+    }
+
+    fn panel_mut(&mut self) -> &mut ListPanelState<PickerList> {
+        &mut self.panel
+    }
+}
+
+impl PickerListView {
     pub fn new(cx: &mut Context<Self>, open_parts: Entity<OpenPartsState>) -> Self {
-        Self::new_with_parts(cx, open_parts)
+        let (panel, release) = ListPanelState::new(cx, open_parts, <Self as PanelHost>::PREFIX);
+        Self {
+            panel,
+            _release: release,
+        }
     }
 
     pub fn open(
@@ -125,6 +153,20 @@ impl ListPanelView<PickerMode> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_model(entries, selected, window, cx);
+        self.panel_open_model(entries, selected, window, cx);
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.panel_is_open()
+    }
+
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_close(window, cx);
+    }
+}
+
+impl Render for PickerListView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        render_panel(self, window, cx)
     }
 }

@@ -13,6 +13,7 @@ use std::rc::Rc;
 struct Harness {
     dialog: Entity<DialogView>,
     background: FocusHandle,
+    other: FocusHandle,
     escapes: Rc<Cell<usize>>,
 }
 
@@ -24,24 +25,32 @@ impl Render for Harness {
             .relative()
             .on_key_down(move |_: &KeyDownEvent, _window, _cx| escapes.set(escapes.get() + 1))
             .child(div().id("background").track_focus(&self.background))
+            .child(div().id("other").track_focus(&self.other))
             .child(self.dialog.clone())
     }
 }
 
-type Fixture = (Entity<DialogView>, FocusHandle, Rc<Cell<usize>>);
+type Fixture = (
+    Entity<DialogView>,
+    FocusHandle,
+    FocusHandle,
+    Rc<Cell<usize>>,
+);
 
 fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     let parts = support::open_parts(cx);
     let dialog = cx.update(move |cx| cx.new(move |cx| DialogView::new(cx, parts)));
     let background = cx.update(|cx| cx.focus_handle());
+    let other = cx.update(|cx| cx.focus_handle());
     let escapes = Rc::new(Cell::new(0));
     let (_, window) = cx.add_window_view(|_window, _cx| Harness {
         dialog: dialog.clone(),
         background: background.clone(),
+        other: other.clone(),
         escapes: escapes.clone(),
     });
     window.update(|window, cx| window.focus(&background, cx));
-    ((dialog, background, escapes), window)
+    ((dialog, background, other, escapes), window)
 }
 
 fn open_dialog(dialog: &Entity<DialogView>, cx: &mut VisualTestContext) {
@@ -80,7 +89,7 @@ fn b187_dialog_model_confirm_emits_once_until_reset() {
 
 #[gpui::test]
 fn a25_dialog_escape_cancels_closes_and_restores_focus(cx: &mut TestAppContext) {
-    let ((dialog, background, escapes), cx) = setup(cx);
+    let ((dialog, background, _other, escapes), cx) = setup(cx);
     support::activate(cx);
     let mut events = cx.events::<DialogEvent, DialogView>(&dialog);
     open_dialog(&dialog, cx);
@@ -97,7 +106,7 @@ fn a25_dialog_escape_cancels_closes_and_restores_focus(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn a25_dialog_shift_escape_stays_open_and_goes_on(cx: &mut TestAppContext) {
-    let ((dialog, _background, escapes), cx) = setup(cx);
+    let ((dialog, _background, _other, escapes), cx) = setup(cx);
     support::activate(cx);
     let mut events = cx.events::<DialogEvent, DialogView>(&dialog);
     open_dialog(&dialog, cx);
@@ -108,8 +117,23 @@ fn a25_dialog_shift_escape_stays_open_and_goes_on(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn b187_second_open_keeps_first_focus_return(cx: &mut TestAppContext) {
+    let ((dialog, background, other, _escapes), cx) = setup(cx);
+    support::activate(cx);
+    open_dialog(&dialog, cx);
+    open_dialog(&dialog, cx);
+    cx.update(|window, cx| window.focus(&other, cx));
+    support::draw(cx);
+    open_dialog(&dialog, cx);
+    support::press(cx, "escape");
+    support::draw(cx);
+    assert!(!dialog.read_with(cx, |dialog, _| dialog.is_open()));
+    assert!(cx.update(|window, _| background.is_focused(window)));
+}
+
+#[gpui::test]
 fn b187_confirm_emits_once_until_owner_resets_or_reopens(cx: &mut TestAppContext) {
-    let ((dialog, _background, _escapes), cx) = setup(cx);
+    let ((dialog, _background, _other, _escapes), cx) = setup(cx);
     support::activate(cx);
     let mut events = cx.events::<DialogEvent, DialogView>(&dialog);
     open_dialog(&dialog, cx);
@@ -131,7 +155,7 @@ fn b187_confirm_emits_once_until_owner_resets_or_reopens(cx: &mut TestAppContext
 
 #[gpui::test]
 fn b187_a25_busy_dialog_disables_controls_keeps_open_and_traps_focus(cx: &mut TestAppContext) {
-    let ((dialog, background, escapes), cx) = setup(cx);
+    let ((dialog, background, _other, escapes), cx) = setup(cx);
     support::activate(cx);
     let mut events = cx.events::<DialogEvent, DialogView>(&dialog);
     open_dialog(&dialog, cx);

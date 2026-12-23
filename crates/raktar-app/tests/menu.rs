@@ -170,3 +170,70 @@ fn a25_menu_outside_press_on_opener_does_not_reopen(cx: &mut TestAppContext) {
     support::draw(cx);
     assert!(menu.read_with(cx, |menu, _| menu.is_open()));
 }
+
+struct FocusHarness {
+    menu: Entity<MenuView>,
+    first: FocusHandle,
+    second: FocusHandle,
+}
+
+impl Render for FocusHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .relative()
+            .child(div().id("first").track_focus(&self.first))
+            .child(div().id("second").track_focus(&self.second))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(10.))
+                    .left(px(10.))
+                    .child(self.menu.clone()),
+            )
+    }
+}
+
+fn focus_fixture(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<MenuView>,
+    FocusHandle,
+    FocusHandle,
+    &mut VisualTestContext,
+) {
+    let state = support::open_parts(cx);
+    let parts = state.clone();
+    let menu = cx.update(move |cx| cx.new(move |cx| MenuView::new(cx, parts)));
+    let first = cx.update(|cx| cx.focus_handle());
+    let second = cx.update(|cx| cx.focus_handle());
+    let menu_for_window = menu.clone();
+    let first_for_window = first.clone();
+    let second_for_window = second.clone();
+    let (_, window) = cx.add_window_view(move |_window, _cx| FocusHarness {
+        menu: menu_for_window,
+        first: first_for_window,
+        second: second_for_window,
+    });
+    (menu, first, second, window)
+}
+
+#[gpui::test]
+fn a25_menu_second_open_keeps_first_focus_return(cx: &mut TestAppContext) {
+    let (menu, first, second, cx) = focus_fixture(cx);
+    support::activate(cx);
+    cx.update(|window, cx| window.focus(&first, cx));
+    support::draw(cx);
+    menu.update_in(cx, |menu, window, cx| menu.open(entries(), window, cx));
+    support::draw(cx);
+    menu.update_in(cx, |menu, window, cx| menu.open(entries(), window, cx));
+    support::draw(cx);
+    cx.update(|window, cx| window.focus(&second, cx));
+    support::draw(cx);
+    menu.update_in(cx, |menu, window, cx| menu.open(entries(), window, cx));
+    support::draw(cx);
+    support::press(cx, "escape");
+    support::draw(cx);
+    assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+    assert!(cx.update(|window, _| first.is_focused(window)));
+}

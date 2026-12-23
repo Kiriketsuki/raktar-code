@@ -4,8 +4,8 @@ use crate::shared_texts::{DIALOG_BUSY_LABEL, DIALOG_CANCEL_LABEL, DISABLED_DESCR
 use crate::theme::{self, Palette};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Role, Window,
-    div, px, rgb,
+    AnyElement, ClickEvent, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Role,
+    Subscription, Window, div, px, rgb,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,12 +82,19 @@ pub struct DialogView {
     focus_return: FocusReturn,
     open_parts: Entity<OpenPartsState>,
     part_id: String,
+    _release: Subscription,
 }
 
 impl EventEmitter<DialogEvent> for DialogView {}
 
 impl DialogView {
     pub fn new(cx: &mut Context<Self>, open_parts: Entity<OpenPartsState>) -> Self {
+        let part_id = format!("dialog-{}", cx.entity_id().as_u64());
+        let release_parts = open_parts.clone();
+        let release_id = part_id.clone();
+        let release = cx.on_release(move |_view, cx| {
+            release_parts.update(cx, |state, _| state.close(&release_id));
+        });
         Self {
             dialog: None,
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -95,12 +102,15 @@ impl DialogView {
             confirm_focus: cx.focus_handle().tab_stop(true),
             focus_return: FocusReturn::new(),
             open_parts,
-            part_id: format!("dialog-{}", cx.entity_id().as_u64()),
+            part_id,
+            _release: release,
         }
     }
 
     pub fn open(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_return.remember(window, cx);
+        if self.dialog.is_none() {
+            self.focus_return.remember(window, cx);
+        }
         let busy = dialog.busy;
         self.dialog = Some(dialog.reset_confirm());
         window.focus(&self.focus_handle, cx);

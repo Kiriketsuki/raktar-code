@@ -1,4 +1,4 @@
-pub trait PanelModel: Default + 'static {
+pub(crate) trait PanelModel: Default + 'static {
     type Entry;
 
     fn load(entries: Vec<Self::Entry>, selected: Option<usize>) -> Self;

@@ -13,9 +13,9 @@
 pub mod appearance;
 pub mod boot_view;
 pub mod dialog;
-pub mod focus_return;
+mod focus_return;
 pub mod launcher;
-pub mod list_panel;
+pub(crate) mod list_panel;
 pub mod local_connection;
 pub mod local_state;
 pub mod main_window;
@@ -23,8 +23,8 @@ pub mod menu;
 pub mod notice_view;
 pub mod notices;
 pub mod open_parts;
-pub mod open_parts_state;
-pub mod panel_model;
+pub(crate) mod open_parts_state;
+pub(crate) mod panel_model;
 pub mod picker_list;
 pub mod port_scan;
 pub mod preferences;
@@ -41,3 +41,5 @@ pub mod theme;
 pub mod top_bar;
 pub mod window_placement;
 pub mod window_title;
+
+pub use open_parts_state::{OpenPartsState, escape_is_free};

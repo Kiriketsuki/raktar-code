@@ -2,8 +2,13 @@ use crate::open_parts::{EscapeOutcome, OpenParts};
 use gpui::{App, Entity, KeyDownEvent, Window};
 use std::collections::BTreeMap;
 
-pub type CloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type CloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
+/// Shared open parts for one window.
+///
+/// A screen creates one state with `cx.new(|_| OpenPartsState::new())`.
+/// The screen passes the entity to each shared view at creation.
+/// Before a stop shortcut uses Escape, it calls `escape_is_free`.
 #[derive(Default)]
 pub struct OpenPartsState {
     parts: OpenParts,
@@ -15,17 +20,17 @@ impl OpenPartsState {
         Self::default()
     }
 
-    pub fn open(&mut self, id: String, close: CloseHandler) {
+    pub(crate) fn open(&mut self, id: String, close: CloseHandler) {
         self.close_handlers.insert(id.clone(), close);
         self.parts = self.parts.clone().open(id);
     }
 
-    pub fn close(&mut self, id: &str) {
+    pub(crate) fn close(&mut self, id: &str) {
         self.close_handlers.remove(id);
         self.parts = self.parts.clone().remove(id);
     }
 
-    pub fn set_busy(&mut self, id: &str, busy: bool) {
+    pub(crate) fn set_busy(&mut self, id: &str, busy: bool) {
         self.parts = self.parts.clone().set_busy(id, busy);
     }
 
@@ -61,7 +66,7 @@ impl OpenPartsState {
     }
 }
 
-pub fn handle_escape_key(
+pub(crate) fn handle_escape_key(
     parts: &Entity<OpenPartsState>,
     event: &KeyDownEvent,
     window: &mut Window,

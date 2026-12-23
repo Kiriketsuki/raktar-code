@@ -1,11 +1,11 @@
-use crate::list_panel::{ListPanelView, MenuMode};
+use crate::list_panel::{ListPanelState, PanelHost, render_panel};
 use crate::open_parts_state::OpenPartsState;
 use crate::panel_model::{PanelModel, select_at, step};
-use gpui::{Context, Entity, Window};
+use crate::shared_texts::MENU_LABEL;
+use gpui::prelude::*;
+use gpui::{Context, Entity, EventEmitter, Role, Subscription, Window};
 
 pub use crate::list_panel::ListEvent as MenuEvent;
-
-pub type MenuView = ListPanelView<MenuMode>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuEntry {
@@ -125,12 +125,54 @@ impl PanelModel for Menu {
     }
 }
 
-impl ListPanelView<MenuMode> {
+pub struct MenuView {
+    panel: ListPanelState<Menu>,
+    _release: Subscription,
+}
+
+impl EventEmitter<MenuEvent> for MenuView {}
+
+impl PanelHost for MenuView {
+    type Model = Menu;
+
+    const CONTAINER_ROLE: Role = Role::Menu;
+    const ROW_ROLE: Role = Role::MenuItem;
+    const LABEL: &'static str = MENU_LABEL;
+    const PREFIX: &'static str = "menu-entry";
+
+    fn panel(&self) -> &ListPanelState<Menu> {
+        &self.panel
+    }
+
+    fn panel_mut(&mut self) -> &mut ListPanelState<Menu> {
+        &mut self.panel
+    }
+}
+
+impl MenuView {
     pub fn new(cx: &mut Context<Self>, open_parts: Entity<OpenPartsState>) -> Self {
-        Self::new_with_parts(cx, open_parts)
+        let (panel, release) = ListPanelState::new(cx, open_parts, <Self as PanelHost>::PREFIX);
+        Self {
+            panel,
+            _release: release,
+        }
     }
 
     pub fn open(&mut self, entries: Vec<MenuEntry>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_model(entries, None, window, cx);
+        self.panel_open_model(entries, None, window, cx);
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.panel_is_open()
+    }
+
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_close(window, cx);
+    }
+}
+
+impl Render for MenuView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        render_panel(self, window, cx)
     }
 }

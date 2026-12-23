@@ -3,7 +3,7 @@
 use gpui::{
     AppContext, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
 };
-use raktar_app::open_parts_state::OpenPartsState;
+use raktar_app::OpenPartsState;
 
 pub fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {

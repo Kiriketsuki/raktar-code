@@ -212,15 +212,6 @@ fn collect_item_events(decision: &RunDecision, items: &mut Vec<ActivityItemRecor
     }
 }
 
-fn apply_run_with_items(
-    state: DecisionState,
-    decision: &RunDecision,
-    items: &mut Vec<ActivityItemRecord>,
-) -> DecisionState {
-    collect_item_events(decision, items);
-    apply_run(state, decision)
-}
-
 fn sorted_items(mut items: Vec<ActivityItemRecord>) -> Vec<ActivityItemRecord> {
     items.sort_by_key(|item| item.ordinal);
     items

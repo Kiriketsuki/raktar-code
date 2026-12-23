@@ -71,18 +71,26 @@ fn b32_read_only_tool_call_needs_no_approval_request_in_each_mode() {
 // Spec 05 B188 and A67.
 fn b31_fetch_asks_under_ask_first_and_accept_edits() {
     let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);
-    for mode in [PermissionMode::AskFirst, PermissionMode::AcceptEdits] {
+    for mode in [
+        PermissionMode::AskFirst,
+        PermissionMode::AcceptEdits,
+        PermissionMode::RoutineActions,
+    ] {
         assert_eq!(
             approval_outcome(mode, ToolKind::Fetch, &paths, &workspace_folder(), false),
             ApprovalOutcome::Request
         );
     }
-    for mode in [PermissionMode::RoutineActions, PermissionMode::Unrestricted] {
-        assert_eq!(
-            approval_outcome(mode, ToolKind::Fetch, &paths, &workspace_folder(), false),
-            ApprovalOutcome::ApproveWithoutPerson
-        );
-    }
+    assert_eq!(
+        approval_outcome(
+            PermissionMode::Unrestricted,
+            ToolKind::Fetch,
+            &paths,
+            &workspace_folder(),
+            false
+        ),
+        ApprovalOutcome::ApproveWithoutPerson
+    );
 }
 
 #[test]

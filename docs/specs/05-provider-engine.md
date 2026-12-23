@@ -112,7 +112,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 
 - B13. The engine binds one conversation to the app thread. A new conversation calls ACP session/new and stores the returned id as its native conversation id.
 - B14. The engine reuses the conversation for later turns while its worker stays live.
-- B15. A new worker reactivates an existing conversation with ACP session/load or session/resume, following agent capabilities.
+- B15. A new worker reactivates an existing conversation with ACP session/load or session/resume, following agent capabilities. This holds after a restart of the server too, so the server keeps the native conversation id in its store. This is baseline behaviour.
 - B16. Reactivation fails with an error when the agent advertises neither session/load nor session/resume.
 - B17. A queued run holds a Reserved conversation with no worker and no native id. A conversation is Idle on create or resume and Active during a turn. It returns to Idle when the run ends, or Error when agent history is unusable.
 
@@ -562,7 +562,7 @@ Model Context Protocol exchange:
 - A2. (B3, B4, B5) Read the worker capability report. Check the base values and the values set by agent support.
 - A3. (B6, B7, B8, B9, E2, E3) Open a worker with a good agent, a missing program and a slow handshake. Check reuse, status, timeout and error item.
 - A4. (B10, B11, B12, E4) Attach a second thread, close a worker and kill the agent mid-turn. Check refusal, Ready status, cancelled request, same worker and new process.
-- A5. (B13, B14, B15, B16, B17) Run two turns and restart the worker. Check session/new, reuse, load or resume, queued state, status and reload error.
+- A5. (B13, B14, B15, B16, B17) Run two turns and restart the worker. Check session/new, reuse, load or resume, queued state, status and reload error. Restart the server and run a turn in the same thread. Check that the agent gets the native conversation id of the first turn.
 - A6. (B18, B19, B20) Send a good model, an unlisted model and Plan only. Check prompt, model failure and plan mode.
 - A7. (B21, B22, B23, B24, B25) Stream text, reasoning, tools, a plan and a request. Check items, text growth, status and streaming flags.
 - A8. (B26, B27, B28, B29, E6, E7, E8) Test each turn outcome, prompt error, stop and agent cancel. Check statuses, error items, tool states and messages.

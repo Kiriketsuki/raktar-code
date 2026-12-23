@@ -5,14 +5,8 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(not(windows))]
-const UNIX_HOME_ENV: &str = "HOME";
-#[cfg(windows)]
-const WINDOWS_HOME_ENV: &str = "USERPROFILE";
-#[cfg(windows)]
-const WINDOWS_DRIVE_ENV: &str = "HOMEDRIVE";
-#[cfg(windows)]
-const WINDOWS_PATH_ENV: &str = "HOMEPATH";
+use raktar_launch::home_folder_from_env;
+
 const HOME_MARKER: &str = "~";
 const HOME_MARKER_PREFIXES: [&str; 2] = ["~/", "~\\"];
 const WSL_SHARE_PREFIXES: [&str; 2] = ["\\\\wsl$\\", "\\\\wsl.localhost\\"];
@@ -109,32 +103,9 @@ fn working_folder() -> Result<PathBuf, ProjectFolderError> {
     std::env::current_dir().map_err(|_| ProjectFolderError::WorkingFolderUnavailable)
 }
 
-#[cfg(windows)]
 fn home_folder() -> Result<PathBuf, ProjectFolderError> {
-    if let Some(value) = std::env::var_os(WINDOWS_HOME_ENV)
-        && !value.is_empty()
-    {
-        return Ok(PathBuf::from(value));
-    }
-    match (
-        std::env::var_os(WINDOWS_DRIVE_ENV),
-        std::env::var_os(WINDOWS_PATH_ENV),
-    ) {
-        (Some(drive), Some(path)) if !drive.is_empty() && !path.is_empty() => {
-            let mut home = drive;
-            home.push(path);
-            Ok(PathBuf::from(home))
-        }
-        _ => Err(ProjectFolderError::HomeUnavailable),
-    }
-}
-
-#[cfg(not(windows))]
-fn home_folder() -> Result<PathBuf, ProjectFolderError> {
-    std::env::var_os(UNIX_HOME_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or(ProjectFolderError::HomeUnavailable)
+    home_folder_from_env(|name| std::env::var_os(name))
+        .map_err(|_| ProjectFolderError::HomeUnavailable)
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {

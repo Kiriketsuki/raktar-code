@@ -13,15 +13,20 @@ In scope for Slice 1:
 - Window title bar, window chrome and window title.
 - One thread route, its loading, missing and failed results, and the result of an unknown route.
 - The route history, with no control for it in Slice 1.
+- The home route with a project and with no project.
 - Top bar with project identity, thread title and the sidebar show and hide control.
 - Sidebar show and hide by control and shortcut, the saved open state and the narrow window form.
 - Default send, new thread and stop shortcuts, their keys and conditions.
 - The close window shortcut and its assignment to tabs and panels.
 
+In scope for Slice 2:
+
+- The home route over several environments.
+
 Waiting after Slice 1:
 
 - A later part of this area owns popouts, menus, native context menus and updates. It also owns startup recovery, custom interface, command palette, recovery of a window whose view failed, zoom and fullscreen.
-- A later part of this area owns OS integration, file pickers, deep links, second instance handling, launcher, history controls, view reopen and sidebar resize.
+- A later part of this area owns OS integration and file pickers, except the folder dialog of `07-projects-workspaces.md` B44. It also owns deep links, second instance handling, launcher, history controls, view reopen and sidebar resize.
 - OS notices and badges: `13-thread-operations-and-status.md` and a later part of this area.
 - Remote and WSL boot and connecting splash: `18-environments-and-access.md`.
 - Version view: `15-settings-and-preferences.md`.
@@ -58,7 +63,7 @@ Outside this area:
 Use the terms in `00-overview.md`. This spec also uses these local terms.
 
 - Route. One view that the main window can open, with the ids that the view needs. A route is no web address, and a person never types one.
-- Home route. The app route with no environment id and no thread id.
+- Home route. The app route with no environment id and no thread id. Its view is the home view of `07-projects-workspaces.md`.
 - Route history. The ordered list of the routes that the app opened. In Slice 1 the open route is its newest entry.
 - Boot screen. The screen shown in the main window before the app view is ready.
 - Window placement record. The saved position, size and maximized state of the main window.
@@ -108,9 +113,22 @@ Main window and startup:
 - B35. The route history starts with one entry, the home route, each time the app creates the main window. The app saves no route history. This is baseline behaviour.
 - B36. A route that a person opens becomes the newest entry. Examples are a thread from the sidebar and a new draft. The route that is already open adds no second entry. This is baseline behaviour.
 - B37. To replace history means that a route takes the place of the newest entry. The number of entries stays the same, and no way back leads to the route that stood there. This is baseline behaviour.
-- B38. The app replaces history when it returns home under E5 and when a person selects the home control of B19. It does so for the new thread of a first send, and for the next route after the delete of the open thread. It does so for a draft that does not exist, and when the home route opens a draft on its own. `10-thread-creation-and-composer.md` B30, B68 and E6 and `09-sidebar-and-threads.md` B27 state the cases of other areas. Q4 says what the home route opens. This is baseline behaviour.
+- B38. The app replaces history when it returns home under E5 and when a person selects the home control of B19. It does so for the new thread of a first send, and for the next route after the delete of the open thread. It does so for a draft that does not exist, and when the home route opens a draft on its own. `10-thread-creation-and-composer.md` B30, B68 and E6 and `09-sidebar-and-threads.md` B27 state the cases of other areas. B41 says when the home route opens a draft. This is baseline behaviour.
 - B39. When the settings screen closes, it leaves the route history. No way back or forward leads to it. This is baseline behaviour.
 - B40. The controls that go back and forward in the route history wait for a later part of this area. They are two buttons, two shortcuts and gestures. So the route history has no visible effect in Slice 1. The form in which the app keeps it is a build choice.
+
+### Slice 1 clarification: Home route
+
+- B41. When a project exists, the home route opens a draft of the project with the newest activity. It opens the empty draft of this project again, or it makes a new one, as `09-sidebar-and-threads.md` B17 says. The draft route replaces history under B37. The welcome gate of `07-projects-workspaces.md` B16 comes before the home route and waits for the catalog. This is baseline behaviour.
+- B42. The activity of a project is the newest time among its threads. A retired thread counts too, and an archived thread does not. `10-thread-creation-and-composer.md` B40 says how a thread counts. A project with no such thread counts with its update time. Equal times sort by project title, environment id and project id. This is baseline behaviour. The picker of `10-thread-creation-and-composer.md` B40 ends its order with the workspace root in place of the project id. The picker of the baseline does so for a project that is in no project group.
+- B43. The home route opens this draft only while the person is still on the home route. When the person opened another route in the meantime, the app keeps that route. This is baseline behaviour.
+- B44. When no project exists, the home route shows an empty view that asks the person to add a project. This is baseline behaviour. In Slice 1 the view has one control, which opens the add step of `07-projects-workspaces.md` B41. The baseline can show a second control there, which starts a thread with no project. It waits for a later part of area 07.
+- B45. When the first project appears while the empty view shows, the home route opens a draft of it under B41. This holds for a project from the add step and for a project from another client. This is baseline behaviour.
+
+### Slice 2: Home route over several environments
+
+- B46. The home route counts the projects of every switched-on environment. A project of a connected environment comes first, and the local environment counts as connected while it starts. When no such project exists, a held project of an away environment counts. B42 gives the order inside each group. This is baseline behaviour.
+- B47. The home route waits for the first catalog of the local environment for at most 5 seconds, while its connection starts or is connected. The empty view shows only after the first catalog of every switched-on environment. An environment that is away after three failed attempts, or that has a blocking failure, does not hold it up. This is baseline behaviour.
 
 ## States and transitions
 
@@ -189,6 +207,7 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 - E13. The sidebar shortcut fires with terminal focus on Windows or Linux. The terminal keeps the chord.
 - E14. The sidebar shortcut fires on a screen with no sidebar. The app changes nothing.
 - E15. The app quits with a pending placement save. The shell flushes it before exit. Server stop follows area 01.
+- E16. The home route cannot open the draft of B41. The app shows an error view that says that the project is still there. Its retry control tries again.
 
 ## Acceptance criteria
 
@@ -213,10 +232,13 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 - A19. (B34) Shortcut labels per platform: Command and Control.
 - A20. (E15) Quit with pending placement save: saved placement next start.
 - A21. (B19, B35, B36, B37, B38, B39, B40, E5) Read the route history in the state of the app. Start the app with no project and check one entry, the home route. Start it with a project and two threads. Check one entry. Open a thread from the sidebar and check two entries. Open the second thread and check three entries. Open the second thread again and check that there are still three entries. Open and close the settings screen and check the same three entries. Delete the second thread from another client. Check that there are still three entries and that none of them is the second thread. Do each other case of B38 and check that the number of entries stays the same. For the home control of B19, the test opens an unknown route itself. Check that no control goes back or forward. Start the app again and check one entry.
+- A22. (B41, B42, B43, E16) Use the projects P, Q and R. P has two threads. One of them has the newest message of a person. Q has a newer thread, but its newest message of a person is older. R has no thread and the oldest update time. Start the app. Check that a draft of P is open and that the route history has one entry. Open the route of the other thread of P. Delete this thread from another client. Check that the app opens the same draft of P and makes no second one. Give R the newest update time and start the app again. Check that a draft of R is open. Hold the open of the draft. Open the route of a thread. Let the draft go on. Check that the thread stays open. Make the open of the draft fail. Check an error view with a retry control. Let it work again. Select the control and check that the draft is open.
+- A23. (B41, B44, B45) Start the app with no project and leave the welcome gate. Check that the home route shows the empty view with one control. Check that no control starts a thread with no project. Select the control and check that the add step opens. Add a folder and check that a draft of the new project is open. Use a new state home, start the app and leave the welcome gate. Let another client add a project while the empty view shows. Check that a draft of this project is open.
+- A24. (B46, B47) Use a local environment and a second one, each with a project. The project of the second one has the newest activity. Connect both. Return to the home route under E5 and check that a draft of the second project opens. Put the second environment away. Return to the home route again and check that a draft of the local project opens. Hold the first catalog of the local environment and start the app with a held project of the second one. Check that no draft opens for 5 seconds and that the draft of the held project opens then. Use no project and hold the first catalog of the second environment. Check that the empty view does not show. Let three attempts of the second environment fail. Check that the empty view shows.
 
 ## Open questions
 
 - Q1. What does the new thread shortcut do when no project exists? Owner lane: spec, area 08 and area 09. Blocking requirement: B30 and E9. Current default: starts no thread. The baseline opens the command palette chooser. Status: open.
 - Q2. Who owns the saved shown or hidden sidebar state? Owner lane: spec, area 14. Blocking requirement: B23. Current default: area 14 owns it. Status: answered.
 - Q3. Does Slice 1 include the thread status prefix in the window title? Owner lane: spec, area 15 and area 08. Blocking requirement: B14. Current default: off in Slice 1. Status: open.
-- Q4. What does the home route show in Slice 1? Owner lane: spec, area 08. Blocking requirement: B19, B35, B38 and E5. Current default: the behaviour of the baseline. With a project, the home route opens a draft of the project with the newest activity, and this replaces history. With no project, it shows an empty view with a control to add a project. Status: open.
+- Q4. What does the home route show in Slice 1? Owner lane: spec, area 08. Blocking requirement: B19, B35, B38 and E5. Current default: B41 to B47, and `07-projects-workspaces.md` B41 to B50 for the add step. Status: answered.

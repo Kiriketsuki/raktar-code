@@ -207,13 +207,9 @@ async fn open_ready_session(
         .open_session(&PathBuf::from(working_folder))
         .await?;
     let session_id = session.native_conversation_id.clone();
-    let models = if session.models.models.len() > 1 {
-        session.models
-    } else {
-        connection
-            .wait_for_model_update(config.model_update_wait)
-            .await
-    };
+    let models = connection
+        .wait_for_model_update(config.model_update_wait)
+        .await;
     Ok(ReadySession {
         session_id,
         agent_version: normalize_agent_version(initialized.agent.version.as_deref()),

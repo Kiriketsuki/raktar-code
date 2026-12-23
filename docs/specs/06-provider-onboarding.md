@@ -119,6 +119,10 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 - B50. The server also starts ready checks on its own, as B31 says. These are the check after the server start, the periodic check and the check after a change to configured provider settings. They need no scope, because no client asks for them. The save of a local agent setting needs its own scope. This scope is `providers-configure`, as in the baseline. `18-environments-and-access.md` B145 gives the text that the app shows beside this scope.
 - B51. A session with `state-read` and without `state-operate` still gets the provider record with its last result. It also gets each later update of the record. This includes the result of a check that the server started on its own or that another client asked for.
 
+### Slice 1 clarification: Permission modes in the provider record
+
+- B52. The provider record of the local agent lists its permission modes in each status, also before the first check. The list holds the modes of `05-provider-engine.md` B196, in the order of `04-orchestration-core.md` B44. This is baseline behaviour for a provider that has a list.
+
 ## States and transitions
 
 Provider record states:
@@ -165,6 +169,7 @@ The server sends each provider record with the id of its configured provider. Th
 - Message. String, optional. Safe text about the current state.
 - Checked at. Timestamp. Required. Time of the last check. Before the first check ends, it is the time at which the server made the record. A disabled agent and one with no executable have such a time too.
 - Models. List of model entries. Required. Always holds at least one entry.
+- Permission modes. List of permission modes, optional. The modes that this provider supports, as `05-provider-engine.md` B195 says.
 
 ### Model entry
 
@@ -235,6 +240,7 @@ This area names provider record, check request and settings fields. The check re
 - A20. (B45, B46, B48) Use a new ready check for each case. The agent opens the test session with one model. Send an update with two models and another session id before the reply to `session/new`. Check that the ready check does not wait and that the record holds the two models. Send the same update one second after the reply. Check that the wait ends at once and that the record holds the two models.
 - A21. (B31, B49, B50, B51, E12) Open a session with only the scope `state-read` and subscribe to the environment profile stream. Check that the snapshot holds the provider record with its last result. Send a check request in this session. Check HTTP 403 `scope-denied` with `state-operate` in `details.required_scope`. Send a check request in a session with `state-operate` and without `state-read`. Check HTTP 403 `scope-denied` with `state-read` in `details.required_scope`. Check that the reply holds no provider record. Send a check request in a session with neither scope. Check the same refusal with `state-read`. Check that the server started no agent process for these three calls and that the provider record stays the same. Send a check request in a session with `state-read` and `state-operate` and without `providers-configure`. Check that one ready check runs. Check that the first session gets the update of the provider record. Save a local agent setting in a session with `providers-configure` and without `state-operate`. Check that a ready check runs. Let the check cache expire and the periodic interval pass with only the first session open. Check that a ready check runs. Start the server again with no client. Check that a ready check runs.
 - A22. (B9) Turn the agent off while its check runs. Wait until the check would have ended. Check that the record has the status disabled. Check that its time of the last check does not change again. Read the provider record in a client. Check that the id of the provider stands beside it.
+- A23. (B52) Read the provider record of the local agent before its first check ends. Read it after a good check and after a failed one. Turn the agent off and read it again. Check that each record lists Ask first, Accept edits and Unrestricted, in this order.
 
 ## Open questions
 

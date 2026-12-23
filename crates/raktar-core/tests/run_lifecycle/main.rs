@@ -142,11 +142,50 @@ fn send_message_state(
     run_id: &str,
     delivery: DeliveryChoice,
 ) -> (DecisionState, RunDecision) {
-    let attempt_id = format!("attempt-{run_id}");
+    let attempt_id = if run_id == RUN_ID {
+        ATTEMPT_ID.to_string()
+    } else {
+        format!("attempt-{run_id}")
+    };
     let command = send_command(command_id, run_id, &attempt_id, delivery);
     let decision = decide_send_message(&state, &command).expect("send message");
     let next = apply_run(state, &decision);
     (next, decision)
+}
+
+fn recorded_base_state() -> (DecisionState, Vec<String>) {
+    let mut state = DecisionState::default();
+    let mut texts = Vec::new();
+    let project = Command::CreateProject(CreateProject {
+        command_id: "cmd-project".to_string(),
+        event_id: "evt-project".to_string(),
+        stream: format!("project:{PROJECT_ID}"),
+        occurred_at: TIME.to_string(),
+        project_id: PROJECT_ID.to_string(),
+        title: "Project".to_string(),
+        workspace_root: "/work/project".to_string(),
+    });
+    let decision = decide(&state, &project).expect("create project");
+    for event in &decision.events {
+        state = apply(state, event).expect("apply project");
+        texts.push(to_text(event).expect("encode project event"));
+    }
+    let input = RecordProviderCheck {
+        command_id: "cmd-provider".to_string(),
+        event_id: "evt-provider".to_string(),
+        stream: "environment:env-1".to_string(),
+        occurred_at: TIME.to_string(),
+        provider_id: PROVIDER.to_string(),
+        checked_at: TIME.to_string(),
+        result: ProviderCheckResult::CheckSuccess {
+            agent_version: None,
+            models: None,
+        },
+    };
+    let decision = record_provider_check(&state, &input).expect("record provider check");
+    state = apply(state, &decision.event).expect("apply provider event");
+    texts.push(to_text(&decision.event).expect("encode provider event"));
+    (state, texts)
 }
 
 fn apply_run(state: DecisionState, decision: &RunDecision) -> DecisionState {

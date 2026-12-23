@@ -47,12 +47,12 @@ fn a5_b16_b17_send_during_active_run_queues_in_send_order_and_starts_after_end()
         .map(|run| run.ordinal)
         .collect();
     assert_eq!(order, vec![1, 2, 3]);
-    let (state, _) = turn_started(state, "cmd-start-1", "run-1", "attempt-run-1");
+    let (state, _) = turn_started(state, "cmd-start-1", "run-1", ATTEMPT_ID);
     let (state, ended) = turn_ended(
         state,
         "cmd-end-1",
         "run-1",
-        "attempt-run-1",
+        ATTEMPT_ID,
         TurnEndState::Completed,
     );
     assert_eq!(ended.queued_actions.len(), 1);

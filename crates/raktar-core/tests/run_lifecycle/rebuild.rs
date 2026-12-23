@@ -7,8 +7,7 @@ use raktar_core::{
 
 #[test]
 fn a2_a4_a5_a7_rebuild_from_event_text_equals_incremental_state() {
-    let mut state = ready_state();
-    let mut texts = Vec::new();
+    let (mut state, mut texts) = recorded_base_state();
     let create = create_first_message_command("cmd-first", "evt-first", THREAD_ID);
     let decision = decide_create_thread_with_first_message(&state, &create).expect("create");
     state = apply_run_recorded(state, &decision, &mut texts);
@@ -68,8 +67,7 @@ fn a2_a4_a5_a7_rebuild_from_event_text_equals_incremental_state() {
 
 #[test]
 fn a8_e15_rebuild_reactivation_equals_incremental_state() {
-    let mut state = ready_state();
-    let mut texts = Vec::new();
+    let (mut state, mut texts) = recorded_base_state();
     let create = create_first_message_command("cmd-first", "evt-first", THREAD_ID);
     let decision = decide_create_thread_with_first_message(&state, &create).expect("create");
     state = apply_run_recorded(state, &decision, &mut texts);

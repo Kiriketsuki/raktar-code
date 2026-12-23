@@ -112,12 +112,15 @@ cargo test --workspace --no-fail-fast
 The `rust-linux` job runs these checks in order:
 
 ```sh
-cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
-cargo test --workspace --exclude raktar-app --no-fail-fast
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p raktar-server --bin raktar-server -- -D warnings
+cargo test --workspace --no-fail-fast
 ```
 
-`raktar-app` stays out of `rust-linux`. See issue #189 for the follow-up.
-The `rust-linux` job covers the `cfg(unix)` code and tests.
+The `ubuntu-latest` image has the system libraries that GPUI needs.
+The job installs no extra package.
+The `rust-linux` job runs the checks and tests of `raktar-app`.
+The job covers the `cfg(unix)` code and tests.
 The test step runs after a failed format check or lint.
 It skips a cancelled run or a failed setup.
 
@@ -126,11 +129,13 @@ It has the same 45 minute limit and pinned actions as the `Rust` workflow.
 Its `rust-macos` job runs these checks in order on a `macos-latest` runner:
 
 ```sh
-cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
-cargo test --workspace --exclude raktar-app --no-fail-fast
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --no-fail-fast
 ```
 
-`raktar-app` stays out of `rust-macos`. See issue #189 for the follow-up.
+The `macos-latest` image has the system libraries that GPUI needs.
+The job installs no extra package.
+The `rust-macos` job runs the checks and tests of `raktar-app`.
 A pull request with `cfg(unix)` changes gets a manual run on its branch when a runner is free.
 
 The `Swatinem/rust-cache` action caches the cargo registry and the `target` directory.
@@ -149,10 +154,11 @@ The job has a 30 minute limit.
 The workflow pins each action to a full commit SHA.
 The checkout keeps no git credentials.
 
-The workflow builds `raktar-app` and `raktar-server` in the dev profile with the same cache action as the `Rust` workflow.
+The workflow builds `raktar` and `raktar-server` in the dev profile with the same cache action as the `Rust` workflow.
 It sets `LOCALAPPDATA` to a new folder below the runner temp folder for the app process only.
 The state home is the `raktar-code` folder inside that folder.
 It waits up to 60 seconds for a window with the process `MainWindowHandle` and the title `Raktar Code`.
+When the window has another title, the run names the title that it saw.
 Then it waits 5 seconds for the connection view.
 It takes a picture of the whole screen and a picture of the window alone.
 
@@ -175,6 +181,12 @@ After the close, it checks that the app wrote the file with the same position an
 Before the third start, the script writes a placement file outside every display.
 It checks that the third window opens with the default size and closes it.
 
+Before the fourth start, the script writes a placement file 700 logical pixels wide.
+It checks that the fourth window has this size and saves the narrow window pictures.
+It tries to send the sidebar shortcut with the Windows input functions.
+It saves the open overlay picture when the runner sends the key.
+It skips that picture when the runner sends no key.
+
 The summary of the run lists each measured fact.
 The artifact holds the pictures, the logs, the placement files and the two programs.
 
@@ -192,6 +204,7 @@ It proves part of A5 for the light window buttons on the dark palette.
 It proves part of A6 for the app and server quit on window close.
 It does not check boot screen timing, migration progress, move or resize, maximize or display removal.
 It does not check window chrome, drag, the macOS keep or the pixels of a picture except the dark window buttons.
+The pictures show the wide window, the narrow window and the open overlay when the key press works.
 It does not run on each pull request.
 
 ## Blood trial

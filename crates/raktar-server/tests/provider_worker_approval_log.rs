@@ -42,7 +42,6 @@ fn capture_tracing() -> Arc<Mutex<Vec<u8>>> {
         .with_span_list(false)
         .with_target(false)
         .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
         .with_writer(CaptureWriter(Arc::clone(&captured)))
         .finish();
     tracing::subscriber::set_global_default(subscriber).expect("set tracing subscriber");

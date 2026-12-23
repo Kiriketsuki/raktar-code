@@ -638,7 +638,8 @@ jobs:
           if (Test-Path -LiteralPath $ws) { Remove-Item -LiteralPath $ws -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $ws | Out-Null
           Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'blood\windows_host') -Destination (Join-Path $ws 'windows_host') -Recurse
-          $text = "Workspace { members: [`"windows_host`"] toolchain: `"0.0.19`" }`n"
+          $lines = @('Workspace {', '    members: ["windows_host"]', '    toolchain: "0.0.19"', '}')
+          $text = ($lines -join "`n") + "`n"
           [System.IO.File]::WriteAllText((Join-Path $ws 'workspace.blood'), $text, [System.Text.UTF8Encoding]::new($false))
 
       - name: Check the host package
@@ -704,7 +705,8 @@ jobs:
           if (Test-Path -LiteralPath $ws) { Remove-Item -LiteralPath $ws -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $ws | Out-Null
           Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'blood\capture') -Destination (Join-Path $ws 'capture') -Recurse
-          $text = "Workspace { members: [`"capture`"] toolchain: `"0.0.19`" }`n"
+          $lines = @('Workspace {', '    members: ["capture"]', '    toolchain: "0.0.19"', '}')
+          $text = ($lines -join "`n") + "`n"
           [System.IO.File]::WriteAllText((Join-Path $ws 'workspace.blood'), $text, [System.Text.UTF8Encoding]::new($false))
           $capture = Join-Path $env:RUNNER_TEMP 'raktar-capture.exe'
           Push-Location $ws

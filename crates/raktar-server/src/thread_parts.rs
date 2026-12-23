@@ -1,7 +1,8 @@
 //! Read functions for one thread projection and its history pages. Issue #176 interface.
 
 use raktar_core::{THREAD_RECORD_KIND, ThreadRecord, read_thread_record};
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::store_task::{StoreHandle, StoreTaskError};
 
@@ -137,6 +138,65 @@ pub struct ThreadProjection {
     pub has_older_items: bool,
     pub older_page_token: Option<PageToken>,
     pub position: u64,
+}
+
+impl Serialize for ThreadProjection {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut state = serializer.serialize_struct("ThreadProjection", 7)?;
+        state.serialize_field("thread", &thread_record_json(&self.thread))?;
+        state.serialize_field("runs", &self.runs)?;
+        state.serialize_field("pending_requests", &self.pending_requests)?;
+        state.serialize_field("items", &self.items)?;
+        state.serialize_field("has_older_items", &self.has_older_items)?;
+        state.serialize_field("older_page_token", &self.older_page_token)?;
+        state.serialize_field("position", &self.position)?;
+        state.end()
+    }
+}
+
+fn thread_record_json(record: &ThreadRecord) -> serde_json::Value {
+    let mut fields = serde_json::Map::new();
+    let text_fields = [
+        ("thread_id", record.thread_id.as_str()),
+        ("project_id", record.project_id.as_str()),
+        ("title", record.title.as_str()),
+        ("status", record.status.as_str()),
+        ("provider", record.provider.as_str()),
+        ("model", record.model.as_str()),
+        ("permission_mode", record.permission_mode.as_str()),
+        ("work_style", record.work_style.as_str()),
+        ("created_at", record.created_at.as_str()),
+        ("updated_at", record.updated_at.as_str()),
+    ];
+    for (name, value) in text_fields {
+        fields.insert(
+            name.to_string(),
+            serde_json::Value::String(value.to_string()),
+        );
+    }
+    fields.insert(
+        "retired".to_string(),
+        serde_json::Value::Bool(record.retired),
+    );
+    insert_optional_text(&mut fields, "retired_at", record.retired_at.as_deref());
+    insert_optional_text(&mut fields, "deleted_at", record.deleted_at.as_deref());
+    serde_json::Value::Object(fields)
+}
+
+fn insert_optional_text(
+    fields: &mut serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    value: Option<&str>,
+) {
+    if let Some(value) = value {
+        fields.insert(
+            name.to_string(),
+            serde_json::Value::String(value.to_string()),
+        );
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

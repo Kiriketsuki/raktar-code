@@ -188,10 +188,10 @@ fn a37_b185_live_updates_wait_behind_replay_and_marker_in_cursor_order() {
         "catalog",
         json!({"cursor": 0, "wait_for_marker": true}),
     );
-    thread::sleep(SETTLE_WAIT);
+    assert_update(&expect_frame(&mut client), id, 1);
     assert_eq!(set_display_name(port, &session, "cmd-1", "One"), limit + 1);
     assert_eq!(set_display_name(port, &session, "cmd-2", "Two"), limit + 2);
-    for cursor in 1..=limit {
+    for cursor in 2..=limit {
         assert_update(&expect_frame(&mut client), id, cursor);
     }
     assert_marker(&expect_frame(&mut client), id, limit);

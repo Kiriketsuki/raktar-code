@@ -177,7 +177,7 @@ fn b14_b30_catalog_row_updates_change_project_and_thread_rows() {
             14,
             CATALOG_CHANGE_THREAD_CHANGED,
             row("t1", "a"),
-            Some(CatalogLocation::Archived),
+            Some(CatalogLocation::Retired),
         ),
         t0,
     );
@@ -192,44 +192,94 @@ fn b14_b30_catalog_row_updates_change_project_and_thread_rows() {
     assert_eq!(view.cursor(), Some(17));
 }
 
-/// Spec 14 A47 checks new rows, unknown removals and an unknown archived move.
 #[test]
-fn a47_b30_b152_b153_catalog_rows_lack_never_force_a_snapshot() {
+fn b30_retired_location_moves_row_and_active_location_returns_it() {
     let t0 = Instant::now();
-    let view = live_catalog(t0, 1, vec![row("p1", "one")], vec![row("t1", "a")]);
-    let (view, action) = view.apply(
-        changed(2, CATALOG_CHANGE_THREAD_CHANGED, row("t2", "new"), None),
+    let view = live_catalog(t0, 5, vec![row("p1", "one")], vec![row("t1", "a")]);
+    let (view, _) = view.apply(
+        changed(
+            6,
+            CATALOG_CHANGE_THREAD_CHANGED,
+            row("t1", "a"),
+            Some(CatalogLocation::Retired),
+        ),
         t0,
     );
-    assert_eq!(action, CatalogAction::None);
-    assert_eq!(view.threads().len(), 2);
-    assert_eq!(view.cursor(), Some(2));
-    let (view, action) = view.apply(removed(3, CATALOG_CHANGE_THREAD_REMOVED, "t9"), t0);
-    assert_eq!(action, CatalogAction::None);
-    assert_eq!(view.threads().len(), 2);
-    assert_eq!(view.cursor(), Some(3));
-    let (view, action) = view.apply(
+    assert!(view.threads().is_empty());
+    assert_eq!(view.retired_threads(), &[row("t1", "a")]);
+    let (view, _) = view.apply(
         changed(
-            4,
+            7,
             CATALOG_CHANGE_THREAD_CHANGED,
-            row("t8", "gone"),
+            row("t1", "back"),
+            Some(CatalogLocation::Active),
+        ),
+        t0,
+    );
+    assert_eq!(view.threads(), &[row("t1", "back")]);
+    assert!(view.retired_threads().is_empty());
+    let (view, _) = view.apply(
+        changed(
+            8,
+            CATALOG_CHANGE_THREAD_CHANGED,
+            row("t1", "gone"),
             Some(CatalogLocation::Archived),
         ),
         t0,
     );
-    assert_eq!(action, CatalogAction::None);
+    assert!(view.threads().is_empty());
     assert!(view.retired_threads().is_empty());
-    assert_eq!(view.cursor(), Some(4));
+}
+
+fn retired_thread_update(cursor: u64, id: &str, title: &str) -> CatalogEvent {
+    changed(
+        cursor,
+        CATALOG_CHANGE_THREAD_CHANGED,
+        row(id, title),
+        Some(CatalogLocation::Retired),
+    )
+}
+
+/// Spec 14 A47 checks retired moves and unknown retired rows.
+#[test]
+fn a47_b30_b152_b153_catalog_rows_move_and_add_retired_threads() {
+    let t0 = Instant::now();
+    let view = live_catalog(t0, 1, vec![row("p1", "one")], vec![row("t1", "a")]);
     let (view, action) = view.apply(
-        changed(5, CATALOG_CHANGE_PROJECT_CHANGED, row("p2", "two"), None),
+        changed(2, CATALOG_CHANGE_PROJECT_CHANGED, row("p2", "two"), None),
         t0,
     );
     assert_eq!(action, CatalogAction::None);
     assert_eq!(view.projects().len(), 2);
-    let (view, action) = view.apply(removed(6, CATALOG_CHANGE_PROJECT_REMOVED, "p8"), t0);
+    assert_eq!(view.cursor(), Some(2));
+    let (view, action) = view.apply(
+        changed(3, CATALOG_CHANGE_THREAD_CHANGED, row("t2", "new"), None),
+        t0,
+    );
+    assert_eq!(action, CatalogAction::None);
+    assert_eq!(view.threads().len(), 2);
+    assert_eq!(view.cursor(), Some(3));
+    let (view, action) = view.apply(removed(4, CATALOG_CHANGE_THREAD_REMOVED, "t9"), t0);
+    assert_eq!(action, CatalogAction::None);
+    assert_eq!(view.threads().len(), 2);
+    assert_eq!(view.cursor(), Some(4));
+    let (view, action) = view.apply(retired_thread_update(5, "t2", "new"), t0);
+    assert_eq!(action, CatalogAction::None);
+    assert_eq!(view.threads(), &[row("t1", "a")]);
+    assert_eq!(view.retired_threads(), &[row("t2", "new")]);
+    assert_eq!(view.cursor(), Some(5));
+    let (view, action) = view.apply(retired_thread_update(6, "t8", "gone"), t0);
+    assert_eq!(action, CatalogAction::None);
+    assert_eq!(view.threads(), &[row("t1", "a")]);
+    assert_eq!(
+        view.retired_threads(),
+        &[row("t2", "new"), row("t8", "gone")]
+    );
+    assert_eq!(view.cursor(), Some(6));
+    let (view, action) = view.apply(removed(7, CATALOG_CHANGE_PROJECT_REMOVED, "p8"), t0);
     assert_eq!(action, CatalogAction::None);
     assert_eq!(view.projects().len(), 2);
-    assert_eq!(view.cursor(), Some(6));
+    assert_eq!(view.cursor(), Some(7));
 }
 
 #[test]

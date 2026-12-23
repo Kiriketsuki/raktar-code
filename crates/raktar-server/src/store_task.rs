@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use raktar_store::{
     ActionRecord, CommandRecord, CommitRequest, CommitResult, EventFilter, ReadModelRow,
-    ReadModelRowSnapshot, Store, StoreError, StoredEdit, StoredEvent,
+    ReadModelRowSnapshot, ReadModelRowsSnapshot, Store, StoreError, StoredEdit, StoredEvent,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -72,6 +72,10 @@ enum StoreRequest {
     ReadModelRows {
         kind: String,
         reply: oneshot::Sender<Result<Vec<ReadModelRow>, StoreError>>,
+    },
+    ReadModelRowsSnapshot {
+        kinds: Vec<String>,
+        reply: oneshot::Sender<Result<ReadModelRowsSnapshot, StoreError>>,
     },
     ReadModelRowSnapshot {
         kind: String,
@@ -231,6 +235,22 @@ impl StoreHandle {
         }
     }
 
+    pub async fn read_model_rows_snapshot(
+        &self,
+        kinds: &[&str],
+    ) -> Result<ReadModelRowsSnapshot, StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        let kinds = kinds.iter().map(|kind| (*kind).to_string()).collect();
+        self.requests
+            .send(StoreRequest::ReadModelRowsSnapshot { kinds, reply })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
     pub async fn read_command_records(&self) -> Result<Vec<CommandRecord>, StoreTaskError> {
         let (reply, reply_rx) = oneshot::channel();
         self.requests
@@ -306,73 +326,115 @@ impl StoreHandle {
 
 async fn run_store_task(mut store: Store, mut inbox: mpsc::Receiver<StoreRequest>) {
     while let Some(request) = inbox.recv().await {
-        match request {
-            StoreRequest::Commit { request, reply } => {
-                send_store_reply(reply, store.commit(request), "commit");
-            }
-            StoreRequest::CommitWithEdits {
-                request,
-                edits,
-                reply,
-            } => {
-                send_store_reply(
-                    reply,
-                    store.commit_with_stored_edits(request, &edits),
-                    "commit with edits",
-                );
-            }
-            StoreRequest::SaveAction { action, reply } => {
-                send_store_reply(reply, store.save_action(&action), "save action");
-            }
-            StoreRequest::ReadEvents { filter, reply } => {
-                send_store_reply(reply, store.read_events(&filter), "event read");
-            }
-            StoreRequest::LatestSequence { reply } => {
-                send_store_reply(reply, store.latest_sequence(), "latest sequence");
-            }
-            StoreRequest::ReadModelRow { kind, key, reply } => {
-                send_store_reply(reply, store.read_model_row(&kind, &key), "read model row");
-            }
-            StoreRequest::ReadModelRows { kind, reply } => {
-                send_store_reply(reply, store.read_model_rows(&kind), "read model rows");
-            }
-            StoreRequest::ReadModelRowSnapshot { kind, key, reply } => {
-                send_store_reply(
-                    reply,
-                    store.read_model_row_snapshot(&kind, &key),
-                    "read model row snapshot",
-                );
-            }
-            StoreRequest::CommandRecords { reply } => {
-                send_store_reply(reply, store.command_records(), "command records");
-            }
-            StoreRequest::ScrubWithPending { marker, reply } => {
-                send_store_reply(
-                    reply,
-                    scrub_with_pending(&mut store, &marker),
-                    "scrub free space",
-                );
-            }
-            StoreRequest::FinishPendingScrub { marker, reply } => {
-                send_store_reply(
-                    reply,
-                    store.finish_pending_scrub(&marker),
-                    "finish pending scrub",
-                );
-            }
-            StoreRequest::Shutdown => {
-                if let Err(error) = store.checkpoint_for_shutdown() {
-                    tracing::warn!(
-                        component = COMPONENT,
-                        event = "store_shutdown_checkpoint_failed",
-                        error_tag = error.kind().as_str(),
-                        message = "store could not truncate the write-ahead journal at shutdown"
-                    );
-                }
-                return;
-            }
+        if !handle_store_request(&mut store, request) {
+            return;
         }
     }
+}
+
+fn handle_store_request(store: &mut Store, request: StoreRequest) -> bool {
+    match request {
+        StoreRequest::Shutdown => return shutdown_store(store),
+        StoreRequest::ReadEvents { .. }
+        | StoreRequest::LatestSequence { .. }
+        | StoreRequest::ReadModelRow { .. }
+        | StoreRequest::ReadModelRows { .. }
+        | StoreRequest::ReadModelRowsSnapshot { .. }
+        | StoreRequest::ReadModelRowSnapshot { .. } => handle_read_request(store, request),
+        _ => handle_state_request(store, request),
+    }
+    true
+}
+
+fn handle_state_request(store: &mut Store, request: StoreRequest) {
+    match request {
+        StoreRequest::Commit { request, reply } => {
+            send_store_reply(reply, store.commit(request), "commit");
+        }
+        StoreRequest::CommitWithEdits {
+            request,
+            edits,
+            reply,
+        } => {
+            send_store_reply(
+                reply,
+                store.commit_with_stored_edits(request, &edits),
+                "commit with edits",
+            );
+        }
+        StoreRequest::SaveAction { action, reply } => {
+            send_store_reply(reply, store.save_action(&action), "save action");
+        }
+        StoreRequest::CommandRecords { reply } => {
+            send_store_reply(reply, store.command_records(), "command records");
+        }
+        StoreRequest::ScrubWithPending { marker, reply } => {
+            send_store_reply(
+                reply,
+                scrub_with_pending(store, &marker),
+                "scrub free space",
+            );
+        }
+        StoreRequest::FinishPendingScrub { marker, reply } => {
+            send_store_reply(
+                reply,
+                store.finish_pending_scrub(&marker),
+                "finish pending scrub",
+            );
+        }
+        StoreRequest::ReadEvents { .. }
+        | StoreRequest::LatestSequence { .. }
+        | StoreRequest::ReadModelRow { .. }
+        | StoreRequest::ReadModelRows { .. }
+        | StoreRequest::ReadModelRowsSnapshot { .. }
+        | StoreRequest::ReadModelRowSnapshot { .. }
+        | StoreRequest::Shutdown => {}
+    }
+}
+
+fn handle_read_request(store: &mut Store, request: StoreRequest) {
+    match request {
+        StoreRequest::ReadEvents { filter, reply } => {
+            send_store_reply(reply, store.read_events(&filter), "event read");
+        }
+        StoreRequest::LatestSequence { reply } => {
+            send_store_reply(reply, store.latest_sequence(), "latest sequence");
+        }
+        StoreRequest::ReadModelRow { kind, key, reply } => {
+            send_store_reply(reply, store.read_model_row(&kind, &key), "read model row");
+        }
+        StoreRequest::ReadModelRows { kind, reply } => {
+            send_store_reply(reply, store.read_model_rows(&kind), "read model rows");
+        }
+        StoreRequest::ReadModelRowsSnapshot { kinds, reply } => {
+            let kind_refs: Vec<&str> = kinds.iter().map(String::as_str).collect();
+            send_store_reply(
+                reply,
+                store.read_model_rows_snapshot(&kind_refs),
+                "read model rows snapshot",
+            );
+        }
+        StoreRequest::ReadModelRowSnapshot { kind, key, reply } => {
+            send_store_reply(
+                reply,
+                store.read_model_row_snapshot(&kind, &key),
+                "read model row snapshot",
+            );
+        }
+        _ => {}
+    }
+}
+
+fn shutdown_store(store: &mut Store) -> bool {
+    if let Err(error) = store.checkpoint_for_shutdown() {
+        tracing::warn!(
+            component = COMPONENT,
+            event = "store_shutdown_checkpoint_failed",
+            error_tag = error.kind().as_str(),
+            message = "store could not truncate the write-ahead journal at shutdown"
+        );
+    }
+    false
 }
 
 fn send_store_reply<T>(

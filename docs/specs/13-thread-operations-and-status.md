@@ -103,10 +103,10 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 ### Queue edit and remove
 
 - B28. A client edits a queued message with the Edit queued message command. Content is a thread id, a queued run id and text.
-- B29. An accepted edit replaces the text of the queued user message and its timeline entry. The run keeps its queue position, hold state and model.
+- B29. An accepted edit replaces the text of the queued user message. An item that the message has under `04-orchestration-core.md` B118 gets the new text too. The run keeps its queue position, hold state and model.
 - B30. The server refuses edit text that is blank or only whitespace. The message stays unchanged.
 - B31. A client removes a queued message with the Remove queued message command. Content is a thread id and a queued run id.
-- B32. An accepted removal cancels the queued run and its pending attempt with a finish time. The message leaves the queue.
+- B32. An accepted removal cancels the queued run and its pending attempt with a finish time. The message leaves the queue. It shows nowhere in the timeline, as `04-orchestration-core.md` B117 and B118 say.
 - B33. Other queued runs keep their order and hold state after an edit or removal.
 - B34. Edit and remove apply only to a run with status queued. They fail for any other run status.
 
@@ -258,7 +258,7 @@ Scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Rak
 - A4. (B17, B18, E18) Add a pending approval request to a run with status running. Check the separate mark, unchanged running status and mark clear on an answer and on Stop.
 - A5. (B16, B19, B20, B21, B22, E6, E7) Stop a run with status running from control and shortcut. Check pending state, held queue, unanswered notice, interrupted status and Stop with no in-flight run.
 - A6. (B23, B24, B25, B26, B27, E8, E9, E10) Emergency stop a stuck run. Check process stop, interrupted run and attempt, held queue, outcome, superseded and failure.
-- A7. (B28, B29, B30, B31, B32, B33, B34, E1, E2, E3, E5, E16) Edit and remove queued messages, including held queued runs and bad input. Check text, order, hold and cancelled status.
+- A7. (B28, B29, B30, B31, B32, B33, B34, E1, E2, E3, E5, E16) Edit and remove queued messages, including held queued runs and bad input. Check text, order, hold and cancelled status. Check that the timeline shows no row for a removed message.
 - A8. (B35, B36, B37, B38, B39, B40, E11, E12, E13, E14) Record visits, finish runs and mark unread. Check forward visit, first message water mark, unread kinds and failures.
 - A9. (E15) Repeat one command id. Check stored reply and no second change.
 - A10. (E17) Run offline. Check that the app sends no command and shows connection state.

@@ -78,8 +78,8 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 
 ### Timeline rows
 
-- B7. Rows follow committed item order from the server. Each row is one message, tool row or folded row.
-- B8. Sending adds a user row at the live end. The commit replaces it in place.
+- B7. Rows follow committed item order from the server. `04-orchestration-core.md` B116 to B119 give this order. Each row is one message, tool row or folded row.
+- B8. Sending adds a user row at the live end. The commit replaces it in place. When the server puts the message into the queue, the row goes away and the list of `10-thread-creation-and-composer.md` B23 shows the message.
 - B9. A user row shows its text with line breaks, and its time on hover or focus. The heading of the row is You. Only a screen reader gets this heading, and the screen shows no name. B37 replaces the name in Slice 2 for a message from an agent thread.
 - B10. A user row shows its status mark on failure, cancellation or interruption.
 - B11. An assistant row shows Markdown text. The heading of the row is the name of the app. Only a screen reader gets this heading, and the screen shows no name. Basic Markdown covers paragraphs, headings, lists and code blocks. B48 and B49 give the other marks.

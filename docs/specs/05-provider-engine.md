@@ -129,7 +129,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B26. The turn ends Completed on ACP stop reason end_turn.
 - B27. The turn ends Failed with an error item on stop reason error, refusal, max_tokens or max_turn_requests. A prompt error also fails the turn. The stop reason error exists in protocol version 2 only, and this part of the rule waits for a later part of this area.
 - B28. A stop asks the agent to cancel the turn. An agent that negotiated protocol version 2 gets ACP session/close. Other agents get ACP session/cancel. The turn ends Interrupted after a successful stop. The protocol version 2 part of this rule waits for a later part of this area.
-- B29. Open running tool items end Completed on success, Failed on failure and Interrupted on stop.
+- B29. Open running tool items end Completed on success, Failed on failure and Interrupted on stop. `04-orchestration-core.md` B127 says how they end after a restart of the server.
 
 ### Request answers
 

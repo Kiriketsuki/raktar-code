@@ -91,7 +91,7 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 ### Tool rows and folds
 
 - B15. A tool row shows an icon and a label naming the command, changed file, read file, search, web query or tool. The place of the time of a tool row is a build choice.
-- B16. A running tool row shows an active mark, a failed row a failure mark, and a stopped or declined row its end state.
+- B16. A running tool row shows an active mark, a failed row a failure mark, and a stopped or declined row its end state. A row with the status interrupted or cancelled counts as stopped. This is baseline behaviour.
 - B17. Activating a tool row toggles its detail: input, output, changed paths or command text.
 - B18. Consecutive tool rows of one run and attempt fold under one folded row. The row summarizes actions with counts. Activation toggles the rows. A lone tool row shows alone. The height of an open group is a build choice.
 - B19. A run ending with a final assistant message folds its tool rows and earlier messages under one folded row. The row shows the duration, or the stop and duration. Final assistant messages and failed tool rows stay visible.

@@ -121,7 +121,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B3. The settings screen has a left navigation of pages grouped under headings. B217 gives the order of the pages and the headings.
 - B4. The Slice 1 navigation includes basic preferences, look settings, composer preferences, keyboard bindings and providers.
 - B5. Settings search matches page names, setting names and setting descriptions. The key that moves the focus to the search is a build choice.
-- B6. Selecting a search result opens its page and moves to the matching setting.
+- B6. Selecting a search result opens its page and moves to the matching setting. The search text and the results stay. Where the search opens over the page under B218, the search closes and its text goes away. This is baseline behaviour.
 - B7. The providers page contains the provider onboarding entry. The entry is the form of the local agent under B206.
 - B8. The form of B206 sets the local agent of the local environment. The flows that install an agent or sign in wait for a later part of `06-provider-onboarding.md`.
 - B9. The look settings page offers the appearance mode values System, Light and Dark.
@@ -137,7 +137,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B19. System default clock format follows the clock preference of the operating system.
 - B20. The composer preferences page offers these send shortcut values: Enter, primary modifier plus Enter for multiline prompts and primary modifier plus Enter always.
 - B21. The default send shortcut is Enter.
-- B22. With the Enter value, Enter sends a prompt.
+- B22. With the Enter value, Enter sends a prompt. The primary modifier plus Enter then does nothing in Slice 1. The baseline has other send actions on it, and they wait.
 - B23. With the multiline value, Enter sends a single line prompt.
 - B24. With the multiline value, primary modifier plus Enter sends a multiline prompt.
 - B25. With the always value, primary modifier plus Enter sends a prompt and Enter inserts a new line.
@@ -148,7 +148,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B30. The server shares keyboard bindings and overrides with every client of that environment.
 - B31. The new thread action has default bindings primary modifier plus N and primary modifier plus Shift plus O.
 - B32. The default new thread bindings apply only when a terminal does not have focus.
-- B33. Saving an edit to a new thread binding replaces that binding with the saved chord.
+- B33. Saving an edit to a new thread binding replaces that binding with the saved chord. The new binding keeps the condition of the binding that it replaces. A binding that the person adds has no condition. This is baseline behaviour. The baseline can also take the shortcut of an action away. A new shortcut for this action then gets the default condition again. This part waits.
 - B34. A separate default binding of the new thread action stays after the person replaces one binding.
 - B35. A keyboard binding edit saves when the person selects Save.
 - B36. A reset action restores the default binding for the new thread action.
@@ -345,7 +345,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B182. A reset works as a whole or not at all. After a failed reset, the server still holds the rejected file. E24 and the problem of B163 then stay.
 - B183. A repeat of an accepted reset with the same command id returns the stored reply and changes nothing. This holds also after a new start of the server and when a client saved new settings after the reset.
 - B184. After a reset, each client that follows the environment profile stream gets an update of the server settings part. This update carries the default values and no settings file problem, so B164 takes the notice away in the app. When two clients send a reset, the server accepts the first one. The other one fails under E25.
-- B185. The notice of B164 has a control that starts the reset. While the problem stays, the providers page shows the same text and the same control. So a person who closed the notice finds the reset there. In this slice, the app offers the reset for the local environment only.
+- B185. The notice of B164 has a control that starts the reset. While the problem stays, the providers page shows the same text and the same control. So a person who closed the notice finds the reset there. In this slice, the app offers the reset for the local environment only. While B212 holds, the page shows only the note of B212.
 - B186. The app asks for a confirmation before it sends the call. The dialog says that the environment loses its stored display name and the stored settings of its local agent. It says that the app cannot bring them back, and that projects, threads and keyboard bindings stay. When the person cancels, the app sends no call. The words are a build choice.
 - B187. While the call runs, the confirm control shows a busy label, and both controls of the dialog are disabled. When the call succeeds, the app closes the dialog and shows a success notice. This notice says that default settings apply and that a save works again. When the problem is gone and no call runs, the app closes the dialog with no success notice.
 - B188. The server writes one line to its log for each accepted reset. No log line, reply, update or notice of a reset carries a value of the old content, because such a value can be a secret.
@@ -384,11 +384,17 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 - B213. In a window that is 640 logical pixels wide or wider, the settings screen stands in the middle of the window. The rest of the window gets dim. The screen is at most 1,280 logical pixels wide and 960 high. A margin of at least 24 logical pixels stays free on each side. In a window that is 1,024 logical pixels wide or wider, this margin is at least 40. The screen leaves the window buttons free. This is baseline behaviour.
 - B214. In a window less than 640 logical pixels wide, the settings screen fills the window below the strip of the window buttons. A drag on this strip still moves the window. This is baseline behaviour.
-- B215. The close control stands at the right end of the header of the screen. Escape closes the screen too. A repeat of a held Escape key does not close it. A press that starts and ends on the dim part of the window also closes it. An open menu, list or dialog takes Escape first, as `08-desktop-shell-and-frame.md` B48 says. A text field of B207 saves before the screen closes. A new shortcut that the person did not save goes away. This is baseline behaviour.
+- B215. The close control stands at the right end of the header of the screen. Escape closes the screen too. A repeat of a held Escape key does not close it. A press that starts and ends on the dim part of the window also closes it. An open menu, list or dialog takes Escape first, as `08-desktop-shell-and-frame.md` B48 says. A text field of B207 saves at the close, and the screen does not wait for the reply. When the server refuses this save, an error notice shows over the view. The typed text is gone then. A new shortcut that the person did not save goes away. This is baseline behaviour.
 - B216. The settings screen opens on the basic preferences page, also when the person closed it on another page. The control of `07-projects-workspaces.md` B51 and the control of `10-thread-creation-and-composer.md` B10 open the providers page instead. This is baseline behaviour.
 - B217. The navigation has two groups. The first group holds basic preferences, look settings, composer preferences and keyboard bindings, in this order. It has no visible heading, and a screen reader gets one. The second group holds the providers page under a visible heading for agents. This is baseline behaviour. The baseline has more pages. They hold no setting of this slice, so they do not show. The form of the setting controls and of the page header is a build choice.
 - B218. The navigation is 240 logical pixels wide. In a window less than 768 logical pixels wide, it is a strip of 56 logical pixels with one icon for each page. The search is an icon there too. Selecting it opens the search over the page. This is baseline behaviour.
 - B219. Selecting the shortcut of a row on the keyboard bindings page starts a recording. The next key press fills the shortcut and ends the recording. A press of only a modifier key does not count. Escape with no modifier ends the recording, brings the old shortcut back and leaves the settings screen open. The Save control of B35 shows only after a change. This is baseline behaviour.
+
+### Slice 1 clarification: Clock format and keyboard focus
+
+- B220. The clock format of B17 holds for each time of day in the timeline, such as the time of a message and its hint. The sidebar shows relative times, and the format does not change them. This is baseline behaviour.
+- B221. The settings screen takes the keyboard focus when it opens, and no key reaches the composer behind it. After a close with the keyboard, the focus goes back to the control that opened the screen. When this control is gone, the focus goes to the main area, to the composer when there is one. When a hidden sidebar holds this control by then, the place of the focus is a build choice. A confirm dialog gives the focus back to the element that had it before. This is baseline behaviour.
+- B222. While the settings screen is open, the shortcut of `08-desktop-shell-and-frame.md` B22 still shows and hides the sidebar behind it. The shortcuts for the work panel, a new thread, the close of a tab and Stop do nothing. This is baseline behaviour.
 
 ## States and transitions
 
@@ -403,9 +409,9 @@ Allowed transitions:
 - Closed to Open when the person uses the settings control of `09-sidebar-and-threads.md` B65, or a control that opens one of its pages.
 - Open to Closed when the person uses the close control.
 - Open to Searching when the person types a query.
-- Searching to Open when the person clears the query or presses Escape.
+- Searching to Open when the person clears the search text or presses Escape. Escape clears the text first, and the next Escape closes the settings screen. Where the search opens over the page, the second Escape closes the search and a third one closes the screen.
 
-Selecting a result opens the page and keeps the query and results.
+Selecting a result opens the page and keeps the search text and the results. Where the search opens over the page, it closes and its text goes away.
 
 Appearance mode:
 
@@ -549,7 +555,7 @@ Raktar Code provides the default bindings. Saved rules replace or add to them. T
 | `sidebar_show_hide` | Show and hide the sidebar | primary modifier plus B | None | 08 |
 | `work_panel_show_hide` | Show and hide the work panel | primary modifier plus Alt plus B | None | 16 |
 | `close_panel_tab` | Close the active panel tab | primary modifier plus W | No terminal has focus | 16 |
-| `stop_work` | Stop | Escape | Neither a terminal nor a preview has focus. Focus is outside an editable field, or it is in the empty composer. | 08 |
+| `stop_work` | Stop | Escape | Neither a terminal nor the work panel has focus. Focus is outside an editable field, or it is in the empty composer. | 08 |
 | `new_thread` | New thread | primary modifier plus N, primary modifier plus Shift plus O | No terminal has focus | 08 |
 
 The send shortcut is a device preference and is not an action of this list.
@@ -639,7 +645,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - E25. A client sends a reset while the server holds no rejected settings file. The server replies with HTTP 409 `conflict` with `details.reason` of `settings-file-not-rejected` and changes nothing. The app closes the dialog and tells the person that the server does not reject the settings any more.
 - E26. A reset fails for another reason, such as a missing scope, a failed commit or a lost connection. The app shows an error notice with the cause. The dialog stays open, and its controls work again. After a lost connection, the next snapshot shows if the reset worked. When it worked, B187 closes the dialog.
 - E27. The server cannot read a value record. An absent value record is no such case, and B192 holds for it. The start of the server goes on, and the server does not reject the settings file. It starts no agent without the value. The detection fails under `06-provider-onboarding.md` B22, and the message names the variable. A save with a new value replaces the record. In the baseline no provider shows in this case and a save of a new value fails, so this is a rule of Raktar Code.
-- E28. The server refuses a save of the form of the local agent. The app shows an error notice with the reason. A text field shows the stored value again.
+- E28. The server refuses a save of the form of the local agent. The app shows an error notice with the reason. A single text field and the switch show their stored value again. The lists of the arguments and of the environment variables stay as the person left them. This holds for a changed, an added and a removed row and for a changed flag. This is baseline behaviour. The list with the refused save also shows a note. The note says that the changes of this list are not saved, and it gives the reason. It goes away when the server accepts a save of this list. When the person leaves the page and comes back, the form shows the stored values and no note. The note is a rule of Raktar Code, not baseline behaviour.
 
 ## Acceptance criteria
 
@@ -709,6 +715,10 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A64. (B215) Open the settings and press the close control. Check that the screen is gone. Open it and press Escape. Check that it is gone. Open it and press the dim part. Check that it is gone. Open it, press inside the screen and end the press on the dim part. Check that it stays. Open a list on a page and press Escape. Check that only the list closes. Type a new executable on the providers page and press Escape. Open the page again. Check that the server has the new value. Record another shortcut and close the screen without Save. Open the page again. Check that the old shortcut shows.
 - A65. (B216, B217, B218) Open the settings, select the look settings and close the screen. Open it again. Check that the basic preferences show. Check the order of the five pages and the one visible heading. Make the window 767 logical pixels wide. Check a strip of five icons and the search icon. Select the search icon. Check that the search opens over the page.
 - A66. (B219) Select the shortcut of the new thread action. Press Shift alone. Check that the recording goes on. Press Escape. Check the old shortcut, the open settings screen and that Save does not show. Select the shortcut again and press another chord. Check that the row shows this chord and that Save shows.
+- A67. (B6, B215, B218) Open the settings screen and type a text into its search. Press Escape. Check that the text is gone. Press Escape again. Check that the screen is gone. Open the settings screen again and make the window 767 logical pixels wide. Select the icon of the search and type a text. Select a result. Check that the search is closed. Select the icon again. Check that the search holds no text.
+- A68. (B221, B222) Let an agent work and open the work panel with one tab. Open the settings from the sidebar. Type a letter. Check that the composer holds no new text. Press the shortcut of the sidebar. Check that the sidebar behind the screen hides. Press the shortcut of the work panel. Check that the panel does not change. Press the shortcut of a new thread. Check that no draft opens. Press the shortcut that closes a tab. Check that the tab stays. Press the shortcut of the sidebar again. Close the screen with Escape. Check that the run goes on. Check that the settings control has the focus.
+- A69. (B17, B220) Send a message in the afternoon. Check that the thread row in the sidebar shows a relative time. Open the settings screen, select the 24 hour format and close the screen. Check that the time of the message has the 24 hour form. Check that its hint has this form too. Open the settings screen, select the 12 hour format and close the screen. Check that the time of the message has the 12 hour form. Check that the thread row still shows a relative time.
+- A70. (B185, B212, B215, E28) Give the local agent one argument and one environment variable with the sensitive flag off. Open the providers page. Let the server refuse each save of the form. Change the switch. Check that it shows its stored value. Add an environment variable with a name and a value. Check that its row stays. Check that the list of the variables shows the note with the reason. Change the flag of the first variable. Check that the flag stays changed. Change the argument. Check that its row keeps the new text. Check that the list of the arguments shows a note too. Let the server accept each save again. Change the value of the new variable. Check that the server has this variable. Check that the note at the variables is gone. Check that the note at the arguments still shows. Open another page of the settings and come back. Check that the argument has its stored text. Check that no note shows. Let the server refuse each save again. Type a new executable and close the screen with Escape. Check that an error notice shows over the view. Reject the settings file and end the connection. Open the providers page. Check that it shows only the note on the connection.
 
 ## Open questions
 

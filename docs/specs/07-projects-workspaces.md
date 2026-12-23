@@ -109,7 +109,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 
 ### Welcome gate
 
-- B16. The desktop app shows the welcome gate before the home view when a workspace needs setup as B17 defines. It waits for local settings, the catalog, live environment data and the startup report.
+- B16. The desktop app shows the welcome gate before the home view when a workspace needs setup as B17 defines. It waits for local settings, the catalog, live environment data and the startup report. The four seconds of E14 start when the app has read its local settings.
 - B17. A workspace needs setup when it holds no project and no thread. It also needs setup when it holds only the startup project, with no thread or the unused startup thread.
 - B18. The startup project counts only when the server created it on this start and its root matches the start folder. The startup thread counts only when the server created it on this start. The startup thread has no run, no user message and no active work.
 - B19. The welcome gate skips when the workspace holds any other project or thread. The app opens as normal.
@@ -165,7 +165,7 @@ Project states in Slice 1:
 
 Welcome gate states:
 
-- Pending. The desktop app waits for local settings, the catalog and the startup report.
+- Pending. The desktop app waits for local settings, the catalog, live environment data and the startup report.
 - Welcome. The gate shows the provider ready check step.
 - App. The gate lets the app view render.
 - Settings Recovery. The desktop app cannot read local settings and the gate offers Retry.
@@ -244,8 +244,8 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - E10. The folder holds only repository worktree metadata and is not a checkout. The server refuses the command with a message that asks for a worktree folder.
 - E11. A turn starts when the workspace root is missing or not a directory. The turn fails with a missing workspace error that names the folder.
 - E12. A file diff names a folder outside the allowed workspace folders. It fails with reason `folder-not-allowed` and returns no data.
-- E13. The desktop app cannot read its local settings. The welcome gate shows a recovery notice with Retry. Retry starts a new read and stays disabled until the read finishes. The form of this notice is a build choice.
-- E14. Startup evidence does not arrive within four seconds. The welcome gate shows a recovery notice with a Reload control. When the person selects it, the notice goes away and the gate is Pending again. The app opens its connection again and reads the local settings, the catalog and the startup report again. The four seconds start again too. How the app does this is a build choice. So is the form of this notice.
+- E13. The desktop app cannot read its local settings. The welcome gate shows a recovery notice with Retry. Retry starts a new read and stays disabled until the read finishes. The form of this notice is a build choice. A missing file of local settings is no error, and the app starts with the default values. The saved drafts and views of `14-interface-state-and-sync.md` E11 are other data, and the gate does not wait for them.
+- E14. The catalog, live environment data or the startup report does not arrive within four seconds. The welcome gate shows a recovery notice with a Reload control. When the person selects it, the notice goes away and the gate is Pending again. The app opens its connection again and reads the local settings, the catalog and the startup report again. The four seconds start again too. How the app does this is a build choice. So is the form of this notice.
 - E15. The local ACP agent provider record is not ready. The gate shows its status and message and disables the primary start action. The start without an agent action stays available. B51 gives the control that opens the form of the agent.
 - E16. The environment is not connected when the app adds a folder. The app shows an error notice and adds no project.
 - E17. A create command carries a project id that an active or a deleted project already has. The server refuses the command and changes no project. `03-durable-state.md` B18 holds for a repeat of this command. This is baseline behaviour. The error has the tag `conflict`, as a build choice.
@@ -275,6 +275,7 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - A21. (B26, B51, E15) Use a new state home with no executable for the local agent. Check that the agent row has the control. Select it. Check that the providers page shows the form of the local agent. Type the path of a local agent, press Enter and wait for the ready check. Close the settings screen. Check that the gate shows again. Check that the row shows a ready agent. Check that the row has no such control.
 - A22. (B52) Open the welcome gate in a window of 400 by 360 logical pixels. Scroll the column. Check that the start actions come last. Check that the primary start action is the last one. Drag the window at the top edge of the gate. Check that the window moves.
 - A23. (E17) Create a project with the id of an active project. Check that the command gets `conflict` and that no project changes. Send this command again with the same command id. Check that it gets the same refusal. Delete a project in the store of the test. Create one with its id. Check that this command gets `conflict` too.
+- A24. (B16, E13, E14) Use a new state home, so that a workspace needs setup. Start with no file of local settings. Check that the welcome gate shows. Write a valid file of local settings and take the right to read it away. Start again. Check the recovery notice with Retry. Give the right back, hold back the live environment data and start again. Check the recovery notice with Reload after four seconds. Let the data arrive. Check that the notice goes away.
 
 ## Open questions
 

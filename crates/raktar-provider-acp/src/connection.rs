@@ -438,7 +438,10 @@ impl AcpConnection {
         }
         match run_with_timeout(limit, reply_rx).await {
             Ok(Ok(outcome)) => outcome,
-            Ok(Err(_)) => Err(self.read_failure.error().unwrap_or(AcpError::TransportClosed)),
+            Ok(Err(_)) => Err(self
+                .read_failure
+                .error()
+                .unwrap_or(AcpError::TransportClosed)),
             Err(WaitError::Elapsed) => Err(timeout),
             Err(WaitError::TimerSpawnFailed) => Err(AcpError::Internal),
         }

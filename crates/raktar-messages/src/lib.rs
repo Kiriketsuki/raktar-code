@@ -53,6 +53,7 @@ mod messages;
 mod project;
 mod provider;
 mod provider_engine;
+mod run;
 mod thread;
 mod value;
 
@@ -71,6 +72,10 @@ pub use provider_engine::{
     ApprovalDecision, ConfiguredProviderRecord, FailureItem, PermissionMode, RequestAnswer,
     RequestAnswerReply, TurnStartReply, TurnStartRequest, TurnStopReply, TurnStopRequest,
     WorkStyle,
+};
+pub use run::{
+    ApprovalRequestEnd, ApprovalRequestOutcome, AttemptRecord, PendingRequestSummary,
+    QueuedMessage, RunRecord,
 };
 pub use thread::ThreadRecord;
 pub use value::{

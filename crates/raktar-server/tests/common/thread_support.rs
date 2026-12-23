@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::{TempHome, WAIT_TIMEOUT};
 use raktar_core::{
@@ -34,17 +34,54 @@ impl Clock for FixedClock {
     }
 }
 
-fn start_system(home: &TempHome) -> CommandSystem {
+fn start_system(home: &TempHome, clock: Arc<dyn Clock>) -> CommandSystem {
     let identity = raktar_server::identity::load_or_create_environment_identity(&home.path)
         .expect("load identity");
     let store = Store::open(state_home::database_path(&home.path)).expect("open store");
     let config = FollowUpConfig {
-        clock: Arc::new(FixedClock),
+        clock,
         executor: Arc::new(TestActionExecutor),
         kinds: test_queue_kinds(),
         owner_id: "thread-test".to_string(),
     };
     CommandSystem::start_with_follow_up(store, identity, config).expect("start command system")
+}
+
+struct FixedTime {
+    timestamp: String,
+    unix_seconds: i64,
+}
+
+pub struct MutableClock {
+    time: Mutex<FixedTime>,
+}
+
+impl MutableClock {
+    pub fn new(timestamp: &str, unix_seconds: i64) -> Arc<Self> {
+        Arc::new(Self {
+            time: Mutex::new(FixedTime {
+                timestamp: timestamp.to_string(),
+                unix_seconds,
+            }),
+        })
+    }
+
+    pub fn set(&self, timestamp: &str, unix_seconds: i64) {
+        let mut time = self.time.lock().expect("clock lock");
+        time.timestamp = timestamp.to_string();
+        time.unix_seconds = unix_seconds;
+    }
+}
+
+impl Clock for MutableClock {
+    fn now(&self) -> Result<ServerTime, ClockError> {
+        let time = self.time.lock().expect("clock lock");
+        Ok(ServerTime {
+            unix_seconds: time.unix_seconds,
+            unix_millis: time.unix_seconds * 1_000,
+            timestamp: time.timestamp.clone(),
+        })
+    }
 }
 
 fn work_folder(home: &TempHome) -> PathBuf {
@@ -70,9 +107,16 @@ pub async fn seed_provider(handle: &CommandHandle, command_id: &str, result: Pro
 }
 
 pub async fn setup_ready(name: &str) -> (TempHome, CommandSystem, CommandHandle, PathBuf) {
+    setup_ready_with_clock(name, Arc::new(FixedClock)).await
+}
+
+pub async fn setup_ready_with_clock(
+    name: &str,
+    clock: Arc<dyn Clock>,
+) -> (TempHome, CommandSystem, CommandHandle, PathBuf) {
     let home = TempHome::new(name);
     let folder = work_folder(&home);
-    let system = start_system(&home);
+    let system = start_system(&home, clock);
     let handle = system.handle();
     seed_provider(
         &handle,

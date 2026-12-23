@@ -75,11 +75,44 @@ fn b26_delete_thread_sets_deleted_time_and_hides_commands() {
     for command in [
         rename_thread_command("cmd-rename", "evt-rename", "Title"),
         retire_thread_command("cmd-retire", "evt-retire", TIME_3),
-        delete_thread_command("cmd-delete-2", "evt-delete-2", THREAD_ID),
     ] {
         let error = decide(&state, &command).expect_err("deleted thread command");
         assert_eq!(error, CoreError::Thread(ThreadError::ThreadNotFound));
     }
+    let repeat = Command::DeleteThread(DeleteThread {
+        command_id: "cmd-delete-2".to_string(),
+        event_id: "evt-delete-2".to_string(),
+        occurred_at: TIME_3.to_string(),
+        thread_id: THREAD_ID.to_string(),
+    });
+    let decision = decide(&state, &repeat).expect("repeat delete");
+    assert_eq!(decision.reply, Reply::ThreadDeleted);
+    assert_eq!(decision.events.len(), 1);
+    assert_eq!(decision.events[0].event_type, THREAD_DELETED_EVENT);
+    let repeated = ThreadRecord::from_value(decision.events[0].payload.clone())
+        .expect("repeated deleted payload");
+    assert_eq!(repeated.deleted_at.as_deref(), Some(TIME_2));
+    assert_eq!(repeated.updated_at, TIME_3);
+    assert_eq!(decision.read_model_changes.len(), 1);
+    assert!(decision.queued_actions.is_empty());
+    assert!(decision.cancelled_action_ids.is_empty());
+    let state = apply(state, &decision.events[0]).expect("apply repeat delete");
+    assert_eq!(state.thread(THREAD_ID), Some(&repeated));
+}
+
+#[test]
+fn b9_spec09_e8_thread_commands_fail_for_unknown_thread() {
+    let state = ready_state();
+    let commands = [
+        rename_thread_command("cmd-rename", "evt-rename", "Title"),
+        retire_thread_command("cmd-retire", "evt-retire", TIME_3),
+        delete_thread_command("cmd-delete", "evt-delete", "missing-thread"),
+    ];
+    for command in commands {
+        let error = decide(&state, &command).expect_err("unknown thread command");
+        assert_eq!(error, CoreError::Thread(ThreadError::ThreadNotFound));
+    }
+    assert!(state.thread("missing-thread").is_none());
 }
 
 #[test]

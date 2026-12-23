@@ -11,7 +11,7 @@ In scope for Slice 1:
 - Detection of one local ACP agent from its configured executable.
 - The ready check: launch, handshake, test session and result states.
 - The model list from the agent and the default model choice.
-- What the person sees: provider record state, message, version, sign-in status and model list.
+- What the person sees: provider record state, message, version and sign-in status, and the model list in the model chooser.
 - When the ready check runs again and how long a result remains reusable.
 
 Waiting after Slice 1 in this area:
@@ -95,7 +95,7 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 - B35. A periodic detection failure keeps a ready record and repeats the check after 30 seconds. A second failure publishes the error.
 - B36. After a server restart, the record shows the last finished result until a new check finishes.
 - B37. A record change reaches clients in a provider record update.
-- B38. The welcome gate and the providers page show the name of the agent, the record state, message, version and sign-in status. The name is the display name of the local agent settings. Without one, the app shows a default name. The words of this name and the look of these parts are build choices.
+- B38. The welcome gate and the providers page show the name of the agent, the record state, message, version and sign-in status. The name is the display name of the local agent settings. Without one, the app shows a default name. The words of this name and the look of these parts are build choices. The baseline also shows the list of the models on the providers page, and this part waits.
 - B39. Clients use the model list in the provider record for model choice. A client picks the model with the default flag first and the first model otherwise.
 
 ### Slice 1 clarification: Limits of the inputs

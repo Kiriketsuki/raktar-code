@@ -141,6 +141,7 @@ pub fn fake_agent_path() -> PathBuf {
 pub fn agent_settings(executable: &Path, arguments: &[&str]) -> LocalAgentSettings {
     LocalAgentSettings {
         enabled: true,
+        display_name: None,
         executable: executable.to_string_lossy().into_owned(),
         arguments: arguments.iter().map(|arg| (*arg).to_string()).collect(),
         environment: Vec::new(),

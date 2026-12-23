@@ -470,14 +470,8 @@ fn b174_e8_provider_setting_key_counts_the_last_event_per_provider() {
     assert_eq!(valid.environment_stream_position(), 3);
 }
 
-#[test]
-fn b52_b196_local_agent_record_lists_supported_permission_modes_in_order() {
-    let expected = vec![
-        raktar_core::PERMISSION_MODE_ASK_FIRST.to_string(),
-        raktar_core::PERMISSION_MODE_ACCEPT_EDITS.to_string(),
-        raktar_core::PERMISSION_MODE_UNRESTRICTED.to_string(),
-    ];
-    let results = [
+fn provider_results() -> Vec<ProviderCheckResult> {
+    vec![
         ProviderCheckResult::Checking,
         ProviderCheckResult::Disabled,
         ProviderCheckResult::NotConfigured,
@@ -494,12 +488,32 @@ fn b52_b196_local_agent_record_lists_supported_permission_modes_in_order() {
         },
         ProviderCheckResult::CheckFailed,
         ProviderCheckResult::Timeout,
+    ]
+}
+
+#[test]
+fn b52_b196_local_agent_record_lists_supported_permission_modes_in_order() {
+    let expected = vec![
+        raktar_core::PERMISSION_MODE_ASK_FIRST.to_string(),
+        raktar_core::PERMISSION_MODE_ACCEPT_EDITS.to_string(),
+        raktar_core::PERMISSION_MODE_UNRESTRICTED.to_string(),
     ];
-    for (index, result) in results.into_iter().enumerate() {
+    for (index, result) in provider_results().into_iter().enumerate() {
         let seq = u32::try_from(index + 1).expect("seq");
         let command = input(PROVIDER_ID, result, TIME_1, seq);
         let decision =
             record_provider_check(&DecisionState::default(), &command).expect("record check");
         assert_eq!(decision.record.permission_modes, expected, "case {index}");
+    }
+}
+
+#[test]
+fn b52_b196_other_provider_record_lists_no_permission_modes() {
+    for (index, result) in provider_results().into_iter().enumerate() {
+        let seq = u32::try_from(index + 1).expect("seq");
+        let command = input(OTHER_PROVIDER_ID, result, TIME_1, seq);
+        let decision =
+            record_provider_check(&DecisionState::default(), &command).expect("record check");
+        assert!(decision.record.permission_modes.is_empty(), "case {index}");
     }
 }

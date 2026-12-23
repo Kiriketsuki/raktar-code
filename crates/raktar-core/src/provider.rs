@@ -1,3 +1,4 @@
+use crate::local_agent_settings::LOCAL_PROVIDER_ID;
 use crate::model_list::{
     AgentModels, MULTI_MODEL_MIN_ENTRIES, build_model_list, default_model_entry,
     models_after_failed_check, models_after_sign_in_failure,
@@ -254,7 +255,7 @@ fn checking_record(
         message: None,
         checked_at: input.checked_at.clone(),
         models: vec![default_model_entry()],
-        permission_modes: local_agent_permission_modes(),
+        permission_modes: local_agent_permission_modes(&input.provider_id),
     }
 }
 
@@ -276,7 +277,7 @@ fn detection_record(
         message: Some(message.to_string()),
         checked_at: input.checked_at.clone(),
         models: vec![default_model_entry()],
-        permission_modes: local_agent_permission_modes(),
+        permission_modes: local_agent_permission_modes(&input.provider_id),
     }
 }
 
@@ -296,7 +297,7 @@ fn check_success_record(
         message: None,
         checked_at: input.checked_at.clone(),
         models: build_model_list(models, earlier),
-        permission_modes: local_agent_permission_modes(),
+        permission_modes: local_agent_permission_modes(&input.provider_id),
     }
 }
 
@@ -313,7 +314,7 @@ fn sign_in_record(
         message: Some(sign_in_message(methods)),
         checked_at: input.checked_at.clone(),
         models: models_after_sign_in_failure(earlier),
-        permission_modes: local_agent_permission_modes(),
+        permission_modes: local_agent_permission_modes(&input.provider_id),
     }
 }
 
@@ -330,11 +331,14 @@ fn failed_check_record(
         message: Some(message.to_string()),
         checked_at: input.checked_at.clone(),
         models: models_after_failed_check(earlier),
-        permission_modes: local_agent_permission_modes(),
+        permission_modes: local_agent_permission_modes(&input.provider_id),
     }
 }
 
-fn local_agent_permission_modes() -> Vec<String> {
+fn local_agent_permission_modes(provider_id: &str) -> Vec<String> {
+    if provider_id != LOCAL_PROVIDER_ID {
+        return Vec::new();
+    }
     LOCAL_AGENT_PERMISSION_MODES
         .iter()
         .map(|mode| (*mode).to_string())

@@ -272,7 +272,7 @@ mod tests {
         assert!(!closed.overlay_open());
         assert!(closed.saved_open());
         assert_eq!(closed.view().control, ControlPlace::TopBarLeft);
-        let (same, changed) = closed.close_overlay();
+        let (same, changed) = closed.clone().close_overlay();
         assert!(!changed);
         assert_eq!(same, closed);
 

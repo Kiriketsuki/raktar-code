@@ -750,8 +750,8 @@ mod tests {
     }
 
     #[test]
-    // Spec 05 B191 and the differential run B.
-    fn b_ended_call_drops_input_and_keeps_paths_and_kind() {
+    // Spec 05 B191, B201 and the comparison run at 98ba0a7.
+    fn b_input_stays_after_call_status_end() {
         let mut tracker = ToolPathTracker::default();
         record_update(
             &mut tracker,
@@ -797,12 +797,30 @@ mod tests {
         );
         let request = tracker.approval_request("r".to_owned(), "c");
         assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
-        assert_eq!(request.prompt, "c");
+        assert!(request.prompt.contains("dropped"));
         assert_eq!(
             request.changed_paths,
             ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
         );
         assert!(!request.paths_unknown);
+
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "rawInput": {"path": "/tmp/inside.txt", "secret": "kept"},
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let later = tracker.approval_request("r2".to_owned(), "c");
+        assert!(later.prompt.contains("kept"));
     }
 
     #[test]

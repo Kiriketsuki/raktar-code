@@ -738,4 +738,43 @@ mod tests {
         assert_eq!(request.changed_paths, ChangedPaths::Unknown);
         assert!(request.paths_unknown);
     }
+
+    #[test]
+    // Spec 05 B193 and the comparison run at 98ba0a7.
+    fn b193_call_data_ends_with_the_turn() {
+        let state = SharedState::new();
+        {
+            let mut inner = state.lock();
+            inner.session_id = Some("s".to_owned());
+        }
+        let (tx, _rx) = mpsc::unbounded();
+        state.start_turn(tx).expect("start first turn");
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "1",
+                    "title": "Read",
+                    "kind": "read",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        state.end_turn();
+        let (tx, _rx) = mpsc::unbounded();
+        state.start_turn(tx).expect("start second turn");
+        state.record_raw(
+            true,
+            &json!({
+                "sessionId": "s",
+                "toolCall": {"toolCallId": "1"},
+            }),
+        );
+        let inner = state.lock();
+        let request = inner.changed_paths.approval_request("r".to_owned(), "1");
+        assert_eq!(request.tool_kind, crate::approval::ApprovalToolKind::Other);
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+    }
 }

@@ -1,7 +1,5 @@
 mod common;
 
-use std::time::Duration;
-
 use common::{TempHome, WAIT_TIMEOUT};
 use raktar_core::{PROJECT_RECORD_KIND, ProjectRecord, Reply, read_project_record};
 use raktar_server::command_task::{CommandHandle, CommandOutcome, CommandReply, CommandSystem};

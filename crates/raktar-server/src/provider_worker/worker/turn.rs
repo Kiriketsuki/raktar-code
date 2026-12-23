@@ -363,6 +363,7 @@ impl WorkerActor {
             self.log_event(EVENT_PENDING_CANCEL_FAILED, error.tag());
         }
         let status = map_turn_status(end.status);
+        // Flush held text before the error item so the text keeps its place.
         self.flush_held_text(turn, map_activity_status(end.status))
             .await;
         let failure_item = match end.error_item {

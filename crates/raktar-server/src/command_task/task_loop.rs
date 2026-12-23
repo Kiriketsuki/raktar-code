@@ -1,6 +1,7 @@
 use raktar_core::binding_rules::{ResetBindingRule, SaveBindingRule};
 use raktar_core::{
-    Command as CoreCommand, DecisionState, ResetServerSettings, SaveServerSettings, decide, rebuild,
+    Command as CoreCommand, CreateThread, DecisionState, DeleteThread, RenameThread,
+    ResetServerSettings, RetireThread, SaveServerSettings, decide, rebuild,
 };
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
@@ -303,67 +304,172 @@ fn build_core_command(
     request: &CommandRequest,
     time: &ServerTime,
 ) -> Result<CoreCommand, Rejection> {
-    let command_id = request.command_id.clone();
-    let event_id = Uuid::new_v4().to_string();
-    let stream = environment_stream(&request.target);
-    let occurred_at = time.timestamp.clone();
-    let command = match &request.payload {
-        CommandPayload::CreateProject {
+    if let CommandPayload::CreateProject {
+        title,
+        workspace_root,
+        create_folder,
+    } = &request.payload
+    {
+        return super::project_create::build_create_project_command(
+            state,
+            request,
             title,
             workspace_root,
-            create_folder,
-        } => {
-            return super::project_create::build_create_project_command(
-                state,
-                request,
-                title,
-                workspace_root,
-                *create_folder,
-                event_id,
-                occurred_at,
-            );
-        }
+            *create_folder,
+            Uuid::new_v4().to_string(),
+            time.timestamp.clone(),
+        );
+    }
+    let ids = CoreCommandIds {
+        command_id: request.command_id.clone(),
+        event_id: Uuid::new_v4().to_string(),
+        stream: environment_stream(&request.target),
+        occurred_at: time.timestamp.clone(),
+    };
+    build_payload_command(&ids, request)
+}
+
+fn build_payload_command(
+    ids: &CoreCommandIds,
+    request: &CommandRequest,
+) -> Result<CoreCommand, Rejection> {
+    match &request.payload {
+        CommandPayload::CreateThread { .. } => ids.create_thread(request),
+        CommandPayload::RenameThread { title } => Ok(ids.rename_thread(&request.target, title)),
+        CommandPayload::DeleteThread => Ok(ids.delete_thread(&request.target)),
+        CommandPayload::RetireThread => Ok(ids.retire_thread(&request.target)),
         CommandPayload::SaveServerSettings { display_name } => {
-            CoreCommand::SaveServerSettings(SaveServerSettings {
-                command_id,
-                event_id,
-                stream,
-                occurred_at,
-                display_name: display_name.clone(),
-            })
+            Ok(ids.save_server_settings(display_name))
         }
-        CommandPayload::ResetServerSettings => {
-            CoreCommand::ResetServerSettings(ResetServerSettings {
-                command_id,
-                event_id,
-                stream,
-                occurred_at,
-            })
-        }
+        CommandPayload::ResetServerSettings => Ok(ids.reset_server_settings()),
         CommandPayload::SaveBindingRule {
             binding,
             replaced_binding,
-        } => CoreCommand::SaveBindingRule(SaveBindingRule {
-            command_id,
-            event_id,
-            stream,
-            occurred_at,
-            binding: binding.clone(),
-            replaced_binding: replaced_binding.clone(),
-        }),
+        } => Ok(ids.save_binding_rule(binding.clone(), replaced_binding.clone())),
         CommandPayload::ResetBindingRule {
             default_binding,
             replaced_binding,
-        } => CoreCommand::ResetBindingRule(ResetBindingRule {
-            command_id,
-            event_id,
-            stream,
-            occurred_at,
-            default_binding: default_binding.clone(),
-            replaced_binding: replaced_binding.clone(),
-        }),
-    };
-    Ok(command)
+        } => Ok(ids.reset_binding_rule(default_binding.clone(), replaced_binding.clone())),
+        CommandPayload::CreateProject { .. } => Err(Rejection::new(
+            super::CORE_REJECTION_TAG,
+            super::DEFAULT_REJECTION_MESSAGE,
+        )),
+    }
+}
+
+struct CoreCommandIds {
+    command_id: String,
+    event_id: String,
+    stream: String,
+    occurred_at: String,
+}
+
+impl CoreCommandIds {
+    fn create_thread(&self, request: &CommandRequest) -> Result<CoreCommand, Rejection> {
+        let CommandPayload::CreateThread {
+            project_id,
+            title,
+            provider,
+            model,
+            permission_mode,
+            work_style,
+        } = &request.payload
+        else {
+            return Err(Rejection::new(
+                super::CORE_REJECTION_TAG,
+                super::DEFAULT_REJECTION_MESSAGE,
+            ));
+        };
+        Ok(CoreCommand::CreateThread(CreateThread {
+            command_id: self.command_id.clone(),
+            event_id: self.event_id.clone(),
+            occurred_at: self.occurred_at.clone(),
+            thread_id: request.target.clone(),
+            project_id: project_id.clone(),
+            title: title.clone(),
+            provider: provider.clone(),
+            model: model.clone(),
+            permission_mode: permission_mode.clone(),
+            work_style: work_style.clone(),
+        }))
+    }
+
+    fn rename_thread(&self, thread_id: &str, title: &str) -> CoreCommand {
+        CoreCommand::RenameThread(RenameThread {
+            command_id: self.command_id.clone(),
+            event_id: self.event_id.clone(),
+            occurred_at: self.occurred_at.clone(),
+            thread_id: thread_id.to_string(),
+            title: title.to_string(),
+        })
+    }
+
+    fn delete_thread(&self, thread_id: &str) -> CoreCommand {
+        CoreCommand::DeleteThread(DeleteThread {
+            command_id: self.command_id.clone(),
+            event_id: self.event_id.clone(),
+            occurred_at: self.occurred_at.clone(),
+            thread_id: thread_id.to_string(),
+        })
+    }
+
+    fn retire_thread(&self, thread_id: &str) -> CoreCommand {
+        CoreCommand::RetireThread(RetireThread {
+            command_id: self.command_id.clone(),
+            event_id: self.event_id.clone(),
+            occurred_at: self.occurred_at.clone(),
+            thread_id: thread_id.to_string(),
+        })
+    }
+
+    fn save_server_settings(&self, display_name: &Option<String>) -> CoreCommand {
+        CoreCommand::SaveServerSettings(SaveServerSettings {
+            command_id: self.command_id.clone(),
+            event_id: self.event_id.clone(),
+            stream: self.stream.clone(),
+            occurred_at: self.occurred_at.clone(),
+            display_name: display_name.clone(),
+        })
+    }
+
+    fn reset_server_settings(&self) -> CoreCommand {
+        CoreCommand::ResetServerSettings(ResetServerSettings {
+            command_id: self.command_id.clone(),
+            event_id: self.event_id.clone(),
+            stream: self.stream.clone(),
+            occurred_at: self.occurred_at.clone(),
+        })
+    }
+
+    fn save_binding_rule(
+        &self,
+        binding: raktar_core::binding_rules::BindingRule,
+        replaced_binding: Option<raktar_core::binding_rules::BindingRule>,
+    ) -> CoreCommand {
+        CoreCommand::SaveBindingRule(SaveBindingRule {
+            command_id: self.command_id.clone(),
+            event_id: self.event_id.clone(),
+            stream: self.stream.clone(),
+            occurred_at: self.occurred_at.clone(),
+            binding,
+            replaced_binding,
+        })
+    }
+
+    fn reset_binding_rule(
+        &self,
+        default_binding: raktar_core::binding_rules::BindingRule,
+        replaced_binding: raktar_core::binding_rules::BindingRule,
+    ) -> CoreCommand {
+        CoreCommand::ResetBindingRule(ResetBindingRule {
+            command_id: self.command_id.clone(),
+            event_id: self.event_id.clone(),
+            stream: self.stream.clone(),
+            occurred_at: self.occurred_at.clone(),
+            default_binding,
+            replaced_binding,
+        })
+    }
 }
 
 pub(super) fn environment_stream(target: &str) -> String {

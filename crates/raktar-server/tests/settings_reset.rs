@@ -14,7 +14,8 @@ use common::{
 use raktar_core::binding_rules::BindingRule;
 use raktar_core::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, DecisionState,
-    ENVIRONMENT_SETTING_KIND, Reply, SETTINGS_FILE_RESET_EVENT,
+    ENVIRONMENT_SETTING_KIND, LOCAL_PROVIDER_ID, ProviderCheckResult, RecordProviderCheck, Reply,
+    SETTINGS_FILE_RESET_EVENT,
 };
 use raktar_messages::{
     Event, LocalAgentSettings, VALUE_VERSION, Value as MessageValue, to_text,
@@ -232,11 +233,11 @@ fn assert_reset_commit_busy(error: CommandError) {
 fn assert_reset_accepted(reply: &CommandReply) {
     assert!(!reply.repeat);
     match &reply.outcome {
-        CommandOutcome::Accepted {
-            reply: Reply::ServerSettingsSaved { display_name },
-            ..
-        } => assert_eq!(display_name, ""),
-        other => panic!("unexpected reply: {other:?}"),
+        CommandOutcome::Accepted { reply: boxed, .. } => match boxed.as_ref() {
+            Reply::ServerSettingsSaved { display_name } => assert_eq!(display_name, ""),
+            other => panic!("unexpected reply: {other:?}"),
+        },
+        other => panic!("unexpected outcome: {other:?}"),
     }
 }
 
@@ -723,4 +724,37 @@ async fn e26_b181_b7_ready_check_uses_saved_executable_after_reset() {
     let record = ready_check_support::wait_ready(&rig).await;
     assert!(record.models.iter().any(|model| model.id == "a"));
     ready_check_support::stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b178_b180_reset_restart_keeps_saved_provider_record() {
+    let home = TempHome::new("reset-provider-record");
+    ensure_store_schema(&home);
+    write_display_name_row(&home, BAD_RECORD);
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let mut system = start_system(&home, &identity);
+    let input = RecordProviderCheck {
+        command_id: "cmd-check".to_string(),
+        event_id: "evt-check".to_string(),
+        stream: String::new(),
+        occurred_at: "2027-01-01T00:00:00Z".to_string(),
+        provider_id: LOCAL_PROVIDER_ID.to_string(),
+        checked_at: "2027-01-01T00:00:00Z".to_string(),
+        result: ProviderCheckResult::NotConfigured,
+    };
+    let record = wait_for(system.handle().record_provider_check(input))
+        .await
+        .expect("provider check");
+    let reset = wait_for(system.handle().reset_server_settings("cmd-reset"))
+        .await
+        .expect("reset");
+    assert!(matches!(reset.outcome, CommandOutcome::Accepted { .. }));
+    let state = current_state(&system.handle()).await;
+    assert_eq!(state.provider_record(LOCAL_PROVIDER_ID), Some(&record));
+    system.shutdown().await;
+    let mut system = start_system(&home, &identity);
+    let state = current_state(&system.handle()).await;
+    assert!(!state.settings_file_rejected());
+    assert_eq!(state.provider_record(LOCAL_PROVIDER_ID), Some(&record));
+    system.shutdown().await;
 }

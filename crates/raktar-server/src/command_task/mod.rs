@@ -5,12 +5,14 @@ mod provider;
 mod reset;
 mod system;
 mod task_loop;
+mod thread_commands;
 mod types;
 
 pub use system::{CommandHandle, CommandSystem};
 pub use types::{
     CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, FollowUpOutcome, FollowUpResult, LiveEvent, Rejection, SettingsSaveOutcome,
+    CommandTaskError, CreateThreadInput, FollowUpOutcome, FollowUpResult, LiveEvent, Rejection,
+    SettingsSaveOutcome, ThreadCreateOutcome, ThreadCreateReply,
 };
 
 pub const COMMAND_INBOX_CAPACITY: usize = 64;
@@ -24,6 +26,10 @@ const SERVER_SETTINGS_SAVED_REPLY_TAG: &str = "server_settings_saved";
 const SETTINGS_FILE_NOT_REJECTED_TAG: &str = raktar_wire::SETTINGS_FILE_NOT_REJECTED;
 const SETTINGS_FILE_NOT_REJECTED_MESSAGE: &str = "the server holds no rejected settings file";
 const PROJECT_CREATED_REPLY_TAG: &str = "project_created";
+const THREAD_CREATED_REPLY_TAG: &str = "thread_created";
+const THREAD_RENAMED_REPLY_TAG: &str = "thread_renamed";
+const THREAD_DELETED_REPLY_TAG: &str = "thread_deleted";
+const THREAD_RETIRED_REPLY_TAG: &str = "thread_retired";
 const BINDING_RULE_SAVED_REPLY_TAG: &str = "binding_rule_saved";
 const BINDING_RULE_RESET_REPLY_TAG: &str = "binding_rule_reset";
 const BINDING_RULE_FIELD_ACTION: &str = "action";

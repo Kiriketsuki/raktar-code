@@ -114,12 +114,17 @@ pub(crate) fn last_reset_event_index(events: &[Event]) -> Option<usize> {
 }
 
 /// Spec 15 B180: settings events before the last reset event do not count.
+/// The saved provider record is not a settings file setting, so it always counts.
 pub(crate) fn is_before_last_reset(
     index: usize,
     last_reset: Option<usize>,
     event_type: &str,
 ) -> bool {
-    last_reset.is_some_and(|reset| index < reset && is_setting_event_type(event_type))
+    last_reset.is_some_and(|reset| {
+        index < reset
+            && is_setting_event_type(event_type)
+            && event_type != PROVIDER_RECORD_SAVED_EVENT
+    })
 }
 
 /// Replay hook for one stored event during start replay.

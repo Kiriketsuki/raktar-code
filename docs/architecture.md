@@ -405,17 +405,29 @@ The bundled SQLite binding also appears because the store enables it.
 | `pulldown-cmark` | 0.13.6 | MIT | app | Markdown event parser for message text. |
 
 Every listed license allows use in an MIT project.
+
 `reqwest` disables default features so loopback uses no TLS stack.
+
 `rusqlite` enables the `bundled` feature.
+
 `agent-client-protocol` uses no default feature.
+
 `pulldown-cmark` uses no default feature.
+
 The `process-wrap` crate uses no default feature.
+
 It enables `tokio1`, `process-group`, `job-object` and `kill-on-drop`.
+
 The `process-wrap` license is Apache-2.0 OR MIT and fits this MIT project.
+
 The `agent-client-protocol` license is Apache-2.0 and fits this MIT project.
+
 The stable v1 API of `agent-client-protocol` fits the slice.
+
 `raktar-provider-acp` leaves its `process` feature off because the host owns processes.
+
 It enables only the `unstable_session_fork` feature.
+
 `raktar-fake-agent` enables only `stdio` for its own standard input and output.
 
 ## 9. Build order of the first slice

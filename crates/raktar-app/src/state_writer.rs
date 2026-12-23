@@ -1,0 +1,397 @@
+//! Background writer for scheduled local state saves of spec 14 B25 to B29.
+
+use std::collections::BTreeMap;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::local_state::{
+    Draft, DueWrites, LocalState, SavedThreadTexts, SidebarState, WriteSchedule, flush_writes,
+    retry_failed_writes, schedule_draft_write, schedule_sidebar_write, schedule_thread_text_write,
+    take_due_writes,
+};
+use crate::storage::LocalStateStore;
+
+const WRITER_THREAD_NAME: &str = "local-state-writer";
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+pub const WRITER_SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
+
+type SharedStore = Arc<Mutex<Box<dyn LocalStateStore + Send>>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct WriteTask {
+    sidebar: Option<SidebarState>,
+    drafts: Option<BTreeMap<String, Draft>>,
+    thread_texts: Option<SavedThreadTexts>,
+}
+
+enum WriteCommand {
+    Write {
+        task: WriteTask,
+        reply: Option<Sender<DueWrites>>,
+    },
+    Stop,
+}
+
+/// State plus the delayed, flushed and retried save runner of spec 14.
+pub struct StateWriteRunner {
+    state: LocalState,
+    schedule: WriteSchedule,
+    commands: Option<Sender<WriteCommand>>,
+    outcomes: Receiver<DueWrites>,
+    join: Option<JoinHandle<()>>,
+    done: Option<Receiver<()>>,
+    inline_store: Option<SharedStore>,
+    memory_only: bool,
+}
+
+impl StateWriteRunner {
+    pub fn new<S>(state: LocalState, store: S) -> Self
+    where
+        S: LocalStateStore + Send + 'static,
+    {
+        let store: SharedStore = Arc::new(Mutex::new(
+            Box::new(store) as Box<dyn LocalStateStore + Send>
+        ));
+        let (command_sender, command_receiver) = mpsc::channel();
+        let (outcome_sender, outcomes) = mpsc::channel();
+        let (done_sender, done) = mpsc::channel();
+        let thread_store = Arc::clone(&store);
+        let spawned = thread::Builder::new()
+            .name(WRITER_THREAD_NAME.to_string())
+            .spawn(move || {
+                run_writer(thread_store, command_receiver, outcome_sender);
+                // A closed done receiver only means the runner let the thread go.
+                let _ = done_sender.send(());
+            });
+        match spawned {
+            Ok(join) => Self {
+                state,
+                schedule: WriteSchedule::default(),
+                commands: Some(command_sender),
+                outcomes,
+                join: Some(join),
+                done: Some(done),
+                inline_store: None,
+                memory_only: false,
+            },
+            Err(_error) => Self {
+                state,
+                schedule: WriteSchedule::default(),
+                commands: None,
+                outcomes,
+                join: None,
+                done: None,
+                inline_store: Some(store),
+                memory_only: false,
+            },
+        }
+    }
+
+    pub fn memory_only(state: LocalState) -> Self {
+        let (_command_sender, _command_receiver) = mpsc::channel::<WriteCommand>();
+        let (_outcome_sender, outcomes) = mpsc::channel::<DueWrites>();
+        Self {
+            state,
+            schedule: WriteSchedule::default(),
+            commands: None,
+            outcomes,
+            join: None,
+            done: None,
+            inline_store: None,
+            memory_only: true,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_inline_store<S>(state: LocalState, store: S) -> Self
+    where
+        S: LocalStateStore + Send + 'static,
+    {
+        let store: SharedStore = Arc::new(Mutex::new(
+            Box::new(store) as Box<dyn LocalStateStore + Send>
+        ));
+        let (_command_sender, _command_receiver) = mpsc::channel::<WriteCommand>();
+        let (_outcome_sender, outcomes) = mpsc::channel::<DueWrites>();
+        Self {
+            state,
+            schedule: WriteSchedule::default(),
+            commands: None,
+            outcomes,
+            join: None,
+            done: None,
+            inline_store: Some(store),
+            memory_only: false,
+        }
+    }
+
+    pub fn state(&self) -> &LocalState {
+        &self.state
+    }
+
+    pub fn has_pending_writes(&self) -> bool {
+        self.schedule.has_pending()
+    }
+
+    pub fn set_sidebar(&mut self, sidebar: SidebarState, now_ms: i64) {
+        self.state.sidebar = sidebar;
+        self.schedule = schedule_sidebar_write(self.schedule, now_ms);
+    }
+
+    pub fn set_sidebar_open(&mut self, open: bool, now_ms: i64) {
+        let sidebar = self.state.sidebar.clone().set_sidebar_open(open);
+        self.set_sidebar(sidebar, now_ms);
+    }
+
+    pub fn set_drafts(&mut self, drafts: BTreeMap<String, Draft>, now_ms: i64) {
+        self.state.drafts = drafts;
+        self.schedule = schedule_draft_write(self.schedule, now_ms);
+    }
+
+    pub fn set_thread_texts(&mut self, thread_texts: SavedThreadTexts, now_ms: i64) {
+        self.state.thread_texts = thread_texts;
+        self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    pub fn poll(&mut self, now_ms: i64) {
+        self.drain_outcomes(now_ms);
+        let (schedule, due) = take_due_writes(self.schedule, now_ms);
+        self.schedule = schedule;
+        if due.any() {
+            self.start_write(due, now_ms);
+        }
+    }
+
+    pub fn flush_now(&mut self, now_ms: i64) {
+        self.drain_outcomes(now_ms);
+        let (schedule, due) = flush_writes(self.schedule);
+        self.schedule = schedule;
+        if !due.any() {
+            return;
+        }
+        if self.memory_only {
+            return;
+        }
+        let task = self.task_for(due);
+        if let Some(store) = self.inline_store.clone() {
+            let failed = write_task(&store, task);
+            self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
+            return;
+        }
+        self.flush_through_worker(task, due, now_ms, FLUSH_TIMEOUT);
+    }
+
+    pub fn shutdown(&mut self, now_ms: i64) {
+        let deadline = Instant::now() + WRITER_SHUTDOWN_LIMIT;
+        self.drain_outcomes(now_ms);
+        let (schedule, due) = flush_writes(self.schedule);
+        self.schedule = schedule;
+        if due.any() && !self.memory_only {
+            let task = self.task_for(due);
+            if let Some(store) = self.inline_store.clone() {
+                let failed = write_task(&store, task);
+                self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
+            } else {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                self.flush_through_worker(task, due, now_ms, remaining);
+            }
+        }
+        self.stop_worker();
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let finished = match self.done.take() {
+            Some(done) => done.recv_timeout(remaining).is_ok(),
+            None => false,
+        };
+        if finished {
+            if let Some(join) = self.join.take()
+                && join.join().is_err()
+            {
+                // The state stays in memory when the worker stops on a panic.
+            }
+        } else {
+            // Let go of a slow worker thread when the shutdown limit ends.
+            drop(self.join.take());
+        }
+    }
+
+    fn flush_through_worker(
+        &mut self,
+        task: WriteTask,
+        due: DueWrites,
+        now_ms: i64,
+        timeout: Duration,
+    ) {
+        let Some(commands) = self.commands.as_ref() else {
+            self.schedule = retry_failed_writes(self.schedule, due, now_ms);
+            return;
+        };
+        let (reply_sender, reply) = mpsc::channel();
+        let command = WriteCommand::Write {
+            task,
+            reply: Some(reply_sender),
+        };
+        if commands.send(command).is_err() {
+            self.schedule = retry_failed_writes(self.schedule, due, now_ms);
+            return;
+        }
+        match reply.recv_timeout(timeout) {
+            Ok(failed) => {
+                self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
+            }
+            Err(_) => {
+                self.schedule = retry_failed_writes(self.schedule, due, now_ms);
+            }
+        }
+    }
+
+    fn stop_worker(&mut self) {
+        if let Some(commands) = self.commands.take() {
+            // A closed receiver only means the worker already ended.
+            let _ = commands.send(WriteCommand::Stop);
+        }
+    }
+
+    fn drain_outcomes(&mut self, now_ms: i64) {
+        while let Ok(failed) = self.outcomes.try_recv() {
+            self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
+        }
+    }
+
+    fn start_write(&mut self, due: DueWrites, now_ms: i64) {
+        if self.memory_only {
+            return;
+        }
+        let task = self.task_for(due);
+        if let Some(store) = self.inline_store.clone() {
+            let failed = write_task(&store, task);
+            self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
+            return;
+        }
+        let Some(commands) = self.commands.as_ref() else {
+            self.schedule = retry_failed_writes(self.schedule, due, now_ms);
+            return;
+        };
+        let command = WriteCommand::Write { task, reply: None };
+        if commands.send(command).is_err() {
+            self.schedule = retry_failed_writes(self.schedule, due, now_ms);
+        }
+    }
+
+    fn task_for(&self, due: DueWrites) -> WriteTask {
+        WriteTask {
+            sidebar: due.sidebar.then(|| self.state.sidebar.clone()),
+            drafts: due.drafts.then(|| self.state.drafts.clone()),
+            thread_texts: due.thread_texts.then(|| self.state.thread_texts.clone()),
+        }
+    }
+}
+
+impl Drop for StateWriteRunner {
+    fn drop(&mut self) {
+        self.stop_worker();
+    }
+}
+
+fn run_writer(store: SharedStore, commands: Receiver<WriteCommand>, outcomes: Sender<DueWrites>) {
+    while let Ok(command) = commands.recv() {
+        match command {
+            WriteCommand::Write { task, reply } => {
+                let failed = write_task(&store, task);
+                if let Some(reply) = reply {
+                    // A closed reply receiver means the flush caller stopped waiting.
+                    let _ = reply.send(failed);
+                } else if outcomes.send(failed).is_err() {
+                    break;
+                }
+            }
+            WriteCommand::Stop => break,
+        }
+    }
+}
+
+fn write_task(store: &SharedStore, task: WriteTask) -> DueWrites {
+    let mut failed = DueWrites {
+        sidebar: task.sidebar.is_some(),
+        drafts: task.drafts.is_some(),
+        thread_texts: task.thread_texts.is_some(),
+    };
+    let Ok(guard) = store.lock() else {
+        return failed;
+    };
+    if let Some(sidebar) = task.sidebar.as_ref()
+        && guard.save_sidebar(sidebar).is_ok()
+    {
+        failed.sidebar = false;
+    }
+    if let Some(drafts) = task.drafts.as_ref()
+        && guard.save_drafts(drafts).is_ok()
+    {
+        failed.drafts = false;
+    }
+    if let Some(thread_texts) = task.thread_texts.as_ref()
+        && guard.save_thread_texts(thread_texts).is_ok()
+    {
+        failed.thread_texts = false;
+    }
+    failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preferences::DevicePreferences;
+    use crate::storage::StorageError;
+    use crate::window_placement::Placement;
+
+    struct MemoryStore {
+        saved_open: Arc<Mutex<Option<bool>>>,
+    }
+
+    impl LocalStateStore for MemoryStore {
+        fn load_state(&self) -> LocalState {
+            LocalState::default()
+        }
+
+        fn load_preferences(&self) -> DevicePreferences {
+            DevicePreferences::default()
+        }
+
+        fn load_window_placement(&self) -> Option<Placement> {
+            None
+        }
+
+        fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError> {
+            *self.saved_open.lock().expect("saved state") = Some(sidebar.is_sidebar_open());
+            Ok(())
+        }
+
+        fn save_drafts(&self, _drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn save_thread_texts(&self, _thread_texts: &SavedThreadTexts) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn save_preferences(&self, _preferences: &DevicePreferences) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn save_window_placement(&self, _placement: &Placement) -> Result<(), StorageError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn t1_shutdown_writes_a_pending_change_with_an_inline_store() {
+        let saved_open = Arc::new(Mutex::new(None));
+        let store = MemoryStore {
+            saved_open: Arc::clone(&saved_open),
+        };
+        let mut runner = StateWriteRunner::with_inline_store(LocalState::default(), store);
+        runner.set_sidebar_open(false, 0);
+        runner.shutdown(100);
+        assert_eq!(*saved_open.lock().expect("saved state"), Some(false));
+    }
+}

@@ -1,9 +1,10 @@
 use std::fmt::Debug;
 
 use raktar_host::{
-    ChangedFile, DEFAULT_STOP_GRACE_MS, EnvironmentVariable, FileChange, FileChangeKind, FileDiff,
-    FileDiffRequest, HostCall, HostError, HostErrorTag as Tag, HostEvent, HostReply, OutputStream,
-    ProcessId, RepositoryState, RepositoryStateRequest, StartProcess,
+    ChangedFile, DEFAULT_STOP_GRACE_MS, EnvironmentVariable, FileChange, FileChangeKind,
+    FileContent, FileContentRequest, FileDiff, FileDiffRequest, FileIdentity, HostCall, HostError,
+    HostErrorTag as Tag, HostEvent, HostReply, OutputStream, ProcessId, RepositoryState,
+    RepositoryStateRequest, StartProcess,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -229,4 +230,55 @@ fn file_diff_request_defaults_optional_fields() {
             .expect("deserialize request");
     assert_eq!(request.previous_path, None);
     assert!(!request.ignore_white_space);
+}
+
+#[test]
+fn file_content_messages_survive_json_round_trip() {
+    let call = HostCall::ReadFileContent(FileContentRequest {
+        path: "/work/a.md".to_string(),
+        max_bytes: 1024,
+    });
+    assert_round_trip(&call);
+    let reply = HostReply::FileContent {
+        content: FileContent {
+            size_in_bytes: 10,
+            identity: FileIdentity {
+                device: 1,
+                inode: 2,
+            },
+            bytes: vec![1, 2, 3],
+        },
+    };
+    assert_round_trip(&reply);
+    for (tag, name) in [
+        (Tag::NotAFile, "not-a-file"),
+        (Tag::FileReadFailed, "file-read-failed"),
+    ] {
+        assert_eq!(tag.as_str(), name);
+        assert_eq!(
+            serde_json::to_string(&tag).expect("tag json"),
+            format!("\"{name}\"")
+        );
+        assert_round_trip(&HostError::new(tag));
+    }
+}
+
+#[test]
+fn file_content_debug_text_redacts_bytes() {
+    let content = FileContent {
+        size_in_bytes: 24,
+        identity: FileIdentity {
+            device: 1,
+            inode: 2,
+        },
+        bytes: b"secret-file-content-123".to_vec(),
+    };
+    let reply = HostReply::FileContent {
+        content: content.clone(),
+    };
+    for text in [format!("{content:?}"), format!("{reply:?}")] {
+        assert!(text.contains("byte_count"), "{text}");
+        assert!(text.contains("24"), "{text}");
+        assert!(!text.contains("secret-file-content"), "{text}");
+    }
 }

@@ -1,8 +1,9 @@
 use raktar_app::local_state::{
-    Draft, LocalState, PromotionTarget, SidebarState, THREAD_TEXT_WRITE_DELAY_MS, WriteSchedule,
-    complete_draft_promotion, flush_writes, link_draft_for_send, put_draft, remove_draft,
-    revert_draft_promotion, schedule_draft_write, schedule_sidebar_write,
-    schedule_thread_text_write, set_sidebar, take_due_writes,
+    Draft, DueWrites, LOCAL_STATE_RETRY_DELAY_MS, LocalState, PromotionTarget, SidebarState,
+    THREAD_TEXT_WRITE_DELAY_MS, WriteSchedule, complete_draft_promotion, flush_writes,
+    link_draft_for_send, put_draft, remove_draft, retry_failed_writes, revert_draft_promotion,
+    schedule_draft_write, schedule_sidebar_write, schedule_thread_text_write, set_sidebar,
+    take_due_writes,
 };
 
 const ENVIRONMENT_ID: &str = "env-1";
@@ -255,4 +256,42 @@ fn b27_b166_thread_text_writes_wait_300ms_and_flush_with_all_changes() {
     let (schedule, due) = flush_writes(schedule);
     assert!(due.sidebar && due.drafts && due.thread_texts);
     assert!(!schedule.has_pending());
+}
+
+#[test]
+fn spec14_b25_sidebar_open_defaults_to_true_and_stores_each_choice() {
+    let sidebar = SidebarState::default();
+    assert!(sidebar.is_sidebar_open());
+    let closed = sidebar.set_sidebar_open(false);
+    assert!(!closed.is_sidebar_open());
+    let opened = closed.clone().set_sidebar_open(true);
+    assert!(opened.is_sidebar_open());
+    assert!(!closed.is_sidebar_open());
+}
+
+#[test]
+fn spec14_e12_failed_writes_retry_after_the_delay_and_keep_pending_deadlines() {
+    let failed = DueWrites {
+        sidebar: true,
+        drafts: false,
+        thread_texts: true,
+    };
+    let retried = retry_failed_writes(WriteSchedule::default(), failed, START_MS);
+    assert_eq!(
+        retried.sidebar_due_at_ms(),
+        Some(START_MS + LOCAL_STATE_RETRY_DELAY_MS)
+    );
+    assert_eq!(retried.drafts_due_at_ms(), None);
+    assert_eq!(
+        retried.thread_texts_due_at_ms(),
+        Some(START_MS + LOCAL_STATE_RETRY_DELAY_MS)
+    );
+    let pending = schedule_sidebar_write(WriteSchedule::default(), START_MS + 100);
+    let kept = retry_failed_writes(pending, failed, START_MS + 200);
+    assert_eq!(
+        kept.sidebar_due_at_ms(),
+        Some(START_MS + 100 + SIDEBAR_DELAY_MS)
+    );
+    let clean = retry_failed_writes(WriteSchedule::default(), DueWrites::default(), START_MS);
+    assert!(!clean.has_pending());
 }

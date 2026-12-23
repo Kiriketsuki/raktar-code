@@ -154,7 +154,11 @@ impl DialogView {
     }
 
     fn close_from_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.as_ref().is_some_and(|dialog| !dialog.busy) {
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.escape_closes())
+        {
             cx.emit(DialogEvent::Cancelled);
             self.finish_close(window, cx, true);
         }

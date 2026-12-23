@@ -97,6 +97,25 @@ impl FileDiff {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileContentRequest {
+    pub path: String,
+    pub max_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FileIdentity {
+    pub device: u64,
+    pub inode: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileContent {
+    pub size_in_bytes: u64,
+    pub identity: FileIdentity,
+    pub bytes: Vec<u8>,
+}
+
 impl fmt::Debug for FileDiff {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -104,6 +123,17 @@ impl fmt::Debug for FileDiff {
             .field("file_change", &self.file_change)
             .field("patch_bytes", &self.patch.len())
             .field("is_truncated", &self.is_truncated)
+            .finish()
+    }
+}
+
+impl fmt::Debug for FileContent {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FileContent")
+            .field("size_in_bytes", &self.size_in_bytes)
+            .field("identity", &self.identity)
+            .field("byte_count", &self.bytes.len())
             .finish()
     }
 }
@@ -168,6 +198,7 @@ pub enum HostCall {
     },
     ReadRepositoryState(RepositoryStateRequest),
     ReadFileDiff(FileDiffRequest),
+    ReadFileContent(FileContentRequest),
 }
 
 impl fmt::Debug for HostCall {
@@ -206,6 +237,10 @@ impl fmt::Debug for HostCall {
                 .debug_tuple("ReadFileDiff")
                 .field(request)
                 .finish(),
+            Self::ReadFileContent(request) => formatter
+                .debug_tuple("ReadFileContent")
+                .field(request)
+                .finish(),
         }
     }
 }
@@ -220,6 +255,7 @@ pub enum HostReply {
     ProcessExited { exit_code: Option<i32> },
     RepositoryState { state: RepositoryState },
     FileDiff { diff: FileDiff },
+    FileContent { content: FileContent },
     Error { error: HostError },
 }
 

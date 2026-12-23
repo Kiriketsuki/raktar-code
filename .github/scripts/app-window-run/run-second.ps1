@@ -56,16 +56,16 @@ function Test-DarkButtons {
 }
 
 function Test-SecondPlacement {
-    param([string]$PlacementPath, [string]$ArtifactRoot)
-    $placement = Save-RunPlacement -PlacementPath $PlacementPath -ArtifactRoot $ArtifactRoot -ArtifactName 'window-placement-after-second-run.json' -Heading 'Placement file after second close'
+    param([string]$PlacementPath, [string]$ArtifactRoot, [string]$ArtifactName = 'window-placement-after-second-run.json', [string]$Heading = 'Placement file after second close', [hashtable]$Expected = $RestorePlacement)
+    $placement = Save-RunPlacement -PlacementPath $PlacementPath -ArtifactRoot $ArtifactRoot -ArtifactName $ArtifactName -Heading $Heading
     if ($null -eq $placement) {
         return
     }
     Add-SummaryLine '- The app wrote the placement file on close: True.'
-    $fileMatches = ($placement.X -eq $RestorePlacement.X) -and ($placement.Y -eq $RestorePlacement.Y) -and ($placement.Width -eq $RestorePlacement.Width) -and ($placement.Height -eq $RestorePlacement.Height) -and ($placement.Maximized -eq [bool]$RestorePlacement.Maximized)
+    $fileMatches = ($placement.X -eq $Expected.X) -and ($placement.Y -eq $Expected.Y) -and ($placement.Width -eq $Expected.Width) -and ($placement.Height -eq $Expected.Height) -and ($placement.Maximized -eq [bool]$Expected.Maximized)
     Add-SummaryLine "- Placement file after close holds the same position and size as before the start: $fileMatches."
     if (-not $fileMatches) {
-        Add-Failure 'Second close: the placement file does not hold the same position and size as before the start.'
+        Add-Failure "${Heading}: the placement file does not hold the same position and size as before the start."
     }
 }
 

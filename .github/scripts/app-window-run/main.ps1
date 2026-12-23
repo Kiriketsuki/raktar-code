@@ -26,12 +26,13 @@ function Find-VisibleAttempt {
         if (Test-ProcessEnded $run.Process) {
             $state = "the app process ended with exit code $(Get-ExitCode $run.Process)."
         }
-        Add-SummaryLine "- Attempt $attemptNumber ($($attempt.Name)): no visible window within $WindowWaitSeconds seconds. $state"
+        $titleMismatch = Get-TitleMismatchText -Title $run.Title
+        Add-SummaryLine "- Attempt $attemptNumber ($($attempt.Name)): no visible window within $WindowWaitSeconds seconds. $state$titleMismatch"
         Stop-AppRun -Run $run -Reason "Attempt $attemptNumber"
         $output = Complete-AppOutput -Run $run
         Add-SummaryLine 'App output:'
         Add-OutputToSummary $output.Combined
-        Add-Failure "Attempt $attemptNumber ($($attempt.Name)): no visible window with title '$ExpectedTitle' within $WindowWaitSeconds seconds. $state"
+        Add-Failure "Attempt $attemptNumber ($($attempt.Name)): no visible window with title '$ExpectedTitle' within $WindowWaitSeconds seconds. $state$titleMismatch"
     }
     return $null
 }
@@ -63,6 +64,7 @@ function Invoke-AppWindowRun {
         return
     }
     Invoke-ThirdRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
+    Invoke-FourthRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
 }
 
 function Invoke-CleanupRuns {

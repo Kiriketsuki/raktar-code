@@ -2,6 +2,7 @@
 
 mod command_execute;
 mod commands;
+mod file_content;
 mod history;
 mod id_limit;
 mod respond;

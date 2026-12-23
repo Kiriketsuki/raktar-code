@@ -37,6 +37,8 @@ Waiting after Slice 2, with the owner of each part:
 - Model options, provider refresh, favorite and hidden models, legacy models and full model catalog listing: a later part of this area and `06-provider-onboarding.md`.
 - The list of the supported permission modes in a provider entry: a later part of this area. The change of an inherited mode without support to a narrower one waits too.
 - A new ready check of a provider with an error before the reply of `show_models`: `06-provider-onboarding.md` and a later part of this area.
+- More fields in the replies: a later part of this area. They are the parent of a thread, the model that a run really used and the description of a command. The list of the features of the endpoint waits too.
+- The group of a model, which the search of `show_models` also compares in the baseline: a later part of `06-provider-onboarding.md` and this area.
 
 Other areas own these parts:
 
@@ -121,19 +123,19 @@ It adds these local terms:
 ### Tool list and access levels
 
 - B31. The tool list of this slice names exactly nine tools. The names are `show_projects`, `show_project`, `show_models`, `show_threads`, `show_thread`, `begin_thread`, `write_to_thread`, `wait_on_thread` and `halt_thread`.
-- B32. The tool list returns the input schema, hints and description of each tool of the list. It returns no tool outside this list. The hint of `show_thread` says that it is no read-only tool, as in the baseline. A read there can mark the result of a child task as delivered. Child tasks wait, and the hint stays as it is.
+- B32. The tool list returns the input schema, hints and description of each tool of the list. It returns no tool outside this list. The hint of `show_thread` says that it is no read-only tool, as in the baseline. A read there can mark the result of a child task as delivered. Child tasks wait, and the hint stays as it is. The description of a tool says when to use the tool and what the tool caller does next. It says that a repeat with the same repeat id is safe. It says how to read the next page or the rest of a text, and what to do after the time limit of a wait. The words are a build choice.
 - B33. A tool has one Tool access level of `read` or `change`. Tools with the level `read` are `show_projects`, `show_project`, `show_models`, `show_threads`, `show_thread` and `wait_on_thread`. Tools with the level `change` are `begin_thread`, `write_to_thread` and `halt_thread`.
-- B34. The baseline has more access levels, for tools that wait. Each tool of this slice keeps the checks that it has in the baseline.
+- B34. The baseline has more access levels, for tools that wait. Each tool of this slice keeps the checks that it has in the baseline, in the order of B142.
 - B35. A tool with the level `read` needs a valid session tool credential. It needs no active run on the thread of the tool caller. It keeps working after the run of that thread ends, while its credential stays live.
 - B36. A tool with the level `change` needs an active run on the thread of the tool caller. That run must use the configured provider of the session tool credential.
 - B37. A tool with the level `change` with no active run on the configured provider of its credential fails with label `caller-inactive`. The message says only that the tool caller has no active run on its configured provider. It changes nothing.
-- B38. `show_projects`, `show_project` and each tool with the level `change` fail with label `absent-thread` when the thread of the tool caller is missing or deleted. They change nothing. The other tools make no such check, as in the baseline.
+- B38. `show_projects`, `show_project` and each tool with the level `change` fail with label `absent-thread` when the thread of the tool caller is missing or deleted. They change nothing. The other tools make no such check, as in the baseline. When a person deleted the thread of the tool caller, `show_models` and `show_threads` take its values from its stored record.
 - B39. No tool of this slice takes an environment target field or reaches another environment. Environment targeting waits for a later part of this area.
 
 ### Permission limit
 
-- B40. The permission limit of a tool caller is the permission mode and work style of its thread at the check. Area 04 owns the order of permission modes and work styles.
-- B41. `begin_thread` accepts a permission mode and a work style equal to or narrower than the permission limit. An omitted value inherits the value of the thread of the tool caller. A named permission mode that the provider of the new thread does not support fails with `invalid-call` and creates nothing. The message names the supported modes. `05-provider-engine.md` B195 holds for an inherited mode without support.
+- B40. The permission limit of a tool caller is the permission mode and work style of its thread at the check. Area 04 owns the order of permission modes and work styles. `04-orchestration-core.md` B46 also says what the limit is when the provider of this thread does not support its permission mode.
+- B41. `begin_thread` accepts a permission mode and a work style equal to or narrower than the permission limit. An omitted value inherits the value of the thread of the tool caller. `04-orchestration-core.md` B54 says which mode a thread passes on when its provider does not support its own mode. A named permission mode that the provider of the new thread does not support fails with `invalid-call` and creates nothing. The message names the supported modes. `05-provider-engine.md` B195 holds for an inherited mode without support.
 - B42. `begin_thread` with a permission mode wider than the permission limit fails with label `permission-above-limit` and creates nothing.
 - B43. `begin_thread` with a work style wider than the permission limit fails with label `work-style-above-limit` and creates nothing.
 - B44. `write_to_thread` and `halt_thread` act on a target thread only when its permission mode and work style are equal to or narrower than the permission limit.
@@ -145,6 +147,18 @@ It adds these local terms:
 - B139. The server checks the permission limit of `begin_thread` before the command and again at commit. The second check uses the modes that the thread of the tool caller has at commit. `04-orchestration-core.md` B107 to B110 own this rule. This is a rule of Raktar Code, not baseline behaviour. For a new thread, the baseline checks this limit one time, before the command.
 - B140. When the second check of B139 fails, the call fails with the label of B42 or B43 and creates nothing.
 
+### Slice 2: Order of the checks and life of a call
+
+- B141. The server checks a request to the tool endpoint in this order, and the first check that fails gives the reply. The `Origin` header of B10 comes first. The address of B134 and the proxy header of B136 come next. Then comes the credential of B13 and B14. A notification of version `2026-07-28` with a method that this version does not define gets its HTTP 202 at this place. No later check holds for it, also when it has no request metadata. For each other request the method of B2 comes next. For a POST, the content type comes before the `Accept` header. Then come two checks of the headers. One is for a protocol version that the endpoint does not speak, and the other is for an unknown or ended protocol session. After them comes the JSON text of the body. The other rows of the table Protocol rejections in Data need this text, so they come after it. The input schema of the tool under E13 comes last. The place of B134 and B136 is a rule of Raktar Code. The order of the version and the protocol session among each other is a build choice. The rest is baseline behaviour.
+- B142. After the checks of B141, a tool makes the checks of the table Order of the checks of a tool in Data. It makes them from the left to the right, and the first check that fails gives the label. A repeat makes the checks up to the one that names a repeat. The checks after that one hold for a new call only. This is baseline behaviour. The second checks of B46 and B139 come at commit.
+- B143. The server checks the credential and the thread of the tool caller one time, at the start of a call. So a call that passed these checks goes on when the credential ends or when the run of the tool caller ends. It also goes on when a person deletes the thread of the tool caller. A wait goes on until B109, B110, B113 or B114 ends it. This is baseline behaviour. A person can also delete the target thread during the call. In this case `write_to_thread` fails with `absent-thread` and changes nothing. This label is a rule of Raktar Code, because the baseline gives a general failure there. In the same case `halt_thread` succeeds with the status `none` and changes nothing, as `04-orchestration-core.md` B123 says for the command. This is baseline behaviour.
+
+### Slice 2: Text of the items and more fields
+
+- B144. The JSON object of a reply holds only the fields of Data in this slice. The baseline has more fields, and they wait.
+- B145. The field `text` of an item in `show_thread` has the form of the table Text of an item in Data. A part that an item does not have drops out with its line. The cut of B79 holds for the whole text. This is baseline behaviour.
+- B146. An activity item kind and an item status have one fixed word each in the replies. The words are a build choice. The description of `show_thread` names them, and they stay the same in later versions.
+
 ### Tool project results
 
 - B50. `show_projects` lists active projects in pages. The list leaves out deleted projects. The order is oldest `created_at` first, then `project_id` ascending.
@@ -153,11 +167,11 @@ It adds these local terms:
 
 ### Tool model results
 
-- B53. `show_models` lists every configured provider of the environment in server order. Each provider entry names its `provider`, `driver` and optional `name`.
+- B53. `show_models` lists every configured provider of the environment in server order. Each provider entry names its `provider`, `driver` and optional `name`. A provider that is disabled, needs a sign-in or has an error shows too, with its reasons under B60. The server order is a build choice.
 - B54. Each provider entry lists models in the order of the model list of `06-provider-onboarding.md`. A model entry has `id`. It has `label` only when the model name differs from the id, ignoring letter case.
-- B55. Without `search`, a provider entry lists its first 8 models. The model of the thread of the tool caller stays in the list for its configured provider even when it lies past the first 8.
-- B56. With `search`, a term matches a model when the model id or label holds the term. The match ignores letter case and uses Unicode NFD form for both texts. A term that names the provider id, driver or display name selects every model of that provider when no model matches the term. Every term must match. One provider entry lists up to 8 matches.
-- B57. `not_shown` is present when a provider entry leaves out models. Its value is the count of models left out. A provider entry with no match has an empty `models` list and no `not_shown`.
+- B55. Without `search`, a provider entry lists its first 8 models. The model of the thread of the tool caller stays in the list for its configured provider even when it lies past the first 8. It then comes on top of the 8, at its own place in the order, so the entry lists 9 models.
+- B56. With `search`, the server splits the text at white space into terms. It compares in Unicode NFD form and ignores letter case. For each provider entry it first takes out the terms that name the provider. A term names the provider when it is a whole word of its id, its driver or its display name. A word ends at white space and at each sign that is no letter, no digit and no mark. The whole id counts as one word too. A term that is only a part of these texts names the provider too. This does not hold when the id or the label of one of its models holds the term. A model matches when its id or its label holds each other term. One provider entry lists up to 8 matches. When each term names the provider, the entry lists the models of B55. This is baseline behaviour.
+- B57. `not_shown` is present when a provider entry leaves out models. Its value is the count of models left out. A model that B55 adds on top is not left out. A provider entry with no match has an empty `models` list and no `not_shown`.
 - B58. `show_models` names the configured provider and the model of the thread of the tool caller. `begin_thread` uses both when the call names neither.
 - B59. A provider entry names no permission modes in this slice. `05-provider-engine.md` B195 and B196 say which modes a provider supports and how a thread with another mode runs.
 - B60. A provider entry has `constraints`. Each entry is one reason in safe text why the provider cannot start a thread now. The reasons come from the provider record of `06-provider-onboarding.md`. The provider is disabled, its executable is not found, the record has the status error, or the provider needs a sign-in. A disabled provider has only the first reason. The list is empty when no reason applies.
@@ -184,11 +198,11 @@ It adds these local terms:
 - B75. `after` equal to -1 reads from the oldest item. `last_at` is the position of the last returned item. `more` is true while newer items remain. A later call with `after` equal to `last_at` reads the newer page.
 - B76. A `before` equal to a number reads items with a lower position. An `after` equal to a number reads items with a higher position. Both bounds give a window. The page then holds the newest items inside that window.
 - B77. `more` is true when items newer than the returned page exist. `older_at` is present when items older than the returned page exist.
-- B78. `item_id` selects one visible item and ignores the position bounds. An unknown or hidden `item_id` gives an empty `items` list and no failure. `text_from` starts the text slice of that item. The default offset is 0.
-- B79. The server cuts the text of one item to `char_limit` UTF-16 code units. A cut does not split a surrogate pair. The page may hold one extra code unit to keep a pair together.
+- B78. `item_id` selects one visible item, and no position bound leaves this item out. An unknown or hidden `item_id` gives an empty `items` list and no failure. `text_from` starts the text slice of that item. The default offset is 0. With `item_id`, `older_at` is absent. The flag `more` is false, except when the call also holds `before` and the item stands at this position or after it.
+- B79. The server cuts the text of one item to `char_limit` UTF-16 code units. A cut does not split a surrogate pair. The page may hold one extra code unit to keep a pair together. B145 gives the text of each kind of item. For a command item, `shell_text` and `terminal_out` are the two parts of this one cut text. They have no cut of their own.
 - B80. `is_cut` is true when the item text continues after the page. Then `next_text_from` is the first code unit after the page. A later call with the same `item_id` and `text_from` equal to `next_text_from` reads the rest.
-- B81. `note` is present only when an item of the page has `is_cut` true. It names `item_id`, `text_from` and `char_limit`.
-- B82. The server gives the read reply a JSON budget of 30,000 bytes. The item budget is 30,000 minus the rest of the reply, with a floor of 15,000 bytes. The server reads items from the reading end until the next item would exceed the item budget. It always returns at least one item for a non-empty page. It cuts that one item to fit.
+- B81. `note` is present only when an item of the page has `is_cut` true. It is one fixed text for each page. It says how to read the rest with the fields `item_id`, `text_from` and `char_limit`, and it names no item.
+- B82. The server gives the read reply a JSON budget of 30,000 bytes. The item budget is 30,000 minus the rest of the reply, with a floor of 15,000 bytes. The server reads items from the reading end until the next item would exceed the item budget. It always returns at least one item for a non-empty page. It cuts that one item to fit. It makes the text of this item shorter. When the item is still too large with one code unit of text, the server also cuts the title. The item with this title and one code unit of text then takes at most half of the item budget. The rest is for the text.
 - B83. The `runs` list holds runs of the thread in descending ordinal order. The first newest page returns one run by default. Other pages return no run unless `run_cap` is explicit. An explicit `run_cap` returns that many runs on any page. Each run entry has `run_id`, `ordinal`, `status`, `provider`, `model`, `requested_at`, `started_at` and `completed_at`.
 - B84. A read returns only visible timeline items. It never returns a queued user message before its run starts. It never returns items of a rolled back run or a superseded interrupt result. It never returns internal records such as events, attempts, nodes, provider turns or credentials.
 - B85. A read of a thread of this environment never returns data of another environment. It returns no credential secret and no secret value.
@@ -196,13 +210,13 @@ It adds these local terms:
 ### Tool thread commands
 
 - B86. `begin_thread` creates one top-level thread in the project of the tool caller by default. It creates no parent link and no fork link.
-- B87. `begin_thread` with no configured provider and no model uses both from the thread of the tool caller. A named configured provider and model count together or not at all. The model must equal an id in the model list of the chosen configured provider, with exact letter case.
+- B87. `begin_thread` with no configured provider and no model uses both from the thread of the tool caller. A named configured provider and model count together or not at all. The model must equal an id in the model list of the chosen configured provider, with exact letter case. This check holds for a named model only. The server does not check the model of the thread of the tool caller. When the provider no longer offers this model, the run fails under `05-provider-engine.md`.
 - B88. `begin_thread` with no project id uses the project of the thread of the tool caller. It may name another existing project. The new thread runs in the workspace folder of that project.
 - B89. `begin_thread` requires a title. The title gives the first nonblank line as the new thread title.
 - B90. `begin_thread` with a nonblank first message commits the thread, message and first run together under `04-orchestration-core.md`. A first message with no nonblank text counts as no first message. Without a first message the thread is idle and has no run.
 - B91. A new thread from `begin_thread` has the mark that an agent made it under `04-orchestration-core.md`. A first message carries the mark that an agent sent it and the id of the sending thread.
 - B92. `begin_thread` returns `thread_id`, `link`, `project_id`, `provider`, `model`, `run_id` and `status`. `run_id` is null without a first message. `status` is null without a run. With a run, `status` is the run status at the reply time.
-- B93. `begin_thread`, `write_to_thread` and `halt_thread` take an optional repeat id. The server trims it at both ends with white space. It must be nonblank after trim and at most 256 UTF-16 code units. `04-orchestration-core.md` owns its key, conflicts and stored results. Every repeat passes the caller and permission checks of `04-orchestration-core.md`. A repeat of `begin_thread` with its repeat id names the same thread and run. A changed project fails with label `repeat-conflict` and creates nothing. Other changed fields return the first result. A repeat can add a first message to a thread created with none. The server then commits that message and starts one run. The reply names the new run.
+- B93. `begin_thread`, `write_to_thread` and `halt_thread` take an optional repeat id. The server trims it at both ends with white space. It must be nonblank after trim and at most 256 UTF-16 code units. `04-orchestration-core.md` owns its key, conflicts and stored results. Every repeat passes the caller and permission checks of `04-orchestration-core.md`. A repeat of `begin_thread` with its repeat id names the same thread and run. A changed project fails with label `repeat-conflict` and creates nothing. Other changed fields return the first result. A repeat can add a first message to a thread created with none. The server then commits that message and starts one run. The reply names the new run. Each later repeat finds this message, adds nothing and names the same run. A retired thread returns to the active list first. When the thread has another message or run by then, the new message goes in like one with the delivery `automatic`. When a person deleted the thread by then, the repeat fails with `absent-thread` and adds nothing. This last label is a rule of Raktar Code. The baseline gives a general failure there.
 - B94. A repeat of `begin_thread` reports the status of its run at the time of the repeat. It is not the status stored from the first call.
 - B95. `write_to_thread` sends to a thread as the Send message command from a tool caller of `04-orchestration-core.md`. It may target the own thread. The server trims white space at both ends of `text`. A call with no nonblank text or text over 120,000 UTF-16 code units fails validation and changes nothing.
 - B96. `write_to_thread` returns `thread_id`, `link`, `message_id`, `run_id`, `delivery` and `status`. `delivery` is `started`, `queued` or `steered`. `status` is the run status at the time of the reply.
@@ -218,7 +232,7 @@ It adds these local terms:
 
 ### Wait for a thread
 
-- B106. `wait_on_thread` takes a thread id, an optional run id and an optional `wait_limit_ms`. The default `wait_limit_ms` is 30,000. The shortest is 1. The longest is 45,000. Another value fails with label `invalid-call` and changes nothing.
+- B106. `wait_on_thread` takes a thread id, an optional run id and an optional `wait_limit_ms`. The default `wait_limit_ms` is 30,000. The shortest is 1. The longest is 45,000. A number outside this range fails with label `invalid-call` and changes nothing. A value that is no number fails under E13. A number with a fraction is a good value.
 - B107. Without a run id, `wait_on_thread` picks the newest run of the thread. It skips a queued run that Stop holds. It also skips a run that someone cancelled before its start while an earlier run was at work. With no run left, it returns at once with `run_id` null, `status` `idle` and `timed_out` false. When someone cancels the picked run in this way during the wait, the wait moves to the newest run that remains. The reply names that run.
 - B108. A named run id that does not exist on the thread fails with label `absent-run` and changes nothing.
 - B109. A wait ends when the chosen run reaches `completed`, `failed`, `interrupted` or `cancelled`. It returns immediately when the run already has one of those statuses.
@@ -337,6 +351,20 @@ Each tool has one display label and the same tool endpoint icon for its timeline
 | `wait_on_thread` | Wait for a thread run | `read` | Wait for thread | true | false | true | true |
 | `halt_thread` | Stop a thread | `change` | Stop thread | false | true | false | true |
 
+### Order of the checks of a tool
+
+| Tool | Checks in their order |
+|:---|:---|
+| `show_projects` | The thread of the tool caller (`absent-thread`) |
+| `show_project` | The thread of the tool caller (`absent-thread`). The project (`invalid-call`) |
+| `show_models` | None |
+| `show_threads` | The named project (`invalid-call`) |
+| `show_thread` | The target thread (`absent-thread`) |
+| `wait_on_thread` | The target thread (`absent-thread`). The time limit (`invalid-call`). The run id (`absent-run`) |
+| `begin_thread` | The thread of the tool caller (`absent-thread`). Its active run (`caller-inactive`). The permission mode (`permission-above-limit`). The work style (`work-style-above-limit`). Another project in a repeat (`repeat-conflict`). The project (`invalid-call`). The named model (`model-not-offered`). The provider (`provider-not-usable`). A mode that the provider does not support (`invalid-call`) |
+| `write_to_thread` | The thread of the tool caller (`absent-thread`). Its active run (`caller-inactive`). The target thread (`absent-thread`). Its permission mode (`permission-above-limit`). Its work style (`work-style-above-limit`). Another target in a repeat (`repeat-conflict`). The steer (`cannot-steer`) |
+| `halt_thread` | The thread of the tool caller (`absent-thread`). Its active run (`caller-inactive`). The target thread (`absent-thread`). Its permission mode (`permission-above-limit`). Its work style (`work-style-above-limit`). Another target in a repeat (`repeat-conflict`) |
+
 ### Tool input fields
 
 All fields are visible. A field that breaks its declared rule fails as a protocol validation failure under E13. A limit in characters uses the Length limit of `00-overview.md`. When the field is absent, the default applies.
@@ -384,7 +412,7 @@ All fields are visible. A field that breaks its declared rule fails as a protoco
 - `work_style`: text, optional. One work style of area 04. Default is the work style of the thread of the tool caller.
 - `provider`: text, optional. Nonblank after trim. It counts together with `model` or not at all.
 - `model`: text, optional. Nonblank after trim. It counts together with `provider` or not at all. Exact letter case counts.
-- `message`: text, optional. At most 120,000 UTF-16 code units. No nonblank text counts as no first message.
+- `message`: text, optional. At most 120,000 UTF-16 code units. No nonblank text counts as no first message. The server keeps this text as given and trims nothing.
 - `repeat_id`: text, optional. Trimmed at both ends with white space. Nonblank after trim. At most 256 UTF-16 code units.
 
 `write_to_thread`:
@@ -398,7 +426,7 @@ All fields are visible. A field that breaks its declared rule fails as a protoco
 
 - `thread_id`: text, required. Nonblank after trim.
 - `run_id`: text, optional. Nonblank after trim.
-- `wait_limit_ms`: number, optional, default 30,000. It must be at least 1 and at most 45,000. Another value fails with `invalid-call`.
+- `wait_limit_ms`: number, optional, default 30,000. It must be at least 1 and at most 45,000. A number outside this range fails with `invalid-call`.
 
 `halt_thread`:
 
@@ -493,8 +521,8 @@ Timeline item entry.
 - `sending_thread_id`: text, optional. The thread that sent a tool caller message.
 - `change_kind`: text, optional. The change kind of a file change item.
 - `text`: text or null, required. The text form of the item, cut to the page.
-- `shell_text`: text, optional. The command text slice of a command item.
-- `terminal_out`: text, optional. The command output slice of a command item.
+- `shell_text`: text, optional. The part of the cut text that belongs to the command of a command item.
+- `terminal_out`: text, optional. The part of the cut text that belongs to the output of a command item.
 - `is_cut`: boolean, required.
 - `next_text_from`: integer, optional. Minimum 0. Present only when `is_cut` is true.
 - `updated_at`: timestamp, required.
@@ -546,6 +574,21 @@ Tool failure payload.
 - `code`: text, required. One of the failure labels of B120.
 - `message`: text, required. Safe text.
 
+### Text of an item
+
+| Item | Text |
+|:---|:---|
+| Message, reasoning | Its text |
+| Plan as a text | Its Markdown text |
+| Plan as a list of steps | Its explanation, then one line for each step with the state in square brackets and the step |
+| File change | Its path. Then the count of added and removed lines, such as `+2 -1`. Then its diff or its new text. Each part stands on its own line |
+| Command | `$ ` and the command, then its output on a new line |
+| Search, web search | JSON text with the pattern or the patterns and the results |
+| Other tool call | JSON text with the tool name, the input and the output |
+| Approval request | The text of its card, then the reason on a new line |
+| Notice | Its words, then its detail on a new line |
+| Error | Its safe message |
+
 ### Performance limits
 
 - History reads: at most 2 calls of `show_threads` or `show_thread` run at the same time in the whole server. This is a limit of the server.
@@ -592,13 +635,13 @@ Internal exchanges:
 - E13. Input violates its declared schema. This covers an unknown argument, a missing required field, a wrong type, a bad enum and a non-positive count. It also covers a required text that is blank after trim and text over a declared limit. It gets a protocol failure with code -32602. No tool runs.
 - E14. A repeat id is blank after trim or over 256 UTF-16 code units. It fails schema validation under E13 and changes nothing. A repeat id with half of a surrogate pair fails in the same way.
 - E15. `begin_thread` names an unknown or deleted project. It fails with `invalid-call` and creates nothing.
-- E16. `begin_thread` names only a configured provider or only a model. It fails with `invalid-call` and creates nothing.
+- E16. `begin_thread` names only a configured provider or only a model. It fails as a protocol validation failure under E13 and creates nothing.
 - E17. `begin_thread` names a model outside the model list of the chosen configured provider or in another letter case. It fails with `model-not-offered` and creates nothing.
 - E18. `begin_thread` names an unknown or disabled configured provider. It fails with `provider-not-usable` and creates nothing.
 - E19. `begin_thread` names a configured provider that is not ready for another reason. It creates the thread and run. The run fails under `04-orchestration-core.md` and `05-provider-engine.md`.
 - E20. `begin_thread` first message has no nonblank text. It counts as no first message and returns an idle thread with `run_id` null.
 - E21. A repeat of `begin_thread` names another project. It fails with `repeat-conflict` and creates nothing. A repeat with other changed fields ignores them.
-- E22. A repeat of `begin_thread` adds a first message to a thread created with none. It starts one run and names it in the reply.
+- E22. A repeat of `begin_thread` adds a first message to a thread created with none. It starts one run and names it in the reply. B93 says what happens with a retired thread, with a deleted one and with a thread that has another message by then.
 - E23. `write_to_thread` text is blank after trim or over 120,000 UTF-16 code units. It fails validation under E13 and changes nothing.
 - E24. `write_to_thread` names an unknown or deleted thread. It fails with `absent-thread` and changes nothing.
 - E25. `write_to_thread` with `steer` finds no running provider turn or a run that Stop reached. It fails with `cannot-steer` and changes nothing.
@@ -610,7 +653,7 @@ Internal exchanges:
 - E31. A call of a tool with the level `change` names a target thread with wider permission mode or work style. It fails with the label of B45 and changes nothing.
 - E32. A person raises the target modes between the check and commit of B46. The call fails with the label of B45 at commit and changes nothing. The server stores no rejection, so a later try checks again.
 - E33. A tool of B38 finds the thread of the tool caller missing or deleted. It fails with `absent-thread` and changes nothing.
-- E34. `wait_on_thread` timeout is below 1 or above 45,000. It fails with `invalid-call` and changes nothing.
+- E34. `wait_on_thread` gets a number below 1 or above 45,000 as `wait_limit_ms`. It fails with `invalid-call` and changes nothing.
 - E35. `wait_on_thread` names a run id not on the thread. It fails with `absent-run` and changes nothing.
 - E36. `wait_on_thread` finds no run. It returns at once with `run_id` null, `status` `idle` and `timed_out` false.
 - E37. The wait reaches its time limit. The reply has `timed_out` false and the end status when the run ended. Otherwise it has `timed_out` true and the run status at that time. The run continues.
@@ -658,6 +701,13 @@ Internal exchanges:
 - A23. (B128, B129, B130, B131) Check credential warning, trace span, stop failure warning and no secret in logs.
 - A24. (B132, B133, B134, B135, B136, B137, B138, E7, E51, E52) In Network mode, call the endpoint from a loopback address. Also call it from a network address of the server machine and from another machine. Use a good credential and no credential each time. Send a `Forwarded` and an `X-Forwarded-For` header from a loopback address with a good credential. Check the reply, the log warning and that no tool runs. Check that a refused request does not start the idle time of the credential again. Send a request through a plain port forward on the server machine and check that the endpoint accepts it. Run an agent in both modes and check that its tools work.
 - A25. (B139, B140, E53) Make the modes of the thread of the tool caller narrower between the two checks of `begin_thread`. Check the labels `permission-above-limit` and `work-style-above-limit`, also for an inherited mode. Check that no thread exists after the refusal and that a later try works with the new limit.
+- A26. (B10, B11, B14, B134, B141) Send a request with an `Origin` header and a wrong credential. Check HTTP 403. Send a GET with a wrong credential. Check HTTP 401. Send a GET with a good credential. Check HTTP 405. Send a POST with a wrong content type and no `Accept` header. Check HTTP 415. Send a broken JSON text with an ended protocol session. Check HTTP 404. Send a broken JSON text with no protocol session. Check HTTP 200 and the code -32700. Send the notification `notifications/roots/list_changed` under version `2026-07-28` with no request metadata. Check HTTP 202.
+- A27. (B37, B38, B42, B43, B142) Use a new thread of a tool caller for each step. Name a permission mode and a work style that are both wider than the limit. Check `permission-above-limit`. Name an unknown target thread and call `write_to_thread` from a thread with no active run. Check `caller-inactive`. Call `wait_on_thread` with an unknown thread and a time limit of 0. Check `absent-thread`. Create a thread with a repeat id and a named model. Take this model out of the list of its provider and repeat the call. Check that the call returns the first result. Delete the thread of the tool caller and call `begin_thread`. Check `absent-thread`.
+- A28. (B143) Start a wait and let the credential of the tool caller end. Check that the wait still gives its reply. Start a wait and delete the thread of the tool caller. Check that the wait goes on until the run ends or the time is over. Check that the next request with this credential gets HTTP 401. Hold a `write_to_thread` call between its first checks and its commit, and delete its target thread. Check `absent-thread`. Do the same with `halt_thread`. Check the status `none`.
+- A29. (B53, B55, B56, B57) Use a provider with 20 models and a tool caller whose model is the fifteenth. Call `show_models` with no search. Check 9 models with this one at the end, and 11 in `not_shown`. Search with the name of the provider only. Check the same 9 models. Search with the name of the provider and a part of one label. Check that only the models with this part show. Search with a term that no model holds. Check an empty list and no `not_shown`. Turn the provider off. Check that its entry still shows with one reason.
+- A30. (B78, B79, B81, B82, B144, B145, B146) Read a command item with the default limit. Use a command of 300 characters and an output of 1,000. Check that `text` holds 500 characters. Check that `shell_text` and `terminal_out` together hold no other text. Read this item with its `item_id`. Check that `more` is false and that `older_at` is absent. Read it again with its `item_id` and with `before` at its own position. Check that `more` is true and that `older_at` is absent. Read a page with two cut items. Check one `note` that names no item. Read an item of each kind. Check its text against the table. Check the fixed words of the item kind and status. Check that the description of `show_thread` names them. Check that the reply holds only the fields of Data.
+- A31. (B87, B93, E16, E22) Call `begin_thread` with a provider and no model. Check a protocol failure with -32602. Take the model of the tool caller out of the list of its provider and call `begin_thread` with no provider and no model. Check that the thread exists. Create a thread with no first message and retire it. Repeat the call with the same repeat id and a first message. Check that the thread is active and has one run. Repeat the call one more time. Check that the thread still has one message and one run. Do the same with a deleted thread. Check `absent-thread`.
+- A32. (B106, E13, E34) Call `wait_on_thread` with the time limit 0 and then with 45,001. Check `invalid-call` for both. Send a text as the time limit. Check a protocol failure with -32602. Send 1.5. Check that the call works.
 
 ## Open questions
 

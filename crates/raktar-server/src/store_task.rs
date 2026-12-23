@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use raktar_store::{
     ActionRecord, CommandRecord, CommitRequest, CommitResult, EventFilter, ReadModelRow,
-    ReadModelRowSnapshot, ReadModelRowsSnapshot, ReadModelThreadRowsSnapshot, Store, StoreError,
-    StoredEdit, StoredEvent,
+    ReadModelRowSnapshot, ReadModelRowsSnapshot, ReadModelThreadRowsSnapshot,
+    ReadModelThreadSnapshot, Store, StoreError, StoredEdit, StoredEvent,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -82,6 +82,13 @@ enum StoreRequest {
         kind: String,
         key: String,
         reply: oneshot::Sender<Result<ReadModelRowSnapshot, StoreError>>,
+    },
+    ReadModelThreadSnapshot {
+        kind: String,
+        key: String,
+        thread_id: String,
+        part_kinds: Vec<(String, Option<u32>)>,
+        reply: oneshot::Sender<Result<ReadModelThreadSnapshot, StoreError>>,
     },
     ReadModelThreadRowsSnapshot {
         kind: String,
@@ -321,6 +328,34 @@ impl StoreHandle {
         }
     }
 
+    pub async fn read_model_thread_snapshot(
+        &self,
+        kind: &str,
+        key: &str,
+        thread_id: &str,
+        part_kinds: &[(&str, Option<u32>)],
+    ) -> Result<ReadModelThreadSnapshot, StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        let part_kinds = part_kinds
+            .iter()
+            .map(|(kind, limit)| ((*kind).to_string(), *limit))
+            .collect();
+        self.requests
+            .send(StoreRequest::ReadModelThreadSnapshot {
+                kind: kind.to_string(),
+                key: key.to_string(),
+                thread_id: thread_id.to_string(),
+                part_kinds,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
     pub async fn read_model_thread_rows_snapshot(
         &self,
         kind: &str,
@@ -373,6 +408,7 @@ fn handle_store_request(store: &mut Store, request: StoreRequest) -> bool {
         | StoreRequest::ReadModelRows { .. }
         | StoreRequest::ReadModelRowsSnapshot { .. }
         | StoreRequest::ReadModelRowSnapshot { .. }
+        | StoreRequest::ReadModelThreadSnapshot { .. }
         | StoreRequest::ReadModelThreadRowsSnapshot { .. } => handle_read_request(store, request),
         _ => handle_state_request(store, request),
     }
@@ -421,6 +457,7 @@ fn handle_state_request(store: &mut Store, request: StoreRequest) {
         | StoreRequest::ReadModelRows { .. }
         | StoreRequest::ReadModelRowsSnapshot { .. }
         | StoreRequest::ReadModelRowSnapshot { .. }
+        | StoreRequest::ReadModelThreadSnapshot { .. }
         | StoreRequest::ReadModelThreadRowsSnapshot { .. }
         | StoreRequest::Shutdown => {}
     }
@@ -440,6 +477,12 @@ fn handle_read_request(store: &mut Store, request: StoreRequest) {
         StoreRequest::ReadModelRows { kind, reply } => {
             send_store_reply(reply, store.read_model_rows(&kind), "read model rows");
         }
+        other => handle_snapshot_read_request(store, other),
+    }
+}
+
+fn handle_snapshot_read_request(store: &mut Store, request: StoreRequest) {
+    match request {
         StoreRequest::ReadModelRowsSnapshot { kinds, reply } => {
             let kind_refs: Vec<&str> = kinds.iter().map(String::as_str).collect();
             send_store_reply(
@@ -453,6 +496,29 @@ fn handle_read_request(store: &mut Store, request: StoreRequest) {
                 reply,
                 store.read_model_row_snapshot(&kind, &key),
                 "read model row snapshot",
+            );
+        }
+        other => handle_thread_read_request(store, other),
+    }
+}
+
+fn handle_thread_read_request(store: &mut Store, request: StoreRequest) {
+    match request {
+        StoreRequest::ReadModelThreadSnapshot {
+            kind,
+            key,
+            thread_id,
+            part_kinds,
+            reply,
+        } => {
+            let part_kinds: Vec<(&str, Option<u32>)> = part_kinds
+                .iter()
+                .map(|(kind, limit)| (kind.as_str(), *limit))
+                .collect();
+            send_store_reply(
+                reply,
+                store.read_model_thread_snapshot(&kind, &key, &thread_id, &part_kinds),
+                "read model thread snapshot",
             );
         }
         StoreRequest::ReadModelThreadRowsSnapshot {

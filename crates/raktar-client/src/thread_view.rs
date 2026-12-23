@@ -3,10 +3,11 @@
 use std::time::{Duration, Instant};
 
 use raktar_wire::{
-    ACTIVITY_ITEM_CHANGED_EVENT, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, THREAD_RENAMED_EVENT,
-    THREAD_RETIRED_EVENT, TextChunk, ThreadSnapshot, ThreadUpdate,
+    THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, TextChunk, ThreadSnapshot, ThreadUpdate,
 };
 use serde_json::Value;
+
+use crate::thread_events;
 
 /// Time a closed thread view stays in memory. Spec 14 B18.
 pub const THREAD_KEEP_DELAY: Duration = Duration::from_secs(5 * 60);
@@ -18,18 +19,14 @@ pub const NOTE_STAY: Duration = Duration::from_millis(400);
 pub const THREAD_TEXT_LIMIT: u8 = 2;
 
 const EVENT_TYPE_FIELD: &str = "type";
-const EVENT_PAYLOAD_FIELD: &str = "payload";
-const PROJECTION_THREAD_FIELD: &str = "thread";
-const PAYLOAD_ITEM_FIELD: &str = "item";
 const ITEMS_FIELD: &str = "items";
 const ITEM_ID_FIELD: &str = "item_id";
-const ORDINAL_FIELD: &str = "ordinal";
 const BODY_FIELD: &str = "body";
 const TEXT_FIELD: &str = "text";
 const STATUS_FIELD: &str = "status";
 const UPDATED_AT_FIELD: &str = "updated_at";
+const POSITION_FIELD: &str = "position";
 const COMPLETED_STATUS: &str = "completed";
-const MISSING_ORDINAL: u64 = u64::MAX;
 
 /// Predicate that says whether a thread event type is known.
 pub type ThreadEventClassifier = fn(&str) -> bool;
@@ -415,18 +412,15 @@ impl ThreadView {
             .unwrap_or("");
         if !(self.classifier)(event_type) {
             self.cursor = Some(cursor);
+            advance_position(self.projection.as_mut(), cursor);
             return ThreadAction::None;
         }
         if event_type == THREAD_DELETED_EVENT {
             return self.on_deleted(cursor);
         }
-        if event_type == ACTIVITY_ITEM_CHANGED_EVENT {
-            self.apply_activity_item(&event);
-            self.cursor = Some(cursor);
-            return ThreadAction::None;
-        }
-        if matches!(event_type, THREAD_RENAMED_EVENT | THREAD_RETIRED_EVENT) {
-            self.apply_thread_record(&event);
+        if let Some(projection) = self.projection.as_mut() {
+            thread_events::apply_event(projection, event_type, &event, self.has_older_items);
+            advance_position(Some(projection), cursor);
         }
         self.cursor = Some(cursor);
         ThreadAction::None
@@ -444,29 +438,6 @@ impl ThreadView {
         ThreadAction::Unsubscribe
     }
 
-    fn apply_thread_record(&mut self, event: &Value) {
-        let Some(payload) = event.get(EVENT_PAYLOAD_FIELD) else {
-            return;
-        };
-        let Some(projection) = self.projection.as_mut().and_then(Value::as_object_mut) else {
-            return;
-        };
-        projection.insert(PROJECTION_THREAD_FIELD.to_string(), payload.clone());
-    }
-
-    fn apply_activity_item(&mut self, event: &Value) {
-        let Some(item) = event
-            .get(EVENT_PAYLOAD_FIELD)
-            .and_then(|payload| payload.get(PAYLOAD_ITEM_FIELD))
-        else {
-            return;
-        };
-        let Some(projection) = self.projection.as_mut() else {
-            return;
-        };
-        apply_item_update(projection, item.clone());
-    }
-
     fn on_text_chunk(&mut self, cursor: u64, chunk: TextChunk) -> ThreadAction {
         let applied = match self.projection.as_mut() {
             Some(projection) => apply_chunk(projection, &chunk),
@@ -476,6 +447,7 @@ impl ThreadView {
             return self.on_mismatch();
         }
         self.cursor = Some(cursor);
+        advance_position(self.projection.as_mut(), cursor);
         ThreadAction::None
     }
 
@@ -550,36 +522,11 @@ fn item_mut<'a>(projection: &'a mut Value, target_id: &str) -> Option<&'a mut Va
         .find(|row| row.get(ITEM_ID_FIELD).and_then(Value::as_str) == Some(target_id))
 }
 
-fn apply_item_update(projection: &mut Value, item: Value) {
-    let Some(item_id) = item
-        .get(ITEM_ID_FIELD)
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    else {
+fn advance_position(projection: Option<&mut Value>, cursor: u64) {
+    let Some(object) = projection.and_then(Value::as_object_mut) else {
         return;
     };
-    let Some(rows) = items_mut(projection) else {
-        return;
-    };
-    if let Some(row) = rows
-        .iter_mut()
-        .find(|row| row.get(ITEM_ID_FIELD).and_then(Value::as_str) == Some(item_id.as_str()))
-    {
-        *row = item;
-    } else {
-        rows.push(item);
+    if object.contains_key(POSITION_FIELD) {
+        object.insert(POSITION_FIELD.to_string(), Value::from(cursor));
     }
-    rows.sort_by_key(|row| {
-        row.get(ORDINAL_FIELD)
-            .and_then(Value::as_u64)
-            .unwrap_or(MISSING_ORDINAL)
-    });
-}
-
-fn items_mut(projection: &mut Value) -> Option<&mut Vec<Value>> {
-    let object = projection.as_object_mut()?;
-    if !matches!(object.get(ITEMS_FIELD), Some(Value::Array(_))) {
-        object.insert(ITEMS_FIELD.to_string(), Value::Array(Vec::new()));
-    }
-    object.get_mut(ITEMS_FIELD)?.as_array_mut()
 }

@@ -56,16 +56,17 @@ impl Rect {
     }
 }
 
-/// Default placement of B6 and E1, centered on the primary display when present.
+/// Default placement of B6 and E1, centered when the display is larger.
+/// The size stays the default and the top left corner stays on the display.
 pub fn default_placement(primary_display: Option<Rect>) -> Placement {
     let (x, y) = match primary_display {
         Some(display) => (
             display
                 .x
-                .saturating_add(display.width.saturating_sub(WINDOW_DEFAULT_WIDTH) / 2),
+                .saturating_add(center_offset(display.width, WINDOW_DEFAULT_WIDTH)),
             display
                 .y
-                .saturating_add(display.height.saturating_sub(WINDOW_DEFAULT_HEIGHT) / 2),
+                .saturating_add(center_offset(display.height, WINDOW_DEFAULT_HEIGHT)),
         ),
         None => (0, 0),
     };
@@ -76,6 +77,10 @@ pub fn default_placement(primary_display: Option<Rect>) -> Placement {
         height: WINDOW_DEFAULT_HEIGHT,
         maximized: false,
     }
+}
+
+fn center_offset(outer: i32, inner: i32) -> i32 {
+    outer.saturating_sub(inner).max(0) / 2
 }
 
 /// Restore a saved placement only when it fits one connected display. Spec 08 B8 and E1.
@@ -357,5 +362,31 @@ mod tests {
         assert!(!placement(0, 0, 399, 400, false).is_valid());
         assert!(!placement(0, 0, 500, 359, false).is_valid());
         assert!(placement(0, 0, 400, 360, false).is_valid());
+    }
+
+    #[test]
+    fn b6_r1_9_default_placement_keeps_the_top_left_corner_on_small_displays() {
+        let small = Rect {
+            x: 0,
+            y: 0,
+            width: 1024,
+            height: 768,
+        };
+        let placement = default_placement(Some(small));
+        assert_eq!((placement.x, placement.y), (0, 0));
+        assert_eq!((placement.width, placement.height), (1100, 780));
+        assert!(placement.x >= small.x && placement.y >= small.y);
+        assert!(placement.x < small.right() && placement.y < small.bottom());
+        let negative = Rect {
+            x: -1920,
+            y: -200,
+            width: 1024,
+            height: 768,
+        };
+        let placement = default_placement(Some(negative));
+        assert_eq!((placement.x, placement.y), (-1920, -200));
+        assert_eq!((placement.width, placement.height), (1100, 780));
+        assert!(placement.x >= negative.x && placement.y >= negative.y);
+        assert!(placement.x < negative.right() && placement.y < negative.bottom());
     }
 }

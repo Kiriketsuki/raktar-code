@@ -49,6 +49,7 @@ fn thread_projection(position: u64, has_older: bool, token: Option<u64>) -> Thre
             deleted_at: None,
         },
         runs: Vec::new(),
+        attempts: Vec::new(),
         pending_requests: Vec::new(),
         items: Vec::new(),
         has_older_items: has_older,

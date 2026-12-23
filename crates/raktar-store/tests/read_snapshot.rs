@@ -125,6 +125,71 @@ fn commit_row(store: &mut Store, command_id: &str, kind: &str, key: &str, record
         .expect("commit row");
 }
 
+fn put(
+    kind: &str,
+    key: &str,
+    record_text: &str,
+    thread_id: Option<&str>,
+    place: Option<i64>,
+) -> ReadModelChange {
+    ReadModelChange::Put {
+        kind: kind.to_string(),
+        key: key.to_string(),
+        record_text: record_text.to_string(),
+        thread_id: thread_id.map(str::to_string),
+        place,
+    }
+}
+
+fn thread_part_changes() -> Vec<ReadModelChange> {
+    vec![
+        put("thread", "thread-1", "t1", None, None),
+        put("run", "r1", "r1", Some("thread-1"), Some(1)),
+        put("attempt", "a1", "a1", Some("thread-1"), Some(1)),
+        put("activity_item", "i1", "i1", Some("thread-1"), Some(1)),
+        put("activity_item", "i2", "i2", Some("thread-1"), Some(2)),
+        put("activity_item", "i3", "i3", Some("thread-1"), Some(3)),
+        put(
+            "pending_request_mark",
+            "m1",
+            "m1",
+            Some("thread-1"),
+            Some(0),
+        ),
+        put("run", "r2", "r2", Some("thread-2"), Some(1)),
+    ]
+}
+
+fn commit_thread_parts(store: &mut Store) -> i64 {
+    store
+        .commit(CommitRequest {
+            command_id: "cmd-thread-parts".to_string(),
+            target_kind: TargetKind::Thread,
+            target: "thread-1".to_string(),
+            target_stream: "thread:thread-1".to_string(),
+            command_name: "seed".to_string(),
+            accepted_at: 1,
+            status: CommandStatus::Accepted,
+            error: None,
+            reply_text: None,
+            events: vec![NewEvent {
+                event_id: "evt-thread-parts".to_string(),
+                stream: "thread:thread-1".to_string(),
+                stream_position: 1,
+                event_type: "thread.created".to_string(),
+                occurred_at: 1,
+                run_id: None,
+                turn_step_id: None,
+                payload: "rkm1 1 \"x\"".to_string(),
+                schema_version: 1,
+            }],
+            read_model_changes: thread_part_changes(),
+            queued_actions: Vec::new(),
+        })
+        .expect("commit thread parts")
+        .outcome_sequence
+}
+
 #[test]
 fn read_model_rows_snapshot_reads_selected_kinds_and_latest_sequence() {
     let (folder, path) = temp_db("rows-snapshot");
@@ -144,5 +209,40 @@ fn read_model_rows_snapshot_reads_selected_kinds_and_latest_sequence() {
     assert_eq!(snapshot.rows.len(), 2);
     assert_eq!(snapshot.rows[0].kind, "project");
     assert_eq!(snapshot.rows[1].kind, "thread");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn read_model_thread_snapshot_reads_one_thread_parts_and_position() {
+    let (folder, path) = temp_db("thread-parts-snapshot");
+    let mut store = Store::open(&path).expect("open store");
+    let position = commit_thread_parts(&mut store);
+    assert_eq!(position, 1);
+    let part_kinds = [
+        ("run", None),
+        ("attempt", None),
+        ("activity_item", Some(2)),
+        ("pending_request_mark", None),
+    ];
+    let snapshot = store
+        .read_model_thread_snapshot("thread", "thread-1", "thread-1", &part_kinds)
+        .expect("thread snapshot");
+    assert_eq!(snapshot.position, position);
+    let mut keys: Vec<&str> = snapshot.parts.iter().map(|row| row.key.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec!["a1", "i2", "i3", "m1", "r1"]);
+    let item_keys: Vec<&str> = snapshot
+        .parts
+        .iter()
+        .filter(|row| row.kind == "activity_item")
+        .map(|row| row.key.as_str())
+        .collect();
+    assert_eq!(item_keys, vec!["i3", "i2"]);
+    assert!(
+        snapshot
+            .parts
+            .iter()
+            .all(|row| row.thread_id.as_deref() == Some("thread-1"))
+    );
     let _ = std::fs::remove_dir_all(&folder);
 }

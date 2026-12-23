@@ -1,7 +1,7 @@
 //! Adapter from catalog wire rows to the plain route rows.
 
 use jiff::Timestamp;
-use raktar_wire::CATALOG_ROW_ID_FIELD;
+use raktar_wire::{CATALOG_ROW_ID_FIELD, PAYLOAD_FIELD_WORKSPACE_ROOT};
 use serde_json::Value;
 
 use crate::catalog_data::{
@@ -11,7 +11,6 @@ use crate::catalog_data::{
 pub(crate) const ID_FIELD: &str = CATALOG_ROW_ID_FIELD;
 pub(crate) const TITLE_FIELD: &str = "title";
 const PROJECT_ID_FIELD: &str = "project_id";
-const WORKSPACE_ROOT_FIELD: &str = "workspace_root";
 const RETIRED_FIELD: &str = "retired";
 
 pub(crate) fn project_row(value: &Value) -> Option<ProjectRow> {
@@ -19,7 +18,7 @@ pub(crate) fn project_row(value: &Value) -> Option<ProjectRow> {
     Some(ProjectRow {
         project_id,
         title: text_field(value, TITLE_FIELD),
-        workspace_root: text_field(value, WORKSPACE_ROOT_FIELD),
+        workspace_root: text_field(value, PAYLOAD_FIELD_WORKSPACE_ROOT),
         updated_at: parse_time(&text_field(value, UPDATED_AT_FIELD)),
     })
 }

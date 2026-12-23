@@ -52,13 +52,14 @@ pub struct ProjectCreateRequest {
     pub project_id: String,
     pub title: String,
     pub folder: String,
-    pub create_folder: bool,
+    pub create_missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectCreateResult {
     pub tag: String,
     pub reason: Option<String>,
+    pub scope: Option<String>,
     pub message: String,
     pub project_id: Option<String>,
 }
@@ -68,6 +69,7 @@ impl ProjectCreateResult {
         Self {
             tag: CREATE_TAG_CREATED.to_string(),
             reason: None,
+            scope: None,
             message: String::new(),
             project_id: Some(project_id.into()),
         }
@@ -81,6 +83,7 @@ impl ProjectCreateResult {
         Self {
             tag: tag.into(),
             reason,
+            scope: None,
             message: message.into(),
             project_id: None,
         }
@@ -394,7 +397,12 @@ impl AddStepModel {
         if result.tag != CREATE_TAG_TRANSPORT {
             self.pending = None;
         }
-        let notice = refusal_notice(&result.tag, result.reason.as_deref(), &result.message);
+        let notice = refusal_notice(
+            &result.tag,
+            result.reason.as_deref(),
+            result.scope.as_deref(),
+            &result.message,
+        );
         (self, vec![AddStepEvent::Notice(notice)])
     }
 
@@ -449,7 +457,7 @@ impl AddStepModel {
             project_id: pending.project_id.clone(),
             title: project_title(trim_path(&self.path), self.env.platform),
             folder,
-            create_folder: true,
+            create_missing: true,
         };
         self.busy = true;
         self.pending = Some(pending);
@@ -457,11 +465,16 @@ impl AddStepModel {
     }
 }
 
-pub fn refusal_notice(tag: &str, reason: Option<&str>, message: &str) -> Notice {
+pub fn refusal_notice(
+    tag: &str,
+    reason: Option<&str>,
+    scope: Option<&str>,
+    message: &str,
+) -> Notice {
     Notice::timed(
         ADD_STEP_ERROR_NOTICE_ID,
         NoticeKind::Error,
-        no_project_notice_text(tag, reason, message),
+        no_project_notice_text(tag, reason, scope, message),
     )
 }
 
@@ -573,7 +586,7 @@ mod tests {
         };
         assert_eq!(request.folder, "/home/person/work/child");
         assert_eq!(request.title, "child");
-        assert!(request.create_folder);
+        assert!(request.create_missing);
     }
 
     #[test]
@@ -670,12 +683,12 @@ mod tests {
 
     #[test]
     fn b43_b46_unknown_tag_shows_server_message_without_project_lead() {
-        let notice = refusal_notice("brand-new-tag", None, "the server gave a reason");
+        let notice = refusal_notice("brand-new-tag", None, None, "the server gave a reason");
         assert_eq!(
             notice.text,
             "No project was added: the server gave a reason"
         );
-        let known = refusal_notice("invalid-request", None, "server text");
+        let known = refusal_notice("invalid-request", None, None, "server text");
         assert!(known.text.contains("the folder path or title is not valid"));
     }
 

@@ -347,6 +347,7 @@ impl AddStepView {
                 cx.emit(AddStepEvent::Notice(refusal_notice(
                     &tag,
                     reason.as_deref(),
+                    None,
                     &message,
                 )));
                 cx.notify();
@@ -401,6 +402,7 @@ impl AddStepView {
             FolderDialogOutcome::Failed(message) => {
                 cx.emit(AddStepEvent::Notice(refusal_notice(
                     APP_TAG_DIALOG_FAILED,
+                    None,
                     None,
                     &message,
                 )));

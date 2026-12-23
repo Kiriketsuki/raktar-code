@@ -371,7 +371,7 @@ fn a18_a20_enter_and_add_button_send_create_and_open_draft(cx: &mut TestAppConte
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].folder, missing.to_string_lossy().into_owned());
     assert_eq!(requests[0].title, "missing-project");
-    assert!(requests[0].create_folder);
+    assert!(requests[0].create_missing);
     assert!(missing.is_dir());
     assert!(!step_model(&mut visual, window).is_open());
     assert!(matches!(route_of(&mut visual, window), Route::Draft { .. }));

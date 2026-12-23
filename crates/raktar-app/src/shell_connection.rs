@@ -2,13 +2,16 @@
 
 use std::future::Future;
 use std::pin::pin;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::Thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use raktar_client::{
     CatalogStreamEvent, ClientError, ConnectionClient, ConnectionConfig, ConnectionState,
-    ConnectionUpdate, KeepAliveTiming, StartupTokenSource, Subscription, ThreadStreamEvent,
+    ConnectionUpdate, CreateProjectInput, CreateProjectReply, KeepAliveTiming, StartupTokenSource,
+    Subscription, ThreadStreamEvent,
 };
 use raktar_wire::StartupToken;
 
@@ -21,6 +24,7 @@ use crate::supervision::SupervisionEffect;
 
 const TOKEN_CLOCK_MESSAGE: &str = "the startup token clock is not valid";
 const TOKEN_DERIVE_MESSAGE: &str = "the startup token could not be derived";
+const CLIENT_NOT_RUNNING_MESSAGE: &str = "the connection client is not running";
 
 /// One plain update of the catalog or thread stream for the main window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,6 +196,18 @@ impl LocalConnectionShell {
     /// Drain the plain stream updates since the previous call.
     pub fn take_stream_notices(&mut self) -> Vec<StreamNotice> {
         std::mem::take(&mut self.stream_notices)
+    }
+
+    /// Send the typed project create call and wait on this worker thread.
+    pub(crate) fn create_project(
+        &mut self,
+        command_id: &str,
+        input: CreateProjectInput,
+    ) -> Result<CreateProjectReply, ClientError> {
+        let Some(client) = self.client.as_ref() else {
+            return Err(ClientError::runtime(CLIENT_NOT_RUNNING_MESSAGE));
+        };
+        block_on(client.create_project(command_id, input))
     }
 
     /// Drain the client update channel into the view.
@@ -502,4 +518,28 @@ fn token_source(secret: StartupSecret) -> StartupTokenSource {
             .map_err(|_| ClientError::input(TOKEN_DERIVE_MESSAGE))?;
         Ok(StartupToken::new(token))
     })
+}
+
+struct ThreadWaker(Thread);
+
+impl Wake for ThreadWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::park(),
+        }
+    }
 }

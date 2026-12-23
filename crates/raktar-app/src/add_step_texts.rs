@@ -25,7 +25,12 @@ pub const APP_TAG_WORKER_FAILED: &str = "app-worker-failed";
 pub const CREATE_TAG_CREATED: &str = "created";
 pub const CREATE_TAG_TRANSPORT: &str = "transport";
 
-pub fn refusal_words(tag: &str, reason: Option<&str>, server_message: &str) -> String {
+pub fn refusal_words(
+    tag: &str,
+    reason: Option<&str>,
+    _scope: Option<&str>,
+    server_message: &str,
+) -> String {
     if let Some(reason) = reason
         && let Some(words) = reason_words(reason)
     {
@@ -42,10 +47,15 @@ pub fn refusal_words(tag: &str, reason: Option<&str>, server_message: &str) -> S
     }
 }
 
-pub fn no_project_notice_text(tag: &str, reason: Option<&str>, server_message: &str) -> String {
+pub fn no_project_notice_text(
+    tag: &str,
+    reason: Option<&str>,
+    scope: Option<&str>,
+    server_message: &str,
+) -> String {
     format!(
         "{NO_PROJECT_ADDED_LEAD}: {}",
-        refusal_words(tag, reason, server_message)
+        refusal_words(tag, reason, scope, server_message)
     )
 }
 

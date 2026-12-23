@@ -1,5 +1,7 @@
 //! Wiring of the add project step of spec 07 B41 to B50 to the main window.
 
+use std::sync::Arc;
+
 use gpui::{Context, Entity, Window};
 
 use crate::add_step_model::{
@@ -24,6 +26,14 @@ impl MainWindow {
     }
 
     pub(crate) fn install_add_step_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project_create = cx
+            .try_global::<AppRuntime>()
+            .and_then(|runtime| runtime.shell.as_ref())
+            .map(|shell| shell.project_create_handle());
+        if let Some(handle) = project_create {
+            self.add_step
+                .update(cx, |step, _| step.set_call(Arc::new(handle)));
+        }
         let subscription = cx.subscribe_in(
             &self.add_step,
             window,
@@ -101,7 +111,7 @@ impl MainWindow {
         match self.open_project_draft(project_id, cx) {
             Ok(draft_id) => self.replace_route(Route::Draft { draft_id }, window, cx),
             Err(message) => {
-                let notice = refusal_notice("draft-open-failed", None, &message);
+                let notice = refusal_notice("draft-open-failed", None, None, &message);
                 self.show_notice(notice, window, cx);
             }
         }

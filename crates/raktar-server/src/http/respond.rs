@@ -4,7 +4,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use raktar_wire::{
-    Envelope, EnvelopeKind, ErrorPayload, ErrorTag, MAX_HTTP_BODY_BYTES, WireFailure, encode_http,
+    Envelope, EnvelopeKind, ErrorPayload, ErrorTag, MAX_HTTP_BODY_BYTES, WireFailure,
+    encode_http_reply,
 };
 use serde_json::{Map, Value};
 
@@ -49,7 +50,7 @@ fn encode_envelope(
         Ok(envelope) => envelope,
         Err(_) => return fallback_internal_error(),
     };
-    match encode_http(&envelope) {
+    match encode_http_reply(&envelope) {
         Ok(bytes) => json_response(status, bytes, retry_after),
         Err(_) => fallback_internal_error(),
     }

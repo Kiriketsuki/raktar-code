@@ -187,7 +187,7 @@ async fn handle_local_agent_settings_save(
     command_id: String,
     provider_id: String,
     settings: raktar_messages::LocalAgentSettings,
-    reply: oneshot::Sender<Result<super::types::SettingsSaveOutcome, CommandError>>,
+    reply: oneshot::Sender<Result<(super::types::SettingsSaveOutcome, Option<i64>), CommandError>>,
 ) -> Result<DecisionState, CommandTaskError> {
     let (next_state, result) = super::provider::save_local_agent_settings(
         state,
@@ -322,6 +322,21 @@ async fn handle_submit(
         Ok(time) => time,
         Err(error) => return Ok((state, Err(CommandError::Clock(error)))),
     };
+    if let CommandPayload::CreateThread {
+        first_message: Some(first_message),
+        ..
+    } = &request.payload
+    {
+        let first_message = first_message.clone();
+        return super::thread_first_message::handle_create_thread_with_first_message(
+            state,
+            context,
+            request,
+            &first_message,
+            &time,
+        )
+        .await;
+    }
     let command = match build_core_command(&state, &request, &time) {
         Ok(command) => command,
         Err(rejection) => {
@@ -454,6 +469,7 @@ impl CoreCommandIds {
             model,
             permission_mode,
             work_style,
+            first_message: _,
         } = &request.payload
         else {
             return Err(Rejection::new(

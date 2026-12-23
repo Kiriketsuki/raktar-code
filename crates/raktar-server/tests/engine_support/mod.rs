@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use common::http::{Response, issue_pass, send_command, start_session};
-use common::rig::{HOST, Rig, TestClock, token_for_seconds};
-use common::ws::{Handshake, WebSocketClient, WsRead, connect};
-use common::{
+use crate::common::http::{Response, issue_pass, send_command, start_session};
+use crate::common::rig::{HOST, Rig, TestClock, token_for_seconds};
+use crate::common::ws::{Handshake, WebSocketClient, WsRead, connect};
+use crate::common::{
     ServerProcess, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port,
     spawn_ready_with_token, unique_secret,
 };

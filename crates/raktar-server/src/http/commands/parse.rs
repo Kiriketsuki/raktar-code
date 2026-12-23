@@ -1,0 +1,398 @@
+//! Command payload parsing at the HTTP boundary.
+
+use raktar_core::binding_rules::BindingRule;
+use raktar_core::{
+    DeliveryChoice, LocalAgentEnvironmentVariable, LocalAgentSettings, is_valid_provider_id,
+    trim_white_space,
+};
+use raktar_wire::{
+    CHECK_REQUEST, CREATE_THREAD, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE,
+    LOCAL_AGENT_SETTINGS_UPDATE, PAYLOAD_FIELD_ACTION, PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD,
+    PAYLOAD_FIELD_CONDITION, PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_DISPLAY_NAME,
+    PAYLOAD_FIELD_REPLACED_BINDING, PROJECT_CREATE, SEND_MESSAGE, SERVER_SETTINGS_RESET,
+    SERVER_SETTINGS_SAVE, STOP_THREAD,
+};
+use serde_json::{Map, Value};
+
+use crate::http::session::{
+    SCOPE_PROVIDERS_CONFIGURE, SCOPE_SETTINGS_UPDATE, SCOPE_STATE_OPERATE, SCOPE_STATE_READ,
+};
+
+const SETTINGS_UPDATE_SCOPES: &[&str] = &[SCOPE_SETTINGS_UPDATE];
+const SETTINGS_RESET_SCOPES: &[&str] = &[SCOPE_SETTINGS_UPDATE, SCOPE_PROVIDERS_CONFIGURE];
+const STATE_OPERATE_SCOPES: &[&str] = &[SCOPE_STATE_OPERATE];
+const PROVIDERS_CONFIGURE_SCOPES: &[&str] = &[SCOPE_PROVIDERS_CONFIGURE];
+const CHECK_REQUEST_SCOPES: &[&str] = &[SCOPE_STATE_READ, SCOPE_STATE_OPERATE];
+
+const FIELD_PROJECT_ID: &str = "project_id";
+const FIELD_WORKSPACE_ROOT: &str = "workspace_root";
+const FIELD_CREATE_FOLDER: &str = "create_folder";
+const FIELD_THREAD_ID: &str = "thread_id";
+const FIELD_TITLE: &str = "title";
+const FIELD_PROVIDER_ID: &str = "provider_id";
+const FIELD_MODEL: &str = "model";
+const FIELD_PERMISSION_MODE: &str = "permission_mode";
+const FIELD_WORK_STYLE: &str = "work_style";
+const FIELD_FIRST_MESSAGE: &str = "first_message";
+const FIELD_MESSAGE_ID: &str = "message_id";
+const FIELD_TEXT: &str = "text";
+const FIELD_DELIVERY: &str = "delivery";
+const DELIVERY_AUTOMATIC: &str = "automatic";
+const DELIVERY_QUEUE: &str = "queue";
+const DELIVERY_STEER: &str = "steer";
+const FIELD_ENABLED: &str = "enabled";
+const FIELD_EXECUTABLE: &str = "executable";
+const FIELD_ARGUMENTS: &str = "arguments";
+const FIELD_ENVIRONMENT_VARIABLES: &str = "environment_variables";
+const FIELD_ENVIRONMENT: &str = "environment";
+const FIELD_NAME: &str = "name";
+const FIELD_VALUE: &str = "value";
+const FIELD_SENSITIVE: &str = "sensitive";
+const FIELD_REDACTED: &str = "redacted";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CommandOperation {
+    SaveServerSettings {
+        display_name: Option<String>,
+    },
+    ResetServerSettings,
+    SaveKeyboardBinding {
+        binding: BindingRule,
+        replaced_binding: Option<BindingRule>,
+    },
+    ResetKeyboardBinding {
+        default_binding: BindingRule,
+        replaced_binding: BindingRule,
+    },
+    CreateProject {
+        project_id: String,
+        title: String,
+        workspace_root: String,
+        create_folder: bool,
+    },
+    CreateThread(CreateThreadOperation),
+    SendMessage(SendMessageOperation),
+    StopThread {
+        thread_id: String,
+    },
+    UpdateLocalAgentSettings(LocalAgentSettings),
+    CheckRequest {
+        provider_id: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CreateThreadOperation {
+    pub(super) thread_id: Option<String>,
+    pub(super) project_id: String,
+    pub(super) title: String,
+    pub(super) provider_id: String,
+    pub(super) model: String,
+    pub(super) permission_mode: String,
+    pub(super) work_style: String,
+    pub(super) first_message: Option<CreateThreadMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CreateThreadMessage {
+    pub(super) message_id: Option<String>,
+    pub(super) text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SendMessageOperation {
+    pub(super) thread_id: String,
+    pub(super) message_id: String,
+    pub(super) text: String,
+    pub(super) delivery: DeliveryChoice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CommandParseError {
+    UnknownOperation,
+    InvalidPayload,
+}
+
+/// Scopes that one command operation requires, in check order.
+pub(super) fn required_scopes(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        SERVER_SETTINGS_SAVE | KEYBOARD_BINDING_SAVE | KEYBOARD_BINDING_RESET => {
+            Some(SETTINGS_UPDATE_SCOPES)
+        }
+        SERVER_SETTINGS_RESET => Some(SETTINGS_RESET_SCOPES),
+        PROJECT_CREATE | CREATE_THREAD | SEND_MESSAGE | STOP_THREAD => Some(STATE_OPERATE_SCOPES),
+        LOCAL_AGENT_SETTINGS_UPDATE => Some(PROVIDERS_CONFIGURE_SCOPES),
+        CHECK_REQUEST => Some(CHECK_REQUEST_SCOPES),
+        _ => None,
+    }
+}
+
+/// Check the operation payload at the HTTP boundary.
+pub(super) fn parse_operation(
+    name: &str,
+    payload: &Value,
+) -> Result<CommandOperation, CommandParseError> {
+    match name {
+        SERVER_SETTINGS_SAVE => parse_server_settings_save(payload),
+        SERVER_SETTINGS_RESET => parse_server_settings_reset(payload),
+        KEYBOARD_BINDING_SAVE => parse_keyboard_binding_save(payload),
+        KEYBOARD_BINDING_RESET => parse_keyboard_binding_reset(payload),
+        PROJECT_CREATE => parse_project_create(payload),
+        CREATE_THREAD => parse_create_thread(payload),
+        SEND_MESSAGE => parse_send_message(payload),
+        STOP_THREAD => parse_stop_thread(payload),
+        LOCAL_AGENT_SETTINGS_UPDATE => parse_local_agent_settings_update(payload),
+        CHECK_REQUEST => parse_check_request(payload),
+        _ => Err(CommandParseError::UnknownOperation),
+    }
+}
+
+fn parse_server_settings_reset(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    payload_object(payload)?;
+    Ok(CommandOperation::ResetServerSettings)
+}
+
+fn parse_server_settings_save(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    let display_name = match object.get(PAYLOAD_FIELD_DISPLAY_NAME) {
+        None => None,
+        Some(Value::String(display_name)) => Some(display_name.clone()),
+        Some(_) => return Err(CommandParseError::InvalidPayload),
+    };
+    Ok(CommandOperation::SaveServerSettings { display_name })
+}
+
+fn parse_keyboard_binding_save(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    let binding_field = object
+        .get(PAYLOAD_FIELD_BINDING)
+        .ok_or(CommandParseError::InvalidPayload)?;
+    let binding = parse_binding_rule(binding_field)?;
+    let replaced_binding = optional_binding_rule(object, PAYLOAD_FIELD_REPLACED_BINDING)?;
+    Ok(CommandOperation::SaveKeyboardBinding {
+        binding,
+        replaced_binding,
+    })
+}
+
+fn parse_keyboard_binding_reset(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    let default_field = object
+        .get(PAYLOAD_FIELD_DEFAULT_BINDING)
+        .ok_or(CommandParseError::InvalidPayload)?;
+    let replaced_field = object
+        .get(PAYLOAD_FIELD_REPLACED_BINDING)
+        .ok_or(CommandParseError::InvalidPayload)?;
+    Ok(CommandOperation::ResetKeyboardBinding {
+        default_binding: parse_binding_rule(default_field)?,
+        replaced_binding: parse_binding_rule(replaced_field)?,
+    })
+}
+
+fn parse_project_create(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    Ok(CommandOperation::CreateProject {
+        project_id: required_string(object, FIELD_PROJECT_ID)?,
+        title: required_string(object, FIELD_TITLE)?,
+        workspace_root: required_string(object, FIELD_WORKSPACE_ROOT)?,
+        create_folder: optional_bool(object, FIELD_CREATE_FOLDER)?.unwrap_or(false),
+    })
+}
+
+fn parse_create_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    let first_message = match object.get(FIELD_FIRST_MESSAGE) {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(parse_create_thread_message(value)?),
+    };
+    Ok(CommandOperation::CreateThread(CreateThreadOperation {
+        thread_id: optional_string(object, FIELD_THREAD_ID)?,
+        project_id: required_string(object, FIELD_PROJECT_ID)?,
+        title: required_string(object, FIELD_TITLE)?,
+        provider_id: required_string(object, FIELD_PROVIDER_ID)?,
+        model: required_string(object, FIELD_MODEL)?,
+        permission_mode: required_string(object, FIELD_PERMISSION_MODE)?,
+        work_style: required_string(object, FIELD_WORK_STYLE)?,
+        first_message,
+    }))
+}
+
+fn parse_create_thread_message(value: &Value) -> Result<CreateThreadMessage, CommandParseError> {
+    let object = payload_object(value)?;
+    Ok(CreateThreadMessage {
+        message_id: optional_string(object, FIELD_MESSAGE_ID)?,
+        text: required_string(object, FIELD_TEXT)?,
+    })
+}
+
+fn parse_send_message(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    let delivery = parse_delivery(&required_string(object, FIELD_DELIVERY)?)?;
+    Ok(CommandOperation::SendMessage(SendMessageOperation {
+        thread_id: required_string(object, FIELD_THREAD_ID)?,
+        message_id: required_string(object, FIELD_MESSAGE_ID)?,
+        text: required_string(object, FIELD_TEXT)?,
+        delivery,
+    }))
+}
+
+fn parse_delivery(text: &str) -> Result<DeliveryChoice, CommandParseError> {
+    match text {
+        DELIVERY_AUTOMATIC => Ok(DeliveryChoice::Automatic),
+        DELIVERY_QUEUE => Ok(DeliveryChoice::Queue),
+        DELIVERY_STEER => Ok(DeliveryChoice::Steer),
+        _ => Err(CommandParseError::InvalidPayload),
+    }
+}
+
+fn parse_stop_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    Ok(CommandOperation::StopThread {
+        thread_id: required_string(object, FIELD_THREAD_ID)?,
+    })
+}
+
+fn parse_local_agent_settings_update(
+    payload: &Value,
+) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    let enabled = optional_bool(object, FIELD_ENABLED)?.unwrap_or(true);
+    let display_name = optional_text(object, PAYLOAD_FIELD_DISPLAY_NAME)?;
+    let executable = optional_text(object, FIELD_EXECUTABLE)?.unwrap_or_default();
+    let arguments = optional_string_list(object, FIELD_ARGUMENTS)?;
+    let environment = parse_environment_list(object)?;
+    Ok(CommandOperation::UpdateLocalAgentSettings(
+        LocalAgentSettings {
+            enabled,
+            display_name,
+            executable,
+            arguments,
+            environment,
+        },
+    ))
+}
+
+fn parse_environment_list(
+    object: &Map<String, Value>,
+) -> Result<Vec<LocalAgentEnvironmentVariable>, CommandParseError> {
+    let value = object
+        .get(FIELD_ENVIRONMENT_VARIABLES)
+        .or_else(|| object.get(FIELD_ENVIRONMENT));
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(items) = value else {
+        return Err(CommandParseError::InvalidPayload);
+    };
+    items.iter().map(parse_environment_variable).collect()
+}
+
+fn parse_environment_variable(
+    value: &Value,
+) -> Result<LocalAgentEnvironmentVariable, CommandParseError> {
+    let object = payload_object(value)?;
+    Ok(LocalAgentEnvironmentVariable {
+        name: required_string(object, FIELD_NAME)?,
+        value: optional_text(object, FIELD_VALUE)?.unwrap_or_default(),
+        sensitive: optional_bool(object, FIELD_SENSITIVE)?.unwrap_or(false),
+        redacted: optional_bool(object, FIELD_REDACTED)?.unwrap_or(false),
+    })
+}
+
+fn parse_check_request(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    let provider_id = match optional_text(object, FIELD_PROVIDER_ID)? {
+        None => None,
+        Some(text) => {
+            let trimmed = trim_white_space(&text).to_string();
+            if !is_valid_provider_id(&trimmed) {
+                return Err(CommandParseError::InvalidPayload);
+            }
+            Some(trimmed)
+        }
+    };
+    Ok(CommandOperation::CheckRequest { provider_id })
+}
+
+fn parse_binding_rule(value: &Value) -> Result<BindingRule, CommandParseError> {
+    let object = payload_object(value)?;
+    Ok(BindingRule {
+        action: required_string(object, PAYLOAD_FIELD_ACTION)?,
+        chord: required_string(object, PAYLOAD_FIELD_CHORD)?,
+        condition: optional_string(object, PAYLOAD_FIELD_CONDITION)?,
+    })
+}
+
+fn optional_binding_rule(
+    object: &Map<String, Value>,
+    name: &str,
+) -> Result<Option<BindingRule>, CommandParseError> {
+    match object.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => parse_binding_rule(value).map(Some),
+    }
+}
+
+fn payload_object(payload: &Value) -> Result<&Map<String, Value>, CommandParseError> {
+    payload.as_object().ok_or(CommandParseError::InvalidPayload)
+}
+
+fn required_string(object: &Map<String, Value>, name: &str) -> Result<String, CommandParseError> {
+    match object.get(name) {
+        Some(Value::String(text)) => Ok(text.clone()),
+        _ => Err(CommandParseError::InvalidPayload),
+    }
+}
+
+fn optional_string(
+    object: &Map<String, Value>,
+    name: &str,
+) -> Result<Option<String>, CommandParseError> {
+    match object.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(CommandParseError::InvalidPayload),
+    }
+}
+
+fn optional_text(
+    object: &Map<String, Value>,
+    name: &str,
+) -> Result<Option<String>, CommandParseError> {
+    match object.get(name) {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(CommandParseError::InvalidPayload),
+    }
+}
+
+fn optional_bool(
+    object: &Map<String, Value>,
+    name: &str,
+) -> Result<Option<bool>, CommandParseError> {
+    match object.get(name) {
+        None => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(CommandParseError::InvalidPayload),
+    }
+}
+
+fn optional_string_list(
+    object: &Map<String, Value>,
+    name: &str,
+) -> Result<Vec<String>, CommandParseError> {
+    let Some(value) = object.get(name) else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(items) = value else {
+        return Err(CommandParseError::InvalidPayload);
+    };
+    let mut list = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::String(text) = item else {
+            return Err(CommandParseError::InvalidPayload);
+        };
+        list.push(text.clone());
+    }
+    Ok(list)
+}

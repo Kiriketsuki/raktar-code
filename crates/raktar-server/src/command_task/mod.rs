@@ -13,15 +13,16 @@ mod startup_report;
 mod system;
 mod task_loop;
 mod thread_commands;
+mod thread_first_message;
 mod types;
 mod value_lifecycle;
 
 pub use system::{CommandHandle, CommandSystem};
 pub use types::{
     CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, CreateThreadInput, FollowUpOutcome, FollowUpResult, LiveEvent,
-    ProviderInputReply, Rejection, RunCommandOutcome, RunCommandReply, SettingsSaveOutcome,
-    ThreadCreateOutcome, ThreadCreateReply,
+    CommandTaskError, CreateThreadInput, FirstMessageInput, FollowUpOutcome, FollowUpResult,
+    LiveEvent, ProviderInputReply, Rejection, RunCommandOutcome, RunCommandReply,
+    SettingsSaveOutcome, ThreadCreateOutcome, ThreadCreateReply,
 };
 
 pub const COMMAND_INBOX_CAPACITY: usize = 64;

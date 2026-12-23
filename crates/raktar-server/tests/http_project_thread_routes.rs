@@ -103,6 +103,20 @@ async fn a1_project_create_returns_record_catalog_entry_and_errors() {
     assert_eq!(projects[0]["id"], "project-1");
     assert_eq!(projects[0]["title"], "Work Folder");
 
+    let repeated = command_response(
+        rig.port,
+        &session,
+        "cmd-project-1",
+        PROJECT_CREATE,
+        project_payload(
+            "project-1",
+            "Other",
+            &second_root.to_string_lossy().into_owned(),
+        ),
+    );
+    assert_eq!(repeated.status, 200);
+    assert_eq!(repeated.json()["payload"], payload);
+
     let too_long = "a".repeat(raktar_core::PROJECT_TITLE_MAX_CHARS + 1);
     let refused = command_response(
         rig.port,

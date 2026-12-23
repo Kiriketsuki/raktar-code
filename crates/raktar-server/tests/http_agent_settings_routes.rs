@@ -3,8 +3,8 @@ mod engine_support;
 
 use engine_support::{
     BASE_SECONDS, FRAME_TIMEOUT, assert_error, command_payload, command_response, count_log_lines,
-    expect_frame, fake_agent_path, open_socket, process_session, rig_session, spawn_process,
-    spawn_rig, subscribe, wait_for_update, wait_until,
+    expect_frame, fake_agent_path, open_socket, process_session, spawn_process, spawn_rig,
+    subscribe, wait_for_update, wait_until,
 };
 use raktar_core::LOCAL_PROVIDER_ID;
 use raktar_server::value_records::read_value_record;

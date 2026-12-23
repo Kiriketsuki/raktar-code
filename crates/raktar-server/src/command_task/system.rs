@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use raktar_core::binding_rules::BindingRule;
 use raktar_core::{
-    DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID, RecordProviderCheck, Reply,
-    StartupReportRecord, THREAD_ID_NAMESPACE, reject_settings_file, trim_white_space,
+    DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID, RecordProviderCheck, StartupReportRecord,
+    reject_settings_file, trim_white_space,
 };
 use raktar_messages::{LocalAgentSettings, ProviderRecord};
 #[cfg(feature = "test-support")]
@@ -21,10 +21,11 @@ use super::super::store_task::StoreHandle;
 use super::run_commands::{RunAction, RunCommandRequest};
 use super::startup_clear::clear_begun_starts;
 use super::task_loop::{rebuild_decision_state, run_command_task};
+use super::thread_commands::{derived_thread_id, thread_create_reply};
 use super::types::{
-    CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, CreateThreadInput, FollowUpResult, LiveEvent, ProviderInputReply,
-    RunCommandReply, SettingsSaveOutcome, ThreadCreateOutcome, ThreadCreateReply,
+    CommandError, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
+    CommandTaskError, CreateThreadInput, FirstMessageInput, FollowUpResult, LiveEvent,
+    ProviderInputReply, RunCommandReply, SettingsSaveOutcome, ThreadCreateReply,
 };
 use super::{COMMAND_INBOX_CAPACITY, ENVIRONMENT_TARGET_KIND, LIVE_SUBSCRIBER_CAPACITY};
 use crate::follow_up_task::{
@@ -36,7 +37,6 @@ use crate::provider_worker::{
     ProviderInput, ProviderWorkerConfig, ProviderWorkerHandle, ProviderWorkerSystem,
 };
 use crate::settings_file;
-use crate::thread_parts::ThreadProjection;
 use crate::timestamp::Clock;
 
 #[derive(Clone)]
@@ -69,7 +69,7 @@ pub(super) enum CommandMessage {
         command_id: String,
         provider_id: String,
         settings: LocalAgentSettings,
-        reply: oneshot::Sender<Result<SettingsSaveOutcome, CommandError>>,
+        reply: oneshot::Sender<Result<(SettingsSaveOutcome, Option<i64>), CommandError>>,
     },
     RecordProviderCheck {
         input: RecordProviderCheck,
@@ -429,6 +429,16 @@ impl CommandHandle {
         command_id: &str,
         settings: LocalAgentSettings,
     ) -> Result<SettingsSaveOutcome, CommandError> {
+        self.save_local_agent_settings_with_cursor(command_id, settings)
+            .await
+            .map(|(outcome, _)| outcome)
+    }
+
+    pub(crate) async fn save_local_agent_settings_with_cursor(
+        &self,
+        command_id: &str,
+        settings: LocalAgentSettings,
+    ) -> Result<(SettingsSaveOutcome, Option<i64>), CommandError> {
         let (reply, reply_rx) = oneshot::channel();
         self.inbox
             .send(CommandMessage::SaveLocalAgentSettings {
@@ -497,20 +507,26 @@ impl CommandHandle {
             Some(thread_id) => trim_white_space(thread_id).to_string(),
             None => derived_thread_id(input.command_id),
         };
-        let request = CommandRequest {
-            command_id: input.command_id.to_string(),
-            command_name: CREATE_THREAD.to_string(),
-            target_kind: TargetKind::Thread,
-            target: thread_id,
-            payload: CommandPayload::CreateThread {
-                project_id: input.project_id.to_string(),
-                title: input.title.to_string(),
-                provider: input.provider.to_string(),
-                model: input.model.to_string(),
-                permission_mode: input.permission_mode.to_string(),
-                work_style: input.work_style.to_string(),
-            },
+        let request = create_thread_request(&input, thread_id, None);
+        let reply = self.submit(request).await?;
+        thread_create_reply(reply)
+    }
+
+    pub(crate) async fn create_thread_with_first_message(
+        &self,
+        input: CreateThreadInput<'_>,
+        message_id: Option<&str>,
+        text: &str,
+    ) -> Result<ThreadCreateReply, CommandError> {
+        let thread_id = match input.thread_id {
+            Some(thread_id) => trim_white_space(thread_id).to_string(),
+            None => derived_thread_id(input.command_id),
         };
+        let first_message = FirstMessageInput {
+            message_id: message_id.map(str::to_string),
+            text: text.to_string(),
+        };
+        let request = create_thread_request(&input, thread_id, Some(first_message));
         let reply = self.submit(request).await?;
         thread_create_reply(reply)
     }
@@ -722,45 +738,24 @@ impl CommandHandle {
     }
 }
 
-fn thread_create_reply(reply: CommandReply) -> Result<ThreadCreateReply, CommandError> {
-    let repeat = reply.repeat;
-    match reply.outcome {
-        CommandOutcome::Accepted {
-            reply: accepted_reply,
-            cursor,
-        } => match *accepted_reply {
-            Reply::ThreadCreated { thread } => {
-                let position = u64::try_from(cursor).map_err(|_| CommandError::NumberRange)?;
-                let thread_id = thread.thread_id.clone();
-                let projection = ThreadProjection {
-                    thread,
-                    runs: Vec::new(),
-                    attempts: Vec::new(),
-                    pending_requests: Vec::new(),
-                    items: Vec::new(),
-                    has_older_items: false,
-                    older_page_token: None,
-                    position,
-                };
-                Ok(ThreadCreateReply {
-                    outcome: ThreadCreateOutcome::Accepted {
-                        thread_id,
-                        projection: Box::new(projection),
-                        cursor,
-                    },
-                    repeat,
-                })
-            }
-            _ => Err(CommandError::UnknownStoredReply),
+fn create_thread_request(
+    input: &CreateThreadInput<'_>,
+    thread_id: String,
+    first_message: Option<FirstMessageInput>,
+) -> CommandRequest {
+    CommandRequest {
+        command_id: input.command_id.to_string(),
+        command_name: CREATE_THREAD.to_string(),
+        target_kind: TargetKind::Thread,
+        target: thread_id,
+        payload: CommandPayload::CreateThread {
+            project_id: input.project_id.to_string(),
+            title: input.title.to_string(),
+            provider: input.provider.to_string(),
+            model: input.model.to_string(),
+            permission_mode: input.permission_mode.to_string(),
+            work_style: input.work_style.to_string(),
+            first_message,
         },
-        CommandOutcome::Rejected { rejection, cursor } => Ok(ThreadCreateReply {
-            outcome: ThreadCreateOutcome::Rejected { rejection, cursor },
-            repeat,
-        }),
     }
-}
-
-fn derived_thread_id(command_id: &str) -> String {
-    let namespace = uuid::Uuid::from_bytes(THREAD_ID_NAMESPACE);
-    uuid::Uuid::new_v5(&namespace, command_id.as_bytes()).to_string()
 }

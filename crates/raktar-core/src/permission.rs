@@ -50,15 +50,23 @@ pub enum ApprovalOutcome {
 /// Spec 05 B31: map the tool kind to the request kind.
 pub fn request_kind(tool_kind: ToolKind) -> RequestKind {
     match tool_kind {
-        ToolKind::Read | ToolKind::Search | ToolKind::Think => RequestKind::FileRead,
+        ToolKind::Read | ToolKind::Search | ToolKind::Fetch => RequestKind::FileRead,
         ToolKind::Edit | ToolKind::Delete | ToolKind::Move => RequestKind::FileChange,
-        ToolKind::Execute | ToolKind::Fetch | ToolKind::SwitchMode | ToolKind::Other => {
+        ToolKind::Execute | ToolKind::Think | ToolKind::SwitchMode | ToolKind::Other => {
             RequestKind::Command
         }
     }
 }
 
-/// Spec 05 B32 to B36 and B156: decide whether the engine asks a person or not.
+/// Spec 05 B32 and B188: only read, search and think are read-only.
+fn is_read_only_tool(tool_kind: ToolKind) -> bool {
+    matches!(
+        tool_kind,
+        ToolKind::Read | ToolKind::Search | ToolKind::Think
+    )
+}
+
+/// Spec 05 B32 to B36, B156 and B188: decide whether the engine asks a person or not.
 pub fn approval_outcome(
     mode: PermissionMode,
     tool_kind: ToolKind,
@@ -70,7 +78,7 @@ pub fn approval_outcome(
         return ApprovalOutcome::DeclineByPolicy;
     }
     let kind = request_kind(tool_kind);
-    if kind == RequestKind::FileRead {
+    if is_read_only_tool(tool_kind) {
         return ApprovalOutcome::ApproveWithoutPerson;
     }
     match mode {

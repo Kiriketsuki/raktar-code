@@ -79,7 +79,7 @@ pub enum AutomaticAnswer {
 
 pub(crate) fn kind_for_tool(tool_kind: ToolKind) -> ApprovalKind {
     match tool_kind {
-        ToolKind::Read | ToolKind::Search | ToolKind::Think => ApprovalKind::FileRead,
+        ToolKind::Read | ToolKind::Search | ToolKind::Fetch => ApprovalKind::FileRead,
         ToolKind::Edit | ToolKind::Delete | ToolKind::Move => ApprovalKind::FileChange,
         _ => ApprovalKind::Command,
     }

@@ -24,7 +24,7 @@ use crate::store_task::StoreHandle;
 use crate::value_records::read_value_record;
 
 use host_link::{HostLinkTasks, spawn_host_link};
-use worker::{IdCounters, SharedState, WorkerCommand, WorkerInit, run_worker};
+use worker::{SharedState, WorkerCommand, WorkerInit, run_worker};
 
 pub use config::{
     CONNECTION_CLOSE_TIMEOUT, EXECUTABLE_RESOLVE_TIMEOUT, ORDERLY_CLOSE_TIMEOUT,
@@ -74,7 +74,6 @@ pub struct ProviderWorkerHandle {
     links: Arc<Mutex<Option<host_link::HostLink>>>,
     state: SharedState,
     events: broadcast::Sender<ProviderEvent>,
-    counters: Arc<IdCounters>,
     router: Arc<tokio::sync::Mutex<RouterState>>,
 }
 
@@ -94,7 +93,6 @@ impl ProviderWorkerSystem {
             links,
             state: Arc::new(Mutex::new(ProviderSnapshot::default())),
             events,
-            counters: Arc::new(IdCounters::default()),
             router: Arc::new(tokio::sync::Mutex::new(RouterState::default())),
         };
         Self {
@@ -135,13 +133,7 @@ impl ProviderWorkerHandle {
         thread_id: &str,
         configured_provider: &str,
     ) -> ProviderConversationRecord {
-        ensure_conversation_record(
-            &self.state,
-            &self.events,
-            &self.counters,
-            thread_id,
-            configured_provider,
-        )
+        ensure_conversation_record(&self.state, &self.events, thread_id, configured_provider)
     }
 
     pub async fn start_turn(&self, request: TurnStartRequest) -> TurnStartReply {
@@ -175,11 +167,10 @@ impl ProviderWorkerHandle {
             let conversation = ensure_conversation_record(
                 &self.state,
                 &self.events,
-                &self.counters,
                 &request.thread_id,
                 &request.configured_provider,
             );
-            let worker_id = self.counters.next_worker();
+            let worker_id = uuid::Uuid::new_v4().to_string();
             let Some(worker_link) = lock_links(&self.links) else {
                 return TurnStartReply::Failed {
                     error: failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED),
@@ -198,7 +189,6 @@ impl ProviderWorkerHandle {
                     links: worker_link,
                     state: Arc::clone(&self.state),
                     events: self.events.clone(),
-                    counters: Arc::clone(&self.counters),
                 },
                 inbox,
                 Arc::clone(&alive),
@@ -448,7 +438,6 @@ fn live_worker_commands(
 fn ensure_conversation_record(
     state: &SharedState,
     events: &broadcast::Sender<ProviderEvent>,
-    counters: &IdCounters,
     thread_id: &str,
     configured_provider: &str,
 ) -> ProviderConversationRecord {
@@ -464,7 +453,7 @@ fn ensure_conversation_record(
         return conversation;
     }
     let record = ProviderConversationRecord {
-        id: counters.next_conversation(),
+        id: uuid::Uuid::new_v4().to_string(),
         thread_id: thread_id.to_string(),
         configured_provider: configured_provider.to_string(),
         worker_id: None,

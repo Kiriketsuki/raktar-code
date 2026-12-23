@@ -117,7 +117,7 @@ impl WorkerActor {
         let Some(runtime) = self.agent.take() else {
             return StartPrepared::Failed(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
         };
-        let turn_id = self.counters.next_turn();
+        let turn_id = uuid::Uuid::new_v4().to_string();
         let ordinal = self.next_ordinal();
         let turn = TurnContext {
             request: request.clone(),
@@ -158,7 +158,7 @@ impl WorkerActor {
 
     fn record_failed_turn(&mut self) {
         let record = TurnRecord {
-            id: self.counters.next_turn(),
+            id: uuid::Uuid::new_v4().to_string(),
             conversation_id: self.conversation_id.clone(),
             ordinal: self.next_ordinal(),
             status: ProviderTurnStatus::Failed,

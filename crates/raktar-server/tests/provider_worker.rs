@@ -460,3 +460,42 @@ async fn b16_reactivation_without_load_or_resume_fails_and_moves_conversation_to
     assert_eq!(lines.iter().filter(|line| *line == "initialize").count(), 2);
     stop_rig(rig).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn f5_provider_ids_are_uuids_and_do_not_repeat_across_systems() {
+    let first = start_rig("worker-ids-one", fast_config()).await;
+    let second = start_rig("worker-ids-two", fast_config()).await;
+    let binary = fake_agent_path();
+    for (index, rig) in [&first, &second].into_iter().enumerate() {
+        save_agent(
+            rig,
+            &format!("cmd-ids-{index}"),
+            agent_settings(&binary, &args(&["--turn-script", "end-turn"])),
+        )
+        .await;
+        let request = turn_request(
+            &format!("thread-ids-{index}"),
+            &rig.workspace,
+            PermissionMode::AskFirst,
+            WorkStyle::Normal,
+        );
+        let (status, error, _) = simple_turn(rig, request).await;
+        assert_eq!(status, ProviderTurnStatus::Completed);
+        assert!(error.is_none());
+    }
+    let first_snapshot = first.workers.snapshot();
+    let second_snapshot = second.workers.snapshot();
+    for snapshot in [&first_snapshot, &second_snapshot] {
+        assert!(uuid::Uuid::parse_str(&snapshot.workers[0].id).is_ok());
+        assert!(uuid::Uuid::parse_str(&snapshot.conversations[0].id).is_ok());
+        assert!(uuid::Uuid::parse_str(&snapshot.turns[0].id).is_ok());
+    }
+    assert_ne!(first_snapshot.workers[0].id, second_snapshot.workers[0].id);
+    assert_ne!(
+        first_snapshot.conversations[0].id,
+        second_snapshot.conversations[0].id
+    );
+    assert_ne!(first_snapshot.turns[0].id, second_snapshot.turns[0].id);
+    stop_rig(first).await;
+    stop_rig(second).await;
+}

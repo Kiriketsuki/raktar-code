@@ -5,7 +5,6 @@ mod turn;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use raktar_messages::{
     ConfiguredProviderRecord, FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply,
@@ -56,30 +55,6 @@ const MSG_INTERRUPTED: &str = "The turn start was stopped.";
 
 pub(crate) type SharedState = Arc<std::sync::Mutex<ProviderSnapshot>>;
 
-#[derive(Default)]
-pub(crate) struct IdCounters {
-    worker: AtomicU64,
-    conversation: AtomicU64,
-    turn: AtomicU64,
-}
-
-impl IdCounters {
-    pub(crate) fn next_worker(&self) -> String {
-        format!("worker-{}", self.worker.fetch_add(1, Ordering::SeqCst) + 1)
-    }
-
-    pub(crate) fn next_conversation(&self) -> String {
-        format!(
-            "conversation-{}",
-            self.conversation.fetch_add(1, Ordering::SeqCst) + 1
-        )
-    }
-
-    pub(crate) fn next_turn(&self) -> String {
-        format!("turn-{}", self.turn.fetch_add(1, Ordering::SeqCst) + 1)
-    }
-}
-
 pub(super) struct WorkerInit {
     pub(super) worker_id: String,
     pub(super) conversation_id: String,
@@ -90,7 +65,6 @@ pub(super) struct WorkerInit {
     pub(super) links: HostLink,
     pub(super) state: SharedState,
     pub(super) events: broadcast::Sender<ProviderEvent>,
-    pub(super) counters: Arc<IdCounters>,
 }
 
 pub(super) enum WorkerCommand {
@@ -131,7 +105,6 @@ struct WorkerActor {
     links: HostLink,
     state: SharedState,
     events: broadcast::Sender<ProviderEvent>,
-    counters: Arc<IdCounters>,
     record: ProviderWorkerRecord,
     conversation: ProviderConversationRecord,
     agent: Option<AgentRuntime>,
@@ -233,7 +206,6 @@ impl WorkerActor {
             links: init.links,
             state: init.state,
             events: init.events,
-            counters: init.counters,
             record,
             conversation,
             agent: None,

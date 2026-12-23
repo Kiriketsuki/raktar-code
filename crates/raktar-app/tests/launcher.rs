@@ -1,6 +1,6 @@
 use std::fs;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
@@ -13,6 +13,7 @@ use raktar_app::supervision::{
     READINESS_TIMEOUT, RefusalKind, STOP_WAIT_TIMEOUT, StartupFailureKind, SupervisionEffect,
     SupervisionState,
 };
+use raktar_launch::HomeFolderError;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -20,6 +21,7 @@ const OWNER_RECORD_FILE: &str = "owner-runtime.json";
 const IDENTITY_FILE: &str = "environment-identity";
 const STATE_DB_FILE: &str = "state.db";
 const EXAMPLE_EXE_STEM: &str = "launcher_probe_server";
+const WORKING_FOLDER_FILE: &str = "probe-working-folder.txt";
 const INCOMPATIBLE_SCHEMA_VERSIONS: [i64; 4] = [1, 2, 3, 4];
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -51,6 +53,34 @@ impl Drop for TempHome {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+struct CurrentDir {
+    original: PathBuf,
+}
+
+impl CurrentDir {
+    fn change_to(path: &Path) -> Self {
+        let original = std::env::current_dir().expect("read current folder");
+        std::env::set_current_dir(path).expect("change current folder");
+        Self { original }
+    }
+}
+
+impl Drop for CurrentDir {
+    fn drop(&mut self) {
+        let _ = std::env::set_current_dir(&self.original);
+    }
+}
+
+#[cfg(windows)]
+fn person_home_folder() -> PathBuf {
+    PathBuf::from(std::env::var_os("USERPROFILE").expect("USERPROFILE"))
+}
+
+#[cfg(not(windows))]
+fn person_home_folder() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").expect("HOME"))
 }
 
 fn helper_binary() -> PathBuf {
@@ -118,6 +148,44 @@ fn start_running(launcher: &mut LocalServerLauncher) -> Instant {
     launcher.start(Duration::ZERO).expect("start launcher");
     wait_for_running(launcher, started);
     started
+}
+
+#[test]
+fn a28_server_starts_in_home_folder_of_the_person() {
+    let _guard = test_lock();
+    let state_home = TempHome::new("a28-probe-working-folder");
+    let other_folder = TempHome::new("a28-current-folder");
+    let _cwd = CurrentDir::change_to(&other_folder.path);
+    let mut item = launcher(&state_home, helper_binary());
+    let started = start_running(&mut item);
+    let recorded = fs::read_to_string(state_home.path.join(WORKING_FOLDER_FILE))
+        .expect("probe working folder record");
+    let seen = PathBuf::from(recorded.trim());
+    let expected = person_home_folder();
+    assert_eq!(
+        fs::canonicalize(&seen).expect("canonical seen folder"),
+        fs::canonicalize(&expected).expect("canonical home folder")
+    );
+    assert_ne!(
+        fs::canonicalize(&seen).expect("canonical seen folder"),
+        fs::canonicalize(&other_folder.path).expect("canonical other folder")
+    );
+    item.quit(started.elapsed()).expect("quit");
+}
+
+#[test]
+fn b48_missing_home_folder_returns_error_and_starts_no_server() {
+    let _guard = test_lock();
+    let state_home = TempHome::new("b48-probe-working-folder");
+    let config = LauncherConfig::new(state_home.path.clone());
+    let error = match LocalServerLauncher::with_binary_and_env(config, helper_binary(), |_| None) {
+        Ok(_) => panic!("missing home folder must fail"),
+        Err(error) => error,
+    };
+    assert_eq!(error, LauncherError::HomeFolder(HomeFolderError::Unavailable));
+    assert_eq!(error.tag(), "home-folder-unavailable");
+    let entries: Vec<_> = fs::read_dir(&state_home.path).expect("read state home").collect();
+    assert!(entries.is_empty());
 }
 
 #[test]

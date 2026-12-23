@@ -9,8 +9,8 @@ use engine_support::{
     wait_log_line, wait_until, workspace_folder,
 };
 use raktar_wire::{
-    CHECK_REQUEST, CREATE_THREAD, Envelope, EnvelopeKind, LOCAL_AGENT_SETTINGS_UPDATE,
-    PROJECT_CREATE, SEND_MESSAGE, STOP_THREAD,
+    CREATE_THREAD, Envelope, EnvelopeKind, LOCAL_AGENT_SETTINGS_UPDATE, PROJECT_CREATE,
+    SEND_MESSAGE, STOP_THREAD,
 };
 use serde_json::{Value, json};
 
@@ -25,15 +25,22 @@ fn agent_payload(executable: &str, arguments: &[&str]) -> Value {
     })
 }
 
-fn wait_provider_ready(port: u16, session: &str) {
-    let payload = command_payload(
-        port,
-        session,
-        &format!("cmd-check-{}", common::unique_name("ready")),
-        CHECK_REQUEST,
-        json!({"provider_id": "local-acp"}),
-    );
-    assert_eq!(payload["provider_records"][0]["status"], "ready");
+fn wait_provider_ready(client: &mut common::ws::WebSocketClient) {
+    let deadline = Instant::now() + FRAME_TIMEOUT;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for provider ready"
+        );
+        let frame = expect_frame(client);
+        if frame.kind == EnvelopeKind::Update
+            && frame.name == "environment"
+            && frame.payload["part"] == "provider_records"
+            && frame.payload["value"][0]["status"] == "ready"
+        {
+            return;
+        }
+    }
 }
 
 fn thread_update_event(frame: &Envelope) -> Option<&Value> {
@@ -150,6 +157,10 @@ fn loopback_project_thread_message_answer_and_second_run_stop() {
     let (process, port, startup_token) = spawn_process(&home);
     let session = process_session(port, &startup_token);
     let binary = fake_agent_path().to_string_lossy().into_owned();
+    let mut env_client = open_socket(port, &session);
+    subscribe(&mut env_client, "env-sub", "environment", json!({}));
+    let env_snapshot = expect_frame(&mut env_client);
+    assert_eq!(env_snapshot.kind, EnvelopeKind::Snapshot);
 
     let configured = command_response(
         port,
@@ -158,11 +169,18 @@ fn loopback_project_thread_message_answer_and_second_run_stop() {
         LOCAL_AGENT_SETTINGS_UPDATE,
         agent_payload(
             &binary,
-            &["--turn-script", "full", "--request-log", &request_log_text],
+            &[
+                "--turn-script",
+                "full",
+                "--models",
+                "default=Default",
+                "--request-log",
+                &request_log_text,
+            ],
         ),
     );
     assert_eq!(configured.status, 200);
-    wait_provider_ready(port, &session);
+    wait_provider_ready(&mut env_client);
 
     let project = command_payload(
         port,
@@ -216,20 +234,43 @@ fn loopback_project_thread_message_answer_and_second_run_stop() {
             &[
                 "--turn-script",
                 "wait-cancel",
+                "--models",
+                "default=Default",
                 "--request-log",
                 &request_log_text,
             ],
         ),
     );
     assert_eq!(reconfigured.status, 200);
-    wait_provider_ready(port, &session);
+    wait_provider_ready(&mut env_client);
+
+    let second_thread = command_payload(
+        port,
+        &session,
+        "cmd-thread-2",
+        CREATE_THREAD,
+        thread_payload("project-1", "thread-2", "Second thread"),
+    );
+    assert_eq!(second_thread["thread_id"], "thread-2");
+    subscribe(
+        &mut client,
+        "thread-sub-2",
+        THREAD_STREAM,
+        json!({"thread_id": "thread-2", "stream_text": false}),
+    );
+    let second_snapshot = wait_snapshot(&mut client, "thread-sub-2");
+    assert_eq!(second_snapshot.kind, EnvelopeKind::Snapshot);
+    assert_eq!(
+        second_snapshot.payload["projection"]["thread"]["thread_id"],
+        "thread-2"
+    );
 
     let second = command_payload(
         port,
         &session,
         "cmd-send-2",
         SEND_MESSAGE,
-        send_payload("thread-1", "message-2", "Hold this turn", "automatic"),
+        send_payload("thread-2", "message-2", "Hold this turn", "automatic"),
     );
     assert!(second["cursor"].as_i64().is_some());
     let second_run_id = wait_second_run_created(&mut client, &first_run_id);
@@ -252,7 +293,7 @@ fn loopback_project_thread_message_answer_and_second_run_stop() {
         &session,
         "cmd-stop",
         STOP_THREAD,
-        json!({"thread_id": "thread-1"}),
+        json!({"thread_id": "thread-2"}),
     );
     assert!(stopped["cursor"].as_i64().is_some());
     wait_log_line(&request_log_text, "session/cancel");
@@ -263,5 +304,19 @@ fn loopback_project_thread_message_answer_and_second_run_stop() {
             !line.contains("internal-error"),
             "server logged an internal error: {line}"
         );
+    }
+}
+
+fn wait_snapshot(client: &mut common::ws::WebSocketClient, subscription_id: &str) -> Envelope {
+    let deadline = Instant::now() + FRAME_TIMEOUT;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for snapshot {subscription_id}"
+        );
+        let frame = expect_frame(client);
+        if frame.kind == EnvelopeKind::Snapshot && frame.id.as_deref() == Some(subscription_id) {
+            return frame;
+        }
     }
 }

@@ -178,14 +178,12 @@ impl TimelineView {
     }
 
     pub(crate) fn copy_item(&mut self, item_id: &str, cx: &mut Context<Self>) {
-        eprintln!("timeline-copy-item {item_id}");
         let now = self.now(cx);
         let success = {
             let app: &App = cx;
             let mut clipboard = GpuiClipboard { app };
             self.model.copy_row(item_id, &mut clipboard, now)
         };
-        eprintln!("timeline-copy-success {success}");
         if success {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(COPY_FEEDBACK).await;

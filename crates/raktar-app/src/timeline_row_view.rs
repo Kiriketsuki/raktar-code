@@ -16,7 +16,7 @@ use crate::shared_texts::{CLOSE_NOTICE_LABEL, CLOSE_NOTICE_TEXT};
 use crate::texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, MESSAGE_BLOCK_GAP, TEXT_SIZE_BODY,
-    TIMELINE_GAP, TIMELINE_MESSAGE_FOLD_HEIGHT, TIMELINE_MESSAGE_PADDING_X,
+    TIMELINE_FOOTER_HEIGHT, TIMELINE_GAP, TIMELINE_MESSAGE_FOLD_HEIGHT, TIMELINE_MESSAGE_PADDING_X,
     TIMELINE_MESSAGE_PADDING_Y, TIMELINE_TEXT_LINE_HEIGHT, Theme,
 };
 use crate::timeline_layout::{text_is_foldable, user_box_max_width};
@@ -170,7 +170,7 @@ fn user_footer(
     let id = message.item_id.as_str();
     let copy_focus = focus_handle(context, &format!("copy:{id}"));
     let fold_focus = focus_handle(context, &format!("fold:{id}"));
-    let mut footer = div().flex().items_center().gap(px(CONTENT_GAP));
+    let mut footer = footer_bar();
     if let Some(mark) = message.status_mark {
         footer = footer.child(status_mark(&context.theme, mark));
     }
@@ -181,18 +181,8 @@ fn user_footer(
     if active && let Some(time) = time {
         footer = footer.child(time_element(&context.theme, id, time));
     }
-    if active
-        && message.copy_source.is_some()
-        && let Some(handle) = copy_focus.as_ref()
-    {
-        let copied = context.copied.as_deref() == Some(id);
-        footer = footer.child(copy_button(
-            &context.theme,
-            id,
-            copied,
-            handle,
-            &context.weak,
-        ));
+    if let Some(control) = copy_footer_control(message, context, active, copy_focus.as_ref()) {
+        footer = footer.child(control);
     }
     if foldable && let Some(handle) = fold_focus.as_ref() {
         footer = footer.child(fold_button(
@@ -295,7 +285,7 @@ fn assistant_footer(
     copy_focus: Option<&FocusHandle>,
 ) -> Div {
     let id = message.item_id.as_str();
-    let mut footer = div().flex().items_center().gap(px(CONTENT_GAP));
+    let mut footer = footer_bar();
     if let Some(mark) = message.status_mark {
         footer = footer.child(status_mark(&context.theme, mark));
     } else if !message.streaming
@@ -306,20 +296,53 @@ fn assistant_footer(
     {
         footer = footer.child(time_element(&context.theme, id, time));
     }
-    if active
-        && message.copy_source.is_some()
-        && let Some(handle) = copy_focus.as_ref()
-    {
+    if let Some(control) = copy_footer_control(message, context, active, copy_focus) {
+        footer = footer.child(control);
+    }
+    footer
+}
+
+fn copy_footer_control(
+    message: &MessageRow,
+    context: &RenderContext,
+    active: bool,
+    copy_focus: Option<&FocusHandle>,
+) -> Option<AnyElement> {
+    if message.copy_source.is_none() {
+        return None;
+    }
+    let handle = copy_focus?;
+    let id = message.item_id.as_str();
+    if active {
         let copied = context.copied.as_deref() == Some(id);
-        footer = footer.child(copy_button(
+        Some(copy_button(
             &context.theme,
             id,
             copied,
             handle,
             &context.weak,
-        ));
+        ))
+    } else {
+        Some(copy_proxy(id, handle))
     }
-    footer
+}
+
+fn footer_bar() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(CONTENT_GAP))
+        .h(px(TIMELINE_FOOTER_HEIGHT))
+}
+
+fn copy_proxy(id: &str, focus: &FocusHandle) -> AnyElement {
+    div()
+        .id(format!("timeline-copy-focus-{id}"))
+        .track_focus(focus)
+        .tab_stop(true)
+        .w(px(0.0))
+        .h(px(0.0))
+        .into_any_element()
 }
 
 fn row_container(

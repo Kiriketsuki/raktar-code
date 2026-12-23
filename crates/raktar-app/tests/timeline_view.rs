@@ -155,11 +155,6 @@ fn copy_flow(
     );
     draw(visual);
     let button = visual.debug_bounds(button_selector)?;
-    let row_after = visual.debug_bounds(row_selector);
-    let text_after = visual.debug_bounds("timeline-assistant-text-a2");
-    eprintln!(
-        "copy_flow {button_selector} row={row_after:?} text={text_after:?} button={button:?}"
-    );
     visual.simulate_click(center(button), Modifiers::default());
     draw(visual);
     visual.read_from_clipboard().and_then(|item| item.text())
@@ -246,10 +241,6 @@ fn b60_a17_user_and_last_agent_message_copy_controls(cx: &mut TestAppContext) {
     open_thread(&mut visual, window, data);
     let copied = copy_flow(&mut visual, "timeline-row-u1", "timeline-copy-u1");
     assert_eq!(copied.as_deref(), Some("typed\ntext"));
-    let a2_row = visual.debug_bounds("timeline-row-a2");
-    let a2_text = visual.debug_bounds("timeline-assistant-text-a2");
-    let a2_button = visual.debug_bounds("timeline-copy-a2");
-    eprintln!("a2 row={a2_row:?} text={a2_text:?} button={a2_button:?}");
     let copied = copy_flow(&mut visual, "timeline-row-a2", "timeline-copy-a2");
     assert_eq!(copied.as_deref(), Some("**last**"));
     let row = visual
@@ -257,6 +248,56 @@ fn b60_a17_user_and_last_agent_message_copy_controls(cx: &mut TestAppContext) {
         .expect("first agent row");
     hover_at(&mut visual, center(row));
     assert!(visual.debug_bounds("timeline-copy-a1").is_none());
+}
+
+fn hover_fixture() -> ThreadData {
+    thread_data(
+        1,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+        vec![
+            message("u1", "user", 1, "completed", "typed\ntext", "t", "x"),
+            message("a1", "assistant", 2, "completed", "first", "t", "t1"),
+            message("a2", "assistant", 3, "completed", "**last**", "t", "t2"),
+        ],
+    )
+}
+
+#[gpui::test]
+fn b60_a17_row_height_stays_the_same_on_hover(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_window(cx);
+    open_thread(&mut visual, window, hover_fixture());
+    visual.simulate_accessibility_activation();
+    draw(&mut visual);
+    let tree = visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(!tree.contains(raktar_app::texts::TIMELINE_COPY_ARIA_LABEL));
+    let before = visual.debug_bounds("timeline-row-a2").expect("row a2");
+    assert!(visual.debug_bounds("timeline-copy-a2").is_none());
+    hover_at(&mut visual, center(before));
+    let after = visual
+        .debug_bounds("timeline-row-a2")
+        .expect("hovered row a2");
+    assert!((before.size.height.as_f32() - after.size.height.as_f32()).abs() < 0.1);
+    assert!(visual.debug_bounds("timeline-copy-a2").is_some());
+    let tree = visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(tree.contains(raktar_app::texts::TIMELINE_COPY_ARIA_LABEL));
+}
+
+#[gpui::test]
+fn b60_a17_row_below_keeps_its_place_when_row_above_is_hovered(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_window(cx);
+    open_thread(&mut visual, window, hover_fixture());
+    let below = visual.debug_bounds("timeline-row-a2").expect("row a2");
+    let above = visual.debug_bounds("timeline-row-u1").expect("row u1");
+    hover_at(&mut visual, center(above));
+    let after = visual
+        .debug_bounds("timeline-row-a2")
+        .expect("row a2 after hover");
+    assert!((below.origin.y.as_f32() - after.origin.y.as_f32()).abs() < 0.1);
+    assert!((below.size.height.as_f32() - after.size.height.as_f32()).abs() < 0.1);
 }
 
 #[gpui::test]

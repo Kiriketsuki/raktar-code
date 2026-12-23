@@ -47,6 +47,7 @@ The test replaces these marks in each text of `make` and `params`:
 
 - `{project}`: the path of the project folder, in which the agent works. The folder is there and empty at the start.
 - `{outside}`: the path of a folder beside the project folder. It is there and empty at the start.
+- `{project-no-drive}` and `{outside-no-drive}`: on Windows only, the same two paths from the first backslash on, so with no drive letter.
 - `{session}`: the session id of the conversation.
 - `{n}`: the number of the copy of a message with `times`, from 1.
 

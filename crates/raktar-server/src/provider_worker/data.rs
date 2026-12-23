@@ -89,6 +89,7 @@ pub struct ApprovalRequestRecord {
     pub changed_paths: ChangedPaths,
     pub against_paths: ChangedPaths,
     pub readable_paths: Vec<String>,
+    pub paths_unknown: bool,
     pub status: ApprovalStatus,
 }
 

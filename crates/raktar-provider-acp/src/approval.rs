@@ -61,6 +61,7 @@ pub struct ApprovalRequest {
     pub changed_paths: ChangedPaths,
     pub against_paths: ChangedPaths,
     pub readable_paths: Vec<String>,
+    pub paths_unknown: bool,
 }
 
 /// Answer to a pending approval request.
@@ -111,6 +112,7 @@ struct CollectedPaths {
     changed_paths: ChangedPaths,
     against_paths: ChangedPaths,
     readable_paths: Vec<String>,
+    paths_unknown: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -214,11 +216,13 @@ impl ChangedPathCollector {
 
     fn into_paths(self) -> CollectedPaths {
         let readable_paths = readable_union(&self.paths, &self.against);
+        let paths_unknown = self.unreadable;
         if self.unreadable {
             return CollectedPaths {
                 changed_paths: ChangedPaths::Unknown,
                 against_paths: ChangedPaths::Unknown,
                 readable_paths,
+                paths_unknown,
             };
         }
         let changed_paths = if self.paths.is_empty() || self.paths.len() > MAX_CHANGED_PATHS {
@@ -235,6 +239,7 @@ impl ChangedPathCollector {
             changed_paths,
             against_paths,
             readable_paths,
+            paths_unknown,
         }
     }
 }
@@ -386,6 +391,7 @@ impl ToolPathTracker {
                 changed_paths: ChangedPaths::Unknown,
                 against_paths: ChangedPaths::Unknown,
                 readable_paths: collected.readable_paths,
+                paths_unknown: true,
             }
         } else {
             call.paths.into_paths()
@@ -398,6 +404,7 @@ impl ToolPathTracker {
             changed_paths: paths.changed_paths,
             against_paths: paths.against_paths,
             readable_paths: paths.readable_paths,
+            paths_unknown: paths.paths_unknown,
         }
     }
 }

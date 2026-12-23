@@ -238,6 +238,7 @@ impl WorkerActor {
             changed_paths: policy::map_changed_paths(&request.changed_paths),
             against_paths: policy::map_changed_paths(&request.against_paths),
             readable_paths: request.readable_paths,
+            paths_unknown: request.paths_unknown,
             status: ApprovalStatus::Pending,
         };
         self.pending.insert(

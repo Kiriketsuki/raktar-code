@@ -137,8 +137,7 @@ impl AcpConnection {
             );
             let response = self.send_setup_request(change).await?;
             if !response.config_options.is_empty() {
-                self.shared
-                    .apply_response(None, Some(&response.config_options));
+                self.shared.apply_option_response(&response.config_options);
             }
         }
         if let Some(mode) = &plan.mode {
@@ -161,8 +160,7 @@ impl AcpConnection {
                 );
                 let response = self.send_setup_request(change).await?;
                 if !response.config_options.is_empty() {
-                    self.shared
-                        .apply_response(None, Some(&response.config_options));
+                    self.shared.apply_option_response(&response.config_options);
                 }
                 self.shared.set_current_mode(mode_id);
             }

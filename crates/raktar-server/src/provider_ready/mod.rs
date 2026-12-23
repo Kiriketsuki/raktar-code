@@ -485,9 +485,6 @@ async fn commit_result(
     time: &ServerTime,
     result: &ProviderCheckResult,
 ) {
-    if state.settings_file_rejected {
-        return;
-    }
     let input = record_input(time, result.clone());
     match commands.record_provider_check(input).await {
         Ok(record) => {

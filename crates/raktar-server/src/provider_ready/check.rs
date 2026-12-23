@@ -20,9 +20,10 @@ struct ResolvedExecutable {
     environment: Vec<EnvironmentVariable>,
 }
 
-struct ExchangeOutput {
+struct ReadySession {
+    session_id: String,
     agent_version: Option<String>,
-    models: AgentModels,
+    models: ModelList,
 }
 
 pub(crate) async fn run_provider_check(
@@ -144,18 +145,32 @@ async fn run_exchange(
     let Some((writer, reader)) = process.take_io() else {
         return ProviderCheckResult::CheckFailed;
     };
-    let exchange = agent_exchange(writer, reader, working_folder, config);
-    match tokio::time::timeout(config.check_timeout, exchange).await {
+    let mut connection = match AcpConnection::open(writer, reader, acp_options(config)).await {
+        Ok(connection) => connection,
+        Err(error) => return exchange_error_result(&error),
+    };
+    let timed = tokio::time::timeout(
+        config.check_timeout,
+        open_ready_session(&mut connection, working_folder, config),
+    )
+    .await;
+    let result = match timed {
         Err(_) => ProviderCheckResult::Timeout,
-        Ok(Ok(output)) => ProviderCheckResult::CheckSuccess {
-            agent_version: output.agent_version,
-            models: Some(output.models),
-        },
         Ok(Err(AcpError::SignInRequired { methods })) => {
             ProviderCheckResult::SignInRequired { methods }
         }
         Ok(Err(error)) => exchange_error_result(&error),
-    }
+        Ok(Ok(session)) => {
+            // Spec 06 B47: the time to delete the test session is outside the 60 seconds.
+            delete_test_session(&connection, &session.session_id).await;
+            ProviderCheckResult::CheckSuccess {
+                agent_version: session.agent_version,
+                models: Some(agent_models(session.models)),
+            }
+        }
+    };
+    close_connection(connection).await;
+    result
 }
 
 fn exchange_error_result(error: &AcpError) -> ProviderCheckResult {
@@ -173,19 +188,6 @@ fn exchange_error_result(error: &AcpError) -> ProviderCheckResult {
     }
 }
 
-async fn agent_exchange(
-    writer: super::host_link::HostInputWriter,
-    reader: super::host_link::HostOutputReader,
-    working_folder: &str,
-    config: &ReadyCheckConfig,
-) -> Result<ExchangeOutput, AcpError> {
-    let options = acp_options(config);
-    let mut connection = AcpConnection::open(writer, reader, options).await?;
-    let result = exchange_on_connection(&mut connection, working_folder, config).await;
-    close_connection(connection).await;
-    result
-}
-
 fn acp_options(config: &ReadyCheckConfig) -> AcpOptions {
     AcpOptions {
         initialize_timeout: config.check_timeout,
@@ -195,27 +197,27 @@ fn acp_options(config: &ReadyCheckConfig) -> AcpOptions {
     }
 }
 
-async fn exchange_on_connection(
+async fn open_ready_session(
     connection: &mut AcpConnection,
     working_folder: &str,
     config: &ReadyCheckConfig,
-) -> Result<ExchangeOutput, AcpError> {
+) -> Result<ReadySession, AcpError> {
     let initialized = connection.initialize().await?;
     let session = connection
         .open_session(&PathBuf::from(working_folder))
         .await?;
     let session_id = session.native_conversation_id.clone();
-    let initial_count = session.models.models.len();
-    let mut models = session.models;
-    if initial_count <= 1 {
-        models = connection
-            .wait_for_model_update(initial_count, config.model_update_wait)
-            .await;
-    }
-    delete_test_session(connection, &session_id).await;
-    Ok(ExchangeOutput {
+    let models = if session.models.models.len() > 1 {
+        session.models
+    } else {
+        connection
+            .wait_for_model_update(config.model_update_wait)
+            .await
+    };
+    Ok(ReadySession {
+        session_id,
         agent_version: normalize_agent_version(initialized.agent.version.as_deref()),
-        models: agent_models(models),
+        models,
     })
 }
 

@@ -114,12 +114,16 @@ pub(crate) fn apply_provider_record_changed(
     state: DecisionState,
     event: &Event,
 ) -> Result<DecisionState, CoreError> {
-    let changed = ProviderRecordChanged::from_value(event.payload.clone())
-        .map_err(|error| CoreError::Message(MessageError::Value(error)))?;
-    if !crate::local_agent_settings::is_valid_provider_id(&changed.provider_id) {
-        return Err(CoreError::InvalidProviderId);
+    // Spec 06 E8 and the Settings file term of spec 15: a saved provider record is not a
+    // setting of the settings file, so an unreadable record does not reject that file.
+    let Ok(changed) = ProviderRecordChanged::from_value(event.payload.clone()) else {
+        return Ok(state.with_stream_position(event.stream_position));
+    };
+    if !crate::local_agent_settings::is_valid_provider_id(&changed.provider_id)
+        || validate_provider_record(&changed.record).is_err()
+    {
+        return Ok(state.with_stream_position(event.stream_position));
     }
-    validate_provider_record(&changed.record).map_err(|_| CoreError::UnreadableProviderRecord)?;
     Ok(state.replace_provider_record(changed.provider_id, changed.record, event.stream_position))
 }
 

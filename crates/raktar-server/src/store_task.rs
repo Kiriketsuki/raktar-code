@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use raktar_store::{
     ActionRecord, CommandRecord, CommitRequest, CommitResult, EventFilter, ReadModelRow,
-    ReadModelRowSnapshot, ReadModelRowsSnapshot, Store, StoreError, StoredEdit, StoredEvent,
+    ReadModelRowSnapshot, ReadModelRowsSnapshot, ReadModelThreadSnapshot, Store, StoreError,
+    StoredEdit, StoredEvent,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -81,6 +82,13 @@ enum StoreRequest {
         kind: String,
         key: String,
         reply: oneshot::Sender<Result<ReadModelRowSnapshot, StoreError>>,
+    },
+    ReadModelThreadSnapshot {
+        kind: String,
+        key: String,
+        thread_id: String,
+        part_kinds: Vec<String>,
+        reply: oneshot::Sender<Result<ReadModelThreadSnapshot, StoreError>>,
     },
     CommandRecords {
         reply: oneshot::Sender<Result<Vec<CommandRecord>, StoreError>>,
@@ -313,6 +321,31 @@ impl StoreHandle {
         }
     }
 
+    pub async fn read_model_thread_snapshot(
+        &self,
+        kind: &str,
+        key: &str,
+        thread_id: &str,
+        part_kinds: &[&str],
+    ) -> Result<ReadModelThreadSnapshot, StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        let part_kinds = part_kinds.iter().map(|kind| (*kind).to_string()).collect();
+        self.requests
+            .send(StoreRequest::ReadModelThreadSnapshot {
+                kind: kind.to_string(),
+                key: key.to_string(),
+                thread_id: thread_id.to_string(),
+                part_kinds,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
     pub async fn shutdown(&self) {
         if self.requests.send(StoreRequest::Shutdown).await.is_err() {
             tracing::debug!(
@@ -340,7 +373,8 @@ fn handle_store_request(store: &mut Store, request: StoreRequest) -> bool {
         | StoreRequest::ReadModelRow { .. }
         | StoreRequest::ReadModelRows { .. }
         | StoreRequest::ReadModelRowsSnapshot { .. }
-        | StoreRequest::ReadModelRowSnapshot { .. } => handle_read_request(store, request),
+        | StoreRequest::ReadModelRowSnapshot { .. }
+        | StoreRequest::ReadModelThreadSnapshot { .. } => handle_read_request(store, request),
         _ => handle_state_request(store, request),
     }
     true
@@ -388,6 +422,7 @@ fn handle_state_request(store: &mut Store, request: StoreRequest) {
         | StoreRequest::ReadModelRows { .. }
         | StoreRequest::ReadModelRowsSnapshot { .. }
         | StoreRequest::ReadModelRowSnapshot { .. }
+        | StoreRequest::ReadModelThreadSnapshot { .. }
         | StoreRequest::Shutdown => {}
     }
 }
@@ -419,6 +454,20 @@ fn handle_read_request(store: &mut Store, request: StoreRequest) {
                 reply,
                 store.read_model_row_snapshot(&kind, &key),
                 "read model row snapshot",
+            );
+        }
+        StoreRequest::ReadModelThreadSnapshot {
+            kind,
+            key,
+            thread_id,
+            part_kinds,
+            reply,
+        } => {
+            let part_kinds: Vec<&str> = part_kinds.iter().map(String::as_str).collect();
+            send_store_reply(
+                reply,
+                store.read_model_thread_snapshot(&kind, &key, &thread_id, &part_kinds),
+                "read model thread snapshot",
             );
         }
         _ => {}

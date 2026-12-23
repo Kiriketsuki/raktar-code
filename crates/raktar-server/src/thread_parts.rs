@@ -2,11 +2,21 @@
 
 use std::collections::HashMap;
 
-use raktar_core::{THREAD_RECORD_KIND, ThreadRecord, read_thread_record};
-use raktar_messages::{ActivityItemRecord, ToValue, Value as CoreValue, record_field};
+use raktar_core::{
+    ACTIVITY_ITEM_RECORD_KIND, ATTEMPT_RECORD_KIND, MESSAGE_MAKER_USER,
+    PENDING_REQUEST_MARK_RECORD_KIND, RUN_RECORD_KIND, THREAD_RECORD_KIND, ThreadRecord,
+    read_activity_item_record, read_attempt_record, read_pending_request_mark, read_run_record,
+    read_thread_record,
+};
+use raktar_messages::{
+    ActivityItemRecord, AttemptRecord, PendingRequestSummary, RunRecord, ToValue,
+    Value as CoreValue, record_field,
+};
 use serde::ser::{Error as SerdeError, SerializeStruct};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Number, Value as JsonValue};
+
+use raktar_store::ReadModelRow;
 
 use crate::store_task::{StoreHandle, StoreTaskError};
 
@@ -71,61 +81,12 @@ impl PageToken {
     }
 }
 
-/// Plain record of one thread run with its attempts. Later engine issues fill it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunProjection {
-    pub run_id: String,
-    pub thread_id: String,
-    pub ordinal: u64,
-    pub user_message_id: String,
-    pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub current_attempt: Option<String>,
-    pub provider: String,
-    pub model: String,
-    pub requested_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub completed_at: Option<String>,
-    pub attempts: Vec<AttemptProjection>,
-}
-
-/// Plain record of one run attempt.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttemptProjection {
-    pub attempt_id: String,
-    pub run_id: String,
-    pub ordinal: u64,
-    pub status: String,
-    pub reason: String,
-    pub provider_conversation_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub completed_at: Option<String>,
-}
-
-/// Plain record of one pending approval request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequestProjection {
-    pub request_id: String,
-    pub thread_id: String,
-    pub turn_step_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider_turn_id: Option<String>,
-    pub kind: String,
-    pub status: String,
-    pub created_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resolved_at: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadProjection {
     pub thread: ThreadRecord,
-    pub runs: Vec<RunProjection>,
-    pub pending_requests: Vec<RequestProjection>,
+    pub runs: Vec<RunRecord>,
+    pub attempts: Vec<AttemptRecord>,
+    pub pending_requests: Vec<PendingRequestSummary>,
     pub items: Vec<ActivityItemRecord>,
     pub has_older_items: bool,
     pub older_page_token: Option<PageToken>,
@@ -139,12 +100,16 @@ impl Serialize for ThreadProjection {
     {
         let thread = thread_record_json(&self.thread)
             .map_err(|_| <S::Error as SerdeError>::custom("thread record encode failed"))?;
+        let runs = runs_json(&self.runs, &self.attempts)
+            .map_err(|_| <S::Error as SerdeError>::custom("thread runs encode failed"))?;
+        let pending_requests = records_json(&self.pending_requests)
+            .map_err(|_| <S::Error as SerdeError>::custom("pending requests encode failed"))?;
         let items = items_json(&self.items)
             .map_err(|_| <S::Error as SerdeError>::custom("thread items encode failed"))?;
         let mut state = serializer.serialize_struct("ThreadProjection", 7)?;
         state.serialize_field("thread", &thread)?;
-        state.serialize_field("runs", &self.runs)?;
-        state.serialize_field("pending_requests", &self.pending_requests)?;
+        state.serialize_field("runs", &runs)?;
+        state.serialize_field("pending_requests", &pending_requests)?;
         state.serialize_field("items", &items)?;
         state.serialize_field("has_older_items", &self.has_older_items)?;
         state.serialize_field("older_page_token", &self.older_page_token)?;
@@ -154,15 +119,54 @@ impl Serialize for ThreadProjection {
 }
 
 fn thread_record_json(record: &ThreadRecord) -> Result<JsonValue, ThreadPartsError> {
+    record_json(record)
+}
+
+fn record_json<T: ToValue>(record: &T) -> Result<JsonValue, ThreadPartsError> {
     core_value_json(&record.to_value())
 }
 
-fn items_json(items: &[ActivityItemRecord]) -> Result<Vec<JsonValue>, ThreadPartsError> {
-    let mut values = Vec::with_capacity(items.len());
-    for item in items {
-        values.push(activity_item_json(item)?);
+fn records_json<T: ToValue>(records: &[T]) -> Result<Vec<JsonValue>, ThreadPartsError> {
+    let mut values = Vec::with_capacity(records.len());
+    for record in records {
+        values.push(record_json(record)?);
     }
     Ok(values)
+}
+
+fn runs_json(
+    runs: &[RunRecord],
+    attempts: &[AttemptRecord],
+) -> Result<Vec<JsonValue>, ThreadPartsError> {
+    let mut attempts_by_run: HashMap<&str, Vec<&AttemptRecord>> = HashMap::new();
+    for attempt in attempts {
+        attempts_by_run
+            .entry(attempt.run_id.as_str())
+            .or_default()
+            .push(attempt);
+    }
+    let mut values = Vec::with_capacity(runs.len());
+    for run in runs {
+        let mut value = record_json(run)?;
+        let mut run_attempts = attempts_by_run
+            .remove(run.run_id.as_str())
+            .unwrap_or_default();
+        run_attempts.sort_by_key(|attempt| attempt.ordinal);
+        let attempt_values = run_attempts
+            .iter()
+            .map(|attempt| record_json(*attempt))
+            .collect::<Result<Vec<JsonValue>, ThreadPartsError>>()?;
+        let Some(object) = value.as_object_mut() else {
+            return Err(ThreadPartsError::Encode);
+        };
+        object.insert("attempts".to_string(), JsonValue::Array(attempt_values));
+        values.push(value);
+    }
+    Ok(values)
+}
+
+fn items_json(items: &[ActivityItemRecord]) -> Result<Vec<JsonValue>, ThreadPartsError> {
+    records_json(items)
 }
 
 /// JSON of one activity item record. Snapshots and event payloads share this form.
@@ -230,8 +234,12 @@ const FIRST_PAGE_MAX_PERSON_RUNS: usize = 10;
 const FIRST_PAGE_MAX_RUNS: usize = 150;
 const FIRST_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE: usize = 75;
 const MAKER_FIELD: &str = "maker";
-const MAKER_AGENT: &str = "agent";
-const MAKER_SYSTEM: &str = "system";
+const PART_RECORD_KINDS: [&str; 4] = [
+    RUN_RECORD_KIND,
+    ATTEMPT_RECORD_KIND,
+    ACTIVITY_ITEM_RECORD_KIND,
+    PENDING_REQUEST_MARK_RECORD_KIND,
+];
 
 /// Fill the first page of a thread snapshot. Spec 02 B191 and B204 to B208.
 pub fn fill_first_page(
@@ -296,12 +304,12 @@ fn run_start_people(projection: &ThreadProjection) -> HashMap<String, bool> {
     starts
 }
 
-fn is_person_message(item: &ActivityItemRecord) -> bool {
-    let maker = match record_field(&item.body, MAKER_FIELD) {
-        Ok(CoreValue::Text(text)) => Some(text.as_str()),
-        _ => None,
-    };
-    !matches!(maker, Some(MAKER_AGENT | MAKER_SYSTEM))
+/// Spec 04 Data: a message of a person has maker equal to user.
+pub fn is_person_message(item: &ActivityItemRecord) -> bool {
+    matches!(
+        record_field(&item.body, MAKER_FIELD),
+        Ok(CoreValue::Text(text)) if text == MESSAGE_MAKER_USER
+    )
 }
 
 fn serialized_size(item: &ActivityItemRecord) -> Result<usize, ThreadPartsError> {
@@ -317,7 +325,7 @@ pub async fn thread_projection(
     thread_id: &str,
 ) -> Result<Option<ThreadProjection>, ThreadPartsError> {
     let snapshot = store
-        .read_model_row_snapshot(THREAD_RECORD_KIND, thread_id)
+        .read_model_thread_snapshot(THREAD_RECORD_KIND, thread_id, thread_id, &PART_RECORD_KINDS)
         .await
         .map_err(ThreadPartsError::Store)?;
     let Some(row) = snapshot.row else {
@@ -328,16 +336,60 @@ pub async fn thread_projection(
         return Ok(None);
     }
     let position = u64::try_from(snapshot.position).map_err(|_| ThreadPartsError::Decode)?;
-    let projection = ThreadProjection {
+    let mut projection = ThreadProjection {
         thread,
         runs: Vec::new(),
+        attempts: Vec::new(),
         pending_requests: Vec::new(),
         items: Vec::new(),
         has_older_items: false,
         older_page_token: None,
         position,
     };
+    fill_projection_parts(&mut projection, snapshot.parts)?;
     fill_first_page(projection).map(Some)
+}
+
+fn fill_projection_parts(
+    projection: &mut ThreadProjection,
+    parts: Vec<ReadModelRow>,
+) -> Result<(), ThreadPartsError> {
+    for row in parts {
+        match row.kind.as_str() {
+            RUN_RECORD_KIND => {
+                projection
+                    .runs
+                    .push(read_run_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?);
+            }
+            ATTEMPT_RECORD_KIND => {
+                projection.attempts.push(
+                    read_attempt_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?,
+                );
+            }
+            ACTIVITY_ITEM_RECORD_KIND => {
+                projection.items.push(
+                    read_activity_item_record(&row.record_text)
+                        .map_err(|_| ThreadPartsError::Decode)?,
+                );
+            }
+            PENDING_REQUEST_MARK_RECORD_KIND => {
+                projection.pending_requests.push(
+                    read_pending_request_mark(&row.record_text)
+                        .map_err(|_| ThreadPartsError::Decode)?,
+                );
+            }
+            _ => return Err(ThreadPartsError::Decode),
+        }
+    }
+    projection.runs.sort_by_key(|run| run.ordinal);
+    projection.attempts.sort_by_key(|attempt| attempt.ordinal);
+    projection.items.sort_by_key(|item| item.ordinal);
+    projection.pending_requests.sort_by(|left, right| {
+        left.created_at
+            .cmp(&right.created_at)
+            .then_with(|| left.request_id.cmp(&right.request_id))
+    });
+    Ok(())
 }
 
 /// Read one older page of thread history items. Spec 02 B36.

@@ -1,8 +1,6 @@
 use raktar_core::ThreadRecord;
-use raktar_messages::{ActivityItemRecord, Value};
-use raktar_server::thread_parts::{
-    PageToken, RunProjection, ThreadPartsError, ThreadProjection, fill_first_page,
-};
+use raktar_messages::{ActivityItemRecord, RunRecord, Value};
+use raktar_server::thread_parts::{PageToken, ThreadPartsError, ThreadProjection, fill_first_page};
 
 const LARGE_TEXT_BYTES: usize = 150 * 1024;
 const HUGE_TEXT_BYTES: usize = 600 * 1024;
@@ -50,9 +48,9 @@ fn item(item_id: &str, ordinal: u64, maker: &str, text_bytes: usize) -> Activity
     }
 }
 
-fn run_record(index: usize, start_id: &str) -> RunProjection {
+fn run_record(index: usize, start_id: &str) -> RunRecord {
     let ordinal = u64::try_from(index).expect("run ordinal fits");
-    RunProjection {
+    RunRecord {
         run_id: format!("run-{index}"),
         thread_id: "thread-1".to_string(),
         ordinal,
@@ -64,7 +62,9 @@ fn run_record(index: usize, start_id: &str) -> RunProjection {
         requested_at: "2027-01-01T00:00:00Z".to_string(),
         started_at: None,
         completed_at: None,
-        attempts: Vec::new(),
+        on_hold: false,
+        stop_requested_at: None,
+        queued_message: None,
     }
 }
 
@@ -72,7 +72,7 @@ fn series(
     run_count: usize,
     items_per_run: usize,
     start_maker: impl Fn(usize) -> &'static str,
-) -> (Vec<ActivityItemRecord>, Vec<RunProjection>) {
+) -> (Vec<ActivityItemRecord>, Vec<RunRecord>) {
     let mut items = Vec::with_capacity(run_count * items_per_run);
     let mut runs = Vec::with_capacity(run_count);
     let mut ordinal = 0_u64;
@@ -92,11 +92,12 @@ fn series(
 
 fn first_page(
     items: Vec<ActivityItemRecord>,
-    runs: Vec<RunProjection>,
+    runs: Vec<RunRecord>,
 ) -> Result<ThreadProjection, ThreadPartsError> {
     fill_first_page(ThreadProjection {
         thread: thread_record(),
         runs,
+        attempts: Vec::new(),
         pending_requests: Vec::new(),
         items,
         has_older_items: false,
@@ -164,6 +165,21 @@ fn b206_a45_first_page_holds_newest_75_items_with_no_person_message() {
         "item-1999"
     );
     assert_eq!(token_text(&projection), Some("1925"));
+}
+
+#[test]
+fn b205_b206_a45_person_message_requires_maker_equal_user() {
+    let (items, runs) = series(11, 4, |_| "user");
+    let person = first_page(items, runs).expect("person first page");
+    assert_eq!(person.items.len(), 40);
+    assert_eq!(token_text(&person), Some("4"));
+    for maker in ["agent", "system", "User", "human"] {
+        let (items, runs) = series(11, 4, |_| maker);
+        let other = first_page(items, runs).expect("other first page");
+        assert_eq!(other.items.len(), 44, "maker {maker}");
+        assert!(!other.has_older_items, "maker {maker}");
+        assert_eq!(token_text(&other), None, "maker {maker}");
+    }
 }
 
 #[test]

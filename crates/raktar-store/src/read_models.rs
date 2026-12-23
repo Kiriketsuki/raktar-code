@@ -5,7 +5,7 @@ use crate::error::{StoreError, corrupt};
 use crate::events::latest_sequence_on;
 use crate::types::{
     ReadModelChange, ReadModelRow, ReadModelRowSnapshot, ReadModelRowsSnapshot,
-    ReadModelThreadRowsSnapshot,
+    ReadModelThreadRowsSnapshot, ReadModelThreadSnapshot,
 };
 
 pub(crate) const PROJECTION_STATE_ROW_ID: i64 = 1;
@@ -54,6 +54,36 @@ impl Store {
         let rows = read_thread_rows_on(&transaction, kind, thread_id, below_place, limit)?;
         transaction.commit().map_err(StoreError::from_rusqlite)?;
         Ok(ReadModelThreadRowsSnapshot { rows, position })
+    }
+
+    /// Read one row, all part rows of its thread and the projection position in one transaction.
+    pub fn read_model_thread_snapshot(
+        &self,
+        kind: &str,
+        key: &str,
+        thread_id: &str,
+        part_kinds: &[&str],
+    ) -> Result<ReadModelThreadSnapshot, StoreError> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(StoreError::from_rusqlite)?;
+        let position = projection_position_on(&transaction)?;
+        let row = read_model_row_on(&transaction, kind, key)?;
+        let mut parts = Vec::new();
+        for part_kind in part_kinds {
+            parts.extend(read_thread_part_rows_on(
+                &transaction,
+                part_kind,
+                thread_id,
+            )?);
+        }
+        transaction.commit().map_err(StoreError::from_rusqlite)?;
+        Ok(ReadModelThreadSnapshot {
+            row,
+            parts,
+            position,
+        })
     }
 
     /// Read one read model record text.
@@ -134,6 +164,27 @@ fn read_thread_rows_on(
     let rows = statement
         .query_map(params![kind, thread_id, limit], map_read_model_row)
         .map_err(StoreError::from_rusqlite)?;
+    for row in rows {
+        result.push(row.map_err(StoreError::from_rusqlite)?);
+    }
+    Ok(result)
+}
+
+fn read_thread_part_rows_on(
+    connection: &Connection,
+    kind: &str,
+    thread_id: &str,
+) -> Result<Vec<ReadModelRow>, StoreError> {
+    let sql = format!(
+        "SELECT {ROW_COLUMNS} FROM read_models WHERE kind = ?1 AND thread_id = ?2 ORDER BY place DESC"
+    );
+    let mut statement = connection
+        .prepare(&sql)
+        .map_err(StoreError::from_rusqlite)?;
+    let rows = statement
+        .query_map(params![kind, thread_id], map_read_model_row)
+        .map_err(StoreError::from_rusqlite)?;
+    let mut result = Vec::new();
     for row in rows {
         result.push(row.map_err(StoreError::from_rusqlite)?);
     }

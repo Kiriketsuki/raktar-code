@@ -234,7 +234,10 @@ async fn scripted_agent_asks_then_ends_turn_cancels_request_before_turn_end() {
     assert!(projection.pending_requests.is_empty());
     let stored = tokio::time::timeout(
         WAIT_TIMEOUT,
-        rig.system.handle().read_events(EventFilter::default()),
+        rig.workers
+            .system
+            .handle()
+            .read_events(EventFilter::default()),
     )
     .await
     .expect("events timeout")
@@ -271,7 +274,7 @@ async fn scripted_agent_asks_then_ends_turn_cancels_request_before_turn_end() {
     rig.shutdown().await;
 }
 
-fn completed_run_position(events: &[raktar_messages::Event]) -> i64 {
+fn completed_run_position(events: &[raktar_messages::Event]) -> u64 {
     events
         .iter()
         .filter(|event| event.event_type == RUN_UPDATED_EVENT)

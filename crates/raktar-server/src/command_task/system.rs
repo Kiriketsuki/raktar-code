@@ -1,3 +1,5 @@
+mod agent_hosts;
+
 use std::sync::Arc;
 
 use raktar_core::binding_rules::BindingRule;
@@ -259,15 +261,6 @@ impl CommandSystem {
 
     pub fn store_handle(&self) -> StoreHandle {
         self.store_handle.clone()
-    }
-
-    pub(crate) fn agent_hosts(&self) -> Vec<raktar_host::HostForceHandle> {
-        let workers = self
-            .provider_workers
-            .as_ref()
-            .and_then(|s| s.force_handle());
-        let check = self.ready_check.as_ref().and_then(|s| s.force_handle());
-        workers.into_iter().chain(check).collect()
     }
 
     pub fn start_ready_check(&mut self, config: ReadyCheckConfig) -> ReadyCheckHandle {

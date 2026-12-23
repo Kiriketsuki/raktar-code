@@ -20,7 +20,7 @@ async fn load_stored_settings(store: &StoreHandle) -> LocalAgentSettings {
     if store.settings_file_rejected() {
         return LocalAgentSettings::default();
     }
-    let settings = match store
+    match store
         .read_model_row(LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID)
         .await
     {
@@ -36,8 +36,7 @@ async fn load_stored_settings(store: &StoreHandle) -> LocalAgentSettings {
             log_read_error(error.tag());
             LocalAgentSettings::default()
         }
-    };
-    settings
+    }
 }
 
 async fn resolve_sensitive_values(

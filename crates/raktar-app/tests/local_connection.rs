@@ -339,3 +339,32 @@ fn e7_shell_reports_readiness_timeout_and_keeps_connecting() {
         .quit(READINESS_TIMEOUT + POLL_INTERVAL)
         .expect("quit shell");
 }
+
+#[test]
+fn e5_e7_e8_readiness_clears_the_notice_and_b7_retry_waits_for_reconnecting_or_failed() {
+    let notified =
+        LocalConnectionView::initial().apply_effects(&[SupervisionEffect::ReportStartupFailure(
+            StartupFailureKind::ReadinessTimeout,
+        )]);
+    assert!(notified.startup_notice.is_some());
+    assert!(!notified.retry_available());
+    let ready = notified.apply_readiness(true);
+    assert!(ready.startup_notice.is_none());
+    let reconnect = LocalConnectionView::initial().apply_update(update(
+        ConnectionState::Reconnecting,
+        Some(ClientError::transport(
+            FailureReason::TimeLimit,
+            "time limit",
+        )),
+        Some("env-a"),
+    ));
+    assert!(reconnect.retry_available());
+    let failed = reconnect.clone().apply_update(update(
+        ConnectionState::Failed,
+        Some(ClientError::transport(FailureReason::NoAnswer, "no answer")),
+        Some("env-a"),
+    ));
+    assert!(failed.retry_available());
+    let connected = reconnect.apply_update(update(ConnectionState::Connected, None, Some("env-a")));
+    assert!(!connected.retry_available());
+}

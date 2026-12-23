@@ -10,7 +10,7 @@ use raktar_app::stream_controller::StreamController;
 use raktar_app::timeline_model::TimelineModel;
 use raktar_client::{ThreadPhase, ThreadStreamEvent};
 use raktar_wire::{ThreadSnapshot, ThreadUpdate};
-use serde_json::{Value, json};
+use serde_json::json;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const WAIT_LIMIT: Duration = Duration::from_secs(5);

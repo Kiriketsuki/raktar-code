@@ -1,9 +1,9 @@
 use raktar_core::binding_rules::{BindingRule, SaveBindingRule};
 use raktar_core::{
     Command, CoreError, DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT,
-    DecisionState, ENVIRONMENT_SETTING_KIND, Reply, SETTING_EVENT_PREFIX, SaveServerSettings,
-    SettingsFileRejected, apply, cut_utf16, decide, rebuild, reject_settings_file,
-    settings_file_guard, trim_white_space, utf16_length,
+    DecisionState, ENVIRONMENT_SETTING_KIND, Reply, ResetServerSettings, SETTING_EVENT_PREFIX,
+    SETTINGS_FILE_RESET_EVENT, SaveServerSettings, SettingsFileRejected, apply, cut_utf16, decide,
+    rebuild, reject_settings_file, settings_file_guard, trim_white_space, utf16_length,
 };
 use raktar_messages::{Event, ReadModelChange, VALUE_VERSION, Value, to_text, write};
 
@@ -517,5 +517,94 @@ fn a47_e12_rebuild_still_stops_at_failure_of_other_event_type() {
     assert_eq!(
         error,
         CoreError::UnknownEventType("environment.unknown".to_string())
+    );
+}
+
+fn reset_command(command_id: &str, event_id: &str) -> Command {
+    Command::ResetServerSettings(ResetServerSettings {
+        command_id: command_id.to_string(),
+        event_id: event_id.to_string(),
+        stream: "environment:env-1".to_string(),
+        occurred_at: "2026-12-21T16:00:00Z".to_string(),
+    })
+}
+
+#[test]
+fn a52_b172_b178_b180_rebuild_skips_settings_events_before_last_reset_and_keeps_others() {
+    let over_limit = "a".repeat(DISPLAY_NAME_LIMIT + 1);
+    assert!(SETTINGS_FILE_RESET_EVENT.starts_with(SETTING_EVENT_PREFIX));
+    let unknown_type = format!("{SETTING_EVENT_PREFIX}future_value");
+    let before = vec![
+        display_name_event_text("Work Desk", 1),
+        raw_event_text(&unknown_type, 2),
+        display_name_event_text(&over_limit, 3),
+        binding_event_text("primary+k", 4),
+        raw_event_text(SETTINGS_FILE_RESET_EVENT, 5),
+    ];
+    let state = rebuild(&before).expect("reset replay skips old settings events");
+    assert!(!state.settings_file_rejected());
+    assert_eq!(state.display_name(), None);
+    assert_eq!(state.environment_stream_position(), 5);
+    assert!(
+        state
+            .saved_binding_rules()
+            .iter()
+            .any(|rule| rule.chord == "primary+k")
+    );
+
+    let mut after = before;
+    after.push(display_name_event_text("After Reset", 6));
+    let state = rebuild(&after).expect("settings event after reset counts");
+    assert!(!state.settings_file_rejected());
+    assert_eq!(state.display_name(), Some("After Reset"));
+    assert_eq!(state.environment_stream_position(), 6);
+
+    let two_resets = vec![
+        display_name_event_text(&over_limit, 1),
+        raw_event_text(SETTINGS_FILE_RESET_EVENT, 2),
+        display_name_event_text(&over_limit, 3),
+        raw_event_text(SETTINGS_FILE_RESET_EVENT, 4),
+    ];
+    let state = rebuild(&two_resets).expect("last reset wins");
+    assert!(!state.settings_file_rejected());
+    assert_eq!(state.display_name(), None);
+    assert_eq!(state.environment_stream_position(), 4);
+}
+
+#[test]
+fn a50_b177_b181_reset_command_needs_rejected_file_and_restores_defaults_at_once() {
+    let command = reset_command("cmd-reset", "evt-reset");
+    assert_eq!(
+        decide(&DecisionState::default(), &command),
+        Err(CoreError::SettingsFileNotRejected)
+    );
+    let state = rejected_state_with_saved_name();
+    let position = state.environment_stream_position();
+    let decision = decide(&state, &command).expect("reset decision");
+    assert_eq!(
+        decision.reply,
+        Reply::ServerSettingsSaved {
+            display_name: String::new(),
+        }
+    );
+    assert_eq!(decision.events.len(), 1);
+    let event = &decision.events[0];
+    assert_eq!(event.event_type, SETTINGS_FILE_RESET_EVENT);
+    assert_eq!(event.stream_position, position + 1);
+    assert_eq!(event.payload, Value::Record(Vec::new()));
+    let next = apply(state, event).expect("apply reset event");
+    assert!(!next.settings_file_rejected());
+    assert_eq!(next.display_name(), None);
+    assert_eq!(next.environment_stream_position(), event.stream_position);
+    let saved = decide(
+        &next,
+        &save_server_settings("cmd-after", "evt-after", "After Reset"),
+    )
+    .expect("save works after reset");
+    assert_eq!(
+        saved.reply,
+        Reply::ServerSettingsSaved {
+            display_name: "After Reset".to_string(),
+        }
     );
 }

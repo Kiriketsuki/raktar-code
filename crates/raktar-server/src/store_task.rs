@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use raktar_store::{
     ActionRecord, CommandRecord, CommitRequest, CommitResult, EventFilter, ReadModelRow,
@@ -36,7 +38,7 @@ impl StoreTaskError {
 #[derive(Clone)]
 pub struct StoreHandle {
     requests: mpsc::Sender<StoreRequest>,
-    settings_file_rejected: bool,
+    settings_file_rejected: Arc<AtomicBool>,
     schema_version: i64,
     state_home: PathBuf,
 }
@@ -99,7 +101,7 @@ impl StoreHandle {
         (
             Self {
                 requests,
-                settings_file_rejected,
+                settings_file_rejected: Arc::new(AtomicBool::new(settings_file_rejected)),
                 schema_version,
                 state_home,
             },
@@ -108,7 +110,11 @@ impl StoreHandle {
     }
 
     pub fn settings_file_rejected(&self) -> bool {
-        self.settings_file_rejected
+        self.settings_file_rejected.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mark_settings_file_accepted(&self) {
+        self.settings_file_rejected.store(false, Ordering::Release);
     }
 
     pub fn schema_version(&self) -> i64 {

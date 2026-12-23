@@ -7,11 +7,8 @@ use crate::logging::COMPONENT;
 use crate::store_task::StoreHandle;
 use crate::value_records::read_value_record;
 
-pub(super) async fn load_local_settings(
-    settings_file_rejected: bool,
-    store: &StoreHandle,
-) -> Result<LocalAgentSettings, String> {
-    if settings_file_rejected {
+pub(super) async fn load_local_settings(store: &StoreHandle) -> Result<LocalAgentSettings, String> {
+    if store.settings_file_rejected() {
         return Ok(LocalAgentSettings::default());
     }
     let settings = match store

@@ -44,6 +44,8 @@ pub const MARK_THREAD_UNREAD: &str = "mark-thread-unread";
 pub const SERVER_SETTINGS_READ: &str = "server-settings-read";
 /// Wire operation name for the server settings save message in spec 15.
 pub const SERVER_SETTINGS_SAVE: &str = "server-settings-save";
+/// Wire operation name for the server settings reset message in spec 15.
+pub const SERVER_SETTINGS_RESET: &str = "server-settings-reset";
 /// Wire operation name for the keyboard binding save message in spec 15.
 pub const KEYBOARD_BINDING_SAVE: &str = "keyboard-binding-save";
 /// Wire operation name for the keyboard binding reset message in spec 15.
@@ -64,6 +66,8 @@ pub const PAYLOAD_FIELD_CHORD: &str = "chord";
 pub const PAYLOAD_FIELD_CONDITION: &str = "condition";
 /// Reason and problem kind for a rejected settings file in spec 15.
 pub const SETTINGS_FILE_REJECTED: &str = "settings-file-rejected";
+/// Reason for a reset while the server holds no rejected settings file in spec 15.
+pub const SETTINGS_FILE_NOT_REJECTED: &str = "settings-file-not-rejected";
 /// Wire operation name for the file content read message in spec 16.
 pub const FILE_CONTENT_READ: &str = "file-content-read";
 /// Wire operation name for the repository state read message in spec 19.

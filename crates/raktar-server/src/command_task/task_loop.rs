@@ -1,7 +1,7 @@
 use raktar_core::binding_rules::{ResetBindingRule, SaveBindingRule};
 use raktar_core::{
-    Command as CoreCommand, CreateThread, DecisionState, DeleteThread, RenameThread, RetireThread,
-    SaveServerSettings, decide, rebuild,
+    Command as CoreCommand, CreateThread, DecisionState, DeleteThread, RenameThread,
+    ResetServerSettings, RetireThread, SaveServerSettings, decide, rebuild,
 };
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
@@ -341,6 +341,7 @@ fn build_payload_command(
         CommandPayload::SaveServerSettings { display_name } => {
             Ok(ids.save_server_settings(display_name))
         }
+        CommandPayload::ResetServerSettings => Ok(ids.reset_server_settings()),
         CommandPayload::SaveBindingRule {
             binding,
             replaced_binding,
@@ -428,6 +429,15 @@ impl CoreCommandIds {
             stream: self.stream.clone(),
             occurred_at: self.occurred_at.clone(),
             display_name: display_name.clone(),
+        })
+    }
+
+    fn reset_server_settings(&self) -> CoreCommand {
+        CoreCommand::ResetServerSettings(ResetServerSettings {
+            command_id: self.command_id.clone(),
+            event_id: self.event_id.clone(),
+            stream: self.stream.clone(),
+            occurred_at: self.occurred_at.clone(),
         })
     }
 

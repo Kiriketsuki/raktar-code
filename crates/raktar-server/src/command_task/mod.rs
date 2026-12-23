@@ -2,6 +2,7 @@ mod commit;
 mod live;
 mod project_create;
 mod provider;
+mod reset;
 mod sensitive_edits;
 mod system;
 mod task_loop;
@@ -26,6 +27,8 @@ pub(crate) const LOCAL_AGENT_SETTINGS_COMMAND_NAME: &str = raktar_wire::LOCAL_AG
 pub(crate) const LOCAL_AGENT_SETTINGS_REPLY_TAG: &str = "local_agent_settings_saved";
 const DISPLAY_NAME_FIELD: &str = "display_name";
 const SERVER_SETTINGS_SAVED_REPLY_TAG: &str = "server_settings_saved";
+const SETTINGS_FILE_NOT_REJECTED_TAG: &str = raktar_wire::SETTINGS_FILE_NOT_REJECTED;
+const SETTINGS_FILE_NOT_REJECTED_MESSAGE: &str = "the server holds no rejected settings file";
 const PROJECT_CREATED_REPLY_TAG: &str = "project_created";
 const THREAD_CREATED_REPLY_TAG: &str = "thread_created";
 const THREAD_RENAMED_REPLY_TAG: &str = "thread_renamed";

@@ -2,7 +2,7 @@
 //!
 //! Rules: spec 05 B190, B191, B193 and B194.
 
-use agent_client_protocol::v1::schema::ToolKind;
+use agent_client_protocol::v1::schema::{ContentBlock, ToolKind};
 use serde_json::Value;
 
 use crate::approval::{ToolCallData, ToolPathTracker};
@@ -226,9 +226,15 @@ fn parse_content_entry(call: &mut ToolCallData, item: &Value) -> bool {
     let Some(object) = item.as_object() else {
         return true;
     };
+    if let Some(meta) = object.get("_meta")
+        && !meta.is_null()
+        && !meta.is_object()
+    {
+        return true;
+    }
     match object.get("type") {
         None => true,
-        Some(Value::Null) => false,
+        Some(Value::Null) => true,
         Some(Value::String(kind)) => match kind.as_str() {
             "content" => content_entry_damaged(object),
             "diff" => parse_diff(call, object),
@@ -281,7 +287,9 @@ fn parse_diff(call: &mut ToolCallData, object: &serde_json::Map<String, Value>) 
     if !object.get("newText").is_some_and(Value::is_string) {
         damaged = true;
     }
-    if matches!(object.get("changes"), Some(Value::Array(_))) {
+    if let Some(changes) = object.get("changes")
+        && !changes.is_null()
+    {
         call.mark_unreadable();
     }
     damaged
@@ -290,29 +298,97 @@ fn parse_diff(call: &mut ToolCallData, object: &serde_json::Map<String, Value>) 
 fn content_entry_damaged(object: &serde_json::Map<String, Value>) -> bool {
     match object.get("content") {
         None => true,
-        Some(Value::Null) => false,
+        Some(Value::Null) => true,
         Some(Value::Object(inner)) => content_block_damaged(inner),
         Some(_) => true,
     }
 }
 
 fn content_block_damaged(inner: &serde_json::Map<String, Value>) -> bool {
-    let Some(block_type) = inner.get("type").and_then(Value::as_str) else {
-        return false;
+    let Some(Value::String(block_type)) = inner.get("type") else {
+        return true;
     };
-    match block_type {
-        "text" => !inner.get("text").is_some_and(Value::is_string),
-        "image" | "audio" => !has_string_fields(inner, &["data", "mimeType"]),
-        "resource_link" => !has_string_fields(inner, &["uri", "name"]),
-        "resource" => !inner.get("resource").is_some_and(Value::is_object),
-        _ => false,
+    if !matches!(
+        block_type.as_str(),
+        "text" | "image" | "audio" | "resource_link" | "resource"
+    ) {
+        return false;
     }
+    if serde_json::from_value::<ContentBlock>(Value::Object(inner.clone())).is_err() {
+        return true;
+    }
+    let mut damaged = false;
+    if !meta_record(inner.get("_meta")) {
+        damaged = true;
+    }
+    if annotations_damaged(inner.get("annotations")) {
+        damaged = true;
+    }
+    match block_type.as_str() {
+        "image" => {
+            if !optional_string(inner.get("uri")) {
+                damaged = true;
+            }
+        }
+        "resource_link" => {
+            if !optional_string(inner.get("description"))
+                || !optional_string(inner.get("mimeType"))
+                || !optional_string(inner.get("title"))
+            {
+                damaged = true;
+            }
+            if let Some(size) = inner.get("size")
+                && !size.is_null()
+                && size.as_i64().is_none()
+            {
+                damaged = true;
+            }
+        }
+        "resource" => {
+            if let Some(resource) = inner.get("resource").and_then(Value::as_object)
+                && (!optional_string(resource.get("mimeType"))
+                    || !meta_record(resource.get("_meta")))
+            {
+                damaged = true;
+            }
+        }
+        _ => {}
+    }
+    damaged
 }
 
-fn has_string_fields(fields: &serde_json::Map<String, Value>, names: &[&str]) -> bool {
-    names
-        .iter()
-        .all(|name| fields.get(*name).is_some_and(Value::is_string))
+fn meta_record(value: Option<&Value>) -> bool {
+    value.is_none_or(|meta| meta.is_null() || meta.is_object())
+}
+
+fn optional_string(value: Option<&Value>) -> bool {
+    value.is_none_or(|text| text.is_null() || text.is_string())
+}
+
+fn annotations_damaged(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Object(map)) => {
+            let bad_meta = !meta_record(map.get("_meta"));
+            let bad_audience = map.get("audience").is_some_and(|audience| {
+                if audience.is_null() {
+                    false
+                } else if let Some(items) = audience.as_array() {
+                    items
+                        .iter()
+                        .any(|item| !matches!(item.as_str(), Some("user" | "assistant")))
+                } else {
+                    true
+                }
+            });
+            let bad_modified = !optional_string(map.get("lastModified"));
+            let bad_priority = map
+                .get("priority")
+                .is_some_and(|priority| !priority.is_null() && priority.as_f64().is_none());
+            bad_meta || bad_audience || bad_modified || bad_priority
+        }
+        Some(_) => true,
+    }
 }
 
 #[cfg(test)]

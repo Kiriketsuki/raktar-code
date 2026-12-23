@@ -2,9 +2,6 @@ name: Blood Windows build
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - task/286-task-build-the-blood-compiler-from-source-on-windows
 
 permissions:
   contents: read

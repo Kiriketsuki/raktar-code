@@ -177,6 +177,7 @@ Each thread event payload is the whole record after the change. A record has the
 
 `activity_item.changed` carries the whole activity item record of spec 03.
 The body of a message item holds role, maker, text and created_at.
+
 `continues_from` is the length of the text before the step, in UTF-16 code units.
 It is present only when the new text continues the old text.
 A text step has no event type of its own.

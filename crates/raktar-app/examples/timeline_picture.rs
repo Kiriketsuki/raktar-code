@@ -104,12 +104,14 @@ impl PictureData {
             projects: vec![ProjectRow {
                 project_id: file.project.project_id.clone(),
                 title: file.project.title.clone(),
-            }],
+            }]
+            .into(),
             threads: vec![ThreadRow {
                 thread_id: file.thread.thread_id.clone(),
                 project_id: file.project.project_id,
                 title: file.thread.title.clone(),
-            }],
+            }]
+            .into(),
         };
         let thread = ThreadData {
             thread_id: file.thread.thread_id,

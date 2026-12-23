@@ -70,12 +70,14 @@ fn catalog() -> CatalogData {
         projects: vec![ProjectRow {
             project_id: "p1".to_string(),
             title: "Work".to_string(),
-        }],
+        }]
+        .into(),
         threads: vec![ThreadRow {
             thread_id: "t1".to_string(),
             project_id: "p1".to_string(),
             title: "Alpha".to_string(),
-        }],
+        }]
+        .into(),
     }
 }
 

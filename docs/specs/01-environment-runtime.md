@@ -268,7 +268,7 @@ The server writes this record after it binds its listener and removes it on clea
 - A27. (E18) Make the restarted server fail to become ready after a mode change. Check the startup failure rules.
 - A28. (B48) Start the packaged desktop app while another folder is the current folder. Check that the startup report names the home folder of the person as the start folder.
 - A29. (B49, E1) Start a server with no display name. Check that the environment card holds the name of the machine. Set a display name. Check that the card holds this name. Start the desktop app while another server owns the state home. Check that its error names the process and the port of the owner. Take the owner runtime record away while this server still runs. Start the desktop app again. Check that its error names no owner.
-- A30. (B28, B29) Let another program take the port between the scan of the desktop shell and the start of the server. Check that each new start of the server uses the same port. Free the port. Check that the next start works.
+- A30. (B28, B29) Use a test build that waits between the scan of the desktop shell and the start of the server. Let another program take the port in this time. Check that each new start of the server uses the same port. Free the port. Check that the next start works.
 
 ## Open questions
 

@@ -91,7 +91,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 
 - B14. In Loopback mode the server reports an empty `reported_addresses` list.
 - B15. In Network mode the server reports each usable network address as an HTTP base address with the server port.
-- B16. The server reports only private IPv4 addresses. These are the addresses in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and `198.18.0.0/15`. It omits loopback addresses, link-local addresses and public addresses. This is baseline behaviour.
+- B16. The server reports only private IPv4 addresses. These are the addresses in `0.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and `198.18.0.0/15`. It omits loopback addresses, link-local addresses and public addresses. This is baseline behaviour.
 - B17. The server reports no IPv6 address in Slice 2.
 - B18. The server omits the interfaces of containers, of virtual machines and of Kubernetes. It knows such an interface by the start of its name, and the letter case counts. The starts are `docker`, `veth`, `virbr`, `vmnet`, `vboxnet`, `vEthernet`, `podman`, `cni`, `flannel`, `cali`, `tunl`, `kube-ipvs`, `lxcbr` and `lxdbr`. Two more names count on each system. One is `br-` with exactly 12 lowercase hexadecimal digits. The other starts with `bridge` and three digits, and the first digit is no zero. On Linux, the starts `ve-`, `vb-` and `vz-` count too. The server looks at no other mark of an interface, except in B19 and B20. This is baseline behaviour.
 - B19. On Linux the server omits a bridge with no port that leads to a hardware device.
@@ -105,7 +105,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 - B27. An empty `reported_addresses` list means that the server has no address to report.
 - B28. The snapshot carries the address list at the start of the subscription. The server resolves its addresses again after the subscription starts.
 - B29. When the later resolution differs from the list in the snapshot, the server sends one update with the full new list.
-- B30. A network address change while the server runs starts no server again and sends no update on an open stream. A new subscription reads the current list.
+- B30. After the later resolution of B28, a network address change starts no server again and sends no update on an open stream. A new subscription reads the current list.
 - B31. A snapshot or update that omits `reported_addresses` leaves the reported routes of the app unchanged as in `14-interface-state-and-sync.md` B87.
 
 ### Plain connections and address kinds

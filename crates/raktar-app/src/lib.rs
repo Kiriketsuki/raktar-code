@@ -36,6 +36,8 @@ pub mod message_text_parser;
 mod message_text_parser_tests;
 mod message_text_prepared;
 mod message_text_table;
+mod message_text_table_source;
+mod message_text_table_widths;
 pub mod message_text_texts;
 pub mod message_text_view;
 #[cfg(test)]

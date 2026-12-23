@@ -1,8 +1,35 @@
 mod support;
 
-use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
+use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, point, px};
 use raktar_app::message_text_model::{COPY_CONFIRMATION_DURATION, PARSE_MIN_INTERVAL};
 use raktar_app::message_text_view::MessageTextView;
+
+fn table_view(cx: &mut TestAppContext, text: &str) -> VisualTestContext {
+    let (_view, mut visual) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
+    support::activate(&mut visual);
+    support::draw(&mut visual);
+    visual
+}
+
+fn table_cell(cx: &VisualTestContext, row: usize, cell: usize) -> Bounds<Pixels> {
+    cx.debug_bounds(&format!("message-text-table-cell-0-{row}-{cell}"))
+        .expect("table cell")
+}
+
+fn assert_columns_aligned(cx: &VisualTestContext, rows: usize, cols: usize) {
+    for col in 0..cols {
+        let first = table_cell(cx, 0, col);
+        for row in 1..rows {
+            let next = table_cell(cx, row, col);
+            assert!((next.origin.x.as_f32() - first.origin.x.as_f32()).abs() < 0.1);
+            assert!((next.size.width.as_f32() - first.size.width.as_f32()).abs() < 0.1);
+        }
+        if col + 1 < cols {
+            let next_left = table_cell(cx, 0, col + 1).origin.x.as_f32();
+            assert!((first.right().as_f32() - next_left).abs() < 0.1);
+        }
+    }
+}
 
 #[gpui::test]
 fn b48_b49_a11y_roles_marks_and_no_image_load(cx: &mut TestAppContext) {
@@ -43,7 +70,87 @@ fn b48_a14_wide_table_scrolls_in_own_box(cx: &mut TestAppContext) {
         .debug_bounds("message-text-table-scroll-0")
         .expect("table scroll");
     assert!(inner.size.width > outer.size.width);
+    assert_columns_aligned(cx, 2, 2);
     assert!(support::a11y_tree(cx).contains("\"role\": \"Table\""));
+}
+
+#[gpui::test]
+fn b48_a14_table_columns_share_one_width_per_column(cx: &mut TestAppContext) {
+    let text = "| Head | State |\n| - | - |\n| one | longer text |\n| much longer | x |";
+    let cx = table_view(cx, text);
+    assert_columns_aligned(&cx, 3, 2);
+}
+
+#[gpui::test]
+fn b48_a14_table_row_with_fewer_cells_gets_empty_cells(cx: &mut TestAppContext) {
+    let text = "| First | Second |\n| - | - |\n| only |\n";
+    let mut cx = table_view(cx, text);
+    assert_columns_aligned(&cx, 2, 2);
+    assert!(table_cell(&cx, 1, 1).size.height > 0.0);
+    let tree = support::a11y_tree(&mut cx);
+    assert!(tree.contains("\"role\": \"ColumnHeader\""));
+}
+
+#[gpui::test]
+fn b48_a14_table_row_with_more_cells_keeps_text(cx: &mut TestAppContext) {
+    let text = "| First |\n| - |\n| one | two | three |\n";
+    let mut cx = table_view(cx, text);
+    assert_columns_aligned(&cx, 2, 3);
+    let tree = support::a11y_tree(&mut cx);
+    assert!(tree.contains("three") && tree.contains("\"role\": \"Cell\""));
+}
+
+#[gpui::test]
+fn b48_a14_table_bold_and_code_columns_align(cx: &mut TestAppContext) {
+    let text =
+        "| Head | Other |\n| - | - |\n| **bold text** | `code` |\n| plain | longer words |\n";
+    let cx = table_view(cx, text);
+    assert_columns_aligned(&cx, 3, 2);
+}
+
+fn select_text(cx: &mut VisualTestContext, selector: &str) {
+    let bounds = cx.debug_bounds(selector).expect("selectable cell");
+    cx.simulate_mouse_down(
+        point(bounds.origin.x + px(1.0), bounds.center().y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(
+        point(bounds.right() - px(1.0), bounds.center().y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        point(bounds.right() - px(1.0), bounds.center().y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    support::draw(cx);
+}
+
+#[gpui::test]
+fn b62_a14_selection_over_two_table_cells(cx: &mut TestAppContext) {
+    let text = "| First | Second |\n| - | - |\n| alpha beta | gamma delta |\n";
+    let (view, mut cx) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
+    support::activate(&mut cx);
+    support::draw(&mut cx);
+    select_text(&mut cx, "message-text-selectable-3");
+    let first = view
+        .read_with(&mut cx, |view, _| {
+            view.model().selected_text().map(str::to_string)
+        })
+        .expect("first cell selection");
+    assert!(!first.is_empty() && first.contains("beta"));
+    select_text(&mut cx, "message-text-selectable-4");
+    let second = view
+        .read_with(&mut cx, |view, _| {
+            view.model().selected_text().map(str::to_string)
+        })
+        .expect("second cell selection");
+    assert!(!second.is_empty() && second.contains("delta"));
+    cx.simulate_keystrokes("ctrl-c");
+    let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(clipboard, Some(second));
 }
 
 #[gpui::test]

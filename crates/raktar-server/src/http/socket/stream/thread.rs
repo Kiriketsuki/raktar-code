@@ -1,9 +1,13 @@
 //! Thread subscription snapshot, replay and live update frames.
 
-use raktar_core::thread_stream;
-use raktar_messages::{Event, from_text};
-use raktar_store::StoredEvent;
-use raktar_wire::{Envelope, EnvelopeKind, ErrorTag, ThreadSnapshot, ThreadUpdate};
+use raktar_core::{ACTIVITY_ITEM_CHANGED_EVENT, thread_stream};
+use raktar_messages::{
+    ActivityItemChanged, ActivityItemRecord, Event, FromValue, Value as CoreValue, record_field,
+};
+use raktar_wire::{
+    Envelope, EnvelopeKind, ErrorTag, TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate,
+    Timestamp,
+};
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 
@@ -22,6 +26,8 @@ use crate::thread_parts::{self, ThreadPartsError, ThreadProjection};
 
 const UNKNOWN_THREAD_MESSAGE: &str = "the thread was not found";
 const ERROR_THREAD_READ: &str = "the thread projection could not be read";
+const ACTIVITY_ITEM_TEXT_FIELD: &str = "text";
+const ACTIVITY_ITEM_STATUS_COMPLETED: &str = "completed";
 
 #[derive(Serialize)]
 struct EventJson<'a> {
@@ -47,6 +53,7 @@ pub(super) async fn subscribe_thread(
     id: String,
     thread_id: String,
     cursor: Option<u64>,
+    stream_text: bool,
     wait_for_marker: bool,
 ) -> (StreamState, bool) {
     let projection =
@@ -58,13 +65,7 @@ pub(super) async fn subscribe_thread(
             }
         };
     let Some(projection) = projection else {
-        let payload = respond::reason_payload(
-            ErrorTag::NotFound,
-            UNKNOWN_THREAD_MESSAGE,
-            REASON_UNKNOWN_THREAD,
-        );
-        let alive = queue_error(&mut state, Some(id), THREAD_STREAM, payload);
-        return (state, alive);
+        return fail_unknown_thread(state, id);
     };
     match cursor {
         Some(cursor) => {
@@ -74,13 +75,31 @@ pub(super) async fn subscribe_thread(
                 id,
                 thread_id,
                 cursor,
+                stream_text,
                 projection,
                 wait_for_marker,
             )
             .await
         }
-        None => open_with_snapshot(state, id, &thread_id, projection, wait_for_marker),
+        None => open_with_snapshot(
+            state,
+            id,
+            &thread_id,
+            projection,
+            stream_text,
+            wait_for_marker,
+        ),
     }
+}
+
+fn fail_unknown_thread(mut state: StreamState, id: String) -> (StreamState, bool) {
+    let payload = respond::reason_payload(
+        ErrorTag::NotFound,
+        UNKNOWN_THREAD_MESSAGE,
+        REASON_UNKNOWN_THREAD,
+    );
+    let alive = queue_error(&mut state, Some(id), THREAD_STREAM, payload);
+    (state, alive)
 }
 
 async fn resume_thread(
@@ -89,6 +108,7 @@ async fn resume_thread(
     id: String,
     thread_id: String,
     cursor: u64,
+    stream_text: bool,
     projection: ThreadProjection,
     wait_for_marker: bool,
 ) -> (StreamState, bool) {
@@ -97,7 +117,14 @@ async fn resume_thread(
         Err(()) => return fail_subscribe(state, &id, ERROR_STORE_READ),
     };
     if cursor > latest {
-        return open_with_snapshot(state, id, &thread_id, projection, wait_for_marker);
+        return open_with_snapshot(
+            state,
+            id,
+            &thread_id,
+            projection,
+            stream_text,
+            wait_for_marker,
+        );
     }
     match read_replay(
         commands,
@@ -106,13 +133,19 @@ async fn resume_thread(
         cursor,
         latest,
         Some(thread_stream(&thread_id)),
+        stream_text,
     )
     .await
     {
-        Ok(replay) => register_replay(state, id, &thread_id, replay, wait_for_marker),
-        Err(ReplayError::SnapshotFallback) => {
-            open_with_snapshot(state, id, &thread_id, projection, wait_for_marker)
-        }
+        Ok(replay) => register_replay(state, id, &thread_id, replay, stream_text, wait_for_marker),
+        Err(ReplayError::SnapshotFallback) => open_with_snapshot(
+            state,
+            id,
+            &thread_id,
+            projection,
+            stream_text,
+            wait_for_marker,
+        ),
         Err(ReplayError::Parse) => fail_subscribe(state, &id, ERROR_EVENT_DECODE),
         Err(ReplayError::Internal) => fail_subscribe(state, &id, ERROR_STORE_READ),
     }
@@ -123,6 +156,7 @@ fn open_with_snapshot(
     id: String,
     thread_id: &str,
     projection: ThreadProjection,
+    stream_text: bool,
     wait_for_marker: bool,
 ) -> (StreamState, bool) {
     let snapshot = match snapshot_for_projection(projection) {
@@ -141,7 +175,8 @@ fn open_with_snapshot(
         None
     };
     let mut subscription =
-        CatalogSubscription::new_thread(id.clone(), snapshot.cursor, thread_stream(thread_id));
+        CatalogSubscription::new_thread(id.clone(), snapshot.cursor, thread_stream(thread_id))
+            .with_stream_text(stream_text);
     if subscription.first.push_snapshot(frame).is_err() {
         return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE);
     }
@@ -157,11 +192,13 @@ fn register_replay(
     id: String,
     thread_id: &str,
     replay: Replay,
+    stream_text: bool,
     wait_for_marker: bool,
 ) -> (StreamState, bool) {
     let cursor = replay.cursor;
     let mut subscription =
-        CatalogSubscription::new_thread(id.clone(), cursor, thread_stream(thread_id));
+        CatalogSubscription::new_thread(id.clone(), cursor, thread_stream(thread_id))
+            .with_stream_text(stream_text);
     for frame in replay.frames {
         subscription.first.push(frame);
     }
@@ -218,11 +255,24 @@ pub(super) fn thread_update_envelope(
     id: &str,
     cursor: u64,
     event: &Event,
+    stream_text: bool,
 ) -> Result<Envelope, ReplayError> {
-    let update = ThreadUpdate {
-        cursor,
-        event: Some(event_json(event, cursor)?),
-        text_chunk: None,
+    let text_chunk = if stream_text {
+        activity_item_chunk(event)
+    } else {
+        None
+    };
+    let update = match text_chunk {
+        Some(chunk) => ThreadUpdate {
+            cursor,
+            event: None,
+            text_chunk: Some(chunk),
+        },
+        None => ThreadUpdate {
+            cursor,
+            event: Some(event_json(event, cursor)?),
+            text_chunk: None,
+        },
     };
     frames::record_frame(
         EnvelopeKind::Update,
@@ -233,14 +283,46 @@ pub(super) fn thread_update_envelope(
     .ok_or(ReplayError::Internal)
 }
 
-pub(super) fn stored_update_envelope(
-    id: &str,
-    stored: &StoredEvent,
-    cursor: u64,
-) -> Result<Envelope, ReplayError> {
-    let mut event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
-    event.event_sequence = u64::try_from(stored.seq).map_err(|_| ReplayError::Internal)?;
-    thread_update_envelope(id, cursor, &event)
+fn activity_item_chunk(event: &Event) -> Option<TextChunk> {
+    if event.event_type.as_str() != ACTIVITY_ITEM_CHANGED_EVENT {
+        return None;
+    }
+    let payload = ActivityItemChanged::from_value(event.payload.clone()).ok()?;
+    let offset = payload.continues_from?;
+    let text = item_body_text(&payload.item)?;
+    let chunk = text_from_utf16(text, offset)?;
+    let recorded_at = Timestamp::new(event.occurred_at.as_str()).ok()?;
+    let updated_at = Timestamp::new(payload.item.updated_at.as_str()).ok()?;
+    let is_final = (payload.item.status == ACTIVITY_ITEM_STATUS_COMPLETED).then_some(true);
+    Some(TextChunk {
+        target_kind: TextChunkTargetKind::ActivityItem,
+        target_id: payload.item.item_id.clone(),
+        offset,
+        chunk: chunk.to_string(),
+        recorded_at,
+        is_final,
+        updated_at: Some(updated_at),
+        pair_updated_at: None,
+    })
+}
+
+fn item_body_text(item: &ActivityItemRecord) -> Option<&str> {
+    match record_field(&item.body, ACTIVITY_ITEM_TEXT_FIELD) {
+        Ok(CoreValue::Text(text)) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn text_from_utf16(text: &str, offset: u64) -> Option<&str> {
+    let target = usize::try_from(offset).ok()?;
+    let mut units = 0usize;
+    for (index, character) in text.char_indices() {
+        if units == target {
+            return text.get(index..);
+        }
+        units = units.checked_add(character.len_utf16())?;
+    }
+    if units == target { Some("") } else { None }
 }
 
 fn event_json(event: &Event, sequence: u64) -> Result<JsonValue, ReplayError> {

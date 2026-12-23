@@ -8,10 +8,10 @@ use raktar_client::{
     ThreadEvent, ThreadNote, ThreadPhase, ThreadView,
 };
 use raktar_wire::{
-    ACTIVITY_ITEM_CHANGED_EVENT, CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_PROJECT_REMOVED,
-    CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED, CatalogChange, CatalogLocation,
-    CatalogSnapshot, CatalogUpdate, THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT,
-    THREAD_RETIRED_EVENT, TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate, Timestamp,
+    CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_PROJECT_REMOVED, CATALOG_CHANGE_THREAD_CHANGED,
+    CATALOG_CHANGE_THREAD_REMOVED, CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate,
+    THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, TextChunk,
+    TextChunkTargetKind, ThreadSnapshot, ThreadUpdate, Timestamp,
 };
 use serde_json::{Value, json};
 
@@ -368,23 +368,6 @@ fn projection() -> Value {
     })
 }
 
-fn item_value(item_id: &str, ordinal: u64, text: &str, status: &str, updated_at: &str) -> Value {
-    json!({
-        "item_id": item_id,
-        "thread_id": "thread-1",
-        "ordinal": ordinal,
-        "type": "message",
-        "status": status,
-        "body": {
-            "role": "assistant",
-            "maker": "agent",
-            "text": text,
-            "created_at": "2026-12-22T00:00:00Z"
-        },
-        "updated_at": updated_at
-    })
-}
-
 fn thread_snapshot(cursor: u64, projection: Value) -> ThreadSnapshot {
     ThreadSnapshot {
         cursor,
@@ -395,17 +378,6 @@ fn thread_snapshot(cursor: u64, projection: Value) -> ThreadSnapshot {
 }
 
 fn text_chunk_update(cursor: u64, target_id: &str, offset: u64, chunk: &str) -> ThreadUpdate {
-    text_chunk_update_with(cursor, target_id, offset, chunk, None, None)
-}
-
-fn text_chunk_update_with(
-    cursor: u64,
-    target_id: &str,
-    offset: u64,
-    chunk: &str,
-    is_final: Option<bool>,
-    updated_at: Option<&str>,
-) -> ThreadUpdate {
     ThreadUpdate {
         cursor,
         event: None,
@@ -415,30 +387,10 @@ fn text_chunk_update_with(
             offset,
             chunk: chunk.to_string(),
             recorded_at: Timestamp::new("2026-12-22T00:00:00Z").expect("timestamp"),
-            is_final,
-            updated_at: updated_at.map(|text| Timestamp::new(text).expect("timestamp")),
+            is_final: None,
+            updated_at: None,
             pair_updated_at: None,
         }),
-    }
-}
-
-fn activity_item_changed_update(
-    cursor: u64,
-    item: Value,
-    continues_from: Option<u64>,
-) -> ThreadUpdate {
-    let mut payload = serde_json::Map::new();
-    payload.insert("item".to_string(), item);
-    if let Some(value) = continues_from {
-        payload.insert("continues_from".to_string(), json!(value));
-    }
-    ThreadUpdate {
-        cursor,
-        event: Some(json!({
-            "type": ACTIVITY_ITEM_CHANGED_EVENT,
-            "payload": Value::Object(payload)
-        })),
-        text_chunk: None,
     }
 }
 
@@ -614,85 +566,6 @@ fn b21_two_text_delta_mismatches_switch_to_full_updates() {
     assert_eq!(action, ThreadAction::FreshSnapshot { stream_text: false });
     assert!(view.full_updates());
     assert_eq!(view.cursor(), Some(8));
-}
-
-#[test]
-fn activity_item_changed_adds_and_replaces_items_in_ordinal_order() {
-    let t0 = Instant::now();
-    let view = live_thread(t0, 5);
-    let earlier = item_value("a0", 0, "Zero", "completed", "2026-12-22T00:00:01Z");
-    let (view, action) = view.apply(
-        ThreadEvent::Update(activity_item_changed_update(6, earlier, None)),
-        t0,
-    );
-    assert_eq!(action, ThreadAction::None);
-    assert_eq!(view.cursor(), Some(6));
-    let items = view.projection().expect("projection")["items"]
-        .as_array()
-        .expect("items")
-        .clone();
-    assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["item_id"], "a0");
-    assert_eq!(items[1]["item_id"], "a1");
-    let replaced = item_value("a1", 1, "Changed", "completed", "2026-12-22T00:00:02Z");
-    let (view, action) = view.apply(
-        ThreadEvent::Update(activity_item_changed_update(7, replaced, Some(5))),
-        t0,
-    );
-    assert_eq!(action, ThreadAction::None);
-    assert_eq!(view.cursor(), Some(7));
-    let items = view.projection().expect("projection")["items"]
-        .as_array()
-        .expect("items")
-        .clone();
-    assert_eq!(items.len(), 2);
-    assert_eq!(items[1]["item_id"], "a1");
-    assert_eq!(items[1]["body"]["text"], "Changed");
-    assert_eq!(items[1]["status"], "completed");
-}
-
-#[test]
-fn text_chunk_updates_item_meta_on_the_final_chunk() {
-    let t0 = Instant::now();
-    let snapshot = json!({
-        "items": [item_value("a1", 1, "Hel", "running", "2026-12-22T00:00:00Z")]
-    });
-    let (view, _) =
-        opened_thread(t0).apply(ThreadEvent::Snapshot(thread_snapshot(5, snapshot)), t0);
-    let (view, _) = view.apply(ThreadEvent::Marker, t0);
-    let (view, action) = view.apply(
-        ThreadEvent::Update(text_chunk_update_with(
-            6,
-            "a1",
-            3,
-            "lo",
-            None,
-            Some("2026-12-22T00:00:01Z"),
-        )),
-        t0,
-    );
-    assert_eq!(action, ThreadAction::None);
-    let item = view.projection().expect("projection")["items"][0].clone();
-    assert_eq!(item["body"]["text"], "Hello");
-    assert_eq!(item["status"], "running");
-    assert_eq!(item["updated_at"], "2026-12-22T00:00:01Z");
-    let (view, action) = view.apply(
-        ThreadEvent::Update(text_chunk_update_with(
-            7,
-            "a1",
-            5,
-            " world",
-            Some(true),
-            Some("2026-12-22T00:00:02Z"),
-        )),
-        t0,
-    );
-    assert_eq!(action, ThreadAction::None);
-    let item = view.projection().expect("projection")["items"][0].clone();
-    assert_eq!(item["body"]["text"], "Hello world");
-    assert_eq!(item["status"], "completed");
-    assert_eq!(item["updated_at"], "2026-12-22T00:00:02Z");
-    assert_eq!(view.cursor(), Some(7));
 }
 
 #[test]

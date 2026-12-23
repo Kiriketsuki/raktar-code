@@ -1,12 +1,10 @@
 //! Approval request data and permission option selection.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use agent_client_protocol::v1::schema::{
     PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionUpdate, ToolCall, ToolCallContent, ToolCallLocation,
-    ToolCallUpdate, ToolKind,
+    SelectedPermissionOutcome, ToolKind,
 };
 
 /// Spec 05 Data: at most this many changed paths are readable.
@@ -120,46 +118,16 @@ enum PathRole {
 }
 
 impl ChangedPathCollector {
-    fn record_tool_call(&mut self, call: &ToolCall) {
-        self.record_parts(&call.locations, &call.content, call.raw_input.as_ref());
+    pub(crate) fn record_changed(&mut self, path: &str) {
+        self.push_path(path, PathRole::Changed);
     }
 
-    fn record_update(&mut self, update: &ToolCallUpdate) {
-        let fields = &update.fields;
-        self.record_parts(
-            fields.locations.as_deref().unwrap_or(&[]),
-            fields.content.as_deref().unwrap_or(&[]),
-            fields.raw_input.as_ref(),
-        );
+    pub(crate) fn record_input_value(&mut self, value: &serde_json::Value) {
+        self.record_input_paths(value);
     }
 
-    fn record_parts(
-        &mut self,
-        locations: &[ToolCallLocation],
-        content: &[ToolCallContent],
-        raw_input: Option<&serde_json::Value>,
-    ) {
-        for location in locations {
-            self.record_path(&location.path);
-        }
-        for item in content {
-            match item {
-                ToolCallContent::Diff(diff) => self.record_path(&diff.path),
-                ToolCallContent::Content(_) => {}
-                _ => self.unreadable = true,
-            }
-        }
-        if let Some(input) = raw_input {
-            self.record_input_paths(input);
-        }
-    }
-
-    fn record_path(&mut self, path: &Path) {
-        let Some(text) = path.to_str() else {
-            self.unreadable = true;
-            return;
-        };
-        self.push_path(text, PathRole::Changed);
+    pub(crate) fn mark_unreadable(&mut self) {
+        self.unreadable = true;
     }
 
     fn push_path(&mut self, path: &str, role: PathRole) {
@@ -261,6 +229,36 @@ impl ChangedPathCollector {
     }
 }
 
+#[cfg(test)]
+impl ChangedPathCollector {
+    fn record_update(&mut self, update: &agent_client_protocol::v1::schema::ToolCallUpdate) {
+        let fields = &update.fields;
+        for location in fields.locations.as_deref().unwrap_or(&[]) {
+            let Some(path) = location.path.to_str() else {
+                self.unreadable = true;
+                continue;
+            };
+            self.record_changed(path);
+        }
+        for item in fields.content.as_deref().unwrap_or(&[]) {
+            match item {
+                agent_client_protocol::v1::schema::ToolCallContent::Diff(diff) => {
+                    let Some(path) = diff.path.to_str() else {
+                        self.unreadable = true;
+                        continue;
+                    };
+                    self.record_changed(path);
+                }
+                agent_client_protocol::v1::schema::ToolCallContent::Content(_) => {}
+                _ => self.unreadable = true,
+            }
+        }
+        if let Some(input) = fields.raw_input.as_ref() {
+            self.record_input_value(input);
+        }
+    }
+}
+
 fn is_path_field(key: &str) -> bool {
     INPUT_PATH_FIELDS.contains(&key)
 }
@@ -270,7 +268,7 @@ fn is_primary_input_field(key: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Default)]
-struct ToolCallData {
+pub(crate) struct ToolCallData {
     paths: ChangedPathCollector,
     title: Option<String>,
     kind: Option<ToolKind>,
@@ -278,35 +276,29 @@ struct ToolCallData {
 }
 
 impl ToolCallData {
-    fn record_tool_call(&mut self, call: &ToolCall) {
-        self.paths.record_tool_call(call);
-        if !call.title.is_empty() {
-            self.title = Some(call.title.clone());
+    pub(crate) fn record_title(&mut self, title: &str) {
+        if !title.is_empty() {
+            self.title = Some(title.to_owned());
         }
-        self.kind = Some(call.kind);
-        self.record_input(call.raw_input.as_ref());
     }
 
-    fn record_update(&mut self, update: &ToolCallUpdate) {
-        self.paths.record_update(update);
-        let fields = &update.fields;
-        if let Some(title) = fields.title.as_ref()
-            && !title.is_empty()
-        {
-            self.title = Some(title.clone());
-        }
-        if let Some(kind) = fields.kind {
-            self.kind = Some(kind);
-        }
-        self.record_input(fields.raw_input.as_ref());
+    pub(crate) fn record_kind(&mut self, kind: ToolKind) {
+        self.kind = Some(kind);
     }
 
-    fn record_input(&mut self, input: Option<&serde_json::Value>) {
-        if let Some(input) = input
-            && input_has_field(input)
-        {
+    pub(crate) fn record_input(&mut self, input: &serde_json::Value) {
+        if input_has_field(input) {
             self.raw_input = Some(input.clone());
         }
+        self.paths.record_input_value(input);
+    }
+
+    pub(crate) fn record_changed_path(&mut self, path: &str) {
+        self.paths.record_changed(path);
+    }
+
+    pub(crate) fn mark_unreadable(&mut self) {
+        self.paths.mark_unreadable();
     }
 }
 
@@ -322,34 +314,37 @@ fn input_has_field(value: &serde_json::Value) -> bool {
 #[derive(Default)]
 pub(crate) struct ToolPathTracker {
     calls: HashMap<String, ToolCallData>,
+    all_unknown: bool,
 }
 
 impl ToolPathTracker {
-    pub(crate) fn record(&mut self, update: &SessionUpdate) {
-        match update {
-            SessionUpdate::ToolCall(call) => {
-                let id = call.tool_call_id.to_string();
-                self.calls.entry(id).or_default().record_tool_call(call);
-            }
-            SessionUpdate::ToolCallUpdate(update) => {
-                let id = update.tool_call_id.to_string();
-                self.calls.entry(id).or_default().record_update(update);
-            }
-            _ => {}
+    pub(crate) fn call_mut(&mut self, id: &str) -> &mut ToolCallData {
+        self.calls.entry(id.to_owned()).or_default()
+    }
+
+    pub(crate) fn mark_call_unknown(&mut self, id: &str) {
+        self.call_mut(id).mark_unreadable();
+    }
+
+    pub(crate) fn mark_all_unknown(&mut self) {
+        self.all_unknown = true;
+        for call in self.calls.values_mut() {
+            call.mark_unreadable();
         }
     }
 
-    pub(crate) fn approval_request(
-        &self,
-        request_id: String,
-        update: &ToolCallUpdate,
-    ) -> ApprovalRequest {
-        let id = update.tool_call_id.to_string();
-        let mut call = self.calls.get(&id).cloned().unwrap_or_default();
-        call.record_update(update);
+    pub(crate) fn approval_request(&self, request_id: String, call_id: &str) -> ApprovalRequest {
+        let call = self.calls.get(call_id).cloned().unwrap_or_default();
         let tool_kind = call.kind.unwrap_or(ToolKind::Other);
-        let prompt = prompt_for_call(call.title.as_deref(), call.raw_input.as_ref(), &id);
-        let paths = call.paths.into_paths();
+        let prompt = prompt_for_call(call.title.as_deref(), call.raw_input.as_ref(), call_id);
+        let paths = if self.all_unknown {
+            CollectedPaths {
+                changed_paths: ChangedPaths::Unknown,
+                against_paths: ChangedPaths::Unknown,
+            }
+        } else {
+            call.paths.into_paths()
+        };
         ApprovalRequest {
             request_id,
             kind: kind_for_tool(tool_kind),
@@ -424,7 +419,7 @@ pub(crate) fn response_for_automatic(
 mod tests {
     use super::*;
     use agent_client_protocol::v1::schema::{
-        Diff, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallUpdateFields,
+        Diff, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallUpdate, ToolCallUpdateFields,
     };
     use std::path::PathBuf;
 

@@ -1,0 +1,126 @@
+//! Read raw JSON of session updates and permission requests for changed paths.
+//!
+//! Rules: spec 05 B190, B191, B193 and B194.
+
+use agent_client_protocol::v1::schema::{SessionNotification, ToolCallContent, ToolKind};
+use serde_json::Value;
+
+use crate::approval::{ToolCallData, ToolPathTracker};
+
+pub(crate) fn record_update(tracker: &mut ToolPathTracker, params: &Value) {
+    if serde_json::from_value::<SessionNotification>(params.clone()).is_err() {
+        mark_whole_update_unknown(tracker, params);
+        return;
+    }
+    let Some(update) = params.get("update").and_then(Value::as_object) else {
+        mark_whole_update_unknown(tracker, params);
+        return;
+    };
+    match update.get("sessionUpdate").and_then(Value::as_str) {
+        Some("tool_call") | Some("tool_call_update") => record_tool_call_fields(tracker, update),
+        _ => {}
+    }
+}
+
+pub(crate) fn record_permission(tracker: &mut ToolPathTracker, params: &Value) {
+    let Some(tool_call) = params.get("toolCall") else {
+        return;
+    };
+    let Some(fields) = tool_call.as_object() else {
+        tracker.mark_all_unknown();
+        return;
+    };
+    record_tool_call_fields(tracker, fields);
+}
+
+fn mark_whole_update_unknown(tracker: &mut ToolPathTracker, params: &Value) {
+    let id = params
+        .get("update")
+        .and_then(Value::as_object)
+        .and_then(|update| update.get("toolCallId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty());
+    match id {
+        Some(id) => tracker.mark_call_unknown(id),
+        None => tracker.mark_all_unknown(),
+    }
+}
+
+fn record_tool_call_fields(tracker: &mut ToolPathTracker, fields: &serde_json::Map<String, Value>) {
+    let Some(id) = fields
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+    else {
+        tracker.mark_all_unknown();
+        return;
+    };
+    let call = tracker.call_mut(id);
+    if let Some(title) = fields.get("title").and_then(Value::as_str) {
+        call.record_title(title);
+    }
+    if let Some(kind) = fields.get("kind")
+        && !kind.is_null()
+    {
+        call.record_kind(tool_kind_from_raw(kind));
+    }
+    if let Some(input) = fields.get("rawInput")
+        && !input.is_null()
+    {
+        call.record_input(input);
+    }
+    if let Some(locations) = fields.get("locations")
+        && !locations.is_null()
+    {
+        record_locations(call, locations);
+    }
+    if let Some(content) = fields.get("content")
+        && !content.is_null()
+    {
+        record_content(call, content);
+    }
+}
+
+fn tool_kind_from_raw(value: &Value) -> ToolKind {
+    let Some(text) = value.as_str() else {
+        return ToolKind::Other;
+    };
+    serde_json::from_value::<ToolKind>(Value::String(text.to_owned())).unwrap_or(ToolKind::Other)
+}
+
+fn record_locations(call: &mut ToolCallData, value: &Value) {
+    let Some(items) = value.as_array() else {
+        call.mark_unreadable();
+        return;
+    };
+    for item in items {
+        let Some(location) = item.as_object() else {
+            call.mark_unreadable();
+            continue;
+        };
+        match location.get("path").and_then(Value::as_str) {
+            Some(path) => call.record_changed_path(path),
+            None => call.mark_unreadable(),
+        }
+    }
+}
+
+fn record_content(call: &mut ToolCallData, value: &Value) {
+    let Some(items) = value.as_array() else {
+        call.mark_unreadable();
+        return;
+    };
+    for item in items {
+        match serde_json::from_value::<ToolCallContent>(item.clone()) {
+            Ok(ToolCallContent::Content(_)) => {}
+            Ok(ToolCallContent::Diff(diff)) => {
+                let Some(path) = diff.path.to_str() else {
+                    call.mark_unreadable();
+                    continue;
+                };
+                call.record_changed_path(path);
+            }
+            Ok(_) | Err(_) => call.mark_unreadable(),
+        }
+    }
+}

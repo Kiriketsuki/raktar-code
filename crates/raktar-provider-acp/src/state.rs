@@ -19,6 +19,7 @@ use crate::approval::{
 use crate::error::AcpError;
 use crate::models::read_models;
 use crate::session::SessionSetupData;
+use crate::state_early::{EarlyUpdate, EarlyUpdateKind};
 use crate::turn::TurnSignal;
 
 /// Maximum early updates held before a session reply (spec 05 B183).
@@ -59,26 +60,6 @@ impl SessionPhase {
             Self::Idle => None,
             Self::OpeningNew { call_id, .. } | Self::Reactivating { call_id, .. } => Some(*call_id),
         }
-    }
-}
-
-enum EarlyUpdateKind {
-    Config(Vec<SessionConfigOption>),
-    Mode(String),
-}
-
-struct EarlyUpdate {
-    session_id: String,
-    kind: EarlyUpdateKind,
-}
-
-impl EarlyUpdate {
-    fn same_kind(&self, kind: &EarlyUpdateKind) -> bool {
-        matches!(
-            (&self.kind, kind),
-            (EarlyUpdateKind::Config(_), EarlyUpdateKind::Config(_))
-                | (EarlyUpdateKind::Mode(_), EarlyUpdateKind::Mode(_))
-        )
     }
 }
 
@@ -378,9 +359,10 @@ impl SharedState {
             drop(inner);
             return respond_cancelled(responder);
         };
-        let approval = turn
-            .changed_paths
-            .approval_request(request_id.clone(), &request.tool_call);
+        let approval = turn.changed_paths.approval_request(
+            request_id.clone(),
+            &request.tool_call.tool_call_id.to_string(),
+        );
         turn.pending.insert(
             request_id.clone(),
             PendingApproval {
@@ -477,16 +459,35 @@ impl SharedInner {
         if self.phase != SessionPhase::Idle || !self.matches_session(session_id) {
             return;
         }
-        let Some(turn) = self.active_turn.as_mut() else {
+        let Some(turn) = self.active_turn.as_ref() else {
             return;
         };
-        turn.changed_paths.record(&notification.update);
         if turn
             .tx
             .unbounded_send(TurnSignal::Update(Box::new(notification.clone())))
             .is_err()
         {
             // The turn receiver is closed, so no reader needs this update.
+        }
+    }
+
+    pub(crate) fn record_raw(&self, permission: bool, params: &serde_json::Value) {
+        let mut inner = self.lock();
+        if inner.phase != SessionPhase::Idle {
+            return;
+        }
+        if let Some(session_id) = params.get("sessionId").and_then(serde_json::Value::as_str)
+            && !inner.matches_session(session_id)
+        {
+            return;
+        }
+        let Some(turn) = inner.active_turn.as_mut() else {
+            return;
+        };
+        if permission {
+            crate::raw_paths::record_permission(&mut turn.changed_paths, params);
+        } else {
+            crate::raw_paths::record_update(&mut turn.changed_paths, params);
         }
     }
 

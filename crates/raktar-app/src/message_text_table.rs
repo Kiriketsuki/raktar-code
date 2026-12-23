@@ -63,14 +63,14 @@ fn render_table_row(
     next_id: &mut usize,
 ) -> AnyElement {
     let mut rendered = Vec::with_capacity(cells.len());
-    for (cell_index, spans) in cells.iter().enumerate() {
+    for (cell_index, _spans) in cells.iter().enumerate() {
         let cell_id = take_id(next_id);
         let role = if header {
             Role::ColumnHeader
         } else {
             Role::Cell
         };
-        let content = render_selectable_inline(spans, cell_id, state, cx);
+        let content = render_selectable_inline(cell_id, state, cx);
         rendered.push(
             div()
                 .id(format!(

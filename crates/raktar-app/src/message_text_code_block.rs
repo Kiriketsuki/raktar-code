@@ -1,16 +1,15 @@
 //! Code block rendering for the message text view.
 
-use std::ops::Range;
+use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FocusHandle, HighlightStyle, Role, Stateful,
-    Toggled, Window, div, px, rgb,
+    AnyElement, App, ClickEvent, Context, Div, FocusHandle, Role, SharedString, Stateful,
+    StyledText, Toggled, Window, div, px, rgb,
 };
 
-use crate::code_tokenizer::{CodeState, TokenKind, language_from_info, tokenize_line};
 use crate::message_text_parser::CodeBlock;
 use crate::message_text_texts as texts;
-use crate::message_text_view::{MessageTextView, RenderState, push_styled_range, selectable_text};
+use crate::message_text_view::{MessageTextView, RenderState, leaf_highlights, selectable_text};
 use crate::theme::{self, Palette};
 
 pub(crate) fn render_code_block(
@@ -20,11 +19,13 @@ pub(crate) fn render_code_block(
     cx: &mut Context<MessageTextView>,
 ) -> AnyElement {
     let title = code.title.clone().unwrap_or_else(|| code.language.clone());
-    let header = render_code_header(code, block_id, title.clone(), state, cx);
-    let (text, highlights) =
-        code_highlights(code, state.model.selection_range(block_id), state.palette);
-    let styled = StyledText::new(text.clone()).with_highlights(highlights);
-    let text_element = selectable_text(styled, text, block_id, cx);
+    let Some(leaf) = state.prepared.leaf(block_id) else {
+        return div().into_any_element();
+    };
+    let header = render_code_header(block_id, title.clone(), leaf.text.clone(), state, cx);
+    let highlights = leaf_highlights(leaf, state.model.selection_range(block_id), state.palette);
+    let styled = StyledText::new(SharedString::from(leaf.text.clone())).with_highlights(highlights);
+    let text_element = selectable_text(styled, leaf.text.clone(), block_id, cx);
     let wrap = state.model.wrap_enabled(block_id);
     let mut body = div()
         .id(("message-text-code-body", block_id))
@@ -55,16 +56,16 @@ pub(crate) fn render_code_block(
 }
 
 fn render_code_header(
-    code: &CodeBlock,
     block_id: usize,
     title: String,
+    copy_text: Arc<str>,
     state: &RenderState,
     cx: &mut Context<MessageTextView>,
 ) -> AnyElement {
     let palette = state.palette;
     let wrap = state.model.wrap_enabled(block_id);
     let copied = state.model.is_copied(block_id, state.now);
-    let buttons = code_buttons(code, block_id, wrap, copied, state, cx);
+    let buttons = code_buttons(block_id, copy_text, wrap, copied, state, cx);
     div()
         .flex()
         .items_center()
@@ -79,8 +80,8 @@ fn render_code_header(
 }
 
 fn code_buttons(
-    code: &CodeBlock,
     block_id: usize,
+    copy_text: Arc<str>,
     wrap: bool,
     copied: bool,
     state: &RenderState,
@@ -101,9 +102,8 @@ fn code_buttons(
         state.palette,
         wrap_click,
     );
-    let copy_text = code.copy_text().to_string();
     let copy_click = cx.listener(move |this, _: &ClickEvent, _window, cx| {
-        this.copy_code(block_id, copy_text.clone(), cx);
+        this.copy_code(block_id, copy_text.as_ref().to_string(), cx);
     });
     let copy_button = control_button(
         ("message-text-copy", block_id),
@@ -144,50 +144,4 @@ fn control_button(
         button = button.aria_toggled(Toggled::from(toggled));
     }
     button
-}
-
-fn code_highlights(
-    block: &CodeBlock,
-    selection: Option<Range<usize>>,
-    palette: Palette,
-) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
-    let code = block.copy_text();
-    let language = language_from_info(&block.language);
-    let mut state = CodeState::default();
-    let mut text = String::new();
-    let mut runs = Vec::new();
-    let mut first = true;
-    for line in code.split('\n') {
-        if !first {
-            text.push('\n');
-        }
-        first = false;
-        let line_start = text.len();
-        let (tokens, next_state) = tokenize_line(language, line, state);
-        state = next_state;
-        let mut offset = 0usize;
-        for token in &tokens {
-            let start = line_start + offset;
-            let end = start + token.text.len();
-            offset = offset.saturating_add(token.text.len());
-            if start < end {
-                push_styled_range(
-                    &mut runs,
-                    start..end,
-                    token_highlight(token.kind, palette),
-                    selection.as_ref(),
-                    palette,
-                );
-            }
-        }
-        text.push_str(line);
-    }
-    (text, runs)
-}
-
-fn token_highlight(kind: TokenKind, palette: Palette) -> HighlightStyle {
-    HighlightStyle {
-        color: Some(rgb(theme::code_color(palette, kind)).into()),
-        ..HighlightStyle::default()
-    }
 }

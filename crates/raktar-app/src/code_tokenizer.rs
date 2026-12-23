@@ -1,9 +1,27 @@
 //! Line by line scanner for colour tokens in code blocks, previews and diffs.
 
+#[cfg(test)]
+use std::cell::Cell;
+
 use crate::code_language::{
     BOUNDARY, CAPS, CARRY, CHAR_LITERAL, DOLLAR, LanguageSpec, NESTED, RAW, TRIPLE,
 };
 pub use crate::code_language::{CodeLanguage, language_from_info};
+
+#[cfg(test)]
+thread_local! {
+    static TOKENIZE_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_tokenize_calls() {
+    TOKENIZE_CALLS.with(|calls| calls.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn tokenize_call_count() -> usize {
+    TOKENIZE_CALLS.with(Cell::get)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
@@ -56,6 +74,8 @@ pub fn tokenize_line<'a>(
     line: &'a str,
     state: CodeState,
 ) -> (Vec<Token<'a>>, CodeState) {
+    #[cfg(test)]
+    TOKENIZE_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
     if language == CodeLanguage::Markdown {
         return tokenize_markdown_line(line, state);
     }

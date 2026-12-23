@@ -2,19 +2,21 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, BackgroundExecutor, ClipboardItem, Context, Div, FocusHandle, FontStyle,
-    FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Render, Role, ScrollHandle, Stateful, StrikethroughStyle, StyledText, div, px,
-    rgb,
+    AnyElement, App, BackgroundExecutor, ClipboardItem, Context, Div, Entity, FocusHandle,
+    FontStyle, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Render, Role, ScrollHandle, SharedString, Stateful,
+    StrikethroughStyle, StyledText, div, px, rgb,
 };
 
 use crate::message_text_code_block::render_code_block;
 use crate::message_text_model::{COPY_CONFIRMATION_DURATION, MessageTextModel, ParseRequest};
-use crate::message_text_parser::{Block, ListBlock, Span, SpanStyle, parse_message_text};
+use crate::message_text_parser::{Block, ListBlock, parse_message_text};
+use crate::message_text_prepared::{PreparedLeaf, PreparedText, RunStyle, prepare_text};
 use crate::message_text_table::render_table;
 use crate::message_text_texts as texts;
 use crate::theme::{self, Palette};
@@ -33,6 +35,7 @@ pub struct MessageTextView {
     table_scrolls: BTreeMap<usize, ScrollHandle>,
     clock: ElapsedClock,
     parse_timer_pending: bool,
+    renders: u64,
 }
 
 impl MessageTextView {
@@ -52,6 +55,7 @@ impl MessageTextView {
             table_scrolls: BTreeMap::new(),
             clock,
             parse_timer_pending: false,
+            renders: 0,
         };
         view.handle_parse_request(request, cx);
         view
@@ -61,11 +65,19 @@ impl MessageTextView {
         &self.model
     }
 
+    pub fn top_level_block_count(&self) -> usize {
+        self.model.blocks().len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn render_count(&self) -> u64 {
+        self.renders
+    }
+
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         let now = self.now(cx);
         let request = self.model.set_text(text, now);
         self.handle_parse_request(request, cx);
-        cx.notify();
     }
 
     fn now(&self, cx: &App) -> Duration {
@@ -91,12 +103,17 @@ impl MessageTextView {
         preserve_line_breaks: bool,
         cx: &mut Context<Self>,
     ) {
+        let palette = theme::palette_for(cx);
         cx.spawn(async move |this, cx| {
-            let parsed = cx
-                .background_spawn(async move { parse_message_text(&text, preserve_line_breaks) })
+            let (parsed, prepared) = cx
+                .background_spawn(async move {
+                    let parsed = parse_message_text(&text, preserve_line_breaks);
+                    let prepared = prepare_text(&parsed, palette);
+                    (parsed, prepared)
+                })
                 .await;
             let updated = this.update(cx, |view, cx| {
-                let applied = view.model.apply_parse(generation, parsed);
+                let applied = view.model.apply_parse(generation, parsed, prepared);
                 if applied {
                     cx.notify();
                 }
@@ -185,7 +202,7 @@ impl MessageTextView {
         .detach();
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    pub(crate) fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         if event.keystroke.key.eq_ignore_ascii_case("c")
             && event.keystroke.modifiers.secondary(cx)
             && let Some(text) = self.model.selected_text().map(str::to_string)
@@ -193,15 +210,119 @@ impl MessageTextView {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
+
+    fn on_pointer_move(&mut self, event: &MouseMoveEvent) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.model.finish_selection();
+        }
+    }
+
+    fn on_pointer_up(&mut self) {
+        self.model.finish_selection();
+    }
+
+    pub(crate) fn render_block_at(
+        &mut self,
+        block_index: usize,
+        cx: &mut Context<Self>,
+    ) -> (FocusHandle, AnyElement) {
+        self.ensure_handles(cx);
+        let palette = theme::palette_for(cx);
+        let now = self.now(cx);
+        let blocks = self.model.blocks();
+        let Some(block) = blocks.get(block_index) else {
+            return (self.focus_handle.clone(), div().into_any_element());
+        };
+        let state = RenderState {
+            model: &self.model,
+            prepared: self.model.prepared(),
+            controls: &self.controls,
+            tables: &self.table_scrolls,
+            palette,
+            now,
+        };
+        let mut next_id = top_level_start_id(blocks, block_index);
+        let element = render_block(block, &mut next_id, &state, cx);
+        (self.focus_handle.clone(), element)
+    }
+}
+
+pub struct MessageTextBlockView {
+    source: Entity<MessageTextView>,
+    block_index: usize,
+}
+
+impl MessageTextBlockView {
+    pub fn new(
+        source: Entity<MessageTextView>,
+        block_index: usize,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&source, |_view, _source, cx| cx.notify())
+            .detach();
+        Self {
+            source,
+            block_index,
+        }
+    }
+
+    pub fn block_index(&self) -> usize {
+        self.block_index
+    }
+}
+
+impl Render for MessageTextBlockView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let index = self.block_index;
+        let rendered = self
+            .source
+            .update(cx, |source, cx| source.render_block_at(index, cx));
+        let Ok((focus, child)) = rendered else {
+            return div().into_any_element();
+        };
+        let key_source = self.source.clone();
+        let move_source = self.source.clone();
+        let up_source = self.source.clone();
+        div()
+            .id(("message-text-block-view", index))
+            .track_focus(&focus)
+            .on_key_down(move |event, _window, cx| {
+                let updated = key_source.update(cx, |view, cx| view.on_key_down(event, cx));
+                if updated.is_err() {
+                    // The view is gone, so the key press is dropped.
+                }
+            })
+            .on_mouse_move(move |event, _window, cx| {
+                let updated = move_source.update(cx, |view, _cx| view.on_pointer_move(event));
+                if updated.is_err() {
+                    // The view is gone, so the move is dropped.
+                }
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _window, cx| {
+                let updated = up_source.update(cx, |view, _cx| view.on_pointer_up());
+                if updated.is_err() {
+                    // The view is gone, so the release is dropped.
+                }
+            })
+            .flex()
+            .flex_col()
+            .w_full()
+            .text_size(px(theme::TEXT_SIZE_BODY))
+            .text_color(rgb(theme::palette_for(cx).foreground))
+            .child(child)
+            .into_any_element()
+    }
 }
 
 impl Render for MessageTextView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders = self.renders.saturating_add(1);
         self.ensure_handles(cx);
         let palette = theme::palette_for(cx);
         let now = self.now(cx);
         let state = RenderState {
             model: &self.model,
+            prepared: self.model.prepared(),
             controls: &self.controls,
             tables: &self.table_scrolls,
             palette,
@@ -216,17 +337,13 @@ impl Render for MessageTextView {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 this.on_key_down(event, cx);
             }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                if event.pressed_button != Some(MouseButton::Left) {
-                    this.model.finish_selection();
-                    cx.notify();
-                }
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, _cx| {
+                this.on_pointer_move(event);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-                    this.model.finish_selection();
-                    cx.notify();
+                cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
+                    this.on_pointer_up();
                 }),
             )
             .flex()
@@ -241,6 +358,7 @@ impl Render for MessageTextView {
 
 pub(crate) struct RenderState<'a> {
     pub(crate) model: &'a MessageTextModel,
+    pub(crate) prepared: &'a PreparedText,
     pub(crate) controls: &'a BTreeMap<usize, BlockControls>,
     pub(crate) tables: &'a BTreeMap<usize, ScrollHandle>,
     pub(crate) palette: Palette,
@@ -251,6 +369,17 @@ pub(crate) fn take_id(next: &mut usize) -> usize {
     let id = *next;
     *next = (*next).saturating_add(1);
     id
+}
+
+fn top_level_start_id(blocks: &[Block], index: usize) -> usize {
+    let mut next = 0usize;
+    let mut code = Vec::new();
+    let mut tables = Vec::new();
+    let Some(prefix) = blocks.get(..index) else {
+        return 0;
+    };
+    collect_special_ids(prefix, &mut next, &mut code, &mut tables);
+    next
 }
 
 fn collect_special_ids(
@@ -299,17 +428,17 @@ fn render_block(
 ) -> AnyElement {
     let block_id = take_id(next_id);
     match block {
-        Block::Paragraph(spans) => div()
+        Block::Paragraph(_spans) => div()
             .id(("message-text-paragraph", block_id))
             .role(Role::Paragraph)
-            .child(render_selectable_inline(spans, block_id, state, cx))
+            .child(render_selectable_inline(block_id, state, cx))
             .into_any_element(),
-        Block::Heading { level, spans } => div()
+        Block::Heading { level, .. } => div()
             .id(("message-text-heading", block_id))
             .role(Role::Heading)
             .aria_level(usize::from((*level).clamp(1, 6)))
             .text_size(px(theme::TEXT_SIZE_HEADING))
-            .child(render_selectable_inline(spans, block_id, state, cx))
+            .child(render_selectable_inline(block_id, state, cx))
             .into_any_element(),
         Block::CodeBlock(code) => render_code_block(code, block_id, state, cx),
         Block::Quote(inner) => {
@@ -386,20 +515,21 @@ fn render_list(
 }
 
 pub(crate) fn render_selectable_inline(
-    spans: &[Span],
     block_id: usize,
     state: &RenderState,
     cx: &mut Context<MessageTextView>,
 ) -> AnyElement {
-    let (text, highlights) =
-        inline_highlights(spans, state.model.selection_range(block_id), state.palette);
-    let styled = StyledText::new(text.clone()).with_highlights(highlights);
-    selectable_text(styled, text, block_id, cx).into_any_element()
+    let Some(leaf) = state.prepared.leaf(block_id) else {
+        return div().into_any_element();
+    };
+    let highlights = leaf_highlights(leaf, state.model.selection_range(block_id), state.palette);
+    let styled = StyledText::new(SharedString::from(leaf.text.clone())).with_highlights(highlights);
+    selectable_text(styled, leaf.text.clone(), block_id, cx).into_any_element()
 }
 
 pub(crate) fn selectable_text(
     styled: StyledText,
-    full_text: String,
+    full_text: Arc<str>,
     block_id: usize,
     cx: &mut Context<MessageTextView>,
 ) -> Stateful<Div> {
@@ -407,7 +537,7 @@ pub(crate) fn selectable_text(
     let move_layout = styled.layout().clone();
     let down_text = full_text.clone();
     let move_text = full_text.clone();
-    let label = full_text;
+    let label = SharedString::from(full_text);
     div()
         .id(("message-text-selectable", block_id))
         .debug_selector(move || format!("message-text-selectable-{block_id}"))
@@ -420,8 +550,11 @@ pub(crate) fn selectable_text(
                 let index = match down_layout.index_for_position(event.position) {
                     Ok(index) | Err(index) => index,
                 };
+                let had_selection = this.model.selection().is_some();
                 this.model.begin_selection(block_id, index, &down_text);
-                cx.notify();
+                if had_selection {
+                    cx.notify();
+                }
             }),
         )
         .on_mouse_move(
@@ -437,43 +570,35 @@ pub(crate) fn selectable_text(
                 }
             }),
         )
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-                this.model.finish_selection();
-                cx.notify();
-            }),
-        )
         .child(styled)
 }
 
-fn inline_highlights(
-    spans: &[Span],
+pub(crate) fn leaf_highlights(
+    leaf: &PreparedLeaf,
     selection: Option<Range<usize>>,
     palette: Palette,
-) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
-    let mut text = String::new();
+) -> Vec<(Range<usize>, HighlightStyle)> {
     let mut runs = Vec::new();
-    for span in spans {
-        let start = text.len();
-        text.push_str(&span.text);
-        let end = text.len();
-        if start < end {
-            let highlight = span_highlight(&span.style, palette);
-            push_styled_range(
-                &mut runs,
-                start..end,
-                highlight,
-                selection.as_ref(),
-                palette,
-            );
-        }
+    for run in &leaf.runs {
+        push_styled_range(
+            &mut runs,
+            run.range.clone(),
+            run_highlight(run.style),
+            selection.as_ref(),
+            palette,
+        );
     }
-    (text, runs)
+    runs
 }
 
-fn span_highlight(style: &SpanStyle, palette: Palette) -> HighlightStyle {
+fn run_highlight(style: RunStyle) -> HighlightStyle {
     let mut highlight = HighlightStyle::default();
+    if let Some(color) = style.color {
+        highlight.color = Some(rgb(color).into());
+    }
+    if let Some(background) = style.background {
+        highlight.background_color = Some(rgb(background).into());
+    }
     if style.bold {
         highlight.font_weight = Some(FontWeight::BOLD);
     }
@@ -485,9 +610,6 @@ fn span_highlight(style: &SpanStyle, palette: Palette) -> HighlightStyle {
             thickness: px(theme::STRIKETHROUGH_THICKNESS),
             color: None,
         });
-    }
-    if style.code {
-        highlight.background_color = Some(rgb(palette.code_background).into());
     }
     highlight
 }

@@ -26,9 +26,14 @@ pub mod menu;
 mod message_text_code_block;
 pub mod message_text_model;
 pub mod message_text_parser;
+#[cfg(test)]
+mod message_text_parser_tests;
+mod message_text_prepared;
 mod message_text_table;
 pub mod message_text_texts;
 pub mod message_text_view;
+#[cfg(test)]
+mod message_text_view_tests;
 pub mod notice_view;
 pub mod notices;
 pub mod open_parts;

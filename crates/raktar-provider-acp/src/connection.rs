@@ -13,7 +13,8 @@ use agent_client_protocol::v1::schema::{
     RequestPermissionRequest, ResumeSessionRequest, SessionId, SessionNotification,
 };
 use agent_client_protocol::{
-    Agent, ByteStreams, Client, ConnectTo, Error as SdkError, ErrorCode, JsonRpcRequest,
+    Agent, ByteStreams, Client, ConnectTo, Dispatch, Error as SdkError, ErrorCode, Handled,
+    JsonRpcRequest, UntypedMessage,
 };
 use futures::channel::oneshot;
 use futures::future::Either;
@@ -546,9 +547,34 @@ where
     T: ConnectTo<Client> + 'static,
 {
     let permission_state = Arc::clone(&shared);
+    let raw_state = Arc::clone(&shared);
     Client
         .v1()
         .name(CLIENT_NAME)
+        .on_receive_dispatch(
+            async move |dispatch: agent_client_protocol::v1::Dispatch<
+                UntypedMessage,
+                UntypedMessage,
+            >,
+                        _cx| {
+                match &dispatch {
+                    Dispatch::Notification(message) if message.method == "session/update" => {
+                        raw_state.record_raw(false, &message.params);
+                    }
+                    Dispatch::Request(message, _)
+                        if message.method == "session/request_permission" =>
+                    {
+                        raw_state.record_raw(true, &message.params);
+                    }
+                    _ => {}
+                }
+                Ok::<_, SdkError>(Handled::No {
+                    message: dispatch,
+                    retry: false,
+                })
+            },
+            agent_client_protocol::on_receive_dispatch!(),
+        )
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
                 shared.handle_notification(&notification);

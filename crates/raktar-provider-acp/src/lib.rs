@@ -10,9 +10,12 @@ mod content;
 mod error;
 mod limits;
 mod models;
+mod path_form;
+mod raw_paths;
 mod read_path;
 mod session;
 mod state;
+mod state_early;
 mod timeout;
 mod tool_output;
 mod turn;
@@ -40,6 +43,7 @@ pub use limits::{
     MAX_UNKNOWN_KIND_CODE_UNITS, cut_utf16, trim_white_space, utf16_length,
 };
 pub use models::{Model, ModelList};
+pub use path_form::path_form_unknown;
 pub use session::{
     ConfigChoice, ConfigOption, ConfigOptionKind, SessionMode, SessionModes, SessionStart,
 };

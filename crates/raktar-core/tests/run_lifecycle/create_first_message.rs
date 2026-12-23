@@ -90,16 +90,22 @@ fn a2_b4_create_thread_with_first_message_commits_preparing_state() {
         next.run(RUN_ID).expect("run").status,
         THREAD_STATUS_PREPARING
     );
-    let item = next.activity_item(MESSAGE_ID).expect("message item");
+    let item_text = read_model_text(
+        &decision.read_model_changes,
+        raktar_core::ACTIVITY_ITEM_RECORD_KIND,
+        MESSAGE_ID,
+    )
+    .expect("message item record");
+    let item = raktar_core::read_activity_item_record(&item_text).expect("decode message item");
     assert_eq!(item.item_id, MESSAGE_ID);
     assert_eq!(item.thread_id, THREAD_ID);
     assert_eq!(item.run_id.as_deref(), Some(RUN_ID));
     assert_eq!(item.item_type, ACTIVITY_ITEM_TYPE_MESSAGE);
     assert_eq!(item.status, ACTIVITY_ITEM_STATUS_COMPLETED);
-    assert_eq!(item_body_field(item, "role"), "user");
-    assert_eq!(item_body_field(item, "maker"), "user");
-    assert_eq!(item_body_field(item, "text"), "Hello world");
-    assert_eq!(item_body_field(item, "created_at"), TIME);
+    assert_eq!(item_body_field(&item, "role"), "user");
+    assert_eq!(item_body_field(&item, "maker"), "user");
+    assert_eq!(item_body_field(&item, "text"), "Hello world");
+    assert_eq!(item_body_field(&item, "created_at"), TIME);
     assert!(decision.queued_actions.is_empty());
 }
 
@@ -127,10 +133,19 @@ fn a2_b4_workspace_ready_moves_preparing_to_starting_and_queues_start_turn() {
     assert_eq!(action_body_field(action, "run_id"), RUN_ID);
     assert_eq!(action_body_field(action, "attempt_id"), ATTEMPT_ID);
     assert_eq!(action_body_field(action, "user_message_id"), MESSAGE_ID);
-    assert_eq!(action_body_field(action, "message_text"), "Hello world");
-    assert_eq!(action_body_field(action, "provider"), PROVIDER);
-    assert_eq!(action_body_field(action, "model"), MODEL);
-    assert_eq!(action_body_field(action, "folder"), "/work/project");
+    for field in [
+        "message_text",
+        "provider",
+        "model",
+        "permission_mode",
+        "work_style",
+        "folder",
+    ] {
+        assert!(
+            record_field(&action.request_body, field).is_err(),
+            "start action must not hold {field}"
+        );
+    }
     let next = apply_run(state, &decision);
     assert_eq!(thread_status(&next), THREAD_STATUS_STARTING);
     assert_eq!(

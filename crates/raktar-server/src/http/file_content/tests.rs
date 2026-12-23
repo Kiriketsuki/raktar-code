@@ -1,12 +1,41 @@
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use raktar_host::FileIdentity;
 
 use super::rules::{
-    FileReadReason, MAX_FILE_PATH_CHARS, RelativeResolution, SessionKind, check_folder,
-    classify_relative_resolution, decode_text, display_resolved_path, expand_home_marker,
-    file_path_within_limit, is_home_marker, is_protected_server_file, is_request_network_path,
-    is_resolved_network_path, plan_request_paths, strip_windows_verbatim_prefix,
+    FileReadReason, MAX_FILE_PATH_CHARS, PostOpenComparison, RelativeResolution, SessionKind,
+    check_folder, classify_relative_resolution, compare_post_open, decode_text,
+    display_resolved_path, expand_home_marker, file_path_within_limit, is_home_marker,
+    is_protected_server_file, is_request_network_path, is_resolved_network_path,
+    plan_request_paths, strip_windows_verbatim_prefix,
 };
 use crate::workspace_folders::AllowedWorkspaceFolders;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TempFolder {
+    path: PathBuf,
+}
+
+impl TempFolder {
+    fn new(label: &str) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "raktar-server-unit-{label}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp folder");
+        Self { path }
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
 
 #[test]
 fn b58_b60_b62_network_path_classes() {
@@ -118,6 +147,81 @@ fn b60_e7_relative_resolution_classes() {
         classify_relative_resolution(network, folder),
         RelativeResolution::OutsideNetwork
     );
+}
+
+#[test]
+fn b55_b56_r1_3_post_open_compare_requires_same_path_and_identity() {
+    let first = Path::new("folder/a.txt");
+    let second = Path::new("folder/b.txt");
+    let one = FileIdentity {
+        device: 1,
+        inode: 2,
+    };
+    let two = FileIdentity {
+        device: 1,
+        inode: 3,
+    };
+    assert_eq!(
+        compare_post_open(first, one, first, one),
+        PostOpenComparison::Same
+    );
+    assert_eq!(
+        compare_post_open(first, one, second, one),
+        PostOpenComparison::Different
+    );
+    assert_eq!(
+        compare_post_open(first, one, first, two),
+        PostOpenComparison::Different
+    );
+    assert_eq!(
+        compare_post_open(first, one, second, two),
+        PostOpenComparison::Different
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        compare_post_open(
+            Path::new(r"C:\Work\A.TXT"),
+            one,
+            Path::new("c:/work/a.txt"),
+            one
+        ),
+        PostOpenComparison::Same
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b55_b56_r1_3_post_open_refuses_swapped_link_to_protected_file() {
+    let root = TempFolder::new("swap");
+    let state_home = root.path.join("state-home");
+    fs::create_dir_all(&state_home).expect("create state home");
+    let protected = state_home.join("state.db");
+    fs::write(&protected, "protected").expect("write protected file");
+    let project = root.path.join("project");
+    let data = project.join("data");
+    fs::create_dir_all(&data).expect("create project data");
+    let file = data.join("state.db");
+    fs::write(&file, "normal").expect("write normal file");
+    let folder = project.to_string_lossy().into_owned();
+    let plan = plan_request_paths(&folder, "data/state.db", None).expect("plan");
+    let first = super::resolve_paths(&plan, &state_home)
+        .await
+        .expect("resolve");
+    assert!(!is_protected_server_file(
+        &first.target,
+        &plan.target,
+        &first.state_home,
+        &first.sensitive
+    ));
+    let identity = raktar_host::file_identity(&first.target).expect("identity");
+    fs::remove_file(&file).expect("remove normal file");
+    if !create_file_link(&protected, &file) {
+        eprintln!("skipping swap link test");
+        return;
+    }
+    let result = super::verify_post_open(&plan, &state_home, &first, identity).await;
+    let failure = result.expect_err("swapped link must be refused");
+    assert_eq!(failure.reason, FileReadReason::PathOutsideFolder);
+    assert_eq!(failure.resolved_path, None);
 }
 
 #[test]
@@ -294,4 +398,27 @@ fn assert_home_plan(folder: &str) {
     assert!(!plan.is_relative);
     assert_eq!(plan.target, home.join("notes").join("a.md"));
     assert_eq!(plan.reply_path, "~/notes/a.md");
+}
+
+#[cfg(unix)]
+fn create_file_link(target: &Path, link: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
+}
+
+#[cfg(windows)]
+fn create_file_link(target: &Path, link: &Path) -> bool {
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink"])
+        .arg(link)
+        .arg(target)
+        .status();
+    if matches!(status, Ok(value) if value.success()) {
+        return true;
+    }
+    std::os::windows::fs::symlink_file(target, link).is_ok()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn create_file_link(_target: &Path, _link: &Path) -> bool {
+    false
 }

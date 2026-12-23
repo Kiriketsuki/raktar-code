@@ -5,8 +5,8 @@ use crate::text::id_within_limit;
 use crate::thread::THREAD_STREAM_PREFIX;
 use crate::{CoreError, Decision, DecisionState, Reply, apply, thread_stream};
 use raktar_messages::{
-    ApprovalRequestEnd, AttemptRecord, FromValue, MessageError, MessageRecord,
-    PendingRequestSummary, RunRecord, ThreadRecord, ToValue, Value,
+    ActivityItemChanged, ActivityItemRecord, ApprovalRequestEnd, AttemptRecord, FromValue,
+    MessageError, PendingRequestSummary, RunRecord, ThreadRecord, ToValue, Value,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,8 +146,12 @@ impl DecisionState {
         attempts
     }
 
-    pub fn message(&self, message_id: &str) -> Option<&MessageRecord> {
-        self.messages.get(message_id)
+    pub fn activity_item(&self, item_id: &str) -> Option<&ActivityItemRecord> {
+        self.activity_items.get(item_id)
+    }
+
+    pub fn activity_items(&self) -> impl Iterator<Item = &ActivityItemRecord> {
+        self.activity_items.values()
     }
 
     pub fn pending_request_mark(&self, thread_id: &str) -> Option<&PendingRequestSummary> {
@@ -351,7 +355,7 @@ pub(crate) fn apply_run_event(
     event: &raktar_messages::Event,
 ) -> Result<DecisionState, CoreError> {
     let next = match event.event_type.as_str() {
-        MESSAGE_SENT_EVENT => apply_message_sent(state, event)?,
+        crate::thread::ACTIVITY_ITEM_CHANGED_EVENT => apply_activity_item_changed(state, event)?,
         RUN_CREATED_EVENT | RUN_UPDATED_EVENT => apply_run_changed(state, event)?,
         ATTEMPT_CREATED_EVENT | ATTEMPT_UPDATED_EVENT => apply_attempt_changed(state, event)?,
         APPROVAL_REQUEST_PENDING_EVENT => apply_request_pending(state, event)?,
@@ -372,15 +376,17 @@ fn record_stream_position(
     Ok(state)
 }
 
-fn apply_message_sent(
+fn apply_activity_item_changed(
     mut state: DecisionState,
     event: &raktar_messages::Event,
 ) -> Result<DecisionState, CoreError> {
-    let record: MessageRecord = decode_payload(event.payload.clone())?;
-    if event.stream != thread_stream(&record.thread_id) {
+    let payload: ActivityItemChanged = decode_payload(event.payload.clone())?;
+    if event.stream != thread_stream(&payload.item.thread_id) {
         return Err(malformed_event());
     }
-    state.messages.insert(record.message_id.clone(), record);
+    state
+        .activity_items
+        .insert(payload.item.item_id.clone(), payload.item);
     Ok(state)
 }
 

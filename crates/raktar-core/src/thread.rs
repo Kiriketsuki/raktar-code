@@ -5,9 +5,8 @@ use crate::run_actions::{release_worker_action, stop_turn_action, turn_start_act
 use crate::run_state::{RunBuilder, latest_in_flight, retire_blocker};
 use crate::run_types::{
     APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT,
-    ATTEMPT_UPDATED_EVENT, MESSAGE_SENT_EVENT, RUN_CREATED_EVENT, RUN_UPDATED_EVENT,
-    THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED, THREAD_STATUS_RUNNING,
-    THREAD_STATUS_STARTING,
+    ATTEMPT_UPDATED_EVENT, RUN_CREATED_EVENT, RUN_UPDATED_EVENT, THREAD_REACTIVATED_EVENT,
+    THREAD_STATUS_CANCELLED, THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING,
 };
 use crate::text::{id_within_limit, trim_white_space, utf16_length};
 use crate::{CoreError, Decision, DecisionState, Reply};
@@ -23,13 +22,12 @@ pub const THREAD_RENAMED_EVENT: &str = "thread.renamed";
 pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
 pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
 pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
-pub const THREAD_EVENT_TYPES: [&str; 13] = [
+pub const THREAD_EVENT_TYPES: [&str; 12] = [
     THREAD_CREATED_EVENT,
     THREAD_RENAMED_EVENT,
     THREAD_RETIRED_EVENT,
     THREAD_DELETED_EVENT,
     THREAD_REACTIVATED_EVENT,
-    MESSAGE_SENT_EVENT,
     RUN_CREATED_EVENT,
     RUN_UPDATED_EVENT,
     ATTEMPT_CREATED_EVENT,

@@ -1,5 +1,5 @@
 use crate::run_actions::{
-    new_attempt, new_queued_run, new_user_message, start_turn_action, stop_turn_action,
+    new_attempt, new_queued_run, new_user_message_item, start_turn_action, stop_turn_action,
     turn_start_action_id,
 };
 use crate::run_state::{RunBuilder, advance_queue, latest_in_flight, queued_runs, require_ids};
@@ -8,7 +8,8 @@ use crate::text::{trim_white_space, utf16_length};
 use crate::thread::require_thread;
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
-    ApprovalRequestEnd, ApprovalRequestOutcome, PendingRequestSummary, ThreadRecord, ToValue,
+    ActivityItemChanged, ApprovalRequestEnd, ApprovalRequestOutcome, PendingRequestSummary,
+    ThreadRecord, ToValue,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,12 +147,23 @@ fn emit_new_message_run(
         run.status = THREAD_STATUS_STARTING.to_string();
     }
     let attempt = new_attempt(ids.attempt_id.clone(), ids.run_id.clone());
-    let message = new_user_message(ids.message_id.clone(), &ids.thread_id, command.text.clone());
+    let message = new_user_message_item(
+        ids.message_id.clone(),
+        &ids.thread_id,
+        &ids.run_id,
+        command.text.clone(),
+        FIRST_ITEM_ORDINAL,
+        &command.occurred_at,
+    );
     builder.emit(
-        MESSAGE_SENT_EVENT,
+        crate::thread::ACTIVITY_ITEM_CHANGED_EVENT,
         &ids.thread_id,
         Some(&ids.run_id),
-        message.to_value(),
+        ActivityItemChanged {
+            item: message,
+            continues_from: None,
+        }
+        .to_value(),
     )?;
     builder.emit(
         RUN_CREATED_EVENT,

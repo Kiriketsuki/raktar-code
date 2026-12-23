@@ -6,15 +6,15 @@ use crate::thread::{
 };
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
-    AttemptRecord, MessageError, MessageRecord, PendingRequestSummary, ReadModelChange, RunRecord,
-    ThreadRecord, ToValue, from_text, to_text,
+    ActivityItemChanged, ActivityItemRecord, AttemptRecord, MessageError, PendingRequestSummary,
+    ReadModelChange, RunRecord, ThreadRecord, ToValue, from_text, to_text,
 };
 use std::collections::BTreeSet;
 
 #[derive(Default)]
 struct Touched {
     threads: BTreeSet<String>,
-    messages: BTreeSet<String>,
+    items: BTreeSet<String>,
     runs: BTreeSet<String>,
     attempts: BTreeSet<String>,
     marks: BTreeSet<String>,
@@ -45,9 +45,9 @@ fn collect_touched(events: &[raktar_messages::Event]) -> Result<Touched, CoreErr
                 let record: ThreadRecord = decode_payload(event.payload.clone())?;
                 touched.threads.insert(record.thread_id);
             }
-            MESSAGE_SENT_EVENT => {
-                let record: MessageRecord = decode_payload(event.payload.clone())?;
-                touched.messages.insert(record.message_id);
+            crate::thread::ACTIVITY_ITEM_CHANGED_EVENT => {
+                let payload: ActivityItemChanged = decode_payload(event.payload.clone())?;
+                touched.items.insert(payload.item.item_id);
             }
             RUN_CREATED_EVENT | RUN_UPDATED_EVENT => {
                 let record: RunRecord = decode_payload(event.payload.clone())?;
@@ -92,13 +92,13 @@ fn collect_record_changes(
     touched: &Touched,
     changes: &mut Vec<ReadModelChange>,
 ) -> Result<(), CoreError> {
-    for message_id in &touched.messages {
-        if before.message(message_id) != after.message(message_id)
-            && let Some(record) = after.message(message_id)
+    for item_id in &touched.items {
+        if before.activity_item(item_id) != after.activity_item(item_id)
+            && let Some(record) = after.activity_item(item_id)
         {
             changes.push(put_change(
-                MESSAGE_RECORD_KIND,
-                message_id,
+                ACTIVITY_ITEM_RECORD_KIND,
+                item_id,
                 encode_record(record)?,
             ));
         }
@@ -176,7 +176,7 @@ pub fn read_attempt_record(record_text: &str) -> Result<AttemptRecord, CoreError
     from_text(record_text).map_err(CoreError::Message)
 }
 
-pub fn read_message_record(record_text: &str) -> Result<MessageRecord, CoreError> {
+pub fn read_activity_item_record(record_text: &str) -> Result<ActivityItemRecord, CoreError> {
     from_text(record_text).map_err(CoreError::Message)
 }
 

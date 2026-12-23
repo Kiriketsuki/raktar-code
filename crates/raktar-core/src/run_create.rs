@@ -1,4 +1,4 @@
-use crate::run_actions::{new_attempt, new_queued_run, new_user_message};
+use crate::run_actions::{new_attempt, new_queued_run, new_user_message_item};
 use crate::run_state::{RunBuilder, require_ids};
 use crate::run_types::*;
 use crate::text::trim_white_space;
@@ -7,7 +7,7 @@ use crate::thread::{
     validate_provider_available, validate_provider_id_text, validate_work_style, validated_title,
 };
 use crate::{CoreError, DecisionState};
-use raktar_messages::ThreadRecord;
+use raktar_messages::{ActivityItemChanged, ActivityItemRecord, ThreadRecord, ToValue};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateThreadWithFirstMessage {
@@ -42,10 +42,13 @@ pub fn decide_create_thread_with_first_message(
     );
     run.status = THREAD_STATUS_PREPARING.to_string();
     let attempt = new_attempt(ids.attempt_id.clone(), ids.run_id.clone());
-    let message = new_user_message(
+    let message = new_user_message_item(
         ids.message_id.clone(),
         &ids.thread_id,
+        &ids.run_id,
         command.message_text.clone(),
+        FIRST_ITEM_ORDINAL,
+        &command.occurred_at,
     );
     let mut builder = RunBuilder::new(
         state,
@@ -106,12 +109,10 @@ fn emit_first_message_created(
     builder: &mut RunBuilder,
     ids: &FirstMessageIds,
     thread_record: &ThreadRecord,
-    message: &raktar_messages::MessageRecord,
+    message: &ActivityItemRecord,
     run: &raktar_messages::RunRecord,
     attempt: &raktar_messages::AttemptRecord,
 ) -> Result<(), CoreError> {
-    use raktar_messages::ToValue;
-
     builder.emit(
         THREAD_CREATED_EVENT,
         &ids.thread_id,
@@ -119,10 +120,14 @@ fn emit_first_message_created(
         thread_record.to_value(),
     )?;
     builder.emit(
-        MESSAGE_SENT_EVENT,
+        crate::thread::ACTIVITY_ITEM_CHANGED_EVENT,
         &ids.thread_id,
         Some(&ids.run_id),
-        message.to_value(),
+        ActivityItemChanged {
+            item: message.clone(),
+            continues_from: None,
+        }
+        .to_value(),
     )?;
     builder.emit(
         RUN_CREATED_EVENT,

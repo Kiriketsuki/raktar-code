@@ -1,7 +1,7 @@
 use super::*;
 use raktar_core::{
-    ATTEMPT_CREATED_EVENT, ATTEMPT_STATUS_PENDING, ATTEMPT_STATUS_RUNNING, DeleteThread,
-    MESSAGE_SENT_EVENT, RUN_CREATED_EVENT, RunReply, START_TURN_ACTION_KIND,
+    ACTIVITY_ITEM_CHANGED_EVENT, ATTEMPT_CREATED_EVENT, ATTEMPT_STATUS_PENDING,
+    ATTEMPT_STATUS_RUNNING, DeleteThread, RUN_CREATED_EVENT, RunReply, START_TURN_ACTION_KIND,
     THREAD_STATUS_STARTING,
 };
 use raktar_messages::{Value, record_field};
@@ -39,7 +39,11 @@ fn a3_b7_b8_b10_b12_send_message_starts_run_and_reports_commit() {
         .collect();
     assert_eq!(
         event_types,
-        vec![MESSAGE_SENT_EVENT, RUN_CREATED_EVENT, ATTEMPT_CREATED_EVENT]
+        vec![
+            ACTIVITY_ITEM_CHANGED_EVENT,
+            RUN_CREATED_EVENT,
+            ATTEMPT_CREATED_EVENT
+        ]
     );
     assert_eq!(decision.queued_actions.len(), 1);
     assert_eq!(decision.queued_actions[0].kind, START_TURN_ACTION_KIND);
@@ -55,6 +59,18 @@ fn a3_b7_b8_b10_b12_send_message_starts_run_and_reports_commit() {
     assert_eq!(run.provider, PROVIDER);
     assert_eq!(run.model, MODEL);
     assert_eq!(run.user_message_id, "message-run-1");
+    let item = next
+        .activity_item(&run.user_message_id)
+        .expect("message item");
+    assert_eq!(item.item_id, "message-run-1");
+    assert_eq!(item.thread_id, THREAD_ID);
+    assert_eq!(item.run_id.as_deref(), Some(RUN_ID));
+    assert_eq!(item.item_type, raktar_core::ACTIVITY_ITEM_TYPE_MESSAGE);
+    assert_eq!(item.status, raktar_core::ACTIVITY_ITEM_STATUS_COMPLETED);
+    assert_eq!(item_body_text(&item.body, "role"), "user");
+    assert_eq!(item_body_text(&item.body, "maker"), "user");
+    assert_eq!(item_body_text(&item.body, "text"), "Text for run-1");
+    assert_eq!(item_body_text(&item.body, "created_at"), TIME_2);
     assert_eq!(run.current_attempt.as_deref(), Some(ATTEMPT_ID));
     assert_eq!(run.requested_at, TIME_2);
     assert_eq!(run.started_at, None);
@@ -68,6 +84,13 @@ fn a3_b7_b8_b10_b12_send_message_starts_run_and_reports_commit() {
     assert_eq!(thread_status(&next), THREAD_STATUS_STARTING);
     let recorded_run = run_from_changes(&decision.read_model_changes, RUN_ID).expect("run record");
     assert_eq!(recorded_run.status, THREAD_STATUS_STARTING);
+}
+
+fn item_body_text(body: &Value, name: &str) -> &str {
+    match record_field(body, name) {
+        Ok(Value::Text(text)) => text.as_str(),
+        other => panic!("missing text field {name}: {other:?}"),
+    }
 }
 
 #[test]

@@ -18,8 +18,6 @@ pub const THREAD_RENAMED_EVENT: &str = "thread.renamed";
 pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
 /// Thread event type that marks the thread active again.
 pub const THREAD_REACTIVATED_EVENT: &str = "thread.reactivated";
-/// Thread event type of one user message.
-pub const MESSAGE_SENT_EVENT: &str = "message.sent";
 /// Thread event type that creates a run.
 pub const RUN_CREATED_EVENT: &str = "run.created";
 /// Thread event type that changes a run.
@@ -35,12 +33,11 @@ pub const APPROVAL_REQUEST_ENDED_EVENT: &str = "approval_request.ended";
 /// Thread event type that marks one change of an activity item.
 pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
 /// Thread event types that a client knows and keeps in order.
-pub const THREAD_EVENT_TYPES: [&str; 12] = [
+pub const THREAD_EVENT_TYPES: [&str; 11] = [
     THREAD_DELETED_EVENT,
     THREAD_RENAMED_EVENT,
     THREAD_RETIRED_EVENT,
     THREAD_REACTIVATED_EVENT,
-    MESSAGE_SENT_EVENT,
     RUN_CREATED_EVENT,
     RUN_UPDATED_EVENT,
     ATTEMPT_CREATED_EVENT,

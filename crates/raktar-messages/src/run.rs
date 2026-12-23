@@ -107,36 +107,6 @@ impl FromValue for AttemptRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MessageRecord {
-    pub message_id: String,
-    pub thread_id: String,
-    pub role: String,
-    pub text: String,
-}
-
-impl ToValue for MessageRecord {
-    fn to_value(&self) -> Value {
-        let mut fields = Vec::new();
-        push_text(&mut fields, "message_id", &self.message_id);
-        push_text(&mut fields, "thread_id", &self.thread_id);
-        push_text(&mut fields, "role", &self.role);
-        push_text(&mut fields, "text", &self.text);
-        Value::Record(fields)
-    }
-}
-
-impl FromValue for MessageRecord {
-    fn from_value(value: Value) -> Result<Self, ValueError> {
-        Ok(Self {
-            message_id: required(&value, "message_id")?,
-            thread_id: required(&value, "thread_id")?,
-            role: required(&value, "role")?,
-            text: required(&value, "text")?,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingRequestSummary {
     pub request_id: String,
     pub kind: String,

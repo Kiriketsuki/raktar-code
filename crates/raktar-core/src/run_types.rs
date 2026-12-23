@@ -23,9 +23,9 @@ pub const ATTEMPT_STATUS_SUPERSEDED: &str = "superseded";
 pub const ATTEMPT_REASON_INITIAL: &str = "initial";
 pub const ATTEMPT_REASON_STEER_RESTART: &str = "steer_restart";
 pub const MESSAGE_ROLE_USER: &str = "user";
+pub const MESSAGE_MAKER_USER: &str = "user";
 
 pub const THREAD_REACTIVATED_EVENT: &str = "thread.reactivated";
-pub const MESSAGE_SENT_EVENT: &str = "message.sent";
 pub const RUN_CREATED_EVENT: &str = "run.created";
 pub const RUN_UPDATED_EVENT: &str = "run.updated";
 pub const ATTEMPT_CREATED_EVENT: &str = "attempt.created";
@@ -35,8 +35,10 @@ pub const APPROVAL_REQUEST_ENDED_EVENT: &str = "approval_request.ended";
 
 pub const RUN_RECORD_KIND: &str = "run";
 pub const ATTEMPT_RECORD_KIND: &str = "attempt";
-pub const MESSAGE_RECORD_KIND: &str = "message";
+pub const ACTIVITY_ITEM_RECORD_KIND: &str = "activity_item";
 pub const PENDING_REQUEST_MARK_RECORD_KIND: &str = "pending_request_mark";
+pub const ACTIVITY_ITEM_TYPE_MESSAGE: &str = "message";
+pub const ACTIVITY_ITEM_STATUS_COMPLETED: &str = "completed";
 
 pub const START_TURN_ACTION_KIND: &str = "turn.start";
 pub const RELEASE_WORKER_ACTION_KIND: &str = "worker.release";
@@ -44,6 +46,7 @@ pub const RELEASE_WORKER_ACTION_KIND: &str = "worker.release";
 pub const MESSAGE_TEXT_MAX_UTF16: usize = 120_000;
 pub const FIRST_RUN_ORDINAL: u64 = 1;
 pub const FIRST_ATTEMPT_ORDINAL: u64 = 1;
+pub const FIRST_ITEM_ORDINAL: u64 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryChoice {

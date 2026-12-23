@@ -87,16 +87,17 @@ pub use run_inputs::{
     decide_turn_start_failed, decide_turn_started, decide_workspace_ready,
 };
 pub use run_read_models::{
-    read_attempt_record, read_message_record, read_pending_request_mark, read_run_record,
+    read_activity_item_record, read_attempt_record, read_pending_request_mark, read_run_record,
 };
 pub use run_state::{presented_run, retire_blocker, thread_status_from_runs};
 pub use run_types::{
+    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_TYPE_MESSAGE,
     APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT,
     ATTEMPT_REASON_INITIAL, ATTEMPT_REASON_STEER_RESTART, ATTEMPT_RECORD_KIND,
     ATTEMPT_STATUS_CANCELLED, ATTEMPT_STATUS_COMPLETED, ATTEMPT_STATUS_FAILED,
     ATTEMPT_STATUS_INTERRUPTED, ATTEMPT_STATUS_PENDING, ATTEMPT_STATUS_RUNNING,
     ATTEMPT_STATUS_SUPERSEDED, ATTEMPT_UPDATED_EVENT, DeliveryChoice, FIRST_ATTEMPT_ORDINAL,
-    FIRST_RUN_ORDINAL, MESSAGE_RECORD_KIND, MESSAGE_ROLE_USER, MESSAGE_SENT_EVENT,
+    FIRST_ITEM_ORDINAL, FIRST_RUN_ORDINAL, MESSAGE_MAKER_USER, MESSAGE_ROLE_USER,
     MESSAGE_TEXT_MAX_UTF16, PENDING_REQUEST_MARK_RECORD_KIND, RELEASE_WORKER_ACTION_KIND,
     RUN_CREATED_EVENT, RUN_RECORD_KIND, RUN_UPDATED_EVENT, RetireBlocker, RunDecision, RunError,
     RunReply, START_TURN_ACTION_KIND, THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED,
@@ -119,12 +120,12 @@ pub use thread::{
     PERMISSION_MODE_UNRESTRICTED, PERMISSION_MODES, RenameThread, RetireThread,
     THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, THREAD_ID_NAMESPACE,
     THREAD_MODEL_MAX_CHARS, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
-    THREAD_STATUS_IDLE, THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS, ThreadError,
-    WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES, read_thread_record, thread_stream,
+    THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS, ThreadError, WORK_STYLE_NORMAL,
+    WORK_STYLE_PLAN_ONLY, WORK_STYLES, read_thread_record, thread_stream,
 };
 
 use raktar_messages::{
-    ActionRequest, AttemptRecord, Event, LocalAgentSettings, MessageError, MessageRecord,
+    ActionRequest, ActivityItemRecord, AttemptRecord, Event, LocalAgentSettings, MessageError,
     ProviderRecord, ReadModelChange, RunRecord, from_text,
 };
 
@@ -204,7 +205,7 @@ pub struct DecisionState {
     thread_stream_positions: BTreeMap<String, u64>,
     runs: BTreeMap<String, RunRecord>,
     attempts: BTreeMap<String, AttemptRecord>,
-    messages: BTreeMap<String, MessageRecord>,
+    activity_items: BTreeMap<String, ActivityItemRecord>,
     pending_approval_requests: BTreeMap<String, Vec<run_state::PendingApprovalRequest>>,
     settings_file_rejected: bool,
 }
@@ -443,7 +444,7 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
         | THREAD_RETIRED_EVENT
         | THREAD_DELETED_EVENT
         | THREAD_REACTIVATED_EVENT => thread::apply_thread_event(state, event),
-        MESSAGE_SENT_EVENT
+        crate::thread::ACTIVITY_ITEM_CHANGED_EVENT
         | RUN_CREATED_EVENT
         | RUN_UPDATED_EVENT
         | ATTEMPT_CREATED_EVENT

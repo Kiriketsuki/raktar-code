@@ -1,7 +1,6 @@
 use raktar_messages::{
     ApprovalRequestEnd, ApprovalRequestOutcome, AttemptRecord, ErrorKind, FromValue, MessageError,
-    MessageRecord, PendingRequestSummary, RunRecord, ToValue, VALUE_VERSION, Value, from_text,
-    to_text, write,
+    PendingRequestSummary, RunRecord, ToValue, VALUE_VERSION, Value, from_text, to_text, write,
 };
 
 const TIME_1: &str = "2026-12-21T16:00:00Z";
@@ -73,17 +72,6 @@ fn attempt_record_round_trips_each_optional_time_case() {
     assert_round_trip(&sample_attempt(false, false));
     assert_round_trip(&sample_attempt(true, false));
     assert_round_trip(&sample_attempt(true, true));
-}
-
-#[test]
-fn message_record_round_trips_user_text_with_breaks() {
-    let message = MessageRecord {
-        message_id: "message-1".to_string(),
-        thread_id: "thread-1".to_string(),
-        role: "user".to_string(),
-        text: "first line\nsecond line\t\u{1F600}".to_string(),
-    };
-    assert_round_trip(&message);
 }
 
 #[test]

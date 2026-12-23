@@ -1,13 +1,20 @@
 use super::*;
 use raktar_core::{
-    ATTEMPT_CREATED_EVENT, ATTEMPT_STATUS_PENDING, MESSAGE_SENT_EVENT, RUN_CREATED_EVENT,
-    START_TURN_ACTION_KIND, THREAD_CREATED_EVENT, THREAD_STATUS_PREPARING, THREAD_STATUS_STARTING,
-    read_attempt_record,
+    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_TYPE_MESSAGE,
+    ATTEMPT_CREATED_EVENT, ATTEMPT_STATUS_PENDING, RUN_CREATED_EVENT, START_TURN_ACTION_KIND,
+    THREAD_CREATED_EVENT, THREAD_STATUS_PREPARING, THREAD_STATUS_STARTING, read_attempt_record,
 };
 use raktar_messages::{Value, record_field};
 
 fn action_body_field<'a>(action: &'a raktar_messages::ActionRequest, name: &str) -> &'a str {
     match record_field(&action.request_body, name) {
+        Ok(Value::Text(text)) => text.as_str(),
+        other => panic!("missing text field {name}: {other:?}"),
+    }
+}
+
+fn item_body_field<'a>(item: &'a raktar_messages::ActivityItemRecord, name: &str) -> &'a str {
+    match record_field(&item.body, name) {
         Ok(Value::Text(text)) => text.as_str(),
         other => panic!("missing text field {name}: {other:?}"),
     }
@@ -46,7 +53,7 @@ fn a2_b4_create_thread_with_first_message_commits_preparing_state() {
         event_types,
         vec![
             THREAD_CREATED_EVENT,
-            MESSAGE_SENT_EVENT,
+            ACTIVITY_ITEM_CHANGED_EVENT,
             RUN_CREATED_EVENT,
             ATTEMPT_CREATED_EVENT,
         ]
@@ -69,10 +76,16 @@ fn a2_b4_create_thread_with_first_message_commits_preparing_state() {
         next.run(RUN_ID).expect("run").status,
         THREAD_STATUS_PREPARING
     );
-    assert_eq!(
-        next.message(MESSAGE_ID).expect("message").text,
-        "Hello world"
-    );
+    let item = next.activity_item(MESSAGE_ID).expect("message item");
+    assert_eq!(item.item_id, MESSAGE_ID);
+    assert_eq!(item.thread_id, THREAD_ID);
+    assert_eq!(item.run_id.as_deref(), Some(RUN_ID));
+    assert_eq!(item.item_type, ACTIVITY_ITEM_TYPE_MESSAGE);
+    assert_eq!(item.status, ACTIVITY_ITEM_STATUS_COMPLETED);
+    assert_eq!(item_body_field(item, "role"), "user");
+    assert_eq!(item_body_field(item, "maker"), "user");
+    assert_eq!(item_body_field(item, "text"), "Hello world");
+    assert_eq!(item_body_field(item, "created_at"), TIME);
     assert!(decision.queued_actions.is_empty());
 }
 

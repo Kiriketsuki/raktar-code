@@ -3,8 +3,8 @@ use raktar_core::{
     ACTIVITY_ITEM_CHANGED_EVENT, ATTEMPT_STATUS_CANCELLED, EditQueuedMessage, FIRST_ITEM_NUMBER,
     FIRST_RUN_ORDINAL, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_UNRESTRICTED, RUN_ORDINAL_STRIDE,
     RemoveQueuedMessage, START_TURN_ACTION_KIND, THREAD_RENAMED_EVENT, THREAD_STATUS_CANCELLED,
-    THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING, decide_edit_queued_message,
-    decide_remove_queued_message,
+    THREAD_STATUS_COMPLETED, THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING,
+    decide_edit_queued_message, decide_remove_queued_message,
 };
 use raktar_messages::{
     ActivityItemChanged, ActivityItemRecord, FromValue, ToValue, Value, record_field,
@@ -193,6 +193,30 @@ fn b117_b119_a_queued_message_makes_no_item_until_its_run_starts() {
     let item = state.activity_item("message-run-2").expect("started item");
     assert_eq!(item.ordinal, item_ordinal(2, FIRST_ITEM_NUMBER));
     assert_eq!(body_text(item, "text"), "Text for run-2");
+}
+
+#[test]
+fn b117_b2_b6_queued_run_keeps_its_ordinal_when_no_newer_run_started() {
+    let state = idle_thread_state();
+    let (state, _) = send_message_state(state, "cmd-send-1", RUN_ID, DeliveryChoice::Automatic);
+    let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
+    let (state, _) = send_message_state(state, "cmd-send-3", "run-3", DeliveryChoice::Queue);
+    let state = complete_run(state, "run-1", RUN_ID);
+    assert_eq!(
+        state.run(RUN_ID).expect("run 1").status,
+        THREAD_STATUS_COMPLETED
+    );
+    assert_eq!(
+        state.run("run-2").expect("run 2").status,
+        THREAD_STATUS_STARTING
+    );
+    assert_eq!(state.run("run-2").expect("run 2").ordinal, 2);
+    assert_eq!(
+        state.run("run-3").expect("run 3").status,
+        THREAD_STATUS_QUEUED
+    );
+    assert_eq!(state.run("run-3").expect("run 3").ordinal, 3);
+    assert_eq!(thread_status(&state), THREAD_STATUS_QUEUED);
 }
 
 #[test]

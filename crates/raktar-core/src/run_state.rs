@@ -375,7 +375,7 @@ pub(crate) fn advance_queue(
         .queued_message
         .clone()
         .ok_or(CoreError::Run(RunError::MessageNotFound))?;
-    let run_ordinal = next_run_ordinal(&builder.state, thread_id, Some(&run.run_id))?;
+    let run_ordinal = queued_start_ordinal(&builder.state, thread_id, &run)?;
     run.ordinal = run_ordinal;
     emit_queued_message_item(
         builder,
@@ -402,6 +402,30 @@ pub(crate) fn advance_queue(
     )?;
     builder.queued_actions.push(action);
     Ok(Some(run.run_id))
+}
+
+fn queued_start_ordinal(
+    state: &DecisionState,
+    thread_id: &str,
+    run: &RunRecord,
+) -> Result<u64, CoreError> {
+    let newer_run_started = state
+        .thread_runs(thread_id)
+        .into_iter()
+        .any(|other| other.ordinal > run.ordinal && left_queue_by_start(other));
+    if newer_run_started {
+        next_run_ordinal(state, thread_id, Some(&run.run_id))
+    } else {
+        Ok(run.ordinal)
+    }
+}
+
+fn left_queue_by_start(run: &RunRecord) -> bool {
+    match run.status.as_str() {
+        THREAD_STATUS_QUEUED => false,
+        THREAD_STATUS_CANCELLED => run.started_at.is_some(),
+        _ => true,
+    }
 }
 
 fn emit_queued_message_item(

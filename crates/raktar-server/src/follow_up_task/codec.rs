@@ -1,4 +1,6 @@
-use raktar_core::{ActionQueue, QueueKinds, QueuedAction, startup_recovery};
+use raktar_core::{
+    ActionQueue, QueueKinds, QueuedAction, START_TURN_ACTION_KIND, startup_recovery,
+};
 use raktar_messages::{MessageError, VALUE_VERSION, read, write};
 use raktar_store::{ActionRecord, ActionStatus as StoreActionStatus, Store};
 
@@ -6,11 +8,16 @@ use crate::store_task::StoreTaskError;
 
 use super::error::FollowUpTaskError;
 
+pub(crate) struct PreparedQueue {
+    pub(crate) queue: ActionQueue,
+    pub(crate) begun_starts: Vec<QueuedAction>,
+}
+
 pub(crate) fn prepare_queue(
     store: &mut Store,
     kinds: &QueueKinds,
     now_ms: i64,
-) -> Result<ActionQueue, FollowUpTaskError> {
+) -> Result<PreparedQueue, FollowUpTaskError> {
     let rows = store
         .actions()
         .map_err(|error| FollowUpTaskError::Store(StoreTaskError::Store(error)))?;
@@ -22,7 +29,22 @@ pub(crate) fn prepare_queue(
     for action in queue.actions() {
         save_if_changed(store, &rows, action)?;
     }
-    Ok(queue)
+    let begun_starts = queue
+        .actions()
+        .iter()
+        .filter(|action| {
+            action.kind == START_TURN_ACTION_KIND
+                && action.status == raktar_messages::ActionStatus::Cancelled
+                && rows.iter().any(|row| {
+                    row.action_id == action.action_id && row.status == StoreActionStatus::Running
+                })
+        })
+        .cloned()
+        .collect();
+    Ok(PreparedQueue {
+        queue,
+        begun_starts,
+    })
 }
 
 fn save_if_changed(
@@ -42,7 +64,7 @@ fn save_if_changed(
     Ok(())
 }
 
-pub(super) fn decode_action(row: &ActionRecord) -> Result<QueuedAction, FollowUpTaskError> {
+pub(crate) fn decode_action(row: &ActionRecord) -> Result<QueuedAction, FollowUpTaskError> {
     let decoded = read(&row.request_body)
         .map_err(|error| FollowUpTaskError::Message(MessageError::Read(error)))?;
     if decoded.value_version != VALUE_VERSION {

@@ -112,12 +112,15 @@ cargo test --workspace --no-fail-fast
 The `rust-linux` job runs these checks in order:
 
 ```sh
-cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
-cargo test --workspace --exclude raktar-app --no-fail-fast
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p raktar-server --bin raktar-server -- -D warnings
+cargo test --workspace --no-fail-fast
 ```
 
-`raktar-app` stays out of `rust-linux`. See issue #189 for the follow-up.
-The `rust-linux` job covers the `cfg(unix)` code and tests.
+The `ubuntu-latest` image has the system libraries that GPUI needs.
+The job installs no extra package.
+The `rust-linux` job runs the checks and tests of `raktar-app`.
+The job covers the `cfg(unix)` code and tests.
 The test step runs after a failed format check or lint.
 It skips a cancelled run or a failed setup.
 
@@ -126,11 +129,13 @@ It has the same 45 minute limit and pinned actions as the `Rust` workflow.
 Its `rust-macos` job runs these checks in order on a `macos-latest` runner:
 
 ```sh
-cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
-cargo test --workspace --exclude raktar-app --no-fail-fast
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --no-fail-fast
 ```
 
-`raktar-app` stays out of `rust-macos`. See issue #189 for the follow-up.
+The `macos-latest` image has the system libraries that GPUI needs.
+The job installs no extra package.
+The `rust-macos` job runs the checks and tests of `raktar-app`.
 A pull request with `cfg(unix)` changes gets a manual run on its branch when a runner is free.
 
 The `Swatinem/rust-cache` action caches the cargo registry and the `target` directory.

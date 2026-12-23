@@ -7,6 +7,7 @@ use super::undo::{EditKind, MergeMode, TYPING_PAUSE_MS, UndoEntry};
 struct ReplaceRecord {
     start: Position,
     end: Position,
+    end_after: Position,
     cursor: Position,
     removed: String,
     inserted: String,
@@ -60,7 +61,7 @@ impl TextModel {
     }
 
     pub(crate) fn apply_replace(
-        mut self,
+        self,
         start: Position,
         end: Position,
         text: &str,
@@ -69,11 +70,39 @@ impl TextModel {
         record: bool,
     ) -> Self {
         let (start, end) = ordered_span(self.snap_position(start), self.snap_position(end));
+        self.apply_replace_ordered(start, end, text, kind, now_ms, record)
+    }
+
+    pub(crate) fn apply_replace_exact(
+        self,
+        start: Position,
+        end: Position,
+        text: &str,
+        kind: EditKind,
+        now_ms: u64,
+        record: bool,
+    ) -> Self {
+        if !self.is_char_position(start) || !self.is_char_position(end) {
+            return self;
+        }
+        let (start, end) = ordered_span(start, end);
+        self.apply_replace_ordered(start, end, text, kind, now_ms, record)
+    }
+
+    fn apply_replace_ordered(
+        mut self,
+        start: Position,
+        end: Position,
+        text: &str,
+        kind: EditKind,
+        now_ms: u64,
+        record: bool,
+    ) -> Self {
         let inserted = normalize_inserted(text, self.config.multiline);
         let cursor_before = self.cursor;
         let anchor_before = self.anchor;
         let removed = if record {
-            self.text_between(start, end)
+            self.text_between_exact(start, end)
         } else {
             String::new()
         };
@@ -82,10 +111,12 @@ impl TextModel {
         let new_texts = self.replacement_texts(start, end, &inserted);
         let new_len = self.install_lines(start.line, old_len, new_texts);
         let cursor = self.finish_replace(start, old_len, new_len, &inserted);
+        let end_after = TextModel::end_after_text(start, &inserted);
         if record {
             let record = ReplaceRecord {
                 start,
                 end,
+                end_after,
                 cursor,
                 removed,
                 inserted,
@@ -197,7 +228,7 @@ impl TextModel {
         let entry = UndoEntry {
             start: record.start,
             end_old: record.end,
-            end_after: record.cursor,
+            end_after: record.end_after,
             removed: record.removed,
             inserted: record.inserted.clone(),
             cursor_before: record.cursor_before,
@@ -444,7 +475,7 @@ impl TextModel {
         let Some(entry) = model.undo.pop_undo() else {
             return model;
         };
-        model = model.apply_replace(
+        model = model.apply_replace_exact(
             entry.start,
             entry.end_after,
             &entry.removed,
@@ -471,7 +502,7 @@ impl TextModel {
         let Some(entry) = model.undo.pop_redo() else {
             return model;
         };
-        model = model.apply_replace(
+        model = model.apply_replace_exact(
             entry.start,
             entry.end_old,
             &entry.inserted,

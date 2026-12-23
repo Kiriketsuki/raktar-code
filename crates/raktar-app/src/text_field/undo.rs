@@ -1,7 +1,7 @@
 use super::text::Position;
 
 pub const UNDO_LIMIT_ENTRIES: usize = 100;
-pub const UNDO_LIMIT_BYTES: usize = 65_536;
+pub const UNDO_LIMIT_BYTES: usize = 4 * 1024 * 1024;
 pub const TYPING_PAUSE_MS: u64 = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,8 +115,8 @@ impl UndoHistory {
     }
 
     fn trim(&mut self) {
-        while self.undo.len() > UNDO_LIMIT_ENTRIES
-            || (self.undo_bytes > UNDO_LIMIT_BYTES && !self.undo.is_empty())
+        while self.undo.len() > 1
+            && (self.undo.len() > UNDO_LIMIT_ENTRIES || self.undo_bytes > UNDO_LIMIT_BYTES)
         {
             let removed = self.undo.remove(0);
             self.undo_bytes = self.undo_bytes.saturating_sub(removed.cost());

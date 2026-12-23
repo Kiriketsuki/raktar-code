@@ -239,6 +239,22 @@ impl TextModel {
         Position::new(line, byte)
     }
 
+    pub(crate) fn is_char_position(&self, position: Position) -> bool {
+        let Some(line) = self.lines.get(position.line) else {
+            return false;
+        };
+        position.byte <= line.text.len() && line.text.is_char_boundary(position.byte)
+    }
+
+    pub(crate) fn end_after_text(start: Position, inserted: &str) -> Position {
+        let newlines = inserted.matches('\n').count();
+        if newlines == 0 {
+            return Position::new(start.line, start.byte.saturating_add(inserted.len()));
+        }
+        let tail = inserted.rsplit('\n').next().map(str::len).unwrap_or(0);
+        Position::new(start.line.saturating_add(newlines), tail)
+    }
+
     pub(crate) fn doc_start(&self) -> Position {
         Position::new(0, 0)
     }
@@ -251,6 +267,10 @@ impl TextModel {
     pub(crate) fn text_between(&self, start: Position, end: Position) -> String {
         let start = self.snap_position(start);
         let end = self.snap_position(end);
+        self.text_between_exact(start, end)
+    }
+
+    pub(crate) fn text_between_exact(&self, start: Position, end: Position) -> String {
         let (start, end) = if start <= end {
             (start, end)
         } else {

@@ -1,5 +1,5 @@
 use super::model::{Composition, TextModel};
-use super::text::Position;
+use super::text::{Position, normalize_inserted};
 use super::undo::{EditKind, MergeMode, UndoEntry};
 
 struct ComposeStart {
@@ -9,6 +9,16 @@ struct ComposeStart {
     original_text: String,
     original_cursor: Position,
     original_anchor: Option<Position>,
+}
+
+fn commit_end(composition: &Composition, text: Option<&str>, multiline: bool) -> Position {
+    match text {
+        Some(text) => {
+            let inserted = normalize_inserted(text, multiline);
+            TextModel::end_after_text(composition.range.0, &inserted)
+        }
+        None => composition.range.1,
+    }
 }
 
 impl TextModel {
@@ -63,8 +73,9 @@ impl TextModel {
         let mut model = self;
         let span = model.compose_start_span(existing.as_ref(), range);
         let (start, end) = (span.start, span.end);
-        model = model.apply_replace(start, end, text, EditKind::Composition, now_ms, false);
-        let composed_end = model.cursor;
+        model = model.apply_replace_exact(start, end, text, EditKind::Composition, now_ms, false);
+        let inserted = normalize_inserted(text, model.config.multiline);
+        let composed_end = TextModel::end_after_text(start, &inserted);
         let cursor = model.position_after_utf16_text(start, text, cursor_utf16_in_text);
         let cursor = model.snap_position(cursor);
         model.cursor = cursor;
@@ -94,7 +105,7 @@ impl TextModel {
         let mut model = self;
         model.composition = None;
         if let Some(text) = text {
-            model = model.apply_replace(
+            model = model.apply_replace_exact(
                 composition.range.0,
                 composition.range.1,
                 text,
@@ -104,13 +115,9 @@ impl TextModel {
             );
             model.composition = None;
         }
-        let final_end = if text.is_some() {
-            model.cursor
-        } else {
-            composition.range.1
-        };
+        let final_end = commit_end(&composition, text, model.config.multiline);
         let final_start = composition.original.0;
-        let inserted = model.text_between(final_start, final_end);
+        let inserted = model.text_between_exact(final_start, final_end);
         let changed = inserted != composition.original_text || final_end != composition.original.1;
         if changed {
             let entry = UndoEntry {
@@ -139,7 +146,7 @@ impl TextModel {
         };
         let mut model = self;
         model.composition = None;
-        model = model.apply_replace(
+        model = model.apply_replace_exact(
             composition.range.0,
             composition.range.1,
             &composition.original_text,

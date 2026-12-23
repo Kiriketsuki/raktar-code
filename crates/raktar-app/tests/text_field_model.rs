@@ -39,6 +39,19 @@ impl Lcg {
     }
 }
 
+fn random_edit(model: TextModel, action: u64, text: &str, now: u64) -> TextModel {
+    match action {
+        0 => model.type_text(text, now),
+        1 => model.paste(text, now),
+        2 => model.insert_line_break(now),
+        3 => model.delete_backward(now),
+        4 => model.delete_forward(now),
+        5 => model.delete_word_backward(now),
+        6 => model.compose_text(text, now).commit_composition(None, now),
+        _ => model.compose_text(text, now).cancel_composition(),
+    }
+}
+
 #[test]
 fn r1_1_random_edits_keep_cursor_and_selection_on_grapheme_boundaries() {
     let mut random = Lcg(0x4200_2026);
@@ -78,6 +91,109 @@ fn r1_1_random_edits_keep_cursor_and_selection_on_grapheme_boundaries() {
         }
         assert_valid(&model);
     }
+}
+
+#[test]
+fn r1_1_random_undo_and_redo_match_each_step_text() {
+    let mut random = Lcg(0x4200_2027);
+    let pieces = [
+        "a",
+        "e\u{301}",
+        "\u{1F1FA}",
+        "\u{1F1F8}",
+        "\u{1F44D}",
+        "\u{1F3FD}",
+        "\u{1F469}",
+        "\u{200D}",
+        "\u{1F4BB}",
+        "日",
+        " ",
+        "\n",
+    ];
+    let mut model = TextModel::new(TextConfig::multi_line());
+    let mut history = vec![model.value()];
+    for step in 0..60u64 {
+        let now = step * (TYPING_PAUSE_MS + 1);
+        let text = pieces[(random.step() as usize) % pieces.len()];
+        let before = model.value();
+        model = random_edit(model, random.step() % 8, text, now);
+        assert_valid(&model);
+        let after = model.value();
+        if after != before {
+            assert_eq!(model.undo_depth(), history.len());
+            history.push(after);
+        }
+    }
+    let mut undone = model;
+    for expected in history.iter().rev().skip(1) {
+        undone = undone.undo(1_000_000);
+        assert_eq!(undone.value(), *expected);
+        assert_valid(&undone);
+    }
+    assert_eq!(undone.value(), "");
+    let mut redone = undone;
+    for expected in history.iter().skip(1) {
+        redone = redone.redo(1_000_000);
+        assert_eq!(redone.value(), *expected);
+        assert_valid(&redone);
+    }
+}
+
+#[test]
+fn r1_1_undo_and_redo_restore_joined_graphemes() {
+    let combining = TextModel::new(TextConfig::single_line())
+        .set_value("e", 0)
+        .type_text("\u{301}", 1);
+    assert_eq!(combining.clone().undo(2).value(), "e");
+    assert_eq!(combining.clone().undo(2).redo(3).value(), "e\u{301}");
+    let flag = TextModel::new(TextConfig::single_line())
+        .set_value("\u{1F1FA}", 0)
+        .type_text("\u{1F1F8}", 1);
+    assert_eq!(flag.value(), "\u{1F1FA}\u{1F1F8}");
+    assert_eq!(flag.clone().undo(2).value(), "\u{1F1FA}");
+    assert_eq!(flag.clone().undo(2).redo(3).value(), "\u{1F1FA}\u{1F1F8}");
+    let tone = TextModel::new(TextConfig::single_line())
+        .set_value("\u{1F44D}", 0)
+        .type_text("\u{1F3FD}", 1);
+    assert_eq!(tone.clone().undo(2).value(), "\u{1F44D}");
+    assert_eq!(tone.clone().undo(2).redo(3).value(), "\u{1F44D}\u{1F3FD}");
+    let joiner = TextModel::new(TextConfig::single_line())
+        .set_value("\u{1F469}", 0)
+        .type_text("\u{200D}", 1);
+    let joiner = joiner.type_text("\u{1F4BB}", 2_002);
+    let once = joiner.clone().undo(3_000);
+    assert_eq!(once.value(), "\u{1F469}\u{200D}");
+    let twice = once.clone().undo(3_001);
+    assert_eq!(twice.value(), "\u{1F469}");
+    assert_eq!(
+        twice.redo(3_002).redo(3_003).value(),
+        "\u{1F469}\u{200D}\u{1F4BB}"
+    );
+}
+
+#[test]
+fn r1_1_composition_keeps_prefix_and_restores_without_snap() {
+    let base = TextModel::new(TextConfig::single_line()).set_value("e", 0);
+    let cancelled = base
+        .clone()
+        .compose_text("\u{301}", 1)
+        .compose_text("\u{302}", 2)
+        .cancel_composition();
+    assert_eq!(cancelled.value(), "e");
+    let changed = base
+        .clone()
+        .compose_text("\u{301}", 1)
+        .compose_text("\u{302}", 2);
+    assert_eq!(changed.value(), "e\u{302}");
+    let committed = changed.commit_composition(None, 3);
+    assert_eq!(committed.value(), "e\u{302}");
+    assert_eq!(committed.undo(4).value(), "e");
+    let replaced = base
+        .clone()
+        .compose_text("\u{301}", 1)
+        .commit_composition(Some("\u{302}"), 2);
+    assert_eq!(replaced.value(), "e\u{302}");
+    assert_eq!(replaced.undo(3).value(), "e");
 }
 
 #[test]
@@ -319,12 +435,31 @@ fn r1_5_undo_history_limits_entries_and_bytes() {
     for step in 0..(UNDO_LIMIT_ENTRIES + 20) {
         model = model.paste("x", step as u64 + 1);
     }
-    assert!(model.undo_depth() <= UNDO_LIMIT_ENTRIES);
+    assert_eq!(model.undo_depth(), UNDO_LIMIT_ENTRIES);
     assert!(model.undo_bytes() <= UNDO_LIMIT_BYTES);
+}
+
+#[test]
+fn r1_5_large_undo_entry_keeps_newest_and_earlier_steps() {
+    let text = "word ".repeat(14_000);
+    assert!(text.len() >= 70_000);
+    let model = TextModel::new(TextConfig::single_line())
+        .type_text("old", 0)
+        .select_all()
+        .paste(&text, 1)
+        .select_all()
+        .delete_backward(2);
+    assert_eq!(model.value(), "");
+    let undo_once = model.clone().undo(3);
+    assert_eq!(undo_once.value(), text);
+    let undo_twice = undo_once.undo(4);
+    assert_eq!(undo_twice.value(), "old");
+    assert!(UNDO_LIMIT_BYTES >= 4 * 120_000);
     let giant = "y".repeat(UNDO_LIMIT_BYTES + 100);
     let model = TextModel::new(TextConfig::single_line()).paste(&giant, 1);
-    assert!(model.undo_bytes() <= UNDO_LIMIT_BYTES);
-    assert!(model.undo_depth() <= UNDO_LIMIT_ENTRIES);
+    assert_eq!(model.undo_depth(), 1);
+    assert!(model.undo_bytes() > UNDO_LIMIT_BYTES);
+    assert_eq!(model.undo(2).value(), "");
 }
 
 #[test]

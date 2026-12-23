@@ -36,7 +36,6 @@ use crate::theme::{
     MAIN_CONTENT_PADDING, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, TRAFFIC_LIGHT_INSET_X,
     TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
-use crate::top_bar::render_top_bar_content;
 use crate::window_placement::{
     Placement, PlacementTracker, Rect, default_placement, restore_placement,
 };
@@ -363,6 +362,8 @@ impl MainWindow {
         }
         self.applied_title = None;
         self.apply_window_title(window);
+        // Window shortcuts dispatch from the focused node, so start at the root.
+        window.focus(&self.root_focus, cx);
     }
 
     fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {

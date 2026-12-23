@@ -255,7 +255,7 @@ fn write_task(store: &SharedStore, task: WriteTask) -> DueWrites {
         drafts: task.drafts.is_some(),
         thread_texts: task.thread_texts.is_some(),
     };
-    let Ok(mut guard) = store.lock() else {
+    let Ok(guard) = store.lock() else {
         return failed;
     };
     if let Some(sidebar) = task.sidebar.as_ref()

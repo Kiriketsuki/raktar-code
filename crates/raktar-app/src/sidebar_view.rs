@@ -1,7 +1,7 @@
 //! GPUI views for the sidebar frame, overlay and control of spec 08 B21 to B25, B51 to B53.
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
+    App, AppContext, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, actions, div, px, rgb, rgba,
 };
@@ -66,7 +66,7 @@ pub fn render_sidebar_control(
     platform: Platform,
     focus: &FocusHandle,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Div {
+) -> impl IntoElement {
     let label = sidebar_control_label(view);
     let tooltip = sidebar_control_tooltip(view, platform);
     let tooltip_for_view = tooltip.clone();
@@ -97,7 +97,7 @@ pub fn render_sidebar_control(
     control
 }
 
-pub fn render_sidebar_panel(theme: &Theme) -> Div {
+pub fn render_sidebar_panel(theme: &Theme) -> impl IntoElement {
     div()
         .id(SIDEBAR_PANEL_ID)
         .debug_selector(|| SIDEBAR_PANEL_ID.to_string())
@@ -111,7 +111,7 @@ pub fn render_sidebar_overlay(
     theme: &Theme,
     focus: &FocusHandle,
     close_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> Div {
+) -> impl IntoElement {
     div()
         .id("sidebar-overlay")
         .occlude()
@@ -146,7 +146,7 @@ pub fn render_sidebar_overlay(
         )
 }
 
-fn sidebar_body(theme: &Theme) -> Div {
+fn sidebar_body(theme: &Theme) -> impl IntoElement {
     div()
         .id("sidebar-body")
         .role(Role::Complementary)
@@ -162,7 +162,7 @@ fn sidebar_body(theme: &Theme) -> Div {
         .child(footer_placeholder(theme))
 }
 
-fn header_placeholder(theme: &Theme) -> Div {
+fn header_placeholder(theme: &Theme) -> impl IntoElement {
     div()
         .id("sidebar-header-part")
         .debug_selector(|| SIDEBAR_HEADER_ID.to_string())
@@ -174,7 +174,7 @@ fn header_placeholder(theme: &Theme) -> Div {
         .child(texts::SIDEBAR_HEADER_PLACEHOLDER)
 }
 
-fn list_placeholder(theme: &Theme) -> Div {
+fn list_placeholder(theme: &Theme) -> impl IntoElement {
     div()
         .id(SIDEBAR_LIST_ID)
         .debug_selector(|| SIDEBAR_LIST_ID.to_string())
@@ -190,7 +190,7 @@ fn list_placeholder(theme: &Theme) -> Div {
         .child(texts::SIDEBAR_LIST_PLACEHOLDER)
 }
 
-fn footer_placeholder(theme: &Theme) -> Div {
+fn footer_placeholder(theme: &Theme) -> impl IntoElement {
     div()
         .id("sidebar-footer-part")
         .debug_selector(|| SIDEBAR_FOOTER_ID.to_string())

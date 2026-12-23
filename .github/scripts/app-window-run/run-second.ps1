@@ -65,7 +65,7 @@ function Test-SecondPlacement {
     $fileMatches = ($placement.X -eq $Expected.X) -and ($placement.Y -eq $Expected.Y) -and ($placement.Width -eq $Expected.Width) -and ($placement.Height -eq $Expected.Height) -and ($placement.Maximized -eq [bool]$Expected.Maximized)
     Add-SummaryLine "- Placement file after close holds the same position and size as before the start: $fileMatches."
     if (-not $fileMatches) {
-        Add-Failure "$Heading: the placement file does not hold the same position and size as before the start."
+        Add-Failure "${Heading}: the placement file does not hold the same position and size as before the start."
     }
 }
 

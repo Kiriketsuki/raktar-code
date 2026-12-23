@@ -1,8 +1,8 @@
 //! Main window wiring for the sidebar frame, overlay, focus and shortcut.
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FocusHandle, KeyBinding, KeyDownEvent, MouseDownEvent,
-    Window, div, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, IntoElement, KeyBinding,
+    KeyDownEvent, MouseDownEvent, ParentElement, Styled, Window, div, px,
 };
 
 use crate::main_window::{AppRuntime, MainWindow, duration_ms, runtime_now};
@@ -18,11 +18,20 @@ use crate::top_bar::{TopBarFocus, render_top_bar, render_top_bar_content};
 const OVERLAY_PART_ID: &str = "sidebar-overlay";
 
 pub(crate) fn bind_sidebar_shortcut(cx: &mut App) -> Result<(), String> {
+    let already_bound = cx
+        .key_bindings()
+        .borrow()
+        .bindings_for_action(&ToggleSidebar)
+        .next()
+        .is_some();
+    if already_bound {
+        return Ok(());
+    }
     let chord = effective_sidebar_toggle_chord();
     let text = chord_keybinding_text(&chord, Platform::current());
     let binding = match KeyBinding::load(&text, Box::new(ToggleSidebar), None, false, None, cx) {
         Ok(binding) => binding,
-        Err(error) => return Err(format!("{error}")),
+        Err(error) => return Err(error.to_string()),
     };
     cx.bind_keys([binding]);
     Ok(())
@@ -96,12 +105,7 @@ impl MainWindow {
         }
     }
 
-    pub(crate) fn on_overlay_outside_press(
-        &mut self,
-        _event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn on_overlay_outside_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay_for_navigation(window, cx);
     }
 
@@ -123,14 +127,15 @@ impl MainWindow {
 
     pub(crate) fn render_top_bar_with_control(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let view = self.frame.view();
-        let leading = if view.control == ControlPlace::TopBarLeft {
+        let leading: AnyElement = if view.control == ControlPlace::TopBarLeft {
             let platform = Platform::current();
             let click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
                 this.toggle_sidebar(window, cx);
             });
             render_sidebar_control(theme, &view, platform, &self.sidebar_toggle_focus, click)
+                .into_any_element()
         } else {
-            div()
+            div().into_any_element()
         };
         let focus = TopBarFocus {
             minimize: &self.minimize_focus,

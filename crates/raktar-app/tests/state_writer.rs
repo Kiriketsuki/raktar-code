@@ -193,9 +193,9 @@ fn spec14_e12_failed_write_retries_after_the_delay_and_reaches_disk() {
         runner.poll(600);
         runner.has_pending_writes()
     }));
-    assert!(!good.load_state().sidebar.is_sidebar_open());
+    assert_eq!(good.load_state().sidebar.sidebar_open, None);
     runner.poll(600 + 500 - 1);
-    assert!(!good.load_state().sidebar.is_sidebar_open());
+    assert_eq!(good.load_state().sidebar.sidebar_open, None);
     fail.store(false, Ordering::SeqCst);
     runner.poll(600 + 500);
     assert!(wait_for(|| {

@@ -122,10 +122,7 @@ impl SidebarFrame {
 
     pub fn set_has_sidebar(self, has_sidebar: bool) -> Self {
         if has_sidebar {
-            Self {
-                has_sidebar: true,
-                ..self
-            }
+            self
         } else {
             Self {
                 has_sidebar: false,

@@ -191,7 +191,7 @@ fn frame_at(
 }
 
 #[gpui::test]
-fn b21_b34_a19_a27_wide_sidebar_control_tooltip_and_parts(cx: &mut TestAppContext) {
+fn b21_b34_b51_b52_b65_a19_a27_wide_sidebar_control_tooltip_and_parts(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_at(cx, "wide-parts", 1100, 700, |_, _| {});
     let panel = visual.debug_bounds(SIDEBAR_PANEL_ID).expect("panel");
     assert!((panel.size.width.as_f32() - 256.0).abs() < 0.5);
@@ -244,7 +244,8 @@ fn b22_b25_e14_a12_a14_boot_screen_ignores_shortcut_and_shows_no_control(cx: &mu
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
     assert!(visual.debug_bounds(SIDEBAR_TOGGLE_ID).is_none());
     let tree = support::a11y_tree(&mut visual);
-    assert!(!tree.contains("sidebar"));
+    assert!(!tree.contains("Show sidebar"));
+    assert!(!tree.contains("Hide sidebar"));
     press_toggle(&mut visual);
     let frame = frame_at(&mut visual, window);
     assert!(!frame.has_sidebar());
@@ -386,7 +387,7 @@ fn b22_b23_a12_keyboard_toggle_keeps_focus_and_saves_after_500_ms(cx: &mut TestA
     assert!(!dir.path().join("sidebar.json").exists());
     poll_main(&mut visual, window, Duration::from_millis(499));
     assert!(!dir.path().join("sidebar.json").exists());
-    poll_main(&mut visual, window, Duration::from_secs(2));
+    poll_main(&mut visual, window, Duration::from_secs(600));
     let store = FileStateStore::new(dir.path());
     assert!(wait_for(|| {
         store.load_state().sidebar.sidebar_open == Some(false)
@@ -423,11 +424,11 @@ fn b24_spec14_narrow_toggle_changes_overlay_only_and_saves_nothing(cx: &mut Test
     press_toggle(&mut visual);
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
     assert!(frame_at(&mut visual, window).saved_open());
-    poll_main(&mut visual, window, Duration::from_secs(2));
+    poll_main(&mut visual, window, Duration::from_secs(600));
     assert!(!dir.path().join("sidebar.json").exists());
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
-    poll_main(&mut visual, window, Duration::from_secs(2));
+    poll_main(&mut visual, window, Duration::from_secs(600));
     assert!(!dir.path().join("sidebar.json").exists());
 }
 

@@ -81,7 +81,7 @@ function Send-OverlayToggleKey {
     try {
         [void][AppWindowRunNative]::SetForegroundWindow($Handle)
         Start-Sleep -Milliseconds 150
-        if ([AppWindowRunNative]::GetForegroundWindow() -ne $Handle) {
+        if ([AppWindowRunNative]::GetForegroundWindow().ToInt64() -ne $Handle.ToInt64()) {
             return $false
         }
         Add-Type -AssemblyName System.Windows.Forms

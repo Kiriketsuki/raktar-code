@@ -2,7 +2,7 @@
 //!
 //! Rules: spec 05 B31 to B36 and B156.
 
-use std::path::Path;
+use std::path::{Component, Path};
 
 use raktar_messages::PermissionMode;
 
@@ -99,16 +99,22 @@ pub fn workspace_change_allowed(changed_paths: &ChangedPaths, workspace_folder: 
         return false;
     }
     let folder = Path::new(workspace_folder);
-    if workspace_folder.is_empty() || !folder.is_absolute() {
+    if workspace_folder.is_empty() || !folder.is_absolute() || has_parent_dir(folder) {
         return false;
     }
     let folder_components = folder.components().count();
     paths.iter().all(|raw_path| {
         let path = Path::new(raw_path);
         path.is_absolute()
+            && !has_parent_dir(path)
             && path.starts_with(folder)
             && path.components().count() > folder_components
     })
+}
+
+fn has_parent_dir(path: &Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, Component::ParentDir))
 }
 
 #[cfg(test)]

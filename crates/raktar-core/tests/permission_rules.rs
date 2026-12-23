@@ -165,6 +165,63 @@ fn b156_unknown_and_over_limit_paths_never_pass_the_folder_check() {
     ));
 }
 
+#[cfg(windows)]
+#[test]
+fn owner_rule_parent_dir_never_passes_the_check_with_windows_forms() {
+    let folder = r"C:\work\project";
+    let cases = [
+        r"C:\work\project\src\..\file.txt",
+        r"C:\work\project\src\..\..\other\file.txt",
+        r"C:\work\project\src\..",
+        r"C:\work\project\..",
+        "C:/work/project/src/../../other/file.txt",
+        "C:/work/project/src/..",
+        "C:/work/project/..",
+    ];
+    for path in cases {
+        let changed = ChangedPaths::Known(vec![path.to_string()]);
+        assert!(!workspace_change_allowed(&changed, folder), "path {path}");
+        assert_eq!(
+            approval_outcome(
+                PermissionMode::AcceptEdits,
+                ToolKind::Edit,
+                &changed,
+                folder,
+                false
+            ),
+            ApprovalOutcome::Request,
+            "path {path}"
+        );
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn owner_rule_parent_dir_never_passes_the_check_with_linux_forms() {
+    let folder = "/work/project";
+    let cases = [
+        "/work/project/src/../file.txt",
+        "/work/project/src/../../other/file.txt",
+        "/work/project/src/..",
+        "/work/project/..",
+    ];
+    for path in cases {
+        let changed = ChangedPaths::Known(vec![path.to_string()]);
+        assert!(!workspace_change_allowed(&changed, folder), "path {path}");
+        assert_eq!(
+            approval_outcome(
+                PermissionMode::AcceptEdits,
+                ToolKind::Edit,
+                &changed,
+                folder,
+                false
+            ),
+            ApprovalOutcome::Request,
+            "path {path}"
+        );
+    }
+}
+
 #[test]
 fn b35_b36_routine_and_unrestricted_need_no_request_unless_policy_denies() {
     let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);

@@ -136,6 +136,37 @@ fn b49_code_tokenizer_keeps_markdown_fence_state() {
 }
 
 #[test]
+fn b49_code_tokenizer_keeps_raw_and_shell_string_state() {
+    assert_carried_string(
+        CodeLanguage::Rust,
+        "let raw = r#\"start",
+        "end\"# let n = 1;",
+        "1",
+    );
+    assert_carried_string(
+        CodeLanguage::Rust,
+        "let s = \"start",
+        "end\"; let n = 2;",
+        "2",
+    );
+    assert_carried_string(CodeLanguage::Shell, "echo \"start", "end\" # c", "# c");
+    assert_carried_string(CodeLanguage::Shell, "echo 'start", "end' # c", "# c");
+}
+
+fn assert_carried_string(language: CodeLanguage, first_line: &str, second_line: &str, tail: &str) {
+    let (first, state) = tokenize_line(language, first_line, CodeState::default());
+    assert_eq!(text_of(&first), first_line);
+    assert_ne!(state, CodeState::default());
+    let (second, state) = tokenize_line(language, second_line, state);
+    assert_eq!(
+        second.first().map(|token| token.kind),
+        Some(TokenKind::String)
+    );
+    assert!(second.iter().any(|token| token.text == tail));
+    assert_eq!(state, CodeState::default());
+}
+
+#[test]
 fn b49_code_tokenizer_never_fails_on_odd_input() {
     let inputs = [
         "",

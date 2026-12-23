@@ -1,6 +1,6 @@
 use crate::run_state::{RunBuilder, require_ids};
 use crate::run_types::*;
-use crate::text::{ID_MAX_LENGTH, cut_utf16, trim_white_space, utf16_length};
+use crate::text::{ID_MAX_LENGTH, cut_utf16, text_step, trim_white_space, utf16_length};
 use crate::thread::ACTIVITY_ITEM_CHANGED_EVENT;
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
@@ -159,20 +159,14 @@ fn continues_from(previous: Option<&ActivityItemRecord>, next: &ActivityItemReco
     }
     let old_text = body_text(&old.body)?;
     let new_text = body_text(&next.body)?;
-    if !text_continues(old_text, new_text, completed) {
+    let offset = text_step(old_text, new_text)?;
+    if !completed && new_text.len() == old_text.len() {
         return None;
     }
     if body_without_text(&old.body)? != body_without_text(&next.body)? {
         return None;
     }
-    u64::try_from(utf16_length(old_text)).ok()
-}
-
-fn text_continues(old: &str, new: &str, completed: bool) -> bool {
-    if !new.starts_with(old) {
-        return false;
-    }
-    completed || new.len() > old.len()
+    Some(offset)
 }
 
 fn body_text(body: &Value) -> Option<&str> {

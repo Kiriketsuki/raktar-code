@@ -78,8 +78,8 @@ fn changes_of(events: &[TurnEvent], kind: ActivityKind) -> Vec<&ActivityItemChan
 
 fn text_of(change: &ActivityItemChange) -> &str {
     match &change.body {
-        ActivityBody::Text { text } => text,
-        other => panic!("expected text body, got {other:?}"),
+        ActivityBody::TextPart { text } => text,
+        other => panic!("expected text part body, got {other:?}"),
     }
 }
 
@@ -88,8 +88,7 @@ fn message_text_of_block(block: ContentBlock) -> String {
         block,
     ))]);
     let changes = changes_of(&events, ActivityKind::Message);
-    let last = changes.last().expect("message change");
-    text_of(last).to_owned()
+    changes.iter().map(|change| text_of(change)).collect()
 }
 
 fn utf16_len(text: &str) -> usize {

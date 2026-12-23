@@ -3,6 +3,7 @@ mod support;
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 use raktar_app::message_text_model::{COPY_CONFIRMATION_DURATION, PARSE_MIN_INTERVAL};
 use raktar_app::message_text_view::MessageTextView;
+use raktar_app::shortcuts::{GPUI_PRIMARY_MACOS, GPUI_PRIMARY_OTHER, Platform};
 
 #[gpui::test]
 fn b48_b49_a11y_roles_marks_and_no_image_load(cx: &mut TestAppContext) {
@@ -114,7 +115,11 @@ fn b62_a14_selection_and_copy_shortcut(cx: &mut TestAppContext) {
         })
         .expect("selection");
     assert!(!selected.is_empty() && selected.contains("alpha") && !selected.contains("second"));
-    cx.simulate_keystrokes("ctrl-c");
+    let copy = match Platform::current() {
+        Platform::MacOs => format!("{GPUI_PRIMARY_MACOS}-c"),
+        Platform::Other => format!("{GPUI_PRIMARY_OTHER}-c"),
+    };
+    cx.simulate_keystrokes(&copy);
     let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(clipboard, Some(selected));
 }

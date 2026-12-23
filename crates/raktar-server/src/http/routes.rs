@@ -15,12 +15,11 @@ use raktar_wire::{
 };
 use serde_json::Value;
 
-use super::commands::{self, CommandOperation};
+use super::commands;
 use super::id_limit::{ID_TOO_LONG_MESSAGE, id_within_limit};
 use super::respond;
 use super::session::{self, IssuedPass, SessionAccess, SessionError, SessionGrant};
 use super::state::HttpState;
-use crate::command_task::{CommandError, CommandHandle};
 use crate::logging::COMPONENT;
 use crate::profile::build_environment_profile_with_display_name;
 use crate::timestamp::format_unix_seconds;
@@ -32,6 +31,7 @@ const COMMANDS_PATH: &str = "/v1/commands";
 const FILE_CONTENT_PATH: &str = "/v1/files/content";
 const SOCKET_PATH: &str = "/v1/socket";
 const HISTORY_PATH: &str = "/v1/threads/{thread_id}/history";
+const FILE_DIFF_PATH: &str = "/v1/files/diff";
 const UNAUTHENTICATED_SESSION: &str = "the session token is not valid";
 const UNAUTHENTICATED_STARTUP: &str = "the startup token is not valid";
 const INVALID_ENVELOPE_MESSAGE: &str = "the request envelope is not valid";
@@ -61,6 +61,7 @@ pub(super) fn router(state: HttpState) -> Router {
         )
         .route(SOCKET_PATH, get(super::socket::socket_route))
         .route(HISTORY_PATH, get(super::history::history_route))
+        .route(FILE_DIFF_PATH, post(super::file_diff::file_diff_route))
         .fallback(not_found)
         .with_state(state)
 }
@@ -236,7 +237,8 @@ async fn commands_route(
     let Some(commands) = state.commands.lock().ok().and_then(|guard| guard.clone()) else {
         return state.failed("command-task-unavailable", id, &name);
     };
-    execute_command(&state, commands, id, &name, &command_id, operation).await
+    super::command_execute::execute_command(&state, commands, id, &name, &command_id, operation)
+        .await
 }
 
 pub(super) async fn authenticate_request(
@@ -269,45 +271,6 @@ pub(super) async fn authenticate_request(
             name,
             UNAUTHENTICATED_SESSION,
         )),
-    }
-}
-
-async fn execute_command(
-    state: &HttpState,
-    commands: CommandHandle,
-    id: Option<String>,
-    name: &str,
-    command_id: &str,
-    operation: CommandOperation,
-) -> Response {
-    let result = match operation {
-        CommandOperation::SaveServerSettings { display_name } => {
-            commands
-                .save_server_settings(command_id, display_name.as_deref())
-                .await
-        }
-        CommandOperation::ResetServerSettings => commands.reset_server_settings(command_id).await,
-        CommandOperation::SaveKeyboardBinding {
-            binding,
-            replaced_binding,
-        } => {
-            commands
-                .save_keyboard_binding(command_id, binding, replaced_binding)
-                .await
-        }
-        CommandOperation::ResetKeyboardBinding {
-            default_binding,
-            replaced_binding,
-        } => {
-            commands
-                .reset_keyboard_binding(command_id, default_binding, replaced_binding)
-                .await
-        }
-    };
-    match result {
-        Ok(reply) => commands::outcome_response(id, name, reply.outcome),
-        Err(CommandError::Conflict) => commands::conflict_response(id, name),
-        Err(error) => state.command_failed(error.tag(), command_id, id, name),
     }
 }
 

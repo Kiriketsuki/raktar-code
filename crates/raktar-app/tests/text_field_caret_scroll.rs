@@ -5,7 +5,6 @@ use gpui::{
     Bounds, Context, Entity, EntityInputHandler, FocusHandle, Pixels, TestAppContext,
     VisualTestContext, Window, div,
 };
-use raktar_app::OpenPartsState;
 use raktar_app::text_field::{Position, TextConfig, TextFieldProps, TextFieldView, TextModel};
 
 struct Harness {
@@ -79,8 +78,7 @@ fn check_caret(
         .update_in(cx, |view, window, cx| {
             view.bounds_for_range(range, field_bounds, window, cx)
         })
-        .expect("bounds result")
-        .expect("candidate bounds");
+        .expect("bounds result");
     assert_inside(candidate, field_bounds, "candidate");
     assert!((candidate.left().as_f32() - caret.left().as_f32()).abs() < 0.5);
     assert!((candidate.top().as_f32() - caret.top().as_f32()).abs() < 0.5);

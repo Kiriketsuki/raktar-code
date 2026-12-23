@@ -216,9 +216,7 @@ pub(super) fn paint_row_span(
     height: f32,
     color: Hsla,
 ) -> Option<Bounds<Pixels>> {
-    let Some((start, end)) = line_display_range(model, row.line, range) else {
-        return None;
-    };
+    let (start, end) = line_display_range(model, row.line, range)?;
     let start = start.max(row.display_start);
     let end = end.min(row.display_end);
     if start >= end {

@@ -16,6 +16,8 @@ const STEER_KIND: &str = STEER_ACTION_KIND;
 const START_RUN_KIND: &str = "test.start_run";
 const PROCESS_BOUND_KIND: &str = "test.process_bound";
 const ORDINARY_KIND: &str = "test.ordinary";
+const RELEASE_KIND: &str = "worker.release";
+const EMERGENCY_STOP_KIND: &str = "thread.emergency_stop";
 
 fn kinds() -> QueueKinds {
     QueueKinds::default()
@@ -186,6 +188,48 @@ fn a10_b22_b23_stop_passes_steer_and_waits_for_other_actions() {
     assert_eq!(next, None);
     let (_state, next) = next_eligible_action(state, THREAD, stop.available_at_ms);
     assert_eq!(next.expect("stop after delay").action_id, "stop");
+}
+
+#[test]
+fn b22_b23_b105_stop_release_and_emergency_stop_pass_a_running_start() {
+    let state_kinds = kinds()
+        .with_start_override(STOP_KIND)
+        .with_start_override(RELEASE_KIND)
+        .with_start_override(EMERGENCY_STOP_KIND)
+        .with_stop(RELEASE_KIND)
+        .with_stop(EMERGENCY_STOP_KIND);
+    let start = action("start", START_RUN_KIND, NOW);
+    let state = ActionQueue::with_actions(state_kinds, vec![start]);
+    let state = claim_ok(state, "start", WORKER, NOW + 1);
+    for (action_id, kind) in [
+        ("stop", STOP_KIND),
+        ("release", RELEASE_KIND),
+        ("emergency", EMERGENCY_STOP_KIND),
+    ] {
+        let state = ActionQueue::with_actions(
+            state_kinds.clone(),
+            vec![
+                action("start", START_RUN_KIND, NOW),
+                action(action_id, kind, NOW + 1),
+            ],
+        );
+        let state = claim_ok(state, "start", WORKER, NOW + 2);
+        let (state, next) = next_eligible_action(state, THREAD, NOW + 3);
+        assert_eq!(next.expect("override action").action_id, action_id);
+        let (_state, result) = claim(state, action_id, OTHER_WORKER, NOW + 3);
+        result.expect("claim override action");
+    }
+    let ordinary_state = ActionQueue::with_actions(
+        state_kinds,
+        vec![
+            action("start", START_RUN_KIND, NOW),
+            action("ordinary", ORDINARY_KIND, NOW + 1),
+        ],
+    );
+    let ordinary_state = claim_ok(ordinary_state, "start", WORKER, NOW + 2);
+    let (_state, next) = next_eligible_action(ordinary_state, THREAD, NOW + 3);
+    assert_eq!(next, None);
+    let _ = state;
 }
 
 #[test]
@@ -417,6 +461,29 @@ fn a13_b29_b30_e9_startup_recovery_requeues_repeatable_and_cancels_process_bound
         .expect("pending-repeatable");
     assert_eq!(pending_repeatable.status, ActionStatus::Pending);
     assert_eq!(pending_repeatable.owner, None);
+}
+
+#[test]
+fn b29_b30_b105_startup_recovery_cancels_begun_start_and_keeps_pending_start() {
+    let mut pending_start = action("pending-start", START_RUN_KIND, NOW);
+    pending_start.status = ActionStatus::Pending;
+    let mut running_start = action("running-start", START_RUN_KIND, NOW);
+    running_start.status = ActionStatus::Running;
+    running_start.owner = Some(WORKER.to_string());
+    running_start.attempt_count = 1;
+    let state = queue(vec![pending_start, running_start]);
+    let recovered = startup_recovery(state, NOW + 50);
+    let pending = recovered.action("pending-start").expect("pending start");
+    assert_eq!(pending.status, ActionStatus::Pending);
+    assert_eq!(pending.owner, None);
+    let running = recovered.action("running-start").expect("running start");
+    assert_eq!(running.status, ActionStatus::Cancelled);
+    assert_eq!(running.owner, None);
+    assert_eq!(
+        running.last_error.as_deref(),
+        Some(PROCESS_ENDED_REASON)
+    );
+    assert_eq!(running.completed_at_ms, Some(NOW + 50));
 }
 
 #[test]

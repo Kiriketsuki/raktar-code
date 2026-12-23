@@ -3,10 +3,11 @@ use raktar_core::{
     CreateThreadWithFirstMessage, DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID,
     PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, RecordProviderCheck, RunDecision, RunError,
     RunReply, SendMessage, StopThread, TurnEndState, TurnEnded, TurnStartFailed, TurnStarted,
-    WORK_STYLE_NORMAL, WorkspaceReady, apply, decide, decide_approval_request_ended,
-    decide_approval_request_pending, decide_create_thread_with_first_message, decide_send_message,
-    decide_stop_thread, decide_turn_ended, decide_turn_start_failed, decide_turn_started,
-    decide_workspace_ready, read_run_record, rebuild, record_provider_check,
+    ACTIVITY_ITEM_CHANGED_EVENT, WORK_STYLE_NORMAL, WorkspaceReady, apply, decide,
+    decide_activity_item_changed, decide_approval_request_ended, decide_approval_request_pending,
+    decide_create_thread_with_first_message, decide_send_message, decide_stop_thread,
+    decide_turn_ended, decide_turn_start_failed, decide_turn_started, decide_workspace_ready,
+    read_run_record, rebuild, record_provider_check,
 };
 use raktar_messages::{
     ActivityItemChanged, ActivityItemRecord, ApprovalRequestOutcome, FromValue, ReadModelChange,
@@ -25,6 +26,7 @@ const ATTEMPT_ID: &str = "attempt-1";
 const MESSAGE_ID: &str = "message-1";
 
 mod create_first_message;
+mod activity;
 mod item_order;
 mod pending_request;
 mod queue;

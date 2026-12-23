@@ -664,7 +664,7 @@ fn rebuild_thread_events_equals_incremental_state() {
     incremental = apply_decision(incremental, &delete, &mut event_texts);
     let rebuilt = rebuild(&event_texts).expect("rebuild state");
     assert_eq!(rebuilt, incremental);
-    assert_eq!(rebuilt.threads().len(), 2);
+    assert_eq!(rebuilt.threads().count(), 2);
     let retired = rebuilt.thread("thread-1").expect("retired thread");
     assert!(retired.retired);
     assert_eq!(retired.retired_at.as_deref(), Some(TIME_3));

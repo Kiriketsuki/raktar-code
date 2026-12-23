@@ -161,7 +161,7 @@ fn component_keys(path: &Path) -> Vec<String> {
     keys
 }
 
-fn normalized_key(text: &str) -> String {
+pub(super) fn normalized_key(text: &str) -> String {
     if cfg!(windows) {
         text.replace('/', "\\").to_ascii_lowercase()
     } else {

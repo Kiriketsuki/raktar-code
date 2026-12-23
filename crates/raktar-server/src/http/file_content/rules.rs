@@ -5,11 +5,11 @@ use raktar_host::FileIdentity;
 use crate::state_home;
 use crate::workspace_folders::AllowedWorkspaceFolders;
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(super) use super::super::file_paths::windows_drive_form;
 use super::super::file_paths::{
-    convert_windows_drive_form, is_absolute_host_path, normalize_lexical, path_is_same,
-    path_is_strictly_within, path_is_within, relative_into_folder,
+    convert_windows_drive_form, is_absolute_host_path, normalize_lexical, normalized_key,
+    path_is_same, path_is_strictly_within, path_is_within, relative_into_folder,
 };
 
 pub(super) const MAX_FILE_PATH_CHARS: usize = 4096;

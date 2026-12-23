@@ -48,13 +48,13 @@ const WAIT_CANCEL_CHUNK: &str = "Working.";
 const EXIT_PERMISSION_CHUNK: &str = "Working before exit.";
 const ANSWER_THEN_EXIT_CHUNK: &str = "Done before exit.";
 const STREAM_FIRST_BLOCK: &str = "Start.\n\n";
+const AGENT_STACK_SIZE: usize = 8 * 1024 * 1024;
 
 static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
 static PROMPT_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let options = ScriptOptions::from_args(std::env::args().skip(1))
         .map_err(|message| Error::invalid_params().data(message))?;
     if let Some(path) = &options.run_counter {
@@ -63,7 +63,22 @@ async fn main() -> Result<()> {
     if let Some(path) = &options.pid_file {
         write_pid_file(path).map_err(|_| Error::invalid_params().data("pid file failed"))?;
     }
-    build_agent(options).connect_to(Stdio::new()).await
+    run_agent(options)
+}
+
+fn run_agent(options: ScriptOptions) -> Result<()> {
+    std::thread::Builder::new()
+        .stack_size(AGENT_STACK_SIZE)
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| Error::invalid_params().data("runtime start failed"))?;
+            runtime.block_on(async move { build_agent(options).connect_to(Stdio::new()).await })
+        })
+        .map_err(|_| Error::invalid_params().data("agent thread start failed"))?
+        .join()
+        .map_err(|_| Error::invalid_params().data("agent thread ended"))?
 }
 
 fn write_pid_file(path: &str) -> Result<(), std::io::Error> {

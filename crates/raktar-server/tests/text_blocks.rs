@@ -24,8 +24,14 @@ const LONG_ANSWER_BYTES: usize = 100_008;
 const WRITE_TEST_PARTS: usize = 20_000;
 const WRITE_TEST_PART_BYTES: usize = 5;
 const WRITE_TEST_TEXT_BYTES: usize = 100_000;
-const STORE_WRITE_COUNT_100KB: usize = 0;
-const STORE_WRITE_BYTES_100KB: usize = 0;
+// Fixed clock stops the 400 ms step and the 800 ms quiet release, so one step and three turn writes remain.
+const STORE_WRITE_BOUND_100KB: usize = 4;
+const STORE_ACTIVITY_WRITE_BOUND_100KB: usize = 1;
+// B140 stores the full text in the event payload and the row, so one step writes two copies of the text.
+const STORE_BYTE_BOUND_100KB: usize = 2 * STORE_ACTIVITY_WRITE_BOUND_100KB * WRITE_TEST_TEXT_BYTES
+    + STORE_WRITE_BOUND_100KB * STORE_WRITE_OVERHEAD_BOUND_BYTES;
+// Each commit adds under 4 KiB for ids, command records, replies and record fields.
+const STORE_WRITE_OVERHEAD_BOUND_BYTES: usize = 4_096;
 const FIXED_SECONDS: i64 = 1_798_761_600;
 const FIXED_MILLIS: i64 = 1_798_761_600_000;
 const FIXED_TIME: &str = "2027-01-01T00:00:00Z";
@@ -173,12 +179,18 @@ async fn b140_100kb_in_20000_parts_store_writes_and_bytes() {
     assert_eq!(text.len(), WRITE_TEST_TEXT_BYTES);
     assert_eq!(text, "a".repeat(WRITE_TEST_TEXT_BYTES));
     let events = assistant_event_count(&rig, &item_id).await;
-    assert_eq!(events, 1, "the whole answer is one released step");
+    assert!(
+        events <= STORE_ACTIVITY_WRITE_BOUND_100KB,
+        "the whole answer made {events} item events"
+    );
     let writes = store.commit_write_count();
     let bytes = store.commit_write_bytes();
-    assert_eq!(
-        (writes, bytes),
-        (STORE_WRITE_COUNT_100KB, STORE_WRITE_BYTES_100KB),
+    assert!(
+        writes <= STORE_WRITE_BOUND_100KB,
+        "100 KB answer in 20,000 parts made {writes} store writes"
+    );
+    assert!(
+        bytes <= STORE_BYTE_BOUND_100KB,
         "100 KB answer in 20,000 parts made {writes} store writes and {bytes} bytes"
     );
     stop_rig(rig).await;

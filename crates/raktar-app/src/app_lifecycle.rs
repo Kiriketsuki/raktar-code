@@ -7,7 +7,7 @@ use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 use crate::local_state::LocalState;
 use crate::shell_runner::{ShellEvent, ShellHandle};
 use crate::state_writer::StateWriteRunner;
-use crate::storage::FileStateStore;
+use crate::storage::{FileStateStore, LocalStateStore};
 use crate::window_placement::{Placement, PlacementTracker, Rect};
 
 /// App state that outlives the main window. The runtime stops the server on quit.

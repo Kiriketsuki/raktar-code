@@ -34,7 +34,7 @@ use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle};
 use crate::sidebar_controller::bind_sidebar_shortcut;
 use crate::sidebar_frame::SidebarFrame;
-use crate::storage::{FileStateStore, app_data_dir};
+use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
 use crate::system_clock::SystemClockFormat;
 use crate::texts;
 use crate::theme::{

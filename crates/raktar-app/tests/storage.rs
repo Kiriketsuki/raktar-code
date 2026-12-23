@@ -10,7 +10,8 @@ use raktar_app::preferences::{
     AppearanceMode, ClockFormat, DevicePreferences, InterfaceLanguage, SendShortcut,
 };
 use raktar_app::saved_text::{
-    LiveDataFacts, SendSave, resolve_saved_text_on_start, save_before_send, set_thread_text,
+    LiveDataFacts, SaveBeforeSendError, SendSave, resolve_saved_text_on_start, save_before_send,
+    set_thread_text,
 };
 use raktar_app::storage::{
     APP_FOLDER_NAME, DRAFTS_FILE, FileStateStore, LocalStateStore, PREFERENCES_FILE, SIDEBAR_FILE,
@@ -373,6 +374,29 @@ fn e12_failed_save_before_send_returns_error_without_text() {
 }
 
 #[test]
+fn b167_o4_save_before_send_rejects_an_unknown_draft_without_a_write() {
+    let dir = TempDir::new("save-before-send-unknown-draft");
+    let store = FileStateStore::new(dir.path());
+    let target = PromotionTarget {
+        environment_id: "env-1".to_string(),
+        thread_id: "thread-new".to_string(),
+    };
+    let error = save_before_send(
+        &store,
+        &LocalState::default(),
+        SendSave::Draft {
+            draft_id: "missing-draft".to_string(),
+            target,
+            message_id: "message-1".to_string(),
+        },
+    )
+    .expect_err("unknown draft must fail");
+    assert_eq!(error, SaveBeforeSendError::DraftNotFound);
+    assert_eq!(error.tag(), "draft-not-found");
+    assert!(!dir.path().join(DRAFTS_FILE).exists());
+}
+
+#[test]
 fn b168_a55_reloaded_promoting_draft_resolves_from_live_data() {
     let dir = TempDir::new("promoting-draft-reload");
     let store = FileStateStore::new(dir.path());
@@ -392,15 +416,14 @@ fn b168_a55_reloaded_promoting_draft_resolves_from_live_data() {
     )
     .expect("draft send saved");
     let reloaded = FileStateStore::new(dir.path()).load_state();
-    let (saved, saved_effects) = resolve_saved_text_on_start(
-        reloaded.clone(),
-        &LiveDataFacts::live(Vec::<String>::new(), Vec::<String>::new()),
-    );
+    let (saved, saved_effects) =
+        resolve_saved_text_on_start(reloaded.clone(), &LiveDataFacts::live("env-1"));
     let draft = saved.drafts.get("draft-1").expect("draft returns to Saved");
     assert_eq!(draft.text, "hello");
     assert!(draft.promotion_target.is_none());
     assert!(saved_effects.is_empty());
-    let live_threads = LiveDataFacts::live(vec!["thread-new".to_string()], Vec::<String>::new());
+    let live_threads =
+        LiveDataFacts::live("env-1").with_held_threads(vec!["thread-new".to_string()]);
     let (accepted, accepted_effects) = resolve_saved_text_on_start(reloaded, &live_threads);
     assert!(accepted.drafts.is_empty());
     assert!(accepted_effects.is_empty());

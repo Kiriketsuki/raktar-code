@@ -10,7 +10,8 @@ use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::local_connection::{
     LOCAL_ENVIRONMENT_MISMATCH_NOTE, LocalConnectionView, StartupNotice,
 };
-use raktar_app::local_state::Draft;
+use raktar_app::local_state::{Draft, LocalState, ThreadTextKey};
+use raktar_app::saved_text::set_thread_text;
 use raktar_app::server_binary::find_server_binary;
 use raktar_app::shell_connection::LocalConnectionShell;
 use raktar_app::supervision::{
@@ -172,6 +173,12 @@ fn b161_same_identity_keeps_cache_and_another_identity_deletes_it() {
             .query_data
             .insert("catalog".to_string(), "data".to_string());
         cache.drafts.insert("draft-1".to_string(), draft());
+        cache.thread_texts = set_thread_text(
+            LocalState::default(),
+            &ThreadTextKey::new("env-a", "thread-1"),
+            "unsent",
+        )
+        .thread_texts;
     }
     let same =
         view.clone()
@@ -186,7 +193,8 @@ fn b161_same_identity_keeps_cache_and_another_identity_deletes_it() {
             .values()
             .all(|cache| cache.cached_views.is_empty()
                 && cache.query_data.is_empty()
-                && cache.drafts.is_empty())
+                && cache.drafts.is_empty()
+                && cache.thread_texts == Default::default())
     );
 }
 

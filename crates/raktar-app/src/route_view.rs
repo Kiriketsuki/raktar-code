@@ -1,6 +1,9 @@
 //! Pure route history, route results and top bar titles of spec 08 B14 to B20.
 
-use raktar_client::{CatalogPhase, ThreadPhase};
+use std::sync::Arc;
+
+use raktar_client::{CatalogPhase, ThreadNote, ThreadPhase};
+use serde_json::Value;
 
 use crate::window_title::window_title;
 
@@ -137,14 +140,38 @@ pub struct ThreadFailure {
     pub cause: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ThreadData {
     pub thread_id: String,
+    pub revision: u64,
     pub phase: ThreadPhase,
     pub has_projection: bool,
     pub failure: Option<ThreadFailure>,
     pub absent: bool,
     pub title: Option<String>,
+    pub note: Option<ThreadNote>,
+    pub projection: Option<Arc<Value>>,
+}
+
+impl PartialEq for ThreadData {
+    fn eq(&self, other: &Self) -> bool {
+        self.revision == other.revision
+            && self.thread_id == other.thread_id
+            && self.phase == other.phase
+            && self.has_projection == other.has_projection
+            && self.failure == other.failure
+            && self.absent == other.absent
+            && self.title == other.title
+            && self.note == other.note
+    }
+}
+
+impl Eq for ThreadData {}
+
+impl ThreadData {
+    pub fn content(&self) -> Option<&Value> {
+        self.projection.as_deref()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,11 +411,14 @@ mod tests {
     fn thread_data(thread_id: &str, phase: ThreadPhase) -> ThreadData {
         ThreadData {
             thread_id: thread_id.to_string(),
+            revision: 0,
             phase,
             has_projection: true,
             failure: None,
             absent: false,
             title: None,
+            note: None,
+            projection: None,
         }
     }
 
@@ -472,12 +502,10 @@ mod tests {
         let live = catalog(CatalogPhase::Live);
         assert_eq!(resolve_route(&route, &live, None), RouteResult::Loading);
         let unknown = ThreadData {
-            thread_id: "missing".to_string(),
             phase: ThreadPhase::Synchronizing,
             has_projection: false,
-            failure: None,
             absent: true,
-            title: None,
+            ..thread_data("missing", ThreadPhase::Synchronizing)
         };
         assert_eq!(
             resolve_route(&route, &live, Some(&unknown)),
@@ -586,12 +614,8 @@ mod tests {
             RouteResult::Ready(RouteContent::Thread { thread_id, .. }) if thread_id == "t2"
         ));
         let late = view.apply_thread(Some(ThreadData {
-            thread_id: "t1".to_string(),
-            phase: ThreadPhase::Live,
-            has_projection: true,
-            failure: None,
-            absent: false,
             title: Some("Alpha".to_string()),
+            ..thread_data("t1", ThreadPhase::Live)
         }));
         assert!(matches!(
             late.result(),
@@ -660,12 +684,8 @@ mod tests {
             .open(thread_route("t1"))
             .apply_catalog(catalog(CatalogPhase::Live))
             .apply_thread(Some(ThreadData {
-                thread_id: "t1".to_string(),
-                phase: ThreadPhase::Live,
-                has_projection: true,
-                failure: None,
-                absent: false,
                 title: Some("Projection title".to_string()),
+                ..thread_data("t1", ThreadPhase::Live)
             }));
         assert_eq!(
             view.top_bar().thread_title.as_deref(),
@@ -682,12 +702,9 @@ mod tests {
             threads: Vec::new(),
         };
         let loading = ThreadData {
-            thread_id: "t9".to_string(),
-            phase: ThreadPhase::Synchronizing,
             has_projection: false,
-            failure: None,
             absent: false,
-            title: None,
+            ..thread_data("t9", ThreadPhase::Synchronizing)
         };
         assert_eq!(
             resolve_route(&route, &live, Some(&loading)),
@@ -731,12 +748,9 @@ mod tests {
             cause: "server error".to_string(),
         };
         let never = ThreadData {
-            thread_id: "t1".to_string(),
-            phase: ThreadPhase::Synchronizing,
             has_projection: false,
             failure: Some(failure.clone()),
-            absent: false,
-            title: None,
+            ..thread_data("t1", ThreadPhase::Synchronizing)
         };
         assert_eq!(
             resolve_route(&route, &live, Some(&never)),

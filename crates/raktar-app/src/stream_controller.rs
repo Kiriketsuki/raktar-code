@@ -1,6 +1,7 @@
 //! Pure bridge from raktar-client catalog and thread views to app stream data.
 //! Spec 14 B11 to B24 and spec 08 B15 to B20.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use raktar_client::{
@@ -99,6 +100,9 @@ pub struct StreamController {
     catalog_subscription_open: bool,
     catalog_retry: RetryState,
     thread: Option<ThreadStream>,
+    thread_revision: u64,
+    thread_cache: Option<ThreadData>,
+    thread_builds: u64,
 }
 
 impl Default for StreamController {
@@ -115,6 +119,9 @@ impl StreamController {
             catalog_subscription_open: false,
             catalog_retry: RetryState::new(),
             thread: None,
+            thread_revision: 0,
+            thread_cache: None,
+            thread_builds: 0,
         }
     }
 
@@ -152,6 +159,7 @@ impl StreamController {
             apply_thread_view(&mut stream, ThreadEvent::ViewOpened, now, &mut actions);
             self.thread = Some(stream);
         }
+        self.refresh_thread_cache(true);
         actions
     }
 
@@ -167,57 +175,64 @@ impl StreamController {
         let mut actions = Vec::new();
         self.apply_catalog(event, now, true, &mut actions);
         self.resubscribe_absent_thread(now, &mut actions);
+        self.refresh_thread_cache(false);
         actions
     }
 
     pub fn thread_event(&mut self, event: ThreadStreamEvent, now: Instant) -> Vec<StreamAction> {
         let mut actions = Vec::new();
-        let Some(stream) = self.thread.as_mut() else {
-            return actions;
-        };
-        match event {
-            ThreadStreamEvent::Snapshot(snapshot) => {
-                stream.retry.reset_item();
-                stream.absent = false;
-                stream.failure = None;
-                apply_thread_view(stream, ThreadEvent::Snapshot(snapshot), now, &mut actions);
-            }
-            ThreadStreamEvent::Update(update) => {
-                stream.retry.reset_item();
-                apply_thread_view(stream, ThreadEvent::Update(update), now, &mut actions);
-            }
-            ThreadStreamEvent::Marker => {
-                stream.retry.reset_item();
-                stream.absent = false;
-                stream.failure = None;
-                apply_thread_view(stream, ThreadEvent::Marker, now, &mut actions);
-            }
-            ThreadStreamEvent::Error(payload) => {
-                let absent = is_unknown_thread_payload(&payload);
-                let failure = if absent {
-                    None
-                } else {
-                    Some(failure_from_payload(&payload))
-                };
-                let retry = !absent && !is_authorization_payload(&payload);
-                apply_thread_failure(stream, absent, failure, retry, now, &mut actions);
-            }
-            ThreadStreamEvent::Failed(error) => {
-                let absent = is_unknown_thread_client(&error);
-                let failure = if absent {
-                    None
-                } else {
-                    Some(failure_from_client(&error))
-                };
-                let retry = !absent && !is_authorization_client(&error);
-                apply_thread_failure(stream, absent, failure, retry, now, &mut actions);
-            }
-            ThreadStreamEvent::Closed => {
-                stream.subscription_open = false;
-                stream.retry.schedule(now);
-                apply_thread_view(stream, ThreadEvent::StreamClosed, now, &mut actions);
+        let mut content_changed = false;
+        if let Some(stream) = self.thread.as_mut() {
+            match event {
+                ThreadStreamEvent::Snapshot(snapshot) => {
+                    stream.retry.reset_item();
+                    stream.absent = false;
+                    stream.failure = None;
+                    apply_thread_view(stream, ThreadEvent::Snapshot(snapshot), now, &mut actions);
+                    content_changed = true;
+                }
+                ThreadStreamEvent::Update(update) => {
+                    stream.retry.reset_item();
+                    let before_cursor = stream.view.cursor();
+                    let before_projection = stream.view.projection().is_some();
+                    apply_thread_view(stream, ThreadEvent::Update(update), now, &mut actions);
+                    content_changed = stream.view.cursor() != before_cursor
+                        || stream.view.projection().is_some() != before_projection;
+                }
+                ThreadStreamEvent::Marker => {
+                    stream.retry.reset_item();
+                    stream.absent = false;
+                    stream.failure = None;
+                    apply_thread_view(stream, ThreadEvent::Marker, now, &mut actions);
+                }
+                ThreadStreamEvent::Error(payload) => {
+                    let absent = is_unknown_thread_payload(&payload);
+                    let failure = if absent {
+                        None
+                    } else {
+                        Some(failure_from_payload(&payload))
+                    };
+                    let retry = !absent && !is_authorization_payload(&payload);
+                    apply_thread_failure(stream, absent, failure, retry, now, &mut actions);
+                }
+                ThreadStreamEvent::Failed(error) => {
+                    let absent = is_unknown_thread_client(&error);
+                    let failure = if absent {
+                        None
+                    } else {
+                        Some(failure_from_client(&error))
+                    };
+                    let retry = !absent && !is_authorization_client(&error);
+                    apply_thread_failure(stream, absent, failure, retry, now, &mut actions);
+                }
+                ThreadStreamEvent::Closed => {
+                    stream.subscription_open = false;
+                    stream.retry.schedule(now);
+                    apply_thread_view(stream, ThreadEvent::StreamClosed, now, &mut actions);
+                }
             }
         }
+        self.refresh_thread_cache(content_changed);
         actions
     }
 
@@ -232,6 +247,7 @@ impl StreamController {
             stream.retry.clear();
             apply_thread_view(stream, ThreadEvent::StreamClosed, now, &mut actions);
         }
+        self.refresh_thread_cache(false);
         actions
     }
 
@@ -257,6 +273,7 @@ impl StreamController {
             stream.retry.clear();
             apply_thread_view(stream, ThreadEvent::Reconnect, now, &mut actions);
         }
+        self.refresh_thread_cache(false);
         actions
     }
 
@@ -264,14 +281,18 @@ impl StreamController {
     pub fn tick(&mut self, now: Instant) -> Vec<StreamAction> {
         let mut actions = Vec::new();
         self.apply_catalog(CatalogEvent::Tick, now, false, &mut actions);
+        let mut content_changed = false;
         if let Some(stream) = self.thread.as_mut() {
+            let before_projection = stream.view.projection().is_some();
             let view = std::mem::take(&mut stream.view);
             let (view, action) = view.apply(ThreadEvent::Tick, now);
             stream.view = view;
             map_thread_action(stream, action, &mut actions);
+            content_changed = stream.view.projection().is_some() != before_projection;
         }
         self.retry_catalog(now, &mut actions);
         self.retry_thread(now, &mut actions);
+        self.refresh_thread_cache(content_changed);
         actions
     }
 
@@ -331,6 +352,15 @@ impl StreamController {
         self.catalog_revision
     }
 
+    pub fn thread_revision(&self) -> u64 {
+        self.thread_revision
+    }
+
+    #[cfg(test)]
+    fn thread_builds(&self) -> u64 {
+        self.thread_builds
+    }
+
     pub fn catalog_data(&self) -> CatalogData {
         CatalogData {
             phase: self.catalog.phase(),
@@ -351,14 +381,66 @@ impl StreamController {
     }
 
     pub fn thread_data(&self) -> Option<ThreadData> {
-        self.thread.as_ref().map(|stream| ThreadData {
+        self.thread_cache.clone()
+    }
+
+    fn refresh_thread_cache(&mut self, content_changed: bool) {
+        let StreamController {
+            thread,
+            thread_cache,
+            thread_revision,
+            thread_builds,
+            ..
+        } = self;
+        let Some(stream) = thread.as_ref() else {
+            if thread_cache.take().is_some() {
+                *thread_revision = thread_revision.wrapping_add(1);
+            }
+            return;
+        };
+        let view = &stream.view;
+        let has_projection = view.projection().is_some();
+        let changed = content_changed
+            || match thread_cache.as_ref() {
+                Some(cached) => {
+                    cached.thread_id != stream.thread_id
+                        || cached.phase != view.phase()
+                        || cached.has_projection != has_projection
+                        || cached.failure != stream.failure
+                        || cached.absent != stream.absent
+                        || cached.title != stream.title
+                        || cached.note != view.note()
+                }
+                None => true,
+            };
+        if !changed {
+            return;
+        }
+        *thread_revision = thread_revision.wrapping_add(1);
+        *thread_builds = thread_builds.saturating_add(1);
+        let previous = thread_cache
+            .as_ref()
+            .and_then(|cached| cached.projection.clone());
+        let projection = if content_changed {
+            view.projection().cloned().map(Arc::new)
+        } else {
+            match (previous, view.projection()) {
+                (Some(arc), Some(_)) => Some(arc),
+                (None, Some(value)) => Some(Arc::new(value.clone())),
+                _ => None,
+            }
+        };
+        *thread_cache = Some(ThreadData {
             thread_id: stream.thread_id.clone(),
-            phase: stream.view.phase(),
-            has_projection: stream.view.projection().is_some(),
+            revision: *thread_revision,
+            phase: view.phase(),
+            has_projection,
             failure: stream.failure.clone(),
             absent: stream.absent,
             title: stream.title.clone(),
-        })
+            note: view.note(),
+            projection,
+        });
     }
 
     fn apply_catalog(
@@ -739,6 +821,77 @@ mod tests {
         assert!(thread_row(&json!({"title": "No id"})).is_none());
         let title = thread_title(Some(&json!({"thread": {"title": "Renamed"}})));
         assert_eq!(title.as_deref(), Some("Renamed"));
+    }
+
+    #[test]
+    fn thread_tick_with_no_change_keeps_revision_and_shares_content() {
+        let now = Instant::now();
+        let mut controller = StreamController::new();
+        open_live_thread(&mut controller, now);
+        let first = controller.thread_data().expect("thread data");
+        let revision = controller.thread_revision();
+        let builds = controller.thread_builds();
+        let content = first.projection.clone().expect("shared projection");
+        for step in 1..=20 {
+            assert!(
+                controller
+                    .tick(now + Duration::from_millis(step * 50))
+                    .is_empty()
+            );
+        }
+        assert_eq!(controller.thread_revision(), revision);
+        assert_eq!(controller.thread_builds(), builds);
+        let after = controller.thread_data().expect("thread data");
+        let after_content = after.projection.clone().expect("shared projection");
+        assert!(Arc::ptr_eq(&content, &after_content));
+        assert_eq!(after, first);
+    }
+
+    #[test]
+    fn thread_update_bumps_revision_and_replaces_shared_content() {
+        let now = Instant::now();
+        let mut controller = StreamController::new();
+        open_live_thread(&mut controller, now);
+        let before = controller.thread_data().expect("thread data");
+        let before_revision = controller.thread_revision();
+        let item = json!({
+            "item_id": "m1",
+            "thread_id": "t1",
+            "ordinal": 1,
+            "type": "message",
+            "status": "completed",
+            "body": {
+                "role": "user",
+                "maker": "user",
+                "text": "hi",
+                "created_at": "2026-12-21T16:00:00Z"
+            },
+            "updated_at": "2026-12-21T16:00:00Z"
+        });
+        let update = raktar_client::ThreadUpdate {
+            cursor: 5,
+            event: Some(json!({
+                "type": "activity_item.changed",
+                "payload": {"item": item}
+            })),
+            text_chunk: None,
+        };
+        let _ = controller.thread_event(ThreadStreamEvent::Update(update), now);
+        let after = controller.thread_data().expect("thread data");
+        assert_ne!(controller.thread_revision(), before_revision);
+        assert!(
+            !before
+                .projection
+                .as_ref()
+                .zip(after.projection.as_ref())
+                .is_some_and(|(left, right)| Arc::ptr_eq(left, right))
+        );
+        let items = after
+            .projection
+            .as_ref()
+            .and_then(|value| value.get("items"))
+            .and_then(Value::as_array);
+        assert_eq!(items.map(Vec::len), Some(1));
     }
 
     #[test]

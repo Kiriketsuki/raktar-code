@@ -347,9 +347,18 @@ It reached 552 MiB, above the 512 MiB limit, so the script stopped it.
 Each workspace needs its own `BLOOD_DB` folder.
 With a shared folder, Blood warned on its error output.
 It tested another package from its cache and still ended with code 0.
-A person sees it in the result line.
-The `executed=` count is lower than the number of tests, and `cached=` stands at the end.
-For example:
+The warning names the workspace that owns the store.
+The warning line starts with this text:
+
+```text
+warning: BLOOD_DB '...' belongs to workspace '...'
+```
+
+Compare `picked=` with the number of tests in the package.
+A lower number means that Blood tested something else.
+`cached=` alone is normal for a second run with no change.
+For a proof, use a new store folder, so that `executed=` equals `picked=`.
+For example, `windows_host` has 6 tests, and this false result shows `picked=1`:
 
 ```text
 ok listed=0 picked=1 executed=0 passed=1 failed=0 skipped=0 refused=0 cached=1

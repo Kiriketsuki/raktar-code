@@ -15,7 +15,7 @@ use raktar_app::shell_runner::ShellHandle;
 use raktar_app::shortcuts::{Platform, effective_work_panel_toggle_chord, shortcut_label};
 use raktar_app::sidebar_view::SIDEBAR_PANEL_ID;
 use raktar_app::storage::FileStateStore;
-use raktar_app::theme::TOP_BAR_HEIGHT;
+use raktar_app::theme::{MAIN_CONTENT_PADDING, TOP_BAR_HEIGHT};
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_app::work_panel_model::{WorkPanelPlacement, WorkPanelThreadState};
 use raktar_app::work_panel_texts;
@@ -392,7 +392,7 @@ fn b52_a15_docked_width_stands_beside_chat_and_gives_way(cx: &mut TestAppContext
     let chat = visual
         .debug_bounds(raktar_app::work_panel_view::WORK_PANEL_CONVERSATION_ID)
         .expect("chat area");
-    assert!((chat.size.width.as_f32() - 804.0).abs() < 0.5);
+    assert!((chat.size.width.as_f32() + 2.0 * MAIN_CONTENT_PADDING - 804.0).abs() < 0.5);
     visual.simulate_resize(size(px(1000.0), px(700.0)));
     visual.run_until_parked();
     support::draw(&mut visual);
@@ -403,7 +403,7 @@ fn b52_a15_docked_width_stands_beside_chat_and_gives_way(cx: &mut TestAppContext
     let chat = visual
         .debug_bounds(raktar_app::work_panel_view::WORK_PANEL_CONVERSATION_ID)
         .expect("narrow chat area");
-    assert!((chat.size.width.as_f32() - 360.0).abs() < 0.5);
+    assert!((chat.size.width.as_f32() + 2.0 * MAIN_CONTENT_PADDING - 360.0).abs() < 0.5);
     assert!(visual.debug_bounds(WORK_PANEL_OVERLAY_DIM_ID).is_none());
 }
 

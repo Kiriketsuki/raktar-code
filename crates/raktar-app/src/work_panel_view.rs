@@ -273,7 +273,7 @@ fn tab_view(
     let tab_id = work_panel_tab_id(index);
     let tab_selector = tab_id.clone();
     let select_tab = handlers.select.clone();
-    let close = tab_close_control(theme, &title, index, focus, handlers.close.clone());
+    let close = tab_close_control(theme, title.clone(), index, focus, handlers.close.clone());
     div()
         .id(tab_id)
         .debug_selector(move || tab_selector.clone())
@@ -306,14 +306,14 @@ fn tab_view(
 
 fn tab_close_control(
     theme: &Theme,
-    title: &str,
+    title: String,
     index: usize,
     focus: &WorkPanelTabFocus,
     close_tab: WorkPanelTabAction,
 ) -> impl IntoElement {
     let close_id = work_panel_tab_close_id(index);
     let close_selector = close_id.clone();
-    let close_label = work_panel_texts::close_tab_label(title);
+    let close_label = work_panel_texts::close_tab_label(&title);
     div()
         .id(close_id)
         .debug_selector(move || close_selector.clone())

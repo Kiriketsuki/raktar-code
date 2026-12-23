@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
-    MouseDownEvent, ParentElement, Styled, Window, div, px, rgb,
+    App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, KeyBinding, MouseDownEvent,
+    ParentElement, Stateful, Styled, Window, div, px, rgb,
 };
 
 use crate::focus_return::FocusReturn;
@@ -327,11 +327,11 @@ impl MainWindow {
 
     pub(crate) fn render_main_window_root(
         &self,
-        theme: &Theme,
+        theme: Theme,
         top_bar: Div,
         main_area: Div,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Stateful<Div> {
         let mut root = div()
             .id("main-window-root")
             .flex()
@@ -349,7 +349,7 @@ impl MainWindow {
         {
             root = root.child(notice);
         }
-        let content_row = self.render_work_panel_frame(theme, main_area, cx);
+        let content_row = self.render_work_panel_frame(&theme, main_area, cx);
         root.child(content_row)
     }
 
@@ -463,7 +463,7 @@ impl MainWindow {
             .border_b_1()
             .border_color(rgb(theme.palette.border))
             .child(toggle);
-        div()
+        let conversation = div()
             .id(WORK_PANEL_CONVERSATION_ID)
             .debug_selector(|| WORK_PANEL_CONVERSATION_ID.to_string())
             .track_focus(&self.work_panel.conversation_focus)
@@ -474,7 +474,15 @@ impl MainWindow {
             .h_full()
             .min_w(px(0.0))
             .child(header)
-            .child(main_area)
+            .child(main_area);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .h_full()
+            .min_w(px(0.0))
+            .child(conversation)
     }
 
     fn work_panel_tab_focuses(&self, state: &WorkPanelThreadState) -> Vec<WorkPanelTabFocus> {

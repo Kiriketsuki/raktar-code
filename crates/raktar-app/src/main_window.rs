@@ -498,7 +498,7 @@ impl Render for MainWindow {
             render_main_content(&theme, content, &self.retry_focus, retry_click)
         };
         let top_bar = self.render_top_bar_with_control(&theme, cx);
-        self.render_main_window_root(&theme, top_bar, main_area, cx)
+        self.render_main_window_root(theme, top_bar, main_area, cx)
     }
 }
 

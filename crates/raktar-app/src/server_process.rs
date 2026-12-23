@@ -48,8 +48,12 @@ pub(crate) struct ActiveChild {
 }
 
 impl ActiveChild {
-    pub(crate) fn spawn(binary: &Path, message: &LaunchMessage) -> Result<Self, LauncherError> {
-        let mut command = server_command(binary);
+    pub(crate) fn spawn(
+        binary: &Path,
+        working_folder: &Path,
+        message: &LaunchMessage,
+    ) -> Result<Self, LauncherError> {
+        let mut command = server_command(binary, working_folder);
         let mut child = command
             .spawn()
             .map_err(|error| LauncherError::SpawnFailed(error.kind()))?;
@@ -281,9 +285,10 @@ fn terminate_raw(child: &mut Child) {
     }
 }
 
-fn base_server_command(binary: &Path) -> Command {
+fn base_server_command(binary: &Path, working_folder: &Path) -> Command {
     let mut command = Command::new(binary);
     command
+        .current_dir(working_folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -291,8 +296,8 @@ fn base_server_command(binary: &Path) -> Command {
 }
 
 #[cfg(windows)]
-fn server_command(binary: &Path) -> Command {
-    let mut command = base_server_command(binary);
+fn server_command(binary: &Path, working_folder: &Path) -> Command {
+    let mut command = base_server_command(binary, working_folder);
     command.creation_flags(server_creation_flags());
     command
 }
@@ -303,8 +308,8 @@ fn server_creation_flags() -> u32 {
 }
 
 #[cfg(not(windows))]
-fn server_command(binary: &Path) -> Command {
-    base_server_command(binary)
+fn server_command(binary: &Path, working_folder: &Path) -> Command {
+    base_server_command(binary, working_folder)
 }
 
 #[cfg(all(test, windows))]

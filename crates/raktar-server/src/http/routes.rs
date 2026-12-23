@@ -29,6 +29,7 @@ const CARD_PATH: &str = "/v1/environment/card";
 const SESSION_START_PATH: &str = "/v1/session/start";
 const SESSION_PASS_PATH: &str = "/v1/session/pass";
 const COMMANDS_PATH: &str = "/v1/commands";
+const FILE_CONTENT_PATH: &str = "/v1/files/content";
 const SOCKET_PATH: &str = "/v1/socket";
 const HISTORY_PATH: &str = "/v1/threads/{thread_id}/history";
 const FILE_DIFF_PATH: &str = "/v1/files/diff";
@@ -55,6 +56,10 @@ pub(super) fn router(state: HttpState) -> Router {
         .route(SESSION_START_PATH, post(session_start))
         .route(SESSION_PASS_PATH, post(session_pass))
         .route(COMMANDS_PATH, post(commands_route))
+        .route(
+            FILE_CONTENT_PATH,
+            post(super::file_content::file_content_route),
+        )
         .route(SOCKET_PATH, get(super::socket::socket_route))
         .route(HISTORY_PATH, get(super::history::history_route))
         .route(FILE_DIFF_PATH, post(super::file_diff::file_diff_route))

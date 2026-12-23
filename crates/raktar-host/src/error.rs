@@ -23,6 +23,8 @@ pub enum HostErrorTag {
     ExecutableCheckFailed,
     IndexLocked,
     GitError,
+    NotAFile,
+    FileReadFailed,
 }
 
 impl HostErrorTag {
@@ -48,6 +50,8 @@ impl HostErrorTag {
             Self::ExecutableCheckFailed => "executable-check-failed",
             Self::IndexLocked => "index-locked",
             Self::GitError => "git-error",
+            Self::NotAFile => "not-a-file",
+            Self::FileReadFailed => "file-read-failed",
         }
     }
 
@@ -75,6 +79,8 @@ impl HostErrorTag {
             Self::ExecutableCheckFailed => "executable file check failed",
             Self::IndexLocked => "git index is locked",
             Self::GitError => "git query failed",
+            Self::NotAFile => "the path is not a regular file",
+            Self::FileReadFailed => "the file could not be read",
         }
     }
 }

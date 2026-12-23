@@ -16,6 +16,7 @@ mod commands;
 mod connection;
 mod error;
 mod failure;
+mod file_content;
 mod file_diff;
 mod http;
 mod settings;
@@ -36,6 +37,7 @@ pub use connection::{
 };
 pub use error::{ClientError, ClientErrorKind};
 pub use failure::FailureReason;
+pub use file_content::FileContentResult;
 pub use file_diff::{FileChange, FileChangeKind, FileDiffResult};
 pub use http::{ENVIRONMENT_CARD_TIME_LIMIT, HttpClient};
 pub use settings::{BindingProblem, BindingReply, BindingRule};

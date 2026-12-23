@@ -1,0 +1,294 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use raktar_app::local_state::{Draft, LocalState, SavedThreadTexts, SidebarState, ThreadTextEntry};
+use raktar_app::preferences::DevicePreferences;
+use raktar_app::state_writer::{StateWriteRunner, WRITER_SHUTDOWN_LIMIT};
+use raktar_app::storage::{FileStateStore, LocalStateStore, StorageError};
+use raktar_app::window_placement::Placement;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+const WAIT_LIMIT: Duration = Duration::from_secs(5);
+const WAIT_STEP: Duration = Duration::from_millis(10);
+const START_MS: i64 = 1_000;
+const DUE_MS: i64 = 1_500;
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "raktar-app-writer-{name}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < WAIT_LIMIT {
+        if condition() {
+            return true;
+        }
+        thread::sleep(WAIT_STEP);
+    }
+    condition()
+}
+
+fn sample_draft() -> Draft {
+    Draft {
+        draft_id: "draft-1".to_string(),
+        environment_id: "env-1".to_string(),
+        project_id: "project-1".to_string(),
+        created_at_ms: 1_700_000_000_000,
+        text: "hello".to_string(),
+        configured_provider: None,
+        model: None,
+        permission_mode: None,
+        promotion_target: None,
+        first_message_id: None,
+        promotion_started_this_run: false,
+    }
+}
+
+fn sample_thread_texts() -> SavedThreadTexts {
+    let mut environments = BTreeMap::new();
+    let mut threads = BTreeMap::new();
+    threads.insert(
+        "thread-1".to_string(),
+        vec![ThreadTextEntry {
+            text: "unsent".to_string(),
+            message_id: None,
+            notice_offered: false,
+            sent_this_run: false,
+        }],
+    );
+    environments.insert("env-1".to_string(), threads);
+    SavedThreadTexts { environments }
+}
+
+#[test]
+fn spec14_b25_b27_sidebar_write_waits_500_ms_after_the_last_change() {
+    let dir = TempDir::new("delay");
+    let store = FileStateStore::new(dir.path());
+    let mut runner = StateWriteRunner::new(LocalState::default(), store.clone());
+    runner.set_sidebar_open(false, START_MS);
+    runner.poll(DUE_MS - 1);
+    runner.set_sidebar_open(true, START_MS + 200);
+    runner.poll(DUE_MS);
+    assert!(!dir.path().join("sidebar.json").exists());
+    runner.poll(START_MS + 200 + 500 - 1);
+    assert!(!dir.path().join("sidebar.json").exists());
+    runner.poll(START_MS + 200 + 500);
+    assert!(wait_for(|| {
+        store.load_state().sidebar.sidebar_open == Some(true)
+    }));
+    runner.shutdown(START_MS + 1_000);
+}
+
+#[test]
+fn spec14_b27_flush_now_writes_all_three_saved_parts_at_once() {
+    let dir = TempDir::new("flush");
+    let store = FileStateStore::new(dir.path());
+    let mut runner = StateWriteRunner::new(LocalState::default(), store.clone());
+    runner.set_sidebar_open(false, START_MS);
+    let mut drafts = BTreeMap::new();
+    drafts.insert("draft-1".to_string(), sample_draft());
+    runner.set_drafts(drafts.clone(), START_MS);
+    let texts = sample_thread_texts();
+    runner.set_thread_texts(texts.clone(), START_MS);
+    runner.flush_now(START_MS + 1);
+    let loaded = store.load_state();
+    assert!(!loaded.sidebar.is_sidebar_open());
+    assert_eq!(loaded.sidebar.sidebar_open, Some(false));
+    assert_eq!(loaded.drafts, drafts);
+    assert_eq!(loaded.thread_texts, texts);
+    assert!(!runner.has_pending_writes());
+}
+
+struct FailOnceStore {
+    good: FileStateStore,
+    bad: FileStateStore,
+    fail: Arc<AtomicBool>,
+    attempts: Arc<AtomicUsize>,
+}
+
+struct BlockingStore {
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    entered: Arc<AtomicBool>,
+}
+
+impl LocalStateStore for BlockingStore {
+    fn load_state(&self) -> LocalState {
+        LocalState::default()
+    }
+
+    fn load_preferences(&self) -> DevicePreferences {
+        DevicePreferences::default()
+    }
+
+    fn load_window_placement(&self) -> Option<Placement> {
+        None
+    }
+
+    fn save_sidebar(&self, _sidebar: &SidebarState) -> Result<(), StorageError> {
+        self.entered.store(true, Ordering::SeqCst);
+        let (lock, released) = &*self.gate;
+        let guard = lock.lock().expect("gate lock");
+        let _guard = released
+            .wait_while(guard, |done| !*done)
+            .expect("gate wait");
+        Ok(())
+    }
+
+    fn save_drafts(&self, _drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn save_thread_texts(&self, _thread_texts: &SavedThreadTexts) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn save_preferences(&self, _preferences: &DevicePreferences) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn save_window_placement(&self, _placement: &Placement) -> Result<(), StorageError> {
+        Ok(())
+    }
+}
+
+impl LocalStateStore for FailOnceStore {
+    fn load_state(&self) -> LocalState {
+        self.good.load_state()
+    }
+
+    fn load_preferences(&self) -> DevicePreferences {
+        self.good.load_preferences()
+    }
+
+    fn load_window_placement(&self) -> Option<Placement> {
+        self.good.load_window_placement()
+    }
+
+    fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        if self.fail.load(Ordering::SeqCst) {
+            return self.bad.save_sidebar(sidebar);
+        }
+        self.good.save_sidebar(sidebar)
+    }
+
+    fn save_drafts(&self, drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError> {
+        self.good.save_drafts(drafts)
+    }
+
+    fn save_thread_texts(&self, thread_texts: &SavedThreadTexts) -> Result<(), StorageError> {
+        self.good.save_thread_texts(thread_texts)
+    }
+
+    fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError> {
+        self.good.save_preferences(preferences)
+    }
+
+    fn save_window_placement(&self, placement: &Placement) -> Result<(), StorageError> {
+        self.good.save_window_placement(placement)
+    }
+}
+
+#[test]
+fn spec14_e12_failed_write_retries_after_the_delay_and_reaches_disk() {
+    let dir = TempDir::new("retry");
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, b"not a folder").expect("write blocker");
+    let good = FileStateStore::new(dir.path().join("good"));
+    let fail = Arc::new(AtomicBool::new(true));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let store = FailOnceStore {
+        good: good.clone(),
+        bad: FileStateStore::new(&blocker),
+        fail: Arc::clone(&fail),
+        attempts: Arc::clone(&attempts),
+    };
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    runner.set_sidebar_open(false, 0);
+    runner.poll(500);
+    assert!(wait_for(|| attempts.load(Ordering::SeqCst) >= 1));
+    assert!(wait_for(|| {
+        runner.poll(600);
+        runner.has_pending_writes()
+    }));
+    assert_eq!(good.load_state().sidebar.sidebar_open, None);
+    runner.poll(600 + 500 - 1);
+    assert_eq!(good.load_state().sidebar.sidebar_open, None);
+    fail.store(false, Ordering::SeqCst);
+    runner.poll(600 + 500);
+    assert!(wait_for(|| {
+        good.load_state().sidebar.sidebar_open == Some(false)
+    }));
+    runner.shutdown(2_000);
+}
+
+#[test]
+fn spec14_b27_shutdown_stays_within_one_limit_with_a_hung_store() {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let entered = Arc::new(AtomicBool::new(false));
+    let store = BlockingStore {
+        gate: Arc::clone(&gate),
+        entered: Arc::clone(&entered),
+    };
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    runner.set_sidebar_open(false, 0);
+    let started = Instant::now();
+    runner.shutdown(100);
+    let elapsed = started.elapsed();
+    assert!(elapsed < WRITER_SHUTDOWN_LIMIT + Duration::from_secs(2));
+    assert!(entered.load(Ordering::SeqCst));
+    let (lock, released) = &*gate;
+    *lock.lock().expect("gate lock") = true;
+    released.notify_all();
+}
+
+#[test]
+fn spec14_e12_b27_close_failure_then_quit_writes_the_pending_sidebar() {
+    let dir = TempDir::new("close-quit");
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, b"not a folder").expect("write blocker");
+    let good = FileStateStore::new(dir.path().join("good"));
+    let fail = Arc::new(AtomicBool::new(true));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let store = FailOnceStore {
+        good: good.clone(),
+        bad: FileStateStore::new(&blocker),
+        fail: Arc::clone(&fail),
+        attempts,
+    };
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    runner.set_sidebar_open(false, 0);
+    runner.flush_now(500);
+    assert!(runner.has_pending_writes());
+    assert_eq!(good.load_state().sidebar.sidebar_open, None);
+    fail.store(false, Ordering::SeqCst);
+    runner.shutdown(600);
+    assert_eq!(good.load_state().sidebar.sidebar_open, Some(false));
+}

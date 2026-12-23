@@ -154,10 +154,11 @@ The job has a 30 minute limit.
 The workflow pins each action to a full commit SHA.
 The checkout keeps no git credentials.
 
-The workflow builds `raktar-app` and `raktar-server` in the dev profile with the same cache action as the `Rust` workflow.
+The workflow builds `raktar` and `raktar-server` in the dev profile with the same cache action as the `Rust` workflow.
 It sets `LOCALAPPDATA` to a new folder below the runner temp folder for the app process only.
 The state home is the `raktar-code` folder inside that folder.
 It waits up to 60 seconds for a window with the process `MainWindowHandle` and the title `Raktar Code`.
+When the window has another title, the run names the title that it saw.
 Then it waits 5 seconds for the connection view.
 It takes a picture of the whole screen and a picture of the window alone.
 
@@ -180,6 +181,12 @@ After the close, it checks that the app wrote the file with the same position an
 Before the third start, the script writes a placement file outside every display.
 It checks that the third window opens with the default size and closes it.
 
+Before the fourth start, the script writes a placement file 700 logical pixels wide.
+It checks that the fourth window has this size and saves the narrow window pictures.
+It tries to send the sidebar shortcut with the Windows input functions.
+It saves the open overlay picture when the runner sends the key.
+It skips that picture when the runner sends no key.
+
 The summary of the run lists each measured fact.
 The artifact holds the pictures, the logs, the placement files and the two programs.
 
@@ -197,6 +204,7 @@ It proves part of A5 for the light window buttons on the dark palette.
 It proves part of A6 for the app and server quit on window close.
 It does not check boot screen timing, migration progress, move or resize, maximize or display removal.
 It does not check window chrome, drag, the macOS keep or the pixels of a picture except the dark window buttons.
+The pictures show the wide window, the narrow window and the open overlay when the key press works.
 It does not run on each pull request.
 
 ## Blood trial

@@ -133,12 +133,14 @@ fn catalog_with_project_title(project_title: &str, title: &str) -> CatalogData {
         projects: vec![ProjectRow {
             project_id: "p1".to_string(),
             title: project_title.to_string(),
-        }],
+        }]
+        .into(),
         threads: vec![ThreadRow {
             thread_id: "t1".to_string(),
             project_id: "p1".to_string(),
             title: title.to_string(),
-        }],
+        }]
+        .into(),
     }
 }
 
@@ -261,8 +263,8 @@ fn b14_b20_r1_5_window_title_follows_catalog_titles_and_renames(cx: &mut TestApp
     cx.run_until_parked();
     let windows = cx.windows();
     let mut visual = VisualTestContext::from_window(windows[0], cx);
-    with_main_view(&mut visual, windows[0], |view, _window, cx| {
-        view.open_route(thread_route(), cx);
+    with_main_view(&mut visual, windows[0], |view, window, cx| {
+        view.open_route(thread_route(), window, cx);
         view.apply_catalog_data(catalog_with_thread_title("Alpha"), cx);
     });
     draw_window(&mut visual);
@@ -297,8 +299,8 @@ fn b19_e7_a10_r1_4_not_found_home_control_works_by_keyboard(cx: &mut TestAppCont
     cx.run_until_parked();
     let windows = cx.windows();
     let mut visual = VisualTestContext::from_window(windows[0], cx);
-    with_main_view(&mut visual, windows[0], |view, _window, cx| {
-        view.open_route(Route::Unknown, cx);
+    with_main_view(&mut visual, windows[0], |view, window, cx| {
+        view.open_route(Route::Unknown, window, cx);
     });
     draw_window(&mut visual);
     assert_eq!(
@@ -343,8 +345,8 @@ fn b34_b40_a17_r1_6_letter_tile_adds_no_screen_reader_text(cx: &mut TestAppConte
     cx.run_until_parked();
     let windows = cx.windows();
     let mut visual = VisualTestContext::from_window(windows[0], cx);
-    with_main_view(&mut visual, windows[0], |view, _window, cx| {
-        view.open_route(thread_route(), cx);
+    with_main_view(&mut visual, windows[0], |view, window, cx| {
+        view.open_route(thread_route(), window, cx);
         view.apply_catalog_data(catalog_with_project_title("Harbor", "Alpha"), cx);
     });
     draw_window(&mut visual);

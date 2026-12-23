@@ -392,6 +392,7 @@ fn b25_kept_places_keep_last_hundred_threads() {
                 block_index: None,
                 offset: 0,
                 open_rows: BTreeSet::new(),
+                expanded_rows: BTreeSet::new(),
                 follow_was_on: false,
                 at_end: false,
             },
@@ -401,6 +402,22 @@ fn b25_kept_places_keep_last_hundred_threads() {
     assert!(places.get("t0").is_none());
     assert!(places.get("t1").is_some());
     assert!(places.take(&format!("t{}", KEPT_PLACE_LIMIT)).is_some());
+}
+
+#[test]
+fn z2_open_thread_restores_expanded_folded_rows() {
+    let mut model = model_with(thread_data(
+        1,
+        vec![run("r1", "completed")],
+        vec![message("u1", "user", 1, "completed", "long", "x", "x")],
+    ));
+    model.toggle_expanded("u1");
+    assert!(model.is_expanded("u1"));
+    model.leave_thread("default", None, 0);
+    model.open_thread(Some("t2".to_string()));
+    assert!(!model.is_expanded("u1"));
+    model.open_thread(Some("t1".to_string()));
+    assert!(model.is_expanded("u1"));
 }
 
 #[test]

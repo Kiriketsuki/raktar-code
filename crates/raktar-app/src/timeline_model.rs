@@ -189,6 +189,7 @@ impl TimelineModel {
             block_index,
             offset,
             open_rows: self.open_rows.clone(),
+            expanded_rows: self.expanded_rows.clone(),
             follow_was_on: self.follow.is_following(),
             at_end,
         };
@@ -205,11 +206,14 @@ impl TimelineModel {
         self.notice = None;
         self.copied = None;
         self.early = None;
-        self.expanded_rows.clear();
         let saved = self.thread_id.as_deref().and_then(|id| self.kept.take(id));
         self.open_rows = saved
             .as_ref()
             .map(|place| place.open_rows.clone())
+            .unwrap_or_default();
+        self.expanded_rows = saved
+            .as_ref()
+            .map(|place| place.expanded_rows.clone())
             .unwrap_or_default();
         let event = saved
             .as_ref()

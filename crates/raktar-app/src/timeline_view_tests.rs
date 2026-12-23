@@ -152,3 +152,32 @@ fn z1_follow_on_returns_to_the_live_end_after_new_rows(cx: &mut TestAppContext) 
     assert!(following);
     assert_eq!(top.item_ix, count);
 }
+
+#[gpui::test]
+fn z2_open_thread_keeps_the_folded_row_open(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    let data = thread_data(
+        "t1",
+        1,
+        vec![],
+        vec![message(
+            "u1",
+            "user",
+            1,
+            "completed",
+            &"line\n".repeat(60),
+            "t",
+        )],
+    );
+    set_thread(&view, cx, "t1", data.clone());
+    view.update(cx, |view, cx| view.toggle_fold("u1", cx));
+    draw(cx);
+    assert!(view.read_with(cx, |view, _| view.model.is_expanded("u1")));
+    set_thread(&view, cx, "t2", simple_thread("t2", 1));
+    set_thread(&view, cx, "t1", data);
+    draw(cx);
+    let expanded = view.read_with(cx, |view, _| {
+        view.model.is_expanded("u1") && view.expanded.contains("u1")
+    });
+    assert!(expanded);
+}

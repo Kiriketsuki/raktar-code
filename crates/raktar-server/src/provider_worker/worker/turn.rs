@@ -247,46 +247,16 @@ impl WorkerActor {
         turn: &TurnContext,
         request: ApprovalRequest,
     ) {
-        let outcome = policy::outcome_for_offloaded(
-            turn.request.permission_mode,
-            request.tool_kind,
-            &request.changed_paths,
-            &request.against_paths,
-            &turn.request.folder,
-            self.policy_denies(),
-        )
-        .await;
-        if let Some(answer) = policy::automatic_answer(outcome) {
-            if let Err(error) = runtime
-                .connection
-                .answer_approval_automatic(&request.request_id, answer)
-            {
-                self.log_warning(EVENT_AUTO_APPROVAL_FAILED, error.tag());
-            }
+        if self
+            .answer_automatic_approval(runtime, turn, &request)
+            .await
+        {
             return;
         }
-        self.next_request_seq = self.next_request_seq.saturating_add(1);
-        let unique_id = format!("{}-request-{}", self.worker_id, self.next_request_seq);
-        let record = ApprovalRequestRecord {
-            request_id: unique_id.clone(),
-            thread_id: self.thread_id.clone(),
-            worker_id: self.worker_id.clone(),
-            turn_id: turn.turn_id.clone(),
-            kind: policy::request_kind_for(request.tool_kind),
-            tool_kind: policy::map_tool_kind(request.tool_kind),
-            prompt: request.prompt,
-            changed_paths: policy::map_changed_paths(&request.changed_paths),
-            against_paths: policy::map_changed_paths(&request.against_paths),
-            readable_paths: request.readable_paths,
-            paths_unknown: request.paths_unknown,
-            status: ApprovalStatus::Pending,
-        };
-        self.pending.insert(
-            unique_id.clone(),
-            PendingEntry {
-                driver_request_id: request.request_id,
-            },
-        );
+        let unique_id = self.next_approval_id();
+        let (record, driver_request_id) = self.new_approval_record(turn, request, &unique_id);
+        self.pending
+            .insert(unique_id.clone(), PendingEntry { driver_request_id });
         let reply = self
             .send_provider_input(ProviderInput::ApprovalRequested {
                 thread_id: self.thread_id.clone(),
@@ -299,21 +269,86 @@ impl WorkerActor {
             })
             .await;
         if reply == crate::command_task::ProviderInputReply::Refused {
-            let reason_tag = match self.pending.remove(&unique_id) {
-                Some(entry) => match runtime.connection.cancel_approval(&entry.driver_request_id) {
-                    Ok(()) => TAG_REQUEST_NOT_FOUND,
-                    Err(error) => error.tag(),
-                },
-                None => TAG_REQUEST_NOT_FOUND,
-            };
-            self.log_warning(EVENT_APPROVAL_INPUT_REFUSED, reason_tag);
-            self.publish_approval(ApprovalRequestRecord {
-                status: ApprovalStatus::Cancelled,
-                ..record
-            });
+            self.cancel_refused_approval(runtime, &unique_id, record);
             return;
         }
         self.publish_approval(record);
+    }
+
+    async fn answer_automatic_approval(
+        &self,
+        runtime: &mut AgentRuntime,
+        turn: &TurnContext,
+        request: &ApprovalRequest,
+    ) -> bool {
+        let outcome = policy::outcome_for_offloaded(
+            turn.request.permission_mode,
+            request.tool_kind,
+            &request.changed_paths,
+            &request.against_paths,
+            &turn.request.folder,
+            self.policy_denies(),
+        )
+        .await;
+        let Some(answer) = policy::automatic_answer(outcome) else {
+            return false;
+        };
+        if let Err(error) = runtime
+            .connection
+            .answer_approval_automatic(&request.request_id, answer)
+        {
+            self.log_warning(EVENT_AUTO_APPROVAL_FAILED, error.tag());
+        }
+        true
+    }
+
+    fn next_approval_id(&mut self) -> String {
+        self.next_request_seq = self.next_request_seq.saturating_add(1);
+        format!("{}-request-{}", self.worker_id, self.next_request_seq)
+    }
+
+    fn new_approval_record(
+        &self,
+        turn: &TurnContext,
+        request: ApprovalRequest,
+        request_id: &str,
+    ) -> (ApprovalRequestRecord, String) {
+        let driver_request_id = request.request_id;
+        let record = ApprovalRequestRecord {
+            request_id: request_id.to_string(),
+            thread_id: self.thread_id.clone(),
+            worker_id: self.worker_id.clone(),
+            turn_id: turn.turn_id.clone(),
+            kind: policy::request_kind_for(request.tool_kind),
+            tool_kind: policy::map_tool_kind(request.tool_kind),
+            prompt: request.prompt,
+            changed_paths: policy::map_changed_paths(&request.changed_paths),
+            against_paths: policy::map_changed_paths(&request.against_paths),
+            readable_paths: request.readable_paths,
+            paths_unknown: request.paths_unknown,
+            status: ApprovalStatus::Pending,
+        };
+        (record, driver_request_id)
+    }
+
+    fn cancel_refused_approval(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        unique_id: &str,
+        record: ApprovalRequestRecord,
+    ) {
+        let reason_tag = match self.pending.remove(unique_id) {
+            Some(entry) => match runtime.connection.cancel_approval(&entry.driver_request_id) {
+                Ok(()) => TAG_REQUEST_NOT_FOUND,
+                Err(error) => error.tag(),
+            },
+            None => TAG_REQUEST_NOT_FOUND,
+        };
+        self.log_warning(EVENT_APPROVAL_INPUT_REFUSED, reason_tag);
+        self.publish_approval(ApprovalRequestRecord {
+            status: ApprovalStatus::Cancelled,
+            ..record
+        });
     }
 
     fn answer_pending(

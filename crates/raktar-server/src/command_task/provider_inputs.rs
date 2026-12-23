@@ -25,12 +25,20 @@ pub(super) async fn handle_provider_input(
 ) -> Result<DecisionState, CommandTaskError> {
     match input {
         ProviderInput::TurnStarted {
-            thread_id: _,
+            thread_id,
             run_id,
             attempt_id,
             provider_conversation_id,
         } => {
-            handle_turn_started(state, context, run_id, attempt_id, provider_conversation_id).await
+            handle_turn_started(
+                state,
+                context,
+                thread_id,
+                run_id,
+                attempt_id,
+                provider_conversation_id,
+            )
+            .await
         }
         ProviderInput::Activity {
             thread_id,
@@ -40,11 +48,11 @@ pub(super) async fn handle_provider_input(
             item,
         } => handle_activity(state, context, thread_id, run_id, turn_id, item).await,
         ProviderInput::TurnEnded {
-            thread_id: _,
+            thread_id,
             run_id,
             attempt_id,
             status,
-        } => handle_turn_ended(state, context, run_id, attempt_id, status).await,
+        } => handle_turn_ended(state, context, thread_id, run_id, attempt_id, status).await,
         ProviderInput::TurnStartFailed {
             run_id,
             attempt_id,
@@ -76,6 +84,7 @@ fn stamp_provider_input(context: &CommandContext) -> Option<ProviderStamp> {
 async fn handle_turn_started(
     state: DecisionState,
     context: &CommandContext,
+    thread_id: String,
     run_id: String,
     attempt_id: String,
     provider_conversation_id: String,
@@ -83,10 +92,14 @@ async fn handle_turn_started(
     let Some(stamp) = stamp_provider_input(context) else {
         return Ok(state);
     };
-    let Some(thread_id) = run_thread(&state, &run_id) else {
+    let Some(run_thread_id) = run_thread(&state, &run_id) else {
         log_provider_skipped(TURN_STARTED_COMMAND_NAME);
         return Ok(state);
     };
+    if run_thread_id != thread_id {
+        log_provider_thread_mismatch(TURN_STARTED_COMMAND_NAME);
+        return Ok(state);
+    }
     let result = decide_turn_started(
         &state,
         &TurnStarted {
@@ -103,7 +116,7 @@ async fn handle_turn_started(
         context,
         &stamp.command_id,
         TURN_STARTED_COMMAND_NAME,
-        &thread_id,
+        &run_thread_id,
         result,
         &stamp.time,
     )
@@ -155,6 +168,7 @@ async fn handle_activity(
 async fn handle_turn_ended(
     state: DecisionState,
     context: &CommandContext,
+    thread_id: String,
     run_id: String,
     attempt_id: String,
     status: ProviderTurnStatus,
@@ -166,10 +180,14 @@ async fn handle_turn_ended(
         log_provider_skipped(TURN_ENDED_COMMAND_NAME);
         return Ok(state);
     };
-    let Some(thread_id) = run_thread(&state, &run_id) else {
+    let Some(run_thread_id) = run_thread(&state, &run_id) else {
         log_provider_skipped(TURN_ENDED_COMMAND_NAME);
         return Ok(state);
     };
+    if run_thread_id != thread_id {
+        log_provider_thread_mismatch(TURN_ENDED_COMMAND_NAME);
+        return Ok(state);
+    }
     let result = decide_turn_ended(
         &state,
         &TurnEnded {
@@ -186,7 +204,7 @@ async fn handle_turn_ended(
         context,
         &stamp.command_id,
         TURN_ENDED_COMMAND_NAME,
-        &thread_id,
+        &run_thread_id,
         result,
         &stamp.time,
     )
@@ -314,6 +332,15 @@ fn log_provider_skipped(command_name: &str) {
         event = "provider_input_skipped",
         command_name = command_name,
         message = "the provider input did not match the current state"
+    );
+}
+
+fn log_provider_thread_mismatch(command_name: &str) {
+    tracing::warn!(
+        component = super::super::logging::COMPONENT,
+        event = "provider_input_thread_mismatch",
+        command_name = command_name,
+        message = "the provider input thread does not match the run thread"
     );
 }
 

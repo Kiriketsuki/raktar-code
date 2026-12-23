@@ -20,6 +20,9 @@ const UNKNOWN_PROJECT_TAG: &str = "unknown-project";
 const THREAD_EXISTS_TAG: &str = "thread-exists";
 const UNKNOWN_PROVIDER_TAG: &str = "unknown-provider";
 const PROVIDER_DISABLED_TAG: &str = "provider-disabled";
+const LATER_TIME: &str = "2027-01-15T09:00:00Z";
+const FIXED_UNIX_SECONDS: i64 = 1_800_000_000;
+const LATER_UNIX_SECONDS: i64 = 1_800_003_600;
 
 fn assert_created_thread_fields(projection: &ThreadProjection, cursor: i64) {
     assert_eq!(projection.thread.thread_id, "thread-1");
@@ -589,7 +592,9 @@ async fn b26_delete_thread_sets_deleted_time_and_hides_projection() {
 
 #[tokio::test]
 async fn b26_deleted_thread_history_and_commands_fail() {
-    let (home, mut system, handle, _) = setup_ready("thread-b26-hidden").await;
+    let clock = MutableClock::new(FIXED_TIME, FIXED_UNIX_SECONDS);
+    let (home, mut system, handle, _) =
+        setup_ready_with_clock("thread-b26-hidden", clock.clone()).await;
     let created = create_thread(
         &handle,
         "cmd-create",
@@ -609,13 +614,25 @@ async fn b26_deleted_thread_history_and_commands_fail() {
     assert_eq!(rejected_reply(&rename).0, UNKNOWN_THREAD_TAG);
     let retire = retire_thread(&handle, "cmd-retire", "thread-1").await;
     assert_eq!(rejected_reply(&retire).0, UNKNOWN_THREAD_TAG);
+    clock.set(LATER_TIME, LATER_UNIX_SECONDS);
     let delete_again = delete_thread(&handle, "cmd-delete-2", "thread-1").await;
-    assert_eq!(rejected_reply(&delete_again).0, UNKNOWN_THREAD_TAG);
-    assert_eq!(stored_event_types(&home), events_before);
+    assert!(matches!(
+        delete_again.outcome,
+        CommandOutcome::Accepted { .. }
+    ));
+    let mut expected_types = events_before;
+    expected_types.push(THREAD_DELETED_EVENT.to_string());
+    assert_eq!(stored_event_types(&home), expected_types);
+    let events_after = stored_events(&home);
+    let last = events_after.last().expect("second delete event");
+    let record = ThreadRecord::from_value(last.payload.clone()).expect("delete payload");
+    assert_eq!(record.deleted_at.as_deref(), Some(FIXED_TIME));
+    assert_eq!(record.updated_at, LATER_TIME);
     assert_eq!(
         thread_rows(&home)[0].1.deleted_at.as_deref(),
         Some(FIXED_TIME)
     );
+    assert_eq!(thread_rows(&home)[0].1.updated_at, LATER_TIME);
     drop(handle);
     system.shutdown().await;
 }

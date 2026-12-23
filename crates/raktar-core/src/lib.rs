@@ -23,6 +23,14 @@ mod model_list;
 mod permission;
 mod project;
 mod provider;
+mod run_actions;
+mod run_commands;
+mod run_create;
+mod run_inputs;
+mod run_queue;
+mod run_read_models;
+mod run_state;
+mod run_types;
 mod server_settings;
 mod settings_file;
 pub mod text;
@@ -70,6 +78,39 @@ pub use provider::{
     decode_stored_provider_record, record_provider_check,
 };
 pub use raktar_messages::{ProjectRecord, ThreadRecord};
+pub use run_commands::{
+    ApprovalRequestEnded, ApprovalRequestPending, SendMessage, StopThread,
+    decide_approval_request_ended, decide_approval_request_pending, decide_send_message,
+    decide_stop_thread,
+};
+pub use run_create::{CreateThreadWithFirstMessage, decide_create_thread_with_first_message};
+pub use run_inputs::{
+    TurnEnded, TurnStartFailed, TurnStarted, WorkspaceReady, decide_turn_ended,
+    decide_turn_start_failed, decide_turn_started, decide_workspace_ready,
+};
+pub use run_queue::{
+    EditQueuedMessage, RemoveQueuedMessage, decide_edit_queued_message,
+    decide_remove_queued_message,
+};
+pub use run_read_models::{
+    read_activity_item_record, read_attempt_record, read_pending_request_mark, read_run_record,
+};
+pub use run_state::{presented_run, retire_blocker, thread_status_from_runs};
+pub use run_types::{
+    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_TYPE_MESSAGE,
+    APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT,
+    ATTEMPT_REASON_INITIAL, ATTEMPT_REASON_STEER_RESTART, ATTEMPT_RECORD_KIND,
+    ATTEMPT_STATUS_CANCELLED, ATTEMPT_STATUS_COMPLETED, ATTEMPT_STATUS_FAILED,
+    ATTEMPT_STATUS_INTERRUPTED, ATTEMPT_STATUS_PENDING, ATTEMPT_STATUS_RUNNING,
+    ATTEMPT_STATUS_SUPERSEDED, ATTEMPT_UPDATED_EVENT, DeliveryChoice, FIRST_ATTEMPT_ORDINAL,
+    FIRST_ITEM_NUMBER, FIRST_RUN_ORDINAL, MESSAGE_MAKER_USER, MESSAGE_ROLE_USER,
+    MESSAGE_TEXT_MAX_UTF16, PENDING_REQUEST_MARK_RECORD_KIND, RELEASE_WORKER_ACTION_KIND,
+    RUN_CREATED_EVENT, RUN_ORDINAL_STRIDE, RUN_RECORD_KIND, RUN_UPDATED_EVENT, RetireBlocker,
+    RunDecision, RunError, RunReply, START_TURN_ACTION_KIND, THREAD_REACTIVATED_EVENT,
+    THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED, THREAD_STATUS_IDLE,
+    THREAD_STATUS_INTERRUPTED, THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED,
+    THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING, TurnEndState,
+};
 pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
     SaveServerSettings,
@@ -85,12 +126,13 @@ pub use thread::{
     PERMISSION_MODE_UNRESTRICTED, PERMISSION_MODES, RenameThread, RetireThread,
     THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, THREAD_ID_NAMESPACE,
     THREAD_MODEL_MAX_CHARS, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
-    THREAD_STATUS_IDLE, THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS, ThreadError,
-    WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES, read_thread_record, thread_stream,
+    THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS, ThreadError, WORK_STYLE_NORMAL,
+    WORK_STYLE_PLAN_ONLY, WORK_STYLES, read_thread_record, thread_stream,
 };
 
 use raktar_messages::{
-    Event, LocalAgentSettings, MessageError, ProviderRecord, ReadModelChange, from_text,
+    ActionRequest, ActivityItemRecord, AttemptRecord, Event, LocalAgentSettings, MessageError,
+    ProviderRecord, ReadModelChange, RunRecord, from_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +149,7 @@ pub enum CoreError {
     StreamPositionOverflow,
     UnknownEventType(String),
     Message(MessageError),
+    Run(RunError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +169,8 @@ pub enum Command {
 pub struct Decision {
     pub events: Vec<Event>,
     pub read_model_changes: Vec<ReadModelChange>,
+    pub queued_actions: Vec<ActionRequest>,
+    pub cancelled_action_ids: Vec<String>,
     pub reply: Reply,
     pub dropped_rule_count: usize,
 }
@@ -164,6 +209,10 @@ pub struct DecisionState {
     projects: Vec<ProjectRecord>,
     threads: BTreeMap<String, ThreadRecord>,
     thread_stream_positions: BTreeMap<String, u64>,
+    runs: BTreeMap<String, RunRecord>,
+    attempts: BTreeMap<String, AttemptRecord>,
+    activity_items: BTreeMap<String, ActivityItemRecord>,
+    pending_approval_requests: BTreeMap<String, Vec<run_state::PendingApprovalRequest>>,
     settings_file_rejected: bool,
 }
 
@@ -373,6 +422,8 @@ fn decide_binding_rule(
     Ok(Decision {
         events: decision.events,
         read_model_changes: decision.read_model_changes,
+        queued_actions: Vec::new(),
+        cancelled_action_ids: Vec::new(),
         reply,
         dropped_rule_count: decision.dropped_rule_count,
     })
@@ -394,8 +445,18 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
         }
         PROVIDER_RECORD_SAVED_EVENT => provider::apply_provider_record_changed(state, event),
         PROJECT_CREATED_EVENT => project::apply_project_created(state, event),
-        THREAD_CREATED_EVENT | THREAD_RENAMED_EVENT | THREAD_RETIRED_EVENT
-        | THREAD_DELETED_EVENT => thread::apply_thread_event(state, event),
+        THREAD_CREATED_EVENT
+        | THREAD_RENAMED_EVENT
+        | THREAD_RETIRED_EVENT
+        | THREAD_DELETED_EVENT
+        | THREAD_REACTIVATED_EVENT => thread::apply_thread_event(state, event),
+        crate::thread::ACTIVITY_ITEM_CHANGED_EVENT
+        | RUN_CREATED_EVENT
+        | RUN_UPDATED_EVENT
+        | ATTEMPT_CREATED_EVENT
+        | ATTEMPT_UPDATED_EVENT
+        | APPROVAL_REQUEST_PENDING_EVENT
+        | APPROVAL_REQUEST_ENDED_EVENT => run_state::apply_run_event(state, event),
         _ => Err(CoreError::UnknownEventType(event.event_type.clone())),
     }
 }

@@ -44,7 +44,7 @@ pub(crate) fn render_table(
 ) -> AnyElement {
     let (cell_ids, next_cell_id) = table_cell_ids(table, *next_id);
     *next_id = next_cell_id;
-    let widths = table_widths(table, block_id, &cell_ids, state, window);
+    let widths = table_widths(block_id, &cell_ids, state, window);
     let rows = render_table_rows(table, &cell_ids, &widths, block_id, state, cx);
     let total_width: f32 = widths.iter().sum();
     let inner = div()
@@ -69,7 +69,6 @@ pub(crate) fn render_table(
 }
 
 fn table_widths(
-    table: &Table,
     block_id: usize,
     cell_ids: &[Vec<usize>],
     state: &mut RenderState,
@@ -84,7 +83,7 @@ fn table_widths(
     if let Some(widths) = cached {
         return widths;
     }
-    let widths = measure_table(table, cell_ids, state.prepared, state.palette, window);
+    let widths = measure_table(cell_ids, state.prepared, state.palette, window);
     state.table_columns.insert(
         block_id,
         CachedTableWidths {
@@ -122,22 +121,15 @@ fn table_cell_ids(table: &Table, first_cell_id: usize) -> (Vec<Vec<usize>>, usiz
 }
 
 fn measure_table(
-    table: &Table,
     cell_ids: &[Vec<usize>],
     prepared: &PreparedText,
     palette: Palette,
     window: &Window,
 ) -> Vec<f32> {
-    let mut measured = Vec::new();
-    let mut offset = 0usize;
-    if !table.headers.is_empty() {
-        measured.push(measure_row(&cell_ids[offset], prepared, palette, window));
-        offset += 1;
-    }
-    for _ in &table.rows {
-        measured.push(measure_row(&cell_ids[offset], prepared, palette, window));
-        offset += 1;
-    }
+    let measured: Vec<Vec<f32>> = cell_ids
+        .iter()
+        .map(|ids| measure_row(ids, prepared, palette, window))
+        .collect();
     let extra = theme::TABLE_CELL_PADDING_X * 2.0 + theme::TABLE_CELL_BORDER_WIDTH * 2.0;
     column_widths(&measured, extra)
 }
@@ -190,32 +182,16 @@ fn render_table_rows(
     state: &RenderState,
     cx: &mut Context<MessageTextView>,
 ) -> Vec<AnyElement> {
-    let mut rows = Vec::new();
-    let mut offset = 0usize;
-    if !table.headers.is_empty() {
-        rows.push(render_table_row(
-            &cell_ids[offset],
-            widths,
-            block_id,
-            0,
-            true,
-            state,
-            cx,
-        ));
-        offset += 1;
-    }
-    for index in 0..table.rows.len() {
-        rows.push(render_table_row(
-            &cell_ids[offset + index],
-            widths,
-            block_id,
-            index + 1,
-            false,
-            state,
-            cx,
-        ));
-    }
-    rows
+    let has_headers = !table.headers.is_empty();
+    cell_ids
+        .iter()
+        .enumerate()
+        .map(|(index, ids)| {
+            let header = has_headers && index == 0;
+            let row_index = if has_headers { index } else { index + 1 };
+            render_table_row(ids, widths, block_id, row_index, header, state, cx)
+        })
+        .collect()
 }
 
 fn render_table_row(

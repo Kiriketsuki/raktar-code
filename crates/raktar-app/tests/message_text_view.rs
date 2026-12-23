@@ -4,11 +4,14 @@ use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestCon
 use raktar_app::message_text_model::{COPY_CONFIRMATION_DURATION, PARSE_MIN_INTERVAL};
 use raktar_app::message_text_view::MessageTextView;
 
-fn table_view(cx: &mut TestAppContext, text: &str) -> VisualTestContext {
-    let (_view, mut visual) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
-    support::activate(&mut visual);
-    support::draw(&mut visual);
-    visual
+fn table_view<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+) -> (gpui::Entity<MessageTextView>, &'a mut VisualTestContext) {
+    let (view, visual) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
+    support::activate(visual);
+    support::draw(visual);
+    (view, visual)
 }
 
 fn table_cell(cx: &VisualTestContext, row: usize, cell: usize) -> Bounds<Pixels> {
@@ -77,26 +80,26 @@ fn b48_a14_wide_table_scrolls_in_own_box(cx: &mut TestAppContext) {
 #[gpui::test]
 fn b48_a14_table_columns_share_one_width_per_column(cx: &mut TestAppContext) {
     let text = "| Head | State |\n| - | - |\n| one | longer text |\n| much longer | x |";
-    let cx = table_view(cx, text);
-    assert_columns_aligned(&cx, 3, 2);
+    let (_view, cx) = table_view(cx, text);
+    assert_columns_aligned(cx, 3, 2);
 }
 
 #[gpui::test]
 fn b48_a14_table_row_with_fewer_cells_gets_empty_cells(cx: &mut TestAppContext) {
     let text = "| First | Second |\n| - | - |\n| only |\n";
-    let mut cx = table_view(cx, text);
-    assert_columns_aligned(&cx, 2, 2);
-    assert!(table_cell(&cx, 1, 1).size.height > 0.0);
-    let tree = support::a11y_tree(&mut cx);
+    let (_view, cx) = table_view(cx, text);
+    assert_columns_aligned(cx, 2, 2);
+    assert!(table_cell(cx, 1, 1).size.height > 0.0);
+    let tree = support::a11y_tree(cx);
     assert!(tree.contains("\"role\": \"ColumnHeader\""));
 }
 
 #[gpui::test]
 fn b48_a14_table_row_with_more_cells_keeps_text(cx: &mut TestAppContext) {
     let text = "| First |\n| - |\n| one | two | three |\n";
-    let mut cx = table_view(cx, text);
-    assert_columns_aligned(&cx, 2, 3);
-    let tree = support::a11y_tree(&mut cx);
+    let (_view, cx) = table_view(cx, text);
+    assert_columns_aligned(cx, 2, 3);
+    let tree = support::a11y_tree(cx);
     assert!(tree.contains("three") && tree.contains("\"role\": \"Cell\""));
 }
 
@@ -104,8 +107,8 @@ fn b48_a14_table_row_with_more_cells_keeps_text(cx: &mut TestAppContext) {
 fn b48_a14_table_bold_and_code_columns_align(cx: &mut TestAppContext) {
     let text =
         "| Head | Other |\n| - | - |\n| **bold text** | `code` |\n| plain | longer words |\n";
-    let cx = table_view(cx, text);
-    assert_columns_aligned(&cx, 3, 2);
+    let (_view, cx) = table_view(cx, text);
+    assert_columns_aligned(cx, 3, 2);
 }
 
 fn select_text(cx: &mut VisualTestContext, selector: &str) {
@@ -131,19 +134,17 @@ fn select_text(cx: &mut VisualTestContext, selector: &str) {
 #[gpui::test]
 fn b62_a14_selection_over_two_table_cells(cx: &mut TestAppContext) {
     let text = "| First | Second |\n| - | - |\n| alpha beta | gamma delta |\n";
-    let (view, mut cx) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
-    support::activate(&mut cx);
-    support::draw(&mut cx);
-    select_text(&mut cx, "message-text-selectable-3");
+    let (view, cx) = table_view(cx, text);
+    select_text(cx, "message-text-selectable-3");
     let first = view
-        .read_with(&mut cx, |view, _| {
+        .read_with(cx, |view, _| {
             view.model().selected_text().map(str::to_string)
         })
         .expect("first cell selection");
     assert!(!first.is_empty() && first.contains("beta"));
-    select_text(&mut cx, "message-text-selectable-4");
+    select_text(cx, "message-text-selectable-4");
     let second = view
-        .read_with(&mut cx, |view, _| {
+        .read_with(cx, |view, _| {
             view.model().selected_text().map(str::to_string)
         })
         .expect("second cell selection");

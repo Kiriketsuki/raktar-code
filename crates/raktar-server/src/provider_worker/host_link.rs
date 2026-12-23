@@ -297,9 +297,7 @@ impl AsyncRead for HostOutputReader {
                     // Spec 05 B151 note: an Output event can arrive after Exited.
                     // Accept it when it already arrived before closing the read side.
                     self.closed = true;
-                    while let Ok(event) = self.receiver.try_recv() {
-                        self.accept_event(event);
-                    }
+                    self.drain_exited_events();
                     if self.offset >= self.current.len() {
                         return Poll::Ready(Ok(0));
                     }
@@ -310,6 +308,12 @@ impl AsyncRead for HostOutputReader {
 }
 
 impl HostOutputReader {
+    fn drain_exited_events(&mut self) {
+        while let Ok(event) = self.receiver.try_recv() {
+            self.accept_event(event);
+        }
+    }
+
     fn accept_event(&mut self, event: HostEvent) {
         if let HostEvent::Output {
             stream: OutputStream::StandardOutput,

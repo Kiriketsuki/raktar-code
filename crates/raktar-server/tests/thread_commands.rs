@@ -3,9 +3,9 @@ mod common;
 use common::thread_support::*;
 use common::{TempHome, WAIT_TIMEOUT};
 use raktar_core::{
-    DEFAULT_THREAD_PAGE_SIZE, LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult,
-    THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
-    THREAD_STATUS_IDLE, THREAD_TITLE_MAX_CHARS, ThreadRecord, WORK_STYLE_NORMAL,
+    LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, THREAD_CREATED_EVENT,
+    THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, THREAD_STATUS_IDLE,
+    THREAD_TITLE_MAX_CHARS, ThreadRecord, WORK_STYLE_NORMAL,
 };
 use raktar_messages::FromValue;
 use raktar_server::command_task::{CommandError, CommandOutcome, CommandSystem, CreateThreadInput};
@@ -83,7 +83,7 @@ async fn history_page(
     let store = system.store_handle();
     tokio::time::timeout(
         WAIT_TIMEOUT,
-        thread_history_page(&store, thread_id, token, DEFAULT_THREAD_PAGE_SIZE),
+        thread_history_page(&store, thread_id, Some(token)),
     )
     .await
     .expect("history timeout")
@@ -281,7 +281,7 @@ async fn a8_e14_retire_thread_sets_fields_and_stays_readable() {
         .expect("history result");
     assert!(history.items.is_empty());
     assert!(!history.has_older_items);
-    assert_eq!(history.older_page_token, None);
+    assert_eq!(history.next_cursor, None);
     drop(handle);
     system.shutdown().await;
 }
@@ -648,12 +648,7 @@ async fn thread_parts_history_page_rejects_invalid_token_and_unknown_thread() {
     assert!(missing.is_none());
     let unknown = tokio::time::timeout(
         WAIT_TIMEOUT,
-        thread_history_page(
-            &store,
-            "missing",
-            &PageToken::from_ordinal(0),
-            DEFAULT_THREAD_PAGE_SIZE,
-        ),
+        thread_history_page(&store, "missing", Some(&PageToken::from_ordinal(0))),
     )
     .await
     .expect("history timeout");
@@ -672,12 +667,37 @@ async fn thread_parts_history_page_rejects_invalid_token_and_unknown_thread() {
     let token = PageToken::from_text("0").expect("valid token");
     let page = tokio::time::timeout(
         WAIT_TIMEOUT,
-        thread_history_page(&store, "thread-1", &token, DEFAULT_THREAD_PAGE_SIZE),
+        thread_history_page(&store, "thread-1", Some(&token)),
     )
     .await
     .expect("history timeout")
     .expect("history result");
     assert!(page.items.is_empty());
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn e14_b36_history_page_rejects_cursor_above_i64_max() {
+    let (_home, mut system, handle, _) = setup_ready("thread-parts-cursor").await;
+    let created = create_thread(
+        &handle,
+        "cmd-create",
+        Some("thread-1"),
+        "project-1",
+        "First",
+    )
+    .await;
+    assert!(!created.repeat);
+    let store = system.store_handle();
+    let token = PageToken::from_ordinal(u64::MAX);
+    let result = tokio::time::timeout(
+        WAIT_TIMEOUT,
+        thread_history_page(&store, "thread-1", Some(&token)),
+    )
+    .await
+    .expect("history timeout");
+    assert!(matches!(result, Err(ThreadPartsError::InvalidPageToken)));
     drop(handle);
     system.shutdown().await;
 }

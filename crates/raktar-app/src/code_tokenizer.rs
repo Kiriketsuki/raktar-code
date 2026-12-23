@@ -258,6 +258,11 @@ pub fn tokenize_line<'a>(
     if language == CodeLanguage::Markdown {
         return tokenize_markdown_line(line, state);
     }
+    if language == CodeLanguage::Plain {
+        let mut out = Vec::new();
+        push(&mut out, line, TokenKind::Plain);
+        return (out, CodeState::default());
+    }
     let mut out = Vec::new();
     let mut state = state;
     let spec = language.spec();
@@ -289,7 +294,6 @@ fn carry_state<'a>(
     }
     pos
 }
-
 fn scan_normal<'a>(
     line: &'a str,
     mut pos: usize,
@@ -647,7 +651,6 @@ fn classify_word(word: &str, next_is_call: bool, spec: &LanguageSpec) -> TokenKi
     }
     TokenKind::Plain
 }
-
 fn is_punctuation(ch: char) -> bool {
     matches!(
         ch,

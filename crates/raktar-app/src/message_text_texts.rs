@@ -16,3 +16,11 @@ pub const fn wrap_label(wrap: bool) -> &'static str {
 pub const fn copy_label(copied: bool) -> &'static str {
     if copied { COPY_DONE } else { COPY_CODE }
 }
+
+pub const fn copy_control_label(copied: bool) -> &'static str {
+    if copied {
+        COPY_DONE
+    } else {
+        COPY_CONTROL_LABEL
+    }
+}

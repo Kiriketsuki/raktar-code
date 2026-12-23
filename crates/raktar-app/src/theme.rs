@@ -71,6 +71,7 @@ pub const DIALOG_WIDTH: f32 = 360.0;
 pub const MESSAGE_BLOCK_GAP: f32 = 8.0;
 pub const TABLE_CELL_PADDING_X: f32 = 8.0;
 pub const TABLE_CELL_PADDING_Y: f32 = 4.0;
+pub const TABLE_CELL_CHAR_WIDTH: f32 = 14.0;
 pub const LIST_MARKER_GAP: f32 = 6.0;
 pub const STRIKETHROUGH_THICKNESS: f32 = 1.0;
 pub const RULE_THICKNESS: f32 = 1.0;

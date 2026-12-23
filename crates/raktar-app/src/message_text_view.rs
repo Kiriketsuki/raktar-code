@@ -151,9 +151,7 @@ impl MessageTextView {
         }
         self.table_scrolls.retain(|id, _| table_ids.contains(id));
         for id in table_ids {
-            self.table_scrolls
-                .entry(id)
-                .or_insert_with(ScrollHandle::new);
+            self.table_scrolls.entry(id).or_default();
         }
     }
 
@@ -212,13 +210,7 @@ impl Render for MessageTextView {
         };
         let mut children = Vec::new();
         let mut next_id = 0usize;
-        render_blocks(
-            &self.model.blocks(),
-            &mut next_id,
-            &state,
-            cx,
-            &mut children,
-        );
+        render_blocks(self.model.blocks(), &mut next_id, &state, cx, &mut children);
         div()
             .id("message-text-view")
             .track_focus(&self.focus_handle)
@@ -413,6 +405,7 @@ fn render_table(
         .flex()
         .flex_col()
         .flex_none()
+        .min_w(px(table_min_width(table)))
         .children(rows);
     let mut scroll = div()
         .id(("message-text-table-scroll", block_id))
@@ -423,6 +416,17 @@ fn render_table(
         scroll = scroll.track_scroll(handle);
     }
     scroll.child(inner).into_any_element()
+}
+
+fn table_min_width(table: &Table) -> f32 {
+    let mut max_chars = 0usize;
+    for row in std::iter::once(&table.headers).chain(table.rows.iter()) {
+        for cell in row {
+            let chars: usize = cell.iter().map(|span| span.text.chars().count()).sum();
+            max_chars = max_chars.max(chars);
+        }
+    }
+    max_chars as f32 * theme::TABLE_CELL_CHAR_WIDTH + theme::TABLE_CELL_PADDING_X * 2.0
 }
 
 fn render_table_row(
@@ -496,6 +500,7 @@ fn render_code_block(
     div()
         .id(("message-text-code", block_id))
         .role(Role::Code)
+        .aria_label(title)
         .flex()
         .flex_col()
         .w_full()
@@ -516,34 +521,8 @@ fn render_code_header(
 ) -> AnyElement {
     let palette = state.palette;
     let wrap = state.model.wrap_enabled(block_id);
-    let mut buttons = div().flex().items_center().gap(px(theme::CONTENT_GAP));
-    if let Some(controls) = state.controls.get(&block_id) {
-        let wrap_click =
-            cx.listener(move |this, _: &ClickEvent, _window, cx| this.toggle_wrap(block_id, cx));
-        let wrap_button = control_button(
-            ("message-text-wrap", block_id),
-            &controls.wrap,
-            texts::WRAP_CONTROL_LABEL,
-            texts::wrap_label(wrap).to_string(),
-            Some(wrap),
-            palette,
-            wrap_click,
-        );
-        let copy_text = code.copy_text().to_string();
-        let copy_click = cx.listener(move |this, _: &ClickEvent, _window, cx| {
-            this.copy_code(block_id, copy_text.clone(), cx);
-        });
-        let copy_button = control_button(
-            ("message-text-copy", block_id),
-            &controls.copy,
-            texts::COPY_CONTROL_LABEL,
-            texts::copy_label(state.model.is_copied(block_id, state.now)).to_string(),
-            None,
-            palette,
-            copy_click,
-        );
-        buttons = buttons.child(wrap_button).child(copy_button);
-    }
+    let copied = state.model.is_copied(block_id, state.now);
+    let buttons = code_buttons(code, block_id, wrap, copied, state, cx);
     div()
         .flex()
         .items_center()
@@ -555,6 +534,45 @@ fn render_code_header(
         .child(div().text_color(rgb(palette.muted_foreground)).child(title))
         .child(buttons)
         .into_any_element()
+}
+
+fn code_buttons(
+    code: &CodeBlock,
+    block_id: usize,
+    wrap: bool,
+    copied: bool,
+    state: &RenderState,
+    cx: &mut Context<MessageTextView>,
+) -> Stateful<Div> {
+    let mut buttons = div().flex().items_center().gap(px(theme::CONTENT_GAP));
+    let Some(controls) = state.controls.get(&block_id) else {
+        return buttons;
+    };
+    let wrap_click =
+        cx.listener(move |this, _: &ClickEvent, _window, cx| this.toggle_wrap(block_id, cx));
+    let wrap_button = control_button(
+        ("message-text-wrap", block_id),
+        &controls.wrap,
+        texts::WRAP_CONTROL_LABEL,
+        texts::wrap_label(wrap).to_string(),
+        Some(wrap),
+        state.palette,
+        wrap_click,
+    );
+    let copy_text = code.copy_text().to_string();
+    let copy_click = cx.listener(move |this, _: &ClickEvent, _window, cx| {
+        this.copy_code(block_id, copy_text.clone(), cx);
+    });
+    let copy_button = control_button(
+        ("message-text-copy", block_id),
+        &controls.copy,
+        texts::copy_control_label(copied),
+        texts::copy_label(copied).to_string(),
+        None,
+        state.palette,
+        copy_click,
+    );
+    buttons.child(wrap_button).child(copy_button)
 }
 
 fn control_button(
@@ -607,11 +625,13 @@ fn selectable_text(
     let down_layout = styled.layout().clone();
     let move_layout = styled.layout().clone();
     let down_text = full_text.clone();
-    let move_text = full_text;
+    let move_text = full_text.clone();
+    let label = full_text;
     div()
         .id(("message-text-selectable", block_id))
         .debug_selector(move || format!("message-text-selectable-{block_id}"))
-        .cursor_text()
+        .role(Role::Label)
+        .aria_label(label)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {

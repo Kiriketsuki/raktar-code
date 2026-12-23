@@ -183,7 +183,7 @@ fn parse_code_block<'a>(
     };
     let (language, title) = fence_info(&info);
     let mut code = String::new();
-    while let Some(event) = events.next() {
+    for event in events.by_ref() {
         match event {
             Event::Text(text) => code.push_str(&text),
             Event::End(TagEnd::CodeBlock) => break,
@@ -256,7 +256,7 @@ fn parse_html_block<'a>(
     end: TagEnd,
 ) -> Option<Block> {
     let mut raw = String::new();
-    while let Some(event) = events.next() {
+    for event in events.by_ref() {
         match event {
             Event::Html(text) | Event::InlineHtml(text) | Event::Text(text) => {
                 raw.push_str(&text);
@@ -292,6 +292,7 @@ fn skip_to_end<'a>(events: &mut impl Iterator<Item = Event<'a>>, end: TagEnd) {
     }
 }
 
+#[derive(Default)]
 struct InlineCollector {
     spans: Vec<Span>,
     bold: usize,
@@ -302,17 +303,6 @@ struct InlineCollector {
 }
 
 impl InlineCollector {
-    fn new() -> Self {
-        Self {
-            spans: Vec::new(),
-            bold: 0,
-            italic: 0,
-            strike: 0,
-            links: Vec::new(),
-            images: 0,
-        }
-    }
-
     fn style(&self, code: bool) -> SpanStyle {
         SpanStyle {
             bold: self.bold > 0,
@@ -366,8 +356,8 @@ fn collect_inline<'a>(
     preserve: bool,
     end: TagEnd,
 ) -> Vec<Span> {
-    let mut collector = InlineCollector::new();
-    while let Some(event) = events.next() {
+    let mut collector = InlineCollector::default();
+    for event in events.by_ref() {
         match event {
             Event::Start(tag) => collector.on_start(tag),
             Event::End(tag_end) => {

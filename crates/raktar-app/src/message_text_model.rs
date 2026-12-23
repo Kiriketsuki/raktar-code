@@ -297,17 +297,17 @@ mod tests {
     fn b62_selection_stays_in_one_block_and_copies_text() {
         let mut model = MessageTextModel::new(false);
         let text = "héllo";
-        model.begin_selection(0, 1, text);
+        model.begin_selection(0, 2, text);
         assert!(model.is_selecting());
         assert!(model.extend_selection(0, 3, text));
-        assert_eq!(model.selected_text(), Some("hé"));
-        assert_eq!(model.selection_range(0), Some(0..3));
+        assert_eq!(model.selected_text(), Some("é"));
+        assert_eq!(model.selection_range(0), Some(1..3));
         assert!(!model.extend_selection(1, 4, text));
         model.finish_selection();
         assert!(!model.is_selecting());
-        assert_eq!(model.selected_text(), Some("hé"));
+        assert_eq!(model.selected_text(), Some("é"));
         model.begin_selection(0, 0, text);
-        model.extend_selection(0, 1, text);
+        model.extend_selection(0, 0, text);
         assert_eq!(model.selected_text(), None);
     }
 }

@@ -323,6 +323,23 @@ fn read_model_text(changes: &[ReadModelChange], kind: &str, key: &str) -> Option
     })
 }
 
+fn read_model_placement(
+    changes: &[ReadModelChange],
+    kind: &str,
+    key: &str,
+) -> Option<(Option<String>, Option<u64>)> {
+    changes.iter().find_map(|change| match change {
+        ReadModelChange::Put {
+            kind: change_kind,
+            key: change_key,
+            thread_id,
+            place,
+            ..
+        } if change_kind == kind && change_key == key => Some((thread_id.clone(), *place)),
+        _ => None,
+    })
+}
+
 fn thread_from_changes(changes: &[ReadModelChange]) -> Option<ThreadRecord> {
     let text = read_model_text(changes, raktar_core::THREAD_RECORD_KIND, THREAD_ID)?;
     raktar_messages::from_text(&text).ok()

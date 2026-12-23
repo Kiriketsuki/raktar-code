@@ -84,9 +84,41 @@ fn a3_b7_b8_b10_b12_send_message_starts_run_and_reports_commit() {
     assert_eq!(thread_status(&next), THREAD_STATUS_STARTING);
     let recorded_run = run_from_changes(&decision.read_model_changes, RUN_ID).expect("run record");
     assert_eq!(recorded_run.status, THREAD_STATUS_STARTING);
+    assert_eq!(
+        read_model_placement(
+            &decision.read_model_changes,
+            raktar_core::RUN_RECORD_KIND,
+            RUN_ID
+        ),
+        Some((Some(THREAD_ID.to_string()), Some(recorded_run.ordinal)))
+    );
+    assert_eq!(
+        read_model_placement(
+            &decision.read_model_changes,
+            raktar_core::ATTEMPT_RECORD_KIND,
+            ATTEMPT_ID,
+        ),
+        Some((Some(THREAD_ID.to_string()), Some(attempt.ordinal)))
+    );
+    let item_text = read_model_text(
+        &decision.read_model_changes,
+        raktar_core::ACTIVITY_ITEM_RECORD_KIND,
+        "message-run-1",
+    )
+    .expect("item record");
+    let recorded_item =
+        raktar_core::read_activity_item_record(&item_text).expect("decode item record");
+    assert_eq!(
+        read_model_placement(
+            &decision.read_model_changes,
+            raktar_core::ACTIVITY_ITEM_RECORD_KIND,
+            "message-run-1",
+        ),
+        Some((Some(THREAD_ID.to_string()), Some(recorded_item.ordinal)))
+    );
 }
 
-fn item_body_text(body: &Value, name: &str) -> &str {
+fn item_body_text<'a>(body: &'a Value, name: &str) -> &'a str {
     match record_field(body, name) {
         Ok(Value::Text(text)) => text.as_str(),
         other => panic!("missing text field {name}: {other:?}"),

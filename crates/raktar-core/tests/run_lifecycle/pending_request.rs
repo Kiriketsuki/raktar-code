@@ -21,6 +21,14 @@ fn a4_b17_b18_e18_pending_request_mark_is_separate_and_clears_with_last_request(
     assert_eq!(mark.request_id, "request-1");
     assert_eq!(mark.kind, "command");
     assert_eq!(mark.created_at, TIME_2);
+    assert_eq!(
+        read_model_placement(
+            &first.read_model_changes,
+            PENDING_REQUEST_MARK_RECORD_KIND,
+            THREAD_ID,
+        ),
+        Some((Some(THREAD_ID.to_string()), Some(0)))
+    );
     let state = apply_run(state, &first);
     let mark = state.pending_request_mark(THREAD_ID).expect("mark present");
     assert_eq!(mark.request_id, "request-1");

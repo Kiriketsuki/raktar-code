@@ -11,6 +11,8 @@ use raktar_messages::{
 };
 use std::collections::BTreeSet;
 
+const THREAD_MARK_PLACE: u64 = 0;
+
 #[derive(Default)]
 struct Touched {
     threads: BTreeSet<String>,
@@ -80,7 +82,7 @@ fn collect_thread_changes(
         }
         if let Some(record) = after.thread(thread_id) {
             let text = encode_record(record)?;
-            changes.push(put_change(THREAD_RECORD_KIND, thread_id, text));
+            changes.push(put_change(THREAD_RECORD_KIND, thread_id, text, None, None));
         }
     }
     Ok(())
@@ -100,6 +102,8 @@ fn collect_record_changes(
                 ACTIVITY_ITEM_RECORD_KIND,
                 item_id,
                 encode_record(record)?,
+                Some(&record.thread_id),
+                Some(record.ordinal),
             ));
         }
     }
@@ -107,17 +111,29 @@ fn collect_record_changes(
         if before.run(run_id) != after.run(run_id)
             && let Some(record) = after.run(run_id)
         {
-            changes.push(put_change(RUN_RECORD_KIND, run_id, encode_record(record)?));
+            changes.push(put_change(
+                RUN_RECORD_KIND,
+                run_id,
+                encode_record(record)?,
+                Some(&record.thread_id),
+                Some(record.ordinal),
+            ));
         }
     }
     for attempt_id in &touched.attempts {
         if before.attempt(attempt_id) != after.attempt(attempt_id)
             && let Some(record) = after.attempt(attempt_id)
         {
+            let thread_id = after
+                .run(&record.run_id)
+                .map(|run| run.thread_id.clone())
+                .ok_or(CoreError::Run(RunError::RunNotFound))?;
             changes.push(put_change(
                 ATTEMPT_RECORD_KIND,
                 attempt_id,
                 encode_record(record)?,
+                Some(&thread_id),
+                Some(record.ordinal),
             ));
         }
     }
@@ -143,6 +159,8 @@ fn collect_mark_changes(
                     PENDING_REQUEST_MARK_RECORD_KIND,
                     thread_id,
                     text,
+                    Some(thread_id),
+                    Some(THREAD_MARK_PLACE),
                 ));
             }
             None => changes.push(ReadModelChange::Delete {
@@ -154,13 +172,19 @@ fn collect_mark_changes(
     Ok(())
 }
 
-fn put_change(kind: &str, key: &str, record_text: String) -> ReadModelChange {
+fn put_change(
+    kind: &str,
+    key: &str,
+    record_text: String,
+    thread_id: Option<&str>,
+    place: Option<u64>,
+) -> ReadModelChange {
     ReadModelChange::Put {
         kind: kind.to_string(),
         key: key.to_string(),
         record_text,
-        thread_id: None,
-        place: None,
+        thread_id: thread_id.map(str::to_string),
+        place,
     }
 }
 

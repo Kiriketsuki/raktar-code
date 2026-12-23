@@ -126,8 +126,8 @@ impl ChangedPathCollector {
         self.push_path(path, PathRole::Changed);
     }
 
-    pub(crate) fn record_input_value(&mut self, value: &serde_json::Value) {
-        self.record_input_paths(value);
+    pub(crate) fn record_input_value(&mut self, value: &serde_json::Value) -> bool {
+        self.record_input_paths(value)
     }
 
     pub(crate) fn mark_unreadable(&mut self) {
@@ -175,7 +175,8 @@ impl ChangedPathCollector {
         }
     }
 
-    fn record_input_paths(&mut self, value: &serde_json::Value) {
+    fn record_input_paths(&mut self, value: &serde_json::Value) -> bool {
+        let mut damaged = false;
         match value {
             serde_json::Value::Object(map) => {
                 for (key, child) in map {
@@ -185,46 +186,55 @@ impl ChangedPathCollector {
                         } else {
                             PathRole::Against
                         };
-                        self.record_field_value(child, role);
+                        damaged |= self.record_field_value(child, role);
                     } else {
-                        self.record_deeper_input_paths(child);
+                        damaged |= self.record_deeper_input_paths(child);
                     }
                 }
             }
             serde_json::Value::Array(items) => {
                 for item in items {
-                    self.record_deeper_input_paths(item);
+                    damaged |= self.record_deeper_input_paths(item);
                 }
             }
             _ => {}
         }
+        damaged
     }
 
-    fn record_deeper_input_paths(&mut self, value: &serde_json::Value) {
+    fn record_deeper_input_paths(&mut self, value: &serde_json::Value) -> bool {
+        let mut damaged = false;
         match value {
             serde_json::Value::Object(map) => {
                 for (key, child) in map {
                     if is_path_field(key) {
-                        self.record_field_value(child, PathRole::Against);
+                        damaged |= self.record_field_value(child, PathRole::Against);
                     } else {
-                        self.record_deeper_input_paths(child);
+                        damaged |= self.record_deeper_input_paths(child);
                     }
                 }
             }
             serde_json::Value::Array(items) => {
                 for item in items {
-                    self.record_deeper_input_paths(item);
+                    damaged |= self.record_deeper_input_paths(item);
                 }
             }
             _ => {}
         }
+        damaged
     }
 
-    fn record_field_value(&mut self, value: &serde_json::Value, role: PathRole) {
+    fn record_field_value(&mut self, value: &serde_json::Value, role: PathRole) -> bool {
         match value {
-            serde_json::Value::String(path) => self.push_path(path, role),
-            serde_json::Value::Null => {}
-            _ => self.unreadable = true,
+            serde_json::Value::String(path) => {
+                self.push_path(path, role);
+                false
+            }
+            serde_json::Value::Null => false,
+            _ => {
+                self.unreadable = true;
+                true
+            }
         }
     }
 
@@ -293,7 +303,7 @@ impl ChangedPathCollector {
             }
         }
         if let Some(input) = fields.raw_input.as_ref() {
-            self.record_input_value(input);
+            let _ = self.record_input_value(input);
         }
     }
 }
@@ -348,11 +358,11 @@ impl ToolCallData {
         self.kind = Some(kind);
     }
 
-    pub(crate) fn record_input(&mut self, input: &serde_json::Value) {
+    pub(crate) fn record_input(&mut self, input: &serde_json::Value) -> bool {
         if input_has_field(input) {
             self.raw_input = Some(input.clone());
         }
-        self.paths.record_input_value(input);
+        self.paths.record_input_value(input)
     }
 
     pub(crate) fn record_changed_path(&mut self, path: &str) {
@@ -375,6 +385,15 @@ impl ToolCallData {
             self.raw_input = Some(input.clone());
         }
     }
+
+    pub(crate) fn apply_valid(&mut self, other: ToolCallData) {
+        self.merge_request(&other);
+    }
+
+    pub(crate) fn apply_damaged(&mut self, overlay: &ToolCallData) {
+        self.paths.mark_unreadable();
+        self.paths.merge_from(&overlay.paths);
+    }
 }
 
 fn input_has_field(value: &serde_json::Value) -> bool {
@@ -390,7 +409,7 @@ fn input_has_field(value: &serde_json::Value) -> bool {
 pub(crate) struct ToolPathTracker {
     calls: HashMap<String, ToolCallData>,
     all_unknown: bool,
-    pending_request: Option<ToolCallData>,
+    pending_request: Option<(ToolCallData, bool)>,
 }
 
 impl ToolPathTracker {
@@ -409,13 +428,20 @@ impl ToolPathTracker {
         }
     }
 
-    pub(crate) fn set_pending_request(&mut self, request: Option<ToolCallData>) {
-        self.pending_request = request;
+    pub(crate) fn set_pending_request(&mut self, request: Option<ToolCallData>, damaged: bool) {
+        self.pending_request = request.map(|call| (call, damaged));
+    }
+
+    pub(crate) fn clear_pending_request(&mut self) {
+        self.pending_request = None;
     }
 
     pub(crate) fn approval_request(&self, request_id: String, call_id: &str) -> ApprovalRequest {
         let mut call = self.calls.get(call_id).cloned().unwrap_or_default();
-        if let Some(overlay) = &self.pending_request {
+        if let Some((overlay, damaged)) = &self.pending_request {
+            if *damaged {
+                call.mark_unreadable();
+            }
             call.merge_request(overlay);
         }
         let tool_kind = call.kind.unwrap_or(ToolKind::Other);

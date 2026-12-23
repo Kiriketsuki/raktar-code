@@ -17,25 +17,25 @@ pub(crate) fn record_update(tracker: &mut ToolPathTracker, params: &Value) {
         return;
     };
     match update.get("sessionUpdate").and_then(Value::as_str) {
-        Some("tool_call") | Some("tool_call_update") => record_tool_call_fields(tracker, update),
+        Some("tool_call") | Some("tool_call_update") => record_tool_update(tracker, update),
         _ => {}
     }
 }
 
 pub(crate) fn record_permission(tracker: &mut ToolPathTracker, params: &Value) {
     let Some(tool_call) = params.get("toolCall") else {
-        tracker.set_pending_request(None);
+        tracker.clear_pending_request();
         return;
     };
     let Some(fields) = tool_call.as_object() else {
         let mut overlay = ToolCallData::default();
         overlay.mark_unreadable();
-        tracker.set_pending_request(Some(overlay));
+        tracker.set_pending_request(Some(overlay), true);
         return;
     };
     let mut overlay = ToolCallData::default();
-    record_call_fields(&mut overlay, fields);
-    tracker.set_pending_request(Some(overlay));
+    let damaged = parse_call_fields(&mut overlay, fields);
+    tracker.set_pending_request(Some(overlay), damaged);
 }
 
 fn mark_whole_update_unknown(tracker: &mut ToolPathTracker, params: &Value) {
@@ -51,7 +51,7 @@ fn mark_whole_update_unknown(tracker: &mut ToolPathTracker, params: &Value) {
     }
 }
 
-fn record_tool_call_fields(tracker: &mut ToolPathTracker, fields: &serde_json::Map<String, Value>) {
+fn record_tool_update(tracker: &mut ToolPathTracker, fields: &serde_json::Map<String, Value>) {
     let Some(id) = fields
         .get("toolCallId")
         .and_then(Value::as_str)
@@ -60,11 +60,18 @@ fn record_tool_call_fields(tracker: &mut ToolPathTracker, fields: &serde_json::M
         tracker.mark_all_unknown();
         return;
     };
+    let mut overlay = ToolCallData::default();
+    let damaged = parse_call_fields(&mut overlay, fields);
     let call = tracker.call_mut(id);
-    record_call_fields(call, fields);
+    if damaged {
+        call.apply_damaged(&overlay);
+    } else {
+        call.apply_valid(overlay);
+    }
 }
 
-fn record_call_fields(call: &mut ToolCallData, fields: &serde_json::Map<String, Value>) {
+fn parse_call_fields(call: &mut ToolCallData, fields: &serde_json::Map<String, Value>) -> bool {
+    let mut damaged = false;
     if let Some(title) = fields.get("title").and_then(Value::as_str) {
         call.record_title(title);
     }
@@ -76,18 +83,19 @@ fn record_call_fields(call: &mut ToolCallData, fields: &serde_json::Map<String, 
     if let Some(input) = fields.get("rawInput")
         && !input.is_null()
     {
-        call.record_input(input);
+        damaged |= call.record_input(input);
     }
     if let Some(locations) = fields.get("locations")
         && !locations.is_null()
     {
-        record_locations(call, locations);
+        damaged |= record_locations(call, locations);
     }
     if let Some(content) = fields.get("content")
         && !content.is_null()
     {
-        record_content(call, content);
+        damaged |= record_content(call, content);
     }
+    damaged
 }
 
 fn tool_kind_from_raw(value: &Value) -> ToolKind {
@@ -97,41 +105,43 @@ fn tool_kind_from_raw(value: &Value) -> ToolKind {
     serde_json::from_value::<ToolKind>(Value::String(text.to_owned())).unwrap_or(ToolKind::Other)
 }
 
-fn record_locations(call: &mut ToolCallData, value: &Value) {
+fn record_locations(call: &mut ToolCallData, value: &Value) -> bool {
     let Some(items) = value.as_array() else {
-        call.mark_unreadable();
-        return;
+        return true;
     };
+    let mut damaged = false;
     for item in items {
         let Some(location) = item.as_object() else {
-            call.mark_unreadable();
+            damaged = true;
             continue;
         };
         match location.get("path").and_then(Value::as_str) {
             Some(path) => call.record_changed_path(path),
-            None => call.mark_unreadable(),
+            None => damaged = true,
         }
     }
+    damaged
 }
 
-fn record_content(call: &mut ToolCallData, value: &Value) {
+fn record_content(call: &mut ToolCallData, value: &Value) -> bool {
     let Some(items) = value.as_array() else {
-        call.mark_unreadable();
-        return;
+        return true;
     };
+    let mut damaged = false;
     for item in items {
         match serde_json::from_value::<ToolCallContent>(item.clone()) {
             Ok(ToolCallContent::Content(_)) => {}
             Ok(ToolCallContent::Diff(diff)) => {
                 let Some(path) = diff.path.to_str() else {
-                    call.mark_unreadable();
+                    damaged = true;
                     continue;
                 };
                 call.record_changed_path(path);
             }
-            Ok(_) | Err(_) => call.mark_unreadable(),
+            Ok(_) | Err(_) => damaged = true,
         }
     }
+    damaged
 }
 
 #[cfg(test)]

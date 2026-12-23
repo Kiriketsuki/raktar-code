@@ -211,6 +211,7 @@ impl WorkerActor {
             turn.request.permission_mode,
             request.tool_kind,
             &request.changed_paths,
+            &request.against_paths,
             &turn.request.folder,
             self.policy_denies(),
         );

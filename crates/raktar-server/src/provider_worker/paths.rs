@@ -13,6 +13,7 @@ use super::policy::map_changed_paths;
 
 pub(super) fn resolved_inputs(
     changed_paths: &DriverChangedPaths,
+    against_paths: &DriverChangedPaths,
     folder: &str,
 ) -> (String, ChangedPaths) {
     let Some(folder_path) = resolve_folder(folder) else {
@@ -21,7 +22,11 @@ pub(super) fn resolved_inputs(
     let Some(folder_text) = folder_path.to_str() else {
         return (String::new(), ChangedPaths::Unknown);
     };
-    let core_paths = resolve_changed_paths(&map_changed_paths(changed_paths), &folder_path);
+    let core_paths = resolve_for_rule(
+        &map_changed_paths(changed_paths),
+        &map_changed_paths(against_paths),
+        &folder_path,
+    );
     (folder_text.to_owned(), core_paths)
 }
 
@@ -33,29 +38,59 @@ fn resolve_folder(folder: &str) -> Option<PathBuf> {
     fs::canonicalize(path).ok()
 }
 
-fn resolve_changed_paths(changed_paths: &ChangedPaths, folder: &Path) -> ChangedPaths {
+fn resolve_for_rule(
+    changed_paths: &ChangedPaths,
+    against_paths: &ChangedPaths,
+    folder: &Path,
+) -> ChangedPaths {
     let ChangedPaths::Known(raw_paths) = changed_paths else {
         return ChangedPaths::Unknown;
     };
     if raw_paths.is_empty() || raw_paths.len() > MAX_CHANGED_PATHS {
         return ChangedPaths::Unknown;
     }
-    let mut resolved = Vec::with_capacity(raw_paths.len());
-    for raw_path in raw_paths {
-        let Some(path) = resolve_changed_path(raw_path, folder) else {
-            return ChangedPaths::Unknown;
-        };
-        let Some(text) = path.to_str() else {
-            return ChangedPaths::Unknown;
-        };
-        resolved.push(text.to_owned());
+    let Some(resolved) = resolve_path_list(raw_paths, folder) else {
+        return ChangedPaths::Unknown;
+    };
+    let guards = match against_paths {
+        ChangedPaths::Unknown => return ChangedPaths::Unknown,
+        ChangedPaths::Known(raw_against) if raw_against.is_empty() => Vec::new(),
+        ChangedPaths::Known(raw_against) => {
+            if raw_against.len() > MAX_CHANGED_PATHS {
+                return ChangedPaths::Unknown;
+            }
+            let Some(paths) = resolve_path_list(raw_against, folder) else {
+                return ChangedPaths::Unknown;
+            };
+            paths
+        }
+    };
+    if guards
+        .iter()
+        .any(|path| !is_below_folder(Path::new(path), folder))
+    {
+        return ChangedPaths::Unknown;
     }
     ChangedPaths::Known(resolved)
 }
 
+fn resolve_path_list(raw_paths: &[String], folder: &Path) -> Option<Vec<String>> {
+    let mut resolved = Vec::with_capacity(raw_paths.len());
+    for raw_path in raw_paths {
+        let path = resolve_changed_path(raw_path, folder)?;
+        let text = path.to_str()?;
+        resolved.push(text.to_owned());
+    }
+    Some(resolved)
+}
+
+fn is_below_folder(path: &Path, folder: &Path) -> bool {
+    path.starts_with(folder) && path.components().count() > folder.components().count()
+}
+
 fn resolve_changed_path(raw: &str, folder: &Path) -> Option<PathBuf> {
     let raw_path = Path::new(raw);
-    if raw.is_empty() || raw.contains('\0') || has_parent_dir(raw_path) {
+    if raw.trim().is_empty() || raw.contains('\0') || has_parent_dir(raw_path) {
         return None;
     }
     let candidate = if raw_path.is_absolute() {

@@ -61,11 +61,13 @@ pub(super) fn outcome_for(
     mode: PermissionMode,
     tool_kind: ApprovalToolKind,
     changed_paths: &DriverChangedPaths,
+    against_paths: &DriverChangedPaths,
     folder: &str,
     policy_denied: bool,
 ) -> ApprovalOutcome {
     let core_kind = map_tool_kind(tool_kind);
-    let (resolved_folder, core_paths) = super::paths::resolved_inputs(changed_paths, folder);
+    let (resolved_folder, core_paths) =
+        super::paths::resolved_inputs(changed_paths, against_paths, folder);
     approval_outcome(
         mode,
         core_kind,

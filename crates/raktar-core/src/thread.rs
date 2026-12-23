@@ -304,7 +304,7 @@ fn emit_thread_deleted(
     builder.emit(THREAD_DELETED_EVENT, thread_id, None, deleted.to_value())
 }
 
-fn cancel_run_and_attempt(
+pub(crate) fn cancel_run_and_attempt(
     builder: &mut RunBuilder,
     thread_id: &str,
     run: &RunRecord,

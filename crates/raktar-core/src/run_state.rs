@@ -381,21 +381,7 @@ pub(crate) fn advance_queue(
         .thread(thread_id)
         .cloned()
         .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
-    let queued_message = run
-        .queued_message
-        .clone()
-        .ok_or(CoreError::Run(RunError::MessageNotFound))?;
-    let run_ordinal = queued_start_ordinal(&builder.state, thread_id, &run)?;
-    run.ordinal = run_ordinal;
-    emit_queued_message_item(
-        builder,
-        thread_id,
-        &run.run_id,
-        run_ordinal,
-        &queued_message,
-    )?;
-    run.status = THREAD_STATUS_STARTING.to_string();
-    run.queued_message = None;
+    emit_queued_run_start(builder, thread_id, &mut run)?;
     builder.emit(
         RUN_UPDATED_EVENT,
         thread_id,
@@ -412,6 +398,29 @@ pub(crate) fn advance_queue(
     )?;
     builder.queued_actions.push(action);
     Ok(Some(run.run_id))
+}
+
+fn emit_queued_run_start(
+    builder: &mut RunBuilder,
+    thread_id: &str,
+    run: &mut RunRecord,
+) -> Result<(), CoreError> {
+    let queued_message = run
+        .queued_message
+        .clone()
+        .ok_or(CoreError::Run(RunError::MessageNotFound))?;
+    let run_ordinal = queued_start_ordinal(&builder.state, thread_id, run)?;
+    run.ordinal = run_ordinal;
+    emit_queued_message_item(
+        builder,
+        thread_id,
+        &run.run_id,
+        run_ordinal,
+        &queued_message,
+    )?;
+    run.status = THREAD_STATUS_STARTING.to_string();
+    run.queued_message = None;
+    Ok(())
 }
 
 fn queued_start_ordinal(

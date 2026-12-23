@@ -208,6 +208,28 @@ fn emit_starting_message_run(
     );
     run.status = THREAD_STATUS_STARTING.to_string();
     let attempt = new_attempt(ids.attempt_id.clone(), ids.run_id.clone());
+    emit_starting_message_item(builder, command, ids, ordinal)?;
+    builder.emit(
+        RUN_CREATED_EVENT,
+        &ids.thread_id,
+        Some(&ids.run_id),
+        run.to_value(),
+    )?;
+    builder.emit(
+        ATTEMPT_CREATED_EVENT,
+        &ids.thread_id,
+        Some(&ids.run_id),
+        attempt.to_value(),
+    )?;
+    queue_start_action(builder, &ids.thread_id, &run, &attempt)
+}
+
+fn emit_starting_message_item(
+    builder: &mut RunBuilder,
+    command: &SendMessage,
+    ids: &SendMessageIds,
+    ordinal: u64,
+) -> Result<(), CoreError> {
     let message_ordinal = item_ordinal(ordinal, FIRST_ITEM_NUMBER)?;
     let message = new_user_message_item(
         ids.message_id.clone(),
@@ -226,20 +248,7 @@ fn emit_starting_message_run(
             continues_from: None,
         }
         .to_value(),
-    )?;
-    builder.emit(
-        RUN_CREATED_EVENT,
-        &ids.thread_id,
-        Some(&ids.run_id),
-        run.to_value(),
-    )?;
-    builder.emit(
-        ATTEMPT_CREATED_EVENT,
-        &ids.thread_id,
-        Some(&ids.run_id),
-        attempt.to_value(),
-    )?;
-    queue_start_action(builder, &ids.thread_id, &run, &attempt)
+    )
 }
 
 fn reactivate_thread(builder: &mut RunBuilder, thread: &ThreadRecord) -> Result<(), CoreError> {

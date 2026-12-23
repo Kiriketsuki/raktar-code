@@ -88,6 +88,70 @@ fn collect_thread_changes(
     Ok(())
 }
 
+fn push_item_change(
+    before: &DecisionState,
+    after: &DecisionState,
+    item_id: &str,
+    changes: &mut Vec<ReadModelChange>,
+) -> Result<(), CoreError> {
+    if before.activity_item(item_id) != after.activity_item(item_id)
+        && let Some(record) = after.activity_item(item_id)
+    {
+        changes.push(put_change(
+            ACTIVITY_ITEM_RECORD_KIND,
+            item_id,
+            encode_record(record)?,
+            Some(&record.thread_id),
+            Some(record.ordinal),
+        ));
+    }
+    Ok(())
+}
+
+fn push_run_change(
+    before: &DecisionState,
+    after: &DecisionState,
+    run_id: &str,
+    changes: &mut Vec<ReadModelChange>,
+) -> Result<(), CoreError> {
+    if before.run(run_id) != after.run(run_id)
+        && let Some(record) = after.run(run_id)
+    {
+        changes.push(put_change(
+            RUN_RECORD_KIND,
+            run_id,
+            encode_record(record)?,
+            Some(&record.thread_id),
+            Some(record.ordinal),
+        ));
+    }
+    Ok(())
+}
+
+fn push_attempt_change(
+    before: &DecisionState,
+    after: &DecisionState,
+    attempt_id: &str,
+    changes: &mut Vec<ReadModelChange>,
+) -> Result<(), CoreError> {
+    if before.attempt(attempt_id) != after.attempt(attempt_id)
+        && let Some(record) = after.attempt(attempt_id)
+    {
+        let thread_id = after
+            .run(&record.run_id)
+            .map(|run| run.thread_id.clone())
+            .ok_or(CoreError::Run(RunError::RunNotFound))?;
+        changes.push(put_change(
+            ATTEMPT_RECORD_KIND,
+            attempt_id,
+            encode_record(record)?,
+            Some(&thread_id),
+            Some(record.ordinal),
+        ));
+    }
+    Ok(())
+}
+
 fn collect_record_changes(
     before: &DecisionState,
     after: &DecisionState,
@@ -95,47 +159,13 @@ fn collect_record_changes(
     changes: &mut Vec<ReadModelChange>,
 ) -> Result<(), CoreError> {
     for item_id in &touched.items {
-        if before.activity_item(item_id) != after.activity_item(item_id)
-            && let Some(record) = after.activity_item(item_id)
-        {
-            changes.push(put_change(
-                ACTIVITY_ITEM_RECORD_KIND,
-                item_id,
-                encode_record(record)?,
-                Some(&record.thread_id),
-                Some(record.ordinal),
-            ));
-        }
+        push_item_change(before, after, item_id, changes)?;
     }
     for run_id in &touched.runs {
-        if before.run(run_id) != after.run(run_id)
-            && let Some(record) = after.run(run_id)
-        {
-            changes.push(put_change(
-                RUN_RECORD_KIND,
-                run_id,
-                encode_record(record)?,
-                Some(&record.thread_id),
-                Some(record.ordinal),
-            ));
-        }
+        push_run_change(before, after, run_id, changes)?;
     }
     for attempt_id in &touched.attempts {
-        if before.attempt(attempt_id) != after.attempt(attempt_id)
-            && let Some(record) = after.attempt(attempt_id)
-        {
-            let thread_id = after
-                .run(&record.run_id)
-                .map(|run| run.thread_id.clone())
-                .ok_or(CoreError::Run(RunError::RunNotFound))?;
-            changes.push(put_change(
-                ATTEMPT_RECORD_KIND,
-                attempt_id,
-                encode_record(record)?,
-                Some(&thread_id),
-                Some(record.ordinal),
-            ));
-        }
+        push_attempt_change(before, after, attempt_id, changes)?;
     }
     Ok(())
 }

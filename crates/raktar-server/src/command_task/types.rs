@@ -1,5 +1,5 @@
 use raktar_core::binding_rules::{BindingRule, BindingRuleError};
-use raktar_core::{CoreError, Reply, RunReply};
+use raktar_core::{CoreError, ProjectError, Reply, RunError, RunReply, ThreadError};
 use raktar_messages::{Event, MessageError};
 use raktar_store::{StoreError, TargetKind};
 
@@ -189,7 +189,7 @@ impl CommandError {
             Self::UnknownStoredReply => "unknown-stored-reply",
             Self::Store(error) => error.tag(),
             Self::ValueRecord(error) => error.tag(),
-            Self::WorkspaceReady(_) => "workspace-ready-failed",
+            Self::WorkspaceReady(error) => core_error_text(error).0,
             Self::NumberRange => "value-out-of-range",
             Self::TaskClosed => "command-task-closed",
         }
@@ -205,10 +205,118 @@ impl CommandError {
             Self::UnknownStoredReply => "stored command reply is not a known variant",
             Self::Store(error) => error.message(),
             Self::ValueRecord(error) => error.message(),
-            Self::WorkspaceReady(_) => "the workspace ready step could not be applied",
+            Self::WorkspaceReady(error) => core_error_text(error).1,
             Self::NumberRange => "a numeric value is out of range",
             Self::TaskClosed => "command task is closed",
         }
+    }
+}
+
+fn core_error_text(error: &CoreError) -> (&'static str, &'static str) {
+    match error {
+        CoreError::DisplayNameTooLong { .. } => {
+            ("display-name-too-long", "display name is too long")
+        }
+        CoreError::SettingsFileRejected(_) => (
+            raktar_wire::SETTINGS_FILE_REJECTED,
+            crate::settings_file::SETTINGS_FILE_REJECTED_MESSAGE,
+        ),
+        CoreError::SettingsFileNotRejected => (
+            raktar_wire::SETTINGS_FILE_NOT_REJECTED,
+            "the server holds no rejected settings file",
+        ),
+        CoreError::UnreadableProviderRecord => (
+            "unreadable-provider-record",
+            "the provider record could not be read",
+        ),
+        CoreError::InvalidLocalAgentSettings => (
+            "invalid-local-agent-settings",
+            "local agent settings are invalid",
+        ),
+        CoreError::InvalidProviderId => ("invalid-provider-id", "provider id is invalid"),
+        CoreError::BindingRule(error) => binding_rule_error_text(error),
+        CoreError::Project(error) => project_error_text(error),
+        CoreError::Thread(error) => thread_error_text(error),
+        CoreError::StreamPositionOverflow => {
+            ("stream-position-overflow", "the stream position overflowed")
+        }
+        CoreError::UnknownEventType(_) => ("unknown-event-type", "the event type is not known"),
+        CoreError::Message(_) => ("message-error", "the message could not be read or written"),
+        CoreError::Run(error) => run_error_text(error),
+    }
+}
+
+fn binding_rule_error_text(error: &BindingRuleError) -> (&'static str, &'static str) {
+    match error {
+        BindingRuleError::BindingListFull => (
+            raktar_core::binding_rules::BINDING_LIST_FULL_REASON,
+            "keyboard binding list is full",
+        ),
+        BindingRuleError::ChordOutOfRange { .. }
+        | BindingRuleError::ConditionOutOfRange { .. }
+        | BindingRuleError::UnknownAction { .. } => (
+            "keyboard-binding-invalid",
+            "keyboard binding fails a save check",
+        ),
+        _ => ("core-rejection", "command failed a core check"),
+    }
+}
+
+fn project_error_text(error: &ProjectError) -> (&'static str, &'static str) {
+    match error {
+        ProjectError::InvalidId
+        | ProjectError::InvalidTitle { .. }
+        | ProjectError::InvalidWorkspaceRoot => {
+            ("invalid-request", "project input is outside its limit")
+        }
+        ProjectError::ProjectExists => ("project-exists", "the project id already exists"),
+        ProjectError::WorkspaceRootTaken => (
+            "project-workspace-root-taken",
+            "another active project uses this workspace root",
+        ),
+        ProjectError::MalformedEventPayload | ProjectError::Message(_) => {
+            ("core-rejection", "command failed a core check")
+        }
+    }
+}
+
+fn thread_error_text(error: &ThreadError) -> (&'static str, &'static str) {
+    match error {
+        ThreadError::InvalidId
+        | ThreadError::InvalidTitle { .. }
+        | ThreadError::InvalidModel { .. }
+        | ThreadError::InvalidProvider
+        | ThreadError::InvalidPermissionMode
+        | ThreadError::InvalidWorkStyle => ("invalid-request", "thread input is outside its limit"),
+        ThreadError::ProjectNotFound => ("unknown-project", "the project was not found"),
+        ThreadError::ThreadExists => ("thread-exists", "the thread id already exists"),
+        ThreadError::ThreadNotFound => ("unknown-thread", "the thread was not found"),
+        ThreadError::ProviderUnknown => {
+            ("unknown-provider", "the configured provider is not known")
+        }
+        ThreadError::ProviderDisabled => {
+            ("provider-disabled", "the configured provider is disabled")
+        }
+        ThreadError::MalformedEventPayload | ThreadError::Message(_) => {
+            ("core-rejection", "command failed a core check")
+        }
+    }
+}
+
+fn run_error_text(error: &RunError) -> (&'static str, &'static str) {
+    match error {
+        RunError::MessageTooLong { .. } => ("invalid-request", "the message input is not valid"),
+        RunError::MessageIdExists => ("conflict", "the message id already exists"),
+        RunError::RequestNotFound => ("unknown-request", "the approval request was not found"),
+        RunError::RequestEnded => ("request-ended", "the approval request has ended"),
+        RunError::RequestUnavailable => (
+            "request-unavailable",
+            "the approval request has no live answer path",
+        ),
+        RunError::RunNotFound | RunError::AttemptNotFound | RunError::MessageNotFound => {
+            ("not-found", "the run was not found")
+        }
+        _ => ("core-rejection", "command failed a core check"),
     }
 }
 
@@ -299,5 +407,20 @@ fn binding_rule_error_kind(error: &BindingRuleError) -> &'static str {
         BindingRuleError::UnknownEventType(_) => "binding-rule-unknown-event-type",
         BindingRuleError::MalformedEventPayload => "binding-rule-malformed-event-payload",
         BindingRuleError::Message(_) => "message-error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_ready_error_uses_inner_core_error_tag_and_message() {
+        let error = CommandError::WorkspaceReady(CoreError::Run(RunError::RunNotFound));
+        assert_eq!(error.tag(), "not-found");
+        assert_eq!(error.message(), "the run was not found");
+        let error = CommandError::WorkspaceReady(CoreError::Thread(ThreadError::InvalidId));
+        assert_eq!(error.tag(), "invalid-request");
+        assert_eq!(error.message(), "thread input is outside its limit");
     }
 }

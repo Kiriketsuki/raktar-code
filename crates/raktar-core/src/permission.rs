@@ -1,6 +1,6 @@
 //! Pure permission rules for provider tool calls.
 //!
-//! Rules: spec 05 B31 to B36 and B156.
+//! Rules: spec 05 B31 to B36, B156, B188, B189, B195 and B199.
 
 use std::path::{Component, Path};
 

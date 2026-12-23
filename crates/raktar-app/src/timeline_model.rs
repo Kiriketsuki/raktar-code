@@ -176,7 +176,7 @@ impl TimelineModel {
         }
     }
 
-    pub fn leave_thread(&mut self, first_row: &str, offset: i32) {
+    pub fn leave_thread(&mut self, first_row: &str, block_index: Option<usize>, offset: i32) {
         let Some(thread_id) = self.thread_id.clone() else {
             return;
         };
@@ -186,6 +186,7 @@ impl TimelineModel {
         };
         let place = KeptPlace {
             first_row: first_row.to_string(),
+            block_index,
             offset,
             open_rows: self.open_rows.clone(),
             follow_was_on: self.follow.is_following(),

@@ -124,6 +124,7 @@ impl FollowState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptPlace {
     pub first_row: String,
+    pub block_index: Option<usize>,
     pub offset: i32,
     pub open_rows: BTreeSet<String>,
     pub follow_was_on: bool,

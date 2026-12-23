@@ -357,20 +357,22 @@ fn b25_a8_kept_place_holds_row_offset_open_rows_and_cap() {
     let mut model = TimelineModel::new();
     let _ = model.open_thread(Some("t1".to_string()));
     model.toggle_open_row("row-a");
-    model.leave_thread("m5", -12);
+    model.leave_thread("m5", Some(3), -12);
     let saved = model.kept_places().get("t1").expect("saved place");
     assert_eq!(saved.first_row, "m5");
+    assert_eq!(saved.block_index, Some(3));
     assert_eq!(saved.offset, -12);
     assert!(saved.open_rows.contains("row-a"));
     assert!(saved.follow_was_on);
     let restored = model.open_thread(Some("t1".to_string())).expect("restored");
     assert_eq!(restored.first_row, "m5");
+    assert_eq!(restored.block_index, Some(3));
     assert!(model.is_row_open("row-a"));
     assert!(model.follow().is_following());
     model.open_thread(Some("t2".to_string()));
     model.person_scrolled(200.0);
     model.toggle_open_row("row-b");
-    model.leave_thread("m9", 4);
+    model.leave_thread("m9", None, 4);
     model.open_thread(Some("t1".to_string()));
     let restored = model.open_thread(Some("t2".to_string())).expect("t2 place");
     assert!(!restored.follow_was_on);
@@ -387,6 +389,7 @@ fn b25_kept_places_keep_last_hundred_threads() {
             &id,
             KeptPlace {
                 first_row: "m".to_string(),
+                block_index: None,
                 offset: 0,
                 open_rows: BTreeSet::new(),
                 follow_was_on: false,

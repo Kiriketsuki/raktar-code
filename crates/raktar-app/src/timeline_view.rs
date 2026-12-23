@@ -221,25 +221,25 @@ impl TimelineView {
     }
 
     fn save_place(&mut self) {
-        let (first_row, offset) = if self.entries.is_empty() {
-            (String::new(), 0)
+        let (first_row, block_index, offset) = if self.entries.is_empty() {
+            (String::new(), None, 0)
         } else {
             let top = self.list.logical_scroll_top();
             let index = top.item_ix.min(self.entries.len().saturating_sub(1));
-            let id = self
-                .entries
-                .get(index)
+            let entry = self.entries.get(index);
+            let id = entry
                 .and_then(|entry| self.rows.get(entry.row_index))
                 .map(row_id)
                 .unwrap_or_default();
+            let block_index = entry.and_then(|entry| entry.block_index);
             let offset = if top.item_ix >= self.entries.len() {
                 0
             } else {
                 top.offset_in_item.as_f32().round() as i32
             };
-            (id, offset)
+            (id, block_index, offset)
         };
-        self.model.leave_thread(&first_row, offset);
+        self.model.leave_thread(&first_row, block_index, offset);
     }
 
     fn sync_entries(&mut self, cx: &mut Context<Self>) {
@@ -263,10 +263,15 @@ impl TimelineView {
         self.entries = next_entries;
         self.expanded = next_expanded;
         self.entry_count = new;
-        if let Some(place) = self.pending_place.take() {
-            self.restore_place(&place);
-        } else if self.model.follow().is_following() && new > 0 {
-            self.list.scroll_to_end();
+        if self.model.follow().is_following() {
+            self.pending_place = None;
+            if new > 0 {
+                self.list.scroll_to_end();
+            }
+        } else if let Some(place) = self.pending_place.clone() {
+            if self.try_restore_place(&place) {
+                self.pending_place = None;
+            }
         } else if let Some((row, block, offset)) = previous_entry
             && let Some(index) = self.entry_position(&row, block)
         {
@@ -358,11 +363,7 @@ impl TimelineView {
     }
 
     fn entry_position(&self, row: &str, block: Option<usize>) -> Option<usize> {
-        if let Some(index) = self.entries.iter().position(|entry| {
-            self.rows
-                .get(entry.row_index)
-                .is_some_and(|value| row_id(value) == row && entry.block_index == block)
-        }) {
+        if let Some(index) = self.entry_position_exact(row, block) {
             return Some(index);
         }
         self.entries.iter().position(|entry| {
@@ -372,22 +373,37 @@ impl TimelineView {
         })
     }
 
-    fn restore_place(&mut self, place: &KeptPlace) {
+    fn entry_position_exact(&self, row: &str, block: Option<usize>) -> Option<usize> {
+        self.entries.iter().position(|entry| {
+            self.rows
+                .get(entry.row_index)
+                .is_some_and(|value| row_id(value) == row && entry.block_index == block)
+        })
+    }
+
+    fn try_restore_place(&mut self, place: &KeptPlace) -> bool {
         if place.first_row.is_empty() {
             self.list.scroll_to(ListOffset {
                 item_ix: 0,
                 offset_in_item: px(0.0),
             });
-            return;
+            return true;
         }
-        if let Some(index) = self.entry_position(&place.first_row, None) {
+        if let Some(index) = self.entry_position_exact(&place.first_row, place.block_index) {
             self.list.scroll_to(ListOffset {
                 item_ix: index,
                 offset_in_item: px(place.offset.max(0) as f32),
             });
-        } else if place.at_end && self.entry_count > 0 {
+            return true;
+        }
+        let row_exists = self.rows.iter().any(|row| row_id(row) == place.first_row);
+        if row_exists || self.entry_count == 0 {
+            return false;
+        }
+        if place.at_end {
             self.list.scroll_to_end();
         }
+        true
     }
 
     fn ensure_entry_focus(
@@ -697,3 +713,7 @@ fn centered_row(child: impl IntoElement) -> gpui::Div {
         .text_size(px(TEXT_SIZE_BODY))
         .child(child)
 }
+
+#[cfg(test)]
+#[path = "timeline_view_tests.rs"]
+mod tests;

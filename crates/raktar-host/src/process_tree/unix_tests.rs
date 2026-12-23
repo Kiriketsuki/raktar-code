@@ -10,6 +10,7 @@ use tokio::time::timeout;
 use super::*;
 
 const EPERM_ERRNO: i32 = 1;
+const EIO_ERRNO: i32 = 5;
 const EXIT_CODE: i32 = 7;
 const BOUND_MS: u64 = 100;
 const BOUND_TOLERANCE_MS: u64 = 500;
@@ -97,6 +98,50 @@ impl ChildWrapper for ExitAfterSignalErrorChild {
         if self.normal_end_succeeds && signal == SIGNAL_TERM {
             return Ok(());
         }
+        Err(IoError::from_raw_os_error(EPERM_ERRNO))
+    }
+}
+
+#[derive(Debug)]
+struct FailingExitReadChild {
+    looks: AtomicUsize,
+}
+
+impl FailingExitReadChild {
+    fn new() -> Self {
+        Self {
+            looks: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl ChildWrapper for FailingExitReadChild {
+    fn inner(&self) -> &dyn ChildWrapper {
+        self
+    }
+
+    fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
+        self
+    }
+
+    fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
+        self
+    }
+
+    fn try_wait(&mut self) -> Result<Option<ExitStatus>, IoError> {
+        let look = self.looks.fetch_add(1, Ordering::SeqCst);
+        if look == 0 {
+            Ok(None)
+        } else {
+            Err(IoError::from_raw_os_error(EIO_ERRNO))
+        }
+    }
+
+    fn start_kill(&mut self) -> Result<(), IoError> {
+        Err(IoError::from_raw_os_error(EPERM_ERRNO))
+    }
+
+    fn signal(&self, _signal: i32) -> Result<(), IoError> {
         Err(IoError::from_raw_os_error(EPERM_ERRNO))
     }
 }
@@ -198,6 +243,38 @@ async fn stop_reads_the_exit_again_after_a_failed_group_signal() {
 async fn stop_keeps_the_error_when_the_agent_still_runs() {
     let mut tree = ChildTree {
         child: Box::new(RunningGroupErrorChild),
+    };
+    let (control_tx, mut control) = mpsc::channel(1);
+    let (input_close, _input_rx) = watch::channel(false);
+    let (reply_tx, reply_rx) = oneshot::channel();
+    control_tx
+        .send(ControlMessage::Stop {
+            grace_ms: BOUND_MS,
+            reply: reply_tx,
+        })
+        .await
+        .expect("send stop");
+    let result = timeout(
+        Duration::from_millis(WAIT_TIMEOUT_MS),
+        wait_for_child(&mut tree, &mut control, &input_close, BOUND_MS),
+    )
+    .await
+    .expect("wait ended");
+    let error = match result {
+        Ok(_) => panic!("stop error stays"),
+        Err(error) => error,
+    };
+    assert_eq!(error.raw_os_error(), Some(EPERM_ERRNO));
+    assert_eq!(
+        reply_rx.await.expect("stop reply"),
+        HostReply::error(HostErrorTag::ProcessStopFailed)
+    );
+}
+
+#[tokio::test]
+async fn stop_keeps_the_group_signal_error_when_the_exit_read_fails() {
+    let mut tree = ChildTree {
+        child: Box::new(FailingExitReadChild::new()),
     };
     let (control_tx, mut control) = mpsc::channel(1);
     let (input_close, _input_rx) = watch::channel(false);

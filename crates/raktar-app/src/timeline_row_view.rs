@@ -356,6 +356,7 @@ fn time_element(theme: &Theme, id: &str, display: TimeDisplay) -> AnyElement {
     let time_id = id.to_string();
     div()
         .id(format!("timeline-time-{id}"))
+        .role(Role::Label)
         .debug_selector(move || format!("timeline-time-{time_id}"))
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.muted_foreground))

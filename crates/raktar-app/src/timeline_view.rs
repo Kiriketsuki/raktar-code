@@ -17,7 +17,10 @@ use crate::preferences::DevicePreferences;
 use crate::route_view::ThreadData;
 use crate::system_clock::SystemClockFormat;
 use crate::texts;
-use crate::theme::{CONTENT_GAP, TEXT_SIZE_BODY, TIMELINE_END_BAND, TIMELINE_SCROLL_INSET, Theme};
+use crate::theme::{
+    CONTENT_GAP, TEXT_SIZE_BODY, TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT,
+    TIMELINE_SCROLL_INSET, Theme,
+};
 use crate::timeline_follow::KeptPlace;
 use crate::timeline_layout::column_layout;
 use crate::timeline_model::{COPY_FEEDBACK, ClipboardPort, TimelineModel};
@@ -48,7 +51,8 @@ pub struct TimelineView {
 impl TimelineView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let started = cx.background_executor().now();
-        let list = ListState::new(0, ListAlignment::Top, px(TIMELINE_END_BAND));
+        let list = ListState::new(0, ListAlignment::Top, px(TIMELINE_END_BAND))
+            .with_uniform_item_height(px(TIMELINE_ROW_HEIGHT_HINT));
         let weak = cx.weak_entity();
         let state = list.clone();
         list.set_scroll_handler(move |event, _window, cx| {
@@ -219,14 +223,17 @@ impl TimelineView {
     }
 
     fn sync_entries(&mut self) {
+        let previous_top = self.list.logical_scroll_top();
         let next_entries = Rc::new(self.model.rows().to_vec());
         let next_expanded = Rc::new(self.model.expanded_rows().clone());
         let old = self.entry_count;
         let new = next_entries.len();
         match (old, new) {
             (_, 0) => self.list.reset(0),
-            (0, _) => self.list.reset(new),
-            (old, new) if old != new => self.list.splice(0..old, new),
+            (old, new) if old != new => {
+                self.list
+                    .reset_with_uniform_height(new, px(TIMELINE_ROW_HEIGHT_HINT));
+            }
             (_, new) => self.list.remeasure_items(0..new),
         }
         self.entries = next_entries;
@@ -236,6 +243,11 @@ impl TimelineView {
             self.restore_place(&place);
         } else if self.model.follow().is_following() && new > 0 {
             self.list.scroll_to_end();
+        } else if old != new && new > 0 {
+            self.list.scroll_to(ListOffset {
+                item_ix: previous_top.item_ix.min(new.saturating_sub(1)),
+                offset_in_item: previous_top.offset_in_item,
+            });
         }
     }
 

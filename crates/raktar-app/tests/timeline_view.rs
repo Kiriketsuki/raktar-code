@@ -283,6 +283,12 @@ fn b27_b28_b29_a8_scroll_up_shows_the_scroll_to_end_control(cx: &mut TestAppCont
     visual.simulate_resize(size(px(800.), px(500.)));
     draw(&mut visual);
     assert!(visual.debug_bounds("timeline-scroll-to-end").is_none());
+    visual.simulate_mouse_move(
+        point(px(400.), px(250.)),
+        None::<gpui::MouseButton>,
+        Modifiers::default(),
+    );
+    draw(&mut visual);
     visual.simulate_event(ScrollEvent {
         position: point(px(400.), px(250.)),
         delta: ScrollDelta::Lines(point(0., 20.)),

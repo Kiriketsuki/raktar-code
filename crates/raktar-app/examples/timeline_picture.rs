@@ -12,7 +12,7 @@ use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadR
 use raktar_app::system_clock::SystemClockFormat;
 use raktar_app::window_placement::{PlacementTracker, default_placement};
 use raktar_client::{CatalogPhase, ThreadPhase};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const WINDOW_POLL_ATTEMPTS: usize = 200;
@@ -24,7 +24,7 @@ struct ProjectFile {
     title: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct ThreadFile {
     thread_id: String,
     title: String,

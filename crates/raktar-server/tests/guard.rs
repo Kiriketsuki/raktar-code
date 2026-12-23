@@ -348,6 +348,29 @@ fn wire_thread_event_types_match_the_core_thread_event_types() {
         raktar_wire::THREAD_DELETED_EVENT,
         raktar_core::THREAD_DELETED_EVENT
     );
+    assert_eq!(
+        raktar_wire::THREAD_RENAMED_EVENT,
+        raktar_core::THREAD_RENAMED_EVENT
+    );
+    assert_eq!(
+        raktar_wire::THREAD_RETIRED_EVENT,
+        raktar_core::THREAD_RETIRED_EVENT
+    );
+    assert_eq!(
+        raktar_wire::ACTIVITY_ITEM_CHANGED_EVENT,
+        raktar_core::ACTIVITY_ITEM_CHANGED_EVENT
+    );
+    for expected in [
+        raktar_wire::THREAD_DELETED_EVENT,
+        raktar_wire::THREAD_RENAMED_EVENT,
+        raktar_wire::THREAD_RETIRED_EVENT,
+        raktar_wire::ACTIVITY_ITEM_CHANGED_EVENT,
+    ] {
+        assert!(
+            raktar_wire::THREAD_EVENT_TYPES.contains(&expected),
+            "wire thread event list is missing: {expected}"
+        );
+    }
     for wire_type in raktar_wire::THREAD_EVENT_TYPES {
         assert!(
             raktar_core::THREAD_EVENT_TYPES.contains(&wire_type),

@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod catalog;
 pub mod http;
 pub mod rig;
 pub mod thread_support;

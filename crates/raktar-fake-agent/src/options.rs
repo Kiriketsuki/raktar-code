@@ -13,11 +13,13 @@ const EARLY_MODEL_UPDATE_FLAG: &str = "--early-model-update";
 const LOAD_SESSION_FLAG: &str = "--load-session";
 const DELETE_SESSION_FLAG: &str = "--delete-session";
 const DELETE_MARKER_FLAG: &str = "--delete-marker";
+const DELETE_DELAY_FLAG: &str = "--delete-delay-ms";
 const SLOW_HANDSHAKE_FLAG: &str = "--slow-handshake-ms";
 const REQUIRE_SIGN_IN_FLAG: &str = "--require-sign-in";
 const FAIL_SESSION_FLAG: &str = "--fail-session";
 const TURN_SCRIPT_FLAG: &str = "--turn-script";
 const RUN_COUNTER_FLAG: &str = "--run-counter";
+const PID_FILE_FLAG: &str = "--pid-file";
 const STRICT_READY_CHECK_FLAG: &str = "--strict-ready-check";
 const RESUME_SESSION_FLAG: &str = "--resume-session";
 const CLOSE_SESSION_FLAG: &str = "--close-session";
@@ -95,11 +97,13 @@ pub struct ScriptOptions {
     pub load_session: bool,
     pub delete_session: bool,
     pub delete_marker: Option<String>,
+    pub delete_delay: Option<Duration>,
     pub slow_handshake: Option<Duration>,
     pub sign_in_method: Option<String>,
     pub fail_session: bool,
     pub turn_script: TurnScript,
     pub run_counter: Option<String>,
+    pub pid_file: Option<String>,
     pub strict_ready_check: bool,
     pub resume_session: bool,
     pub close_session: bool,
@@ -140,6 +144,9 @@ impl ScriptOptions {
                 DELETE_MARKER_FLAG => {
                     options.delete_marker = Some(parse_text_arg(DELETE_MARKER_FLAG, args.next())?);
                 }
+                DELETE_DELAY_FLAG => {
+                    options.delete_delay = Some(parse_millis_arg(args.next())?);
+                }
                 SLOW_HANDSHAKE_FLAG => {
                     options.slow_handshake = Some(parse_millis_arg(args.next())?);
                 }
@@ -154,6 +161,9 @@ impl ScriptOptions {
                 }
                 RUN_COUNTER_FLAG => {
                     options.run_counter = Some(parse_text_arg(RUN_COUNTER_FLAG, args.next())?);
+                }
+                PID_FILE_FLAG => {
+                    options.pid_file = Some(parse_text_arg(PID_FILE_FLAG, args.next())?);
                 }
                 STRICT_READY_CHECK_FLAG => options.strict_ready_check = true,
                 RESUME_SESSION_FLAG => options.resume_session = true,

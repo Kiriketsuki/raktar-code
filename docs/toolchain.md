@@ -136,6 +136,62 @@ The cache key includes the Rust version, `Cargo.lock` and the workspace `Cargo.t
 Each job restores the cache before the checks and saves it when the job ends.
 A later run with the same key skips most dependency builds.
 
+## App window run
+
+The `App window run` workflow starts the real app in a window on a `windows-latest` runner.
+Start it from the Actions tab, or run `gh workflow run app-window-run.yml --ref <branch>`.
+Use the branch of a pull request to get a picture for that pull request.
+The summary names the branch and the head SHA.
+It has read-only contents permissions and no secret.
+The job has a 30 minute limit.
+The workflow pins each action to a full commit SHA.
+The checkout keeps no git credentials.
+
+The workflow builds `raktar-app` and `raktar-server` in the dev profile with the same cache action as the `Rust` workflow.
+It sets `LOCALAPPDATA` to a new folder below the runner temp folder for the app process only.
+The state home is the `raktar-code` folder inside that folder.
+It waits up to 60 seconds for a window with the process `MainWindowHandle` and the title `Raktar Code`.
+Then it waits 5 seconds for the connection view.
+It takes a picture of the whole screen and a picture of the window alone.
+
+The workflow closes the window with `CloseMainWindow`.
+It waits up to 15 seconds for the app and the server to end.
+A process that is still there is a failure and the script kills it.
+It checks the app exit code 0 and the content of the placement file.
+It reports the server process id and path before each close.
+
+Before the second start, the script writes a placement file that fits the display.
+It writes `device-preferences.json` with the dark appearance.
+It checks that the second window size equals the written size.
+It checks that the Win32 client origin is within 8 pixels of the written position on each axis.
+It deletes the placement file after the window shows.
+
+It checks that the window buttons are light on the dark palette.
+It saves `screen-dark.png` and `window-dark.png`.
+After the close, it checks that the app wrote the file with the same position and size.
+
+Before the third start, the script writes a placement file outside every display.
+It checks that the third window opens with the default size and closes it.
+
+The summary of the run lists each measured fact.
+The artifact holds the pictures, the logs, the placement files and the two programs.
+
+The workflow keeps the artifact for 7 days.
+The upload also runs after a failed check.
+The script scans the logs for a 64 character hex value, because the startup secret has that form.
+
+When the runner cannot draw a GPUI window, the run fails and the summary holds the error text and the app output.
+The script tries at most two settings.
+The second setting is `GPUI_DISABLE_DIRECT_COMPOSITION=1`.
+
+The workflow proves spec 08 A1 for the start order, the visible main window and the app close.
+It proves part of A4 for the saved placement file and the restored position and size.
+It proves part of A5 for the light window buttons on the dark palette.
+It proves part of A6 for the app and server quit on window close.
+It does not check boot screen timing, migration progress, move or resize, maximize or display removal.
+It does not check window chrome, drag, the macOS keep or the pixels of a picture except the dark window buttons.
+It does not run on each pull request.
+
 ## Blood trial
 
 Product code stays Rust during the trial.

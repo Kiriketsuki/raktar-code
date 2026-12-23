@@ -10,7 +10,8 @@ use raktar_client::{
 use raktar_wire::{
     CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_PROJECT_REMOVED, CATALOG_CHANGE_THREAD_CHANGED,
     CATALOG_CHANGE_THREAD_REMOVED, CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate,
-    THREAD_DELETED_EVENT, TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate, Timestamp,
+    THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, TextChunk,
+    TextChunkTargetKind, ThreadSnapshot, ThreadUpdate, Timestamp,
 };
 use serde_json::{Value, json};
 
@@ -176,7 +177,7 @@ fn b14_b30_catalog_row_updates_change_project_and_thread_rows() {
             14,
             CATALOG_CHANGE_THREAD_CHANGED,
             row("t1", "a"),
-            Some(CatalogLocation::Archived),
+            Some(CatalogLocation::Retired),
         ),
         t0,
     );
@@ -191,44 +192,94 @@ fn b14_b30_catalog_row_updates_change_project_and_thread_rows() {
     assert_eq!(view.cursor(), Some(17));
 }
 
-/// Spec 14 A47 checks new rows, unknown removals and an unknown archived move.
 #[test]
-fn a47_b30_b152_b153_catalog_rows_lack_never_force_a_snapshot() {
+fn b30_retired_location_moves_row_and_active_location_returns_it() {
     let t0 = Instant::now();
-    let view = live_catalog(t0, 1, vec![row("p1", "one")], vec![row("t1", "a")]);
-    let (view, action) = view.apply(
-        changed(2, CATALOG_CHANGE_THREAD_CHANGED, row("t2", "new"), None),
+    let view = live_catalog(t0, 5, vec![row("p1", "one")], vec![row("t1", "a")]);
+    let (view, _) = view.apply(
+        changed(
+            6,
+            CATALOG_CHANGE_THREAD_CHANGED,
+            row("t1", "a"),
+            Some(CatalogLocation::Retired),
+        ),
         t0,
     );
-    assert_eq!(action, CatalogAction::None);
-    assert_eq!(view.threads().len(), 2);
-    assert_eq!(view.cursor(), Some(2));
-    let (view, action) = view.apply(removed(3, CATALOG_CHANGE_THREAD_REMOVED, "t9"), t0);
-    assert_eq!(action, CatalogAction::None);
-    assert_eq!(view.threads().len(), 2);
-    assert_eq!(view.cursor(), Some(3));
-    let (view, action) = view.apply(
+    assert!(view.threads().is_empty());
+    assert_eq!(view.retired_threads(), &[row("t1", "a")]);
+    let (view, _) = view.apply(
         changed(
-            4,
+            7,
             CATALOG_CHANGE_THREAD_CHANGED,
-            row("t8", "gone"),
+            row("t1", "back"),
+            Some(CatalogLocation::Active),
+        ),
+        t0,
+    );
+    assert_eq!(view.threads(), &[row("t1", "back")]);
+    assert!(view.retired_threads().is_empty());
+    let (view, _) = view.apply(
+        changed(
+            8,
+            CATALOG_CHANGE_THREAD_CHANGED,
+            row("t1", "gone"),
             Some(CatalogLocation::Archived),
         ),
         t0,
     );
-    assert_eq!(action, CatalogAction::None);
+    assert!(view.threads().is_empty());
     assert!(view.retired_threads().is_empty());
-    assert_eq!(view.cursor(), Some(4));
+}
+
+fn retired_thread_update(cursor: u64, id: &str, title: &str) -> CatalogEvent {
+    changed(
+        cursor,
+        CATALOG_CHANGE_THREAD_CHANGED,
+        row(id, title),
+        Some(CatalogLocation::Retired),
+    )
+}
+
+/// Spec 14 A47 checks retired moves and unknown retired rows.
+#[test]
+fn a47_b30_b152_b153_catalog_rows_move_and_add_retired_threads() {
+    let t0 = Instant::now();
+    let view = live_catalog(t0, 1, vec![row("p1", "one")], vec![row("t1", "a")]);
     let (view, action) = view.apply(
-        changed(5, CATALOG_CHANGE_PROJECT_CHANGED, row("p2", "two"), None),
+        changed(2, CATALOG_CHANGE_PROJECT_CHANGED, row("p2", "two"), None),
         t0,
     );
     assert_eq!(action, CatalogAction::None);
     assert_eq!(view.projects().len(), 2);
-    let (view, action) = view.apply(removed(6, CATALOG_CHANGE_PROJECT_REMOVED, "p8"), t0);
+    assert_eq!(view.cursor(), Some(2));
+    let (view, action) = view.apply(
+        changed(3, CATALOG_CHANGE_THREAD_CHANGED, row("t2", "new"), None),
+        t0,
+    );
+    assert_eq!(action, CatalogAction::None);
+    assert_eq!(view.threads().len(), 2);
+    assert_eq!(view.cursor(), Some(3));
+    let (view, action) = view.apply(removed(4, CATALOG_CHANGE_THREAD_REMOVED, "t9"), t0);
+    assert_eq!(action, CatalogAction::None);
+    assert_eq!(view.threads().len(), 2);
+    assert_eq!(view.cursor(), Some(4));
+    let (view, action) = view.apply(retired_thread_update(5, "t2", "new"), t0);
+    assert_eq!(action, CatalogAction::None);
+    assert_eq!(view.threads(), &[row("t1", "a")]);
+    assert_eq!(view.retired_threads(), &[row("t2", "new")]);
+    assert_eq!(view.cursor(), Some(5));
+    let (view, action) = view.apply(retired_thread_update(6, "t8", "gone"), t0);
+    assert_eq!(action, CatalogAction::None);
+    assert_eq!(view.threads(), &[row("t1", "a")]);
+    assert_eq!(
+        view.retired_threads(),
+        &[row("t2", "new"), row("t8", "gone")]
+    );
+    assert_eq!(view.cursor(), Some(6));
+    let (view, action) = view.apply(removed(7, CATALOG_CHANGE_PROJECT_REMOVED, "p8"), t0);
     assert_eq!(action, CatalogAction::None);
     assert_eq!(view.projects().len(), 2);
-    assert_eq!(view.cursor(), Some(6));
+    assert_eq!(view.cursor(), Some(7));
 }
 
 #[test]
@@ -299,9 +350,21 @@ fn b16_catalog_failed_replay_keeps_rows_and_loads_fresh_snapshot() {
 
 fn projection() -> Value {
     json!({
-        "messages": [{"message_id": "m1", "text": "Hi 😀"}],
-        "activity_items": [{"item_id": "a1", "text": "step"}],
-        "plans": [{"plan_id": "p1", "text": "plan"}]
+        "thread": {"thread_id": "thread-1", "title": "One", "retired": false},
+        "items": [{
+            "item_id": "a1",
+            "thread_id": "thread-1",
+            "ordinal": 1,
+            "type": "message",
+            "status": "running",
+            "body": {
+                "role": "assistant",
+                "maker": "agent",
+                "text": "Hi 😀",
+                "created_at": "2026-12-22T00:00:00Z"
+            },
+            "updated_at": "2026-12-22T00:00:00Z"
+        }]
     })
 }
 
@@ -314,18 +377,12 @@ fn thread_snapshot(cursor: u64, projection: Value) -> ThreadSnapshot {
     }
 }
 
-fn text_chunk_update(
-    cursor: u64,
-    kind: TextChunkTargetKind,
-    target_id: &str,
-    offset: u64,
-    chunk: &str,
-) -> ThreadUpdate {
+fn text_chunk_update(cursor: u64, target_id: &str, offset: u64, chunk: &str) -> ThreadUpdate {
     ThreadUpdate {
         cursor,
         event: None,
         text_chunk: Some(TextChunk {
-            target_kind: kind,
+            target_kind: TextChunkTargetKind::ActivityItem,
             target_id: target_id.to_string(),
             offset,
             chunk: chunk.to_string(),
@@ -341,6 +398,14 @@ fn event_update(cursor: u64, event_type: &str) -> ThreadUpdate {
     ThreadUpdate {
         cursor,
         event: Some(json!({"type": event_type})),
+        text_chunk: None,
+    }
+}
+
+fn event_update_with_payload(cursor: u64, event_type: &str, payload: Value) -> ThreadUpdate {
+    ThreadUpdate {
+        cursor,
+        event: Some(json!({"type": event_type, "payload": payload})),
         text_chunk: None,
     }
 }
@@ -426,12 +491,10 @@ fn b19_b20_b18_thread_snapshot_updates_resume_and_replay_failure() {
     let (custom_view, _) =
         custom_view.apply(ThreadEvent::Update(event_update(7, "future.changed")), t0);
     assert_eq!(custom_view.cursor(), Some(7));
-    assert_eq!(custom_view.events().len(), 2);
-    assert_eq!(custom_view.events()[0]["type"], "future.changed");
 
     let (view, _) = view.apply(ThreadEvent::Update(event_update(6, "unknown.type")), t0);
     assert_eq!(view.cursor(), Some(6));
-    assert!(view.events().is_empty());
+    assert_eq!(view.projection(), Some(&projection()));
     let (view, _) = view.apply(ThreadEvent::StreamClosed, t0);
     assert_eq!(view.phase(), ThreadPhase::Held);
     assert!(view.projection().is_some());
@@ -461,34 +524,22 @@ fn b21_text_delta_uses_utf16_offsets_and_ignores_duplicates() {
     let t0 = Instant::now();
     let view = live_thread(t0, 5);
     let (view, action) = view.apply(
-        ThreadEvent::Update(text_chunk_update(
-            6,
-            TextChunkTargetKind::Message,
-            "m1",
-            5,
-            " there",
-        )),
+        ThreadEvent::Update(text_chunk_update(6, "a1", 5, " there")),
         t0,
     );
     assert_eq!(action, ThreadAction::None);
     assert_eq!(view.cursor(), Some(6));
     assert_eq!(
-        view.projection().expect("projection")["messages"][0]["text"],
+        view.projection().expect("projection")["items"][0]["body"]["text"],
         "Hi 😀 there"
     );
     let (view, _) = view.apply(
-        ThreadEvent::Update(text_chunk_update(
-            6,
-            TextChunkTargetKind::Message,
-            "m1",
-            5,
-            " again",
-        )),
+        ThreadEvent::Update(text_chunk_update(6, "a1", 5, " again")),
         t0,
     );
     assert_eq!(view.cursor(), Some(6));
     assert_eq!(
-        view.projection().expect("projection")["messages"][0]["text"],
+        view.projection().expect("projection")["items"][0]["body"]["text"],
         "Hi 😀 there"
     );
 }
@@ -498,13 +549,7 @@ fn b21_two_text_delta_mismatches_switch_to_full_updates() {
     let t0 = Instant::now();
     let view = live_thread(t0, 5);
     let (view, action) = view.apply(
-        ThreadEvent::Update(text_chunk_update(
-            7,
-            TextChunkTargetKind::Message,
-            "m1",
-            4,
-            " bad",
-        )),
+        ThreadEvent::Update(text_chunk_update(7, "a1", 4, " bad")),
         t0,
     );
     assert_eq!(action, ThreadAction::FreshSnapshot { stream_text: true });
@@ -515,13 +560,7 @@ fn b21_two_text_delta_mismatches_switch_to_full_updates() {
     let (view, _) = view.apply(ThreadEvent::Snapshot(thread_snapshot(8, projection())), t0);
     let (view, _) = view.apply(ThreadEvent::Marker, t0);
     let (view, action) = view.apply(
-        ThreadEvent::Update(text_chunk_update(
-            9,
-            TextChunkTargetKind::ActivityItem,
-            "missing",
-            0,
-            " bad",
-        )),
+        ThreadEvent::Update(text_chunk_update(9, "missing", 0, " bad")),
         t0,
     );
     assert_eq!(action, ThreadAction::FreshSnapshot { stream_text: false });
@@ -592,4 +631,43 @@ fn b23_b24_failed_note_and_deletion_drops_the_view() {
     );
     assert_eq!(action, ThreadAction::None);
     assert_eq!(view.phase(), ThreadPhase::Deleted);
+}
+
+#[test]
+fn n1_thread_view_applies_renamed_and_retired_to_projection_without_an_event_list() {
+    let t0 = Instant::now();
+    let initial = json!({
+        "thread": {"thread_id": "thread-1", "title": "Old", "retired": false},
+        "items": []
+    });
+    let (view, _) = opened_thread(t0).apply(ThreadEvent::Snapshot(thread_snapshot(5, initial)), t0);
+    let (view, _) = view.apply(ThreadEvent::Marker, t0);
+    let renamed = json!({"thread_id": "thread-1", "title": "New", "retired": false});
+    let (view, action) = view.apply(
+        ThreadEvent::Update(event_update_with_payload(6, THREAD_RENAMED_EVENT, renamed)),
+        t0,
+    );
+    assert_eq!(action, ThreadAction::None);
+    assert_eq!(view.cursor(), Some(6));
+    assert_eq!(
+        view.projection().expect("projection")["thread"]["title"],
+        "New"
+    );
+    let retired = json!({"thread_id": "thread-1", "title": "New", "retired": true});
+    let (view, action) = view.apply(
+        ThreadEvent::Update(event_update_with_payload(7, THREAD_RETIRED_EVENT, retired)),
+        t0,
+    );
+    assert_eq!(action, ThreadAction::None);
+    assert_eq!(view.cursor(), Some(7));
+    assert_eq!(
+        view.projection().expect("projection")["thread"]["retired"],
+        true
+    );
+    let (view, _) = view.apply(ThreadEvent::Update(event_update(8, "unknown.type")), t0);
+    assert_eq!(view.cursor(), Some(8));
+    assert_eq!(
+        view.projection().expect("projection")["thread"]["title"],
+        "New"
+    );
 }

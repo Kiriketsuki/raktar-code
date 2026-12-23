@@ -12,6 +12,7 @@ In scope for Slice 1:
 - Per-thread panel state: open state, tabs, active tab.
 - A preview tab from a path reference with optional Line target, read-only and up to 1 MiB.
 - File content read request, result and errors.
+- The protected server files and the network paths that the File content read refuses.
 - Rendering one File diff record from 19 in a read-only one-file diff.
 - Empty, loading and error views.
 
@@ -21,8 +22,9 @@ In scope for Slice 2:
 
 Waiting for a later part of `16-work-panel-and-files.md`:
 
-- Other panel tabs and actions: reorder, close others, reopen, move to main view, maximize, resize, narrow sheet, tab chooser and empty panel actions.
+- Other panel tabs and actions: reorder, close others, reopen, move to main view, maximize, resize, tab chooser and empty panel actions.
 - Thread, turn, tool call, branch, commit and multi-file diffs. Full file text, hunk loading, large-file viewer, large-file copy and save actions. Slice 1 shows the first 1 MiB with a limit notice.
+- The view of the change of one tool call comes with that part. The owner of that part decides if the control of `11-conversation-timeline.md` B65 then stays.
 - File edit, save, editor controls, open in editor, reveal, file tree, folder browser, search, picker and breadcrumbs. Restoring the saved scroll position when a file preview opens again waits for a later part of this area.
 - Review comments, annotations and line selection.
 - Attachments, uploads, previews, assets and signed asset URLs.
@@ -31,7 +33,7 @@ Waiting for a later part of `16-work-panel-and-files.md`:
 
 Waiting for another spec or area:
 
-- Saved work panel local state: `14-interface-state-and-sync.md`. Path reference parsing and timeline links: `11-conversation-timeline.md`.
+- Saved work panel local state: `14-interface-state-and-sync.md`.
 - Thread, turn and checkpoint views, branch, commit and multi-file diff data: `19-git-and-checkpoints.md` and `21-conversation-context.md`.
 - Pull request review comments: `20-pull-requests-and-issues.md`. Composer attachments: `10-thread-creation-and-composer.md`.
 - Diff settings: `15-settings-and-preferences.md`. Preview tabs: `17-terminals-and-previews.md`. File pickers: `08-desktop-shell-and-frame.md`.
@@ -44,6 +46,7 @@ Outside this area:
 - Wire envelopes, scopes, error tags and `files-read`: `02-wire-protocol.md`.
 - Main window, route, top bar and sidebar frame: `08-desktop-shell-and-frame.md`.
 - Saved local interface state: `14-interface-state-and-sync.md`.
+- Which text is a path reference: `11-conversation-timeline.md` B53 to B59.
 - No outside protocol runs in this area.
 
 ## Actors
@@ -61,6 +64,8 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - File preview tab. Tab showing the read-only file preview.
 - One-file diff view. Tab rendering one File diff record.
 - File content read. Client request for one file as text.
+- Protected server file. A file of the server that the File content read never returns. B55 names these files.
+- Network path. A path that starts with two separators, such as `\\server\share\a.md`. B58 and B60 give its forms.
 - Line target. Optional line number in a path reference.
 
 ## Behaviour
@@ -76,7 +81,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B7. Hiding the panel keeps its tabs and active tab. Showing it restores both.
 - B8. Slice 1 tab kinds are the file preview tab and the one-file diff tab.
 - B9. With no tabs the panel shows an empty state and no file content. The tab chooser waits.
-- B10. A tab shows title and close control. A preview title is the last path segment. A diff title names the diff view.
+- B10. A tab shows title and close control. A preview title is the last path segment. A diff title names the diff view. The look of the tabs, of the empty panel and of the headers is a build choice.
 - B11. Closing a tab removes it. Closing the active tab selects its neighbor or the last remaining tab.
 - B12. Closing the last tab hides the panel and keeps no tabs.
 - B13. With focus outside a terminal, the close window shortcut closes the active panel tab.
@@ -121,7 +126,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 
 ### Slice 2: Files that a remote session can read
 
-- B43. A remote session reads a file only inside the Allowed workspace folders. B43 to B50 and E21 to E23 are rules of Raktar Code, not baseline behaviour. In the baseline, a remote session with the scope `files-read` reads every text file that the account of the server can read. It refuses a relative path that leaves the folder, a server internal path and a network path outside the folder. E6 and E7 state these cases, and they hold for every session.
+- B43. A remote session reads a file only inside the Allowed workspace folders. B43 to B50 and E21 to E23 are rules of Raktar Code, not baseline behaviour. In the baseline, a remote session with the scope `files-read` reads every text file that the account of the server can read. It refuses a relative path that leaves the folder, a path to a protected server file and a network path outside the folder. E6 and E7 state these cases, and they hold for every session.
 - B44. For a remote session, the start folder of the server is no Allowed workspace folder by itself. It can be the home folder of the person. It counts when it is the workspace root of a project or lies inside one. `07-projects-workspaces.md` B28 says which server can create a startup project.
 - B45. The server resolves each link in the path before the check. A directory junction of Windows is a link too. The server resolves each Allowed workspace folder in the same way. The resolved file must lie inside an Allowed workspace folder. This can be another folder than the `folder` of the request. A relative path that leaves `folder` fails under E6, also when it leads into another Allowed workspace folder.
 - B46. The limit holds for each form of `file path`: a relative path, an absolute host path and a home marker path. The path as written is the full path before the server resolves its links.
@@ -130,6 +135,34 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B49. The reply to a refused path does not tell if the file exists. It names no resolved path and no target of a link. An absolute host path or a home marker path that is outside the folders as written gets the reply of E21. This holds with or without a link in it, unless the link leads to a file inside the folders. It also holds when the server cannot resolve the path. A link inside a folder that leads outside gets the reply of E22, with or without a target.
 - B50. The kind of the session counts, not the address of the client. A remote session on the server machine has the same limit.
 - B51. The local desktop session keeps B24 to B29 without a change.
+
+### Slice 1 clarification: Place and size of the work panel
+
+- B52. The work panel stands at the right side of the thread view, beside the chat. It is 540 logical pixels wide. When the chat would then get less than 360 logical pixels, the panel gives way and gets narrower. This is baseline behaviour.
+- B53. In a window of 980 logical pixels or less, the panel lies over the chat at the right side of the window. The rest of the window gets dim. The panel takes 42 percent of the window, but at least 320 and at most 448 logical pixels. In a window less than 760 logical pixels wide, it takes 88 percent and at most 384 logical pixels. On Windows and Linux it starts below the top bar, so the window buttons stay free. On macOS it starts at the top edge of the window, because the window buttons stand at the left there. Escape and a press outside the panel hide it under B7. The panel keeps its tabs and its open state when the window crosses 980 logical pixels. This is baseline behaviour.
+
+### Slice 1 clarification: What a one-file diff shows
+
+- B54. The header of the one-file diff view says that the view shows the changes of the file since the last commit. When the file has no such change, the note of B38 says this in words. While the toggle of B36 is on, the note also says that the view leaves white space out. This is a rule of Raktar Code, not baseline behaviour.
+
+### Slice 1 clarification: Protected server files
+
+- B55. A protected server file is a file of one of three kinds. The first kind is each file directly in the state home whose name holds the ending of the file name of the state database. It covers the database, the files of its write-ahead journal and a copy that a person put beside it. The state home lock counts too. The second kind is each file in a folder where the server keeps its secrets, at any depth, also a half written one. A file with a value record of `15-settings-and-preferences.md` B189 is one. The third kind is each entry of the folder `/dev/fd` on macOS. Such an entry opens a file that the server holds open, and macOS does not tell its real path. This is baseline behaviour.
+- B56. After the check of B59, the server resolves each link in the path. Then it checks the resolved path against B55. It resolves the state home in the same way. So the rule holds for a relative path, an absolute host path and a home marker path. It also holds for a path with a link, with another letter case on Windows or with a short file name of Windows. It holds for every session. The read fails under E6. This is baseline behaviour.
+- B57. No other file of the state home is a protected server file. The log files, the settings file, the environment identity and the owner runtime record are none. The local desktop session reads them like each other host file. B43 limits a remote session. This is baseline behaviour.
+
+### Slice 1 clarification: Network paths
+
+- B58. A network path starts with two separators. Each of the two is a slash or a backslash. So `\\server\share\a.md` and `//server/share/a.md` are network paths. The rule is the same on Windows, Linux and macOS. A path of the request that starts with `\\?\` or `\\.\` is a network path too, also when it leads to a local file. This is baseline behaviour.
+- B59. The server compares a network path with `folder` before it makes any file system call for it. It removes the parts `.` and `..` first, and it opens the path that remains. On Windows the compare ignores the letter case and takes a slash and a backslash as equal. A network path inside `folder` reads. Each other network path fails under E6, and the server does not contact its host. Windows can send the sign-in data of the person to such a host. A home marker path counts as a network path when the path of the home folder is one. This is baseline behaviour.
+- B60. A link can lead a relative path to a network path outside `folder`. The server resolves the path and `folder`, and compares the two results. The read then fails under E7. This is baseline behaviour. Some system calls of Windows put `\\?\` before a resolved path. The baseline gets a resolved path with no such prefix, so the prefix does not count here. A resolved path `\\?\C:\a.md` is local. A resolved path `\\?\UNC\server\share\a.md` is a network path.
+- B61. A drive letter of Windows can stand for a network share. A path with such a letter, as in `Z:\a.md`, is no network path. So an absolute host path on this drive reads. A relative path reads too when `folder` is on this drive. A link in a local folder that leads to this drive fails under E7. The reason is that Windows resolves the letter to the network path of the share. This is baseline behaviour. B43 to B50 limit a remote session.
+- B62. Linux and macOS can mount a network share at a local folder. A path in such a folder is no network path, also after the server resolved its links. Its files read like local files. This is baseline behaviour. B43 to B50 limit a remote session.
+
+### Slice 1 clarification: Forms of a path and files with no text
+
+- B63. On Windows, the path `/c` and each path that starts with `/c/` name the drive C. The same holds for each other letter. So `/c/notes/a.md` is `C:\notes\a.md`. Some command shells that agents use on Windows write a path in this form. This is baseline behaviour. Inside WSL, the baseline also reads a path with a Windows drive. This part waits with the WSL servers of `18-environments-and-access.md`.
+- B64. A file is no text when the bytes that the read returns hold a zero byte or are not valid UTF-8. A character that the limit of 1 MiB cuts does not count, and `contents` leaves it out. `contents` holds no byte order mark. This is baseline behaviour.
 
 ## States and transitions
 
@@ -190,7 +223,7 @@ Local interface state for one thread. Area 14 owns its storage.
 
 All fields are visible.
 
-- `file path`: path string, required. Resolved display path.
+- `file path`: path string, required. For a relative path it is the path from `folder`, with slashes and with no `.` or `..` part. For another path it is the path of the request.
 - `contents`: string, required. UTF-8 text up to first 1 MiB.
 - `size in bytes`: integer, required. File size. Full size with truncation.
 - `is truncated`: boolean, required. True above 1 MiB.
@@ -212,12 +245,12 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 ## Errors and edge cases
 
 - E1. The file path is missing, the read fails or takes over 10 seconds. It fails with `file-access-failed` and no data. Preview shows reason, attempted path and folder path for a workspace path.
-- E2. A path reference names a directory or special file. The baseline opens the folder browser. The folder browser waits for a later part of this area.
-- E3. The server reads a file that is not UTF-8 text and returns `unreadable-as-text`. The preview of such a file waits for a later part of this area.
+- E2. The path names a folder or a special file, such as a named pipe. The read fails with `not-a-file` and returns no data. It does not wait for data of a special file. In the baseline, the preview then opens the folder browser. The folder browser waits for a later part of this area. In Slice 1 the preview shows the error view with the reason and the attempted path. This error view is a rule of Raktar Code, not baseline behaviour.
+- E3. The file is no text under B64. The read fails with `unreadable-as-text` and returns no data. The preview of such a file waits for a later part of this area. In Slice 1 the preview shows the error view with the reason and the attempted path. This error view is a rule of Raktar Code, not baseline behaviour.
 - E4. The file is over 1 MiB. Read returns first 1 MiB, `is truncated` true and full `size in bytes`. Preview shows limited notice, no copy contents.
 - E5. The file is empty. Read returns empty `contents`, size 0 and `is truncated` false. Preview shows empty view, no error.
-- E6. Relative `file path` leaves `folder`, hits a network path outside `folder` or a server internal path. Fails with `path-outside-folder`, no data. The error view shows the reason and no attempted path.
-- E7. A link inside `folder` resolves to a network path outside it. Fails with `path-resolves-outside-folder`, no data.
+- E6. The read fails with `path-outside-folder` and returns no data in three cases. A relative `file path` leaves `folder` or names `folder` itself. The `file path` is a network path outside `folder` (B59). The `file path` leads to a protected server file (B55, B56). The error view shows the reason and no attempted path.
+- E7. A relative `file path` leads through a link to a network path outside `folder` (B60). The read fails with `path-resolves-outside-folder` and returns no data. For the local desktop session, the error view shows the reason and the resolved path. B49 holds for a remote session.
 - E8. The read lacks `files-read`. Fails with `scope-denied` from area 02 and no data.
 - E9. No Line target opens the first view at the top. A Line target past the end moves to the last line.
 - E10. The File diff read fails with `folder-not-allowed` from area 19. The view shows the error message and no diff.
@@ -241,8 +274,8 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - A2. (B6, B7, B8, B9, B10, B11, B12, B13, E16, E17) Two file tabs and one diff tab. Check titles, close, active tab, last close, hide, reopen, empty state, close shortcut, terminal focus.
 - A3. (B14, B15, B16, B17, B18, B19, B22, E9) Path references: two paths, repeat, line target, no line first open, past end. Panel, one tab per path, loading, source view, lines, highlight, wrap, centering, mark, top, clamp.
 - A4. (B20, B21, E4, E5, E18) Empty, large and normal file: empty view, truncation, notice, copy contents, copy result.
-- A5. (B23, E1, E2, E3) Missing file and failed read: error view. Folder reference: folder browser waits. Image and document previews wait.
-- A6. (B24, B25, B26, B27, B28, B29, E6, E7, E8, E19, E20) Reads. Check relative, absolute, home, large, same-host link outside folder, outside folder, network, server internal, missing scope, long path. Check scope, fields, size, truncation, no change, reasons.
+- A5. (B23, B64, E1, E2, E3) Open a path reference to a missing file. Check that the error view shows the reason. Do the same with a file that the account of the server may not read. Open a reference to a folder and one to a file with a zero byte. Check that each one shows the error view with its own reason and the attempted path. On Linux and macOS, open a reference to a named pipe that no program writes to. Check that the error view shows its reason at once. Read a file that starts with a byte order mark. Check that `contents` holds no such mark.
+- A6. (B24, B25, B26, B27, B28, B29, E6, E8, E19, E20) Reads. Check relative, absolute, home, large, same-host link outside folder, outside folder, missing scope, long path. Check scope, fields, size, truncation, no change, reasons. A18 and A19 cover the protected server files. A20 and A21 cover the network paths.
 - A7. (B30, B31, B32, B33, B34, B35, B37, E10, E12, E13, E14) Diff rendering. Loading, header, rename, counts, copy path, hunks, lines, layout, wrap, collapse, truncation, binary, raw fallback, error.
 - A8. (B36, B38, E11) White-space change with toggle off and on: request field, default, no net changes note, diff.
 - A9. (B39, B40, B41, B42, E12, E13, E14) Truncated, binary and unparsed diff: notices, raw text, read-only controls.
@@ -251,10 +284,18 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - A12. (B45, B48, E6, E22) A link inside a project to a text file outside every project gets the error. On Windows, a directory junction to a folder outside gives the same error. A link to a file of another project returns the contents with `is read only` true. A relative path that leaves the project and leads into another project fails with `path-outside-folder`. Outside the folders, name a link to a file of a project and check that the read returns the contents. Change a link during the read and check that no content from outside arrives. Use a project whose workspace root is a link and check that a remote session reads its files.
 - A13. (B46) The home marker form of the path of A10 gets the same error as the full path.
 - A14. (B47, B49, E21, E22, E23) A `folder` outside the folders gets `folder-not-allowed`, also with a `file path` outside the folders. Outside the folders, name a file that exists, a missing file and a link. Check that all three get equal replies with `path-outside-folder`. Inside a project, name a link to a file outside and a link to a missing file outside. Check that both get equal replies with `path-resolves-outside-folder`.
+- A15. (B52) Open the panel in a window 1,600 logical pixels wide. Check that the panel is 540 logical pixels wide and stands beside the chat. Make the window 1,000 logical pixels wide with the sidebar shown. Check that the chat is 360 and the panel 384 logical pixels wide.
+- A16. (B53) Open the panel with two tabs and make the window 950 logical pixels wide. Check that the panel lies over the chat and is 399 logical pixels wide. Check that the window buttons work. Make the window 759 logical pixels wide. Check that the panel is 384 logical pixels wide. Press Escape. Check that the panel is gone. Open it again and check both tabs. Press outside the panel. Check that it is gone. Make the window 1,600 logical pixels wide and open the panel. Check that it stands beside the chat with both tabs.
+- A17. (B38, B54) Change a file and open its diff. Check that the header names the changes since the last commit. Close the tab, commit the file and open the diff again. Check that the view says in words that the file has no changes since the last commit. Close the tab, change only white space in the file and open the diff again. Check that the note also says that the view leaves white space out.
+- A18. (B55, B56, E6) Use a state home inside the home folder. Read the state database by its absolute host path, by its home marker path and by a relative path with the state home as `folder`. Check that each read fails with `path-outside-folder` and returns no data. Read a file beside the database that belongs to its journal. Check the same result. Copy the database to a file beside it with `.bak` after its name. Read the copy. Check the same result. Put a link to the database into a project and read it by its relative path. Check the same result. On Windows, read the database by its path in capital letters. Check the same result. On macOS, read `/dev/fd/0`. Check the same result.
+- A19. (B55, B57, E6) Save a sensitive variable. When a file holds its value record, read this file by its absolute host path. Check that the read fails with `path-outside-folder` and returns no data. Read the settings file by its absolute host path. Check that the read returns its text.
+- A20. (B58, B59, E6) Use a local `folder` on Windows, Linux and macOS. Read `\\server\share\a.md` and `//server/share/a.md`. Check that each read fails with `path-outside-folder` and returns no data. Check that the server makes no file system call for these paths. On Windows, use a project on a network share. Read one of its files by its relative path and by its full network path. Check that each read returns the text. Read a full network path that leaves the project through `..`. Check that it fails with `path-outside-folder`.
+- A21. (B60, B61, B62, E7) On Windows, put a link to a file of a network share into a local project. Read it by its relative path. Check that the read fails with `path-resolves-outside-folder` and returns no data. Put a link to a local file outside the project there. Check that the read returns its text with `is read only` true. Connect a drive letter to the share and read a file by its absolute host path on this drive. Check that the read returns the text. On Linux, mount a network share at a local folder and read a file there by its absolute host path. Check that the read returns the text.
+- A22. (B63) On Windows, read a file of the drive C by a path in the form of `/c/notes/a.md`. Check that the read returns the text of this file.
 
 ## Open questions
 
 - Q1. Should the File content read reject a folder outside the Allowed workspace folders? Owner lane: spec, areas 16 and 07. Blocking requirement: B26. Current default: no extra check. Status: answered. Answer: yes for a remote session, under B43 to B50. The local desktop session has no extra check, as in the baseline.
-- Q2. Which control opens a one-file diff tab in Slice 1? Owner lane: spec, areas 16 and 11. Blocking requirement: B30. Current default: a client action names one file path. Status: open.
+- Q2. Which control opens a one-file diff tab in Slice 1? Owner lane: spec, areas 16 and 11. Blocking requirement: B30. Current default: a client action names one file path. Status: answered. Answer: the control for each changed file of `11-conversation-timeline.md` B65.
 - Q3. Should Slice 1 show the first 1 MiB with a limited notice for a truncated file? Owner lane: spec, area 16. Blocking requirement: B20. Current default: yes. Status: open.
 - Q4. Should Slice 1 keep diff files collapsed by default? Owner lane: spec, area 16. Blocking requirement: B37. Current default: collapsed, as baseline. Status: open.

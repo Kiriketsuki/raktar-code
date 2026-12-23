@@ -11,6 +11,7 @@ use crate::{
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+const FIRST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(60);
 const REAP_BOUND: Duration = Duration::from_secs(5);
 const TEST_WAIT_TIMEOUT_MS: u64 = 5_000;
 const SHORT_EXIT_READ_TIMEOUT_MS: u64 = 400;
@@ -161,7 +162,7 @@ async fn started(handle: &HostHandle, call: HostCall) -> ProcessId {
 async fn wait_for_pids(events: &mut HostEvents, process_id: ProcessId) -> (u32, u32) {
     let mut buffer = Vec::new();
     loop {
-        let event = timeout(CALL_TIMEOUT, events.recv())
+        let event = timeout(FIRST_OUTPUT_TIMEOUT, events.recv())
             .await
             .expect("event arrived")
             .expect("event stream open");

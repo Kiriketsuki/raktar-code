@@ -17,6 +17,7 @@ pub mod command_task;
 pub mod environment_parts;
 pub mod error;
 pub mod follow_up_task;
+mod host_link;
 pub mod http;
 pub mod identity;
 mod lock;
@@ -34,6 +35,8 @@ pub mod state_home;
 pub mod store_task;
 #[cfg(feature = "test-support")]
 pub mod test_actions;
+#[cfg(feature = "test-support")]
+pub mod test_gates;
 pub mod thread_parts;
 pub mod timestamp;
 mod value_reconcile;

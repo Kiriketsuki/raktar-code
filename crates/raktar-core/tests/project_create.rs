@@ -9,6 +9,16 @@ use raktar_messages::{FromValue, ReadModelChange, to_text};
 const TIME: &str = "2026-12-21T16:00:00Z";
 const ROOT: &str = "/work/folder";
 
+fn put_change(kind: &str, key: &str, record_text: String) -> ReadModelChange {
+    ReadModelChange::Put {
+        kind: kind.to_string(),
+        key: key.to_string(),
+        record_text,
+        thread_id: None,
+        place: None,
+    }
+}
+
 fn create_project_command(
     command_id: &str,
     event_id: &str,
@@ -69,11 +79,11 @@ fn a1_project_create_returns_active_record_event_and_read_model() {
     let record_text = to_text(&record).expect("encode record");
     assert_eq!(
         decision.read_model_changes,
-        vec![ReadModelChange::Put {
-            kind: PROJECT_RECORD_KIND.to_string(),
-            key: "project-1".to_string(),
-            record_text: record_text.clone(),
-        }]
+        vec![put_change(
+            PROJECT_RECORD_KIND,
+            "project-1",
+            record_text.clone()
+        )]
     );
     let next = apply(state, event).expect("apply project event");
     assert_eq!(next.project("project-1"), Some(&record));

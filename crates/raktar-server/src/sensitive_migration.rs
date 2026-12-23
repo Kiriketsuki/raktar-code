@@ -347,6 +347,8 @@ fn rewrite_rows(
             kind: LOCAL_AGENT_SETTINGS_KIND.to_string(),
             key: row.key.clone(),
             record_text,
+            thread_id: None,
+            place: None,
         });
     }
     Ok(changes)

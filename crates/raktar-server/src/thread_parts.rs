@@ -1,7 +1,12 @@
 //! Read functions for one thread projection and its history pages. Issue #176 interface.
 
+use std::collections::HashMap;
+
 use raktar_core::{THREAD_RECORD_KIND, ThreadRecord, read_thread_record};
-use serde::{Deserialize, Serialize};
+use raktar_messages::{ActivityItemRecord, ToValue, Value as CoreValue, record_field};
+use serde::ser::{Error as SerdeError, SerializeStruct};
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::{Map, Number, Value as JsonValue};
 
 use crate::store_task::{StoreHandle, StoreTaskError};
 
@@ -9,6 +14,7 @@ use crate::store_task::{StoreHandle, StoreTaskError};
 pub enum ThreadPartsError {
     Store(StoreTaskError),
     Decode,
+    Encode,
     UnknownThread,
     InvalidPageToken,
 }
@@ -18,6 +24,7 @@ impl ThreadPartsError {
         match self {
             Self::Store(error) => error.tag(),
             Self::Decode => "thread-parts-decode-failed",
+            Self::Encode => "thread-parts-encode-failed",
             Self::UnknownThread => "unknown-thread",
             Self::InvalidPageToken => "invalid-cursor",
         }
@@ -27,6 +34,7 @@ impl ThreadPartsError {
         match self {
             Self::Store(error) => error.message(),
             Self::Decode => "stored thread part could not be decoded",
+            Self::Encode => "thread item could not be encoded",
             Self::UnknownThread => "the thread was not found",
             Self::InvalidPageToken => "the older page token is not valid",
         }
@@ -113,38 +121,194 @@ pub struct RequestProjection {
     pub resolved_at: Option<String>,
 }
 
-/// Plain record of one timeline activity item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActivityItemProjection {
-    pub item_id: String,
-    pub thread_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<String>,
-    pub ordinal: u64,
-    #[serde(rename = "type")]
-    pub item_type: String,
-    pub status: String,
-    pub body: serde_json::Value,
-    pub updated_at: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadProjection {
     pub thread: ThreadRecord,
     pub runs: Vec<RunProjection>,
     pub pending_requests: Vec<RequestProjection>,
-    pub items: Vec<ActivityItemProjection>,
+    pub items: Vec<ActivityItemRecord>,
     pub has_older_items: bool,
     pub older_page_token: Option<PageToken>,
     pub position: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl Serialize for ThreadProjection {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let thread = thread_record_json(&self.thread)
+            .map_err(|_| <S::Error as SerdeError>::custom("thread record encode failed"))?;
+        let items = items_json(&self.items)
+            .map_err(|_| <S::Error as SerdeError>::custom("thread items encode failed"))?;
+        let mut state = serializer.serialize_struct("ThreadProjection", 7)?;
+        state.serialize_field("thread", &thread)?;
+        state.serialize_field("runs", &self.runs)?;
+        state.serialize_field("pending_requests", &self.pending_requests)?;
+        state.serialize_field("items", &items)?;
+        state.serialize_field("has_older_items", &self.has_older_items)?;
+        state.serialize_field("older_page_token", &self.older_page_token)?;
+        state.serialize_field("position", &self.position)?;
+        state.end()
+    }
+}
+
+fn thread_record_json(record: &ThreadRecord) -> Result<JsonValue, ThreadPartsError> {
+    core_value_json(&record.to_value())
+}
+
+fn items_json(items: &[ActivityItemRecord]) -> Result<Vec<JsonValue>, ThreadPartsError> {
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        values.push(activity_item_json(item)?);
+    }
+    Ok(values)
+}
+
+/// JSON of one activity item record. Snapshots and event payloads share this form.
+pub fn activity_item_json(item: &ActivityItemRecord) -> Result<JsonValue, ThreadPartsError> {
+    core_value_json(&item.to_value())
+}
+
+/// JSON of one core value for snapshot records and event payloads.
+pub fn core_value_json(value: &CoreValue) -> Result<JsonValue, ThreadPartsError> {
+    match value {
+        CoreValue::Bool(inner) => Ok(JsonValue::Bool(*inner)),
+        CoreValue::I64(inner) => Ok(JsonValue::Number(Number::from(*inner))),
+        CoreValue::U64(inner) => Ok(JsonValue::Number(Number::from(*inner))),
+        CoreValue::Text(inner) => Ok(JsonValue::String(inner.clone())),
+        CoreValue::List(items) => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(core_value_json(item)?);
+            }
+            Ok(JsonValue::Array(values))
+        }
+        CoreValue::Record(fields) => {
+            let mut object = Map::new();
+            for (name, field) in fields {
+                object.insert(name.clone(), core_value_json(field)?);
+            }
+            Ok(JsonValue::Object(object))
+        }
+        CoreValue::Variant { tag, value } => {
+            let mut object = Map::new();
+            object.insert("tag".to_string(), JsonValue::String(tag.clone()));
+            object.insert("value".to_string(), core_value_json(value)?);
+            Ok(JsonValue::Object(object))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryPage {
-    pub items: Vec<ActivityItemProjection>,
+    pub items: Vec<ActivityItemRecord>,
     pub has_older_items: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub older_page_token: Option<PageToken>,
+}
+
+impl Serialize for HistoryPage {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let items = items_json(&self.items)
+            .map_err(|_| <S::Error as SerdeError>::custom("history items encode failed"))?;
+        let mut state = serializer.serialize_struct("HistoryPage", 3)?;
+        state.serialize_field("items", &items)?;
+        state.serialize_field("has_older_items", &self.has_older_items)?;
+        if self.older_page_token.is_some() {
+            state.serialize_field("older_page_token", &self.older_page_token)?;
+        }
+        state.end()
+    }
+}
+
+const FIRST_PAGE_MAX_BYTES: usize = 512 * 1024;
+const FIRST_PAGE_MAX_ITEMS: usize = 500;
+const FIRST_PAGE_MAX_PERSON_RUNS: usize = 10;
+const FIRST_PAGE_MAX_RUNS: usize = 150;
+const FIRST_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE: usize = 75;
+const MAKER_FIELD: &str = "maker";
+const MAKER_AGENT: &str = "agent";
+const MAKER_SYSTEM: &str = "system";
+
+/// Fill the first page of a thread snapshot. Spec 02 B191 and B204 to B208.
+pub fn fill_first_page(
+    mut projection: ThreadProjection,
+) -> Result<ThreadProjection, ThreadPartsError> {
+    projection.items.sort_by_key(|item| item.ordinal);
+    let run_starts = run_start_people(&projection);
+    let total_items = projection.items.len();
+    let mut kept = Vec::new();
+    let mut bytes = 0_usize;
+    let mut person_runs = 0_usize;
+    let mut runs = 0_usize;
+    for item in projection.items.iter().rev() {
+        let size = serialized_size(item)?;
+        let fits = kept.is_empty() || bytes.saturating_add(size) <= FIRST_PAGE_MAX_BYTES;
+        if !fits || kept.len() >= FIRST_PAGE_MAX_ITEMS {
+            break;
+        }
+        kept.push(item.clone());
+        bytes = bytes.saturating_add(size);
+        if let Some(person) = run_starts.get(&item.item_id) {
+            runs += 1;
+            if *person {
+                person_runs += 1;
+            }
+        }
+        if runs >= FIRST_PAGE_MAX_RUNS || person_runs >= FIRST_PAGE_MAX_PERSON_RUNS {
+            break;
+        }
+    }
+    let has_person_start = kept
+        .iter()
+        .any(|item| run_starts.get(&item.item_id).is_some_and(|person| *person));
+    if !has_person_start {
+        kept.truncate(FIRST_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE);
+    }
+    let has_older_items = kept.len() < total_items;
+    projection.has_older_items = has_older_items;
+    projection.older_page_token = if has_older_items {
+        kept.last()
+            .map(|item| PageToken::from_ordinal(item.ordinal))
+    } else {
+        None
+    };
+    kept.reverse();
+    projection.items = kept;
+    Ok(projection)
+}
+
+fn run_start_people(projection: &ThreadProjection) -> HashMap<String, bool> {
+    let mut starts = HashMap::new();
+    for run in &projection.runs {
+        let start = projection
+            .items
+            .iter()
+            .find(|item| item.item_id == run.user_message_id);
+        starts.insert(
+            run.user_message_id.clone(),
+            start.is_some_and(is_person_message),
+        );
+    }
+    starts
+}
+
+fn is_person_message(item: &ActivityItemRecord) -> bool {
+    let maker = match record_field(&item.body, MAKER_FIELD) {
+        Ok(CoreValue::Text(text)) => Some(text.as_str()),
+        _ => None,
+    };
+    !matches!(maker, Some(MAKER_AGENT | MAKER_SYSTEM))
+}
+
+fn serialized_size(item: &ActivityItemRecord) -> Result<usize, ThreadPartsError> {
+    let value = activity_item_json(item)?;
+    serde_json::to_vec(&value)
+        .map(|bytes| bytes.len())
+        .map_err(|_| ThreadPartsError::Encode)
 }
 
 /// Read the newest projection of one active or retired thread. None when unknown or deleted.
@@ -164,7 +328,7 @@ pub async fn thread_projection(
         return Ok(None);
     }
     let position = u64::try_from(snapshot.position).map_err(|_| ThreadPartsError::Decode)?;
-    Ok(Some(ThreadProjection {
+    let projection = ThreadProjection {
         thread,
         runs: Vec::new(),
         pending_requests: Vec::new(),
@@ -172,7 +336,8 @@ pub async fn thread_projection(
         has_older_items: false,
         older_page_token: None,
         position,
-    }))
+    };
+    fill_first_page(projection).map(Some)
 }
 
 /// Read one older page of thread history items. Spec 02 B36.

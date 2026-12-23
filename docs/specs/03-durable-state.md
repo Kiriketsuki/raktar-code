@@ -9,7 +9,7 @@ Durable state keeps state for one environment across restarts. It records each c
 In scope for Slice 1:
 
 - The event log and projections for projects, threads, runs, activity items and requests.
-- Repeat-safe command records for project and thread commands.
+- Repeat-safe command records for project, thread and environment commands.
 - Queued follow-up actions for thread work.
 - The database file and the commit rules.
 - The one-time startup migration and readability of old events.
@@ -89,8 +89,8 @@ Repeat-safe commands:
 - B16. A command id is the global key and can commit once. Its record stays for the database lifetime.
 - B17. A repeat of an accepted ordinary thread command returns its recorded outcome sequence and events. It writes nothing.
 - B18. A repeat of a stored rejection returns the same rejection and error text. It writes no state change.
-- B19. A command id that belongs to another thread or project fails with a conflict error and changes nothing.
-- B32. A repeat of a command that starts queued work can start the next queued run and write new events or actions.
+- B19. A command id that belongs to another target fails with a conflict error and changes nothing. A target is a thread, a project or the environment.
+- B32. Two commands for messages on hold wait for a later part of `04-orchestration-core.md`. One starts the queue again, and one starts one queued message. The rule for their repeat comes with them.
 - B33. A repeat of a project command returns its command record and outcome sequence with no stored events.
 - B37. Mode limits, policy limits and steers blocked by a pending question record no rejection.
 
@@ -127,6 +127,10 @@ Queued follow-up actions:
 
 - B45. The server changes a stored event only to keep a sensitive value out of the event log, as `15-settings-and-preferences.md` B197, B199 and B201 say. It changes a stored reply of a command record for the same reason only. The event keeps its id, event sequence, stream position, type and time. A value record of `15-settings-and-preferences.md` B189 can be outside the database file of B1. This is a rule of Raktar Code, not baseline behaviour.
 
+### Slice 1 clarification: Repeat of an environment command
+
+- B46. A repeat of an accepted command with the target kind environment returns its stored reply and changes nothing. A repeated check request starts no second check. This is a rule of Raktar Code, because the baseline keeps no record of such a command.
+
 ## States and transitions
 
 - Event log. The latest sequence starts at 0 and grows with each commit. The replay boundary stays 0 in Slice 1, so no event is missing.
@@ -156,13 +160,14 @@ The database file stores events, projections, command records and actions. Each 
 **Repeat-safe command record**
 
 - command id: text, required, visible, global key from the client.
-- target kind: text, required, visible, project or thread.
-- target: text, required, visible, project or thread id.
+- target kind: text, required, visible, project, thread or environment. The kind environment is for a command that belongs to no project and no thread. Examples are a change of the server settings and a check request. It is a rule of Raktar Code, because the baseline keeps no record of such a command.
+- target: text, required, visible, project id, thread id or environment identity.
 - command name: text, required, visible, name of the command.
 - accepted at: timestamp, required, internal, record time.
 - status: text, required, visible, accepted or rejected.
 - outcome sequence: integer, required, visible, last event sequence.
 - error: text, optional, visible, rejection reason.
+- stored reply: object, optional, visible, the reply of an accepted command. A command with the target kind environment always has it.
 
 A command that writes no event records the current event sequence of its thread.
 No timer removes a command record.
@@ -194,6 +199,10 @@ No timer removes a command record.
 - project id: text, required, visible, parent project.
 - title: text, required, visible, display title.
 - status: text, required, visible, thread status from area 04.
+- provider: text, required, visible, id of the configured provider.
+- model: text, required, visible, chosen model.
+- permission mode: text, required, visible, one of the modes of `04-orchestration-core.md` B44.
+- work style: text, required, visible, one of the work styles of `04-orchestration-core.md` B45.
 - created, updated and deleted at: timestamps, visible, required except deleted at.
 
 Area 09 derives latest activity time from run and activity item records.
@@ -204,13 +213,14 @@ Area 09 derives latest activity time from run and activity item records.
 - thread id: text, required, visible, owning thread.
 - ordinal: integer, required, visible, position in the thread.
 - user message id: text, required, visible, starting user message.
+- queued message: object, optional, visible, message id, maker, text and created time of the message while the run waits.
 - status: text, required, visible, run status from area 04.
 - current attempt: text, optional, visible, attempt from area 04.
 - configured provider: text, required, visible, configured provider.
 - model: text, required, visible, chosen model.
 - requested, started and completed at: timestamps, visible, required except started and completed.
 
-Area 04 owns the attempt record and its fields.
+Area 04 owns the attempt record and its fields. Only a run with the status queued has a queued message. The field goes away when the run starts or ends. The way in which the server keeps it is a build choice. The baseline keeps a record for each message instead. `04-orchestration-core.md` B117 says when the ordinal of a run changes.
 
 **Activity item record**
 
@@ -251,7 +261,7 @@ Storage rules:
 
 ## Messages and protocols
 
-These messages use durable state field names. Domain areas choose event types, action kinds and payload shapes. The wire protocol names client fields.
+These messages use durable state field names. Domain areas choose event types, action kinds and payload shapes. The names of the event types and the fields of their payloads are a build choice. The wire protocol names client fields.
 
 - Thread commit: from domain services to durable state. Content: command id, target thread, ordered events, queued actions and cancel selection. Reply: command record, outcome sequence, stored events, cancelled count and repeat flag.
 - Project commit: from domain services to durable state. Content: command id, target project and one event. Reply: command record and outcome sequence. No stored events return.
@@ -267,7 +277,7 @@ This area uses no outside tool or outside protocol.
 - E1. On an empty database, the latest sequence and replay boundary are 0. A read returns no events.
 - E2. A read at or past the latest event sequence returns an empty list and the current latest sequence.
 - E3. A resume cursor below the replay boundary gets a fresh snapshot.
-- E4. A command id from another thread or the other target kind returns a conflict error. No state changes.
+- E4. A command id from another thread or another target kind returns a conflict error. No state changes.
 - E5. A repeat of a stored rejection returns the same rejection and detail after a restart. No state change occurs. A refusal from a permission mode limit, a policy limit or a pending question records no rejection, so a retry evaluates again.
 - E6. The database waits 5 seconds for a lock held elsewhere. Then the commit fails with a busy error and no state change.
 - E7. A commit that hits a full disk, a read-only file or an I/O error returns the cause and changes nothing.
@@ -288,7 +298,7 @@ This area uses no outside tool or outside protocol.
 - A5. (B12) Commit one command with two subscribers. Confirm both receive its events in sequence order after commit.
 - A6. (B13, B14, B15) Read a thread snapshot and a catalog snapshot. Confirm the position and the five object kinds.
 - A7. (B16, B17, B19) Send an accepted ordinary command twice with the same id. Confirm one record and one reply survive a restart. Reuse the id on another thread and confirm a conflict.
-- A8. (B18, B37, E4, E5) Send a stored rejection twice and again after a restart. Confirm the same rejection. Trigger a state-dependent refusal and confirm a retry evaluates again. Confirm a conflict error for the other target kind.
+- A8. (B18, B37, E4, E5) Send a stored rejection twice and again after a restart. Confirm the same rejection. Trigger a state-dependent refusal and confirm a retry evaluates again. Confirm a conflict error for another target kind.
 - A9. (B20, B21) Queue an action, then queue an action with the same id again. Confirm one stored action and its fields across a restart.
 - A10. (B22, B23) Queue two actions for one thread and then a stop action during a pending steer. Confirm the order and stop exception. Queue a stop action in retry delay and then a ready steer action for the same thread. Confirm the steer waits for the stop action to end.
 - A11. (B24, B25, B26, B27, B36, E8, E11) Make an ordinary action fail twice, then five times. Confirm the claim, owner check, growing delay, fifth failure and next action. Confirm a starting-run action retries past five attempts.
@@ -296,12 +306,13 @@ This area uses no outside tool or outside protocol.
 - A13. (B29, B30, E9) Queue one pending process-bound action. End the server process with a repeatable action and a process-bound action running. Restart and confirm all three.
 - A14. (B31, E10) Store an unknown action kind. Confirm it becomes failed and the next action runs.
 - A15. (E12) Store an event with an unknown type. Confirm a client read skips it and an internal read fails.
-- A16. (B32, B33) Repeat a command that starts queued work and confirm the queued run starts. Repeat a project command and confirm no stored events.
+- A16. (B32, B33) Repeat a project command. Check that it stores no events. Check that the server knows no command that starts the queue again and none that starts one queued message.
 - A17. (B34) Start the server on an older schema. Confirm migrations run once before the server accepts commands. Confirm old stored events remain readable.
 - A18. (B35) Commit one project change and one thread change. Confirm only the thread change advances the stored projection position.
 - A19. (B38, B39, B40) Store a long text field in a record of this area. Check that the server reads it as stored.
 - A20. (B41, B42, B43, B44, E14) Take the write access from the state home. Then take it only from the database file and then only from each file beside it. For this last step, leave the files beside the database from a start that did not close cleanly. Start the server from the command line each time. Check exit code 1, no readiness and the name of the file or folder in the error. Check that the error tells the person to make it writable and never to remove a file. Check that no stored file changed and that no new file stays. Take the write access from the state home and from the database file together. Check that the error names both. Start the desktop app in one of these cases and check the startup failure of `01-environment-runtime.md` E8. Give the write access back and start again. Check that the server reports ready and keeps the stored state. Do all this on Windows, Linux and macOS.
 - A21. (B7, B45) Let the server take a sensitive value out of an old event of a setting. Check that this event has the same id, event sequence, stream position, type and time as before. Check that the number of events is the same. Check that the payload of every other event is the same as before. Check that the stored reply of that save keeps its command id and its outcome sequence.
+- A22. (B19, B46) Save a server setting and repeat the command with its command id. Check that the reply is the same. Check that the event log has no new event. Send a check request and repeat it with its command id. Check that the server starts one check only. Send a Create project command with the command id of the setting. Check the conflict error.
 
 ## Open questions
 

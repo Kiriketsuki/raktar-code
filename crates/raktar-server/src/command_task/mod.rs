@@ -9,6 +9,7 @@ mod reset;
 mod run_commands;
 mod sensitive_edits;
 mod startup_clear;
+mod startup_recovery;
 mod startup_report;
 mod system;
 mod task_loop;

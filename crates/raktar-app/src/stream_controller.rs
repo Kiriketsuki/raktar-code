@@ -1,12 +1,14 @@
 //! Pure bridge from raktar-client catalog and thread views to app stream data.
 //! Spec 14 B11 to B24 and spec 08 B15 to B20.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use raktar_client::{
     CatalogAction, CatalogEvent, CatalogStreamEvent, CatalogView, ClientError, ClientErrorKind,
     ThreadAction, ThreadEvent, ThreadPhase, ThreadStreamEvent, ThreadView,
+    default_event_classifier,
 };
 use raktar_wire::{ErrorPayload, ErrorTag};
 use serde_json::Value;
@@ -24,6 +26,9 @@ const CATALOG_MIGRATION_HEAD: Option<i64> = None;
 const PROJECTION_THREAD_FIELD: &str = "thread";
 const DETAILS_REASON_FIELD: &str = "reason";
 const UNKNOWN_THREAD_REASON: &str = "unknown-thread";
+const EVENT_TYPE_FIELD: &str = "type";
+const UNKNOWN_EVENT_TYPE: &str = "unknown";
+const UNKNOWN_THREAD_EVENT_LOG_EVENT: &str = "unknown_thread_event";
 
 pub const STREAM_RETRY_FIRST: Duration = Duration::from_millis(250);
 pub const STREAM_RETRY_MAX: Duration = Duration::from_secs(30);
@@ -119,6 +124,7 @@ pub struct StreamController {
     thread_revision: u64,
     thread_cache: Option<ThreadData>,
     thread_copies: u64,
+    logged_unknown_events: BTreeSet<(String, String)>,
 }
 
 impl Default for StreamController {
@@ -138,6 +144,7 @@ impl StreamController {
             thread_revision: 0,
             thread_cache: None,
             thread_copies: 0,
+            logged_unknown_events: BTreeSet::new(),
         }
     }
 
@@ -196,10 +203,29 @@ impl StreamController {
     }
 
     pub fn thread_event(&mut self, event: ThreadStreamEvent, now: Instant) -> Vec<StreamAction> {
+        let unknown = match (&self.thread, &event) {
+            (Some(stream), ThreadStreamEvent::Update(update)) => unknown_thread_event_type(update)
+                .map(|kind| (stream.thread_id.clone(), kind.to_string())),
+            _ => None,
+        };
+        if let Some((thread_id, event_type)) = unknown {
+            self.log_unknown_thread_event(&thread_id, &event_type);
+        }
         let mut actions = Vec::new();
         let change = self.handle_thread_event(event, now, &mut actions);
         self.refresh_thread_cache(change.content_changed, change.text_item);
         actions
+    }
+
+    fn log_unknown_thread_event(&mut self, thread_id: &str, event_type: &str) {
+        let key = (thread_id.to_string(), event_type.to_string());
+        if !self.logged_unknown_events.insert(key) {
+            return;
+        }
+        crate::app_log_writer::log_event(
+            UNKNOWN_THREAD_EVENT_LOG_EVENT,
+            &[("type", event_type), ("thread_id", thread_id)],
+        );
     }
 
     fn handle_thread_event(
@@ -546,6 +572,19 @@ fn apply_thread_update(
     ThreadChange {
         content_changed,
         text_item: None,
+    }
+}
+
+fn unknown_thread_event_type(update: &raktar_wire::ThreadUpdate) -> Option<&str> {
+    let event = update.event.as_ref()?;
+    let event_type = event
+        .get(EVENT_TYPE_FIELD)
+        .and_then(Value::as_str)
+        .unwrap_or(UNKNOWN_EVENT_TYPE);
+    if default_event_classifier(event_type) {
+        None
+    } else {
+        Some(event_type)
     }
 }
 

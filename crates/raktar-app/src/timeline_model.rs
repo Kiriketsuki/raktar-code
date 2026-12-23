@@ -313,6 +313,7 @@ impl TimelineModel {
     }
 
     fn replace_all_rows(&mut self, first_load: bool) -> TimelineChange {
+        self.log_unknown_timeline_items();
         let (rows, context) = self.build_rows_with_context();
         let rows_changed = rows != self.rows;
         self.rows = rows;
@@ -334,6 +335,17 @@ impl TimelineModel {
         for (index, row) in self.rows.iter().enumerate() {
             self.row_positions.insert(row.item_id().to_string(), index);
         }
+    }
+
+    fn log_unknown_timeline_items(&self) {
+        let Some(thread_id) = self.thread_id.as_deref() else {
+            return;
+        };
+        let Some(content) = self.content.as_deref() else {
+            return;
+        };
+        let items = array_field(content, ITEMS_FIELD);
+        crate::timeline_rows::log_unknown_item_types(thread_id, items);
     }
 
     pub fn set_early(&mut self, early: Option<EarlyMessage>) -> bool {

@@ -37,9 +37,7 @@ impl SystemClockFormat {
     }
 
     pub fn refresh(&mut self) {
-        if let Some(line) = self.refresh_with(read_short_time_format) {
-            write_stderr_line(&line);
-        }
+        let _ = self.refresh_with(read_short_time_format);
     }
 
     pub fn refresh_with<R: FnOnce() -> ClockPatternRead>(&mut self, read: R) -> Option<String> {
@@ -72,6 +70,10 @@ impl SystemClockFormat {
             return None;
         }
         self.logged_issue = true;
+        crate::app_log_writer::log_event(
+            CLOCK_FORMAT_LOG_EVENT,
+            &[("tag", CLOCK_FORMAT_UNAVAILABLE_TAG)],
+        );
         Some(clock_format_log_line(CLOCK_FORMAT_UNAVAILABLE_TAG))
     }
 }
@@ -79,14 +81,6 @@ impl SystemClockFormat {
 pub fn clock_format_log_line(tag: &str) -> String {
     let event = CLOCK_FORMAT_LOG_EVENT;
     format!("{event} tag={tag}")
-}
-
-fn write_stderr_line(line: &str) {
-    use std::io::Write as _;
-    let mut stderr = std::io::stderr().lock();
-    if writeln!(stderr, "{line}").is_err() {
-        // A failed log write leaves the 24 hour fallback in place.
-    }
 }
 
 #[cfg(target_os = "windows")]

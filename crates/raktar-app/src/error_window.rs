@@ -24,6 +24,7 @@ pub struct ErrorDialog {
 
 impl ErrorDialog {
     pub fn new(message: String, origin: ErrorOrigin, cx: &mut Context<Self>) -> Self {
+        crate::app_log_writer::log_event("error_window", &[("origin", origin_tag(origin))]);
         Self {
             origin,
             message,
@@ -57,6 +58,7 @@ impl Render for ErrorDialog {
             .bg(rgb(theme.palette.background))
             .child(heading_text(&theme, texts::error_heading(self.origin)))
             .child(body_text(&theme, self.message.clone()))
+            .child(body_text(&theme, log_folder_line()))
             .child(
                 div()
                     .id("error-dialog-quit")
@@ -106,4 +108,35 @@ pub fn open_error_window(cx: &mut App, origin: ErrorOrigin, message: String) {
         }
     })
     .detach();
+}
+
+fn origin_tag(origin: ErrorOrigin) -> &'static str {
+    match origin {
+        ErrorOrigin::Startup => "startup",
+        ErrorOrigin::Running => "running",
+    }
+}
+
+fn log_folder_line() -> String {
+    match crate::storage::app_data_dir() {
+        Ok(state_home) => format!(
+            "Log files: {}",
+            crate::app_log::log_folder(&state_home).display()
+        ),
+        Err(_) => String::from("Log files folder is unavailable."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_folder_line;
+
+    #[test]
+    fn b56_a30_error_window_names_log_folder() {
+        let line = log_folder_line();
+        let state_home = crate::storage::app_data_dir().expect("app state home");
+        let expected = crate::app_log::log_folder(&state_home);
+        let expected_text = expected.display().to_string();
+        assert!(line.contains(expected_text.as_str()));
+    }
 }

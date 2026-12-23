@@ -12,6 +12,8 @@
 
 mod add_step;
 mod app_lifecycle;
+pub mod app_log;
+pub mod app_log_writer;
 pub mod appearance;
 pub mod boot_view;
 mod catalog_adapter;
@@ -96,4 +98,5 @@ pub mod top_bar;
 pub mod window_placement;
 pub mod window_title;
 
+pub use app_log_writer::log_event;
 pub use open_parts_state::{OpenPartsState, escape_is_free};

@@ -1,7 +1,8 @@
 //! Pure timeline rows of spec 11 B7 to B13, B36 and B60.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use serde_json::Value;
 
@@ -24,6 +25,9 @@ pub const ITEM_STATUS_CANCELLED: &str = "cancelled";
 pub const EARLY_STATUS: &str = "pending";
 
 const ITEM_TYPE_MESSAGE: &str = "message";
+const UNKNOWN_ITEM_TYPE: &str = "unknown";
+const UNKNOWN_TIMELINE_ITEM_LOG_EVENT: &str = "unknown_timeline_item";
+const THREAD_ID_FIELD: &str = "thread_id";
 const ROLE_USER: &str = "user";
 const ROLE_ASSISTANT: &str = "assistant";
 
@@ -54,6 +58,8 @@ const ENDED_RUN_STATUSES: [&str; 4] = [
     RUN_STATUS_FAILED,
     RUN_STATUS_CANCELLED,
 ];
+
+static UNKNOWN_ITEMS_LOGGED: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
 #[cfg(test)]
 thread_local! {
@@ -207,7 +213,47 @@ pub fn timeline_rows_with_overrides(
     early: Option<&EarlyMessage>,
     item_overrides: Option<&ItemOverrides>,
 ) -> Vec<TimelineRow> {
+    if let Some(thread_id) = thread_id_of(_thread) {
+        log_unknown_item_types(thread_id, items);
+    }
     timeline_rows_with_context(runs, items, early, item_overrides).0
+}
+
+fn thread_id_of(thread: &Value) -> Option<&str> {
+    thread
+        .get(THREAD_ID_FIELD)
+        .and_then(Value::as_str)
+        .or_else(|| {
+            thread
+                .get("thread")
+                .and_then(|inner| inner.get(THREAD_ID_FIELD))
+                .and_then(Value::as_str)
+        })
+}
+
+pub(crate) fn log_unknown_item_types(thread_id: &str, items: &[Value]) {
+    for item in items {
+        let item_type = item
+            .get(TYPE_FIELD)
+            .and_then(Value::as_str)
+            .unwrap_or(UNKNOWN_ITEM_TYPE);
+        if item_type == ITEM_TYPE_MESSAGE {
+            continue;
+        }
+        let key = (thread_id.to_string(), item_type.to_string());
+        let should_log = {
+            let Ok(mut logged) = UNKNOWN_ITEMS_LOGGED.lock() else {
+                return;
+            };
+            logged.insert(key)
+        };
+        if should_log {
+            crate::app_log_writer::log_event(
+                UNKNOWN_TIMELINE_ITEM_LOG_EVENT,
+                &[("type", item_type), ("thread_id", thread_id)],
+            );
+        }
+    }
 }
 
 /// Build rows and the context needed for one streamed item change.

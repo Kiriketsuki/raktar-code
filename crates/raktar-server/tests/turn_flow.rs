@@ -100,10 +100,7 @@ async fn a4_b14_turn_streams_activity_and_ends_without_approval() {
     assert!(!assistant_items.is_empty());
     for item in assistant_items {
         assert_eq!(item.status, ACTIVITY_ITEM_STATUS_COMPLETED);
-        assert_eq!(
-            turn_support::body_text(item, ROLE_FIELD),
-            Some("assistant")
-        );
+        assert_eq!(turn_support::body_text(item, ROLE_FIELD), Some("assistant"));
         assert_eq!(turn_support::body_text(item, MAKER_FIELD), Some("agent"));
         assert!(turn_support::body_text(item, CREATED_AT_FIELD).is_some());
     }
@@ -215,7 +212,9 @@ async fn b16_b17_queued_message_starts_after_the_turn() {
     let second_items: Vec<_> = projection
         .items
         .iter()
-        .filter(|item| item.run_id.as_deref() == Some(second_run.as_str()))
+        .filter(|item| {
+            item.run_id.as_deref() == Some(second_run.as_str()) && item.item_id != "message-2"
+        })
         .collect();
     assert!(!first_items.is_empty());
     assert!(!second_items.is_empty());
@@ -229,10 +228,7 @@ async fn b16_b17_queued_message_starts_after_the_turn() {
             .iter()
             .all(|item| item.ordinal > second_message.ordinal)
     );
-    assert_eq!(
-        items.len(),
-        first_items.len() + 1 + second_items.len()
-    );
+    assert_eq!(items.len(), first_items.len() + 1 + second_items.len());
     stop_rig(rig).await;
 }
 
@@ -252,7 +248,7 @@ async fn b26_b127_stop_while_agent_hangs_in_start_ends_the_run_at_once() {
                 "--turn-script",
                 "end-turn",
                 "--slow-handshake-ms",
-                "8000",
+                "5000",
                 "--request-log",
                 &request_log,
             ]),

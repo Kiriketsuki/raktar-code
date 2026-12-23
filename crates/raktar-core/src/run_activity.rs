@@ -1,6 +1,7 @@
 use crate::run_state::{RunBuilder, require_ids};
 use crate::run_types::*;
 use crate::text::{trim_white_space, utf16_length};
+use crate::thread::ACTIVITY_ITEM_CHANGED_EVENT;
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
     ActivityItemChanged, ActivityItemRecord, FailureItem, ToValue, Value, record_field,

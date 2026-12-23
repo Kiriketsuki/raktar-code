@@ -3,18 +3,14 @@ mod provider_worker_support;
 mod turn_support;
 
 use common::TempHome;
-use provider_worker_support::{
-    agent_settings, args, fake_agent_path, fast_config, log_lines,
-};
+use provider_worker_support::{agent_settings, args, fake_agent_path, fast_config, log_lines};
 use raktar_core::{
     Command, CreateProject, CreateThread, DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID,
     PERMISSION_MODE_UNRESTRICTED, PROCESS_ENDED_REASON, ProviderCheckResult, RecordProviderCheck,
     SaveLocalAgentSettings, SendMessage, THREAD_STATUS_FAILED, WORK_STYLE_NORMAL, apply, decide,
     decide_save_local_agent_settings, decide_send_message, record_provider_check, thread_stream,
 };
-use raktar_messages::{
-    Event, ReadModelChange as MessageChange, ToValue, VALUE_VERSION, to_text, write,
-};
+use raktar_messages::{Event, ReadModelChange as MessageChange, VALUE_VERSION, to_text, write};
 use raktar_server::command_task::CommandSystem;
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::state_home;
@@ -67,9 +63,7 @@ fn convert_change(change: &MessageChange) -> ReadModelChange {
     }
 }
 
-fn action_record(
-    request: &raktar_messages::ActionRequest,
-) -> ActionRecord {
+fn action_record(request: &raktar_messages::ActionRequest) -> ActionRecord {
     ActionRecord {
         action_id: request.action_id.clone(),
         command_id: request.command_id.clone(),
@@ -190,12 +184,7 @@ fn seed_begun_start(store: &mut Store, identity: &str, run_counter: &str) -> Act
             provider_id: LOCAL_PROVIDER_ID.to_string(),
             settings: agent_settings(
                 &fake_agent_path(),
-                &args(&[
-                    "--turn-script",
-                    "end-turn",
-                    "--run-counter",
-                    run_counter,
-                ]),
+                &args(&["--turn-script", "end-turn", "--run-counter", run_counter]),
             ),
         },
     )
@@ -289,8 +278,8 @@ async fn a13_b30_b105_begun_start_action_at_startup_is_not_sent_again_and_ends_c
         begun
     };
     let store = Store::open(&path).expect("reopen store");
-    let mut system = CommandSystem::start_with_provider(store, identity, fast_config())
-        .expect("start system");
+    let mut system =
+        CommandSystem::start_with_provider(store, identity, fast_config()).expect("start system");
     let handle = system.handle();
     let state = handle.decision_state().await.expect("decision state");
     let run = state.run(RUN_ID).expect("run");
@@ -310,13 +299,8 @@ async fn a13_b30_b105_begun_start_action_at_startup_is_not_sent_again_and_ends_c
         .expect("start action");
     assert_eq!(action.status, ActionStatus::Cancelled);
     assert_eq!(action.attempt_count, 1);
-    assert_eq!(
-        action.last_error.as_deref(),
-        Some(PROCESS_ENDED_REASON)
-    );
-    let events = store
-        .read_events(&EventFilter::default())
-        .expect("events");
+    assert_eq!(action.last_error.as_deref(), Some(PROCESS_ENDED_REASON));
+    let events = store.read_events(&EventFilter::default()).expect("events");
     let count = events.len();
     drop(store);
     let counter = log_lines(std::path::Path::new(&run_counter_text)).len();

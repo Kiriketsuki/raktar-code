@@ -53,7 +53,10 @@ pub async fn seed_ready(rig: &WorkerRig, project_id: &str, thread_id: &str) {
     .expect("project timeout")
     .expect("project result");
     assert!(
-        matches!(reply.outcome, raktar_server::command_task::CommandOutcome::Accepted { .. }),
+        matches!(
+            reply.outcome,
+            raktar_server::command_task::CommandOutcome::Accepted { .. }
+        ),
         "project create must be accepted"
     );
     let reply = tokio::time::timeout(
@@ -115,11 +118,7 @@ pub async fn send_run_id(
     }
 }
 
-pub async fn stop_thread(
-    handle: &CommandHandle,
-    command_id: &str,
-    thread_id: &str,
-) -> RunReply {
+pub async fn stop_thread(handle: &CommandHandle, command_id: &str, thread_id: &str) -> RunReply {
     let reply = tokio::time::timeout(WAIT_TIMEOUT, handle.stop_thread(command_id, thread_id))
         .await
         .expect("stop timeout")
@@ -184,10 +183,7 @@ pub fn stored_actions(home: &TempHome) -> Vec<ActionRecord> {
     store.actions().expect("read actions")
 }
 
-pub async fn wait_action<F>(
-    home: &TempHome,
-    mut predicate: F,
-) -> ActionRecord
+pub async fn wait_action<F>(home: &TempHome, mut predicate: F) -> ActionRecord
 where
     F: FnMut(&ActionRecord) -> bool,
 {

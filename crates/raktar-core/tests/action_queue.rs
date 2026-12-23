@@ -198,9 +198,6 @@ fn b22_b23_b105_stop_release_and_emergency_stop_pass_a_running_start() {
         .with_start_override(EMERGENCY_STOP_KIND)
         .with_stop(RELEASE_KIND)
         .with_stop(EMERGENCY_STOP_KIND);
-    let start = action("start", START_RUN_KIND, NOW);
-    let state = ActionQueue::with_actions(state_kinds, vec![start]);
-    let state = claim_ok(state, "start", WORKER, NOW + 1);
     for (action_id, kind) in [
         ("stop", STOP_KIND),
         ("release", RELEASE_KIND),
@@ -229,7 +226,6 @@ fn b22_b23_b105_stop_release_and_emergency_stop_pass_a_running_start() {
     let ordinary_state = claim_ok(ordinary_state, "start", WORKER, NOW + 2);
     let (_state, next) = next_eligible_action(ordinary_state, THREAD, NOW + 3);
     assert_eq!(next, None);
-    let _ = state;
 }
 
 #[test]
@@ -479,10 +475,7 @@ fn b29_b30_b105_startup_recovery_cancels_begun_start_and_keeps_pending_start() {
     let running = recovered.action("running-start").expect("running start");
     assert_eq!(running.status, ActionStatus::Cancelled);
     assert_eq!(running.owner, None);
-    assert_eq!(
-        running.last_error.as_deref(),
-        Some(PROCESS_ENDED_REASON)
-    );
+    assert_eq!(running.last_error.as_deref(), Some(PROCESS_ENDED_REASON));
     assert_eq!(running.completed_at_ms, Some(NOW + 50));
 }
 

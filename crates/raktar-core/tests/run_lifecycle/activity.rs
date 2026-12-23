@@ -4,7 +4,7 @@ use raktar_core::{
     ACTIVITY_ITEM_TYPE_MESSAGE, ActivityItemUpdate, MESSAGE_MAKER_AGENT, MESSAGE_ROLE_ASSISTANT,
     utf16_length,
 };
-use raktar_messages::{ActivityItemRecord, Value, record_field};
+use raktar_messages::{ActivityItemRecord, FromValue, Value, record_field};
 
 const PROVIDER_ITEM_ID: &str = "turn-1:item-1";
 

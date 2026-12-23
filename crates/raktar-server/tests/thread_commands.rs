@@ -3,9 +3,9 @@ mod common;
 use common::thread_support::*;
 use common::{TempHome, WAIT_TIMEOUT};
 use raktar_core::{
-    DEFAULT_THREAD_PAGE_SIZE, LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult,
-    THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
-    THREAD_STATUS_IDLE, THREAD_TITLE_MAX_CHARS, ThreadRecord, WORK_STYLE_NORMAL,
+    LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, THREAD_CREATED_EVENT,
+    THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, THREAD_STATUS_IDLE,
+    THREAD_TITLE_MAX_CHARS, ThreadRecord, WORK_STYLE_NORMAL,
 };
 use raktar_messages::FromValue;
 use raktar_server::command_task::{CommandError, CommandOutcome, CommandSystem, CreateThreadInput};
@@ -20,6 +20,9 @@ const UNKNOWN_PROJECT_TAG: &str = "unknown-project";
 const THREAD_EXISTS_TAG: &str = "thread-exists";
 const UNKNOWN_PROVIDER_TAG: &str = "unknown-provider";
 const PROVIDER_DISABLED_TAG: &str = "provider-disabled";
+const LATER_TIME: &str = "2027-01-15T09:00:00Z";
+const FIXED_UNIX_SECONDS: i64 = 1_800_000_000;
+const LATER_UNIX_SECONDS: i64 = 1_800_003_600;
 
 fn assert_created_thread_fields(projection: &ThreadProjection, cursor: i64) {
     assert_eq!(projection.thread.thread_id, "thread-1");
@@ -80,7 +83,7 @@ async fn history_page(
     let store = system.store_handle();
     tokio::time::timeout(
         WAIT_TIMEOUT,
-        thread_history_page(&store, thread_id, token, DEFAULT_THREAD_PAGE_SIZE),
+        thread_history_page(&store, thread_id, Some(token)),
     )
     .await
     .expect("history timeout")
@@ -278,7 +281,7 @@ async fn a8_e14_retire_thread_sets_fields_and_stays_readable() {
         .expect("history result");
     assert!(history.items.is_empty());
     assert!(!history.has_older_items);
-    assert_eq!(history.older_page_token, None);
+    assert_eq!(history.next_cursor, None);
     drop(handle);
     system.shutdown().await;
 }
@@ -589,7 +592,9 @@ async fn b26_delete_thread_sets_deleted_time_and_hides_projection() {
 
 #[tokio::test]
 async fn b26_deleted_thread_history_and_commands_fail() {
-    let (home, mut system, handle, _) = setup_ready("thread-b26-hidden").await;
+    let clock = MutableClock::new(FIXED_TIME, FIXED_UNIX_SECONDS);
+    let (home, mut system, handle, _) =
+        setup_ready_with_clock("thread-b26-hidden", clock.clone()).await;
     let created = create_thread(
         &handle,
         "cmd-create",
@@ -609,13 +614,25 @@ async fn b26_deleted_thread_history_and_commands_fail() {
     assert_eq!(rejected_reply(&rename).0, UNKNOWN_THREAD_TAG);
     let retire = retire_thread(&handle, "cmd-retire", "thread-1").await;
     assert_eq!(rejected_reply(&retire).0, UNKNOWN_THREAD_TAG);
+    clock.set(LATER_TIME, LATER_UNIX_SECONDS);
     let delete_again = delete_thread(&handle, "cmd-delete-2", "thread-1").await;
-    assert_eq!(rejected_reply(&delete_again).0, UNKNOWN_THREAD_TAG);
-    assert_eq!(stored_event_types(&home), events_before);
+    assert!(matches!(
+        delete_again.outcome,
+        CommandOutcome::Accepted { .. }
+    ));
+    let mut expected_types = events_before;
+    expected_types.push(THREAD_DELETED_EVENT.to_string());
+    assert_eq!(stored_event_types(&home), expected_types);
+    let events_after = stored_events(&home);
+    let last = events_after.last().expect("second delete event");
+    let record = ThreadRecord::from_value(last.payload.clone()).expect("delete payload");
+    assert_eq!(record.deleted_at.as_deref(), Some(FIXED_TIME));
+    assert_eq!(record.updated_at, LATER_TIME);
     assert_eq!(
         thread_rows(&home)[0].1.deleted_at.as_deref(),
         Some(FIXED_TIME)
     );
+    assert_eq!(thread_rows(&home)[0].1.updated_at, LATER_TIME);
     drop(handle);
     system.shutdown().await;
 }
@@ -631,12 +648,7 @@ async fn thread_parts_history_page_rejects_invalid_token_and_unknown_thread() {
     assert!(missing.is_none());
     let unknown = tokio::time::timeout(
         WAIT_TIMEOUT,
-        thread_history_page(
-            &store,
-            "missing",
-            &PageToken::from_ordinal(0),
-            DEFAULT_THREAD_PAGE_SIZE,
-        ),
+        thread_history_page(&store, "missing", Some(&PageToken::from_ordinal(0))),
     )
     .await
     .expect("history timeout");
@@ -655,12 +667,37 @@ async fn thread_parts_history_page_rejects_invalid_token_and_unknown_thread() {
     let token = PageToken::from_text("0").expect("valid token");
     let page = tokio::time::timeout(
         WAIT_TIMEOUT,
-        thread_history_page(&store, "thread-1", &token, DEFAULT_THREAD_PAGE_SIZE),
+        thread_history_page(&store, "thread-1", Some(&token)),
     )
     .await
     .expect("history timeout")
     .expect("history result");
     assert!(page.items.is_empty());
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn e14_b36_history_page_rejects_cursor_above_i64_max() {
+    let (_home, mut system, handle, _) = setup_ready("thread-parts-cursor").await;
+    let created = create_thread(
+        &handle,
+        "cmd-create",
+        Some("thread-1"),
+        "project-1",
+        "First",
+    )
+    .await;
+    assert!(!created.repeat);
+    let store = system.store_handle();
+    let token = PageToken::from_ordinal(u64::MAX);
+    let result = tokio::time::timeout(
+        WAIT_TIMEOUT,
+        thread_history_page(&store, "thread-1", Some(&token)),
+    )
+    .await
+    .expect("history timeout");
+    assert!(matches!(result, Err(ThreadPartsError::InvalidPageToken)));
     drop(handle);
     system.shutdown().await;
 }

@@ -11,7 +11,7 @@ use raktar_messages::{
     LocalAgentEnvironmentVariable, LocalAgentSettings, ProviderRecord, ProviderStatus,
     SignInStatus, ToValue, VALUE_VERSION, Value, to_text, write,
 };
-use raktar_server::command_task::CommandSystem;
+use raktar_server::command_task::{CommandSystem, SettingsSaveOutcome};
 use raktar_server::environment_parts::{local_agent_settings, provider_records};
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::state_home;
@@ -67,6 +67,7 @@ fn good_provider_record() -> ProviderRecord {
 fn good_settings() -> LocalAgentSettings {
     LocalAgentSettings {
         enabled: true,
+        display_name: None,
         executable: "  agent  ".to_string(),
         arguments: vec!["--models".to_string(), "a=Alpha".to_string()],
         environment: vec![LocalAgentEnvironmentVariable {
@@ -76,6 +77,12 @@ fn good_settings() -> LocalAgentSettings {
             redacted: false,
         }],
     }
+}
+
+fn named_settings(display_name: Option<&str>) -> LocalAgentSettings {
+    let mut settings = good_settings();
+    settings.display_name = display_name.map(str::to_string);
+    settings
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -202,6 +209,7 @@ async fn a48_b168_absent_flags_take_defaults_and_unknown_fields_are_ignored() {
     assert_eq!(settings.len(), 1);
     assert_eq!(settings[0].provider_id, LOCAL_PROVIDER_ID);
     assert!(settings[0].enabled);
+    assert_eq!(settings[0].display_name, None);
     assert_eq!(settings[0].executable, "agent");
     assert_eq!(settings[0].environment_variables.len(), 1);
     assert_eq!(settings[0].environment_variables[0].name, "TOKEN");
@@ -211,6 +219,111 @@ async fn a48_b168_absent_flags_take_defaults_and_unknown_fields_are_ignored() {
     );
     assert!(decode_local_agent_settings(&settings_text).is_ok());
     assert!(decode_stored_provider_record(&provider_text).is_ok());
+    system.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b160_restart_keeps_local_agent_display_name() {
+    let home = TempHome::new("settings-provider-keep-name");
+    ensure_schema(&home);
+    let mut system = start_system(&home).await;
+    let saved = system
+        .handle()
+        .save_local_agent_settings("cmd-name", named_settings(Some("  Work Agent  ")))
+        .await
+        .expect("save name");
+    let SettingsSaveOutcome::Saved(saved) = saved else {
+        panic!("display name save must pass");
+    };
+    assert_eq!(saved.display_name.as_deref(), Some("Work Agent"));
+    system.shutdown().await;
+    let mut restarted = start_system(&home).await;
+    let settings = local_agent_settings(&restarted.store_handle())
+        .await
+        .expect("settings");
+    assert_eq!(settings[0].display_name.as_deref(), Some("Work Agent"));
+    let state = restarted.handle().decision_state().await.expect("state");
+    let stored = state
+        .local_agent_settings(LOCAL_PROVIDER_ID)
+        .expect("stored settings");
+    assert_eq!(stored.display_name.as_deref(), Some("Work Agent"));
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b159_blank_display_name_save_rejected_and_changes_nothing() {
+    let home = TempHome::new("settings-provider-blank-name-save");
+    ensure_schema(&home);
+    let mut system = start_system(&home).await;
+    let saved = system
+        .handle()
+        .save_local_agent_settings("cmd-ok", named_settings(Some("Keep")))
+        .await
+        .expect("save name");
+    assert!(matches!(saved, SettingsSaveOutcome::Saved(_)));
+    let rejected = system
+        .handle()
+        .save_local_agent_settings("cmd-bad", named_settings(Some(" \t ")))
+        .await
+        .expect("save reply");
+    let SettingsSaveOutcome::Rejected(rejection) = rejected else {
+        panic!("blank display name must be rejected");
+    };
+    assert_eq!(rejection.tag, "invalid-local-agent-settings");
+    let settings = local_agent_settings(&system.store_handle())
+        .await
+        .expect("settings");
+    assert_eq!(settings[0].display_name.as_deref(), Some("Keep"));
+    system.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b160_b166_stored_blank_display_name_rejects_settings_file() {
+    let home = TempHome::new("settings-provider-blank-name-row");
+    ensure_schema(&home);
+    let bad_text = to_text(&named_settings(Some(" \u{00A0} "))).expect("encode settings");
+    seed_row(
+        &home,
+        LOCAL_AGENT_SETTINGS_KIND,
+        LOCAL_PROVIDER_ID,
+        &bad_text,
+    );
+    let mut system = start_system(&home).await;
+    let state = system.handle().decision_state().await.expect("state");
+    assert!(state.settings_file_rejected());
+    assert_eq!(
+        stored_row(&home, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID),
+        bad_text
+    );
+    assert!(
+        local_agent_settings(&system.store_handle())
+            .await
+            .expect("settings")
+            .is_empty()
+    );
+    system.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b159_stored_long_display_name_is_valid() {
+    let home = TempHome::new("settings-provider-long-name");
+    ensure_schema(&home);
+    let long_name = "N".repeat(512);
+    let long_text = to_text(&named_settings(Some(&long_name))).expect("encode settings");
+    seed_row(
+        &home,
+        LOCAL_AGENT_SETTINGS_KIND,
+        LOCAL_PROVIDER_ID,
+        &long_text,
+    );
+    let mut system = start_system(&home).await;
+    let settings = local_agent_settings(&system.store_handle())
+        .await
+        .expect("settings");
+    assert_eq!(
+        settings[0].display_name.as_deref(),
+        Some(long_name.as_str())
+    );
     system.shutdown().await;
 }
 

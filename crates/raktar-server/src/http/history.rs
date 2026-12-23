@@ -9,6 +9,7 @@ use super::id_limit::{ID_TOO_LONG_MESSAGE, id_within_limit};
 use super::respond;
 use super::session::{SCOPE_STATE_READ, SessionAccess};
 use super::state::HttpState;
+use crate::thread_parts::{HistoryPage, PageToken, ThreadPartsError, thread_history_page};
 
 const UNAUTHENTICATED_SESSION: &str = "the session token is not valid";
 const UNKNOWN_THREAD_MESSAGE: &str = "the thread was not found";
@@ -34,18 +35,45 @@ pub(super) async fn history_route(
     if !id_within_limit(&thread_id) {
         return respond::invalid_request(None, HISTORY_PAGE, ID_TOO_LONG_MESSAGE);
     }
-    if validate_cursor_query(query.as_deref()).is_err() {
-        let payload = respond::reason_payload(
-            ErrorTag::InvalidRequest,
-            INVALID_CURSOR_MESSAGE,
-            respond::REASON_INVALID_CURSOR,
-        );
-        return respond::error_response(None, HISTORY_PAGE, payload);
+    let cursor = match cursor_from_query(query.as_deref()) {
+        Ok(cursor) => cursor,
+        Err(()) => return invalid_cursor_response(),
+    };
+    let Some(commands) = state.command_handle() else {
+        return state.failed("command-task-unavailable", None, HISTORY_PAGE);
+    };
+    let store = commands.store_handle();
+    let page = thread_history_page(&store, &thread_id, cursor.as_ref()).await;
+    history_page_response(&state, page)
+}
+
+fn history_page_response(
+    state: &HttpState,
+    page: Result<HistoryPage, ThreadPartsError>,
+) -> Response {
+    match page {
+        Ok(page) => match serde_json::to_value(&page) {
+            Ok(payload) => respond::reply_response(None, HISTORY_PAGE, payload),
+            Err(_) => state.failed("history-page-encode-failed", None, HISTORY_PAGE),
+        },
+        Err(ThreadPartsError::UnknownThread) => {
+            let payload = respond::reason_payload(
+                ErrorTag::NotFound,
+                UNKNOWN_THREAD_MESSAGE,
+                respond::REASON_UNKNOWN_THREAD,
+            );
+            respond::error_response(None, HISTORY_PAGE, payload)
+        }
+        Err(ThreadPartsError::InvalidPageToken) => invalid_cursor_response(),
+        Err(error) => state.failed(error.tag(), None, HISTORY_PAGE),
     }
+}
+
+fn invalid_cursor_response() -> Response {
     let payload = respond::reason_payload(
-        ErrorTag::NotFound,
-        UNKNOWN_THREAD_MESSAGE,
-        respond::REASON_UNKNOWN_THREAD,
+        ErrorTag::InvalidRequest,
+        INVALID_CURSOR_MESSAGE,
+        respond::REASON_INVALID_CURSOR,
     );
     respond::error_response(None, HISTORY_PAGE, payload)
 }
@@ -72,18 +100,16 @@ async fn authenticate(state: &HttpState, headers: &HeaderMap) -> Result<SessionA
     }
 }
 
-fn validate_cursor_query(query: Option<&str>) -> Result<(), ()> {
+fn cursor_from_query(query: Option<&str>) -> Result<Option<PageToken>, ()> {
     let Some(query) = query else {
-        return Ok(());
+        return Ok(None);
     };
+    let mut cursor = None;
     for pair in query.split('&') {
         let Some(value) = pair.strip_prefix(CURSOR_QUERY_PREFIX) else {
             continue;
         };
-        let valid_shape = !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
-        if !valid_shape || value.parse::<u64>().is_err() {
-            return Err(());
-        }
+        cursor = Some(PageToken::from_text(value).map_err(|_| ())?);
     }
-    Ok(())
+    Ok(cursor)
 }

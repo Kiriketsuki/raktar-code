@@ -89,6 +89,8 @@ pub struct LocalAgentVariableView {
 pub struct LocalAgentSettingsView {
     pub provider_id: String,
     pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub executable: String,
     pub arguments: Vec<String>,
     pub environment_variables: Vec<LocalAgentVariableView>,
@@ -329,6 +331,7 @@ fn local_agent_settings_view(
     LocalAgentSettingsView {
         provider_id: LOCAL_PROVIDER_ID.to_string(),
         enabled: settings.enabled,
+        display_name: settings.display_name,
         executable: settings.executable,
         arguments: settings.arguments,
         environment_variables: settings

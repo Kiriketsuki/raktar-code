@@ -101,10 +101,7 @@ impl ChildTree {
             match self.child.signal(SIGNAL_TERM) {
                 Ok(()) => Ok(true),
                 Err(error) if is_group_gone(&error) => Ok(false),
-                Err(error) => {
-                    report_group_signal_error("normal end signal", &error);
-                    Err(error)
-                }
+                Err(error) => Err(error),
             }
         }
         #[cfg(windows)]
@@ -132,11 +129,7 @@ impl ChildTree {
         match self.child.start_kill() {
             Ok(()) => Ok(()),
             Err(error) if is_group_gone(&error) => Ok(()),
-            Err(error) => {
-                #[cfg(unix)]
-                report_group_signal_error("forced end signal", &error);
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -176,10 +169,9 @@ impl ChildTree {
             match self.child.signal(SIGNAL_CONTINUE) {
                 Ok(()) => Ok(false),
                 Err(error) if is_group_gone(&error) => Ok(true),
-                Err(error) => {
-                    report_group_signal_error("tree probe signal", &error);
-                    Err(error)
-                }
+                // Spec 05 B144: the probe runs only after the agent exit.
+                // Spec 05 B151: a failed probe does not fail the wait, and the exit bound ends it.
+                Err(_) => Ok(false),
             }
         }
         #[cfg(windows)]
@@ -199,14 +191,6 @@ fn is_group_gone(error: &IoError) -> bool {
         let _ = error;
         false
     }
-}
-
-#[cfg(unix)]
-fn report_group_signal_error(operation: &str, error: &IoError) {
-    eprintln!(
-        "{operation}: group signal failed, raw_os_error={:?}",
-        error.raw_os_error()
-    );
 }
 
 fn base_command(request: &StartProcess) -> Command {
@@ -467,7 +451,7 @@ fn record_exit_deadline(state: &mut WaitState, exit_read_timeout_ms: u64, now: I
 
 async fn begin_natural_end(tree: &mut ChildTree, state: &mut WaitState) -> Result<(), IoError> {
     state.end_requested = true;
-    if !tree.request_normal_end().await? {
+    if !request_normal_end_after_exit(tree).await? {
         state.group_ended = true;
     }
     #[cfg(windows)]
@@ -475,6 +459,31 @@ async fn begin_natural_end(tree: &mut ChildTree, state: &mut WaitState) -> Resul
         state.force_sent = true;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+async fn request_normal_end_after_exit(tree: &mut ChildTree) -> Result<bool, IoError> {
+    // Spec 05 B143 and B144: after the agent exit, a failed group signal does not fail the wait.
+    // Spec 05 B151: the exit bound ends the wait in that case.
+    Ok(tree.request_normal_end().await.unwrap_or(true))
+}
+
+#[cfg(not(unix))]
+async fn request_normal_end_after_exit(tree: &mut ChildTree) -> Result<bool, IoError> {
+    tree.request_normal_end().await
+}
+
+#[cfg(unix)]
+async fn force_end_after_exit(tree: &mut ChildTree) -> Result<(), IoError> {
+    // Spec 05 B143 and B144: after the agent exit, a failed group signal does not fail the wait.
+    // Spec 05 B151: the exit bound ends the wait in that case.
+    let _ = tree.force_end().await;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn force_end_after_exit(tree: &mut ChildTree) -> Result<(), IoError> {
+    tree.force_end().await
 }
 
 async fn check_force_deadline(
@@ -496,7 +505,11 @@ async fn check_force_deadline(
         true
     };
     if still_present {
-        tree.force_end().await?;
+        if state.leader_exited.is_some() {
+            force_end_after_exit(tree).await?;
+        } else {
+            tree.force_end().await?;
+        }
     }
     state.force_sent = true;
     Ok(())
@@ -516,7 +529,11 @@ async fn handle_control(
         None => {
             state.control_closed = true;
             close_agent_input(input_close);
-            tree.force_end().await?;
+            if state.leader_exited.is_some() {
+                force_end_after_exit(tree).await?;
+            } else {
+                tree.force_end().await?;
+            }
             state.force_sent = true;
             Ok(())
         }

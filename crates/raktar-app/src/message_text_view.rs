@@ -477,6 +477,7 @@ fn render_table(
         .debug_selector(move || format!("message-text-table-inner-{block_id}"))
         .flex()
         .flex_col()
+        .flex_none()
         .children(rows);
     let mut scroll = div()
         .id(("message-text-table-scroll", block_id))

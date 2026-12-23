@@ -613,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn b48_b52_b53_links_images_and_raw_html() {
+    fn b48_links_images_and_raw_html() {
         let link = parse_message_text("[words](https://example.com/a)", false);
         let Block::Paragraph(spans) = &link.blocks[0] else {
             panic!("paragraph")
@@ -632,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn b49_fence_info_uses_parent_table_rows() {
+    fn b49_b68_b69_a20_fence_info_uses_spec_table_rows() {
         assert_eq!(
             fence_info("rust title=\"My file\""),
             ("rust".to_string(), Some("My file".to_string()))

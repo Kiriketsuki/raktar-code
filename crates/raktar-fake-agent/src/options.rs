@@ -55,6 +55,9 @@ const EXIT_ON_SET_CONFIG_FLAG: &str = "--exit-on-set-config";
 const CLOSE_ARRIVED_FILE_FLAG: &str = "--close-arrived-file";
 const CLOSE_WAIT_FOR_FLAG: &str = "--close-wait-for";
 const CLOSE_REPLIED_FILE_FLAG: &str = "--close-replied-file";
+const PROMPT_ERROR_MESSAGE_FLAG: &str = "--prompt-error-message";
+const PROMPT_ERROR_CODE_FLAG: &str = "--prompt-error-code";
+const PROMPT_ERROR_DATA_FLAG: &str = "--prompt-error-data";
 const STREAM_PARTS_FLAG: &str = "--stream-parts";
 const STREAM_PART_BYTES_FLAG: &str = "--stream-part-bytes";
 const STREAM_FIRST_BLOCK_FLAG: &str = "--stream-first-block";
@@ -164,6 +167,9 @@ pub struct ScriptOptions {
     pub close_arrived_file: Option<String>,
     pub close_wait_for: Option<String>,
     pub close_replied_file: Option<String>,
+    pub prompt_error_message: Option<String>,
+    pub prompt_error_code: Option<i32>,
+    pub prompt_error_data: Option<String>,
     pub stream_parts: usize,
     pub stream_part_bytes: usize,
     pub stream_first_block: bool,
@@ -318,6 +324,18 @@ impl ScriptOptions {
                     options.close_replied_file =
                         Some(parse_text_arg(CLOSE_REPLIED_FILE_FLAG, args.next())?);
                 }
+                PROMPT_ERROR_MESSAGE_FLAG => {
+                    options.prompt_error_message =
+                        Some(parse_text_arg(PROMPT_ERROR_MESSAGE_FLAG, args.next())?);
+                }
+                PROMPT_ERROR_CODE_FLAG => {
+                    options.prompt_error_code =
+                        Some(parse_i32_arg(PROMPT_ERROR_CODE_FLAG, args.next())?);
+                }
+                PROMPT_ERROR_DATA_FLAG => {
+                    options.prompt_error_data =
+                        Some(parse_text_arg(PROMPT_ERROR_DATA_FLAG, args.next())?);
+                }
                 STREAM_PARTS_FLAG => {
                     options.stream_parts = parse_count_arg(STREAM_PARTS_FLAG, args.next())?;
                 }
@@ -447,6 +465,13 @@ fn parse_millis_arg(value: Option<String>) -> Result<Duration, String> {
         .parse::<u64>()
         .map_err(|_| format!("invalid millisecond value: {value}"))?;
     Ok(Duration::from_millis(millis))
+}
+
+fn parse_i32_arg(flag: &str, value: Option<String>) -> Result<i32, String> {
+    let value = parse_text_arg(flag, value)?;
+    value
+        .parse::<i32>()
+        .map_err(|_| format!("invalid integer value: {value}"))
 }
 
 fn parse_count_arg(flag: &str, value: Option<String>) -> Result<usize, String> {

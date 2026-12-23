@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use raktar_core::{
     DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID,
-    PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_RECORD_KIND, PROVIDER_RECORD_SAVED_EVENT,
-    decode_stored_provider_record,
+    PROVIDER_DISABLED_MESSAGE, PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_RECORD_KIND,
+    PROVIDER_RECORD_SAVED_EVENT, decode_stored_provider_record,
 };
 use raktar_messages::{LocalAgentEnvironmentVariable, ProviderStatus, SignInStatus, to_text};
 use raktar_server::command_task::CommandSystem;
@@ -236,6 +236,47 @@ async fn a13_e8_missing_saved_record_starts_checking_and_runs_a_check() {
     assert_eq!(checking.sign_in_status, SignInStatus::Unknown);
     let ready = wait_ready(&rig).await;
     assert_eq!(ready.models.len(), 2);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a3_b9_disabled_agent_runs_no_check_or_event() {
+    let clock = AdvanceClock::new();
+    let mut config = base_config(clock.clone());
+    config.periodic_interval = Duration::from_millis(30);
+    let rig = start_rig("ready-a3-off", clock.clone(), config).await;
+    wait_initial_record(&rig).await;
+    let binary = fake_agent_path();
+    let counter = rig.home.path.join("a3-runs.txt");
+    let counter_text = counter.to_string_lossy().into_owned();
+    let mut settings = agent_settings(
+        &binary,
+        &["--models", "a=Alpha,b=Beta", "--run-counter", &counter_text],
+    );
+    save_agent(&rig, "on-a3-off", settings.clone()).await;
+    wait_ready(&rig).await;
+    wait_counter(&counter, 1).await;
+    settings.enabled = false;
+    save_agent(&rig, "off-a3-off", settings).await;
+    let disabled = wait_for_record(&rig, |record| record.status == ProviderStatus::Disabled).await;
+    assert!(!disabled.found);
+    assert_eq!(disabled.message.as_deref(), Some(PROVIDER_DISABLED_MESSAGE));
+    let events = stored_event_count(&rig).await;
+    let checks = rig.handle.status().checks_run;
+    rig.handle
+        .request_check(None)
+        .await
+        .expect("check request while off");
+    assert_eq!(stored_event_count(&rig).await, events);
+    assert_eq!(rig.handle.status().checks_run, checks);
+    let ticks = rig.handle.status().periodic_ticks;
+    clock.advance_seconds(300);
+    wait_status(&rig, |status| status.periodic_ticks >= ticks + 3).await;
+    assert_eq!(stored_event_count(&rig).await, events);
+    assert_eq!(rig.handle.status().checks_run, checks);
+    assert_eq!(counter_lines(&counter), 1);
+    let record = wait_for_record(&rig, |record| record.status == ProviderStatus::Disabled).await;
+    assert_eq!(record, disabled);
     stop_rig(rig).await;
 }
 

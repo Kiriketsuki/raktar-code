@@ -132,13 +132,15 @@ fn search_path(
     }
 }
 
-fn path_entries(path_value: &str) -> impl Iterator<Item = &str> {
-    // Spec 06 B5: on Linux and macOS an empty PATH entry means the current folder.
-    // Spec 06 B5: on Windows the server skips an empty PATH entry.
+fn path_entries(path_value: &str) -> Vec<&str> {
+    // Spec 06 B5: an empty whole PATH searches no folder on any system.
+    if path_value.trim().is_empty() {
+        return Vec::new();
+    }
     let entries = path_value.split(PATH_SEPARATOR).map(str::trim);
     #[cfg(windows)]
     let entries = entries.filter(|entry| !entry.is_empty());
-    entries
+    entries.collect()
 }
 
 fn check_candidates(base: &Path, extensions: &[String]) -> Result<PathBuf, HostError> {
@@ -252,5 +254,32 @@ fn variable_name_matches(candidate: &str, name: &str) -> bool {
         candidate.eq_ignore_ascii_case(name)
     } else {
         candidate == name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_entries;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn b5_a14_empty_path_entries_follow_unix_rules() {
+        assert!(path_entries("").is_empty());
+        assert!(path_entries("   ").is_empty());
+        assert_eq!(path_entries("/bin::/usr"), vec!["/bin", "", "/usr"]);
+        assert_eq!(path_entries(":/bin"), vec!["", "/bin"]);
+        assert_eq!(path_entries("/bin:"), vec!["/bin", ""]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn b5_a14_empty_path_entries_follow_windows_rules() {
+        assert!(path_entries("").is_empty());
+        assert!(path_entries("   ").is_empty());
+        assert!(path_entries(";;").is_empty());
+        assert_eq!(
+            path_entries(r"C:\bin;;C:\tools"),
+            vec![r"C:\bin", r"C:\tools"]
+        );
     }
 }

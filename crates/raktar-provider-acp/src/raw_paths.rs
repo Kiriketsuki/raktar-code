@@ -24,13 +24,18 @@ pub(crate) fn record_update(tracker: &mut ToolPathTracker, params: &Value) {
 
 pub(crate) fn record_permission(tracker: &mut ToolPathTracker, params: &Value) {
     let Some(tool_call) = params.get("toolCall") else {
+        tracker.set_pending_request(None);
         return;
     };
     let Some(fields) = tool_call.as_object() else {
-        tracker.mark_all_unknown();
+        let mut overlay = ToolCallData::default();
+        overlay.mark_unreadable();
+        tracker.set_pending_request(Some(overlay));
         return;
     };
-    record_tool_call_fields(tracker, fields);
+    let mut overlay = ToolCallData::default();
+    record_call_fields(&mut overlay, fields);
+    tracker.set_pending_request(Some(overlay));
 }
 
 fn mark_whole_update_unknown(tracker: &mut ToolPathTracker, params: &Value) {
@@ -56,6 +61,10 @@ fn record_tool_call_fields(tracker: &mut ToolPathTracker, fields: &serde_json::M
         return;
     };
     let call = tracker.call_mut(id);
+    record_call_fields(call, fields);
+}
+
+fn record_call_fields(call: &mut ToolCallData, fields: &serde_json::Map<String, Value>) {
     if let Some(title) = fields.get("title").and_then(Value::as_str) {
         call.record_title(title);
     }

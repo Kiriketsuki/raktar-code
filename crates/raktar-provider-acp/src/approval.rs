@@ -134,6 +134,16 @@ impl ChangedPathCollector {
         self.unreadable = true;
     }
 
+    pub(crate) fn merge_from(&mut self, other: &ChangedPathCollector) {
+        self.unreadable |= other.unreadable;
+        for path in &other.paths {
+            self.insert_path(path.clone(), PathRole::Changed);
+        }
+        for path in &other.against {
+            self.insert_path(path.clone(), PathRole::Against);
+        }
+    }
+
     fn push_path(&mut self, path: &str, role: PathRole) {
         #[cfg(windows)]
         if has_alternate_colon(path) {
@@ -144,9 +154,13 @@ impl ChangedPathCollector {
             self.unreadable = true;
             return;
         }
+        self.insert_path(path.to_owned(), role);
+    }
+
+    fn insert_path(&mut self, path: String, role: PathRole) {
         let known = match role {
-            PathRole::Changed => self.paths.iter().any(|existing| existing == path),
-            PathRole::Against => self.against.iter().any(|existing| existing == path),
+            PathRole::Changed => self.paths.iter().any(|existing| *existing == path),
+            PathRole::Against => self.against.iter().any(|existing| *existing == path),
         };
         if known {
             return;
@@ -156,8 +170,8 @@ impl ChangedPathCollector {
             return;
         }
         match role {
-            PathRole::Changed => self.paths.push(path.to_owned()),
-            PathRole::Against => self.against.push(path.to_owned()),
+            PathRole::Changed => self.paths.push(path),
+            PathRole::Against => self.against.push(path),
         }
     }
 
@@ -348,6 +362,19 @@ impl ToolCallData {
     pub(crate) fn mark_unreadable(&mut self) {
         self.paths.mark_unreadable();
     }
+
+    pub(crate) fn merge_request(&mut self, overlay: &ToolCallData) {
+        self.paths.merge_from(&overlay.paths);
+        if overlay.kind.is_some() {
+            self.kind = overlay.kind;
+        }
+        if let Some(title) = &overlay.title {
+            self.title = Some(title.clone());
+        }
+        if let Some(input) = &overlay.raw_input {
+            self.raw_input = Some(input.clone());
+        }
+    }
 }
 
 fn input_has_field(value: &serde_json::Value) -> bool {
@@ -363,6 +390,7 @@ fn input_has_field(value: &serde_json::Value) -> bool {
 pub(crate) struct ToolPathTracker {
     calls: HashMap<String, ToolCallData>,
     all_unknown: bool,
+    pending_request: Option<ToolCallData>,
 }
 
 impl ToolPathTracker {
@@ -381,8 +409,15 @@ impl ToolPathTracker {
         }
     }
 
+    pub(crate) fn set_pending_request(&mut self, request: Option<ToolCallData>) {
+        self.pending_request = request;
+    }
+
     pub(crate) fn approval_request(&self, request_id: String, call_id: &str) -> ApprovalRequest {
-        let call = self.calls.get(call_id).cloned().unwrap_or_default();
+        let mut call = self.calls.get(call_id).cloned().unwrap_or_default();
+        if let Some(overlay) = &self.pending_request {
+            call.merge_request(overlay);
+        }
         let tool_kind = call.kind.unwrap_or(ToolKind::Other);
         let prompt = prompt_for_call(call.title.as_deref(), call.raw_input.as_ref(), call_id);
         let paths = if self.all_unknown {

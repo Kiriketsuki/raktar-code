@@ -106,18 +106,20 @@ The `rust` job runs these checks in order:
 ```powershell
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace --no-fail-fast
 ```
 
 The `rust-linux` job runs these checks in order:
 
 ```sh
 cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
-cargo test --workspace --exclude raktar-app
+cargo test --workspace --exclude raktar-app --no-fail-fast
 ```
 
 `raktar-app` stays out of `rust-linux`. See issue #189 for the follow-up.
 The `rust-linux` job covers the `cfg(unix)` code and tests.
+The test step runs after a failed format check or lint.
+It skips a cancelled run or a failed setup.
 
 The `Rust macOS` workflow runs each day at 05:17 UTC and by manual dispatch.
 It has the same 45 minute limit and pinned actions as the `Rust` workflow.
@@ -125,7 +127,7 @@ Its `rust-macos` job runs these checks in order on a `macos-latest` runner:
 
 ```sh
 cargo clippy --workspace --exclude raktar-app --all-targets -- -D warnings
-cargo test --workspace --exclude raktar-app
+cargo test --workspace --exclude raktar-app --no-fail-fast
 ```
 
 `raktar-app` stays out of `rust-macos`. See issue #189 for the follow-up.

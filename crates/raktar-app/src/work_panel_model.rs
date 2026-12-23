@@ -313,7 +313,7 @@ impl WorkPanelFrameView {
         let room = window_width
             .saturating_sub(sidebar_width)
             .saturating_sub(WORK_PANEL_CHAT_MIN_WIDTH);
-        let width = WORK_PANEL_WIDTH.min(room).max(NO_WIDTH);
+        let width = room.clamp(NO_WIDTH, WORK_PANEL_WIDTH);
         Self {
             placement: WorkPanelPlacement::Docked,
             width,
@@ -411,7 +411,7 @@ mod tests {
         assert_eq!(state.tabs()[0].title(), "a.rs");
         assert_eq!(state.tabs()[1].title(), "c.rs");
         assert_eq!(state.active_index(), Some(1));
-        let last = model.activate(&key("t1"), 2).close(&key("t1"), 2);
+        let last = model.clone().activate(&key("t1"), 2).close(&key("t1"), 2);
         assert_eq!(last.thread(&key("t1")).active_index(), Some(1));
         let first = model.activate(&key("t1"), 0).close(&key("t1"), 0);
         assert_eq!(first.thread(&key("t1")).tabs().len(), 2);

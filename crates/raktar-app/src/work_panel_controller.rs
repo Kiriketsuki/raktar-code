@@ -57,12 +57,11 @@ impl WorkPanelRuntime {
     fn ensure_tab_focuses(&mut self, cx: &mut Context<MainWindow>) {
         let keys = self.model.tab_keys();
         for key in keys {
-            if !self.tab_focuses.contains_key(&key) {
+            self.tab_focuses.entry(key).or_insert_with(|| {
                 let tab = cx.focus_handle().tab_stop(true);
                 let close = cx.focus_handle().tab_stop(true);
-                self.tab_focuses
-                    .insert(key, WorkPanelTabFocus { tab, close });
-            }
+                WorkPanelTabFocus { tab, close }
+            });
         }
     }
 }

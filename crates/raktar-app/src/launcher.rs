@@ -16,6 +16,18 @@ use crate::supervision::{Supervision, SupervisionEffect, SupervisionEvent, Super
 /// Bind host of the Slice 1 local server launch.
 pub const LOOPBACK_BIND_HOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
+/// Migration progress report content carried through the launcher. Spec 01 B27.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MigrationReport {
+    Start,
+    Step {
+        step_number: u32,
+        step_count: u32,
+        long_step: bool,
+    },
+    Finish,
+}
+
 /// Inputs for one local server launcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LauncherConfig {
@@ -117,6 +129,9 @@ pub struct LocalServerLauncher {
     protocol_version: Option<u32>,
     readiness: Option<ReadinessReport>,
     local_address: Option<String>,
+    migration_reports: Vec<MigrationReport>,
+    process_ended: bool,
+    readiness_seen: bool,
 }
 
 impl LocalServerLauncher {
@@ -175,6 +190,9 @@ impl LocalServerLauncher {
             protocol_version: None,
             readiness: None,
             local_address: None,
+            migration_reports: Vec::new(),
+            process_ended: false,
+            readiness_seen: false,
         })
     }
 
@@ -195,6 +213,11 @@ impl LocalServerLauncher {
         self.readiness.as_ref()
     }
 
+    /// Whether a readiness report arrived in this app run.
+    pub fn readiness_seen(&self) -> bool {
+        self.readiness_seen
+    }
+
     /// Loopback address of the running local server with its picked port.
     pub fn local_address(&self) -> Option<&str> {
         self.local_address.as_deref()
@@ -205,10 +228,23 @@ impl LocalServerLauncher {
         self.secret.clone()
     }
 
+    /// Take the migration reports received since the previous call.
+    pub fn take_migration_reports(&mut self) -> Vec<MigrationReport> {
+        std::mem::take(&mut self.migration_reports)
+    }
+
+    /// Take the signal that the server process ended since the previous call.
+    pub fn take_process_ended(&mut self) -> bool {
+        std::mem::take(&mut self.process_ended)
+    }
+
     pub fn start(&mut self, now: Duration) -> Result<Vec<SupervisionEffect>, LauncherError> {
         if !matches!(self.supervision.state(), SupervisionState::Idle) {
             return Err(LauncherError::InvalidState);
         }
+        self.migration_reports.clear();
+        self.process_ended = false;
+        self.readiness_seen = false;
         let outcome = self.supervision.apply(now, SupervisionEvent::Start);
         self.supervision = outcome.supervision;
         self.launch_if_requested(&outcome.effects)?;
@@ -223,6 +259,8 @@ impl LocalServerLauncher {
             self.protocol_version = None;
             self.readiness = None;
             self.local_address = None;
+            self.migration_reports.clear();
+            self.process_ended = true;
         }
         let mut effects = self.apply_events(now, events);
         let ticked = self.supervision.apply(now, SupervisionEvent::Tick);
@@ -239,6 +277,7 @@ impl LocalServerLauncher {
         self.protocol_version = None;
         self.readiness = None;
         self.local_address = None;
+        self.migration_reports.clear();
         let stop_timeout = outcome.effects.iter().find_map(|effect| match effect {
             SupervisionEffect::StopServer { timeout } => Some(*timeout),
             _ => None,
@@ -264,9 +303,11 @@ impl LocalServerLauncher {
                 ServerStreamEvent::Readiness(report) => {
                     self.protocol_version = Some(report.protocol_version);
                     self.readiness = Some(report);
+                    self.readiness_seen = true;
                     events.push(SupervisionEvent::ReadinessReported);
                 }
-                ServerStreamEvent::MigrationProgress => {
+                ServerStreamEvent::Migration(report) => {
+                    self.migration_reports.push(report);
                     events.push(SupervisionEvent::MigrationProgress);
                 }
                 ServerStreamEvent::Error(_error) => {
@@ -309,6 +350,7 @@ impl LocalServerLauncher {
     }
 
     fn launch_child(&mut self) -> Result<(), LauncherError> {
+        self.migration_reports.clear();
         let port =
             choose_loopback_port(self.config.configured_port).map_err(LauncherError::Port)?;
         let window = current_window_number(SystemTime::now()).map_err(LauncherError::Clock)?;
@@ -342,6 +384,7 @@ impl LocalServerLauncher {
         self.protocol_version = None;
         self.readiness = None;
         self.local_address = None;
+        self.migration_reports.clear();
     }
 }
 

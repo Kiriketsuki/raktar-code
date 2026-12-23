@@ -11,6 +11,7 @@ In scope for Slice 1:
 - Create thread and send message for one project and one configured provider.
 - The run and attempt lifecycle for one message.
 - Basic queue and steer for a message sent while a run is active.
+- The place of each message and activity item in the timeline of its thread.
 - Stop of active work.
 - Retire a thread after its turn ends.
 - Run, attempt and turn state, and recovery after a server restart.
@@ -81,7 +82,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B1. A client creates a thread with the Create thread command and the `state-operate` scope.
 - B2. The Create thread command carries an optional thread id, a project id and a nonblank title. It also carries configured provider, model, permission mode, work style and an optional first message. First message fields: text and optional message id.
 - B3. The server allocates a thread id when absent. The reply carries the thread id, thread projection, commit cursor and a repeat flag.
-- B4. With a first message, the server commits the thread and first run together. The run starts in preparing and moves to starting when its workspace is ready. Without one, the thread has status idle and no run.
+- B4. With a first message, the server commits the thread and first run together. The run starts in preparing and moves to starting when its workspace is ready. Without one, the thread has status idle and no run. The text of the first message has the limit of B8. The server refuses a longer text together with the whole command, so it creates no thread and no run. This is baseline behaviour.
 - B5. A new thread starts in the project workspace folder from `07-projects-workspaces.md`.
 - B6. The reply reports commit, not provider completion.
 
@@ -101,13 +102,13 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 
 - B16. While an in-flight run exists, a message with queue choice or automatic intent that cannot steer becomes a queued run. It has a pending attempt and status queued.
 - B17. The server starts queued runs in send order when no in-flight run remains and the queue is not held. The run moves from queued to starting.
-- B18. Stop holds queued runs. A held queued run does not start on its own. A later user message releases the hold.
+- B18. Stop holds queued runs. A held queued run does not start on its own. A later user message releases the hold. When no run is in flight, the run of this message starts at once. The released runs start after it under B17. This is baseline behaviour.
 
 ### Steer
 
 - B19. A steer on a thread with a running provider turn joins that run. With active steering, it joins the active turn and attempt.
 - B20. With interrupt and restart support, a steer replaces the active attempt. The old attempt becomes superseded and a new attempt starts in the same run.
-- B21. A steer before the provider turn runs waits as a queued run. The server tries to join it when the turn starts.
+- B21. A steer before the provider turn runs waits as a queued run. The server tries to join it when the turn starts. When the message joins the run, its own queued run ends as cancelled.
 - B22. A steer to a run that Stop reached fails and changes nothing. During a running provider turn, a steer to a provider that cannot steer becomes a queued message when the provider accepts queued messages. It fails otherwise. Before the provider turn starts, a steer to that provider fails. With no active run, a steer starts a new run.
 
 ### Stop
@@ -236,6 +237,13 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B114. An input with no maximum length or with the entry None has no bound of its own, as in the baseline.
 - B115. A thread title has at most 1,000 characters, at create and at rename. A model has at most 128 characters. Both count after the trim. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for a title or a model that a client sends. A title from a tool caller has the bound of `22-tool-gateway-and-secrets.md`. No model of the model list is longer, because `06-provider-onboarding.md` B25 has the same bound.
 
+### Slice 1 clarification: Place of a message in the timeline
+
+- B116. Each timeline item has one place in the order of its thread. Runs stand in the order in which they started. Inside a run, a new item comes after each item that the run already has. It keeps this place when its text or its status changes. A late item of an older run stays with its run, so it comes before the message of the next run. This is baseline behaviour.
+- B117. A queued message has no timeline item while it waits. A client reads its text from the queued message of the run record in `03-durable-state.md`. `10-thread-creation-and-composer.md` B23 says where the app shows it. When its run starts, the server writes the item of the message as the first item of the run. So the message comes after all items of each run that started before. This holds also for a newer run that started while the message was on hold. Such a queued run gets a new ordinal at its start, the next one of the thread. So the ordinals keep the order of the starts. This is baseline behaviour.
+- B118. A run that goes back to the queue under B35 keeps the item of its message, and its run record has the queued message again. The timeline leaves the item out while the run waits. An edit of the message changes the item too. When the run starts again, the item stands at this new start, after all items of each run that started before. After a removal under `13-thread-operations-and-status.md` B32 it stays out of the timeline. This is baseline behaviour.
+- B119. A steer under B20 gets its item in the same commit as the new attempt. The item belongs to the run that goes on. It comes after each item that the run has then, so an answer that the agent had begun stays above it. The items of the new attempt come after it. A message that waits under B21 gets its item when it joins the run. This is baseline behaviour.
+
 ## States and transitions
 
 Thread states:
@@ -316,6 +324,7 @@ These fields are visible to clients. A tool caller sets the maker to agent.
 | Create thread: title | Client | 1 to 1,000 characters after the trim. The server does not cut the title. | Blank text fails under E4. A longer title fails with `invalid-request`. |
 | Create thread: configured provider | Client | After the trim, 1 to 64 characters. The first character is a letter. Others are letters, digits, underscores or hyphens. | Fails validation with `invalid-request` under `02-wire-protocol.md` E6. |
 | Create thread: model | Client | 1 to 128 characters after the trim. | Fails with `invalid-request`. |
+| Create thread: text of the first message. Send message: text | Client | At most 120,000 characters in the count of B8. A blank text passes, as in the baseline. The app sends none under `10-thread-creation-and-composer.md` B17 and E1. | Fails with `invalid-request` under E6. |
 | Number of queued messages of one thread and number of threads of one project | Client | None | No refusal. |
 
 ## Messages and protocols
@@ -346,7 +355,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - E3. Create thread names an unknown or disabled configured provider. It fails and changes nothing.
 - E4. Create thread has a blank title. It fails validation and changes nothing.
 - E5. Send message names an unknown or deleted thread. It fails and creates nothing.
-- E6. Send message text exceeds 120,000 characters in the count of B8. It fails before commit and creates nothing.
+- E6. The text of Send message or of a first message exceeds 120,000 characters in the count of B8. The command fails before commit and creates nothing.
 - E7. A steer to a provider that cannot steer fails during a running provider turn when the provider does not accept queued messages. It also fails before the provider turn starts. It changes nothing. A steer to a run that Stop reached fails and changes nothing.
 - E8. Stop arrives during a running provider turn. The reply reports commit and the run stays running until the turn ends interrupted. A stop timeout follows `05-provider-engine.md` E5.
 - E9. Stop arrives before the provider turn starts. Run and attempt become interrupted at once. The reply reports commit.
@@ -378,11 +387,11 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 
 - A1. (B1, B2, B3, B5, E1, E2, E3, E4) Create with valid fields and no first message. Try bad project, duplicate id, disabled provider and blank title. Check scope, reply and errors.
 - A2. (B4, B6) Create with a first message. Check one commit, preparing to starting and a commit-only reply.
-- A3. (B7, B8, B9, B12) Send valid text, overlong text and a message to a bad thread. Send a text of 120,000 and of 120,001 code units. Send a text with characters of two code units. Check scope, reply and errors.
+- A3. (B4, B7, B8, B9, B12, E6) Send valid text, overlong text and a message to a bad thread. Send a text of 120,000 and of 120,001 code units. Send a text with characters of two code units. Check scope, reply and errors. Create a thread with a first message of 120,001 code units. Check that the command fails and that the catalog shows no new thread.
 - A4. (B10, B11, B13, B14, B15) Send to an idle thread. Check starting, pending to running, one status per thread, run fields and each turn ending.
 - A5. (B16, B17) Send into an active run with queue choice and automatic intent. Check queued runs, order and start after completion.
 - A6. (B19, B20, B21, B22, E7) Steer with active steering and interrupt restart. Check same run, new attempt, superseded attempt, queued steer and failures.
-- A7. (B18, B23, B24, B25, B26, B27, E8, E9, E10) Stop a running run, a starting run and an idle thread with queued messages. Check reply, interrupted states, request cancel and queue hold. Confirm a send releases it.
+- A7. (B18, B23, B24, B25, B26, B27, E8, E9, E10) Stop a running run, a starting run and an idle thread with queued messages. Check reply, interrupted states, request cancel and queue hold. Confirm a send releases it. Check that the run of this send starts first and that the older queued run starts after it.
 - A8. (B28, B29, B30, B31, B32, B33, E11, E12, E13, E14, E15) Retire with each blocker and with none. Check refusal, retired fields, active list removal, history, worker release, repeat retire and reactivation.
 - A9. (B34, B35, B36, B37, E16) Restart during work with a pending request and a queued message. Check cancelled work, notice, expired request, hold and action rules.
 - A10. (E17) Repeat one command id. Check stored result and no duplicate work.
@@ -405,6 +414,9 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A27. (B112, B113) For each row with a size, a length, a count or a character set, send two values. Send one at the bound and one a step outside it. Check that the first one passes. Check that the second one has the result of its row and that nothing else changes.
 - A28. (B114) Add many queued messages to one thread and many threads to one project. Check that the server takes them.
 - A29. (B115) Create a thread with a title of 1,000 characters and of 1,001 characters. Do the same with a model of 128 characters and of 129 characters. Check that the bound itself passes this check. Check that each longer value gets `invalid-request` and creates no thread.
+- A30. (B21, B116, B117, B119) Let an agent write two items in a run and send a message with the queue choice. Read the thread snapshot. Check that no item holds the text of this message. Check that the run record holds the text in its queued message. Let the agent write one more item and end the run. Check that the item of the message comes after this last one. Check that the run record has no queued message now. Let the agent begin an answer in the second run and steer it. Check that the item of the steer comes after this answer. Let the agent write more text into an older item. Check that this item keeps its place. Let the new attempt write. Check that its items come after the steer.
+- A31. (B18, B21, B116, B117, B119) Queue a message and stop the run. Wait until the run has ended. Send another message. Check that its run starts at once. Let an item of the stopped run arrive now. Check that it stands before the new message. Let the new run end. Check that the queued run starts then. Check that its ordinal is now higher than the one of the newer run. Check that its message comes after all items of the newer run. Send a message, and steer before its provider turn starts. Let the turn start. Check that the item of the steer stands in this run. Check that the queued run of the steer has the status cancelled.
+- A32. (B35, B118) Send a message and end the server by force before the provider turn starts. Start the server again. Check that the timeline shows no row for the message and that the list of the queue shows it. Edit the message in the queue. Send a second message and let both runs end. Check that the first message comes after all items of the second run. Check that it has the edited text. Do the first three steps again and remove the message from the queue. Check that the timeline shows no row for it.
 
 ## Open questions
 

@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::operations::{PAYLOAD_FIELD_REASON, PAYLOAD_FIELD_REQUIRED_SCOPE};
+
 const HTTP_BAD_REQUEST: u16 = 400;
 const HTTP_UNAUTHORIZED: u16 = 401;
 const HTTP_FORBIDDEN: u16 = 403;
@@ -65,6 +67,102 @@ impl ErrorTag {
     }
 }
 
+/// Typed value of the `details.reason` field of a server error.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ErrorReason {
+    Conflict,
+    ThreadExists,
+    ProjectExists,
+    ProjectWorkspaceRootTaken,
+    ProviderDisabled,
+    UnknownThread,
+    UnknownProject,
+    UnknownProvider,
+    NotFound,
+    InvalidRequest,
+    InvalidCursor,
+    InvalidLocalAgentSettings,
+    InvalidProviderId,
+    Other(String),
+}
+
+impl ErrorReason {
+    /// Read a reason value from its wire text.
+    pub fn from_wire(text: &str) -> Self {
+        match text {
+            "conflict" => Self::Conflict,
+            "thread-exists" => Self::ThreadExists,
+            "project-exists" => Self::ProjectExists,
+            "project-workspace-root-taken" => Self::ProjectWorkspaceRootTaken,
+            "provider-disabled" => Self::ProviderDisabled,
+            "unknown-thread" => Self::UnknownThread,
+            "unknown-project" => Self::UnknownProject,
+            "unknown-provider" => Self::UnknownProvider,
+            "not-found" => Self::NotFound,
+            "invalid-request" => Self::InvalidRequest,
+            "invalid-cursor" => Self::InvalidCursor,
+            "invalid-local-agent-settings" => Self::InvalidLocalAgentSettings,
+            "invalid-provider-id" => Self::InvalidProviderId,
+            other => Self::Other(other.to_string()),
+        }
+    }
+
+    /// Wire text of the reason value.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Conflict => "conflict",
+            Self::ThreadExists => "thread-exists",
+            Self::ProjectExists => "project-exists",
+            Self::ProjectWorkspaceRootTaken => "project-workspace-root-taken",
+            Self::ProviderDisabled => "provider-disabled",
+            Self::UnknownThread => "unknown-thread",
+            Self::UnknownProject => "unknown-project",
+            Self::UnknownProvider => "unknown-provider",
+            Self::NotFound => "not-found",
+            Self::InvalidRequest => "invalid-request",
+            Self::InvalidCursor => "invalid-cursor",
+            Self::InvalidLocalAgentSettings => "invalid-local-agent-settings",
+            Self::InvalidProviderId => "invalid-provider-id",
+            Self::Other(text) => text.as_str(),
+        }
+    }
+}
+
+/// Typed scope name of the wire protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scope {
+    StateRead,
+    StateOperate,
+    SettingsUpdate,
+    ProvidersConfigure,
+    FilesRead,
+}
+
+impl Scope {
+    /// Read a scope from its wire text.
+    pub fn from_wire(text: &str) -> Option<Self> {
+        match text {
+            "state-read" => Some(Self::StateRead),
+            "state-operate" => Some(Self::StateOperate),
+            "settings-update" => Some(Self::SettingsUpdate),
+            "providers-configure" => Some(Self::ProvidersConfigure),
+            "files-read" => Some(Self::FilesRead),
+            _ => None,
+        }
+    }
+
+    /// Wire text of the scope.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StateRead => "state-read",
+            Self::StateOperate => "state-operate",
+            Self::SettingsUpdate => "settings-update",
+            Self::ProvidersConfigure => "providers-configure",
+            Self::FilesRead => "files-read",
+        }
+    }
+}
+
 /// Error body of an error reply or socket error frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorPayload {
@@ -97,6 +195,20 @@ impl ErrorPayload {
     /// Whether a client may retry the same request later.
     pub const fn retryable(&self) -> bool {
         self.retryable
+    }
+
+    /// Typed reason from the details object, when present.
+    pub fn reason(&self) -> Option<ErrorReason> {
+        let details = self.details.as_ref()?;
+        let text = details.get(PAYLOAD_FIELD_REASON)?.as_str()?;
+        Some(ErrorReason::from_wire(text))
+    }
+
+    /// Typed required scope from the details object, when present.
+    pub fn required_scope(&self) -> Option<Scope> {
+        let details = self.details.as_ref()?;
+        let text = details.get(PAYLOAD_FIELD_REQUIRED_SCOPE)?.as_str()?;
+        Scope::from_wire(text)
     }
 }
 

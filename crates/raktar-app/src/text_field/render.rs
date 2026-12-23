@@ -17,7 +17,8 @@ use super::paint::{
 };
 use super::text::Position;
 use super::view::{
-    CachedShape, FieldGeometry, GeometryRow, RenderStats, ShapeCache, TextFieldView, field_height,
+    CachedShape, FieldGeometry, GeometryRow, PaintMarks, RenderStats, ShapeCache, TextFieldView,
+    field_height,
 };
 use crate::theme;
 
@@ -42,6 +43,7 @@ impl Render for TextFieldView {
         let mut stats = self.stats.borrow_mut();
         stats.frames = stats.frames.saturating_add(1);
         drop(stats);
+        *self.marks.borrow_mut() = PaintMarks::default();
         let shared = PaintShared::new(self, cx, palette);
         field_element(
             self,
@@ -154,6 +156,7 @@ pub(super) struct PaintShared {
     shape_cache: Rc<RefCell<ShapeCache>>,
     geometry: Rc<RefCell<FieldGeometry>>,
     stats: Rc<RefCell<RenderStats>>,
+    marks: Rc<RefCell<PaintMarks>>,
     focus_handle: FocusHandle,
     entity: Entity<TextFieldView>,
     weak: WeakEntity<TextFieldView>,
@@ -176,6 +179,7 @@ impl PaintShared {
             shape_cache: Rc::clone(&view.shape_cache),
             geometry: Rc::clone(&view.geometry),
             stats: Rc::clone(&view.stats),
+            marks: Rc::clone(&view.marks),
             focus_handle: view.focus_handle.clone(),
             entity: cx.entity(),
             weak: cx.entity().downgrade(),
@@ -236,10 +240,12 @@ impl PaintShared {
         } else {
             layout.scroll_x()
         };
+        let content_left = bounds.left().as_f32() + theme::TEXT_FIELD_PADDING_X;
         let frame = PaintFrame {
-            content_left: bounds.left().as_f32() + theme::TEXT_FIELD_PADDING_X,
+            text_left: content_left - scroll_x,
+            viewport_left: content_left,
+            viewport_right: content_left + config.width,
             content_top: bounds.top().as_f32() + theme::TEXT_FIELD_PADDING_Y,
-            scroll_x,
             line_height: config.line_height,
             caret_width: config.caret_width,
         };
@@ -257,8 +263,7 @@ impl PaintShared {
             &model, &layout, &rows, &frame, &row_state, &mut cache, &mut stats, window, cx,
         );
         *self.geometry.borrow_mut() = FieldGeometry {
-            content_left: frame.content_left,
-            scroll_x: frame.scroll_x,
+            text_left: frame.text_left,
             rows: geometry_rows,
         };
     }
@@ -384,6 +389,7 @@ impl PaintShared {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let mut marks = self.marks.borrow_mut();
         paint_row_selection(
             window,
             model,
@@ -394,13 +400,14 @@ impl PaintShared {
             row_top,
             state.selection,
             self.selection_color,
+            &mut marks,
         );
         paint_row_text(
             window,
             cx,
             shaped,
             row,
-            frame.content_left - frame.scroll_x,
+            frame.text_left,
             row_top,
             frame.line_height,
             stats,
@@ -415,14 +422,16 @@ impl PaintShared {
             row_top,
             state,
             self,
+            &mut marks,
         );
     }
 }
 
 pub(super) struct PaintFrame {
-    pub(super) content_left: f32,
+    pub(super) text_left: f32,
+    pub(super) viewport_left: f32,
+    pub(super) viewport_right: f32,
     pub(super) content_top: f32,
-    pub(super) scroll_x: f32,
     pub(super) line_height: f32,
     pub(super) caret_width: f32,
 }

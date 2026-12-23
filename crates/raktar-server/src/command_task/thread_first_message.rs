@@ -1,19 +1,22 @@
 //! Server path for creating a thread together with its first message.
 
 use raktar_core::{
-    CreateThreadWithFirstMessage, Decision, DecisionState, Reply, RunReply,
-    decide_create_thread_with_first_message,
+    CreateThreadWithFirstMessage, Decision, DecisionState, Reply, RunDecision, RunReply,
+    THREAD_STATUS_PREPARING, WorkspaceReady, decide_create_thread_with_first_message,
+    decide_workspace_ready,
 };
 use uuid::Uuid;
 
 use super::super::timestamp::ServerTime;
-use super::commit::{commit_decision, submit_rejection};
+use super::commit::{commit_decision, map_store_error, submit_rejection};
 use super::run_commands::run_rejection;
 use super::system::CommandContext;
 use super::types::{
-    CommandError, CommandPayload, CommandReply, CommandRequest, CommandTaskError,
+    CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandTaskError,
     FirstMessageInput, Rejection,
 };
+
+const WORKSPACE_READY_COMMAND_NAME: &str = "workspace.ready";
 
 pub(super) async fn handle_create_thread_with_first_message(
     state: DecisionState,
@@ -27,19 +30,96 @@ pub(super) async fn handle_create_thread_with_first_message(
         Err(rejection) => {
             let result =
                 submit_rejection(state, context, &request, rejection, time.unix_seconds).await;
-            return Ok(result);
+            return finish_with_workspace_ready(result, context, &request, time).await;
         }
     };
-    match decide_create_thread_with_first_message(&state, &command) {
+    let outcome = match decide_create_thread_with_first_message(&state, &command) {
         Ok(run_decision) => {
-            commit_first_message(state, context, &request, run_decision, time).await
+            commit_first_message(state, context, &request, run_decision, time).await?
         }
         Err(error) => {
             let rejection = run_rejection(&error);
-            let result =
-                submit_rejection(state, context, &request, rejection, time.unix_seconds).await;
-            Ok(result)
+            submit_rejection(state, context, &request, rejection, time.unix_seconds).await
         }
+    };
+    finish_with_workspace_ready(outcome, context, &request, time).await
+}
+
+async fn finish_with_workspace_ready(
+    (state, result): (DecisionState, Result<CommandReply, CommandError>),
+    context: &CommandContext,
+    request: &CommandRequest,
+    time: &ServerTime,
+) -> Result<(DecisionState, Result<CommandReply, CommandError>), CommandTaskError> {
+    let Ok(reply) = &result else {
+        return Ok((state, result));
+    };
+    if !matches!(&reply.outcome, CommandOutcome::Accepted { .. }) {
+        return Ok((state, result));
+    }
+    let Some(run_id) = preparing_run_id(&state, &request.target) else {
+        return Ok((state, result));
+    };
+    match commit_workspace_ready(state, context, &request.target, &run_id, time).await? {
+        (next_state, Ok(())) => Ok((next_state, result)),
+        (next_state, Err(error)) => Ok((next_state, Err(error))),
+    }
+}
+
+fn preparing_run_id(state: &DecisionState, thread_id: &str) -> Option<String> {
+    state
+        .thread_runs(thread_id)
+        .into_iter()
+        .find(|run| run.status == THREAD_STATUS_PREPARING)
+        .map(|run| run.run_id.clone())
+}
+
+async fn commit_workspace_ready(
+    state: DecisionState,
+    context: &CommandContext,
+    thread_id: &str,
+    run_id: &str,
+    time: &ServerTime,
+) -> Result<(DecisionState, Result<(), CommandError>), CommandTaskError> {
+    let command_id = Uuid::new_v4().to_string();
+    let input = WorkspaceReady {
+        command_id: command_id.clone(),
+        event_id: Uuid::new_v4().to_string(),
+        occurred_at: time.timestamp.clone(),
+        run_id: run_id.to_string(),
+    };
+    let decision = match decide_workspace_ready(&state, &input) {
+        Ok(decision) => decision,
+        Err(error) => return Ok((state, Err(CommandError::WorkspaceReady(error)))),
+    };
+    let commit = match super::run_commands::build_run_commit(
+        &command_id,
+        WORKSPACE_READY_COMMAND_NAME,
+        thread_id,
+        &decision,
+        time,
+        false,
+    ) {
+        Ok(commit) => commit,
+        Err(error) => return Ok((state, Err(error))),
+    };
+    let result = match context.store.commit(commit).await {
+        Ok(result) => result,
+        Err(error) => return Ok((state, Err(map_store_error(error)))),
+    };
+    if result.repeat {
+        return Ok((state, Ok(())));
+    }
+    let (next_state, broadcast_error) = super::run_commands::finish_new_run_commit(
+        state,
+        context,
+        &command_id,
+        &decision,
+        &result,
+    )?;
+    match broadcast_error {
+        Some(error) => Ok((next_state, Err(error))),
+        None => Ok((next_state, Ok(()))),
     }
 }
 
@@ -47,7 +127,7 @@ async fn commit_first_message(
     state: DecisionState,
     context: &CommandContext,
     request: &CommandRequest,
-    run_decision: raktar_core::RunDecision,
+    run_decision: RunDecision,
     time: &ServerTime,
 ) -> Result<(DecisionState, Result<CommandReply, CommandError>), CommandTaskError> {
     let RunReply::ThreadCreatedWithFirstMessage { thread, .. } = run_decision.reply else {

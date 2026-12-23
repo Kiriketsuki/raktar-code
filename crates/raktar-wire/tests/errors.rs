@@ -1,6 +1,6 @@
 use raktar_wire::{
-    Envelope, EnvelopeKind, ErrorPayload, ErrorTag, SESSION_START, WireFailure, decode_http,
-    encode_http,
+    Envelope, EnvelopeKind, ErrorPayload, ErrorReason, ErrorTag, SESSION_START, Scope, WireFailure,
+    decode_http, encode_http,
 };
 use serde_json::{Map, Value, json};
 
@@ -112,6 +112,63 @@ fn not_found_error_carries_unknown_thread_reason_tag() {
             "details": {"reason": "unknown-thread"}
         })
     );
+}
+
+#[test]
+fn error_details_provide_typed_reason_and_scope_values() {
+    let reason_cases = [
+        ("conflict", ErrorReason::Conflict),
+        ("thread-exists", ErrorReason::ThreadExists),
+        ("project-exists", ErrorReason::ProjectExists),
+        (
+            "project-workspace-root-taken",
+            ErrorReason::ProjectWorkspaceRootTaken,
+        ),
+        ("provider-disabled", ErrorReason::ProviderDisabled),
+        ("unknown-thread", ErrorReason::UnknownThread),
+        ("not-found", ErrorReason::NotFound),
+        ("unknown-project", ErrorReason::UnknownProject),
+        ("unknown-provider", ErrorReason::UnknownProvider),
+        ("invalid-request", ErrorReason::InvalidRequest),
+        ("invalid-cursor", ErrorReason::InvalidCursor),
+        (
+            "invalid-local-agent-settings",
+            ErrorReason::InvalidLocalAgentSettings,
+        ),
+        ("invalid-provider-id", ErrorReason::InvalidProviderId),
+    ];
+    for (text, expected) in reason_cases {
+        assert_eq!(ErrorReason::from_wire(text), expected);
+        assert_eq!(expected.as_str(), text);
+        let mut details = Map::new();
+        details.insert("reason".into(), json!(text));
+        let payload = ErrorPayload::new(ErrorTag::NotFound, "safe message").with_details(details);
+        assert_eq!(payload.reason(), Some(expected));
+    }
+    let future = ErrorReason::from_wire("future-reason");
+    assert_eq!(future, ErrorReason::Other("future-reason".to_string()));
+    assert_eq!(future.as_str(), "future-reason");
+
+    let scope_cases = [
+        ("state-read", Scope::StateRead),
+        ("state-operate", Scope::StateOperate),
+        ("settings-update", Scope::SettingsUpdate),
+        ("providers-configure", Scope::ProvidersConfigure),
+        ("files-read", Scope::FilesRead),
+    ];
+    for (text, expected) in scope_cases {
+        assert_eq!(Scope::from_wire(text), Some(expected));
+        assert_eq!(expected.as_str(), text);
+        let mut details = Map::new();
+        details.insert("required_scope".into(), json!(text));
+        let payload =
+            ErrorPayload::new(ErrorTag::ScopeDenied, "scope denied").with_details(details);
+        assert_eq!(payload.required_scope(), Some(expected));
+    }
+    assert_eq!(Scope::from_wire("future-scope"), None);
+    let plain = ErrorPayload::new(ErrorTag::Conflict, "conflict");
+    assert_eq!(plain.reason(), None);
+    assert_eq!(plain.required_scope(), None);
 }
 
 #[test]

@@ -11,6 +11,8 @@
 //! Desktop shell modules for the local server launch and saved local state.
 
 mod add_step;
+pub mod app_log;
+pub mod app_log_writer;
 pub mod appearance;
 pub mod boot_view;
 mod catalog_adapter;
@@ -24,6 +26,11 @@ pub mod dialog;
 mod draft_host;
 pub mod draft_model;
 pub mod draft_view;
+pub mod environment_bindings;
+pub mod environment_data;
+mod environment_link;
+pub mod environment_parts;
+pub mod environment_view;
 pub mod error_notice;
 pub mod error_window;
 mod focus_return;
@@ -81,4 +88,5 @@ pub mod top_bar;
 pub mod window_placement;
 pub mod window_title;
 
+pub use app_log_writer::log_event;
 pub use open_parts_state::{OpenPartsState, escape_is_free};

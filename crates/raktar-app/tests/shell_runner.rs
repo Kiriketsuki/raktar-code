@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::server_binary::find_server_binary;
 use raktar_app::shell_connection::LocalConnectionShell;
@@ -118,4 +119,67 @@ fn n1_worker_snapshot_keeps_readiness_seen_after_the_process_ends() {
         "worker dropped readiness_seen after the process ended"
     );
     handle.shutdown().expect("shutdown worker");
+}
+
+#[test]
+fn b12_request_snapshot_resends_catalog_and_environment_data() {
+    let home = TempHome::new("reopen");
+    let launcher = LocalServerLauncher::with_binary(
+        LauncherConfig::new(home.path.clone()),
+        find_server_binary().expect("find server binary"),
+    )
+    .expect("create launcher");
+    let mut shell = LocalConnectionShell::new(launcher);
+    shell.start(Duration::ZERO).expect("start shell");
+    let origin = Instant::now();
+    let handle = ShellHandle::spawn(shell, origin).expect("spawn worker");
+    assert!(
+        wait_for_live_environment(&handle),
+        "worker did not report live environment data"
+    );
+    let quiet_until = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < quiet_until {
+        drop(handle.drain_events());
+        thread::sleep(POLL_INTERVAL);
+    }
+    handle.request_snapshot().expect("request snapshot");
+    assert!(
+        wait_for_reopen_data(&handle),
+        "snapshot request did not resend data"
+    );
+    handle.shutdown().expect("shutdown worker");
+}
+
+fn wait_for_live_environment(handle: &ShellHandle) -> bool {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    while Instant::now() < deadline {
+        if handle
+            .drain_events()
+            .into_iter()
+            .any(|event| matches!(event, ShellEvent::Environment(EnvironmentViewData::Live(_))))
+        {
+            return true;
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+    false
+}
+
+fn wait_for_reopen_data(handle: &ShellHandle) -> bool {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let mut catalog = false;
+    let mut environment = false;
+    while Instant::now() < deadline && !(catalog && environment) {
+        for event in handle.drain_events() {
+            match event {
+                ShellEvent::Catalog(_) => catalog = true,
+                ShellEvent::Environment(EnvironmentViewData::Live(_)) => environment = true,
+                _ => {}
+            }
+        }
+        if !(catalog && environment) {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+    catalog && environment
 }

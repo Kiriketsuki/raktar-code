@@ -19,4 +19,6 @@ pub use model::{FieldMode, ShownRow, TextConfig, TextModel};
 pub use moves::{KeyModifiers, MoveCommand, Platform, command_for_key};
 pub use text::{Position, byte_to_utf16_offset, utf16_to_byte_offset};
 pub use undo::{TYPING_PAUSE_MS, UNDO_LIMIT_BYTES, UNDO_LIMIT_ENTRIES};
-pub use view::{RenderStats, TextEvent, TextFieldProps, TextFieldView, TextKey, TextKeyEvent};
+pub use view::{
+    PaintMarks, RenderStats, TextEvent, TextFieldProps, TextFieldView, TextKey, TextKeyEvent,
+};

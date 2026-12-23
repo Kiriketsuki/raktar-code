@@ -22,7 +22,10 @@ mod turn_setup;
 pub use activity::{
     ActivityBody, ActivityItemChange, ActivityKind, ActivityStatus, PlanStep, PlanStepState,
 };
-pub use approval::{ApprovalDecision, ApprovalKind, ApprovalRequest};
+pub use approval::{
+    ApprovalDecision, ApprovalKind, ApprovalRequest, ApprovalToolKind, AutomaticAnswer,
+    ChangedPaths, MAX_CHANGED_PATHS,
+};
 pub use capabilities::{
     ApprovalCapabilities, CapabilityReport, CheckpointCapabilities, ContextCapabilities,
     ConversationCapabilities, EndStatusQuality, IdStrength, IdentityCapabilities,
@@ -58,6 +61,8 @@ pub const SESSION_RESUME_TIMEOUT: Duration = Duration::from_secs(90);
 pub const SESSION_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Default wait for a stop to be confirmed.
 pub const STOP_CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default wait for ACP session close on an orderly close (B105).
+pub const SESSION_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default wait for a protocol version 1 cancelled stop reason without a stop.
 pub const CANCELLED_STOP_WAIT: Duration = Duration::from_secs(3);
 /// Maximum bytes in one agent output line, without the line end (B112).

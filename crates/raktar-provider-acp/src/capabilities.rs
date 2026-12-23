@@ -142,6 +142,7 @@ pub(crate) struct AgentSupport {
     pub resume: bool,
     pub fork: bool,
     pub delete: bool,
+    pub close: bool,
 }
 
 impl CapabilityReport {

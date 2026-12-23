@@ -1,0 +1,121 @@
+//! Shared replay read and update envelope dispatch for catalog and thread streams.
+
+use raktar_messages::Event;
+use raktar_store::{EventFilter, StoredEvent};
+use raktar_wire::{
+    CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, Envelope, THREAD_REPLAY_MAX_BYTES,
+    THREAD_REPLAY_MAX_EVENTS, encode_socket,
+};
+
+use super::catalog;
+use super::thread;
+use super::{REPLAY_COUNT_EXTRA, SubscriptionKind};
+use crate::command_task::CommandHandle;
+
+#[derive(Debug)]
+pub(super) enum ReplayError {
+    SnapshotFallback,
+    Internal,
+    Parse,
+}
+
+pub(super) struct Replay {
+    pub(super) frames: Vec<Envelope>,
+    pub(super) cursor: u64,
+}
+
+pub(super) async fn read_replay(
+    commands: &CommandHandle,
+    kind: SubscriptionKind,
+    id: &str,
+    cursor: u64,
+    latest: u64,
+    stream: Option<String>,
+) -> Result<Replay, ReplayError> {
+    let (max_events, _) = replay_limits(kind)?;
+    let start = i64::try_from(cursor).map_err(|_| ReplayError::Internal)?;
+    let end = i64::try_from(latest).map_err(|_| ReplayError::Internal)?;
+    let limit = u32::try_from(max_events.saturating_add(REPLAY_COUNT_EXTRA))
+        .map_err(|_| ReplayError::Internal)?;
+    let filter = EventFilter {
+        start,
+        end: Some(end),
+        stream,
+        event_type: None,
+        command_id: None,
+        limit: Some(limit),
+    };
+    let events = commands
+        .read_events(filter)
+        .await
+        .map_err(|_| ReplayError::Internal)?;
+    build_replay(kind, id, cursor, &events)
+}
+
+pub(super) fn build_replay(
+    kind: SubscriptionKind,
+    id: &str,
+    cursor: u64,
+    events: &[StoredEvent],
+) -> Result<Replay, ReplayError> {
+    let (max_events, max_bytes) = replay_limits(kind)?;
+    if events.len() > max_events {
+        return Err(ReplayError::SnapshotFallback);
+    }
+    let mut frames = Vec::with_capacity(events.len());
+    let mut total_bytes = 0_usize;
+    let mut last_cursor = cursor;
+    for stored in events {
+        let event_cursor = u64::try_from(stored.seq).map_err(|_| ReplayError::Internal)?;
+        let frame = stored_envelope(kind, id, stored, event_cursor)?;
+        let bytes = encode_socket(&frame)
+            .map_err(|_| ReplayError::Internal)?
+            .len();
+        total_bytes = total_bytes
+            .checked_add(bytes)
+            .ok_or(ReplayError::SnapshotFallback)?;
+        if total_bytes > max_bytes {
+            return Err(ReplayError::SnapshotFallback);
+        }
+        frames.push(frame);
+        last_cursor = event_cursor;
+    }
+    Ok(Replay {
+        frames,
+        cursor: last_cursor,
+    })
+}
+
+pub(super) fn stored_envelope(
+    kind: SubscriptionKind,
+    id: &str,
+    stored: &StoredEvent,
+    cursor: u64,
+) -> Result<Envelope, ReplayError> {
+    match kind {
+        SubscriptionKind::Catalog => catalog::stored_update_envelope(id, stored, cursor),
+        SubscriptionKind::Thread => thread::stored_update_envelope(id, stored, cursor),
+        SubscriptionKind::Environment => Err(ReplayError::Internal),
+    }
+}
+
+pub(super) fn live_envelope(
+    kind: SubscriptionKind,
+    id: &str,
+    cursor: u64,
+    event: &Event,
+) -> Result<Envelope, ReplayError> {
+    match kind {
+        SubscriptionKind::Catalog => catalog::live_update_envelope(id, cursor, event),
+        SubscriptionKind::Thread => thread::thread_update_envelope(id, cursor, event),
+        SubscriptionKind::Environment => Err(ReplayError::Internal),
+    }
+}
+
+fn replay_limits(kind: SubscriptionKind) -> Result<(usize, usize), ReplayError> {
+    match kind {
+        SubscriptionKind::Catalog => Ok((CATALOG_REPLAY_MAX_EVENTS, CATALOG_REPLAY_MAX_BYTES)),
+        SubscriptionKind::Thread => Ok((THREAD_REPLAY_MAX_EVENTS, THREAD_REPLAY_MAX_BYTES)),
+        SubscriptionKind::Environment => Err(ReplayError::Internal),
+    }
+}

@@ -83,7 +83,7 @@ It adds these local terms.
 - B2. The draft route names one draft id and shows the sidebar and the draft content.
 - B3. The top bar shows a new thread label as the draft title. The draft heading names the draft project. B34 makes the project name the control that opens the draft project picker in Slice 2.
 - B4. A draft keeps its draft id, environment, project, created time, text, configured provider, model, permission mode and promotion target. Area 14 stores these fields.
-- B5. A saved draft returns after a reload or restart on the same device.
+- B5. A saved draft returns after a restart of the app on the same device.
 
 ### Provider and model chooser
 
@@ -123,7 +123,7 @@ It adds these local terms.
 
 - B28. The first send uses the Create thread command of area 04 with a first message. The command carries the draft project, configured provider, model, permission mode, Normal work style and first message.
 - B29. The thread title comes from the first message text. The app collapses white space and cuts longer text to up to 50 characters and three dots. The app trims outer white space first. It writes the title in the composed Unicode form NFC. This limit counts Unicode code points, not UTF-16 code units. E15 uses the same count. The cut never splits an extended grapheme cluster of Unicode Standard Annex 29. White space at the end of the cut text goes away before the dots. Docs: https://www.unicode.org/reports/tr29/.
-- B30. The app moves to the new thread route without remounting the composer.
+- B30. The app moves to the new thread route, and the composer stays in place. It keeps the focus and the text that the person typed after the send. The thread route replaces history under `08-desktop-shell-and-frame.md` B37.
 - B31. First send moves the draft to Promoting. The app removes the saved record when the thread shows the message or a run.
 - B32. On a first send failure before server ownership, the draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
 
@@ -280,7 +280,7 @@ This area adds no server message and no wire field. The desktop app uses these c
 
 ## Acceptance criteria
 
-- A1. (B1, B2, B3, B4, B5, E6) Open a new draft, reload and open an unknown draft id. Check project, draft title, draft heading, saved fields, restored draft and home return.
+- A1. (B1, B2, B3, B4, B5, E6) Open a new draft, start the app again and open an unknown draft id. Check project, draft title, draft heading, saved fields, restored draft and home return.
 - A2. (B8, B28, B29, B30, B31, B32, E7, E15) Send a first message with long text and make the next send fail. Test a title of 50 emoji and of 51 emoji of two code units each. Test a title with an emoji made of several code points at the cut and white space at the cut. Check create command fields, title cut, route move, kept composer, Promoting state, draft removal and Saved state.
 - A3. (B6, B7, B8, B9, B11, E10, E11) Open the chooser with models, no default flag and one default entry. Choose a model and send. Check provider name and status, model names, default pick, stored choice, sent model, fixed model and live list update.
 - A4. (B10, E4) Remove every enabled provider. Check the provider settings control with and without a setup-capable provider and check disabled send.

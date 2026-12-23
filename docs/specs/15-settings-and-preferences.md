@@ -127,10 +127,10 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B13. The desktop window chrome follows the resolved appearance.
 - B14. The basic preferences page offers interface language values System default and each supported language.
 - B15. The default interface language is English.
-- B16. System default interface language follows the operating system or browser language.
+- B16. System default interface language follows the language of the operating system.
 - B17. The basic preferences page offers clock format values System default, 12 hour and 24 hour.
 - B18. The default clock format is System default.
-- B19. System default clock format follows the operating system or browser clock preference.
+- B19. System default clock format follows the clock preference of the operating system.
 - B20. The composer preferences page offers these send shortcut values: Enter, primary modifier plus Enter for multiline prompts and primary modifier plus Enter always.
 - B21. The default send shortcut is Enter.
 - B22. With the Enter value, Enter sends a prompt.
@@ -260,7 +260,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 ### Slice 2: Live access lists and loading states
 
-- B125. The access lists follow the access stream for the selected environment when the session holds sessions-read. An invitation or session change from another client updates the lists without a reload.
+- B125. The access lists follow the access stream for the selected environment when the session holds sessions-read. An invitation or session change from another client updates the lists at once.
 - B126. The access lists section header shows the count of rows for access sessions. It adds the count of invitation rows when at least one exists. Before the snapshot arrives, the count shows zero.
 - B127. While the access stream loads, the expanded list shows no rows and no empty message.
 - B128. When the person expands a snapshot with no invitations and no sessions, the list shows an empty message.
@@ -589,7 +589,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 ## Errors and edge cases
 
 - E1. The device write for appearance mode fails. The app shows an error notice that the theme selection was not saved and keeps the previous mode.
-- E2. The device write for language, clock format or send shortcut fails. The open window keeps the new value and shows no notice. Reload restores the saved value.
+- E2. The device write for language, clock format or send shortcut fails. The open window keeps the new value and shows no notice. The next start of the app shows the saved value again.
 - E3. A keyboard binding save fails on the server. The app shows an error notice with the cause or a not saved message.
 - E4. A shortcut chord matches another active binding with the same condition or an always active condition. The row shows the conflict warning and still allows Save.
 - E5. The connection lacks settings write permission. The keyboard bindings controls are read only and a notice states the connection cannot change them.
@@ -633,7 +633,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A13. (B33, B34, B35, B36) Edit one new thread binding and select Save. Check the chord, the kept default and reset.
 - A14. (B37, B38, E4) Enter a chord used by another active action. Check the warning names it and Save remains allowed.
 - A15. (E1) Make the appearance mode device write fail. Check the error notice and the unchanged mode.
-- A16. (E2) Make the language device write fail. Check the window value, no notice and the old value after reload.
+- A16. (E2) Make the language device write fail. Check the window value, no notice and the old value after a restart of the app.
 - A17. (E3) Make a keyboard binding save fail. Check the error notice and the previous binding.
 - A18. (E5, E6) Open server setting pages without write permission and with no environment. Check the notices and no save.
 - A19. (E8) Clear the binding chord. Check that Save is disabled and the client sends no request.

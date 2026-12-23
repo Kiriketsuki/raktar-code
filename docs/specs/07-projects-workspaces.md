@@ -111,13 +111,13 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B17. A workspace needs setup when it holds no project and no thread. It also needs setup when it holds only the startup project, with no thread or the unused startup thread.
 - B18. The startup project counts only when the server created it on this start and its root matches the start folder. The startup thread counts only when the server created it on this start. The startup thread has no run, no user message and no active work.
 - B19. The welcome gate skips when the workspace holds any other project or thread. The app opens as normal.
-- B20. The welcome gate owns only the home route. A direct route to settings or a thread opens the app as asked.
+- B20. The welcome gate owns only the home route. Each other route, such as settings or a thread, opens as asked.
 - B21. When available, the welcome gate shows the provider record of the local ACP agent from area 06. It shows the name, status, message, version and sign-in status.
 - B22. While no ready check has finished, the welcome gate shows a checking note.
 - B23. The primary start action is enabled only when the local ACP agent provider record has status ready.
 - B24. While no provider is ready, the welcome gate offers a start without an agent action. That action leaves the gate and opens the home view.
 - B25. The primary start action leaves the welcome gate and opens the home view.
-- B26. A provider record update from area 06 changes the welcome gate without a reload.
+- B26. A provider record update from area 06 changes the welcome gate at once, with no action of the person.
 
 ### Slice 1 clarification: Limits of the inputs
 
@@ -175,7 +175,7 @@ Allowed transitions:
 - Settings Recovery to Settings Retry when the person selects Retry.
 - Settings Retry to Settings Recovery when the read fails.
 - Settings Retry to Pending when the read succeeds.
-- Connection Recovery to Pending on reload.
+- Connection Recovery to Pending when the person selects Reload.
 - Provider record states come from `06-provider-onboarding.md`.
 
 ## Data
@@ -238,7 +238,7 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - E11. A turn starts when the workspace root is missing or not a directory. The turn fails with a missing workspace error that names the folder.
 - E12. A file diff names a folder outside the allowed workspace folders. It fails with reason `folder-not-allowed` and returns no data.
 - E13. The desktop app cannot read its local settings. The welcome gate shows a recovery notice with Retry. Retry starts a new read and stays disabled until the read finishes.
-- E14. Startup evidence does not arrive within four seconds. The welcome gate shows a recovery notice with Reload.
+- E14. Startup evidence does not arrive within four seconds. The welcome gate shows a recovery notice with a Reload control. When the person selects it, the notice goes away and the gate is Pending again. The app opens its connection again and reads the local settings, the catalog and the startup report again. The four seconds start again too. How the app does this is a build choice.
 - E15. The local ACP agent provider record is not ready. The gate shows its status and message and disables the primary start action. The start without an agent action stays available.
 - E16. The environment is not connected when the app adds a folder. The app shows an error notice and adds no project.
 
@@ -252,9 +252,9 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - A6. (B8, B9, E8, E9, E10) Add a folder already held by an active project and a case or separator variant on Windows. Add a WSL share path and a folder that holds only worktree metadata. Confirm open, refusal and messages.
 - A7. (B12, B13, E11) Run a thread turn and confirm its folder is the project workspace root. Remove the folder and start a turn. Confirm the missing workspace error.
 - A8. (B14, B15, B27, E12) Read a file diff for a project root, a subfolder, the server start folder and a folder outside them. Confirm access and `folder-not-allowed`. Try a workspace file write outside the project root and confirm refusal.
-- A9. (B16, B17, B18, B19, B20) Start on a new state home with a startup project and an existing project. Start again with a startup project that has no thread and with a direct route. Confirm gate show and skip.
+- A9. (B16, B17, B18, B19, B20) Start on a new state home with a startup project and an existing project. Start again with a startup project that has no thread and with another route than the home route. Confirm gate show and skip.
 - A10. (B21, B22, B23, B24, B25, B26, E15) Open the welcome gate with checking, ready and not ready records. Confirm fields, live updates, start enablement and both start actions.
-- A11. (E13, E14) Fail the local settings read and delay startup evidence past four seconds. Confirm both recovery notices and their actions.
+- A11. (E13, E14) Fail the local settings read and delay startup evidence past four seconds. Confirm both recovery notices and their actions. Select Reload and let the evidence arrive. Check that the notice goes away. Select it with no evidence. Check the notice again after four seconds.
 - A12. (B28) Start the desktop app on a new state home. Check that the catalog holds no project and no thread. Check that the startup report names no startup project and no startup thread.
 - A13. (B14, B15, B29) Add a project with the root of a drive or of the file system as its workspace root. Start the server in another folder. Check that a file diff in this root and in a folder inside it fails with `folder-not-allowed`. Check that a file content read of a remote session fails the same way in both folders. Start the server at such a root and check that the local desktop session reads a file diff there. On Windows, use a directory junction in a project that leads to a folder outside as the folder of a file diff. Check that it fails with `folder-not-allowed`.
 - A14. (B30, B31, B32) Add many projects. Check that the server takes them.

@@ -1,7 +1,8 @@
 use raktar_app::local_state::{
-    Draft, LocalState, PromotionTarget, SidebarState, WriteSchedule, complete_draft_promotion,
-    flush_writes, link_draft_to_thread, put_draft, remove_draft, revert_draft_promotion,
-    schedule_draft_write, schedule_sidebar_write, set_sidebar, take_due_writes,
+    Draft, LocalState, PromotionTarget, SidebarState, THREAD_TEXT_WRITE_DELAY_MS, WriteSchedule,
+    complete_draft_promotion, flush_writes, link_draft_for_send, put_draft, remove_draft,
+    revert_draft_promotion, schedule_draft_write, schedule_sidebar_write,
+    schedule_thread_text_write, set_sidebar, take_due_writes,
 };
 
 const ENVIRONMENT_ID: &str = "env-1";
@@ -9,6 +10,7 @@ const PROJECT_ID: &str = "project-1";
 const OTHER_PROJECT_ID: &str = "project-2";
 const THREAD_ID: &str = "thread-1";
 const DRAFT_ID: &str = "draft-1";
+const MESSAGE_ID: &str = "message-1";
 const CREATED_AT_MS: i64 = 1_700_000_000_000;
 const VISITED_AT_MS: i64 = 1_700_000_500_000;
 const START_MS: i64 = 10_000;
@@ -27,6 +29,8 @@ fn empty_draft(id: &str) -> Draft {
         model: None,
         permission_mode: None,
         promotion_target: None,
+        first_message_id: None,
+        promotion_started_this_run: false,
     }
 }
 
@@ -119,12 +123,19 @@ fn draft_with_no_text_and_no_stored_choice_is_not_kept() {
 #[test]
 fn a_given_target_links_a_draft_to_its_thread_and_keeps_it() {
     let state = put_draft(LocalState::default(), draft(DRAFT_ID, "hello"));
-    let state = link_draft_to_thread(state, DRAFT_ID, promotion_target());
+    let state = link_draft_for_send(state, DRAFT_ID, promotion_target(), MESSAGE_ID);
     let target = state
         .drafts
         .get(DRAFT_ID)
         .and_then(|draft| draft.promotion_target.as_ref());
     assert_eq!(target, Some(&promotion_target()));
+    assert_eq!(
+        state
+            .drafts
+            .get(DRAFT_ID)
+            .and_then(|draft| draft.first_message_id.as_deref()),
+        Some(MESSAGE_ID)
+    );
     let state = complete_draft_promotion(state, DRAFT_ID);
     assert!(state.drafts.is_empty());
 }
@@ -132,7 +143,7 @@ fn a_given_target_links_a_draft_to_its_thread_and_keeps_it() {
 #[test]
 fn removing_or_reverting_a_draft_follows_the_send_state_rules() {
     let state = put_draft(LocalState::default(), draft(DRAFT_ID, "hello"));
-    let state = link_draft_to_thread(state, DRAFT_ID, promotion_target());
+    let state = link_draft_for_send(state, DRAFT_ID, promotion_target(), MESSAGE_ID);
     let state = revert_draft_promotion(state, DRAFT_ID);
     assert!(
         state
@@ -144,7 +155,7 @@ fn removing_or_reverting_a_draft_follows_the_send_state_rules() {
     let mut choice_only = empty_draft("draft-choice");
     choice_only.configured_provider = Some("provider-1".to_string());
     let state = put_draft(state, choice_only);
-    let state = link_draft_to_thread(state, "draft-choice", promotion_target());
+    let state = link_draft_for_send(state, "draft-choice", promotion_target(), MESSAGE_ID);
     let state = revert_draft_promotion(state, "draft-choice");
     assert!(state.drafts.contains_key("draft-choice"));
 
@@ -155,6 +166,7 @@ fn removing_or_reverting_a_draft_follows_the_send_state_rules() {
     let state = revert_draft_promotion(state, "draft-empty");
     assert!(state.drafts.is_empty());
 
+    let state = put_draft(LocalState::default(), draft(DRAFT_ID, "hello"));
     let state = remove_draft(state, DRAFT_ID);
     assert!(!state.drafts.contains_key(DRAFT_ID));
 }
@@ -217,7 +229,30 @@ fn flush_returns_each_pending_write_and_clears_the_schedule() {
     let (schedule, due) = flush_writes(schedule);
     assert!(due.sidebar);
     assert!(due.drafts);
+    assert!(!due.thread_texts);
     assert!(!schedule.has_pending());
     let (_schedule, due) = flush_writes(schedule);
     assert!(!due.any());
+}
+
+#[test]
+fn b27_b166_thread_text_writes_wait_300ms_and_flush_with_all_changes() {
+    let schedule = schedule_thread_text_write(WriteSchedule::default(), START_MS);
+    assert_eq!(
+        schedule.thread_texts_due_at_ms(),
+        Some(START_MS + THREAD_TEXT_WRITE_DELAY_MS)
+    );
+    let (schedule, due) = take_due_writes(schedule, START_MS + THREAD_TEXT_WRITE_DELAY_MS - 1);
+    assert!(!due.any());
+    let (schedule, due) = take_due_writes(schedule, START_MS + THREAD_TEXT_WRITE_DELAY_MS);
+    assert!(due.thread_texts);
+    assert!(!due.sidebar);
+    assert!(!due.drafts);
+    assert!(!schedule.has_pending());
+    let schedule = schedule_sidebar_write(WriteSchedule::default(), START_MS);
+    let schedule = schedule_draft_write(schedule, START_MS);
+    let schedule = schedule_thread_text_write(schedule, START_MS);
+    let (schedule, due) = flush_writes(schedule);
+    assert!(due.sidebar && due.drafts && due.thread_texts);
+    assert!(!schedule.has_pending());
 }

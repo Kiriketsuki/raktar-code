@@ -98,8 +98,7 @@ pub(super) fn stored_envelope(
     match kind {
         SubscriptionKind::Catalog => catalog::stored_update_envelope(id, stored, cursor),
         SubscriptionKind::Thread => {
-            let mut event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
-            event.event_sequence = cursor;
+            let event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
             update_envelope(kind, id, cursor, &event, stream_text)
         }
         SubscriptionKind::Environment => Err(ReplayError::Internal),

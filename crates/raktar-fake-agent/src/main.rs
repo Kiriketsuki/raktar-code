@@ -1,5 +1,6 @@
 mod options;
 mod permissions;
+mod prompt_error;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -43,7 +44,6 @@ const FULL_FINAL_CHUNK: &str = "Done.";
 const PERMISSION_MESSAGE_ID: &str = "permission-choice";
 const FINAL_MESSAGE_ID: &str = "final";
 const EXIT_DELAY: Duration = Duration::from_millis(50);
-const PROMPT_ERROR_MESSAGE: &str = "The scripted prompt failed.";
 const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
 const ENV_MISMATCH_MESSAGE: &str = "scripted environment mismatch";
 const WAIT_CANCEL_CHUNK: &str = "Working.";
@@ -427,8 +427,7 @@ async fn handle_prompt(
         }
         TurnScript::Refusal => handle_stop_prompt(responder, cx, StopReason::Refusal),
         TurnScript::Cancelled => handle_stop_prompt(responder, cx, StopReason::Cancelled),
-        TurnScript::PromptError => responder
-            .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, PROMPT_ERROR_MESSAGE)),
+        TurnScript::PromptError => prompt_error::respond_prompt_error(responder, options),
         TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
     }
 }

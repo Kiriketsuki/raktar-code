@@ -4437,6 +4437,7 @@ dependencies = [
  "agent-client-protocol",
  "futures",
  "raktar-provider-acp",
+ "serde_json",
  "tokio",
 ]
 

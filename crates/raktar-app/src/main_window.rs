@@ -16,6 +16,8 @@ use crate::boot_view::{
     BootContent, ConnectionContent, MainContent, MainViewState, fatal_effect_message,
 };
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
+use crate::environment_data::EnvironmentViewData;
+use crate::environment_view::{default_sidebar_shortcut_text, initial_sidebar_shortcuts};
 use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
@@ -26,7 +28,7 @@ use crate::preferences::DevicePreferences;
 use crate::route_view::RouteView;
 use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle};
-use crate::sidebar_controller::bind_sidebar_shortcut;
+use crate::sidebar_controller::{bind_sidebar_shortcut, saved_sidebar_open};
 use crate::sidebar_frame::SidebarFrame;
 use crate::state_writer::StateWriteRunner;
 use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
@@ -49,6 +51,7 @@ pub struct AppRuntime {
     started: Instant,
     pub(crate) fatal_shown: bool,
     pub(crate) state_writer: StateWriteRunner,
+    pub(crate) sidebar_shortcuts: Vec<String>,
 }
 
 impl Global for AppRuntime {}
@@ -71,6 +74,7 @@ impl AppRuntime {
             started,
             fatal_shown: false,
             state_writer,
+            sidebar_shortcuts: vec![default_sidebar_shortcut_text()],
         }
     }
 }
@@ -270,6 +274,8 @@ pub struct MainWindow {
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
+    pub(crate) environment: EnvironmentViewData,
+    pub(crate) applied_sidebar_shortcuts: Vec<String>,
     applied_title: Option<String>,
     pub(crate) minimize_focus: FocusHandle,
     pub(crate) maximize_focus: FocusHandle,
@@ -305,15 +311,12 @@ impl MainWindow {
         } else {
             Task::ready(())
         };
-        let saved_open = cx
-            .try_global::<AppRuntime>()
-            .is_none_or(|runtime| runtime.state_writer.state().sidebar.is_sidebar_open());
         Self {
             state: MainViewState::new(),
             view: RouteView::new(),
             app_shown: false,
             home_note: None,
-            frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_open, false),
+            frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
             open_parts: cx.new(|_| OpenPartsState::new()),
             sidebar_toggle_focus: cx.focus_handle(),
             sidebar_overlay_focus: cx.focus_handle(),
@@ -321,6 +324,8 @@ impl MainWindow {
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
             notice_view: None,
+            environment: EnvironmentViewData::NotReadYet,
+            applied_sidebar_shortcuts: initial_sidebar_shortcuts(cx),
             applied_title: None,
             minimize_focus: cx.focus_handle(),
             maximize_focus: cx.focus_handle(),
@@ -437,6 +442,10 @@ impl MainWindow {
             }
             ShellEvent::Thread(data) => {
                 self.apply_thread_data(data, cx);
+                true
+            }
+            ShellEvent::Environment(data) => {
+                self.apply_environment_data(data, cx);
                 true
             }
             ShellEvent::Error(error) => {

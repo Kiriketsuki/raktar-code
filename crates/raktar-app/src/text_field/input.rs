@@ -168,7 +168,7 @@ impl EntityInputHandler for TextFieldView {
         };
         let row_start = cached.shaped.x_for_index(row.display_start).as_f32();
         let x = cached.shaped.x_for_index(display).as_f32() - row_start;
-        let origin = gpui::point(px(geometry.content_left + x), px(row.top));
+        let origin = gpui::point(px(geometry.text_left + x), px(row.top));
         Some(Bounds::new(
             origin,
             size(px(theme::TEXT_FIELD_CARET_WIDTH), px(row.bottom - row.top)),

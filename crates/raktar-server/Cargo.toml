@@ -32,5 +32,10 @@ raktar-server = { path = ".", features = ["test-support"] }
 raktar-store = { path = "../raktar-store", features = ["test-support"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 
+[[test]]
+name = "server_panic"
+path = "tests/server_panic.rs"
+harness = false
+
 [lints]
 workspace = true

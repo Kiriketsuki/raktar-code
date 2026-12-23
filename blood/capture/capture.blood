@@ -174,10 +174,10 @@ pub fn handle_request(request: StartRequest) -> str needs { std.sys.Env, std.sys
     };
     let data: CaptureData = capture_running(mut child, limits, request.timeout_ms)
     std.sys.IoChild.abort(move child)
-    reply_from(data)
+    reply_from(move data)
 }
 
-priv fn reply_from(data: CaptureData) -> str {
+priv fn reply_from(move data: CaptureData) -> str {
     let CaptureData { stdout, stderr, stdout_overflow, stderr_overflow, finish } = move data
     match finish {
         Finish.Exited { code } => success_reply(code, move stdout, move stderr, stdout_overflow, stderr_overflow),

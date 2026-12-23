@@ -94,7 +94,7 @@ It adds these local terms.
 - B7. Each model entry shows its name. The app picks the model with the default flag first and the first model otherwise.
 - B8. Choosing a model stores the draft model choice. The first send uses that model.
 - B9. A started thread keeps its provider and model. Slice 1 changes no model in an existing thread.
-- B10. When no enabled provider is available, the composer shows a provider settings control and disables send. The control opens the providers page with the form of `15-settings-and-preferences.md` B206. The baseline disables this control when it has no provider that a person can set up there. The local agent always has its form there, so its control is never disabled. B58 gives the rule for the environment of the draft in Slice 2.
+- B10. When no enabled provider is available, the composer shows a provider settings control and disables send. The control opens the providers page with the form of `15-settings-and-preferences.md` B206. The baseline disables this control when it has no provider that a person can set up there. The local agent always has its form there, so its control is never disabled. This is a rule of Raktar Code, not baseline behaviour. B58 gives the rule for the environment of the draft in Slice 2.
 - B11. A provider record update changes the model list in the chooser.
 
 ### Permission mode
@@ -270,7 +270,7 @@ This area adds no server message and no wire field. The desktop app uses these c
 - E1. Text is empty or only white space with no in-flight run. Send is disabled and text stays in the composer.
 - E2. The person presses the send shortcut with no nonblank text. The composer sends nothing and keeps the text.
 - E3. Text is over 120,000 characters in the count of B24. The composer shows the excess count and sends nothing. The text stays in the composer.
-- E4. No enabled provider is available. Send is disabled and the provider settings control shows. The control opens the providers page. The app creates no thread or message.
+- E4. No enabled provider is available. Send is disabled and the provider settings control shows. The control opens the providers page under B10. The app creates no thread or message.
 - E5. The draft project is missing or unavailable. Send shows a notice and sends nothing. The draft stays.
 - E6. A draft route names an unknown draft id. The app returns to the home route and replaces history.
 - E7. The first send fails before server ownership. The draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.

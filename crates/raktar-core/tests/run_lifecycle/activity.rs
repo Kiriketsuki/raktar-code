@@ -159,7 +159,7 @@ fn b140_continues_from_only_for_a_text_step() {
         &update(
             PROVIDER_ITEM_ID,
             ACTIVITY_ITEM_STATUS_COMPLETED,
-            message_body("Hello!", TIME_3),
+            message_body("Hello!", TIME_2),
             TIME_3,
             Some(second_item.clone()),
         ),
@@ -174,7 +174,7 @@ fn b140_continues_from_only_for_a_text_step() {
         &update(
             PROVIDER_ITEM_ID,
             ACTIVITY_ITEM_STATUS_COMPLETED,
-            message_body("Hello!", TIME_3),
+            message_body("Hello!", TIME_2),
             TIME_3,
             Some(complete_item.clone()),
         ),

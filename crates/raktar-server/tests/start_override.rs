@@ -7,16 +7,14 @@ use std::time::Duration;
 
 use common::{TempHome, WAIT_TIMEOUT};
 use raktar_core::{
-    QueueKinds, QueuedAction, EMERGENCY_STOP_ACTION_KIND, RELEASE_WORKER_ACTION_KIND,
+    EMERGENCY_STOP_ACTION_KIND, QueueKinds, QueuedAction, RELEASE_WORKER_ACTION_KIND,
     START_TURN_ACTION_KIND, STOP_ACTION_KIND,
 };
 use raktar_server::command_task::CommandSystem;
 use raktar_server::follow_up_task::{ActionExecutor, FollowUpConfig};
 use raktar_server::state_home;
 use raktar_server::timestamp::SystemClock;
-use raktar_store::{
-    ActionRecord, ActionStatus, CommandStatus, CommitRequest, Store, TargetKind,
-};
+use raktar_store::{ActionRecord, ActionStatus, Store};
 use tokio::sync::Notify;
 
 const THREAD_ID: &str = "thread-1";
@@ -78,13 +76,9 @@ fn action_row(action_id: &str, kind: &str, created_at: i64) -> ActionRecord {
     }
 }
 
-fn start_system(
-    home: &TempHome,
-    executor: Arc<GatedExecutor>,
-) -> CommandSystem {
+fn start_system(home: &TempHome, executor: Arc<GatedExecutor>) -> CommandSystem {
     let identity =
-        raktar_server::identity::load_or_create_environment_identity(&home.path)
-            .expect("identity");
+        raktar_server::identity::load_or_create_environment_identity(&home.path).expect("identity");
     let store = Store::open(state_home::database_path(&home.path)).expect("store");
     let kinds = QueueKinds::default()
         .with_stop(STOP_ACTION_KIND)
@@ -118,23 +112,18 @@ where
     }
 }
 
-async fn commit_action(home: &TempHome, command_id: &str, action: ActionRecord) {
-    let request = CommitRequest {
-        command_id: command_id.to_string(),
-        target_kind: TargetKind::Thread,
-        target: THREAD_ID.to_string(),
-        target_stream: THREAD_ID.to_string(),
-        command_name: "test.queue_action".to_string(),
-        accepted_at: action.created_at,
-        status: CommandStatus::Accepted,
-        error: None,
-        reply_text: None,
-        events: Vec::new(),
-        read_model_changes: Vec::new(),
-        queued_actions: vec![action],
-    };
-    let mut store = Store::open(state_home::database_path(&home.path)).expect("store");
-    store.commit(request).expect("commit action");
+async fn commit_action(
+    handle: &raktar_server::command_task::CommandHandle,
+    command_id: &str,
+    action: ActionRecord,
+) {
+    tokio::time::timeout(
+        WAIT_TIMEOUT,
+        handle.commit_test_action_batch(command_id, THREAD_ID, vec![action]),
+    )
+    .await
+    .expect("commit timeout")
+    .expect("commit action");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -155,12 +144,7 @@ async fn b22_b23_b105_stop_release_and_emergency_stop_run_while_start_waits() {
 
     for (command_id, action_id, kind, created_at) in [
         ("cmd-stop", "stop", STOP_ACTION_KIND, 2_000),
-        (
-            "cmd-release",
-            "release",
-            RELEASE_WORKER_ACTION_KIND,
-            2_001,
-        ),
+        ("cmd-release", "release", RELEASE_WORKER_ACTION_KIND, 2_001),
         (
             "cmd-emergency",
             "emergency",
@@ -168,12 +152,7 @@ async fn b22_b23_b105_stop_release_and_emergency_stop_run_while_start_waits() {
             2_002,
         ),
     ] {
-        commit_action(
-            &home,
-            command_id,
-            action_row(action_id, kind, created_at),
-        )
-        .await;
+        commit_action(&handle, command_id, action_row(action_id, kind, created_at)).await;
         wait_action(&home, action_id, |row| {
             row.status == ActionStatus::Succeeded
         })
@@ -194,7 +173,7 @@ async fn b22_b23_b105_stop_release_and_emergency_stop_run_while_start_waits() {
     }
 
     commit_action(
-        &home,
+        &handle,
         "cmd-ordinary",
         action_row("ordinary", ORDINARY_KIND, 2_003),
     )
@@ -209,10 +188,7 @@ async fn b22_b23_b105_stop_release_and_emergency_stop_run_while_start_waits() {
         assert_eq!(ordinary.status, ActionStatus::Pending);
     }
     release.notify_one();
-    wait_action(&home, "start", |row| {
-        row.status == ActionStatus::Succeeded
-    })
-    .await;
+    wait_action(&home, "start", |row| row.status == ActionStatus::Succeeded).await;
     system.shutdown().await;
 }
 
@@ -233,8 +209,5 @@ async fn commit_and_wait_entered(
     tokio::time::timeout(WAIT_TIMEOUT, entered.notified())
         .await
         .expect("start action entered");
-    wait_action(home, &action_id, |row| {
-        row.status == ActionStatus::Running
-    })
-    .await
+    wait_action(home, &action_id, |row| row.status == ActionStatus::Running).await
 }

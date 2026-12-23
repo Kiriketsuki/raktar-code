@@ -406,15 +406,12 @@ pub fn startup_recovery(state: ActionQueue, now_ms: i64) -> ActionQueue {
     let recovered = actions
         .into_iter()
         .map(|mut action| {
-            if matches!(action.status, ActionStatus::Pending | ActionStatus::Running)
-                && kinds.is_process_bound(&action.kind)
-            {
-                action.status = ActionStatus::Cancelled;
-                action.owner = None;
-                action.updated_at_ms = now_ms;
-                action.completed_at_ms = Some(now_ms);
-                action.last_error = Some(PROCESS_ENDED_REASON.to_string());
-            } else if action.status == ActionStatus::Running && kinds.is_start_run(&action.kind) {
+            let process_bound_cancel =
+                matches!(action.status, ActionStatus::Pending | ActionStatus::Running)
+                    && kinds.is_process_bound(&action.kind);
+            let begun_start_cancel =
+                action.status == ActionStatus::Running && kinds.is_start_run(&action.kind);
+            if process_bound_cancel || begun_start_cancel {
                 action.status = ActionStatus::Cancelled;
                 action.owner = None;
                 action.updated_at_ms = now_ms;

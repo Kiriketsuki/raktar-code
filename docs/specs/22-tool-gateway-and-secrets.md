@@ -13,6 +13,7 @@ In scope for Slice 2:
 - The tool list, the tool access levels and the nine tools of this slice.
 - The permission limit reply on calls from a tool caller.
 - The result form, the failure form, the limits and the logs of a call.
+- The stop maker and stop reason in a run entry.
 
 Waiting after Slice 2, with the owner of each part:
 
@@ -159,6 +160,10 @@ It adds these local terms:
 - B145. The field `text` of an item in `show_thread` has the form of the table Text of an item in Data. A part that an item does not have drops out with its line. The cut of B79 holds for the whole text. This is baseline behaviour.
 - B146. An activity item kind and an item status have one fixed word each in the replies. The words are a build choice. The description of `show_thread` names them, and they stay the same in later versions.
 
+### Slice 2: Stops in a run entry
+
+- B147. A run entry of `show_thread` also has `stopped_by` and `stop_reason` when the run record holds them. So another agent can see who stopped a run and why. The baseline gives the reason as the text of an item in the `activity` view. The place in the run entry is a build choice.
+
 ### Tool project results
 
 - B50. `show_projects` lists active projects in pages. The list leaves out deleted projects. The order is oldest `created_at` first, then `project_id` ascending.
@@ -226,7 +231,7 @@ It adds these local terms:
 - B100. `halt_thread` stops a thread as the Stop thread command from a tool caller of `04-orchestration-core.md`. It has one form only, the stop of the thread.
 - B101. `halt_thread` returns `thread_id`, `run_id` and `status`. The `status` is `requested` when the call reports a stop request for a run. The `status` is `none` when the thread has no run in flight. The `run_id` is null when the status is `none`.
 - B102. A `halt_thread` call on a running provider turn reports `requested` with the interrupted run. The run ends interrupted when the provider turn ends. A call before the provider turn starts ends the run and its attempt interrupted at once and reports `requested`.
-- B103. `halt_thread` marks that an agent made the stop and includes the reason when the caller gives it. It may stop the own thread.
+- B103. `halt_thread` marks that an agent made the stop and includes the reason when the caller gives it. It may stop the own thread. The run record of `03-durable-state.md` keeps both, and `11-conversation-timeline.md` B64 says how a person sees them.
 - B104. A repeat of `halt_thread` returns the first result. A changed target thread fails with label `repeat-conflict` and changes nothing. The server ignores other changed fields.
 - B105. The path that carries the three command messages from the tool endpoint to the orchestration core is a build choice of Raktar Code.
 
@@ -466,7 +471,7 @@ Thread list entry.
 - `thread_id`: text, required.
 - `project_id`: text, required.
 - `title`: text, required.
-- `link`: text, required. A link that opens the thread under the thread route of `08-desktop-shell-and-frame.md`.
+- `link`: text, required. A link that opens the thread under the thread route of `08-desktop-shell-and-frame.md`. `11-conversation-timeline.md` B70 gives its form.
 - `maker`: text, required. `user`, `agent` or `system`.
 - `status`: text, required. `idle` or a run status of `13-thread-operations-and-status.md`.
 - `newest_run`: text or null, required.
@@ -507,6 +512,8 @@ Run entry.
 - `requested_at`: timestamp, required.
 - `started_at`: timestamp or null, required.
 - `completed_at`: timestamp or null, required.
+- `stopped_by`: text, optional. `person` or `agent`.
+- `stop_reason`: text, optional. The reason that an agent gave with its stop.
 
 Timeline item entry.
 
@@ -708,6 +715,7 @@ Internal exchanges:
 - A30. (B78, B79, B81, B82, B144, B145, B146) Read a command item with the default limit. Use a command of 300 characters and an output of 1,000. Check that `text` holds 500 characters. Check that `shell_text` and `terminal_out` together hold no other text. Read this item with its `item_id`. Check that `more` is false and that `older_at` is absent. Read it again with its `item_id` and with `before` at its own position. Check that `more` is true and that `older_at` is absent. Read a page with two cut items. Check one `note` that names no item. Read an item of each kind. Check its text against the table. Check the fixed words of the item kind and status. Check that the description of `show_thread` names them. Check that the reply holds only the fields of Data.
 - A31. (B87, B93, E16, E22) Call `begin_thread` with a provider and no model. Check a protocol failure with -32602. Take the model of the tool caller out of the list of its provider and call `begin_thread` with no provider and no model. Check that the thread exists. Create a thread with no first message and retire it. Repeat the call with the same repeat id and a first message. Check that the thread is active and has one run. Repeat the call one more time. Check that the thread still has one message and one run. Do the same with a deleted thread. Check `absent-thread`.
 - A32. (B106, E13, E34) Call `wait_on_thread` with the time limit 0 and then with 45,001. Check `invalid-call` for both. Send a text as the time limit. Check a protocol failure with -32602. Send 1.5. Check that the call works.
+- A33. (B83, B103, B147) Let an agent stop a run of another thread with a reason. Read this thread with `show_thread` from a third thread. Check that the run entry names an agent and holds the reason. Let a person stop a run. Check that its entry names a person and has no reason.
 
 ## Open questions
 

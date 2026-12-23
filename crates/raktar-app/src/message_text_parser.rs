@@ -638,6 +638,10 @@ mod tests {
             ("rust".to_string(), Some("My file".to_string()))
         );
         assert_eq!(
+            fence_info("rust title=src/main.rs"),
+            ("rust".to_string(), Some("src/main.rs".to_string()))
+        );
+        assert_eq!(
             fence_info("rust title=\"\" app.rs"),
             ("rust".to_string(), Some("app.rs".to_string()))
         );
@@ -649,6 +653,7 @@ mod tests {
             fence_info("rust ./src/lib.rs"),
             ("rust".to_string(), Some("./src/lib.rs".to_string()))
         );
+        assert_eq!(fence_info("rust /src/lib.rs"), ("rust".to_string(), None));
         assert_eq!(fence_info("src/main.rs"), ("src/main.rs".to_string(), None));
         assert_eq!(fence_info(""), ("text".to_string(), None));
         assert_eq!(

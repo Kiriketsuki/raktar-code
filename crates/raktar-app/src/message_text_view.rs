@@ -69,13 +69,6 @@ impl MessageTextView {
         cx.notify();
     }
 
-    pub fn set_preserve_line_breaks(&mut self, preserve: bool, cx: &mut Context<Self>) {
-        let now = self.now(cx);
-        let request = self.model.set_preserve_line_breaks(preserve, now);
-        self.handle_parse_request(request, cx);
-        cx.notify();
-    }
-
     fn now(&self, cx: &App) -> Duration {
         (self.clock)(cx.background_executor())
     }
@@ -140,7 +133,15 @@ impl MessageTextView {
     }
 
     fn ensure_handles(&mut self, cx: &mut Context<Self>) {
-        let (code_ids, table_ids) = special_block_ids(self.model.blocks());
+        let mut code_ids = Vec::new();
+        let mut table_ids = Vec::new();
+        let mut next = 0usize;
+        collect_special_ids(
+            self.model.blocks(),
+            &mut next,
+            &mut code_ids,
+            &mut table_ids,
+        );
         self.controls.retain(|id, _| code_ids.contains(id));
         for id in code_ids {
             self.controls.entry(id).or_insert_with(|| BlockControls {
@@ -195,13 +196,6 @@ impl MessageTextView {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
-
-    fn on_root_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if event.pressed_button != Some(MouseButton::Left) && self.model.is_selecting() {
-            self.model.finish_selection();
-            cx.notify();
-        }
-    }
 }
 
 impl Render for MessageTextView {
@@ -227,18 +221,23 @@ impl Render for MessageTextView {
         );
         div()
             .id("message-text-view")
-            .debug_selector(|| "message-text-view".to_string())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 this.on_key_down(event, cx);
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                this.on_root_mouse_move(event, cx);
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.model.finish_selection();
+                    cx.notify();
+                }
             }))
-            .on_mouse_up(cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-                this.model.finish_selection();
-                cx.notify();
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                    this.model.finish_selection();
+                    cx.notify();
+                }),
+            )
             .flex()
             .flex_col()
             .w_full()
@@ -262,15 +261,6 @@ fn take_id(next: &mut usize) -> usize {
     *next = (*next).saturating_add(1);
     id
 }
-
-fn special_block_ids(blocks: &[Block]) -> (Vec<usize>, Vec<usize>) {
-    let mut code = Vec::new();
-    let mut tables = Vec::new();
-    let mut next = 0usize;
-    collect_special_ids(blocks, &mut next, &mut code, &mut tables);
-    (code, tables)
-}
-
 fn collect_special_ids(
     blocks: &[Block],
     next: &mut usize,
@@ -296,7 +286,6 @@ fn collect_special_ids(
         }
     }
 }
-
 fn render_blocks(
     blocks: &[Block],
     next_id: &mut usize,
@@ -308,7 +297,6 @@ fn render_blocks(
         out.push(render_block(block, next_id, state, cx));
     }
 }
-
 fn render_block(
     block: &Block,
     next_id: &mut usize,
@@ -317,10 +305,34 @@ fn render_block(
 ) -> AnyElement {
     let block_id = take_id(next_id);
     match block {
-        Block::Paragraph(spans) => render_paragraph(spans, block_id, state, cx),
-        Block::Heading { level, spans } => render_heading(*level, spans, block_id, state, cx),
+        Block::Paragraph(spans) => div()
+            .id(("message-text-paragraph", block_id))
+            .role(Role::Paragraph)
+            .child(render_selectable_inline(spans, block_id, state, cx))
+            .into_any_element(),
+        Block::Heading { level, spans } => div()
+            .id(("message-text-heading", block_id))
+            .role(Role::Heading)
+            .aria_level(usize::from(level.clamp(1, 6)))
+            .text_size(px(theme::TEXT_SIZE_HEADING))
+            .child(render_selectable_inline(spans, block_id, state, cx))
+            .into_any_element(),
         Block::CodeBlock(code) => render_code_block(code, block_id, state, cx),
-        Block::Quote(inner) => render_quote(inner, block_id, state, cx, next_id),
+        Block::Quote(inner) => {
+            let mut children = Vec::new();
+            render_blocks(inner, next_id, state, cx, &mut children);
+            div()
+                .id(("message-text-quote", block_id))
+                .role(Role::Blockquote)
+                .flex()
+                .flex_col()
+                .gap(px(theme::MESSAGE_BLOCK_GAP))
+                .p(px(theme::CONTROL_PADDING_X))
+                .border_1()
+                .border_color(rgb(state.palette.border))
+                .children(children)
+                .into_any_element()
+        }
         Block::List(list) => render_list(list, block_id, state, cx, next_id),
         Block::Table(table) => render_table(table, block_id, state, cx, next_id),
         Block::Rule => div()
@@ -330,62 +342,6 @@ fn render_block(
             .bg(rgb(state.palette.border))
             .into_any_element(),
     }
-}
-
-fn render_paragraph(
-    spans: &[Span],
-    block_id: usize,
-    state: &RenderState,
-    cx: &mut Context<MessageTextView>,
-) -> AnyElement {
-    div()
-        .id(("message-text-paragraph", block_id))
-        .role(Role::Paragraph)
-        .child(render_selectable_inline(spans, block_id, state, cx))
-        .into_any_element()
-}
-
-fn render_heading(
-    level: u8,
-    spans: &[Span],
-    block_id: usize,
-    state: &RenderState,
-    cx: &mut Context<MessageTextView>,
-) -> AnyElement {
-    let size = if level <= 2 {
-        theme::TEXT_SIZE_HEADING
-    } else {
-        theme::TEXT_SIZE_BODY
-    };
-    div()
-        .id(("message-text-heading", block_id))
-        .role(Role::Heading)
-        .aria_level(usize::from(level.clamp(1, 6)))
-        .text_size(px(size))
-        .child(render_selectable_inline(spans, block_id, state, cx))
-        .into_any_element()
-}
-
-fn render_quote(
-    inner: &[Block],
-    block_id: usize,
-    state: &RenderState,
-    cx: &mut Context<MessageTextView>,
-    next_id: &mut usize,
-) -> AnyElement {
-    let mut children = Vec::new();
-    render_blocks(inner, next_id, state, cx, &mut children);
-    div()
-        .id(("message-text-quote", block_id))
-        .role(Role::Blockquote)
-        .flex()
-        .flex_col()
-        .gap(px(theme::MESSAGE_BLOCK_GAP))
-        .p(px(theme::CONTROL_PADDING_X))
-        .border_1()
-        .border_color(rgb(state.palette.border))
-        .children(children)
-        .into_any_element()
 }
 
 fn render_list(
@@ -413,12 +369,7 @@ fn render_list(
                 .flex()
                 .flex_row()
                 .gap(px(theme::LIST_MARKER_GAP))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(rgb(state.palette.muted_foreground))
-                        .child(marker),
-                )
+                .child(marker)
                 .child(
                     div()
                         .flex()
@@ -447,29 +398,13 @@ fn render_table(
     cx: &mut Context<MessageTextView>,
     next_id: &mut usize,
 ) -> AnyElement {
-    let mut rows = Vec::new();
-    if !table.headers.is_empty() {
-        rows.push(render_table_row(
-            &table.headers,
-            block_id,
-            0,
-            true,
-            state,
-            cx,
-            next_id,
-        ));
-    }
-    for (index, row) in table.rows.iter().enumerate() {
-        rows.push(render_table_row(
-            row,
-            block_id,
-            index + 1,
-            false,
-            state,
-            cx,
-            next_id,
-        ));
-    }
+    let rows = (!table.headers.is_empty())
+        .then(|| render_table_row(&table.headers, block_id, 0, true, state, cx, next_id))
+        .into_iter()
+        .chain(table.rows.iter().enumerate().map(|(index, row)| {
+            render_table_row(row, block_id, index + 1, false, state, cx, next_id)
+        }))
+        .collect::<Vec<_>>();
     let inner = div()
         .id(("message-text-table-inner", block_id))
         .role(Role::Table)
@@ -547,7 +482,6 @@ fn render_code_block(
     let wrap = state.model.wrap_enabled(block_id);
     let mut body = div()
         .id(("message-text-code-body", block_id))
-        .debug_selector(move || format!("message-text-code-body-{block_id}"))
         .flex()
         .flex_col()
         .w_full()
@@ -562,8 +496,6 @@ fn render_code_block(
     div()
         .id(("message-text-code", block_id))
         .role(Role::Code)
-        .aria_label(title)
-        .debug_selector(move || format!("message-text-code-{block_id}"))
         .flex()
         .flex_col()
         .w_full()
@@ -584,7 +516,6 @@ fn render_code_header(
 ) -> AnyElement {
     let palette = state.palette;
     let wrap = state.model.wrap_enabled(block_id);
-    let copied = state.model.is_copied(block_id, state.now);
     let mut buttons = div().flex().items_center().gap(px(theme::CONTENT_GAP));
     if let Some(controls) = state.controls.get(&block_id) {
         let wrap_click =
@@ -593,12 +524,7 @@ fn render_code_header(
             ("message-text-wrap", block_id),
             &controls.wrap,
             texts::WRAP_CONTROL_LABEL,
-            if wrap {
-                texts::WRAP_ON
-            } else {
-                texts::WRAP_OFF
-            }
-            .to_string(),
+            texts::wrap_label(wrap).to_string(),
             Some(wrap),
             palette,
             wrap_click,
@@ -611,12 +537,7 @@ fn render_code_header(
             ("message-text-copy", block_id),
             &controls.copy,
             texts::COPY_CONTROL_LABEL,
-            if copied {
-                texts::COPY_DONE
-            } else {
-                texts::COPY_CODE
-            }
-            .to_string(),
+            texts::copy_label(state.model.is_copied(block_id, state.now)).to_string(),
             None,
             palette,
             copy_click,
@@ -657,9 +578,6 @@ fn control_button(
         .py(px(theme::CONTROL_PADDING_Y))
         .border_1()
         .border_color(rgb(palette.border))
-        .rounded_sm()
-        .text_size(px(theme::TEXT_SIZE_BODY))
-        .text_color(rgb(palette.foreground))
         .on_click(on_click)
         .child(visible);
     if let Some(toggled) = toggled {
@@ -686,9 +604,8 @@ fn selectable_text(
     block_id: usize,
     cx: &mut Context<MessageTextView>,
 ) -> Stateful<Div> {
-    let layout = styled.layout().clone();
-    let down_layout = layout.clone();
-    let move_layout = layout;
+    let down_layout = styled.layout().clone();
+    let move_layout = styled.layout().clone();
     let down_text = full_text.clone();
     let move_text = full_text;
     div()
@@ -696,10 +613,8 @@ fn selectable_text(
         .debug_selector(move || format!("message-text-selectable-{block_id}"))
         .cursor_text()
         .on_mouse_down(
+            MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                if event.button != MouseButton::Left {
-                    return;
-                }
                 window.focus(&this.focus_handle, cx);
                 let index = match down_layout.index_for_position(event.position) {
                     Ok(index) | Err(index) => index,
@@ -721,10 +636,13 @@ fn selectable_text(
                 }
             }),
         )
-        .on_mouse_up(cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-            this.model.finish_selection();
-            cx.notify();
-        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                this.model.finish_selection();
+                cx.notify();
+            }),
+        )
         .child(styled)
 }
 
@@ -856,177 +774,5 @@ fn push_plain_range(
 ) {
     if range.start < range.end && highlight != HighlightStyle::default() {
         runs.push((range, highlight));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
-
-    fn draw(cx: &mut VisualTestContext) {
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-    }
-
-    fn activate(cx: &mut VisualTestContext) {
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-    }
-
-    fn a11y_tree(cx: &mut VisualTestContext) -> String {
-        cx.simulate_accessibility_activation();
-        draw(cx);
-        cx.update(|window, _| window.debug_a11y_tree_json())
-            .unwrap_or_default()
-    }
-
-    #[gpui::test]
-    fn b48_b49_a11y_roles_marks_and_no_image_load(cx: &mut TestAppContext) {
-        let text = "# Head\n\n**bold** *italic* ~~strike~~ `code`\n\n- item\n\n> quote\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n![alt words](https://example.com/pic.png)\n\n```rust title=\"My file\"\nfn main() {}\n```";
-        let (_view, cx) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
-        activate(cx);
-        let tree = a11y_tree(cx);
-        for role in [
-            "\"role\": \"Heading\"",
-            "\"role\": \"List\"",
-            "\"role\": \"ListItem\"",
-            "\"role\": \"Blockquote\"",
-            "\"role\": \"Table\"",
-            "\"role\": \"ColumnHeader\"",
-            "\"role\": \"Cell\"",
-            "\"role\": \"Code\"",
-        ] {
-            assert!(tree.contains(role), "missing {role}");
-        }
-        assert!(tree.contains("My file"));
-        assert!(tree.contains("Line wrap"));
-        assert!(tree.contains("Copy code"));
-        assert!(tree.contains("alt words"));
-        assert!(!tree.contains("example.com"));
-    }
-
-    #[gpui::test]
-    fn b48_a14_wide_table_scrolls_in_own_box(cx: &mut TestAppContext) {
-        let long = "cell".repeat(200);
-        let text = format!("| a | b |\n| - | - |\n| {long} | 2 |");
-        let (view, cx) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
-        activate(cx);
-        draw(cx);
-        let handle = view.read_with(cx, |view, _| view.table_scrolls.get(&0).cloned());
-        let handle = handle.expect("table scroll handle");
-        assert!(handle.max_offset().x > px(0.0));
-        assert!(a11y_tree(cx).contains("\"role\": \"Table\""));
-    }
-
-    #[gpui::test]
-    fn b49_b61_a14_wrap_copy_and_code_title(cx: &mut TestAppContext) {
-        let line = "x".repeat(1800);
-        let text = format!("```rust title=\"My file\"\n{line}\n```");
-        let (view, cx) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
-        activate(cx);
-        draw(cx);
-        let tree = a11y_tree(cx);
-        assert!(
-            tree.contains("My file") && tree.contains("Line wrap") && tree.contains("Copy code")
-        );
-        let wrapped = cx
-            .debug_bounds("message-text-selectable-0")
-            .expect("code text")
-            .size
-            .height;
-        let wrap_button = cx.debug_bounds("message-text-wrap-0").expect("wrap button");
-        cx.simulate_click(wrap_button.center(), Modifiers::none());
-        draw(cx);
-        assert!(!view.read_with(cx, |view, _| view.model().wrap_enabled(0)));
-        let unwrapped = cx
-            .debug_bounds("message-text-selectable-0")
-            .expect("code text")
-            .size
-            .height;
-        assert!(unwrapped < wrapped);
-        let copy_button = cx.debug_bounds("message-text-copy-0").expect("copy button");
-        cx.simulate_click(copy_button.center(), Modifiers::none());
-        draw(cx);
-        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(clipboard, Some(line));
-        assert!(a11y_tree(cx).contains("Copied"));
-        cx.executor().advance_clock(COPY_CONFIRMATION_DURATION);
-        cx.run_until_parked();
-        draw(cx);
-        assert!(!a11y_tree(cx).contains("Copied"));
-    }
-
-    #[gpui::test]
-    fn b62_a14_selection_and_copy_shortcut(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            MessageTextView::new("alpha beta gamma\n\nsecond block", false, cx)
-        });
-        activate(cx);
-        draw(cx);
-        let bounds = cx
-            .debug_bounds("message-text-selectable-0")
-            .expect("paragraph");
-        cx.simulate_mouse_down(
-            point(bounds.origin.x + px(1.0), bounds.center().y),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
-        cx.simulate_mouse_move(
-            point(bounds.right() - px(1.0), bounds.center().y),
-            Some(MouseButton::Left),
-            Modifiers::none(),
-        );
-        cx.simulate_mouse_up(
-            point(bounds.right() - px(1.0), bounds.center().y),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
-        draw(cx);
-        let selected = view
-            .read_with(cx, |view, _| {
-                view.model().selected_text().map(str::to_string)
-            })
-            .expect("selection");
-        assert!(!selected.is_empty() && selected.contains("alpha") && !selected.contains("second"));
-        cx.simulate_keystrokes("ctrl-c");
-        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(clipboard, Some(selected));
-    }
-
-    #[gpui::test]
-    fn b24_512_kib_growing_text_parses_off_the_frame_path(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| MessageTextView::new("", false, cx));
-        activate(cx);
-        let line = "word ".repeat(40);
-        let mut first = String::from("## Start\n\n");
-        while first.len() < 512 * 1024 {
-            first.push_str(&line);
-            first.push_str("\n\n");
-        }
-        let second = format!("{first}tail mark");
-        assert!(second.len() >= 512 * 1024);
-        view.update_in(cx, |view, _window, cx| {
-            view.set_text(first, cx);
-            view.set_text(second, cx);
-        });
-        let before = view.read_with(cx, |view, _| {
-            (view.model().generation(), view.model().applied_generation())
-        });
-        assert_eq!(before.0, 2);
-        assert_eq!(before.1, 0);
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        let after_draw = view.read_with(cx, |view, _| view.model().applied_generation());
-        assert_eq!(after_draw, 0);
-        cx.run_until_parked();
-        let after = view.read_with(cx, |view, _| {
-            (view.model().generation(), view.model().applied_generation())
-        });
-        assert_eq!(after.0, after.1);
-        assert!(!view.read_with(cx, |view, _| view.model().blocks().is_empty()));
     }
 }

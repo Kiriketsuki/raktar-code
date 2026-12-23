@@ -8,3 +8,11 @@ pub const COPY_CODE: &str = "Copy";
 pub const COPY_DONE: &str = "Copied";
 pub const CODE_BLOCK_ROLE_LABEL: &str = "Code block";
 pub const TABLE_ROLE_LABEL: &str = "Table";
+
+pub const fn wrap_label(wrap: bool) -> &'static str {
+    if wrap { WRAP_ON } else { WRAP_OFF }
+}
+
+pub const fn copy_label(copied: bool) -> &'static str {
+    if copied { COPY_DONE } else { COPY_CODE }
+}

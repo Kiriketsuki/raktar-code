@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::time::Duration;
 
-use crate::message_text_parser::{Block, ParsedText, parse_message_text};
+use crate::message_text_parser::{Block, ParsedText};
 
 pub const PARSE_MIN_INTERVAL: Duration = Duration::from_millis(100);
 pub const COPY_CONFIRMATION_DURATION: Duration = Duration::from_secs(2);
@@ -239,6 +239,7 @@ fn clamp_boundary(text: &str, index: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message_text_parser::parse_message_text;
 
     #[test]
     fn b24_parse_is_rate_limited_and_old_results_are_ignored() {

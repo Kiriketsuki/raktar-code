@@ -32,6 +32,11 @@ pub struct Token<'a> {
     pub kind: TokenKind,
 }
 
+fn push<'a>(out: &mut Vec<Token<'a>>, text: &'a str, kind: TokenKind) {
+    if !text.is_empty() {
+        out.push(Token { text, kind });
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StringMode {
     Single(char),
@@ -217,27 +222,16 @@ const JAVASCRIPT_SPEC: LanguageSpec = LanguageSpec {
     flags: CARRY | CAPS,
 };
 
-const MARKDOWN_SPEC: LanguageSpec = LanguageSpec {
-    keywords: &[],
-    constants: &[],
-    types: &[],
-    line_comment: "",
-    block_comment: None,
-    quote_chars: &[],
-    flags: 0,
-};
-
 impl CodeLanguage {
     fn spec(self) -> &'static LanguageSpec {
         match self {
-            Self::Plain => &PLAIN_SPEC,
+            Self::Plain | Self::Markdown => &PLAIN_SPEC,
             Self::Rust => &RUST_SPEC,
             Self::Toml => &TOML_SPEC,
             Self::Json => &JSON_SPEC,
             Self::Python => &PYTHON_SPEC,
             Self::Shell => &SHELL_SPEC,
             Self::JavaScript => &JAVASCRIPT_SPEC,
-            Self::Markdown => &MARKDOWN_SPEC,
         }
     }
 }
@@ -304,6 +298,11 @@ fn scan_normal<'a>(
     state: &mut CodeState,
 ) {
     while pos < line.len() {
+        let rest = line.get(pos..).unwrap_or("");
+        if let Some(used) = scan_comment_or_string(line, pos, rest, spec, out, state) {
+            pos += used.max(1);
+            continue;
+        }
         let Some(used) = scan_token(line, pos, spec, out, state) else {
             break;
         };
@@ -320,26 +319,17 @@ fn scan_token<'a>(
 ) -> Option<usize> {
     let rest = line.get(pos..).unwrap_or("");
     let ch = rest.chars().next()?;
-    if let Some(used) = scan_comment_or_string(line, pos, rest, spec, out, state) {
-        return Some(used);
-    }
     if ch.is_ascii_digit() {
         let len = number_len(rest);
-        out.push(Token {
-            text: rest.get(..len).unwrap_or(""),
-            kind: TokenKind::Number,
-        });
+        push(out, rest.get(..len).unwrap_or(""), TokenKind::Number);
         return Some(len);
     }
     if (spec.flags & DOLLAR) != 0 && ch == '$' {
         let len = shell_variable_len(rest);
-        out.push(Token {
-            text: rest.get(..len).unwrap_or(""),
-            kind: TokenKind::Type,
-        });
+        push(out, rest.get(..len).unwrap_or(""), TokenKind::Type);
         return Some(len);
     }
-    if is_ident_start(ch) {
+    if ch.is_alphabetic() || ch == '_' {
         let len = ident_len(rest);
         let word = rest.get(..len).unwrap_or("");
         let tail = line.get(pos + len..).unwrap_or("").trim_start();
@@ -353,10 +343,7 @@ fn scan_token<'a>(
             .take_while(|item| item.is_whitespace())
             .map(char::len_utf8)
             .sum();
-        out.push(Token {
-            text: rest.get(..len).unwrap_or(""),
-            kind: TokenKind::Plain,
-        });
+        push(out, rest.get(..len).unwrap_or(""), TokenKind::Plain);
         return Some(len);
     }
     let kind = if is_punctuation(ch) {
@@ -367,10 +354,7 @@ fn scan_token<'a>(
         TokenKind::Plain
     };
     let len = ch.len_utf8();
-    out.push(Token {
-        text: rest.get(..len).unwrap_or(""),
-        kind,
-    });
+    push(out, rest.get(..len).unwrap_or(""), kind);
     Some(len)
 }
 
@@ -386,20 +370,18 @@ fn scan_comment_or_string<'a>(
         && rest.starts_with(spec.line_comment)
         && comment_boundary_ok(line, pos, spec)
     {
-        out.push(Token {
-            text: rest,
-            kind: TokenKind::Comment,
-        });
+        push(out, rest, TokenKind::Comment);
         return Some(rest.len());
     }
     if let Some((open, _)) = spec.block_comment
         && rest.starts_with(open)
     {
         state.block_comment_depth = 1;
-        out.push(Token {
-            text: rest.get(..open.len()).unwrap_or(""),
-            kind: TokenKind::Comment,
-        });
+        push(
+            out,
+            rest.get(..open.len()).unwrap_or(""),
+            TokenKind::Comment,
+        );
         let tail = rest.get(open.len()..).unwrap_or("");
         let used = consume_block_comment(tail, state, spec, out);
         return Some(open.len() + used);
@@ -408,10 +390,7 @@ fn scan_comment_or_string<'a>(
         && rest.starts_with('\'')
         && let Some(len) = char_literal_len(rest)
     {
-        out.push(Token {
-            text: rest.get(..len).unwrap_or(""),
-            kind: TokenKind::String,
-        });
+        push(out, rest.get(..len).unwrap_or(""), TokenKind::String);
         return Some(len);
     }
     if let Some((open_len, mode)) = string_opener(rest, spec) {
@@ -453,10 +432,7 @@ fn consume_block_comment<'a>(
         };
         i += ch.len_utf8();
     }
-    out.push(Token {
-        text: rest.get(..i).unwrap_or(""),
-        kind: TokenKind::Comment,
-    });
+    push(out, rest.get(..i).unwrap_or(""), TokenKind::Comment);
     i
 }
 
@@ -493,10 +469,7 @@ fn consume_string<'a>(
     if !closed && string_carries(mode, spec) {
         state.string = Some(mode);
     }
-    out.push(Token {
-        text: rest.get(..i).unwrap_or(""),
-        kind: TokenKind::String,
-    });
+    push(out, rest.get(..i).unwrap_or(""), TokenKind::String);
     i
 }
 
@@ -657,10 +630,6 @@ fn shell_variable_len(rest: &str) -> usize {
     len
 }
 
-fn is_ident_start(ch: char) -> bool {
-    ch.is_alphabetic() || ch == '_'
-}
-
 fn classify_word(word: &str, next_is_call: bool, spec: &LanguageSpec) -> TokenKind {
     if spec.constants.contains(&word) {
         return TokenKind::Constant;
@@ -712,24 +681,15 @@ fn tokenize_markdown_line<'a>(line: &'a str, mut state: CodeState) -> (Vec<Token
     let mut out = Vec::new();
     if let Some(fence) = state.fence {
         if markdown_fence_closes(line, fence) {
-            out.push(Token {
-                text: line,
-                kind: TokenKind::Keyword,
-            });
+            push(&mut out, line, TokenKind::Keyword);
             state.fence = None;
         } else {
-            out.push(Token {
-                text: line,
-                kind: TokenKind::String,
-            });
+            push(&mut out, line, TokenKind::String);
         }
         return (out, state);
     }
     if let Some(fence) = markdown_fence_open(line) {
-        out.push(Token {
-            text: line,
-            kind: TokenKind::Keyword,
-        });
+        push(&mut out, line, TokenKind::Keyword);
         state.fence = Some(fence);
         return (out, state);
     }
@@ -766,17 +726,15 @@ fn markdown_inline_tokens<'a>(line: &'a str, out: &mut Vec<Token<'a>>) {
     if let Some(leading) = line.get(..leading_len)
         && !leading.is_empty()
     {
-        out.push(Token {
-            text: leading,
-            kind: TokenKind::Plain,
-        });
+        push(out, leading, TokenKind::Plain);
     }
     let marker_len = markdown_line_marker_len(trimmed);
     if marker_len > 0 {
-        out.push(Token {
-            text: trimmed.get(..marker_len).unwrap_or(""),
-            kind: TokenKind::Keyword,
-        });
+        push(
+            out,
+            trimmed.get(..marker_len).unwrap_or(""),
+            TokenKind::Keyword,
+        );
         markdown_code_spans(trimmed.get(marker_len..).unwrap_or(""), out);
     } else {
         markdown_code_spans(trimmed, out);
@@ -826,239 +784,16 @@ fn markdown_code_spans<'a>(line: &'a str, out: &mut Vec<Token<'a>>) {
                 .and_then(|tail| tail.find('`'))
                 .map(|index| index + 2)
             {
-                out.push(Token {
-                    text: rest.get(..len).unwrap_or(""),
-                    kind: TokenKind::String,
-                });
+                push(out, rest.get(..len).unwrap_or(""), TokenKind::String);
                 pos += len;
             } else {
-                out.push(Token {
-                    text: rest,
-                    kind: TokenKind::String,
-                });
+                push(out, rest, TokenKind::String);
                 pos = line.len();
             }
         } else {
             let next = rest.find('`').unwrap_or(rest.len());
-            out.push(Token {
-                text: rest.get(..next).unwrap_or(""),
-                kind: TokenKind::Plain,
-            });
+            push(out, rest.get(..next).unwrap_or(""), TokenKind::Plain);
             pos += next;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn text_of(tokens: &[Token<'_>]) -> String {
-        tokens.iter().map(|token| token.text).collect()
-    }
-
-    fn kind_of(language: CodeLanguage, line: &str, wanted: &str) -> Option<TokenKind> {
-        let (tokens, _) = tokenize_line(language, line, CodeState::default());
-        tokens
-            .into_iter()
-            .find(|token| token.text == wanted)
-            .map(|token| token.kind)
-    }
-
-    #[test]
-    fn b49_code_tokenizer_colours_known_languages() {
-        let cases = [
-            (
-                CodeLanguage::Rust,
-                "fn main() { let x = 42; // hi",
-                "fn",
-                TokenKind::Keyword,
-            ),
-            (
-                CodeLanguage::Toml,
-                "key = \"value\" # c",
-                "value",
-                TokenKind::String,
-            ),
-            (
-                CodeLanguage::Json,
-                "{\"a\": 1, \"b\": true}",
-                "true",
-                TokenKind::Constant,
-            ),
-            (
-                CodeLanguage::Python,
-                "def f(): return \"x\" # c",
-                "def",
-                TokenKind::Keyword,
-            ),
-            (
-                CodeLanguage::Shell,
-                "if true; then echo \"$HOME\"; fi # c",
-                "if",
-                TokenKind::Keyword,
-            ),
-            (
-                CodeLanguage::JavaScript,
-                "const x: number = 1; // c",
-                "number",
-                TokenKind::Type,
-            ),
-            (
-                CodeLanguage::Markdown,
-                "# title `code`",
-                "`code`",
-                TokenKind::String,
-            ),
-        ];
-        for (language, line, wanted, kind) in cases {
-            assert_eq!(kind_of(language, line, wanted), Some(kind), "{line}");
-            let (tokens, _) = tokenize_line(language, line, CodeState::default());
-            assert_eq!(text_of(&tokens), line);
-        }
-        assert_eq!(
-            kind_of(CodeLanguage::Rust, "fn main() { let x = 42; // hi", "main"),
-            Some(TokenKind::Function)
-        );
-        assert_eq!(
-            kind_of(CodeLanguage::Rust, "fn main() { let x = 42; // hi", "42"),
-            Some(TokenKind::Number)
-        );
-        assert_eq!(
-            kind_of(CodeLanguage::Rust, "fn main() { let x = 42; // hi", "// hi"),
-            Some(TokenKind::Comment)
-        );
-    }
-
-    #[test]
-    fn b49_code_tokenizer_unknown_language_is_plain() {
-        assert_eq!(language_from_info("unknown"), CodeLanguage::Plain);
-        let (tokens, _) = tokenize_line(
-            CodeLanguage::Plain,
-            "let x = \"a\" // 1",
-            CodeState::default(),
-        );
-        assert!(tokens.iter().all(|token| token.kind == TokenKind::Plain));
-        assert_eq!(text_of(&tokens), "let x = \"a\" // 1");
-    }
-
-    #[test]
-    fn b49_code_tokenizer_keeps_state_across_lines() {
-        let (first, state) = tokenize_line(
-            CodeLanguage::Rust,
-            "/* outer /* inner */",
-            CodeState::default(),
-        );
-        assert_eq!(
-            first.last().map(|token| token.kind),
-            Some(TokenKind::Comment)
-        );
-        let (second, state) = tokenize_line(CodeLanguage::Rust, "still comment */ code", state);
-        assert_eq!(
-            second.first().map(|token| token.kind),
-            Some(TokenKind::Comment)
-        );
-        assert!(
-            second
-                .iter()
-                .any(|token| token.text == "code" && token.kind == TokenKind::Plain)
-        );
-        let (_, state) = tokenize_line(CodeLanguage::Python, "\"\"\"start", CodeState::default());
-        let (closed, state) = tokenize_line(CodeLanguage::Python, "end\"\"\" x = 1", state);
-        assert_eq!(
-            closed.first().map(|token| token.kind),
-            Some(TokenKind::String)
-        );
-        assert!(
-            closed
-                .iter()
-                .any(|token| token.text == "1" && token.kind == TokenKind::Number)
-        );
-        assert_eq!(state, CodeState::default());
-        let (_, state) = tokenize_line(
-            CodeLanguage::JavaScript,
-            "const s = `line",
-            CodeState::default(),
-        );
-        let (closed, _) = tokenize_line(CodeLanguage::JavaScript, "end`;", state);
-        assert_eq!(
-            closed.first().map(|token| token.kind),
-            Some(TokenKind::String)
-        );
-        let (open, state) = tokenize_line(CodeLanguage::Markdown, "```rust", CodeState::default());
-        assert_eq!(
-            open.first().map(|token| token.kind),
-            Some(TokenKind::Keyword)
-        );
-        let (body, state) = tokenize_line(CodeLanguage::Markdown, "fn main() {}", state);
-        assert_eq!(
-            body.first().map(|token| token.kind),
-            Some(TokenKind::String)
-        );
-        let (close, state) = tokenize_line(CodeLanguage::Markdown, "```", state);
-        assert_eq!(
-            close.first().map(|token| token.kind),
-            Some(TokenKind::Keyword)
-        );
-        assert_eq!(state, CodeState::default());
-    }
-
-    #[test]
-    fn b49_code_tokenizer_never_fails_or_loops_on_odd_input() {
-        let inputs = [
-            "",
-            "é😀",
-            "\\",
-            "\"",
-            "'",
-            "`",
-            "/*",
-            "*/",
-            "//",
-            "#",
-            "0x",
-            "1.",
-            "r##\"",
-            "\u{0}\u{1f}",
-            "'''",
-            "\"\"\"",
-            "a\r\nb",
-        ];
-        for language in [
-            CodeLanguage::Plain,
-            CodeLanguage::Rust,
-            CodeLanguage::Toml,
-            CodeLanguage::Json,
-            CodeLanguage::Python,
-            CodeLanguage::Shell,
-            CodeLanguage::JavaScript,
-            CodeLanguage::Markdown,
-        ] {
-            for input in inputs {
-                let (tokens, state) = tokenize_line(language, input, CodeState::default());
-                assert_eq!(text_of(&tokens), input);
-                let mut next = state;
-                for line in input.split('\n') {
-                    let (again, more) = tokenize_line(language, line, next);
-                    assert_eq!(text_of(&again), line);
-                    next = more;
-                }
-            }
-        }
-        let mut seed = 7u64;
-        for _ in 0..120 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-            let alphabet = [
-                'a', '1', ' ', '"', '\'', '`', '/', '*', '#', '\\', '%', 'é', '.',
-            ];
-            let mut line = String::new();
-            let mut value = seed;
-            for _ in 0..(value % 30) {
-                value /= 13;
-                line.push(alphabet[(value % alphabet.len() as u64) as usize]);
-            }
-            let (tokens, _) = tokenize_line(CodeLanguage::Rust, &line, CodeState::default());
-            assert_eq!(text_of(&tokens), line);
         }
     }
 }

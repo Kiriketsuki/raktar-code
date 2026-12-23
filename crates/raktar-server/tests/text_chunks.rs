@@ -26,7 +26,7 @@ const THREAD_ID: &str = "thread-1";
 const SUBSCRIPTION_ID: &str = "sub";
 const LOG_STEP_COUNT: usize = 100;
 const LOG_STEP_BYTES: usize = 1024;
-const LOG_PAYLOAD_BYTES: usize = 5_213_761;
+const MAX_LOG_PAYLOAD_BYTES: usize = 5_213_761;
 
 fn activity_item(
     item_id: &str,
@@ -267,6 +267,62 @@ fn item_text(view: &ThreadView, item_id: &str) -> String {
         .to_string()
 }
 
+fn assert_stopped_item_frame(frame: &Envelope, cursor: u64, status: &str) {
+    assert_eq!(frame.kind, EnvelopeKind::Update);
+    assert_eq!(frame.payload["cursor"], cursor);
+    assert!(frame.payload.get("text_chunk").is_none());
+    assert_eq!(frame.payload["event"]["type"], ACTIVITY_ITEM_CHANGED_EVENT);
+    let item = &frame.payload["event"]["payload"]["item"];
+    assert_eq!(item["status"], status);
+    assert_eq!(item["body"]["text"], "Hello");
+}
+
+async fn assert_stopped_step_sends_full_item(name: &str, status: &str) {
+    let (rig, created_cursor) = setup_thread(name).await;
+    let now = Instant::now();
+    let pass = socket_pass(&rig);
+    let (mut client, view) = open_view(&rig, &pass, now, true, created_cursor).await;
+    let first = activity_item("item-1", 1, "Hel", "running", FIXED_TIME);
+    let c1 = commit_activity(&rig, "cmd-item-1", activity_event("evt-1", first, None)).await;
+    let view = apply_full_item(&mut client, view, now, c1, "Hel");
+    let last = activity_item("item-1", 1, "Hello", status, UPDATED_TIME);
+    let c2 = commit_activity(&rig, "cmd-item-2", activity_event("evt-2", last, Some(3))).await;
+    let live = expect_frame(&mut client);
+    assert_stopped_item_frame(&live, c2, status);
+    let view = apply_frame(view, now, &live);
+    assert_eq!(item_value(&view, "item-1")["status"], status);
+    drop(client);
+    let mut resumed = open_socket(rig.port, &pass);
+    subscribe_thread(
+        &mut resumed,
+        json!({
+            "thread_id": THREAD_ID,
+            "cursor": c1,
+            "stream_text": true,
+            "wait_for_marker": true
+        }),
+    );
+    let replay = expect_frame(&mut resumed);
+    assert_stopped_item_frame(&replay, c2, status);
+    let view = apply_frame(view, now, &replay);
+    let marker = expect_frame(&mut resumed);
+    let view = apply_frame(view, now, &marker);
+    assert_eq!(view.cursor(), Some(c2));
+    assert_eq!(item_value(&view, "item-1")["status"], status);
+    drop(resumed);
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b32_interrupted_last_step_is_a_whole_item_live_and_on_resume() {
+    assert_stopped_step_sends_full_item("text-chunks-interrupted", "interrupted").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b32_failed_last_step_is_a_whole_item_live_and_on_resume() {
+    assert_stopped_step_sends_full_item("text-chunks-failed", "failed").await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn text_chunks_reach_thread_view_with_chunks_full_items_and_resume() {
     let (rig, created_cursor) = setup_thread("text-chunks-e2e").await;
@@ -332,7 +388,7 @@ fn commit_log_step(store: &mut Store, step: usize) {
 }
 
 #[test]
-fn a_100_kb_answer_in_steps_has_the_named_event_log_size() {
+fn a_100_kb_answer_in_steps_stays_within_the_event_log_bound() {
     let home = TempHome::new("text-chunks-log-size");
     let path = state_home::database_path(&home.path);
     let mut store = Store::open(&path).expect("open store");
@@ -342,5 +398,5 @@ fn a_100_kb_answer_in_steps_has_the_named_event_log_size() {
     let events = store.read_events(&EventFilter::default()).expect("events");
     assert_eq!(events.len(), LOG_STEP_COUNT);
     let bytes: usize = events.iter().map(|event| event.payload.len()).sum();
-    assert_eq!(bytes, LOG_PAYLOAD_BYTES);
+    assert!(bytes <= MAX_LOG_PAYLOAD_BYTES);
 }

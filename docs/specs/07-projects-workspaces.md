@@ -104,7 +104,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 
 ### Slice 1 clarification: Startup project and allowed workspace folders
 
-- B28. The server that the desktop app starts creates no startup project and no startup thread. Only a server that a person starts from the command line can create them for its start folder. In the baseline, an environment variable can change this for the desktop app. This slice leaves that variable out.
+- B28. The server that the desktop app starts creates no startup project and no startup thread. Only a server that a person starts from the command line can create them for its start folder. In the baseline, an environment variable can change this for the desktop app. This slice leaves that variable out. A start from the command line waits for `18-environments-and-access.md`, so Slice 1 has no startup project and no startup thread.
 - B29. The root of a file system, of a drive or of a network share is no allowed workspace folder. This holds also when it is the workspace root of a project. Such a project adds no allowed workspace folder at all. For the local desktop session, the server start folder is an exception. It counts under B15 also when it is such a root.
 
 ### Welcome gate
@@ -248,6 +248,7 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - E14. Startup evidence does not arrive within four seconds. The welcome gate shows a recovery notice with a Reload control. When the person selects it, the notice goes away and the gate is Pending again. The app opens its connection again and reads the local settings, the catalog and the startup report again. The four seconds start again too. How the app does this is a build choice. So is the form of this notice.
 - E15. The local ACP agent provider record is not ready. The gate shows its status and message and disables the primary start action. The start without an agent action stays available. B51 gives the control that opens the form of the agent.
 - E16. The environment is not connected when the app adds a folder. The app shows an error notice and adds no project.
+- E17. A create command carries a project id that an active or a deleted project already has. The server refuses the command and changes no project. `03-durable-state.md` B18 holds for a repeat of this command. This is baseline behaviour. The error has the tag `conflict`, as a build choice.
 
 ## Acceptance criteria
 
@@ -273,6 +274,7 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - A20. (B45, B46, B50, E2, E4, E16) Use a new state home, leave the welcome gate and open the add step. A test can use a stand-in for the folder dialog. With an environment whose platform is not Windows, choose a folder of E4 and then a Windows-style path. Check for each one an error notice with the reason and no new project. Check that the step stays open with its path. Let the server refuse a path in each case of E6 to E10. Check the same result. End the connection and choose a folder. Check the same result. Use a session without `state-operate` and choose a folder. Check the same result. In a test, open the add step while a project exists. Add the folder of this project. Check that the app sends no create command and opens the newest thread of this project. Do the same for a project with no thread, and for a project whose newest thread left the active list. Check that a draft opens in both cases. Check that the app shows no control for a second project and none that removes a project.
 - A21. (B26, B51, E15) Use a new state home with no executable for the local agent. Check that the agent row has the control. Select it. Check that the providers page shows the form of the local agent. Type the path of a local agent, press Enter and wait for the ready check. Close the settings screen. Check that the gate shows again. Check that the row shows a ready agent. Check that the row has no such control.
 - A22. (B52) Open the welcome gate in a window of 400 by 360 logical pixels. Scroll the column. Check that the start actions come last. Check that the primary start action is the last one. Drag the window at the top edge of the gate. Check that the window moves.
+- A23. (E17) Create a project with the id of an active project. Check that the command gets `conflict` and that no project changes. Send this command again with the same command id. Check that it gets the same refusal. Delete a project in the store of the test. Create one with its id. Check that this command gets `conflict` too.
 
 ## Open questions
 

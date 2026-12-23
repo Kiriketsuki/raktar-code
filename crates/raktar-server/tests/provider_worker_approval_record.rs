@@ -93,6 +93,7 @@ async fn b194_record_keeps_new_path_when_call_asks() {
     let text = record_for_raw_case(&rig, "record-new-path", Vec::new(), tool_call).await;
     assert!(text.contains("against_paths"));
     assert!(text.contains("readable_paths"));
+    assert!(text.contains("paths_unknown: false"));
     assert!(text.contains(&outside));
     stop_rig(rig).await;
 }
@@ -112,6 +113,7 @@ async fn b191_record_keeps_the_readable_path_when_paths_are_unknown() {
     assert!(text.contains("changed_paths: Unknown"));
     assert!(text.contains("against_paths: Unknown"));
     assert!(text.contains("readable_paths"));
+    assert!(text.contains("paths_unknown: true"));
     assert!(text.contains(&inside));
     stop_rig(rig).await;
 }

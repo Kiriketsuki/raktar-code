@@ -3,7 +3,9 @@ use crate::run_state::{RunBuilder, advance_queue, require_ids};
 use crate::run_types::*;
 use crate::text::trim_white_space;
 use crate::{CoreError, DecisionState};
-use raktar_messages::{AttemptRecord, RunRecord, ThreadRecord, ToValue};
+use raktar_messages::{
+    ActivityItemChanged, AttemptRecord, FailureItem, RunRecord, ThreadRecord, ToValue,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceReady {
@@ -40,6 +42,7 @@ pub struct TurnStartFailed {
     pub occurred_at: String,
     pub run_id: String,
     pub attempt_id: String,
+    pub error: FailureItem,
 }
 
 pub fn decide_workspace_ready(
@@ -193,6 +196,24 @@ pub fn decide_turn_start_failed(
         &input.event_id,
         &input.occurred_at,
     );
+    let item = crate::run_activity::failed_start_item(
+        &attempt_id,
+        &thread.thread_id,
+        &run_id,
+        state.next_item_ordinal(&run_id)?,
+        &input.occurred_at,
+        &input.error,
+    );
+    builder.emit(
+        crate::thread::ACTIVITY_ITEM_CHANGED_EVENT,
+        &thread.thread_id,
+        Some(&run_id),
+        ActivityItemChanged {
+            item,
+            continues_from: None,
+        }
+        .to_value(),
+    )?;
     let mut updated_run = run;
     updated_run.status = THREAD_STATUS_FAILED.to_string();
     updated_run.completed_at = Some(input.occurred_at.clone());

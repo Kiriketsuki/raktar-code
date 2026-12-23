@@ -16,8 +16,10 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use super::config::ProviderWorkerConfig;
 use super::data::{
     ApprovalRequestRecord, ApprovalStatus, ConversationStatus, ProviderConversationRecord,
-    ProviderEvent, ProviderSnapshot, ProviderWorkerRecord, TurnContext, WorkerStatus,
+    ProviderEvent, ProviderInput, ProviderSnapshot, ProviderWorkerRecord, TurnContext,
+    WorkerStatus,
 };
+use crate::command_task::CommandHandle;
 use crate::host_link::{HostLink, HostProcess};
 
 use self::state::{
@@ -50,7 +52,7 @@ const MSG_WORKER_CLOSED: &str = "the provider worker is closed";
 const MSG_RESOLVE_TIMEOUT: &str = "The agent executable check timed out.";
 const MSG_RESOLVE_FAILED: &str = "The agent executable check did not finish.";
 const MSG_EXECUTABLE_EMPTY: &str = "The agent executable is not set.";
-const MSG_FOLDER_MISSING: &str = "The workspace folder does not exist.";
+const MSG_FOLDER_MISSING: &str = "The workspace folder does not exist or is not a directory: ";
 const MSG_INTERRUPTED: &str = "The turn start was stopped.";
 
 pub(crate) type SharedState = Arc<std::sync::Mutex<ProviderSnapshot>>;
@@ -65,6 +67,7 @@ pub(super) struct WorkerInit {
     pub(super) links: HostLink,
     pub(super) state: SharedState,
     pub(super) events: broadcast::Sender<ProviderEvent>,
+    pub(super) commands: Option<CommandHandle>,
 }
 
 pub(super) enum WorkerCommand {
@@ -112,6 +115,7 @@ struct WorkerActor {
     pending: HashMap<String, PendingEntry>,
     active_turn: Option<TurnContext>,
     conversation_open_attempted: bool,
+    commands: Option<CommandHandle>,
 }
 
 enum StartPrepared {
@@ -213,6 +217,22 @@ impl WorkerActor {
             pending: HashMap::new(),
             active_turn: None,
             conversation_open_attempted: false,
+            commands: init.commands,
+        }
+    }
+
+    pub(super) async fn send_provider_input(&self, input: ProviderInput) {
+        let Some(commands) = &self.commands else {
+            return;
+        };
+        if let Err(error) = commands.submit_provider_input(input).await {
+            tracing::debug!(
+                component = crate::logging::COMPONENT,
+                event = "provider_input_dropped",
+                error_tag = error.tag(),
+                worker_id = self.worker_id.as_str(),
+                message = "provider input was not accepted"
+            );
         }
     }
 

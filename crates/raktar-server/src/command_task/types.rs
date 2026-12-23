@@ -1,5 +1,5 @@
 use raktar_core::binding_rules::{BindingRule, BindingRuleError};
-use raktar_core::{CoreError, Reply};
+use raktar_core::{CoreError, Reply, RunReply};
 use raktar_messages::{Event, MessageError};
 use raktar_store::{StoreError, TargetKind};
 
@@ -111,6 +111,18 @@ pub struct ThreadCreateReply {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunCommandOutcome {
+    Accepted { reply: RunReply, cursor: i64 },
+    Rejected { rejection: Rejection, cursor: i64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunCommandReply {
+    pub outcome: RunCommandOutcome,
+    pub repeat: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsSaveOutcome {
     Saved(raktar_messages::LocalAgentSettings),
     Rejected(Rejection),
@@ -190,6 +202,7 @@ pub enum CommandSystemError {
     Replay(CoreError),
     Clock(ClockError),
     FollowUp(FollowUpTaskError),
+    Command(CommandError),
 }
 
 impl CommandSystemError {
@@ -199,6 +212,7 @@ impl CommandSystemError {
             Self::Replay(_) => "state-replay-failed",
             Self::Clock(error) => error.tag(),
             Self::FollowUp(error) => error.tag(),
+            Self::Command(error) => error.tag(),
         }
     }
 
@@ -208,6 +222,7 @@ impl CommandSystemError {
             Self::Replay(_) => "stored events could not be replayed",
             Self::Clock(error) => error.message(),
             Self::FollowUp(error) => error.message(),
+            Self::Command(error) => error.message(),
         }
     }
 }

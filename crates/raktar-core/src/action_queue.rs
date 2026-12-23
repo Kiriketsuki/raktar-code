@@ -13,6 +13,7 @@ pub struct QueueKinds {
     pub steer: Vec<String>,
     pub start_run: Vec<String>,
     pub process_bound: Vec<String>,
+    pub start_override: Vec<String>,
 }
 
 impl QueueKinds {
@@ -36,6 +37,11 @@ impl QueueKinds {
         self
     }
 
+    pub fn with_start_override(mut self, kind: &str) -> Self {
+        self.start_override.push(kind.to_string());
+        self
+    }
+
     fn is_stop(&self, kind: &str) -> bool {
         contains_kind(&self.stop, kind)
     }
@@ -50,6 +56,10 @@ impl QueueKinds {
 
     fn is_process_bound(&self, kind: &str) -> bool {
         contains_kind(&self.process_bound, kind)
+    }
+
+    fn is_start_override(&self, kind: &str) -> bool {
+        contains_kind(&self.start_override, kind)
     }
 }
 
@@ -183,10 +193,12 @@ pub fn stop_exception(
 
 fn blocked_by_running(state: &ActionQueue, thread_id: &str, kind: &str) -> bool {
     let candidate_is_stop = state.kinds.is_stop(kind);
+    let candidate_overrides_start = state.kinds.is_start_override(kind);
     state.actions.iter().any(|action| {
         action.thread_id == thread_id
             && action.status == ActionStatus::Running
             && !(candidate_is_stop && state.kinds.is_steer(&action.kind))
+            && !(candidate_overrides_start && state.kinds.is_start_run(&action.kind))
     })
 }
 
@@ -397,6 +409,12 @@ pub fn startup_recovery(state: ActionQueue, now_ms: i64) -> ActionQueue {
             if matches!(action.status, ActionStatus::Pending | ActionStatus::Running)
                 && kinds.is_process_bound(&action.kind)
             {
+                action.status = ActionStatus::Cancelled;
+                action.owner = None;
+                action.updated_at_ms = now_ms;
+                action.completed_at_ms = Some(now_ms);
+                action.last_error = Some(PROCESS_ENDED_REASON.to_string());
+            } else if action.status == ActionStatus::Running && kinds.is_start_run(&action.kind) {
                 action.status = ActionStatus::Cancelled;
                 action.owner = None;
                 action.updated_at_ms = now_ms;

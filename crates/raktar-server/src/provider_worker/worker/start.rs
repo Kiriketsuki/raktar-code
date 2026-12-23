@@ -12,7 +12,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::super::config::ProviderWorkerConfig;
 use super::super::data::{
-    ConversationStatus, ProviderEvent, ProviderTurnStatus, TurnContext, TurnRecord, WorkerStatus,
+    ConversationStatus, ProviderEvent, ProviderInput, ProviderTurnStatus, TurnContext, TurnRecord,
+    WorkerStatus,
 };
 use super::state::{failure, lock_state, timestamp, upsert_turn};
 use super::{
@@ -66,8 +67,8 @@ impl WorkerActor {
         request: &TurnStartRequest,
         inbox: &mut mpsc::Receiver<WorkerCommand>,
     ) -> StartPrepared {
-        if !folder_exists(&request.folder) {
-            return StartPrepared::Failed(failure(TAG_INVALID_FOLDER, MSG_FOLDER_MISSING));
+        if let Err(message) = check_folder(&request.folder) {
+            return StartPrepared::Failed(failure(TAG_INVALID_FOLDER, &message));
         }
         let agent_call = wait_start_call(self.ensure_agent(&request.folder), inbox).await;
         if let Err(prepared) = self.finish_start_call(agent_call) {
@@ -79,7 +80,7 @@ impl WorkerActor {
             return prepared;
         }
         match self.driver_start_turn(request, inbox).await {
-            DriverStartOutcome::Started => self.accept_started_turn(request),
+            DriverStartOutcome::Started => self.accept_started_turn(request).await,
             DriverStartOutcome::Failed(failure_item) => {
                 if failure_item.tag == TAG_TRANSPORT_CLOSED
                     && let Some(runtime) = self.agent.take()
@@ -114,7 +115,7 @@ impl WorkerActor {
         }
     }
 
-    fn accept_started_turn(&mut self, request: &TurnStartRequest) -> StartPrepared {
+    async fn accept_started_turn(&mut self, request: &TurnStartRequest) -> StartPrepared {
         let Some(runtime) = self.agent.take() else {
             return StartPrepared::Failed(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
         };
@@ -142,6 +143,13 @@ impl WorkerActor {
         self.publish_conversation();
         self.publish_worker();
         self.active_turn = Some(turn.clone());
+        self.send_provider_input(ProviderInput::TurnStarted {
+            thread_id: request.thread_id.clone(),
+            run_id: request.run_id.clone(),
+            attempt_id: request.attempt_id.clone(),
+            provider_conversation_id: self.conversation_id.clone(),
+        })
+        .await;
         StartPrepared::Started(Box::new((runtime, turn)))
     }
 
@@ -393,9 +401,12 @@ fn start_command_outcome(command: Option<WorkerCommand>) -> StartCommandOutcome 
     }
 }
 
-fn folder_exists(folder: &str) -> bool {
+fn check_folder(folder: &str) -> Result<(), String> {
     let path = Path::new(folder);
-    !folder.trim().is_empty() && path.is_absolute() && path.is_dir()
+    if !folder.trim().is_empty() && path.is_absolute() && path.is_dir() {
+        return Ok(());
+    }
+    Err(format!("{MSG_FOLDER_MISSING}{folder}"))
 }
 
 async fn resolve_agent_program(

@@ -1,0 +1,215 @@
+use crate::run_state::{RunBuilder, require_ids};
+use crate::run_types::*;
+use crate::text::{trim_white_space, utf16_length};
+use crate::{CoreError, DecisionState};
+use raktar_messages::{
+    ActivityItemChanged, ActivityItemRecord, FailureItem, ToValue, Value, record_field,
+};
+
+/// One provider activity item change that the server sends to the core.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityItemUpdate {
+    pub command_id: String,
+    pub event_id: String,
+    pub occurred_at: String,
+    pub thread_id: String,
+    pub run_id: String,
+    pub item_id: String,
+    pub item_type: String,
+    pub status: String,
+    pub body: Value,
+    pub previous: Option<ActivityItemRecord>,
+}
+
+pub fn decide_activity_item_changed(
+    state: &DecisionState,
+    input: &ActivityItemUpdate,
+) -> Result<RunDecision, CoreError> {
+    require_ids(&[&input.command_id, &input.thread_id, &input.run_id])?;
+    validate_content(input)?;
+    let thread_id = trim_white_space(&input.thread_id).to_string();
+    let run_id = trim_white_space(&input.run_id).to_string();
+    let thread = state
+        .thread(&thread_id)
+        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
+    if thread.deleted_at.is_some() {
+        return Err(CoreError::Thread(crate::ThreadError::ThreadNotFound));
+    }
+    let run = state
+        .run(&run_id)
+        .ok_or(CoreError::Run(RunError::RunNotFound))?;
+    if run.thread_id != thread_id {
+        return Err(malformed());
+    }
+    let (ordinal, record_run_id) = match &input.previous {
+        Some(previous) => previous_place(previous, &thread_id, &run_id, &input.item_id)?,
+        None => (state.next_item_ordinal(&run_id)?, run_id.clone()),
+    };
+    let item = ActivityItemRecord {
+        item_id: input.item_id.clone(),
+        thread_id: thread_id.clone(),
+        run_id: Some(record_run_id),
+        ordinal,
+        item_type: input.item_type.clone(),
+        status: input.status.clone(),
+        body: input.body.clone(),
+        updated_at: input.occurred_at.clone(),
+    };
+    let continues = continues_from(input.previous.as_ref(), &item);
+    let payload = ActivityItemChanged {
+        item,
+        continues_from: continues,
+    };
+    let mut builder = RunBuilder::new(
+        state,
+        &input.command_id,
+        &input.event_id,
+        &input.occurred_at,
+    );
+    builder.emit(
+        ACTIVITY_ITEM_CHANGED_EVENT,
+        &thread_id,
+        Some(&run_id),
+        payload.to_value(),
+    )?;
+    builder.finish(RunReply::ActivityItemChanged {
+        item_id: input.item_id.clone(),
+    })
+}
+
+fn validate_content(input: &ActivityItemUpdate) -> Result<(), CoreError> {
+    let item_id = trim_white_space(&input.item_id);
+    if !crate::text::id_within_limit(item_id) {
+        return Err(malformed());
+    }
+    if trim_white_space(&input.item_type).is_empty() || trim_white_space(&input.status).is_empty() {
+        return Err(malformed());
+    }
+    Ok(())
+}
+
+fn previous_place(
+    previous: &ActivityItemRecord,
+    thread_id: &str,
+    run_id: &str,
+    item_id: &str,
+) -> Result<(u64, String), CoreError> {
+    if previous.thread_id != thread_id || previous.item_id != item_id {
+        return Err(malformed());
+    }
+    if previous
+        .run_id
+        .as_deref()
+        .is_some_and(|old_run| old_run != run_id)
+    {
+        return Err(malformed());
+    }
+    Ok((
+        previous.ordinal,
+        previous
+            .run_id
+            .clone()
+            .unwrap_or_else(|| run_id.to_string()),
+    ))
+}
+
+fn continues_from(previous: Option<&ActivityItemRecord>, next: &ActivityItemRecord) -> Option<u64> {
+    let old = previous?;
+    if old.thread_id != next.thread_id
+        || old.run_id != next.run_id
+        || old.ordinal != next.ordinal
+        || old.item_type != next.item_type
+    {
+        return None;
+    }
+    if old.status != ACTIVITY_ITEM_STATUS_RUNNING {
+        return None;
+    }
+    if old.item_type != ACTIVITY_ITEM_TYPE_MESSAGE && old.item_type != ACTIVITY_ITEM_TYPE_REASONING
+    {
+        return None;
+    }
+    let completed = next.status == ACTIVITY_ITEM_STATUS_COMPLETED;
+    if !completed && next.status != ACTIVITY_ITEM_STATUS_RUNNING {
+        return None;
+    }
+    let old_text = body_text(&old.body)?;
+    let new_text = body_text(&next.body)?;
+    if !text_continues(old_text, new_text, completed) {
+        return None;
+    }
+    if body_without_text(&old.body)? != body_without_text(&next.body)? {
+        return None;
+    }
+    u64::try_from(utf16_length(old_text)).ok()
+}
+
+fn text_continues(old: &str, new: &str, completed: bool) -> bool {
+    if !new.starts_with(old) {
+        return false;
+    }
+    completed || new.len() > old.len()
+}
+
+fn body_text(body: &Value) -> Option<&str> {
+    match record_field(body, "text") {
+        Ok(Value::Text(text)) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn body_without_text(body: &Value) -> Option<Value> {
+    let Value::Record(fields) = body else {
+        return None;
+    };
+    let mut found = false;
+    let mut replaced = Vec::with_capacity(fields.len());
+    for (name, value) in fields {
+        if name == "text" {
+            found = true;
+            replaced.push((name.clone(), Value::Text(String::new())));
+        } else {
+            replaced.push((name.clone(), value.clone()));
+        }
+    }
+    found.then_some(Value::Record(replaced))
+}
+
+pub(crate) fn failure_body(error: &FailureItem, created_at: &str) -> Value {
+    let mut fields = vec![
+        ("tag".to_string(), Value::Text(error.tag.clone())),
+        ("message".to_string(), Value::Text(error.message.clone())),
+        (
+            "created_at".to_string(),
+            Value::Text(created_at.to_string()),
+        ),
+    ];
+    if let Some(code) = &error.code {
+        fields.push(("code".to_string(), Value::Text(code.clone())));
+    }
+    Value::Record(fields)
+}
+
+pub(crate) fn failed_start_item(
+    attempt_id: &str,
+    thread_id: &str,
+    run_id: &str,
+    ordinal: u64,
+    occurred_at: &str,
+    error: &FailureItem,
+) -> ActivityItemRecord {
+    ActivityItemRecord {
+        item_id: format!("{attempt_id}-error"),
+        thread_id: thread_id.to_string(),
+        run_id: Some(run_id.to_string()),
+        ordinal,
+        item_type: ACTIVITY_ITEM_TYPE_ERROR.to_string(),
+        status: ACTIVITY_ITEM_STATUS_FAILED.to_string(),
+        body: failure_body(error, occurred_at),
+        updated_at: occurred_at.to_string(),
+    }
+}
+
+fn malformed() -> CoreError {
+    CoreError::Run(RunError::MalformedStartAction)
+}

@@ -47,10 +47,11 @@ pub(super) async fn commit_decision(
     {
         return Ok((state, Err(error)));
     }
-    let commit = match build_accepted_commit(request, &decision, time.unix_seconds) {
-        Ok(commit) => commit,
-        Err(error) => return Ok((state, Err(error))),
-    };
+    let commit =
+        match build_accepted_commit(request, &decision, time.unix_seconds, time.unix_millis) {
+            Ok(commit) => commit,
+            Err(error) => return Ok((state, Err(error))),
+        };
     let result = match context.store.commit(commit).await {
         Ok(result) => result,
         Err(error) => return Ok((state, Err(map_store_error(error)))),
@@ -142,7 +143,7 @@ fn finish_new_commit(
     Ok((next_state, Ok(reply)))
 }
 
-fn broadcast_live_events(
+pub(super) fn broadcast_live_events(
     context: &CommandContext,
     target_kind: raktar_store::TargetKind,
     outcome_sequence: i64,
@@ -201,7 +202,7 @@ pub(super) async fn commit_test_action_batch(
     Ok(result)
 }
 
-fn hand_off_queued_actions(context: &CommandContext, actions: &[ActionRecord]) {
+pub(super) fn hand_off_queued_actions(context: &CommandContext, actions: &[ActionRecord]) {
     if actions.is_empty() {
         return;
     }
@@ -255,6 +256,7 @@ fn build_accepted_commit(
     request: &CommandRequest,
     decision: &Decision,
     occurred_at: i64,
+    created_at_ms: i64,
 ) -> Result<CommitRequest, CommandError> {
     let mut events = Vec::with_capacity(decision.events.len());
     for event in &decision.events {
@@ -276,7 +278,10 @@ fn build_accepted_commit(
             .iter()
             .map(convert_read_model_change)
             .collect::<Result<Vec<_>, _>>()?,
-        queued_actions: Vec::new(),
+        queued_actions: super::action_records::records_from_requests(
+            &decision.queued_actions,
+            created_at_ms,
+        )?,
     })
 }
 
@@ -640,7 +645,7 @@ fn binding_rejection(error: &BindingRuleError) -> (&'static str, &'static str) {
     }
 }
 
-fn rejection_from_stored(tag: &str) -> Rejection {
+pub(super) fn rejection_from_stored(tag: &str) -> Rejection {
     if let Some(rejection) = super::project_create::rejection_from_tag(tag) {
         return rejection;
     }

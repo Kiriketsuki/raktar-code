@@ -12,13 +12,15 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use super::super::logging::COMPONENT;
+use super::super::provider_worker::ProviderInput;
 use super::super::timestamp::ServerTime;
 use super::ENVIRONMENT_STREAM_PREFIX;
 use super::commit::{commit_decision, rejection_for_core, submit_rejection};
+use super::run_commands::RunCommandRequest;
 use super::system::{CommandContext, CommandMessage};
 use super::types::{
     CommandError, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, FollowUpOutcome, FollowUpResult, Rejection,
+    CommandTaskError, FollowUpOutcome, FollowUpResult, Rejection, RunCommandReply,
 };
 use super::{FOLLOW_UP_FAILED_TAG, FOLLOW_UP_UNREADABLE_TAG};
 
@@ -134,8 +136,48 @@ async fn process_message(
         CommandMessage::RecordStartupReport { report, reply } => {
             handle_record_startup_report(state, context, report, reply).await
         }
+        CommandMessage::SubmitRun { request, reply } => {
+            handle_submit_run(state, context, request, reply).await
+        }
+        CommandMessage::ProviderInput { input, reply } => {
+            handle_provider_input(state, context, input, reply).await
+        }
         CommandMessage::DecisionState { reply } => Ok(handle_decision_state(state, reply)),
     }
+}
+
+async fn handle_submit_run(
+    state: DecisionState,
+    context: &CommandContext,
+    request: RunCommandRequest,
+    reply: oneshot::Sender<Result<RunCommandReply, CommandError>>,
+) -> Result<DecisionState, CommandTaskError> {
+    let (next, result) = super::run_commands::handle_run_command(state, context, request).await?;
+    if reply.send(result).is_err() {
+        tracing::debug!(
+            component = COMPONENT,
+            event = "run_command_reply_dropped",
+            message = "run command reply receiver dropped"
+        );
+    }
+    Ok(next)
+}
+
+async fn handle_provider_input(
+    state: DecisionState,
+    context: &CommandContext,
+    input: ProviderInput,
+    reply: oneshot::Sender<()>,
+) -> Result<DecisionState, CommandTaskError> {
+    let next = super::run_commands::handle_provider_input(state, context, input).await?;
+    if reply.send(()).is_err() {
+        tracing::debug!(
+            component = COMPONENT,
+            event = "provider_input_reply_dropped",
+            message = "provider input reply receiver dropped"
+        );
+    }
+    Ok(next)
 }
 
 async fn handle_local_agent_settings_save(

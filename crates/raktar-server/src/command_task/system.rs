@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use raktar_core::binding_rules::BindingRule;
 use raktar_core::{
-    DecisionState, LOCAL_PROVIDER_ID, RecordProviderCheck, Reply, StartupReportRecord,
-    THREAD_ID_NAMESPACE, reject_settings_file, trim_white_space,
+    DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID, RecordProviderCheck, Reply,
+    StartupReportRecord, THREAD_ID_NAMESPACE, reject_settings_file, trim_white_space,
 };
 use raktar_messages::{LocalAgentSettings, ProviderRecord};
 #[cfg(feature = "test-support")]
@@ -18,16 +18,23 @@ use tokio::task::JoinHandle;
 
 use super::super::logging::COMPONENT;
 use super::super::store_task::StoreHandle;
+use super::run_commands::{RunAction, RunCommandRequest};
+use super::startup_clear::clear_begun_starts;
 use super::task_loop::{rebuild_decision_state, run_command_task};
 use super::types::{
     CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, CreateThreadInput, FollowUpResult, LiveEvent, SettingsSaveOutcome,
-    ThreadCreateOutcome, ThreadCreateReply,
+    CommandTaskError, CreateThreadInput, FollowUpResult, LiveEvent, RunCommandReply,
+    SettingsSaveOutcome, ThreadCreateOutcome, ThreadCreateReply,
 };
 use super::{COMMAND_INBOX_CAPACITY, ENVIRONMENT_TARGET_KIND, LIVE_SUBSCRIBER_CAPACITY};
-use crate::follow_up_task::{FollowUpConfig, FollowUpHandle, FollowUpSystem, prepare_queue};
+use crate::follow_up_task::{
+    FollowUpConfig, FollowUpHandle, FollowUpSystem, ProviderSlot, combined_executor, prepare_queue,
+    with_turn_action_kinds,
+};
 use crate::provider_ready::{ReadyCheckConfig, ReadyCheckHandle, ReadyCheckSystem};
-use crate::provider_worker::{ProviderWorkerConfig, ProviderWorkerHandle, ProviderWorkerSystem};
+use crate::provider_worker::{
+    ProviderInput, ProviderWorkerConfig, ProviderWorkerHandle, ProviderWorkerSystem,
+};
 use crate::settings_file;
 use crate::thread_parts::ThreadProjection;
 use crate::timestamp::Clock;
@@ -79,6 +86,14 @@ pub(super) enum CommandMessage {
         actions: Vec<ActionRecord>,
         reply: oneshot::Sender<Result<CommitResult, CommandError>>,
     },
+    SubmitRun {
+        request: RunCommandRequest,
+        reply: oneshot::Sender<Result<RunCommandReply, CommandError>>,
+    },
+    ProviderInput {
+        input: ProviderInput,
+        reply: oneshot::Sender<()>,
+    },
 }
 
 pub(super) struct CommandContext {
@@ -95,6 +110,7 @@ pub struct CommandSystem {
     follow_up_handle: FollowUpHandle,
     ready_check: Option<ReadyCheckSystem>,
     provider_workers: Option<ProviderWorkerSystem>,
+    provider_slot: ProviderSlot,
     shutdown: Option<oneshot::Sender<()>>,
     command_join: Option<JoinHandle<Result<(), CommandTaskError>>>,
     store_join: Option<JoinHandle<()>>,
@@ -103,21 +119,54 @@ pub struct CommandSystem {
 
 impl CommandSystem {
     pub fn start(store: Store, environment_identity: String) -> Result<Self, CommandSystemError> {
-        Self::start_with_follow_up(store, environment_identity, FollowUpConfig::default())
+        Self::start_with_context(store, environment_identity, FollowUpConfig::default(), None)
+    }
+
+    pub fn start_with_provider(
+        store: Store,
+        environment_identity: String,
+        provider_config: ProviderWorkerConfig,
+    ) -> Result<Self, CommandSystemError> {
+        Self::start_with_context(
+            store,
+            environment_identity,
+            FollowUpConfig::default(),
+            Some(provider_config),
+        )
     }
 
     pub fn start_with_follow_up(
-        mut store: Store,
+        store: Store,
         environment_identity: String,
         follow_up_config: FollowUpConfig,
     ) -> Result<Self, CommandSystemError> {
+        Self::start_with_context(store, environment_identity, follow_up_config, None)
+    }
+
+    fn start_with_context(
+        mut store: Store,
+        environment_identity: String,
+        follow_up_config: FollowUpConfig,
+        provider_config: Option<ProviderWorkerConfig>,
+    ) -> Result<Self, CommandSystemError> {
+        let follow_up_config = FollowUpConfig {
+            kinds: with_turn_action_kinds(follow_up_config.kinds.clone()),
+            ..follow_up_config
+        };
         crate::sensitive_migration::migrate_sensitive_values(&mut store, &environment_identity)
             .map_err(CommandSystemError::Store)?;
         let state = rebuild_decision_state(&store)?;
         let (state, settings_file_rejected) =
             prepare_start_state(&store, state, &environment_identity)?;
         super::value_lifecycle::start_value_records(&mut store, settings_file_rejected)?;
-        let queue = prepare_follow_up(&mut store, &follow_up_config)?;
+        let prepared = prepare_follow_up(&mut store, &follow_up_config)?;
+        let (state, queue) = clear_begun_starts(
+            &mut store,
+            state,
+            prepared.queue,
+            prepared.begun_starts,
+            &follow_up_config,
+        )?;
         let (store_handle, store_join) = StoreHandle::spawn(store, settings_file_rejected);
         let (live, _) = broadcast::channel(LIVE_SUBSCRIBER_CAPACITY);
         let (inbox_tx, inbox_rx) = mpsc::channel(COMMAND_INBOX_CAPACITY);
@@ -132,7 +181,30 @@ impl CommandSystem {
             environment_target,
             store: store_handle.clone(),
         };
+        let provider_slot = ProviderSlot::default();
+        let mut provider_workers = None;
+        if let Some(provider_config) = provider_config {
+            let system = ProviderWorkerSystem::start_connected(
+                store_handle.clone(),
+                provider_config,
+                commands.clone(),
+            );
+            provider_slot.set(system.handle());
+            provider_workers = Some(system);
+        }
         let context_clock = follow_up_config.clock.clone();
+        let combined = combined_executor(
+            follow_up_config.executor.clone(),
+            provider_slot.clone(),
+            store_handle.clone(),
+            commands.clone(),
+        );
+        let follow_up_config = FollowUpConfig {
+            clock: follow_up_config.clock.clone(),
+            executor: combined,
+            kinds: follow_up_config.kinds.clone(),
+            owner_id: follow_up_config.owner_id.clone(),
+        };
         let follow_up = FollowUpSystem::spawn(
             queue,
             store_handle.clone(),
@@ -153,7 +225,8 @@ impl CommandSystem {
             store_handle,
             follow_up_handle,
             ready_check: None,
-            provider_workers: None,
+            provider_workers,
+            provider_slot,
             shutdown: Some(shutdown_tx),
             command_join: Some(command_join),
             store_join: Some(store_join),
@@ -188,8 +261,13 @@ impl CommandSystem {
         if let Some(system) = &self.provider_workers {
             return system.handle();
         }
-        let system = ProviderWorkerSystem::start(self.store_handle.clone(), config);
+        let system = ProviderWorkerSystem::start_connected(
+            self.store_handle.clone(),
+            config,
+            self.commands.clone(),
+        );
         let handle = system.handle();
+        self.provider_slot.set(handle.clone());
         self.provider_workers = Some(system);
         handle
     }
@@ -198,6 +276,7 @@ impl CommandSystem {
         if let Some(workers) = self.provider_workers.take() {
             workers.shutdown().await;
         }
+        self.provider_slot.clear();
         if let Some(ready_check) = self.ready_check.take() {
             ready_check.shutdown().await;
         }
@@ -273,7 +352,7 @@ fn prepare_start_state(
 fn prepare_follow_up(
     store: &mut Store,
     config: &FollowUpConfig,
-) -> Result<raktar_core::ActionQueue, CommandSystemError> {
+) -> Result<crate::follow_up_task::PreparedQueue, CommandSystemError> {
     let startup_time = config.clock.now().map_err(CommandSystemError::Clock)?;
     prepare_queue(store, &config.kinds, startup_time.unix_millis)
         .map_err(CommandSystemError::FollowUp)
@@ -479,6 +558,65 @@ impl CommandHandle {
             CommandPayload::RetireThread,
         );
         self.submit(request).await
+    }
+
+    pub async fn send_message(
+        &self,
+        command_id: &str,
+        thread_id: &str,
+        message_id: &str,
+        text: &str,
+        delivery: DeliveryChoice,
+    ) -> Result<RunCommandReply, CommandError> {
+        let request = RunCommandRequest {
+            command_id: command_id.to_string(),
+            command_name: raktar_wire::SEND_MESSAGE.to_string(),
+            thread_id: trim_white_space(thread_id).to_string(),
+            action: RunAction::SendMessage {
+                message_id: message_id.to_string(),
+                text: text.to_string(),
+                delivery,
+            },
+        };
+        self.submit_run(request).await
+    }
+
+    pub async fn stop_thread(
+        &self,
+        command_id: &str,
+        thread_id: &str,
+    ) -> Result<RunCommandReply, CommandError> {
+        let request = RunCommandRequest {
+            command_id: command_id.to_string(),
+            command_name: raktar_wire::STOP_THREAD.to_string(),
+            thread_id: trim_white_space(thread_id).to_string(),
+            action: RunAction::StopThread,
+        };
+        self.submit_run(request).await
+    }
+
+    async fn submit_run(
+        &self,
+        request: RunCommandRequest,
+    ) -> Result<RunCommandReply, CommandError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::SubmitRun { request, reply })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
+    }
+
+    pub(crate) async fn submit_provider_input(
+        &self,
+        input: ProviderInput,
+    ) -> Result<(), CommandError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::ProviderInput { input, reply })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)
     }
 
     fn thread_request(

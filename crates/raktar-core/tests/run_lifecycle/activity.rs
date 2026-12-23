@@ -1,18 +1,32 @@
 use super::*;
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_TYPE_MESSAGE,
-    ActivityItemUpdate, MESSAGE_MAKER_AGENT, MESSAGE_ROLE_ASSISTANT, utf16_length,
+    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED,
+    ACTIVITY_ITEM_TYPE_MESSAGE, ActivityItemUpdate, MESSAGE_MAKER_AGENT, MESSAGE_ROLE_ASSISTANT,
+    utf16_length,
 };
 use raktar_messages::{ActivityItemRecord, Value, record_field};
 
 const PROVIDER_ITEM_ID: &str = "turn-1:item-1";
 
+fn item_ordinal(run_ordinal: u64, item_number: u64) -> u64 {
+    run_ordinal * raktar_core::RUN_ORDINAL_STRIDE + item_number
+}
+
 fn message_body(text: &str, created_at: &str) -> Value {
     Value::Record(vec![
-        ("role".to_string(), Value::Text(MESSAGE_ROLE_ASSISTANT.to_string())),
-        ("maker".to_string(), Value::Text(MESSAGE_MAKER_AGENT.to_string())),
+        (
+            "role".to_string(),
+            Value::Text(MESSAGE_ROLE_ASSISTANT.to_string()),
+        ),
+        (
+            "maker".to_string(),
+            Value::Text(MESSAGE_MAKER_AGENT.to_string()),
+        ),
         ("text".to_string(), Value::Text(text.to_string())),
-        ("created_at".to_string(), Value::Text(created_at.to_string())),
+        (
+            "created_at".to_string(),
+            Value::Text(created_at.to_string()),
+        ),
     ])
 }
 
@@ -197,7 +211,10 @@ fn b140_continues_from_only_for_a_text_step() {
     assert_eq!(item_payload(&replaced).continues_from, None);
 
     let changed_maker = Value::Record(vec![
-        ("role".to_string(), Value::Text(MESSAGE_ROLE_ASSISTANT.to_string())),
+        (
+            "role".to_string(),
+            Value::Text(MESSAGE_ROLE_ASSISTANT.to_string()),
+        ),
         ("maker".to_string(), Value::Text("system".to_string())),
         ("text".to_string(), Value::Text("Hello".to_string())),
         ("created_at".to_string(), Value::Text(TIME_2.to_string())),

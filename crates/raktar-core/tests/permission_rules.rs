@@ -367,6 +367,13 @@ fn b199_a74_windows_git_trailing_dot_or_space_asks() {
 }
 
 #[test]
+// Spec 05 B199 and the differential run C.
+fn c_git_short_name_asks_under_accept_edits() {
+    assert_git_path_asks("git~1/config");
+    assert_git_path_asks("sub/GIT~1/config");
+}
+
+#[test]
 // Spec 05 B195, B196 and A72: Routine actions runs as Ask first for the local agent.
 fn owner_routine_actions_runs_as_ask_first() {
     let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);

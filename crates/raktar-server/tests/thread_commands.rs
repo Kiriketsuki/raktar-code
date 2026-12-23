@@ -1,16 +1,17 @@
 mod common;
 
-use common::WAIT_TIMEOUT;
 use common::thread_support::*;
+use common::{TempHome, WAIT_TIMEOUT};
 use raktar_core::{
     DEFAULT_THREAD_PAGE_SIZE, LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult,
     THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
     THREAD_STATUS_IDLE, THREAD_TITLE_MAX_CHARS, ThreadRecord, WORK_STYLE_NORMAL,
 };
 use raktar_messages::FromValue;
-use raktar_server::command_task::{CommandError, CommandOutcome, CreateThreadInput};
+use raktar_server::command_task::{CommandError, CommandOutcome, CommandSystem, CreateThreadInput};
 use raktar_server::thread_parts::{
-    PageToken, ThreadPartsError, thread_history_page, thread_projection,
+    HistoryPage, PageToken, ThreadPartsError, ThreadProjection, thread_history_page,
+    thread_projection,
 };
 
 const INVALID_REQUEST_TAG: &str = "invalid-request";
@@ -20,20 +21,7 @@ const THREAD_EXISTS_TAG: &str = "thread-exists";
 const UNKNOWN_PROVIDER_TAG: &str = "unknown-provider";
 const PROVIDER_DISABLED_TAG: &str = "provider-disabled";
 
-#[tokio::test]
-async fn a1_create_thread_returns_idle_projection_and_stored_record() {
-    let (home, mut system, handle, _) = setup_ready("thread-a1").await;
-    let reply = create_thread(
-        &handle,
-        "cmd-create",
-        Some("thread-1"),
-        "project-1",
-        "  First thread  ",
-    )
-    .await;
-    assert!(!reply.repeat);
-    let (thread_id, projection, cursor) = accepted_create(&reply);
-    assert_eq!(thread_id, "thread-1");
+fn assert_created_thread_fields(projection: &ThreadProjection, cursor: i64) {
     assert_eq!(projection.thread.thread_id, "thread-1");
     assert_eq!(projection.thread.project_id, "project-1");
     assert_eq!(projection.thread.title, "First thread");
@@ -59,11 +47,62 @@ async fn a1_create_thread_returns_idle_projection_and_stored_record() {
     assert!(projection.items.is_empty());
     assert!(!projection.has_older_items);
     assert_eq!(projection.older_page_token, None);
+}
+
+fn assert_retire_event(home: &TempHome, created_title: &str) -> ThreadRecord {
+    let events = stored_events(home);
+    let event = events.last().expect("retired event");
+    assert_eq!(event.event_type, THREAD_RETIRED_EVENT);
+    assert_eq!(event.stream, "thread:thread-1");
+    assert_eq!(event.stream_position, 2);
+    let record = ThreadRecord::from_value(event.payload.clone()).expect("retired payload");
+    assert!(record.retired);
+    assert_eq!(record.retired_at.as_deref(), Some(FIXED_TIME));
+    assert_eq!(record.created_at, FIXED_TIME);
+    assert_eq!(record.updated_at, FIXED_TIME);
+    assert_eq!(record.title, created_title);
+    record
+}
+
+async fn projection_of(system: &CommandSystem, thread_id: &str) -> Option<ThreadProjection> {
     let store = system.store_handle();
-    let stored = tokio::time::timeout(WAIT_TIMEOUT, thread_projection(&store, "thread-1"))
+    tokio::time::timeout(WAIT_TIMEOUT, thread_projection(&store, thread_id))
         .await
         .expect("projection timeout")
         .expect("projection result")
+}
+
+async fn history_page(
+    system: &CommandSystem,
+    thread_id: &str,
+    token: &PageToken,
+) -> Result<HistoryPage, ThreadPartsError> {
+    let store = system.store_handle();
+    tokio::time::timeout(
+        WAIT_TIMEOUT,
+        thread_history_page(&store, thread_id, token, DEFAULT_THREAD_PAGE_SIZE),
+    )
+    .await
+    .expect("history timeout")
+}
+
+#[tokio::test]
+async fn a1_create_thread_returns_idle_projection_and_stored_record() {
+    let (home, mut system, handle, _) = setup_ready("thread-a1").await;
+    let reply = create_thread(
+        &handle,
+        "cmd-create",
+        Some("thread-1"),
+        "project-1",
+        "  First thread  ",
+    )
+    .await;
+    assert!(!reply.repeat);
+    let (thread_id, projection, cursor) = accepted_create(&reply);
+    assert_eq!(thread_id, "thread-1");
+    assert_created_thread_fields(projection, cursor);
+    let stored = projection_of(&system, "thread-1")
+        .await
         .expect("known thread");
     assert_eq!(stored, *projection);
     let events = stored_events(&home);
@@ -209,7 +248,7 @@ async fn a1_e4_create_thread_rejects_blank_title() {
 }
 
 #[tokio::test]
-async fn a8_e14_retire_thread_sets_fields_repeat_keeps_time_and_stays_readable() {
+async fn a8_e14_retire_thread_sets_fields_and_stays_readable() {
     let (home, mut system, handle, _) = setup_ready("thread-a8").await;
     let created = create_thread(
         &handle,
@@ -220,30 +259,13 @@ async fn a8_e14_retire_thread_sets_fields_repeat_keeps_time_and_stays_readable()
     )
     .await;
     let (_, created_projection, created_cursor) = accepted_create(&created);
-    let retired =
-        tokio::time::timeout(WAIT_TIMEOUT, handle.retire_thread("cmd-retire", "thread-1"))
-            .await
-            .expect("retire timeout")
-            .expect("retire result");
+    let retired = retire_thread(&handle, "cmd-retire", "thread-1").await;
     let retired_cursor = accepted_cursor(&retired);
     assert!(retired_cursor > created_cursor);
     assert!(!retired.repeat);
-    let events = stored_events(&home);
-    let event = events.last().expect("retired event");
-    assert_eq!(event.event_type, THREAD_RETIRED_EVENT);
-    assert_eq!(event.stream, "thread:thread-1");
-    assert_eq!(event.stream_position, 2);
-    let record = ThreadRecord::from_value(event.payload.clone()).expect("retired payload");
-    assert!(record.retired);
-    assert_eq!(record.retired_at.as_deref(), Some(FIXED_TIME));
-    assert_eq!(record.created_at, FIXED_TIME);
-    assert_eq!(record.updated_at, FIXED_TIME);
-    assert_eq!(record.title, created_projection.thread.title);
-    let store = system.store_handle();
-    let projection = tokio::time::timeout(WAIT_TIMEOUT, thread_projection(&store, "thread-1"))
+    let record = assert_retire_event(&home, &created_projection.thread.title);
+    let projection = projection_of(&system, "thread-1")
         .await
-        .expect("projection timeout")
-        .expect("projection result")
         .expect("retired readable");
     assert_eq!(projection.thread, record);
     assert_eq!(
@@ -251,39 +273,40 @@ async fn a8_e14_retire_thread_sets_fields_repeat_keeps_time_and_stays_readable()
         u64::try_from(retired_cursor).expect("cursor positive")
     );
     let token = PageToken::from_ordinal(0);
-    let history = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        thread_history_page(&store, "thread-1", &token, DEFAULT_THREAD_PAGE_SIZE),
-    )
-    .await
-    .expect("history timeout")
-    .expect("history result");
+    let history = history_page(&system, "thread-1", &token)
+        .await
+        .expect("history result");
     assert!(history.items.is_empty());
     assert!(!history.has_older_items);
     assert_eq!(history.older_page_token, None);
+    drop(handle);
+    system.shutdown().await;
+}
 
-    let repeated =
-        tokio::time::timeout(WAIT_TIMEOUT, handle.retire_thread("cmd-retire", "thread-1"))
-            .await
-            .expect("repeat retire timeout")
-            .expect("repeat retire result");
+#[tokio::test]
+async fn a8_e14_repeat_retire_keeps_retired_time() {
+    let (home, mut system, handle, _) = setup_ready("thread-a8-repeat").await;
+    let created = create_thread(
+        &handle,
+        "cmd-create",
+        Some("thread-1"),
+        "project-1",
+        "First",
+    )
+    .await;
+    let (_, _, _) = accepted_create(&created);
+    let retired = retire_thread(&handle, "cmd-retire", "thread-1").await;
+    let retired_cursor = accepted_cursor(&retired);
+    let repeated = retire_thread(&handle, "cmd-retire", "thread-1").await;
     assert!(repeated.repeat);
     assert_eq!(repeated.outcome, retired.outcome);
     let event_count = stored_event_types(&home).len();
-    let again = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        handle.retire_thread("cmd-retire-again", "thread-1"),
-    )
-    .await
-    .expect("second retire timeout")
-    .expect("second retire result");
+    let again = retire_thread(&handle, "cmd-retire-again", "thread-1").await;
     assert!(!again.repeat);
     assert_eq!(accepted_cursor(&again), retired_cursor);
     assert_eq!(stored_event_types(&home).len(), event_count);
-    let projection = tokio::time::timeout(WAIT_TIMEOUT, thread_projection(&store, "thread-1"))
+    let projection = projection_of(&system, "thread-1")
         .await
-        .expect("projection timeout")
-        .expect("projection result")
         .expect("still readable");
     assert_eq!(projection.thread.retired_at.as_deref(), Some(FIXED_TIME));
     assert!(thread_rows(&home).iter().any(|(key, row)| {
@@ -294,8 +317,8 @@ async fn a8_e14_retire_thread_sets_fields_repeat_keeps_time_and_stays_readable()
 }
 
 #[tokio::test]
-async fn a10_e17_repeat_thread_commands_return_stored_result_without_duplicate_work() {
-    let (home, mut system, handle, _) = setup_ready("thread-a10").await;
+async fn a10_e17_repeat_create_and_rename_keep_stored_result() {
+    let (home, mut system, handle, _) = setup_ready("thread-a10-create").await;
     let created = create_thread(
         &handle,
         "cmd-create",
@@ -320,44 +343,37 @@ async fn a10_e17_repeat_thread_commands_return_stored_result_without_duplicate_w
     assert_eq!(repeated_cursor, original_cursor);
     assert_eq!(stored_event_types(&home).len(), event_count);
     assert_eq!(thread_rows(&home)[0].1.title, "First");
-
-    let renamed = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        handle.rename_thread("cmd-rename", "thread-1", "Renamed"),
-    )
-    .await
-    .expect("rename timeout")
-    .expect("rename result");
+    let renamed = rename_thread(&handle, "cmd-rename", "thread-1", "Renamed").await;
     let renamed_cursor = accepted_cursor(&renamed);
     let event_count = stored_event_types(&home).len();
-    let repeated_rename = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        handle.rename_thread("cmd-rename", "thread-1", "Other"),
-    )
-    .await
-    .expect("repeat rename timeout")
-    .expect("repeat rename result");
+    let repeated_rename = rename_thread(&handle, "cmd-rename", "thread-1", "Other").await;
     assert!(repeated_rename.repeat);
     assert_eq!(accepted_cursor(&repeated_rename), renamed_cursor);
     assert_eq!(stored_event_types(&home).len(), event_count);
     assert_eq!(thread_rows(&home)[0].1.title, "Renamed");
+    drop(handle);
+    system.shutdown().await;
+}
 
-    let deleted =
-        tokio::time::timeout(WAIT_TIMEOUT, handle.delete_thread("cmd-delete", "thread-1"))
-            .await
-            .expect("delete timeout")
-            .expect("delete result");
+#[tokio::test]
+async fn a10_e17_repeat_delete_and_conflict_keep_stored_result() {
+    let (home, mut system, handle, _) = setup_ready("thread-a10-delete").await;
+    let created = create_thread(
+        &handle,
+        "cmd-create",
+        Some("thread-1"),
+        "project-1",
+        "First",
+    )
+    .await;
+    let (_, _, _) = accepted_create(&created);
+    let deleted = delete_thread(&handle, "cmd-delete", "thread-1").await;
     let deleted_cursor = accepted_cursor(&deleted);
     let event_count = stored_event_types(&home).len();
-    let repeated_delete =
-        tokio::time::timeout(WAIT_TIMEOUT, handle.delete_thread("cmd-delete", "thread-1"))
-            .await
-            .expect("repeat delete timeout")
-            .expect("repeat delete result");
+    let repeated_delete = delete_thread(&handle, "cmd-delete", "thread-1").await;
     assert!(repeated_delete.repeat);
     assert_eq!(accepted_cursor(&repeated_delete), deleted_cursor);
     assert_eq!(stored_event_types(&home).len(), event_count);
-
     let other = create_thread(
         &handle,
         "cmd-create-2",
@@ -477,13 +493,7 @@ async fn b22_rename_thread_updates_title_during_active_and_retired_state() {
     )
     .await;
     let (_, created_projection, created_cursor) = accepted_create(&created);
-    let renamed = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        handle.rename_thread("cmd-rename", "thread-1", "  Renamed  "),
-    )
-    .await
-    .expect("rename timeout")
-    .expect("rename result");
+    let renamed = rename_thread(&handle, "cmd-rename", "thread-1", "  Renamed  ").await;
     let cursor = accepted_cursor(&renamed);
     assert!(cursor > created_cursor);
     let events = stored_events(&home);
@@ -494,19 +504,9 @@ async fn b22_rename_thread_updates_title_during_active_and_retired_state() {
     assert_eq!(record.title, "Renamed");
     assert_eq!(record.created_at, created_projection.thread.created_at);
     assert_eq!(record.updated_at, FIXED_TIME);
-    let retired =
-        tokio::time::timeout(WAIT_TIMEOUT, handle.retire_thread("cmd-retire", "thread-1"))
-            .await
-            .expect("retire timeout")
-            .expect("retire result");
+    let retired = retire_thread(&handle, "cmd-retire", "thread-1").await;
     assert!(matches!(retired.outcome, CommandOutcome::Accepted { .. }));
-    let retired_rename = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        handle.rename_thread("cmd-rename-2", "thread-1", "After retire"),
-    )
-    .await
-    .expect("retired rename timeout")
-    .expect("retired rename result");
+    let retired_rename = rename_thread(&handle, "cmd-rename-2", "thread-1", "After retire").await;
     assert!(matches!(
         retired_rename.outcome,
         CommandOutcome::Accepted { .. }
@@ -519,8 +519,8 @@ async fn b22_rename_thread_updates_title_during_active_and_retired_state() {
 }
 
 #[tokio::test]
-async fn b26_delete_thread_sets_deleted_time_and_hides_projection_and_history() {
-    let (home, mut system, handle, _) = setup_ready("thread-b26").await;
+async fn b26_delete_thread_sets_deleted_time_and_hides_projection() {
+    let (home, mut system, handle, _) = setup_ready("thread-b26-delete").await;
     let created = create_thread(
         &handle,
         "cmd-create",
@@ -530,11 +530,7 @@ async fn b26_delete_thread_sets_deleted_time_and_hides_projection_and_history() 
     )
     .await;
     let (_, created_projection, created_cursor) = accepted_create(&created);
-    let deleted =
-        tokio::time::timeout(WAIT_TIMEOUT, handle.delete_thread("cmd-delete", "thread-1"))
-            .await
-            .expect("delete timeout")
-            .expect("delete result");
+    let deleted = delete_thread(&handle, "cmd-delete", "thread-1").await;
     let cursor = accepted_cursor(&deleted);
     assert!(cursor > created_cursor);
     let events = stored_events(&home);
@@ -546,45 +542,35 @@ async fn b26_delete_thread_sets_deleted_time_and_hides_projection_and_history() 
     assert_eq!(record.deleted_at.as_deref(), Some(FIXED_TIME));
     assert_eq!(record.updated_at, FIXED_TIME);
     assert_eq!(record.title, created_projection.thread.title);
-    let store = system.store_handle();
-    let projection = tokio::time::timeout(WAIT_TIMEOUT, thread_projection(&store, "thread-1"))
-        .await
-        .expect("projection timeout")
-        .expect("projection result");
+    let projection = projection_of(&system, "thread-1").await;
     assert!(projection.is_none());
-    let unknown = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        thread_history_page(
-            &store,
-            "thread-1",
-            &PageToken::from_ordinal(0),
-            DEFAULT_THREAD_PAGE_SIZE,
-        ),
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn b26_deleted_thread_history_and_commands_fail() {
+    let (home, mut system, handle, _) = setup_ready("thread-b26-hidden").await;
+    let created = create_thread(
+        &handle,
+        "cmd-create",
+        Some("thread-1"),
+        "project-1",
+        "First",
     )
-    .await
-    .expect("history timeout");
+    .await;
+    let (_, _, _) = accepted_create(&created);
+    let deleted = delete_thread(&handle, "cmd-delete", "thread-1").await;
+    assert!(matches!(deleted.outcome, CommandOutcome::Accepted { .. }));
+    let token = PageToken::from_ordinal(0);
+    let unknown = history_page(&system, "thread-1", &token).await;
     assert!(matches!(unknown, Err(ThreadPartsError::UnknownThread)));
     let events_before = stored_event_types(&home);
-    let rename = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        handle.rename_thread("cmd-rename", "thread-1", "Renamed"),
-    )
-    .await
-    .expect("rename timeout")
-    .expect("rename result");
+    let rename = rename_thread(&handle, "cmd-rename", "thread-1", "Renamed").await;
     assert_eq!(rejected_reply(&rename).0, UNKNOWN_THREAD_TAG);
-    let retire = tokio::time::timeout(WAIT_TIMEOUT, handle.retire_thread("cmd-retire", "thread-1"))
-        .await
-        .expect("retire timeout")
-        .expect("retire result");
+    let retire = retire_thread(&handle, "cmd-retire", "thread-1").await;
     assert_eq!(rejected_reply(&retire).0, UNKNOWN_THREAD_TAG);
-    let delete_again = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        handle.delete_thread("cmd-delete-2", "thread-1"),
-    )
-    .await
-    .expect("delete timeout")
-    .expect("delete result");
+    let delete_again = delete_thread(&handle, "cmd-delete-2", "thread-1").await;
     assert_eq!(rejected_reply(&delete_again).0, UNKNOWN_THREAD_TAG);
     assert_eq!(stored_event_types(&home), events_before);
     assert_eq!(

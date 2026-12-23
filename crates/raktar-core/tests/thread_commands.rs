@@ -88,6 +88,13 @@ fn create_thread_command(
     })
 }
 
+fn create_thread_fields(command_id: &str, title: &str) -> CreateThread {
+    match create_thread_command(command_id, "evt", THREAD_ID, PROJECT_ID, title) {
+        Command::CreateThread(fields) => fields,
+        _ => unreachable!(),
+    }
+}
+
 fn rename_thread_command(command_id: &str, event_id: &str, title: &str) -> Command {
     Command::RenameThread(RenameThread {
         command_id: command_id.to_string(),
@@ -158,6 +165,37 @@ fn apply_decision(
         event_texts.push(to_text(event).expect("encode event"));
     }
     next
+}
+
+fn rebuild_base_state() -> (DecisionState, Vec<String>) {
+    let mut state = DecisionState::default();
+    let mut event_texts = Vec::new();
+    let project = Command::CreateProject(CreateProject {
+        command_id: "cmd-project".to_string(),
+        event_id: "evt-project".to_string(),
+        stream: format!("project:{PROJECT_ID}"),
+        occurred_at: TIME.to_string(),
+        project_id: PROJECT_ID.to_string(),
+        title: "Project".to_string(),
+        workspace_root: "/work/project".to_string(),
+    });
+    state = apply_decision(state, &project, &mut event_texts);
+    let provider_input = RecordProviderCheck {
+        command_id: "cmd-provider".to_string(),
+        event_id: "evt-provider".to_string(),
+        stream: "environment:env-1".to_string(),
+        occurred_at: TIME.to_string(),
+        provider_id: PROVIDER.to_string(),
+        checked_at: TIME.to_string(),
+        result: ProviderCheckResult::CheckSuccess {
+            agent_version: None,
+            models: None,
+        },
+    };
+    let provider = record_provider_check(&state, &provider_input).expect("provider check");
+    state = apply(state, &provider.event).expect("apply provider");
+    event_texts.push(to_text(&provider.event).expect("encode provider event"));
+    (state, event_texts)
 }
 
 #[test]
@@ -361,7 +399,7 @@ fn create_thread_rejects_bad_provider_id_model_and_modes() {
 }
 
 #[test]
-fn a29_create_thread_title_and_model_limits_use_shared_text_rules() {
+fn a29_create_thread_title_at_limit_passes() {
     let state = ready_state();
     let title_at_limit = "a".repeat(THREAD_TITLE_MAX_CHARS);
     assert!(
@@ -393,6 +431,11 @@ fn a29_create_thread_title_and_model_limits_use_shared_text_rules() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn a29_create_thread_title_over_limit_fails() {
+    let state = ready_state();
     let title_over = "a".repeat(THREAD_TITLE_MAX_CHARS + 1);
     let error = decide(
         &state,
@@ -425,24 +468,16 @@ fn a29_create_thread_title_and_model_limits_use_shared_text_rules() {
             limit: THREAD_TITLE_MAX_CHARS,
         })
     );
+}
+
+#[test]
+fn a29_create_thread_model_limits_use_shared_text_rules() {
+    let state = ready_state();
     let model_at_limit = "m".repeat(THREAD_MODEL_MAX_CHARS);
-    let mut fields =
-        match create_thread_command("cmd-model", "evt-model", THREAD_ID, PROJECT_ID, "T") {
-            Command::CreateThread(fields) => fields,
-            _ => unreachable!(),
-        };
+    let mut fields = create_thread_fields("cmd-model", "T");
     fields.model = format!("  {model_at_limit}  ");
     assert!(decide(&state, &Command::CreateThread(fields)).is_ok());
-    let mut fields = match create_thread_command(
-        "cmd-model-over",
-        "evt-model-over",
-        THREAD_ID,
-        PROJECT_ID,
-        "T",
-    ) {
-        Command::CreateThread(fields) => fields,
-        _ => unreachable!(),
-    };
+    let mut fields = create_thread_fields("cmd-model-over", "T");
     fields.model = "m".repeat(THREAD_MODEL_MAX_CHARS + 1);
     let error = decide(&state, &Command::CreateThread(fields)).expect_err("model over limit");
     assert_eq!(
@@ -604,33 +639,7 @@ fn rename_thread_requires_known_thread_and_nonblank_title() {
 
 #[test]
 fn rebuild_thread_events_equals_incremental_state() {
-    let mut incremental = DecisionState::default();
-    let mut event_texts = Vec::new();
-    let project = Command::CreateProject(CreateProject {
-        command_id: "cmd-project".to_string(),
-        event_id: "evt-project".to_string(),
-        stream: format!("project:{PROJECT_ID}"),
-        occurred_at: TIME.to_string(),
-        project_id: PROJECT_ID.to_string(),
-        title: "Project".to_string(),
-        workspace_root: "/work/project".to_string(),
-    });
-    incremental = apply_decision(incremental, &project, &mut event_texts);
-    let provider_input = RecordProviderCheck {
-        command_id: "cmd-provider".to_string(),
-        event_id: "evt-provider".to_string(),
-        stream: "environment:env-1".to_string(),
-        occurred_at: TIME.to_string(),
-        provider_id: PROVIDER.to_string(),
-        checked_at: TIME.to_string(),
-        result: ProviderCheckResult::CheckSuccess {
-            agent_version: None,
-            models: None,
-        },
-    };
-    let provider = record_provider_check(&incremental, &provider_input).expect("provider check");
-    incremental = apply(incremental, &provider.event).expect("apply provider");
-    event_texts.push(to_text(&provider.event).expect("encode provider event"));
+    let (mut incremental, mut event_texts) = rebuild_base_state();
     let command = create_thread_command("cmd-create-1", "evt-1", "thread-1", PROJECT_ID, "One");
     incremental = apply_decision(incremental, &command, &mut event_texts);
     let command = create_thread_command("cmd-create-2", "evt-2", "thread-2", PROJECT_ID, "Two");

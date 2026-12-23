@@ -125,6 +125,43 @@ pub async fn create_thread(
     .expect("create thread result")
 }
 
+pub async fn rename_thread(
+    handle: &CommandHandle,
+    command_id: &str,
+    thread_id: &str,
+    title: &str,
+) -> CommandReply {
+    tokio::time::timeout(
+        WAIT_TIMEOUT,
+        handle.rename_thread(command_id, thread_id, title),
+    )
+    .await
+    .expect("rename timeout")
+    .expect("rename result")
+}
+
+pub async fn delete_thread(
+    handle: &CommandHandle,
+    command_id: &str,
+    thread_id: &str,
+) -> CommandReply {
+    tokio::time::timeout(WAIT_TIMEOUT, handle.delete_thread(command_id, thread_id))
+        .await
+        .expect("delete timeout")
+        .expect("delete result")
+}
+
+pub async fn retire_thread(
+    handle: &CommandHandle,
+    command_id: &str,
+    thread_id: &str,
+) -> CommandReply {
+    tokio::time::timeout(WAIT_TIMEOUT, handle.retire_thread(command_id, thread_id))
+        .await
+        .expect("retire timeout")
+        .expect("retire result")
+}
+
 pub fn accepted_create(reply: &ThreadCreateReply) -> (&str, &ThreadProjection, i64) {
     match &reply.outcome {
         ThreadCreateOutcome::Accepted {

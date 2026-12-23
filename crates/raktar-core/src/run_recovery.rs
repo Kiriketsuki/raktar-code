@@ -23,6 +23,7 @@ pub struct StartupRecovery {
     /// Runs with a begun start action are cleared by the turn start recovery.
     pub begun_start_run_ids: Vec<String>,
     /// The user message of each starting run that goes back to the queue.
+    /// A starting run with no message ends cancelled with the restart notice.
     pub queued_messages: Vec<QueuedMessage>,
 }
 
@@ -87,12 +88,14 @@ fn requeue_starting(
     run: &RunRecord,
     input: &StartupRecovery,
 ) -> Result<(), CoreError> {
-    let message = input
+    let Some(message) = input
         .queued_messages
         .iter()
         .find(|message| message.message_id == run.user_message_id)
         .cloned()
-        .ok_or(CoreError::Run(RunError::MessageNotFound))?;
+    else {
+        return cancel_in_flight(builder, thread_id, run);
+    };
     let attempt_id = run
         .current_attempt
         .clone()

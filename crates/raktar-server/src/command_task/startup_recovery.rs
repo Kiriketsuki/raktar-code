@@ -1,12 +1,12 @@
 use std::collections::BTreeSet;
 
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, ActionQueue, CoreError, DecisionState, PROCESS_ENDED_REASON,
-    QueuedAction, RunDecision, RunError, START_TURN_ACTION_KIND, StartupRecovery,
-    THREAD_STATUS_STARTING, THREAD_STREAM_PREFIX, cancel_action, decide_startup_recovery,
-    decode_start_turn_ids, queued_message_from_item, read_activity_item_record,
+    ACTIVITY_ITEM_RECORD_KIND, ActionQueue, DecisionState, PROCESS_ENDED_REASON, QueuedAction,
+    RunDecision, START_TURN_ACTION_KIND, StartupRecovery, THREAD_STATUS_STARTING,
+    THREAD_STREAM_PREFIX, cancel_action, decide_startup_recovery, decode_start_turn_ids,
+    queued_message_from_item, read_activity_item_record,
 };
-use raktar_messages::{ActionStatus, Event, QueuedMessage};
+use raktar_messages::{ActionStatus, Event, QueuedMessage, RunRecord};
 use raktar_store::{CommandStatus, CommitRequest, Store, TargetKind};
 
 use super::action_records::records_from_requests;
@@ -27,7 +27,7 @@ pub(super) fn recover_at_startup(
 ) -> Result<(DecisionState, ActionQueue), CommandSystemError> {
     let time = config.clock.now().map_err(CommandSystemError::Clock)?;
     let begun = begun_run_ids(begun_starts);
-    let queued_messages = collect_queued_messages(store, &state, &begun)?;
+    let queued_messages = collect_queued_messages(store, &state, &begun);
     let input = StartupRecovery {
         command_id: uuid::Uuid::new_v4().to_string(),
         event_id: uuid::Uuid::new_v4().to_string(),
@@ -55,27 +55,61 @@ fn collect_queued_messages(
     store: &Store,
     state: &DecisionState,
     begun: &BTreeSet<String>,
-) -> Result<Vec<QueuedMessage>, CommandSystemError> {
+) -> Vec<QueuedMessage> {
     let mut messages = Vec::new();
     for thread in state.threads() {
         for run in state.thread_runs(&thread.thread_id) {
             if run.status != THREAD_STATUS_STARTING || begun.contains(&run.run_id) {
                 continue;
             }
-            let record_text = store
-                .read_model_row(ACTIVITY_ITEM_RECORD_KIND, &run.user_message_id)
-                .map_err(CommandSystemError::Store)?
-                .ok_or(CommandSystemError::Recovery(CoreError::Run(
-                    RunError::MessageNotFound,
-                )))?;
-            let item =
-                read_activity_item_record(&record_text).map_err(CommandSystemError::Recovery)?;
-            let message = queued_message_from_item(&item, &thread.thread_id, &run.run_id)
-                .map_err(CommandSystemError::Recovery)?;
-            messages.push(message);
+            match read_queued_message(store, &thread.thread_id, run) {
+                Ok(message) => messages.push(message),
+                Err(reason) => log_starting_run_without_message(&run.run_id, reason.as_str()),
+            }
         }
     }
-    Ok(messages)
+    messages
+}
+
+enum StartMessageFailure {
+    Missing,
+    Unreadable,
+    Store,
+}
+
+impl StartMessageFailure {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Missing => "message-row-missing",
+            Self::Unreadable => "message-row-unreadable",
+            Self::Store => "store-read-failed",
+        }
+    }
+}
+
+fn read_queued_message(
+    store: &Store,
+    thread_id: &str,
+    run: &RunRecord,
+) -> Result<QueuedMessage, StartMessageFailure> {
+    let record_text = store
+        .read_model_row(ACTIVITY_ITEM_RECORD_KIND, &run.user_message_id)
+        .map_err(|_| StartMessageFailure::Store)?
+        .ok_or(StartMessageFailure::Missing)?;
+    let item =
+        read_activity_item_record(&record_text).map_err(|_| StartMessageFailure::Unreadable)?;
+    queued_message_from_item(&item, thread_id, &run.run_id)
+        .map_err(|_| StartMessageFailure::Unreadable)
+}
+
+fn log_starting_run_without_message(run_id: &str, reason: &'static str) {
+    tracing::warn!(
+        component = crate::logging::COMPONENT,
+        event = "startup_start_run_without_message",
+        run_id = run_id,
+        reason = reason,
+        message = "a starting run has no readable user message and ends cancelled"
+    );
 }
 
 fn commit_recovery(

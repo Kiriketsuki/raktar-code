@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(feature = "test-support")]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use raktar_store::{
@@ -42,6 +44,8 @@ pub struct StoreHandle {
     settings_file_rejected: Arc<AtomicBool>,
     schema_version: i64,
     state_home: PathBuf,
+    #[cfg(feature = "test-support")]
+    thread_rows_read: Arc<AtomicUsize>,
 }
 
 enum StoreRequest {
@@ -123,6 +127,8 @@ impl StoreHandle {
                 settings_file_rejected: Arc::new(AtomicBool::new(settings_file_rejected)),
                 schema_version,
                 state_home,
+                #[cfg(feature = "test-support")]
+                thread_rows_read: Arc::new(AtomicUsize::new(0)),
             },
             join,
         )
@@ -142,6 +148,16 @@ impl StoreHandle {
 
     pub fn state_home(&self) -> &Path {
         &self.state_home
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn thread_row_read_count(&self) -> usize {
+        self.thread_rows_read.load(Ordering::Relaxed)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn reset_thread_row_read_count(&self) {
+        self.thread_rows_read.store(0, Ordering::Relaxed);
     }
 
     pub async fn commit(&self, request: CommitRequest) -> Result<CommitResult, StoreTaskError> {
@@ -375,7 +391,14 @@ impl StoreHandle {
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
         match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
+            Ok(result) => {
+                #[cfg(feature = "test-support")]
+                if let Ok(snapshot) = &result {
+                    self.thread_rows_read
+                        .fetch_add(snapshot.rows.len(), Ordering::Relaxed);
+                }
+                result.map_err(StoreTaskError::Store)
+            }
             Err(_) => Err(StoreTaskError::Unavailable),
         }
     }

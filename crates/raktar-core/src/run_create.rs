@@ -116,7 +116,7 @@ fn validate_first_message(
 }
 
 fn emit_first_message_created(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     ids: &FirstMessageIds,
     thread_record: &ThreadRecord,
     message: &ActivityItemRecord,
@@ -154,7 +154,7 @@ fn emit_first_message_created(
 }
 
 fn finish_first_message_reply(
-    builder: RunBuilder,
+    builder: RunBuilder<'_>,
     ids: FirstMessageIds,
 ) -> Result<RunDecision, CoreError> {
     let thread = builder

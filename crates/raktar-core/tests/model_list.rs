@@ -256,6 +256,7 @@ fn a10_b29_b39_e7_no_matching_current_keeps_earlier_flag_and_client_choice() {
         message: None,
         checked_at: TIME_1.to_string(),
         models: vec![entry("x", "Ex", true), entry("y", "Why", false)],
+        permission_modes: Vec::new(),
     };
     let no_current = list(vec![model("x", "Ex"), model("y", "Why")], None);
     let built = build_model_list(Some(&no_current), Some(&earlier));
@@ -302,6 +303,7 @@ fn a10_b29_b25_dropped_current_id_counts_as_no_match() {
         message: None,
         checked_at: TIME_1.to_string(),
         models: vec![entry("x", "Ex", false), entry("y", "Why", true)],
+        permission_modes: Vec::new(),
     };
     let dropped = list(vec![model("x", "Ex"), model("y", "Why")], Some("x\t"));
     let built = build_model_list(Some(&dropped), Some(&earlier));
@@ -326,6 +328,7 @@ fn a10_b29_b39_e7_earlier_default_past_limit_has_no_flag() {
         message: None,
         checked_at: TIME_1.to_string(),
         models: vec![entry(&past, "Past", true)],
+        permission_modes: Vec::new(),
     };
     let current_list = list(models, None);
     let built = build_model_list(Some(&current_list), Some(&earlier));

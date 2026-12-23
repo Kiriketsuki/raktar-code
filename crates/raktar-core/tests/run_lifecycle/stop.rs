@@ -4,6 +4,7 @@ use raktar_core::{
     STOP_ACTION_KIND, THREAD_STATUS_INTERRUPTED, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING,
     THREAD_STATUS_STARTING,
 };
+use raktar_messages::FromValue;
 
 #[test]
 fn a7_b23_b24_b25_e8_stop_running_turn_requests_stop_cancels_requests_and_holds_queue() {
@@ -97,12 +98,23 @@ fn a7_b18_e8_turn_end_after_stop_keeps_held_queue_then_later_send_releases_it() 
         raktar_core::START_TURN_ACTION_KIND
     );
     let next = apply_run(state, &decision);
+    let item_ids: Vec<String> = decision
+        .events
+        .iter()
+        .filter(|event| event.event_type == raktar_core::ACTIVITY_ITEM_CHANGED_EVENT)
+        .map(|event| {
+            raktar_messages::ActivityItemChanged::from_value(event.payload.clone())
+                .expect("item payload")
+                .item
+                .item_id
+        })
+        .collect();
+    assert_eq!(item_ids, vec!["message-run-3".to_string()]);
     assert_eq!(
         next.run("run-3").expect("run 3").status,
         THREAD_STATUS_STARTING
     );
     assert!(next.run("run-3").expect("run 3").queued_message.is_none());
-    assert!(next.activity_item("message-run-3").is_some());
     assert_eq!(
         next.run("run-2").expect("run 2").status,
         THREAD_STATUS_QUEUED
@@ -117,7 +129,7 @@ fn a7_b18_e8_turn_end_after_stop_keeps_held_queue_then_later_send_releases_it() 
             .message_id,
         "message-run-2"
     );
-    assert!(next.activity_item("message-run-2").is_none());
+    assert_eq!(next.highest_item_number("run-2"), None);
 }
 
 #[test]

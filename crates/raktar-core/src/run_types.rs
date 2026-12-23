@@ -104,6 +104,7 @@ pub enum RunError {
     MessageIdExists,
     BlankEditText,
     OrdinalOverflow,
+    MalformedStartAction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -540,3 +540,29 @@ async fn b190_b191_deeper_list_null_blank_and_guard_only_input_paths() {
     }
     stop_rig(rig).await;
 }
+
+#[cfg(windows)]
+fn without_drive(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    assert!(text.len() > 2 && text.as_bytes()[1] == b':', "drive prefix");
+    text[2..].to_owned()
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B191 and A68.
+async fn b191_paths_without_a_drive_use_the_workspace_drive() {
+    let rig = start_rig("worker-370-no-drive", fast_config()).await;
+    let inside_file = rig.workspace.join("file.txt");
+    fs::write(&inside_file, "inside").expect("write inside file");
+    let outside_file = rig.home.path.join("outside.txt");
+    fs::write(&outside_file, "outside").expect("write outside file");
+    let cases = vec![
+        accept_case(vec![without_drive(&inside_file)], ToolKind::Edit, false),
+        accept_case(vec![without_drive(&outside_file)], ToolKind::Edit, true),
+    ];
+    for (index, case) in cases.into_iter().enumerate() {
+        run_case(&rig, index, case).await;
+    }
+    stop_rig(rig).await;
+}

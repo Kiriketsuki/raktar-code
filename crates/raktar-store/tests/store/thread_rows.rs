@@ -1,10 +1,16 @@
-use raktar_store::{CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store, TargetKind};
+use raktar_store::{
+    CommandStatus, CommitRequest, EventFilter, NewEvent, ReadModelChange, Store, StreamPosition,
+    TargetKind, ThreadPlace,
+};
 
 use crate::common::TempFolder;
 
 const KIND: &str = "activity_item";
 const THREAD_ONE: &str = "thread-1";
 const THREAD_TWO: &str = "thread-2";
+const RUN_ORDINAL_STRIDE: i64 = 1 << 32;
+const FIRST_RUN: i64 = RUN_ORDINAL_STRIDE;
+const SECOND_RUN: i64 = 2 * RUN_ORDINAL_STRIDE;
 
 fn put(
     kind: &str,
@@ -130,5 +136,130 @@ fn ordered_thread_read_query_uses_the_thread_place_index() {
     assert!(
         details.iter().all(|detail| !detail.contains("TEMP B-TREE")),
         "plan must not sort in a temp b-tree: {details:?}"
+    );
+}
+
+#[test]
+fn max_places_groups_by_thread_and_run_ordinal() {
+    let folder = TempFolder::new("thread-run-places");
+    let mut store = Store::open(folder.db_path()).expect("open");
+    seed_commit(
+        &mut store,
+        "cmd-places",
+        vec![
+            put(KIND, "one-1", "r1", Some(THREAD_ONE), Some(FIRST_RUN + 1)),
+            put(KIND, "one-2", "r2", Some(THREAD_ONE), Some(FIRST_RUN + 4)),
+            put(KIND, "one-3", "r3", Some(THREAD_ONE), Some(FIRST_RUN + 2)),
+            put(KIND, "two-1", "r4", Some(THREAD_ONE), Some(SECOND_RUN + 7)),
+            put(KIND, "two-2", "r5", Some(THREAD_ONE), Some(SECOND_RUN + 3)),
+            put(KIND, "other-1", "r6", Some(THREAD_TWO), Some(FIRST_RUN + 5)),
+            put(
+                "message",
+                "message-1",
+                "m1",
+                Some(THREAD_ONE),
+                Some(SECOND_RUN + 9),
+            ),
+            put(KIND, "legacy", "old", None, None),
+        ],
+    );
+    let places = store
+        .read_max_places_by_thread(KIND, RUN_ORDINAL_STRIDE)
+        .expect("max places");
+    assert_eq!(
+        places,
+        vec![
+            ThreadPlace {
+                thread_id: THREAD_ONE.to_string(),
+                place: u64::try_from(FIRST_RUN + 4).expect("first place"),
+            },
+            ThreadPlace {
+                thread_id: THREAD_ONE.to_string(),
+                place: u64::try_from(SECOND_RUN + 7).expect("second place"),
+            },
+            ThreadPlace {
+                thread_id: THREAD_TWO.to_string(),
+                place: u64::try_from(FIRST_RUN + 5).expect("other place"),
+            },
+        ]
+    );
+}
+
+#[test]
+fn read_events_excluding_type_leaves_out_activity_item_events() {
+    let folder = TempFolder::new("exclude-item-events");
+    let mut store = Store::open(folder.db_path()).expect("open");
+    let events = vec![
+        NewEvent {
+            event_id: "e-item-1".to_string(),
+            stream: format!("thread:{THREAD_ONE}"),
+            stream_position: 1,
+            event_type: "activity_item.changed".to_string(),
+            occurred_at: 1,
+            run_id: None,
+            turn_step_id: None,
+            payload: "item-1".to_string(),
+            schema_version: 1,
+        },
+        NewEvent {
+            event_id: "e-thread".to_string(),
+            stream: format!("thread:{THREAD_ONE}"),
+            stream_position: 2,
+            event_type: "thread.created".to_string(),
+            occurred_at: 1,
+            run_id: None,
+            turn_step_id: None,
+            payload: "thread".to_string(),
+            schema_version: 1,
+        },
+        NewEvent {
+            event_id: "e-item-2".to_string(),
+            stream: format!("thread:{THREAD_ONE}"),
+            stream_position: 3,
+            event_type: "activity_item.changed".to_string(),
+            occurred_at: 1,
+            run_id: None,
+            turn_step_id: None,
+            payload: "item-2".to_string(),
+            schema_version: 1,
+        },
+    ];
+    store
+        .commit(CommitRequest {
+            command_id: "cmd-events".to_string(),
+            target_kind: TargetKind::Thread,
+            target: THREAD_ONE.to_string(),
+            target_stream: format!("thread:{THREAD_ONE}"),
+            command_name: "seed".to_string(),
+            accepted_at: 1,
+            status: CommandStatus::Accepted,
+            error: None,
+            reply_text: None,
+            events,
+            read_model_changes: Vec::new(),
+            queued_actions: Vec::new(),
+        })
+        .expect("commit events");
+    let all = store
+        .read_events(&EventFilter::default())
+        .expect("all events");
+    assert_eq!(all.len(), 3);
+    let filtered = store
+        .read_events_excluding_type(&EventFilter::default(), "activity_item.changed")
+        .expect("filtered events");
+    let ids: Vec<&str> = filtered
+        .iter()
+        .map(|event| event.event_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["e-thread"]);
+    let excluded_positions = store
+        .read_max_stream_positions("activity_item.changed")
+        .expect("excluded positions");
+    assert_eq!(
+        excluded_positions,
+        vec![StreamPosition {
+            stream: format!("thread:{THREAD_ONE}"),
+            stream_position: 3,
+        }]
     );
 }

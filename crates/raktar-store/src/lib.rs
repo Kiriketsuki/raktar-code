@@ -34,7 +34,7 @@ pub use types::{
     CommandRecord, CommandStatus, CommitRequest, CommitResult, EventFilter, NewEvent,
     ReadModelChange, ReadModelRow, ReadModelRowSnapshot, ReadModelRowsSnapshot,
     ReadModelThreadRowsSnapshot, ReadModelThreadSnapshot, StoreOptions, StoredEdit, StoredEvent,
-    TargetKind,
+    StreamPosition, TargetKind, ThreadPlace,
 };
 
 /// One open connection to the state database.

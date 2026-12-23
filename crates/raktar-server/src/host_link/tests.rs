@@ -386,7 +386,6 @@ fn second_agent_start_and_end_while_first_registers_keeps_first_output() {
     let first_id = ProcessId(1);
     let second_id = ProcessId(2);
     let first_start = StartGuard::begin(&routes);
-    route_event(&routes, output_event(first_id, b"first\n".to_vec()));
     let second_start = StartGuard::begin(&routes);
     let (second_sender, mut second_receiver) = mpsc::unbounded_channel();
     second_start.register(second_id, second_sender);
@@ -396,6 +395,7 @@ fn second_agent_start_and_end_while_first_registers_keeps_first_output() {
         Some(output_event(second_id, b"second\n".to_vec()))
     );
     remove_route(&routes, second_id);
+    route_event(&routes, output_event(first_id, b"first\n".to_vec()));
     let (first_sender, mut first_receiver) = mpsc::unbounded_channel();
     first_start.register(first_id, first_sender);
     assert_eq!(

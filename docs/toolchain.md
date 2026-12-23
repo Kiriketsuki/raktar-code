@@ -143,7 +143,8 @@ Start it from the Actions tab, or run `gh workflow run app-window-run.yml --ref 
 It runs by manual dispatch only.
 It has read-only contents permissions and no secret.
 The job has a 30 minute limit.
-Each action is pinned to a full commit SHA and the checkout keeps no git credentials.
+The workflow pins each action to a full commit SHA.
+The checkout keeps no git credentials.
 
 The workflow builds `raktar-app` and `raktar-server` in the dev profile with the same cache action as the `Rust` workflow.
 It sets `LOCALAPPDATA` to a new folder below the runner temp folder for the app process only.
@@ -152,6 +153,7 @@ It waits up to 60 seconds for a window with the process `MainWindowHandle` and t
 Then it waits 5 seconds for the connection view.
 It takes a picture of the whole screen and a picture of the window alone.
 It reports the server process id and path before the close.
+
 It closes the window with `CloseMainWindow` and waits up to 15 seconds for the app and the server to end.
 A process that is still there is a failure and the script kills it.
 It checks the app exit code 0 and the content of the placement file.
@@ -159,7 +161,9 @@ It starts the app a second time with the same state home.
 It checks that the window size matches the placement file and closes the window again.
 The summary of the run lists each measured fact.
 The artifact holds the two pictures, the logs, the placement file and the two programs.
-The artifact is kept for 7 days and uploads after a failed check.
+
+The workflow keeps the artifact for 7 days.
+The upload also runs after a failed check.
 The script scans the logs for a 64 character hex value, because the startup secret has that form.
 
 When the runner cannot draw a GPUI window, the run fails and the summary holds the error text and the app output.

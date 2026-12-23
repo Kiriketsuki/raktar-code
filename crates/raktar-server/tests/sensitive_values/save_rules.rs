@@ -194,6 +194,7 @@ async fn a54_b192_b193_b194_save_rules_delete_and_replace_value_records() {
     );
     let base = LocalAgentSettings {
         enabled: true,
+        display_name: None,
         executable: "agent".to_string(),
         arguments: Vec::new(),
         environment: vec![LocalAgentEnvironmentVariable {

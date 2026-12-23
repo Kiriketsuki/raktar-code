@@ -12,12 +12,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use raktar_client::{
-    ConnectionClient, ConnectionConfig, ConnectionState, ConnectionUpdate, KeepAliveTiming,
+    ConnectionClient, ConnectionConfig, ConnectionState, ConnectionUpdate, EnvironmentStreamEvent,
+    KeepAliveTiming, ProviderRecord, ProviderStatus,
 };
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_wire::{
-    ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, StartupToken, decode_http, decode_socket,
-    encode_http, encode_socket,
+    ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, EnvironmentPart, StartupToken, decode_http,
+    decode_socket, encode_http, encode_socket,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -199,6 +200,81 @@ pub fn start_client_with_identity(
     (client, updates)
 }
 
+pub fn start_client_with_startup_token(
+    base: String,
+    startup_token: StartupToken,
+) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
+    let config = ConnectionConfig {
+        base_url: base.clone(),
+        startup_token_source: Box::new(move || Ok(startup_token.clone())),
+        keep_alive: KeepAliveTiming::default(),
+        expected_environment_identity: None,
+    };
+    let (client, updates) = ConnectionClient::start(config).expect("start client");
+    client.set_server_ready_at(&base).expect("set server ready");
+    (client, updates)
+}
+
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime")
+        .block_on(future)
+}
+
+pub fn start_real_client(label: &str) -> (RunningServer, ConnectionClient) {
+    let (server, base, startup_token) = start_server(label);
+    let (client, updates) = start_client_with_startup_token(base, startup_token);
+    wait_connected(&updates);
+    (server, client)
+}
+
+pub fn wait_provider_status(client: &ConnectionClient, expected: ProviderStatus) {
+    let mut subscription = client
+        .subscribe_environment()
+        .expect("subscribe environment");
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for provider status"
+        );
+        let event = block_on(async {
+            tokio::time::timeout(remaining, subscription.next())
+                .await
+                .expect("environment event wait")
+                .expect("environment event")
+        });
+        let records = match event {
+            EnvironmentStreamEvent::Snapshot(snapshot) => {
+                serde_json::from_value::<Vec<ProviderRecord>>(snapshot.provider_records.clone())
+                    .unwrap_or_default()
+            }
+            EnvironmentStreamEvent::Update(update)
+                if update.part == EnvironmentPart::ProviderRecords =>
+            {
+                serde_json::from_value::<Vec<ProviderRecord>>(update.value).unwrap_or_default()
+            }
+            EnvironmentStreamEvent::Error(payload) => {
+                panic!("environment stream error: {}", payload.message);
+            }
+            EnvironmentStreamEvent::Closed => panic!("environment stream closed"),
+            EnvironmentStreamEvent::Failed(error) => {
+                panic!("environment stream failed: {error}");
+            }
+            _ => continue,
+        };
+        if records
+            .iter()
+            .any(|record| record.provider_id == "local-acp" && record.status == expected)
+        {
+            return;
+        }
+    }
+}
+
 pub fn accept_environment_handshake(ws: &mut TestWebSocket) -> String {
     accept_environment_handshake_for(ws, CARD_IDENTITY)
 }
@@ -263,9 +339,36 @@ pub fn server_binary() -> PathBuf {
     );
 }
 
+pub fn fake_agent_path() -> PathBuf {
+    if let Some(override_path) = std::env::var_os("RAKTAR_FAKE_AGENT_BIN") {
+        let path = PathBuf::from(override_path);
+        if path.is_file() {
+            return path;
+        }
+    }
+    let name = format!("raktar-fake-agent{}", std::env::consts::EXE_SUFFIX);
+    let current = std::env::current_exe().expect("current exe");
+    for ancestor in current.ancestors().take(8) {
+        let candidate = ancestor.join(&name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    panic!(
+        "could not find {name} above {}. Run `cargo build -p raktar-fake-agent` first.",
+        current.display()
+    );
+}
+
 pub struct RunningServer {
     child: Child,
     home: PathBuf,
+}
+
+impl RunningServer {
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
 }
 
 impl Drop for RunningServer {

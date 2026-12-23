@@ -195,3 +195,11 @@ pub struct ReadModelThreadRowsSnapshot {
     pub rows: Vec<ReadModelRow>,
     pub position: i64,
 }
+
+/// One thread row, all parts of that thread and the projection position from one read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadModelThreadSnapshot {
+    pub row: Option<ReadModelRow>,
+    pub parts: Vec<ReadModelRow>,
+    pub position: i64,
+}

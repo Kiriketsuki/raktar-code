@@ -544,7 +544,7 @@ fn code_buttons(
     state: &RenderState,
     cx: &mut Context<MessageTextView>,
 ) -> Div {
-    let mut buttons = div().flex().items_center().gap(px(theme::CONTENT_GAP));
+    let buttons = div().flex().items_center().gap(px(theme::CONTENT_GAP));
     let Some(controls) = state.controls.get(&block_id) else {
         return buttons;
     };

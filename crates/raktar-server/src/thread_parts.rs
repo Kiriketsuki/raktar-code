@@ -3,10 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, ATTEMPT_RECORD_KIND, MESSAGE_MAKER_USER,
-    PENDING_REQUEST_MARK_RECORD_KIND, RUN_RECORD_KIND, THREAD_RECORD_KIND, ThreadRecord,
-    read_activity_item_record, read_attempt_record, read_pending_request_mark, read_run_record,
-    read_thread_record,
+    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_NOTICE, ATTEMPT_RECORD_KIND, MESSAGE_MAKER_USER,
+    PENDING_REQUEST_MARK_RECORD_KIND, RUN_RECORD_KIND, THREAD_RECORD_KIND, THREAD_STATUS_CANCELLED,
+    THREAD_STATUS_QUEUED, ThreadRecord, read_activity_item_record, read_attempt_record,
+    read_pending_request_mark, read_run_record, read_thread_record,
 };
 use raktar_messages::{
     ActivityItemRecord, AttemptRecord, PendingRequestSummary, RunRecord, ToValue,
@@ -473,7 +473,40 @@ fn fill_projection_parts(
             .cmp(&right.created_at)
             .then_with(|| left.request_id.cmp(&right.request_id))
     });
+    let items = std::mem::take(&mut projection.items);
+    projection.items = visible_items(items, &projection.runs);
     Ok(())
+}
+
+fn visible_items(items: Vec<ActivityItemRecord>, runs: &[RunRecord]) -> Vec<ActivityItemRecord> {
+    let notice_runs: HashSet<&str> = items
+        .iter()
+        .filter(|item| item.item_type == ACTIVITY_ITEM_TYPE_NOTICE)
+        .filter_map(|item| item.run_id.as_deref())
+        .collect();
+    let hidden: HashSet<&str> = runs
+        .iter()
+        .filter(|run| run_items_hidden(run, &notice_runs))
+        .map(|run| run.run_id.as_str())
+        .collect();
+    drop(notice_runs);
+    items
+        .into_iter()
+        .filter(|item| {
+            item.run_id
+                .as_deref()
+                .is_none_or(|run_id| !hidden.contains(run_id))
+        })
+        .collect()
+}
+
+fn run_items_hidden(run: &RunRecord, notice_runs: &HashSet<&str>) -> bool {
+    if run.status == THREAD_STATUS_QUEUED {
+        return true;
+    }
+    run.status == THREAD_STATUS_CANCELLED
+        && run.started_at.is_none()
+        && !notice_runs.contains(run.run_id.as_str())
 }
 
 /// Read one older page of thread history items. Spec 02 B36.

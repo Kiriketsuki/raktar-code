@@ -133,6 +133,11 @@ impl ChangedPathCollector {
     }
 
     fn push_path(&mut self, path: &str, role: PathRole) {
+        #[cfg(windows)]
+        if has_alternate_colon(path) {
+            self.unreadable = true;
+            return;
+        }
         if path.trim().is_empty() || path.contains('\0') {
             self.unreadable = true;
             return;
@@ -272,6 +277,29 @@ impl ChangedPathCollector {
             self.record_input_value(input);
         }
     }
+}
+
+#[cfg(windows)]
+fn has_alternate_colon(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive_colon = if bytes.len() >= 2
+        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+    {
+        Some(1)
+    } else if bytes.len() >= 6
+        && (bytes.starts_with(b"\\\\?\\") || bytes.starts_with(b"\\\\.\\"))
+        && bytes.get(4).is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(5) == Some(&b':')
+    {
+        Some(5)
+    } else {
+        None
+    };
+    bytes
+        .iter()
+        .enumerate()
+        .any(|(index, &byte)| byte == b':' && Some(index) != drive_colon)
 }
 
 fn is_path_field(key: &str) -> bool {

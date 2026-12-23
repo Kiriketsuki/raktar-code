@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use raktar_core::{ChangedPaths, MAX_CHANGED_PATHS};
+use raktar_core::{ChangedPaths, MAX_CHANGED_PATHS, path_has_git_part};
 use raktar_provider_acp::ChangedPaths as DriverChangedPaths;
 
 use super::policy::map_changed_paths;
@@ -46,7 +46,10 @@ fn resolve_for_rule(
     let ChangedPaths::Known(raw_paths) = changed_paths else {
         return ChangedPaths::Unknown;
     };
-    if raw_paths.is_empty() || raw_paths.len() > MAX_CHANGED_PATHS {
+    if raw_paths.is_empty()
+        || raw_paths.len() > MAX_CHANGED_PATHS
+        || raw_paths.iter().any(|path| path_has_git_part(path))
+    {
         return ChangedPaths::Unknown;
     }
     let Some(resolved) = resolve_path_list(raw_paths, folder) else {
@@ -56,7 +59,9 @@ fn resolve_for_rule(
         ChangedPaths::Unknown => return ChangedPaths::Unknown,
         ChangedPaths::Known(raw_against) if raw_against.is_empty() => Vec::new(),
         ChangedPaths::Known(raw_against) => {
-            if raw_against.len() > MAX_CHANGED_PATHS {
+            if raw_against.len() > MAX_CHANGED_PATHS
+                || raw_against.iter().any(|path| path_has_git_part(path))
+            {
                 return ChangedPaths::Unknown;
             }
             let Some(paths) = resolve_path_list(raw_against, folder) else {
@@ -67,7 +72,7 @@ fn resolve_for_rule(
     };
     if guards
         .iter()
-        .any(|path| !is_below_folder(Path::new(path), folder))
+        .any(|path| !is_below_folder(Path::new(path), folder) || path_has_git_part(path))
     {
         return ChangedPaths::Unknown;
     }
@@ -90,6 +95,10 @@ fn is_below_folder(path: &Path, folder: &Path) -> bool {
 
 fn resolve_changed_path(raw: &str, folder: &Path) -> Option<PathBuf> {
     let raw_path = Path::new(raw);
+    #[cfg(windows)]
+    if has_alternate_colon(raw) {
+        return None;
+    }
     if raw.trim().is_empty() || raw.contains('\0') || has_parent_dir(raw_path) {
         return None;
     }
@@ -129,6 +138,29 @@ fn has_drive_letter(raw: &str) -> bool {
         return false;
     };
     first.is_ascii_alphabetic() && bytes.get(1) == Some(&b':')
+}
+
+#[cfg(windows)]
+fn has_alternate_colon(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive_colon = if bytes.len() >= 2
+        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+    {
+        Some(1)
+    } else if bytes.len() >= 6
+        && (bytes.starts_with(b"\\\\?\\") || bytes.starts_with(b"\\\\.\\"))
+        && bytes.get(4).is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(5) == Some(&b':')
+    {
+        Some(5)
+    } else {
+        None
+    };
+    bytes
+        .iter()
+        .enumerate()
+        .any(|(index, &byte)| byte == b':' && Some(index) != drive_colon)
 }
 
 fn has_address_scheme(raw: &str) -> bool {

@@ -98,7 +98,7 @@ pub fn approval_outcome(
 }
 
 /// Spec 05 B34 and B156: a file change is inside the workspace only when every
-/// changed path is known and inside the workspace folder.
+/// changed path is known, inside the workspace folder and has no `.git` part.
 pub fn workspace_change_allowed(changed_paths: &ChangedPaths, workspace_folder: &str) -> bool {
     let ChangedPaths::Known(paths) = changed_paths else {
         return false;
@@ -113,11 +113,40 @@ pub fn workspace_change_allowed(changed_paths: &ChangedPaths, workspace_folder: 
     let folder_components = folder.components().count();
     paths.iter().all(|raw_path| {
         let path = Path::new(raw_path);
-        path.is_absolute()
+        let inside = path.is_absolute()
             && !has_parent_dir(path)
             && path.starts_with(folder)
-            && path.components().count() > folder_components
+            && path.components().count() > folder_components;
+        if !inside {
+            return false;
+        }
+        path.strip_prefix(folder)
+            .is_ok_and(|relative| !relative.components().any(is_git_component))
     })
+}
+
+/// Spec 05 B199: a path with a part named `.git`.
+pub fn path_has_git_part(raw: &str) -> bool {
+    Path::new(raw).components().any(is_git_component)
+}
+
+fn is_git_component(component: Component<'_>) -> bool {
+    let Component::Normal(name) = component else {
+        return false;
+    };
+    let Some(text) = name.to_str() else {
+        return false;
+    };
+    let trimmed = if cfg!(windows) {
+        text.trim_end_matches(|character| character == '.' || character == ' ')
+    } else {
+        text
+    };
+    if cfg!(any(windows, target_os = "macos")) {
+        trimmed.eq_ignore_ascii_case(".git")
+    } else {
+        trimmed == ".git"
+    }
 }
 
 fn has_parent_dir(path: &Path) -> bool {

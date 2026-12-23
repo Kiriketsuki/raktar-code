@@ -104,9 +104,12 @@ function Send-LogicalClick {
         $scale = $metrics.Dpi / 96.0
         $x = [int][Math]::Round($metrics.PhysicalClientX + $LogicalX * $scale)
         $y = [int][Math]::Round($metrics.PhysicalClientY + $LogicalY * $scale)
+        [void][AppWindowRunNative]::SetCursorPos($x - 1, $y)
+        Start-Sleep -Milliseconds 100
         [void][AppWindowRunNative]::SetCursorPos($x, $y)
-        Start-Sleep -Milliseconds 50
+        Start-Sleep -Milliseconds 150
         [AppWindowRunNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
         [AppWindowRunNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
         Start-Sleep -Milliseconds 150
         return $true

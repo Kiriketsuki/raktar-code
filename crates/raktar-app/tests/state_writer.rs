@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use raktar_app::local_state::{Draft, LocalState, SavedThreadTexts, SidebarState, ThreadTextEntry};
-use raktar_app::preferences::{AppearanceMode, DevicePreferences, DeviceSetting};
+use raktar_app::preferences::{AppearanceMode, ClockFormat, DevicePreferences, DeviceSetting};
 use raktar_app::state_writer::{StateWriteRunner, WRITER_SHUTDOWN_LIMIT};
 use raktar_app::storage::{FileStateStore, LocalStateStore, StorageError};
 use raktar_app::window_placement::Placement;

@@ -1,0 +1,19 @@
+function Invoke-SettingsLightRun {
+    param($Successful, [string]$ArtifactRoot)
+    $base = Join-Path $RunRoot 'settings-light'
+    $localAppData = Join-Path $base 'localappdata'
+    $stateHome = Join-Path $localAppData 'raktar-code'
+    New-Item -ItemType Directory -Force -Path $localAppData, $stateHome | Out-Null
+    Write-PlacementFile -Path (Join-Path $stateHome 'window-placement.json') -Values $RestorePlacement
+    $run = Start-AppRun -Tag 'run-settings-light' -LocalAppData $localAppData -ExtraEnv $Successful.Attempt.Env -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir
+    if (-not $run.Visible) {
+        Complete-FailedStart -Run $run -Heading 'Settings light start'
+        return
+    }
+    Add-SummaryLine "- Settings light start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
+    Start-Sleep -Seconds $SettleSeconds
+    Save-SettingsScreenshots -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Stem 'settings-basic-light' -Clicks @(@(40, ($RestorePlacement.Height - 20)))
+    Update-ServerProcesses -Run $run
+    Report-ServerBeforeClose -Run $run -Label 'Settings light close'
+    [void](Invoke-CloseAndReport -Run $run -Label 'Settings light close')
+}

@@ -1,0 +1,303 @@
+namespace capture
+
+const MILLISECOND_NS: u64 = 1_000_000u64
+/// One MiB holds one start request and bounds its memory use.
+pub const MAX_REQUEST_BYTES: u64 = 1_048_576u64
+
+@derive(std.Json)
+pub struct EnvironmentVariable {
+    pub name: str,
+    pub value: str,
+}
+
+@derive(std.Json)
+pub struct StartRequest {
+    pub program: str,
+    pub arguments: Vec<str>,
+    pub environment: Vec<EnvironmentVariable>,
+    pub remove_environment: Vec<str> = [],
+    pub working_folder: str,
+    pub timeout_ms: u64,
+    pub stdout_bytes: u64,
+    pub stderr_bytes: u64,
+    pub stop_on_stdout_limit: bool,
+    pub stop_on_stderr_limit: bool,
+}
+
+@derive(std.Json)
+struct ErrorBody {
+    tag: str,
+    message: str,
+}
+
+@derive(std.Json)
+struct ErrorReply {
+    error: ErrorBody,
+}
+
+@derive(std.Json)
+pub struct CaptureReply {
+    pub exit_code: Option<i64>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stdout_overflow: bool,
+    pub stderr_overflow: bool,
+}
+
+@derive(Copy)
+priv enum ErrorTag {
+    InvalidProgram,
+    InvalidArgument,
+    InvalidEnvironment,
+    InvalidWorkingFolder,
+    BatchFileUnsupported,
+    ProcessStartFailed,
+    ProcessWaitFailed,
+    ProcessWaitTimeout,
+}
+
+priv fn error_tag_text(tag: ErrorTag) -> str {
+    match tag {
+        ErrorTag.InvalidProgram => "invalid-program",
+        ErrorTag.InvalidArgument => "invalid-argument",
+        ErrorTag.InvalidEnvironment => "invalid-environment",
+        ErrorTag.InvalidWorkingFolder => "invalid-working-folder",
+        ErrorTag.BatchFileUnsupported => "batch-file-unsupported",
+        ErrorTag.ProcessStartFailed => "process-start-failed",
+        ErrorTag.ProcessWaitFailed => "process-wait-failed",
+        ErrorTag.ProcessWaitTimeout => "process-wait-timeout",
+    }
+}
+
+priv fn error_tag_message(tag: ErrorTag) -> str {
+    match tag {
+        ErrorTag.InvalidProgram => "program is not valid",
+        ErrorTag.InvalidArgument => "argument is not valid",
+        ErrorTag.InvalidEnvironment => "environment variable is not valid",
+        ErrorTag.InvalidWorkingFolder => "working folder is not valid",
+        ErrorTag.BatchFileUnsupported => "batch file is not supported. Use the underlying executable",
+        ErrorTag.ProcessStartFailed => "process could not start",
+        ErrorTag.ProcessWaitFailed => "process exit could not be read",
+        ErrorTag.ProcessWaitTimeout => "process exit timed out",
+    }
+}
+
+priv fn error_reply(tag: ErrorTag) -> str {
+    std.json.encode(ErrorReply {
+        error: ErrorBody {
+            tag: error_tag_text(tag).clone(),
+            message: error_tag_message(tag).clone(),
+        },
+    })
+}
+
+priv fn success_reply(
+    exit_code: Option<i64>,
+    move stdout: Vec<u8>,
+    move stderr: Vec<u8>,
+    stdout_overflow: bool,
+    stderr_overflow: bool,
+) -> str {
+    std.json.encode(CaptureReply {
+        exit_code,
+        stdout,
+        stderr,
+        stdout_overflow,
+        stderr_overflow,
+    })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemProcess } {
+        serve()
+    }
+}
+
+priv fn write_reply(reply: str) -> u8 needs { std.sys.Stdio } {
+    let written: std.Result<(), std.sys.IoError> = try {
+        std.sys.Stdio.write_out(reply)?
+        std.Result.Ok(())
+    } catch {
+        e => std.Result.Err(e),
+    };
+    match written {
+        std.Result.Ok(()) => 0u8,
+        std.Result.Err(_) => 1u8,
+    }
+}
+
+pub fn serve() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let read: std.Result<std.bytes.Bytes, std.sys.IoError> = try {
+        std.Result.Ok(std.sys.Stdio.read_all_bytes(MAX_REQUEST_BYTES)?)
+    } catch {
+        e => std.Result.Err(e),
+    };
+    let input: std.bytes.Bytes = match read {
+        std.Result.Ok(bytes) => bytes,
+        std.Result.Err(e) => {
+            if e.kind is std.sys.IoKind.Invalid {
+                return write_reply(error_reply(ErrorTag.InvalidArgument))
+            };
+            return 1u8
+        },
+    };
+    write_reply(handle_request_bytes(input.view_of()))
+}
+
+pub fn handle_request_bytes(bytes: [u8]) -> str needs { std.sys.Env, std.sys.Process } {
+    let decoded: std.Result<StartRequest, std.json.Bad> = try {
+        std.Result.Ok(std.json.decode_bytes<StartRequest>(bytes)?)
+    } catch {
+        e => std.Result.Err(e),
+    };
+    let request: StartRequest = match decoded {
+        std.Result.Ok(value) => value,
+        std.Result.Err(_) => return error_reply(ErrorTag.InvalidArgument),
+    };
+    handle_request(request)
+}
+
+pub fn handle_request(request: StartRequest) -> str needs { std.sys.Env, std.sys.Process } {
+    match validate_start_process(request) {
+        Option.Some(tag) => return error_reply(tag),
+        Option.None => (),
+    };
+    let command: std.sys.Command = match build_command(request) {
+        std.Result.Ok(value) => value,
+        std.Result.Err(tag) => return error_reply(tag),
+    };
+    let spawned: std.Result<std.sys.IoChild, std.sys.IoError> = try {
+        std.Result.Ok(std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?)
+    } catch {
+        e => std.Result.Err(e),
+    };
+    let child: std.sys.IoChild = match spawned {
+        std.Result.Ok(value) => value,
+        std.Result.Err(_) => return error_reply(ErrorTag.ProcessStartFailed),
+    };
+    std.sys.IoChild.close_stdin(mut child)
+    let limits: CaptureLimits = CaptureLimits {
+        stdout_bytes: request.stdout_bytes,
+        stderr_bytes: request.stderr_bytes,
+        stop_on_stdout_limit: request.stop_on_stdout_limit,
+        stop_on_stderr_limit: request.stop_on_stderr_limit,
+    };
+    let data: CaptureData = capture_running(mut child, limits, request.timeout_ms)
+    std.sys.IoChild.abort(move child)
+    reply_from(move data)
+}
+
+priv fn reply_from(move data: CaptureData) -> str {
+    let CaptureData { stdout, stderr, stdout_overflow, stderr_overflow, finish } = move data
+    match finish {
+        Finish.Exited { code } => success_reply(code, move stdout, move stderr, stdout_overflow, stderr_overflow),
+        Finish.LimitStop => success_reply(Option.None, move stdout, move stderr, stdout_overflow, stderr_overflow),
+        Finish.TimedOut => error_reply(ErrorTag.ProcessWaitTimeout),
+        Finish.Failed => error_reply(ErrorTag.ProcessWaitFailed),
+    }
+}
+
+priv fn contains_nul(s: str) -> bool {
+    std.text.find_byte_in(s, 0u64, s.len, 0u8) < s.len
+}
+
+priv fn is_absolute_path(s: str) -> bool {
+    if std.os.target() is .Windows {
+        std.path.is_fully_qualified_win(s)
+    } else {
+        std.path.is_abs_in(std.path.PathFlavor.Posix, s)
+    }
+}
+
+priv fn bad_environment_name(name: str) -> bool {
+    if name.len == 0u64 || contains_nul(name) {
+        return true
+    };
+    std.text.find_byte_in(name, 0u64, name.len, '=') < name.len
+}
+
+priv fn is_batch_file(path: str) -> bool {
+    if !(std.os.target() is .Windows) {
+        return false
+    };
+    let extension: str = std.path.extension_in(std.path.PathFlavor.Windows, path) ?? ""
+    if extension.len != 3u64 {
+        return false
+    };
+    let a: u8 = std.text.ascii_lower(extension.byte(0u64))
+    let b: u8 = std.text.ascii_lower(extension.byte(1u64))
+    let c: u8 = std.text.ascii_lower(extension.byte(2u64))
+    (a == 'b' && b == 'a' && c == 't') || (a == 'c' && b == 'm' && c == 'd')
+}
+
+priv fn validate_start_process(request: StartRequest) -> Option<ErrorTag> {
+    if request.program.trim().len == 0u64 || contains_nul(request.program) || !is_absolute_path(request.program) {
+        return Option.Some(ErrorTag.InvalidProgram)
+    };
+    if is_batch_file(request.program) {
+        return Option.Some(ErrorTag.BatchFileUnsupported)
+    };
+    for argument in request.arguments {
+        if contains_nul(argument) {
+            return Option.Some(ErrorTag.InvalidArgument)
+        }
+    };
+    if request.working_folder.trim().len == 0u64 || contains_nul(request.working_folder) || !is_absolute_path(request.working_folder) {
+        return Option.Some(ErrorTag.InvalidWorkingFolder)
+    };
+    for variable in request.environment {
+        if bad_environment_name(variable.name) || contains_nul(variable.value) {
+            return Option.Some(ErrorTag.InvalidEnvironment)
+        }
+    };
+    for name in request.remove_environment {
+        if bad_environment_name(name) {
+            return Option.Some(ErrorTag.InvalidEnvironment)
+        }
+    };
+    Option.None
+}
+
+priv fn timeout_ns_of(milliseconds: u64) -> u64 {
+    milliseconds.saturating_mul(MILLISECOND_NS)
+}
+
+priv fn build_command(request: StartRequest) -> std.Result<std.sys.Command, ErrorTag> needs { std.sys.Env } {
+    let entries: Vec<std.sys.EnvEntryBytes> = std.sys.Env.snapshot().entries_bytes()
+    let base: std.sys.EnvMap = try {
+        std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), move entries)?
+    } catch {
+        std.Malformed { .. } => return std.Result.Err(ErrorTag.InvalidEnvironment),
+    };
+    let environment: std.sys.EnvMap = base
+    for variable in request.environment {
+        environment = try {
+            environment.set(variable.name, variable.value)?
+        } catch {
+            std.Malformed { .. } => return std.Result.Err(ErrorTag.InvalidEnvironment),
+        }
+    };
+    for name in request.remove_environment {
+        environment = environment.unset(name)
+    };
+    let lines: Vec<str> = Vec.with_capacity(environment.len())
+    for entry in environment.entries_bytes() {
+        let line: std.bytes.Bytes = std.bytes.Bytes.with_capacity(entry.key.len() + 1u64 + entry.value.len())
+        line.push_bytes(entry.key.view_of())
+        line.push_byte('=')
+        line.push_bytes(entry.value.view_of())
+        let text: str = match (try line.to_str()) {
+            std.Result.Ok(value) => value,
+            std.Result.Err(_) => return std.Result.Err(ErrorTag.InvalidEnvironment),
+        };
+        lines.push(text)
+    };
+    let command: std.sys.Command = std.sys.command(request.program)
+    for argument in request.arguments {
+        std.sys.arg(mut command, argument)
+    };
+    std.sys.in_dir(mut command, request.working_folder)
+    command.env = Option.Some(lines)
+    std.sys.timeout(mut command, timeout_ns_of(request.timeout_ms))
+    std.Result.Ok(command)
+}

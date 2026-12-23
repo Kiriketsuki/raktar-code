@@ -9,20 +9,20 @@ use common::{
     QUIET_WAIT, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, spawn_ready_with_token,
     unique_secret,
 };
-use raktar_messages::{Event, VALUE_VERSION, Value, to_text};
+use raktar_messages::{Event, ThreadRecord, ToValue, VALUE_VERSION, Value, to_text};
 use raktar_server::command_task::LiveEvent;
 use raktar_server::state_home;
 use raktar_store::{CommandStatus, CommitRequest, NewEvent, Store, TargetKind};
 use raktar_wire::{
-    CATALOG_CHANGE_THREAD_CHANGED, CATALOG_REPLAY_MAX_EVENTS, Envelope, EnvelopeKind, HISTORY_PAGE,
-    MAX_SOCKET_FRAME_BYTES, SERVER_SETTINGS_SAVE, SOCKET_LABEL,
+    CATALOG_REPLAY_MAX_EVENTS, Envelope, EnvelopeKind, HISTORY_PAGE, MAX_SOCKET_FRAME_BYTES,
+    SERVER_SETTINGS_SAVE, SOCKET_LABEL,
 };
 use serde_json::{Value as JsonValue, json};
 
 const HOST: &str = "127.0.0.1";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const BASE_SECONDS: i64 = 1_798_761_600;
-/// Catalog rows carry no record until issue #146, so the test pads event_type.
+/// A catalog row carries a thread record with a large title.
 /// One row frame is about 16 KiB, so the 8 MiB window holds about 508 rows.
 const LARGE_ROW_BYTES: usize = 16 * 1024;
 const FIRST_BATCH_ROWS: usize = 440;
@@ -477,19 +477,37 @@ fn a2_malformed_wrong_version_and_large_socket_frames_close_the_socket() {
     let _ = process.finish();
 }
 
+fn large_thread_record(index: usize) -> ThreadRecord {
+    ThreadRecord {
+        thread_id: format!("large-row-{index}"),
+        project_id: "project-1".to_string(),
+        title: "x".repeat(LARGE_ROW_BYTES),
+        status: raktar_core::THREAD_STATUS_IDLE.to_string(),
+        provider: raktar_core::LOCAL_PROVIDER_ID.to_string(),
+        model: "default".to_string(),
+        permission_mode: raktar_core::PERMISSION_MODE_UNRESTRICTED.to_string(),
+        work_style: raktar_core::WORK_STYLE_NORMAL.to_string(),
+        retired: false,
+        retired_at: None,
+        created_at: "2027-01-01T00:00:00Z".to_string(),
+        updated_at: "2027-01-01T00:00:00Z".to_string(),
+        deleted_at: None,
+    }
+}
+
 fn large_row_event(index: usize, sequence: u64) -> Event {
-    let padding = "x".repeat(LARGE_ROW_BYTES);
+    let record = large_thread_record(index);
     Event {
         event_sequence: sequence,
         event_id: format!("large-row-event-{index}"),
         command_id: None,
-        stream: "thread:large-row".to_string(),
-        stream_position: u64::try_from(index + 1).expect("position"),
-        event_type: format!("{CATALOG_CHANGE_THREAD_CHANGED}-{padding}"),
+        stream: format!("thread:{}", record.thread_id),
+        stream_position: 1,
+        event_type: raktar_core::THREAD_CREATED_EVENT.to_string(),
         occurred_at: "2027-01-01T00:00:00Z".to_string(),
         run_id: None,
         turn_step_id: None,
-        payload: Value::Record(Vec::new()),
+        payload: record.to_value(),
     }
 }
 

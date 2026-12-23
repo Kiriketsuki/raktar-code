@@ -313,7 +313,7 @@ fn seed_retired_changes() -> Vec<ReadModelChange> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b30_b192_retired_threads_holds_the_25_newest_by_retired_time() {
+async fn a46_b30_b209_retired_threads_holds_the_25_newest_by_retired_time() {
     let (rig, mut client) = start_rig_and_client(TempHome::new("catalog-snapshot-retired")).await;
     let changes = seed_retired_changes();
     commit_seed(

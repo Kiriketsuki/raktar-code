@@ -73,6 +73,11 @@ fn a4_b15_turn_start_failure_ends_run_and_attempt_failed() {
         occurred_at: TIME_3.to_string(),
         run_id: RUN_ID.to_string(),
         attempt_id: ATTEMPT_ID.to_string(),
+        error: raktar_messages::FailureItem {
+            tag: "agent-start-failed".to_string(),
+            code: None,
+            message: "The agent start failed.".to_string(),
+        },
     };
     let decision = decide_turn_start_failed(&state, &input).expect("turn start failed");
     assert_eq!(

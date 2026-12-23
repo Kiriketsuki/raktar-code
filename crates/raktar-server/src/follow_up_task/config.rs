@@ -2,7 +2,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use raktar_core::{QueueKinds, QueuedAction};
+use raktar_core::{
+    EMERGENCY_STOP_ACTION_KIND, QueueKinds, QueuedAction, RELEASE_WORKER_ACTION_KIND,
+    START_TURN_ACTION_KIND, STEER_ACTION_KIND, STOP_ACTION_KIND,
+};
 use uuid::Uuid;
 
 #[cfg(feature = "test-support")]
@@ -17,6 +20,23 @@ pub trait ActionExecutor: Send + Sync + 'static {
         &'a self,
         action: &'a QueuedAction,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+
+    fn cancel<'a>(
+        &'a self,
+        _action: &'a QueuedAction,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
+}
+
+pub(crate) fn with_turn_action_kinds(kinds: QueueKinds) -> QueueKinds {
+    kinds
+        .with_stop(STOP_ACTION_KIND)
+        .with_steer(STEER_ACTION_KIND)
+        .with_start_run(START_TURN_ACTION_KIND)
+        .with_start_override(STOP_ACTION_KIND)
+        .with_start_override(RELEASE_WORKER_ACTION_KIND)
+        .with_start_override(EMERGENCY_STOP_ACTION_KIND)
 }
 
 #[derive(Clone)]

@@ -362,7 +362,8 @@ fn b166_startup_report_that_does_not_decode_does_not_stop_server_start() {
     let _ = process.finish();
 }
 
-#[cfg(unix)]
+// macOS rejects invalid UTF-8 file names, so the folder cannot exist there.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn b28_start_folder_with_invalid_utf8_name_starts_with_lossy_text() {
     use std::ffi::OsString;

@@ -1,5 +1,6 @@
 //! Pure home route state and project pick of spec 08 B41 to B45 and E16.
 
+use jiff::Timestamp;
 use raktar_client::CatalogPhase;
 
 use crate::catalog_data::{CatalogData, ProjectRow, ThreadRow};
@@ -37,6 +38,7 @@ pub struct HomeState {
     pending: Option<HomeDraftRequest>,
     failure: Option<String>,
     next_request_id: u64,
+    live_seen: bool,
 }
 
 impl Default for HomeState {
@@ -45,13 +47,14 @@ impl Default for HomeState {
             pending: None,
             failure: None,
             next_request_id: FIRST_REQUEST_ID,
+            live_seen: false,
         }
     }
 }
 
 impl HomeState {
     pub fn content(&self, catalog: &CatalogData) -> HomeContent {
-        if catalog.phase != CatalogPhase::Live {
+        if catalog.phase != CatalogPhase::Live && !self.live_seen {
             return HomeContent::Loading;
         }
         if catalog.projects.is_empty() {
@@ -65,6 +68,12 @@ impl HomeState {
         }
     }
 
+    pub fn observe_catalog(&mut self, catalog: &CatalogData) {
+        if catalog.phase == CatalogPhase::Live {
+            self.live_seen = true;
+        }
+    }
+
     pub fn pending_request(&self) -> Option<&HomeDraftRequest> {
         self.pending.as_ref()
     }
@@ -74,7 +83,8 @@ impl HomeState {
     }
 
     pub fn begin(self, catalog: &CatalogData) -> (Self, Option<HomeDraftRequest>) {
-        if self.pending.is_some()
+        if catalog.phase != CatalogPhase::Live
+            || self.pending.is_some()
             || self.failure.is_some()
             || self.content(catalog) != HomeContent::Opening
         {
@@ -92,15 +102,20 @@ impl HomeState {
             pending: Some(request.clone()),
             failure: None,
             next_request_id: request_id.saturating_add(1),
+            live_seen: true,
         };
         (next, Some(request))
     }
 
     pub fn retry(self, catalog: &CatalogData) -> (Self, Option<HomeDraftRequest>) {
+        if self.failure.is_none() || catalog.phase != CatalogPhase::Live {
+            return (self, None);
+        }
         let cleared = Self {
             pending: None,
             failure: None,
             next_request_id: self.next_request_id,
+            live_seen: self.live_seen,
         };
         cleared.begin(catalog)
     }
@@ -121,6 +136,7 @@ impl HomeState {
             pending: None,
             failure: result.as_ref().err().cloned(),
             next_request_id: self.next_request_id,
+            live_seen: self.live_seen,
         };
         match result {
             Ok(draft_id) => (next, HomeDraftCompletion::OpenDraft(draft_id)),
@@ -133,6 +149,7 @@ impl HomeState {
             pending: None,
             failure: None,
             next_request_id: self.next_request_id,
+            live_seen: self.live_seen,
         }
     }
 }
@@ -140,7 +157,7 @@ impl HomeState {
 /// Pick the project with the newest activity of spec 08 B42.
 /// Slice 1 has one environment, so the environment id is equal for every project.
 pub fn pick_project(catalog: &CatalogData) -> Option<HomeProjectPick> {
-    let mut candidates: Vec<(&str, &str, &str)> = catalog
+    let mut candidates: Vec<(Option<Timestamp>, &str, &str)> = catalog
         .projects
         .iter()
         .map(|project| {
@@ -165,14 +182,14 @@ pub fn pick_project(catalog: &CatalogData) -> Option<HomeProjectPick> {
         })
 }
 
-fn project_activity_time<'a>(catalog: &'a CatalogData, project: &'a ProjectRow) -> &'a str {
+fn project_activity_time(catalog: &CatalogData, project: &ProjectRow) -> Option<Timestamp> {
     catalog
         .threads
         .iter()
         .filter(|thread| thread.project_id == project.project_id)
         .map(ThreadRow::activity_time)
         .max()
-        .unwrap_or(project.updated_at.as_str())
+        .or(project.updated_at)
 }
 
 #[cfg(test)]
@@ -180,11 +197,15 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    fn time(value: &str) -> Timestamp {
+        value.parse().expect("timestamp")
+    }
+
     fn project(id: &str, title: &str, updated_at: &str) -> ProjectRow {
         ProjectRow {
             project_id: id.to_string(),
             title: title.to_string(),
-            updated_at: updated_at.to_string(),
+            updated_at: Some(time(updated_at)),
         }
     }
 
@@ -198,8 +219,8 @@ mod tests {
             thread_id: id.to_string(),
             project_id: project_id.to_string(),
             title: id.to_string(),
-            created_at: created_at.to_string(),
-            last_person_message_at: last_person_message_at.map(str::to_string),
+            created_at: Some(time(created_at)),
+            last_person_message_at: last_person_message_at.map(time),
         }
     }
 
@@ -248,7 +269,7 @@ mod tests {
             .iter_mut()
             .find(|project| project.project_id == "r")
         {
-            r.updated_at = "2027-01-05T00:00:00Z".to_string();
+            r.updated_at = Some(time("2027-01-05T00:00:00Z"));
         }
         let data = catalog(CatalogPhase::Live, projects, Vec::new());
         assert_eq!(pick(&data).as_deref(), Some("r"));
@@ -275,6 +296,36 @@ mod tests {
         )];
         let data = catalog(CatalogPhase::Live, projects, threads);
         assert_eq!(pick(&data).as_deref(), Some("q"));
+    }
+
+    #[test]
+    fn w4_pick_project_compares_parsed_times() {
+        let fraction = catalog(
+            CatalogPhase::Live,
+            vec![
+                project("whole", "Whole", "2027-01-01T10:00:00Z"),
+                project("fraction", "Fraction", "2027-01-01T10:00:00.5Z"),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(pick(&fraction).as_deref(), Some("fraction"));
+        let forms = catalog(
+            CatalogPhase::Live,
+            vec![
+                project("b", "Beta", "2027-01-01T00:00:00Z"),
+                project("a", "Alpha", "2027-01-01T00:00:00Z"),
+            ],
+            vec![
+                thread("tb", "b", "2027-01-01T01:00:00+01:00", None),
+                thread("ta", "a", "2027-01-01T00:00:00Z", None),
+            ],
+        );
+        assert_eq!(pick(&forms).as_deref(), Some("a"));
+        let wrong_person_time = thread("t", "a", "2027-01-01T10:00:00Z", None);
+        assert_eq!(
+            wrong_person_time.activity_time(),
+            Some(time("2027-01-01T10:00:00Z"))
+        );
     }
 
     #[test]
@@ -335,5 +386,46 @@ mod tests {
             opened.complete(again.request_id, Ok("d2".into())).1,
             HomeDraftCompletion::Ignored
         );
+    }
+
+    #[test]
+    fn w3_home_keeps_empty_and_error_while_the_catalog_is_held() {
+        let live_empty = catalog(CatalogPhase::Live, Vec::new(), Vec::new());
+        let held_empty = catalog(CatalogPhase::Held, Vec::new(), Vec::new());
+        let mut state = HomeState::default();
+        assert_eq!(state.content(&held_empty), HomeContent::Loading);
+        state.observe_catalog(&live_empty);
+        assert_eq!(state.content(&live_empty), HomeContent::Empty);
+        state.observe_catalog(&held_empty);
+        assert_eq!(state.content(&held_empty), HomeContent::Empty);
+        assert_eq!(state.clone().begin(&held_empty).1, None);
+        state.observe_catalog(&live_empty);
+        assert_eq!(state.content(&live_empty), HomeContent::Empty);
+    }
+
+    #[test]
+    fn w3_home_keeps_error_while_held_and_opens_only_with_live_catalog() {
+        let live = catalog(
+            CatalogPhase::Live,
+            vec![project("p", "Harbor", "2027-01-01T00:00:00Z")],
+            Vec::new(),
+        );
+        let held = catalog(
+            CatalogPhase::Held,
+            vec![project("p", "Harbor", "2027-01-01T00:00:00Z")],
+            Vec::new(),
+        );
+        let (pending, request) = HomeState::default().begin(&live);
+        let request = request.expect("request");
+        let (failed, _) = pending.complete(request.request_id, Err("no id".into()));
+        let error = HomeContent::Error {
+            message: "no id".to_string(),
+        };
+        assert_eq!(failed.content(&live), error);
+        assert_eq!(failed.content(&held), error);
+        assert_eq!(failed.clone().retry(&held).1, None);
+        let (retrying, again) = failed.retry(&live);
+        assert!(again.is_some());
+        assert_eq!(retrying.content(&held), HomeContent::Opening);
     }
 }

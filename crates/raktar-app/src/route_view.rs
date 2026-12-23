@@ -192,6 +192,7 @@ impl RouteView {
     }
 
     pub fn apply_catalog(mut self, catalog: CatalogData) -> Self {
+        self.home.observe_catalog(&catalog);
         self.catalog = catalog;
         self.settle()
     }
@@ -317,7 +318,7 @@ mod tests {
         ProjectRow {
             project_id: project_id.to_string(),
             title: title.to_string(),
-            updated_at: "2027-01-01T00:00:00Z".to_string(),
+            updated_at: Some(time("2027-01-01T00:00:00Z")),
         }
     }
 
@@ -326,9 +327,13 @@ mod tests {
             thread_id: thread_id.to_string(),
             project_id: project_id.to_string(),
             title: title.to_string(),
-            created_at: "2027-01-01T00:00:00Z".to_string(),
+            created_at: Some(time("2027-01-01T00:00:00Z")),
             last_person_message_at: None,
         }
+    }
+
+    fn time(value: &str) -> jiff::Timestamp {
+        value.parse().expect("timestamp")
     }
 
     fn catalog(phase: CatalogPhase) -> CatalogData {

@@ -1,5 +1,6 @@
 mod support;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,11 +9,13 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyWindowHandle, AppContext, Context, Modifiers, TestAppContext, VisualTestContext, Window,
 };
+use jiff::Timestamp;
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
 use raktar_app::draft_view::{DRAFT_NEW_THREAD_ID, DRAFT_VIEW_ID};
 use raktar_app::home_route::HomeContent;
 use raktar_app::home_view::{HOME_ADD_CONTROL_ID, HOME_NOTE_ID, HOME_RETRY_CONTROL_ID};
 use raktar_app::local_connection::LocalConnectionView;
+use raktar_app::local_state::Draft;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::route_view::{Route, RouteContent, RouteResult, RouteView};
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
@@ -51,8 +54,12 @@ fn project(id: &str, title: &str, updated_at: &str) -> ProjectRow {
     ProjectRow {
         project_id: id.to_string(),
         title: title.to_string(),
-        updated_at: updated_at.to_string(),
+        updated_at: Some(time(updated_at)),
     }
+}
+
+fn time(value: &str) -> Timestamp {
+    value.parse().expect("timestamp")
 }
 
 fn thread(
@@ -66,8 +73,8 @@ fn thread(
         thread_id: id.to_string(),
         project_id: project_id.to_string(),
         title: title.to_string(),
-        created_at: created_at.to_string(),
-        last_person_message_at: last_person_message_at.map(str::to_string),
+        created_at: Some(time(created_at)),
+        last_person_message_at: last_person_message_at.map(time),
     }
 }
 
@@ -125,6 +132,22 @@ fn open_home_prepared(
     name: &str,
     prepare: impl FnOnce(&TempDir),
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    open_home_with(cx, name, prepare, true)
+}
+
+fn open_home_unconnected(
+    cx: &mut TestAppContext,
+    name: &str,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    open_home_with(cx, name, |_| {}, false)
+}
+
+fn open_home_with(
+    cx: &mut TestAppContext,
+    name: &str,
+    prepare: impl FnOnce(&TempDir),
+    connected: bool,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
     prepare(&dir);
     let store = FileStateStore::new(dir.path.clone());
@@ -141,12 +164,41 @@ fn open_home_prepared(
     let window = cx.windows()[0];
     let mut visual = VisualTestContext::from_window(window, cx);
     support::draw(&mut visual);
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_shell_event(connected_snapshot(IDENTITY), Duration::ZERO, cx);
-        view.poll_at(Duration::ZERO, cx);
-    });
-    support::draw(&mut visual);
+    if connected {
+        with_main_view(&mut visual, window, |view, _window, cx| {
+            view.apply_shell_event(connected_snapshot(IDENTITY), Duration::ZERO, cx);
+            view.poll_at(Duration::ZERO, cx);
+        });
+        support::draw(&mut visual);
+    }
     (dir, window, visual)
+}
+
+fn draft_for(draft_id: &str, project_id: &str, text: &str) -> Draft {
+    Draft {
+        draft_id: draft_id.to_string(),
+        environment_id: IDENTITY.to_string(),
+        project_id: project_id.to_string(),
+        created_at_ms: 1,
+        text: text.to_string(),
+        configured_provider: None,
+        model: None,
+        permission_mode: None,
+        promotion_target: None,
+        first_message_id: None,
+        promotion_started_this_run: false,
+    }
+}
+
+fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(5) {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    condition()
 }
 
 fn remove_thread(catalog: &CatalogData, thread_id: &str) -> CatalogData {
@@ -300,13 +352,12 @@ fn b44_b45_a23_empty_home_shows_one_control_and_opens_first_project_draft(cx: &m
     assert!(matches!(route, Route::Draft { .. }));
     assert!(visual.debug_bounds(DRAFT_VIEW_ID).is_some());
     assert!(visual.debug_bounds(DRAFT_NEW_THREAD_ID).is_some());
-    let store = FileStateStore::new(dir.path.clone());
-    assert_eq!(store.load_state().drafts.len(), 1);
+    assert!(!dir.path.join(DRAFTS_FILE).exists());
 }
 
 #[gpui::test]
 fn b41_b42_b43_a22_home_opens_project_draft_and_reuses_it_after_delete(cx: &mut TestAppContext) {
-    let (dir, window, mut visual) = open_home(cx, "a22-reuse");
+    let (_dir, window, mut visual) = open_home(cx, "a22-reuse");
     apply_catalog(&mut visual, window, a22_initial_catalog());
     let Route::Draft { draft_id } = route_of(&mut visual, window) else {
         panic!("draft route");
@@ -315,8 +366,6 @@ fn b41_b42_b43_a22_home_opens_project_draft_and_reuses_it_after_delete(cx: &mut 
         view.route_history().entries().len()
     });
     assert_eq!(history_len, 1);
-    let store = FileStateStore::new(dir.path.clone());
-    assert_eq!(store.load_state().drafts.len(), 1);
     with_main_view(&mut visual, window, |view, window, cx| {
         view.open_route(thread_route("p-old"), window, cx);
     });
@@ -334,23 +383,11 @@ fn b41_b42_b43_a22_home_opens_project_draft_and_reuses_it_after_delete(cx: &mut 
             draft_id: draft_id.clone()
         }
     );
-    let state = store.load_state();
-    assert_eq!(state.drafts.len(), 1);
-    assert!(state.drafts.contains_key(&draft_id));
-    assert_eq!(
-        state
-            .drafts
-            .get(&draft_id)
-            .map(|draft| draft.project_id.as_str()),
-        Some("p")
-    );
 }
 
 #[gpui::test]
-fn b41_e16_a22_home_draft_write_failure_shows_error_and_retry_opens_draft(cx: &mut TestAppContext) {
-    let (dir, window, mut visual) = open_home_prepared(cx, "e16-retry", |dir| {
-        fs::create_dir(dir.path.join(DRAFTS_FILE)).expect("block drafts file");
-    });
+fn b41_e16_a22_home_draft_open_failure_shows_error_and_retry_opens_draft(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_home_unconnected(cx, "e16-missing-env");
     apply_catalog(
         &mut visual,
         window,
@@ -361,7 +398,11 @@ fn b41_e16_a22_home_draft_write_failure_shows_error_and_retry_opens_draft(cx: &m
     assert!(visual.debug_bounds(HOME_ADD_CONTROL_ID).is_none());
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(texts::HOME_DRAFT_RETRY_ARIA_LABEL));
-    fs::remove_dir(dir.path.join(DRAFTS_FILE)).expect("unblock drafts file");
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(connected_snapshot(IDENTITY), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
     with_main_view(&mut visual, window, |view, window, cx| {
         let focus = view.home_focus().clone();
         window.focus(&focus, cx);
@@ -371,6 +412,86 @@ fn b41_e16_a22_home_draft_write_failure_shows_error_and_retry_opens_draft(cx: &m
     support::draw(&mut visual);
     assert!(matches!(route_of(&mut visual, window), Route::Draft { .. }));
     assert!(visual.debug_bounds(DRAFT_VIEW_ID).is_some());
+    assert!(visual.debug_bounds(DRAFT_NEW_THREAD_ID).is_some());
+}
+
+#[gpui::test]
+fn w1_w2_home_open_defers_the_draft_write_and_keeps_the_other_draft_text(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) = open_home_prepared(cx, "w1-deferred-write", |dir| {
+        let store = FileStateStore::new(dir.path.clone());
+        let mut drafts = BTreeMap::new();
+        drafts.insert(
+            "draft-other".to_string(),
+            draft_for("draft-other", "other", "Pending note"),
+        );
+        store.save_drafts(&drafts).expect("seed pending draft");
+    });
+    let drafts_path = dir.path.join(DRAFTS_FILE);
+    fs::remove_file(&drafts_path).expect("remove seeded drafts file");
+    apply_catalog(
+        &mut visual,
+        window,
+        live(vec![project("p", "Harbor Notes", CREATED_TIME)], Vec::new()),
+    );
+    let Route::Draft { draft_id } = route_of(&mut visual, window) else {
+        panic!("draft route");
+    };
+    assert!(
+        !drafts_path.exists(),
+        "the calling thread writes no draft file"
+    );
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.poll_at(Duration::from_secs(1), cx);
+    });
     let store = FileStateStore::new(dir.path.clone());
-    assert_eq!(store.load_state().drafts.len(), 1);
+    assert!(wait_for(|| store
+        .load_state()
+        .drafts
+        .contains_key("draft-other")));
+    let loaded = store.load_state().drafts;
+    assert_eq!(
+        loaded.get("draft-other").map(|draft| draft.text.as_str()),
+        Some("Pending note")
+    );
+    assert!(!loaded.contains_key(&draft_id));
+}
+
+#[gpui::test]
+fn w2_chosen_mode_empty_draft_stays_and_opens_again(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) = open_home_prepared(cx, "w2-chosen-mode", |dir| {
+        let store = FileStateStore::new(dir.path.clone());
+        let mut chosen = draft_for("draft-chosen", "p", "");
+        chosen.permission_mode = Some("ask_first".to_string());
+        let mut drafts = BTreeMap::new();
+        drafts.insert("draft-chosen".to_string(), chosen);
+        store.save_drafts(&drafts).expect("seed chosen draft");
+    });
+    let drafts_path = dir.path.join(DRAFTS_FILE);
+    fs::remove_file(&drafts_path).expect("remove seeded drafts file");
+    apply_catalog(
+        &mut visual,
+        window,
+        live(vec![project("p", "Harbor Notes", CREATED_TIME)], Vec::new()),
+    );
+    assert_eq!(
+        route_of(&mut visual, window),
+        Route::Draft {
+            draft_id: "draft-chosen".to_string()
+        }
+    );
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.poll_at(Duration::from_secs(1), cx);
+    });
+    let store = FileStateStore::new(dir.path.clone());
+    assert!(wait_for(|| store
+        .load_state()
+        .drafts
+        .contains_key("draft-chosen")));
+    let loaded = store.load_state().drafts;
+    assert_eq!(
+        loaded
+            .get("draft-chosen")
+            .and_then(|draft| draft.permission_mode.as_deref()),
+        Some("ask_first")
+    );
 }

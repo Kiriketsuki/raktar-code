@@ -14,12 +14,13 @@ use crate::error_notice::ErrorOrigin;
 use crate::home_route::{HomeContent, HomeDraftRequest};
 use crate::home_view::{ClickAction, HomeActions, render_home_content};
 use crate::local_state::open_or_create_project_draft;
-use crate::main_window::{AppRuntime, MainWindow, body_text, heading_text, open_error_window};
+use crate::main_window::{
+    AppRuntime, MainWindow, body_text, duration_ms, heading_text, open_error_window, runtime_now,
+};
 use crate::notice_view::StandingNoticeView;
 use crate::route_view::{
     CatalogData, Route, RouteContent, RouteHistory, RouteResult, RouteView, ThreadData,
 };
-use crate::storage::LocalStateStore;
 use crate::texts;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
 
@@ -217,17 +218,11 @@ impl MainWindow {
             || new_draft_id(random_id_source),
         )
         .map_err(|error| error.message().to_string())?;
-        if let Some(runtime) = cx.try_global::<AppRuntime>()
-            && let Some(store) = runtime.store.as_ref()
-        {
-            store
-                .save_drafts(&next.drafts)
-                .map_err(|error| error.message().to_string())?;
-        }
+        let now_ms = duration_ms(runtime_now(&*cx));
         if cx.has_global::<AppRuntime>() {
             cx.global_mut::<AppRuntime>()
                 .state_writer
-                .replace_drafts(next.drafts);
+                .set_drafts(next.drafts, now_ms);
         }
         Ok(draft.draft_id)
     }

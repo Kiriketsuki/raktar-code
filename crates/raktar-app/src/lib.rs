@@ -13,6 +13,7 @@
 mod add_step;
 pub mod appearance;
 pub mod boot_view;
+mod catalog_adapter;
 pub mod catalog_data;
 pub mod client_ids;
 mod code_language;

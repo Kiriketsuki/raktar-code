@@ -1,11 +1,12 @@
 use raktar_app::client_ids::IdError;
 use raktar_app::local_state::{
-    Draft, DraftOpenError, DueWrites, EMPTY_DRAFT_PERMISSION_MODE, LOCAL_STATE_RETRY_DELAY_MS,
-    LocalState, PromotionTarget, SidebarState, THREAD_TEXT_WRITE_DELAY_MS, WriteSchedule,
-    complete_draft_promotion, flush_writes, link_draft_for_send, open_or_create_project_draft,
-    put_draft, remove_draft, retry_failed_writes, revert_draft_promotion, schedule_draft_write,
-    schedule_sidebar_write, schedule_thread_text_write, set_sidebar, take_due_writes,
+    Draft, DraftOpenError, DueWrites, LOCAL_STATE_RETRY_DELAY_MS, LocalState, PromotionTarget,
+    SidebarState, THREAD_TEXT_WRITE_DELAY_MS, WriteSchedule, complete_draft_promotion,
+    flush_writes, link_draft_for_send, open_or_create_project_draft, put_draft, remove_draft,
+    retry_failed_writes, revert_draft_promotion, schedule_draft_write, schedule_sidebar_write,
+    schedule_thread_text_write, set_sidebar, take_due_writes,
 };
+use raktar_app::storage::{FileStateStore, LocalStateStore};
 
 const ENVIRONMENT_ID: &str = "env-1";
 const PROJECT_ID: &str = "project-1";
@@ -312,10 +313,7 @@ fn b41_b17_home_opens_a_new_empty_project_draft_with_the_default_mode() {
     assert_eq!(draft.project_id, PROJECT_ID);
     assert_eq!(draft.created_at_ms, CREATED_AT_MS);
     assert!(draft.text.is_empty());
-    assert_eq!(
-        draft.permission_mode.as_deref(),
-        Some(EMPTY_DRAFT_PERMISSION_MODE)
-    );
+    assert_eq!(draft.permission_mode, None);
     assert_eq!(state.drafts.get(DRAFT_ID), Some(&draft));
 }
 
@@ -387,4 +385,40 @@ fn b41_home_draft_open_reports_an_id_error_and_a_missing_environment() {
     assert_eq!(missing, DraftOpenError::MissingEnvironment);
     assert_eq!(missing.tag(), "draft-environment-missing");
     assert_eq!(original, LocalState::default());
+}
+
+#[test]
+fn w2_empty_draft_is_pruned_on_load_and_a_chosen_mode_draft_is_reused() {
+    let path = std::env::temp_dir().join(format!(
+        "raktar-app-local-state-{}-{}",
+        std::process::id(),
+        CREATED_AT_MS
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).expect("create temp dir");
+    let store = FileStateStore::new(&path);
+    let (state, draft) = open_or_create_project_draft(
+        LocalState::default(),
+        ENVIRONMENT_ID,
+        PROJECT_ID,
+        CREATED_AT_MS,
+        || Ok(DRAFT_ID.to_string()),
+    )
+    .expect("open draft");
+    assert_eq!(draft.permission_mode, None);
+    store.save_drafts(&state.drafts).expect("save empty draft");
+    assert!(!store.load_state().drafts.contains_key(DRAFT_ID));
+    let mut chosen = empty_draft("draft-chosen");
+    chosen.permission_mode = Some("ask_first".to_string());
+    let state = put_draft(LocalState::default(), chosen.clone());
+    store.save_drafts(&state.drafts).expect("save chosen draft");
+    let loaded = store.load_state();
+    assert_eq!(loaded.drafts.get("draft-chosen"), Some(&chosen));
+    let (_, reopened) =
+        open_or_create_project_draft(loaded, ENVIRONMENT_ID, PROJECT_ID, CREATED_AT_MS, || {
+            Err(IdError::RandomSourceFailed)
+        })
+        .expect("reuse chosen draft");
+    assert_eq!(reopened.draft_id, "draft-chosen");
+    let _ = std::fs::remove_dir_all(&path);
 }

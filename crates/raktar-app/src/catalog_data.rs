@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use jiff::Timestamp;
 use raktar_client::{CatalogPhase, ThreadPhase};
 
 /// The newest message of a person field of a catalog thread row. Spec 08 B42 and 10 B40.
@@ -13,7 +14,7 @@ pub const UPDATED_AT_FIELD: &str = "updated_at";
 pub struct ProjectRow {
     pub project_id: String,
     pub title: String,
-    pub updated_at: String,
+    pub updated_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,17 +22,14 @@ pub struct ThreadRow {
     pub thread_id: String,
     pub project_id: String,
     pub title: String,
-    pub created_at: String,
-    pub last_person_message_at: Option<String>,
+    pub created_at: Option<Timestamp>,
+    pub last_person_message_at: Option<Timestamp>,
 }
 
 impl ThreadRow {
     /// The newest message of a person, or the creation time when the row has none.
-    pub fn activity_time(&self) -> &str {
-        self.last_person_message_at
-            .as_deref()
-            .filter(|time| !time.is_empty())
-            .unwrap_or(self.created_at.as_str())
+    pub fn activity_time(&self) -> Option<Timestamp> {
+        self.last_person_message_at.or(self.created_at)
     }
 }
 

@@ -11,7 +11,6 @@ pub const THREAD_TEXT_WRITE_DELAY_MS: i64 = 300;
 pub const LOCAL_STATE_RETRY_DELAY_MS: i64 = 500;
 pub const DEFAULT_PROJECT_EXPANDED: bool = true;
 pub const DEFAULT_SIDEBAR_OPEN: bool = true;
-pub const EMPTY_DRAFT_PERMISSION_MODE: &str = "unrestricted";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -265,7 +264,7 @@ pub fn make_empty_project_draft(
         text: String::new(),
         configured_provider: None,
         model: None,
-        permission_mode: Some(EMPTY_DRAFT_PERMISSION_MODE.to_string()),
+        permission_mode: None,
         promotion_target: None,
         first_message_id: None,
         promotion_started_this_run: false,
@@ -287,8 +286,9 @@ pub fn open_or_create_project_draft(
     }
     let draft_id = new_draft_id().map_err(DraftOpenError::Identity)?;
     let draft = make_empty_project_draft(draft_id, environment_id, project_id, created_at_ms);
-    let state = put_draft(state, draft.clone());
-    Ok((state, draft))
+    let mut next = state;
+    next.drafts.insert(draft.draft_id.clone(), draft.clone());
+    Ok((next, draft))
 }
 
 pub fn remove_draft(state: LocalState, draft_id: &str) -> LocalState {

@@ -45,7 +45,7 @@ use crate::window_title::window_title;
 pub struct AppRuntime {
     pub(crate) shell: Option<ShellHandle>,
     placement: PlacementTracker,
-    pub(crate) store: Option<FileStateStore>,
+    store: Option<FileStateStore>,
     started: Instant,
     pub(crate) fatal_shown: bool,
     pub(crate) state_writer: StateWriteRunner,

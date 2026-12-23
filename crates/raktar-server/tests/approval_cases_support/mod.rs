@@ -248,6 +248,7 @@ fn parse_mode(mode: &str) -> Result<(DriverMode, MessageMode), String> {
         "ask-first" => Ok((DriverMode::AskFirst, MessageMode::AskFirst)),
         "accept-edits" => Ok((DriverMode::AcceptEdits, MessageMode::AcceptEdits)),
         "routine-actions" => Ok((DriverMode::RoutineActions, MessageMode::RoutineActions)),
+        "unrestricted" => Ok((DriverMode::Unrestricted, MessageMode::Unrestricted)),
         other => Err(format!("unknown mode {other}")),
     }
 }

@@ -6,9 +6,10 @@ use raktar_messages::{ApprovalDecision, LocalAgentEnvironmentVariable, LocalAgen
 use raktar_wire::{
     ANSWER_APPROVAL_REQUEST, CHECK_REQUEST, CREATE_THREAD, KEYBOARD_BINDING_RESET,
     KEYBOARD_BINDING_SAVE, LOCAL_AGENT_SETTINGS_UPDATE, PAYLOAD_FIELD_ACTION,
-    PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION,
-    PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_REPLACED_BINDING,
-    PROJECT_CREATE, SEND_MESSAGE, SERVER_SETTINGS_RESET, SERVER_SETTINGS_SAVE, STOP_THREAD,
+    PAYLOAD_FIELD_APPROVAL_DECISION, PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD,
+    PAYLOAD_FIELD_CONDITION, PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_DISPLAY_NAME,
+    PAYLOAD_FIELD_REPLACED_BINDING, PROJECT_CREATE, SEND_MESSAGE, SERVER_SETTINGS_RESET,
+    SERVER_SETTINGS_SAVE, STOP_THREAD,
 };
 use serde_json::{Map, Value};
 
@@ -27,8 +28,6 @@ const FIELD_WORKSPACE_ROOT: &str = "workspace_root";
 const FIELD_CREATE_FOLDER: &str = "create_folder";
 const FIELD_THREAD_ID: &str = "thread_id";
 const FIELD_REQUEST_ID: &str = "request_id";
-const FIELD_APPROVAL_DECISION: &str = "approval_decision";
-const FIELD_DECISION: &str = "decision";
 const DECISION_APPROVE: &str = "approve";
 const DECISION_DECLINE: &str = "decline";
 const FIELD_TITLE: &str = "title";
@@ -265,10 +264,7 @@ fn parse_stop_thread(payload: &Value) -> Result<CommandOperation, CommandParseEr
 
 fn parse_answer_approval_request(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    let decision_field = object
-        .get(FIELD_APPROVAL_DECISION)
-        .or_else(|| object.get(FIELD_DECISION));
-    let decision = match decision_field {
+    let decision = match object.get(PAYLOAD_FIELD_APPROVAL_DECISION) {
         Some(Value::String(text)) => parse_approval_decision(text)?,
         _ => return Err(CommandParseError::InvalidPayload),
     };

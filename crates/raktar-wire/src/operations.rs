@@ -60,6 +60,8 @@ pub const PAYLOAD_FIELD_REPLACED_BINDING: &str = "replaced_binding";
 pub const PAYLOAD_FIELD_DEFAULT_BINDING: &str = "default_binding";
 /// Payload field name for the action of a keyboard binding rule in spec 15.
 pub const PAYLOAD_FIELD_ACTION: &str = "action";
+/// Payload field name for the approval decision in the answer approval request message.
+pub const PAYLOAD_FIELD_APPROVAL_DECISION: &str = "approval_decision";
 /// Payload field name for the chord of a keyboard binding rule in spec 15.
 pub const PAYLOAD_FIELD_CHORD: &str = "chord";
 /// Payload field name for the optional condition of a keyboard binding rule in spec 15.

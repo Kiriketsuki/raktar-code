@@ -171,6 +171,12 @@ async fn route_answer_errors_missing_scope_stop_and_answered_turn() {
         json!({"thread_id": "thread-1", "request_id": request_id}),
     );
     assert_error(&no_decision, 400, "invalid-request");
+    let other_name = rig.send(
+        "cmd-other-name",
+        ANSWER_APPROVAL_REQUEST,
+        json!({"thread_id": "thread-1", "request_id": request_id, "decision": "approve"}),
+    );
+    assert_error(&other_name, 400, "invalid-request");
     rig.state
         .install_test_session("read-only", &["state-read"], BASE_SECONDS + 1_000)
         .await;

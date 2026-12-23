@@ -142,7 +142,7 @@ fn b148_b153_b160_b166_new_connection_subscribes_and_takes_full_snapshot() {
     assert_eq!(parts.keyboard_bindings.effective.len(), 1);
     let record_count = parts.provider_records.as_array().map(|items| items.len());
     assert_eq!(record_count, Some(1));
-    assert!((&*parts.startup_report).is_none());
+    assert!((*parts.startup_report).is_none());
     let (next, _) = c.apply(EnvironmentEvent::ConnectionLost, now);
     c = next;
     let (next, actions) = c.apply(EnvironmentEvent::Connected, now);
@@ -156,7 +156,7 @@ fn b148_b153_b160_b166_new_connection_subscribes_and_takes_full_snapshot() {
     assert_eq!(fresh.environment_profile["display_name"], "Fresh");
     assert_eq!(fresh.provider_records[0]["provider_id"], "other");
     assert!(
-        (&*fresh.startup_report)
+        (*fresh.startup_report)
             .as_ref()
             .is_some_and(|report| report["start_folder_name"] == "work")
     );
@@ -239,10 +239,10 @@ fn b155_b156_update_replaces_only_the_local_agent_settings() {
 #[test]
 fn b166_startup_report_arrives_as_update_part() {
     let (c, t) = live_controller();
-    assert!((&*view_parts(&c).startup_report).is_none());
+    assert!((*view_parts(&c).startup_report).is_none());
     let (_, after, acts) = update_live(c, t, StartupReport, report());
     assert!(acts.is_empty());
-    let startup = (&*after.startup_report).as_ref().expect("report");
+    let startup = (*after.startup_report).as_ref().expect("report");
     assert_eq!(startup["start_folder_name"], "work");
     assert_eq!(startup["startup_project"], "p1");
 }
@@ -338,8 +338,7 @@ fn b159_b160_error_closed_and_failed_retry_with_catalog_waits() {
     let (next, acts) = c.tick(now + Duration::from_millis(249));
     c = next;
     assert!(acts.is_empty());
-    let (next, acts) = c.tick(now + Duration::from_millis(250));
-    c = next;
+    let (_, acts) = c.tick(now + Duration::from_millis(250));
     assert_ne!(subscribe_token(&acts), token);
 }
 #[test]

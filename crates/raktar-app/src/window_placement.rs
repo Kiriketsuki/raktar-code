@@ -331,6 +331,28 @@ mod tests {
     }
 
     #[test]
+    fn b8_a4_restores_placement_on_a_display_left_of_the_primary_display() {
+        let primary = display();
+        let left_display = Rect {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let displays = [primary, left_display];
+        let fits = placement(-1400, 100, 800, 600, false);
+        assert_eq!(
+            restore_placement(Some(fits), &displays, Some(primary)),
+            fits
+        );
+        let crosses_left_edge = placement(-1922, 100, 800, 600, false);
+        assert_eq!(
+            restore_placement(Some(crosses_left_edge), &displays, Some(primary)),
+            default_placement(Some(primary))
+        );
+    }
+
+    #[test]
     fn e1_a_record_below_the_minimum_size_is_invalid() {
         assert!(!placement(0, 0, 399, 400, false).is_valid());
         assert!(!placement(0, 0, 500, 359, false).is_valid());

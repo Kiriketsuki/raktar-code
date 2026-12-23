@@ -221,7 +221,7 @@ Area 09 derives latest activity time from run and activity item records.
 - thread id: text, required, visible, owning thread.
 - ordinal: integer, required, visible, position in the thread.
 - user message id: text, required, visible, starting user message.
-- queued message: object, optional, visible, message id, maker, text and created time of the message while the run waits.
+- queued message: object, optional, visible, message id, maker, text and created time of the message while the run waits. With an agent as the maker it also holds the id of the sending thread.
 - status: text, required, visible, run status from area 04.
 - current attempt: text, optional, visible, attempt from area 04.
 - stopped by: text, optional, visible, `person` or `agent`, set when a stop ended the run as interrupted. Emergency stop gives `person`. When several stops came for one run, the newest one counts. A restart of the server and a removal from the queue set nothing here.

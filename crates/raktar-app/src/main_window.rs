@@ -16,21 +16,26 @@ use crate::boot_view::{
 };
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
 use crate::error_notice::ErrorOrigin;
+use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
+use crate::local_state::LocalState;
 use crate::main_route::render_route_content;
 use crate::notice_view::StandingNoticeView;
+use crate::open_parts_state::OpenPartsState;
 use crate::preferences::DevicePreferences;
 use crate::route_view::RouteView;
 use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle};
+use crate::sidebar_controller::bind_sidebar_shortcut;
+use crate::sidebar_frame::SidebarFrame;
+use crate::state_writer::StateWriteRunner;
 use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
 use crate::texts;
 use crate::theme::{
     APP_ICON_FONT_SIZE, APP_ICON_SIZE, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y,
     MAIN_CONTENT_PADDING, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, TRAFFIC_LIGHT_INSET_X,
-    TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
+    TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
-use crate::top_bar::{TopBarFocus, render_top_bar, render_top_bar_content};
 use crate::window_placement::{
     Placement, PlacementTracker, Rect, default_placement, restore_placement,
 };
@@ -43,6 +48,7 @@ pub struct AppRuntime {
     store: Option<FileStateStore>,
     started: Instant,
     pub(crate) fatal_shown: bool,
+    pub(crate) state_writer: StateWriteRunner,
 }
 
 impl Global for AppRuntime {}
@@ -54,12 +60,17 @@ impl AppRuntime {
         store: Option<FileStateStore>,
         started: Instant,
     ) -> Self {
+        let state_writer = match store.as_ref() {
+            Some(store) => StateWriteRunner::new(store.load_state(), store.clone()),
+            None => StateWriteRunner::memory_only(LocalState::default()),
+        };
         Self {
             shell,
             placement,
             store,
             started,
             fatal_shown: false,
+            state_writer,
         }
     }
 }
@@ -154,6 +165,11 @@ fn shutdown_app(cx: &mut App) {
         return;
     }
     let runtime = cx.global_mut::<AppRuntime>();
+    if let Some(shell) = runtime.shell.take()
+        && shell.shutdown().is_err()
+    {
+        // Quit cannot report a failed worker join to the person.
+    }
     if let Some(record) = runtime.placement.flush_on_quit() {
         let saved = match runtime.store.as_ref() {
             Some(store) => store.save_window_placement(&record),
@@ -165,15 +181,16 @@ fn shutdown_app(cx: &mut App) {
             runtime.placement.mark_saved();
         }
     }
-    if let Some(shell) = runtime.shell.take()
-        && shell.shutdown().is_err()
-    {
-        // Quit cannot report a failed worker join to the person.
-    }
+    let now_ms = duration_ms(runtime.started.elapsed());
+    runtime.state_writer.shutdown(now_ms);
 }
 
 /// Open the main window hidden. It shows after the first draw is ready. Spec 08 B2.
 pub fn open_main_window(cx: &mut App) {
+    if let Err(message) = bind_sidebar_shortcut(cx) {
+        open_error_window(cx, ErrorOrigin::Startup, message);
+        return;
+    }
     let placement = match cx.try_global::<AppRuntime>() {
         Some(runtime) => runtime.placement.placement(),
         None => default_placement(primary_display(cx)),
@@ -244,13 +261,18 @@ pub struct MainWindow {
     pub(crate) state: MainViewState,
     pub(crate) view: RouteView,
     pub(crate) app_shown: bool,
+    pub(crate) frame: SidebarFrame,
+    pub(crate) open_parts: Entity<OpenPartsState>,
+    pub(crate) sidebar_toggle_focus: FocusHandle,
+    pub(crate) sidebar_overlay_focus: FocusHandle,
+    pub(crate) overlay_focus_return: FocusReturn,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
     applied_title: Option<String>,
-    minimize_focus: FocusHandle,
-    maximize_focus: FocusHandle,
-    close_focus: FocusHandle,
+    pub(crate) minimize_focus: FocusHandle,
+    pub(crate) maximize_focus: FocusHandle,
+    pub(crate) close_focus: FocusHandle,
     retry_focus: FocusHandle,
     pub(crate) home_focus: FocusHandle,
     pub(crate) notice_focus: FocusHandle,
@@ -282,10 +304,18 @@ impl MainWindow {
         } else {
             Task::ready(())
         };
+        let saved_open = cx
+            .try_global::<AppRuntime>()
+            .is_none_or(|runtime| runtime.state_writer.state().sidebar.is_sidebar_open());
         Self {
             state: MainViewState::new(),
             view: RouteView::new(),
             app_shown: false,
+            frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_open, false),
+            open_parts: cx.new(|_| OpenPartsState::new()),
+            sidebar_toggle_focus: cx.focus_handle(),
+            sidebar_overlay_focus: cx.focus_handle(),
+            overlay_focus_return: FocusReturn::new(),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
             notice_view: None,
@@ -303,6 +333,7 @@ impl MainWindow {
     }
 
     pub fn install_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.frame = self.frame.clone().resized(viewport_width(window));
         let subscription = cx.observe_window_bounds(window, |view, window, cx| {
             view.on_bounds_changed(window, cx);
         });
@@ -313,6 +344,7 @@ impl MainWindow {
         self._subscriptions.push(focus_lost);
         window.on_window_should_close(cx, |window, cx| {
             save_placement_on_close(window, cx);
+            flush_state_on_close(cx);
             true
         });
         let snapshot_error = match cx.try_global::<AppRuntime>() {
@@ -330,6 +362,8 @@ impl MainWindow {
         }
         self.applied_title = None;
         self.apply_window_title(window);
+        // Window shortcuts dispatch from the focused node, so start at the root.
+        window.focus(&self.root_focus, cx);
     }
 
     fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -351,10 +385,11 @@ impl MainWindow {
             changed |= self.apply_shell_event(event, now, cx);
         }
         if self.state.app_ready() && !self.app_shown {
-            self.app_shown = true;
+            self.set_app_shown();
             changed = true;
         }
         self.refresh_connection_notice(now, cx);
+        poll_state_writer(now, cx);
         poll_placement(now, cx);
         let migrating = matches!(
             self.state.content(now),
@@ -410,6 +445,7 @@ impl MainWindow {
     }
 
     fn on_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.resize_sidebar_frame(viewport_width(window), window, cx);
         if !cx.has_global::<AppRuntime>() {
             return;
         }
@@ -447,26 +483,14 @@ impl Render for MainWindow {
         let content = self.state.content(now);
         let retry_click =
             cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.retry(cx));
-        let home_click =
-            cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.go_home(cx));
+        let home_click = cx
+            .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
         let main_area = if self.app_shown {
             render_route_content(&theme, self.view.result(), &self.home_focus, home_click)
         } else {
             render_main_content(&theme, content, &self.retry_focus, retry_click)
         };
-        let focus = TopBarFocus {
-            minimize: &self.minimize_focus,
-            maximize: &self.maximize_focus,
-            close: &self.close_focus,
-        };
-        let top_bar_content = self.view.top_bar();
-        let top_bar = render_top_bar(
-            &theme,
-            cfg!(not(target_os = "macos")),
-            &focus,
-            div(),
-            render_top_bar_content(&theme, &top_bar_content),
-        );
+        let top_bar = self.render_top_bar_with_control(&theme, cx);
         let mut root = div()
             .id("main-window-root")
             .flex()
@@ -474,22 +498,27 @@ impl Render for MainWindow {
             .size_full()
             .track_focus(&self.root_focus)
             .bg(rgb(theme.palette.background))
+            .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
+            .on_key_down(cx.listener(MainWindow::on_root_key_down))
             .child(top_bar);
         if self.app_shown
             && let Some(notice) = self.notice_view.clone()
         {
             root = root.child(notice);
         }
-        root.child(main_content_area(main_area))
+        let content_row = self.render_frame_content(&theme, main_area, cx);
+        root.child(content_row)
     }
 }
 
-fn main_content_area(child: impl IntoElement) -> Div {
+pub(crate) fn main_content_area(child: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
         .flex_1()
         .w_full()
+        .h_full()
+        .min_w(px(0.0))
         .items_center()
         .justify_center()
         .p(px(MAIN_CONTENT_PADDING))
@@ -652,6 +681,14 @@ fn poll_placement(now: Duration, cx: &mut App) {
     }
 }
 
+fn poll_state_writer(now: Duration, cx: &mut App) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(now);
+    cx.global_mut::<AppRuntime>().state_writer.poll(now_ms);
+}
+
 fn save_placement_on_close(window: &mut Window, cx: &mut App) {
     if !cx.has_global::<AppRuntime>() {
         return;
@@ -669,7 +706,20 @@ fn save_placement_on_close(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn runtime_now(cx: &impl gpui::AppContext) -> Duration {
+fn flush_state_on_close(cx: &mut App) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let runtime = cx.global_mut::<AppRuntime>();
+    let now_ms = duration_ms(runtime.started.elapsed());
+    runtime.state_writer.flush_now(now_ms);
+}
+
+pub(crate) fn duration_ms(now: Duration) -> i64 {
+    i64::try_from(now.as_millis()).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn runtime_now(cx: &impl gpui::AppContext) -> Duration {
     cx.read_global(|runtime: &AppRuntime, _| runtime.started.elapsed())
 }
 
@@ -717,6 +767,10 @@ fn window_bounds_of(window: &Window) -> (Rect, bool) {
         // Fullscreen waits for a later part of spec 08. Its restore bounds save as normal bounds.
         WindowBounds::Fullscreen(bounds) => (window_rect(bounds), false),
     }
+}
+
+fn viewport_width(window: &Window) -> i32 {
+    window.viewport_size().width.as_f32().round() as i32
 }
 
 fn bounds_from_placement(placement: Placement) -> Bounds<Pixels> {

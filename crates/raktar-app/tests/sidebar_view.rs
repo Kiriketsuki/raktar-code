@@ -1,0 +1,462 @@
+mod support;
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyWindowHandle, AppContext, Bounds, FocusHandle, Modifiers, Pixels, TestAppContext,
+    VisualTestContext, Window, point, px, size,
+};
+use raktar_app::dialog::{Dialog, DialogView};
+use raktar_app::local_state::SidebarState;
+use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
+use raktar_app::route_view::{CatalogData, Route};
+use raktar_app::shell_runner::ShellHandle;
+use raktar_app::shortcuts::{Platform, effective_sidebar_toggle_chord, shortcut_label};
+use raktar_app::sidebar_view::{
+    SIDEBAR_OVERLAY_DIM_ID, SIDEBAR_PANEL_ID, SIDEBAR_TOGGLE_ID, sidebar_control_tooltip,
+};
+use raktar_app::storage::{FileStateStore, LocalStateStore};
+use raktar_app::window_placement::{Placement, PlacementTracker};
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+const WAIT_LIMIT: Duration = Duration::from_secs(5);
+const WAIT_STEP: Duration = Duration::from_millis(10);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "raktar-app-sidebar-{name}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn toggle_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-b"
+    } else {
+        "ctrl-b"
+    }
+}
+
+fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < WAIT_LIMIT {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
+    condition()
+}
+
+fn with_main_view<R>(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    change: impl FnOnce(&mut MainWindow, &mut Window, &mut gpui::Context<MainWindow>) -> R,
+) -> R {
+    visual
+        .update_window(window, |root, window, cx| {
+            let view = root
+                .downcast::<MainWindow>()
+                .map_err(|_| ())
+                .expect("main view");
+            view.update(cx, |view, cx| change(view, window, cx))
+        })
+        .expect("update main window")
+}
+
+fn open_raw(
+    cx: &mut TestAppContext,
+    name: &str,
+    width: i32,
+    height: i32,
+    prepare: impl FnOnce(&TempDir, &FileStateStore),
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    let dir = TempDir::new(name);
+    let store = FileStateStore::new(dir.path());
+    prepare(&dir, &store);
+    let placement = Placement {
+        x: 0,
+        y: 0,
+        width,
+        height,
+        maximized: false,
+    };
+    cx.update(|app| {
+        app.set_global(AppRuntime::new(
+            None::<ShellHandle>,
+            PlacementTracker::new(placement),
+            Some(store),
+            Instant::now(),
+        ));
+        install_quit_observer(app);
+    });
+    cx.update(open_main_window);
+    cx.run_until_parked();
+    let window = cx.windows()[0];
+    let mut visual = VisualTestContext::from_window(window, cx);
+    support::draw(&mut visual);
+    (dir, window, visual)
+}
+
+fn open_at(
+    cx: &mut TestAppContext,
+    name: &str,
+    width: i32,
+    height: i32,
+    prepare: impl FnOnce(&TempDir, &FileStateStore),
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    let (dir, window, mut visual) = open_raw(cx, name, width, height, prepare);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_catalog_data(CatalogData::default(), cx);
+        cx.notify();
+    });
+    support::draw(&mut visual);
+    (dir, window, visual)
+}
+
+fn focus(visual: &mut VisualTestContext, window: AnyWindowHandle, handle: &FocusHandle) {
+    with_main_view(visual, window, |_view, window, cx| {
+        window.focus(handle, cx);
+    });
+    support::draw(visual);
+}
+
+fn is_focused(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    handle: &FocusHandle,
+) -> bool {
+    with_main_view(visual, window, |_view, window, _cx| {
+        handle.is_focused(window)
+    })
+}
+
+fn toggle_focus(visual: &mut VisualTestContext, window: AnyWindowHandle) -> FocusHandle {
+    with_main_view(visual, window, |view, _window, _cx| {
+        view.sidebar_toggle_focus().clone()
+    })
+}
+
+fn overlay_focus(visual: &mut VisualTestContext, window: AnyWindowHandle) -> FocusHandle {
+    with_main_view(visual, window, |view, _window, _cx| {
+        view.sidebar_overlay_focus().clone()
+    })
+}
+
+fn poll_main(visual: &mut VisualTestContext, window: AnyWindowHandle, now: Duration) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.poll_at(now, cx);
+    });
+}
+
+fn press_toggle(visual: &mut VisualTestContext) {
+    support::press(visual, toggle_key());
+    support::draw(visual);
+}
+
+fn control_bounds(visual: &mut VisualTestContext) -> Bounds<Pixels> {
+    visual
+        .debug_bounds(SIDEBAR_TOGGLE_ID)
+        .expect("sidebar control")
+}
+
+fn frame_at(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+) -> raktar_app::sidebar_frame::SidebarFrame {
+    with_main_view(visual, window, |view, _window, _cx| {
+        view.sidebar_frame().clone()
+    })
+}
+
+#[gpui::test]
+fn b21_b34_b51_b52_b65_a19_a27_wide_sidebar_control_tooltip_and_parts(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "wide-parts", 1100, 700, |_, _| {});
+    let panel = visual.debug_bounds(SIDEBAR_PANEL_ID).expect("panel");
+    assert!((panel.size.width.as_f32() - 256.0).abs() < 0.5);
+    let header = visual.debug_bounds("sidebar-header").expect("header");
+    let list = visual.debug_bounds("sidebar-list").expect("list");
+    let footer = visual.debug_bounds("sidebar-footer").expect("footer");
+    assert!((header.size.height.as_f32() - 39.0).abs() < 0.5);
+    assert!((footer.size.height.as_f32() - 39.0).abs() < 0.5);
+    assert!((header.origin.y.as_f32() - panel.origin.y.as_f32()).abs() < 1.0);
+    assert!(
+        (list.origin.y.as_f32() - (header.origin.y.as_f32() + header.size.height.as_f32())).abs()
+            < 1.0
+    );
+    assert!(list.size.height.as_f32() > 0.0);
+    assert!(
+        (panel.origin.y.as_f32() + panel.size.height.as_f32()
+            - (footer.origin.y.as_f32() + footer.size.height.as_f32()))
+        .abs()
+            < 1.0
+    );
+    let before = control_bounds(&mut visual);
+    assert!(before.origin.x.as_f32() < 60.0);
+    assert!(before.origin.y.as_f32() < 36.5);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Hide sidebar"));
+    assert!(tree.contains("\"label\": \"Sidebar\""));
+    assert!(tree.contains("Threads"));
+    assert!(tree.contains("\"role\": \"List\""));
+    assert!(!tree.contains("Sidebar header"));
+    assert!(!tree.contains("Sidebar footer"));
+    let view_model = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.sidebar_frame().view()
+    });
+    let tooltip = sidebar_control_tooltip(&view_model, Platform::current());
+    let expected = format!(
+        "Hide sidebar ({})",
+        shortcut_label(&effective_sidebar_toggle_chord(), Platform::current())
+    );
+    assert_eq!(tooltip, expected);
+    assert!(tree.contains(&expected));
+    press_toggle(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    let after = control_bounds(&mut visual);
+    assert_eq!(after.origin.x, before.origin.x);
+    assert_eq!(after.origin.y, before.origin.y);
+    let collapsed = support::a11y_tree(&mut visual);
+    assert!(collapsed.contains("Show sidebar"));
+    assert!(!collapsed.contains("Hide sidebar"));
+}
+
+#[gpui::test]
+fn b22_b25_e14_a12_a14_boot_screen_ignores_shortcut_and_shows_no_control(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_raw(cx, "boot", 1100, 700, |_, _| {});
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    assert!(visual.debug_bounds(SIDEBAR_TOGGLE_ID).is_none());
+    let tree = support::a11y_tree(&mut visual);
+    assert!(!tree.contains("Show sidebar"));
+    assert!(!tree.contains("Hide sidebar"));
+    press_toggle(&mut visual);
+    let frame = frame_at(&mut visual, window);
+    assert!(!frame.has_sidebar());
+    assert!(frame.saved_open());
+    assert!(!frame.overlay_open());
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    assert!(visual.debug_bounds(SIDEBAR_TOGGLE_ID).is_none());
+}
+
+#[gpui::test]
+fn b23_b24_a13_b25_a27_narrow_overlay_opens_closes_and_resizes(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "narrow", 700, 600, |_, _| {});
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    control_bounds(&mut visual);
+    press_toggle(&mut visual);
+    let panel = visual
+        .debug_bounds(SIDEBAR_PANEL_ID)
+        .expect("overlay panel");
+    assert!((panel.size.width.as_f32() - 688.0).abs() < 0.5);
+    let dim = visual.debug_bounds(SIDEBAR_OVERLAY_DIM_ID).expect("dim");
+    assert!((dim.size.width.as_f32() - 12.0).abs() < 0.5);
+    assert!((dim.origin.x.as_f32() - 688.0).abs() < 0.5);
+    assert!(visual.debug_bounds(SIDEBAR_TOGGLE_ID).is_none());
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    control_bounds(&mut visual);
+    press_toggle(&mut visual);
+    assert!(frame_at(&mut visual, window).overlay_open());
+    visual.simulate_resize(size(px(1100.0), px(600.0)));
+    visual.run_until_parked();
+    support::draw(&mut visual);
+    let frame = frame_at(&mut visual, window);
+    assert!(!frame.overlay_open());
+    assert_eq!(frame.width(), 1100);
+    let docked = visual.debug_bounds(SIDEBAR_PANEL_ID).expect("docked");
+    assert!(docked.origin.x.as_f32().abs() < 0.5);
+    assert!(visual.debug_bounds(SIDEBAR_OVERLAY_DIM_ID).is_none());
+    visual.simulate_resize(size(px(700.0), px(600.0)));
+    visual.run_until_parked();
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    assert!(visual.debug_bounds(SIDEBAR_OVERLAY_DIM_ID).is_none());
+}
+
+#[gpui::test]
+fn b53_a28_overlay_gap_dims_outside_press_and_navigation_close(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "overlay-close", 600, 600, |_, _| {});
+    press_toggle(&mut visual);
+    let panel = visual.debug_bounds(SIDEBAR_PANEL_ID).expect("panel");
+    assert!((panel.size.width.as_f32() - 588.0).abs() < 0.5);
+    let dim = visual.debug_bounds(SIDEBAR_OVERLAY_DIM_ID).expect("dim");
+    assert!((dim.size.width.as_f32() - 12.0).abs() < 0.5);
+    assert!((dim.origin.x.as_f32() - 588.0).abs() < 0.5);
+    visual.simulate_click(point(px(100.0), px(100.0)), Modifiers::none());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    visual.simulate_click(point(px(400.0), px(200.0)), Modifiers::none());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    visual.simulate_click(point(px(594.0), px(200.0)), Modifiers::none());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    press_toggle(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Draft {
+                draft_id: "d1".to_string(),
+            },
+            window,
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    press_toggle(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: "t1".to_string(),
+            },
+            window,
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    press_toggle(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.close_overlay_for_navigation(window, cx);
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+}
+
+#[gpui::test]
+fn b53_b48_a25_a28_overlay_escape_dialog_takes_priority_and_focus_returns(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "overlay-escape", 600, 600, |_, _| {});
+    let toggle = toggle_focus(&mut visual, window);
+    focus(&mut visual, window, &toggle);
+    press_toggle(&mut visual);
+    let overlay = overlay_focus(&mut visual, window);
+    assert!(is_focused(&mut visual, window, &overlay));
+    let parts = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.open_parts().clone()
+    });
+    let dialog = visual.new(|cx| DialogView::new(cx, parts));
+    dialog.update_in(&mut visual, |dialog, window, cx| {
+        dialog.open(
+            Dialog::new("Delete thread", "This clears history.", "Delete"),
+            window,
+            cx,
+        );
+    });
+    focus(&mut visual, window, &overlay);
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(!dialog.read_with(&visual, |dialog, _| dialog.is_open()));
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    assert!(is_focused(&mut visual, window, &toggle));
+    support::key_down(&mut visual, "escape", true);
+    support::key_up(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+}
+
+#[gpui::test]
+fn b22_b23_a12_keyboard_toggle_keeps_focus_and_saves_after_500_ms(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) = open_at(cx, "wide-save", 1100, 700, |_, _| {});
+    let toggle = toggle_focus(&mut visual, window);
+    focus(&mut visual, window, &toggle);
+    press_toggle(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    assert!(is_focused(&mut visual, window, &toggle));
+    let frame = frame_at(&mut visual, window);
+    assert!(!frame.saved_open());
+    assert!(!dir.path().join("sidebar.json").exists());
+    poll_main(&mut visual, window, Duration::from_millis(499));
+    assert!(!dir.path().join("sidebar.json").exists());
+    poll_main(&mut visual, window, Duration::from_secs(600));
+    let store = FileStateStore::new(dir.path());
+    assert!(wait_for(|| {
+        store.load_state().sidebar.sidebar_open == Some(false)
+    }));
+}
+
+#[gpui::test]
+fn spec14_b23_b28_saved_closed_sidebar_restores_on_a_new_start(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "restore", 1100, 700, |_dir, store| {
+        store
+            .save_sidebar(&SidebarState::new().set_sidebar_open(false))
+            .expect("save sidebar");
+    });
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    let frame = frame_at(&mut visual, window);
+    assert!(!frame.saved_open());
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Show sidebar"));
+    assert!(!tree.contains("Hide sidebar"));
+}
+
+#[gpui::test]
+fn spec14_e11_corrupt_sidebar_file_starts_shown(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "corrupt-sidebar", 1100, 700, |dir, _store| {
+        fs::write(dir.path().join("sidebar.json"), b"{not json").expect("write corrupt sidebar");
+    });
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    assert!(frame_at(&mut visual, window).saved_open());
+}
+
+#[gpui::test]
+fn b24_spec14_narrow_toggle_changes_overlay_only_and_saves_nothing(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) = open_at(cx, "narrow-save", 700, 600, |_, _| {});
+    press_toggle(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    assert!(frame_at(&mut visual, window).saved_open());
+    poll_main(&mut visual, window, Duration::from_secs(600));
+    assert!(!dir.path().join("sidebar.json").exists());
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    poll_main(&mut visual, window, Duration::from_secs(600));
+    assert!(!dir.path().join("sidebar.json").exists());
+}
+
+#[gpui::test]
+fn spec14_b27_close_flushes_the_pending_sidebar_write(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) = open_at(cx, "close-flush", 1100, 700, |_, _| {});
+    press_toggle(&mut visual);
+    poll_main(&mut visual, window, Duration::from_millis(499));
+    assert!(!dir.path().join("sidebar.json").exists());
+    assert!(visual.simulate_close());
+    let store = FileStateStore::new(dir.path());
+    assert_eq!(store.load_state().sidebar.sidebar_open, Some(false));
+}
+
+#[gpui::test]
+fn spec14_b27_quit_flushes_the_pending_sidebar_write(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) = open_at(cx, "quit-flush", 1100, 700, |_, _| {});
+    press_toggle(&mut visual);
+    poll_main(&mut visual, window, Duration::from_millis(499));
+    assert!(!dir.path().join("sidebar.json").exists());
+    cx.update(|app| app.shutdown());
+    let store = FileStateStore::new(dir.path());
+    assert_eq!(store.load_state().sidebar.sidebar_open, Some(false));
+}

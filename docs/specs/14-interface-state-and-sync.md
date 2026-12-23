@@ -28,7 +28,8 @@ Waiting after Slice 1:
 - Offline pause, the Unsupported state, version checks, shared cache, sync between windows and client commands: this area after Slice 2.
 - Device approval and its retry wait: `18-environments-and-access.md`.
 - The search for a better route while connected and route rest wait for a later part of this area. The current address check after a transport failure and silent route rotation between attempts also wait.
-- Public network and VPN addresses: `18-environments-and-access.md`.
+- The report of a public address by the server: `18-environments-and-access.md`.
+- Two more reasons for a fresh snapshot wait with their parts. One is a subagent at work in a thread. The other is a server that leaves older rows out of the catalog.
 - HTTPS routes, SSH routes, tunnels and hosted relay: `18-environments-and-access.md`.
 - Environment list, exposure and invitations: `18-environments-and-access.md`. Version data: `01-environment-runtime.md` and `02-wire-protocol.md`.
 - Other subscriptions: settings and providers (`05-provider-engine.md`, `15-settings-and-preferences.md`). Clones (`07-projects-workspaces.md`). Repository and worktrees (`19-git-and-checkpoints.md`). Terminals and previews (`17-terminals-and-previews.md`). Pull requests (`20-pull-requests-and-issues.md`). Workflows and attention queues (`23-scheduling-and-workflows.md`). Resource data (`25-observability-and-policy.md`).
@@ -66,7 +67,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - Saved sidebar state. Local state that restores the sidebar.
 - Saved draft. Local state that restores a draft.
 - Stored route. A stored route holds one environment address, its route class and its token entry.
-- Route class. A route class is loopback, local network or tailnet.
+- Route class. A route class is loopback, local network, tailnet, VPN or public. B172 gives the class of an address.
 - Reported address. A reported address is one address that a server reports.
 - Reported route. A reported route is a route that the app makes from a reported address.
 - Token entry. A token entry holds one session token and its expiry.
@@ -82,7 +83,7 @@ Connection:
 - B1. The app opens one local connection at start and keeps it for the run. B31 replaces this rule in Slice 2.
 - B2. The app shows Connecting, Connected, Reconnecting or Failed. It shows the reason for a failure. B35 replaces this rule in Slice 2.
 - B3. The app closes a connection with no frame for 15 seconds and reconnects. B139 to B141 clarify this rule.
-- B4. A first failure waits 1 to 2 seconds, doubling to five minutes. A live drop retries in 125 to 250 milliseconds. A failure after a live drop waits 2 to 4 seconds. B165 says when the local connection starts an attempt after its server process ended.
+- B4. A first failure waits 1 to 2 seconds, doubling to five minutes. A live drop retries in 125 to 250 milliseconds. A failure after a live drop waits 2 to 4 seconds, and each further one doubles this time up to five minutes. B165 says when the local connection starts an attempt after its server process ended.
 - B5. A connection up for 30 seconds or a manual retry resets the delay.
 - B6. A blocking failure puts the connection in Failed with its reason. The app starts no backoff retry.
 - B7. The person can retry from the connection banner while the connection reconnects or fails.
@@ -96,7 +97,7 @@ Catalog stream:
 - B12. The app loads a catalog snapshot, replaces the view and sets the cursor to its sequence.
 - B13. The app applies catalog updates above the cursor in order and advances it. It ignores updates at or below.
 - B14. A catalog update changes project and thread rows. A cursor only update changes no row.
-- B15. On reconnect, the app resumes from its cursor with a snapshot under 12 hours for the same version and migration. Otherwise it loads a fresh snapshot.
+- B15. On reconnect, the app resumes from its cursor with a snapshot under 12 hours for the same server version and migration head. Otherwise it loads a fresh snapshot. This holds for the catalog. With each snapshot the app keeps the time of its arrival, the server version and the migration head from the environment profile. A thread view resumes from its cursor with no such check. The environment profile always starts with a fresh snapshot. This is baseline behaviour.
 - B16. When replay from the cursor fails, the app keeps rows and loads a fresh snapshot. It continues from the new cursor. An update that carries only the changed fields of a thread that the view does not hold gives the same result. The updates of `02-wire-protocol.md` carry a full row or an id, so this case waits for a later part of that area.
 
 Thread update channel:
@@ -145,17 +146,17 @@ Saved local interface state:
 - B52. A revoked session is a blocking failure, and the Failed state shows the reason revoked session.
 - B53. A rejected credential is a blocking failure, and the Failed state shows the reason rejected credential.
 - B54. A clock difference is a blocking failure, and the Failed state shows the reason clock difference.
-- B55. A missing scope is a blocking failure, and the Failed state shows the reason missing scope.
+- B55. A session with no scope `state-read` is a blocking failure, and the Failed state shows the reason missing scope. With another missing scope the connection stays Connected. Only the call, the stream or the view that needs this scope fails. This is baseline behaviour.
 - B56. A route with an environment mismatch is a blocking failure with the reason environment mismatch.
 - B57. Versions that do not fit are a blocking failure. The Failed state shows the reason versions do not fit, and no retry starts.
 
 ### Slice 2: Order of the routes and one connection attempt
 
-- B58. The app places a new route by its class. The classes rank first to last as loopback, local network and tailnet.
+- B58. The app places a new route by its class. The classes rank first to last as loopback, local network, tailnet and public. VPN has the same rank as the tailnet. A route that the person adds goes before the first route of its own class or of a later rank. Otherwise it goes at the end.
 - B59. Stored routes keep their saved order.
 - B60. A route that the person adds at a new address goes first among the routes of its class.
-- B61. A route that the person adds at an address that already has a route replaces that route.
-- B62. A reported route goes after routes of faster classes and after routes of its class that already exist.
+- B61. A route that the person adds at an address that already has a route replaces that route. The new token takes the place of the old one in the same token entry, so the reported routes of this entry use it too. The order of the routes stays the same. The connection closes and opens again. The old access session stays on the server until it ends. This is baseline behaviour.
+- B62. A reported route goes before the first route of a later rank. Without such a route it goes at the end.
 - B63. A reorder by the person replaces the saved order.
 - B64. With one route, the app connects at once and makes no separate check of the route.
 - B65. With more than one route, the attempt starts the check of every route at the same moment.
@@ -194,15 +195,15 @@ Saved local interface state:
 - B92. A route with an environment mismatch is a blocking failure with the reason environment mismatch. The app skips the route and sends no credential. When every route has a mismatch, the condition for the Failed state in B44 applies.
 - B93. After a socket opens, the app compares the identity in the first environment profile snapshot. A mismatch rejects the connection and writes no row or cached state.
 - B94. A new environment entry has no identity to compare. The app reads the public environment card at the address. It uses the card identity and display name for the new entry, then redeems the invitation code. When the card names the local environment, `18-environments-and-access.md` B94 holds in place of this rule.
-- B95. When the card identity matches an existing environment entry at another address, the app stops before it redeems the invitation code and adds no route.
+- B95. In the add environment dialog, the card identity can match an existing environment entry at another address. The app then stops. It redeems no invitation code and adds no route. `18-environments-and-access.md` B91 and B93 say which address counts as another one.
 
 ### Slice 2: Credential rule
 
 - B96. The route that owns a token entry may always carry its token.
 - B97. An HTTPS route may carry the token.
 - B98. A tailnet plain HTTP route may carry the token.
-- B99. A local network plain HTTP route may carry the token only in one case. The token came over plain HTTP on a local network.
-- B100. A loopback plain HTTP route may carry the token only in one case. The token came over plain HTTP on a local network.
+- B99. A local network or VPN plain HTTP route that does not own the token entry may carry the token only in one case. The token came over plain HTTP on a local network or at a public address.
+- B100. A loopback plain HTTP route that does not own the token entry may carry the token only in one case. The token came over plain HTTP on a local network or at a public address.
 - B101. The app does not use a route that breaks this rule. It also does not make a reported route that breaks this rule.
 
 ### Slice 2: Renewal
@@ -210,7 +211,7 @@ Saved local interface state:
 - B102. The app renews a remote session token 60 seconds before its expiry through Session renewal.
 - B103. On an authentication refusal, the app renews once and repeats the request. It skips this renewal on a revoked session or a rejected proof.
 - B104. A temporary renewal failure keeps the old token. The app retries every five seconds near expiry, then every minute after expiry while the socket is open.
-- B105. A refused renewal stops further renewals. An open socket stays open until the server closes it. The next connection attempt then enters the Failed state with the same reason.
+- B105. A refused renewal stops further renewals. An open socket stays open until the server closes it, and the connection stays Connected until then. The next connection attempt then enters the Failed state with the same reason.
 - B106. When the renewal period ends, Session renewal fails with expired session. The next connection attempt then enters the Failed state with the reason expired session.
 
 ### Slice 2: Environment entries
@@ -256,6 +257,12 @@ Saved local interface state:
 - B169. After the action of B131 the app opens the home route in place of the thread. When the person opened another route in the meantime, the app stays there. The action is disabled while the switch off runs. When the switch off fails, an error notice gives the reason, and the thread stays. The 20 seconds start again when the connection becomes ready and when the person opens a thread of another environment. This is baseline behaviour.
 - B170. The local connection can fail with the reason revoked session, as `18-environments-and-access.md` B128 says. Its note then tells the person to start the app again and names no invitation. This is a rule of Raktar Code, not baseline behaviour. The baseline asks for a new invitation there, and this does not help.
 - B171. Each command, read and subscription for a thread, a draft or a project goes to the server of its environment. It uses the session of the app there, so the scopes of this session count. This holds for the answer to an approval request, for the queue, for the contents of a file and for a file diff too. This is baseline behaviour.
+
+### Slice 2: Class of an address, kept tokens and the own scopes
+
+- B172. The host of an address gives the class of its route, so the scheme does not count. Letter case, dots at the end and the brackets of an IPv6 address do not count either. The app tries the classes in the order of this rule, and the first class that fits holds. Loopback is `localhost`, `127.0.0.0/8` and `::1`. Tailnet is a name that ends with `.ts.net` and an IPv6 address in `fd7a:115c:a1e0::/48`. VPN is an IPv4 address in `100.64.0.0/10`. Local network is each address in `0.0.0.0/8`, `10.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `198.18.0.0/15`, `fc00::/7` and `fe80::/10`. It is also the address `::`. An IPv4-mapped IPv6 address is local network when its IPv4 part is in one of these ranges, in `127.0.0.0/8` or in `100.64.0.0/10`. A name with no dot and no colon is local network too. So is the name `home.arpa` and each name that ends with `.local`, `.lan`, `.localhost` or `.home.arpa`. Each other address is public. A reported address with the class `tailnet` gives a route of this class. For each other reported address its host decides. This is baseline behaviour.
+- B173. The token entry stays after its access session expired or ended. So the next attempt over this route fails with the same reason. An attempt still tries each other route that has a token entry of its own. A new invitation for the same address replaces the token under B61, and the removal of the route deletes it under B116. This is baseline behaviour.
+- B174. The app reads the scopes of its own access session with Own session read of `02-wire-protocol.md`. It does so after each new connection and after each new session token. It keeps the scopes in memory only. Until it knows them, each control that needs a scope is disabled or does not show. This is baseline behaviour.
 
 ### Slice 1 clarification: Keep-alive and time limits
 
@@ -382,6 +389,9 @@ Draft transitions:
 - Projects. Project rows. List, required after snapshot, visible in sidebar.
 - Threads. Thread rows. List, required after snapshot, visible in sidebar.
 - Update cursor. Last applied sequence. Integer, required after snapshot, not shown, sent to resume.
+- Snapshot time. Timestamp, required after snapshot, not shown, used by B15.
+- Server version. String, required after snapshot, not shown, used by B15. Read from the environment profile.
+- Migration head. Integer, optional, not shown, used by B15. Read from the environment profile.
 
 ### Thread view
 
@@ -433,7 +443,7 @@ Storage rules:
 ### Slice 2: Stored route
 
 - Route id. Text, required, not shown.
-- Class. Loopback, local network or tailnet. Required, visible.
+- Class. Loopback, local network, tailnet, VPN or public. Required, visible.
 - Address. Text, required, visible.
 - Token entry id. Optional text, not shown.
 - Reported. Boolean, optional, not shown.
@@ -459,7 +469,7 @@ Storage rules:
 | revoked session | The server revoked the session. | Blocking | A note that the server revoked the session. | The person starts a new remote session with a new invitation. For the local connection, B170 gives the note. | `revoked-access` |
 | rejected credential | The server rejects the session token or the proof token. | Blocking | A note that the credential is invalid. | The person starts a new remote session with a new invitation. | `invalid-session`, `wrong-proof`, `proof-replayed` |
 | clock difference | The device clock and the server clock differ too much. | Blocking | A note that the device clock is off. | The person corrects the clock that is wrong, on the device or on the server, and retries. | `proof-time-window` |
-| missing scope | The session token lacks a required scope. | Blocking | A note that the credential lacks the required access. | The person uses an invitation that grants the scope. | `scope-denied` |
+| missing scope | The session has no scope `state-read`. | Blocking | A note that the credential lacks the required access. | The person uses an invitation that grants the scope. | `scope-denied` |
 | environment mismatch | The environment card identity differs from the environment entry. For the local connection, B157 gives the cause. | Blocking | A note that the route leads to another environment. For the local connection, B162 gives the note. | The person removes the environment entry or route and adds it again. For the local connection, the person restarts the app. | none, the app finds it |
 | versions do not fit | The server version and the app version do not match. | Blocking | A note that the versions do not fit. | The person uses matching versions of the app and server. | `version-unsupported` |
 
@@ -510,7 +520,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E25. The server revoked the session. The connection enters Failed with the reason revoked session and starts no backoff retry.
 - E26. The server rejects the session token or the proof token. The connection enters Failed with the reason rejected credential and starts no backoff retry.
 - E27. The device clock differs too much from the server clock. The connection enters Failed with the reason clock difference and starts no backoff retry.
-- E28. The session token lacks a required scope. The connection enters Failed with the reason missing scope and starts no backoff retry.
+- E28. The session has no scope `state-read`. The connection enters Failed with the reason missing scope and starts no backoff retry.
 - E29. The server version and app version do not fit. The attempt ends at once and the connection enters Failed with the reason versions do not fit.
 - E30. A route has an environment mismatch and every route mismatches. The connection enters Failed with the reason environment mismatch under B44.
 - E31. A reported address is loopback, belongs to a stored route or breaks the credential rule. The app makes no reported route.
@@ -594,6 +604,8 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A56. (B31, B36, B85, B118, E40) Switch an environment entry off and start the app again. Check that it is still off. Check that the app opens no connection for it. Switch it on and check a connection at once. Let the active route change and let the server report a new address. Check that the older reported route keeps its token entry. Type a text in a started thread there, open a tab in its work panel and visit a second thread. Remove the entry. Add it again. Check that the text is gone. Check that the last visits, the state of the work panel and the possession key are as before.
 - A57. (B131, B169, B170) Use a test build that can hold the switch off of an entry and can let it fail. Put the environment of an open thread away and wait 20 seconds. Select the disconnect action. Check that the home route shows and that the entry is off. Do the same again. Open the settings before the switch off ends. Check that the settings stay open. Hold the next switch off. Check that the disconnect action is disabled in this time. Let the switch off fail. Check an error notice. Check that the thread stays. End the local desktop session from another machine. Check that the note of the local connection asks for a new start of the app and names no invitation. Start the app again and check Connected.
 - A58. (B121, B171) Use a second environment that has a thread with a pending approval request and a changed file. Answer the request in the app. Check that the run goes on there. Open the changed file and its file diff. Check that the contents come from that machine. Check that the server of the local environment got no command and no read of this check.
+- A59. (B58, B172) Use a test server that answers at each address of this check with one identity. Add one environment with a route at `127.0.0.1`, one at `192.168.7.4`, one at a name that ends with `.ts.net` and one at `https://host.example`. Add them in the opposite order. Check that the list shows them in the order loopback, local network, tailnet and public. Add a route at a name that ends with `.local`. Check that its class is local network. Add a route at `100.101.102.103`. Check that its class is VPN. Check that it stands after the tailnet route and before the public one.
+- A60. (B55, B61, B173, B174) Use a session with no scope `state-operate`. Check that the connection is Connected. Check that Send is disabled. Use a session with no scope `state-read`. Check the Failed state with the reason missing scope. End the access session of an environment with one route. Select the retry action two times. Check the reason revoked session after each attempt. Add the same address with a new invitation. Check that the connection is Connected and that the entry has one route.
 
 ## Open questions
 

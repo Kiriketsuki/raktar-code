@@ -29,7 +29,7 @@ On Windows, a link to a folder can be a directory junction. When a system refuse
 ## A turn
 
 - `messages`: list. The messages that the agent sends while the turn runs, in their order.
-- `after`: list, optional. The messages that the agent sends after the end of this turn and before the next one.
+- `after`: list, optional. The messages that the agent sends after the end of this turn and before the next one. The test starts the next turn only when the server has handled them. No message answers an update, so a test can send a request after them and wait for its reply.
 
 ## A message
 
@@ -37,7 +37,7 @@ On Windows, a link to a folder can be a directory junction. When a system refuse
 - `params`: record. The parameters as the agent sends them. A part can have a wrong form on purpose.
 - `times`: number, optional. The agent sends the message so many times.
 - `expect`: text, for an approval request only. The value `ask` means that a card shows and that the person answers. The value `pass` means that the server answers with an allow option and shows no card. The value `cancelled` means that the server answers with a cancelled outcome and shows no card. The value `error` means that the server answers with an error and shows no card.
-- `card`: record, optional, for a request with `ask` only. It holds one field or none. The field `command` is the command text of B202, and the card shows it. The field `title` is the title of the tool call. The card shows it because the tool call has no command text. An empty record says that the tool call has neither of the two. The words of the card are then a build choice.
+- `card`: record, optional, for a request with `ask` only. It holds one field or none. The field `command` is the command text of B202, and the card shows it. The field `title` is the title of the tool call. The card shows it because the tool call has no command text. An empty record says that the tool call has neither of the two. The card then says that the agent gave no text, as B3 of `../12-requests-and-approvals.md` says.
 
 The test approves each card, so the turn goes on.
 

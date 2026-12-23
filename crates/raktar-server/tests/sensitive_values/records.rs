@@ -13,7 +13,7 @@ use raktar_server::state_home;
 use raktar_server::value_records::{read_value_record, value_record_path};
 use raktar_store::{CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store, TargetKind};
 
-use super::support::{files_containing, plain_settings};
+use super::support::{files_containing, lock_log_capture, plain_settings};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn f8_e27_unreadable_value_record_can_be_replaced_by_save() {
@@ -171,6 +171,7 @@ fn f1_value_record_paths_are_case_unique_and_never_device_names() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn f2_reconcile_start_failure_does_not_stop_start() {
+    let _log_guard = lock_log_capture().await;
     let home = TempHome::new("sensitive-f2-reconcile");
     raktar_server::value_records::write_value_record(
         &home.path,
@@ -233,6 +234,7 @@ async fn f1_b195_apply_failure_after_commit_retries_and_matches_state() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn f1_b195_apply_failure_after_commit_returns_saved_and_clean_stop_cleans() {
+    let _log_guard = lock_log_capture().await;
     let home = TempHome::new("sensitive-f1-apply-persist");
     let identity = load_or_create_environment_identity(&home.path).expect("identity");
     let store = Store::open(state_home::database_path(&home.path)).expect("store");

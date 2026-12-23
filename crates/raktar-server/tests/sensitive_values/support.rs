@@ -1,6 +1,8 @@
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::common::http::{issue_pass, start_session};
@@ -21,6 +23,7 @@ use raktar_store::{
     CommandStatus, CommitRequest, EventFilter, NewEvent, ReadModelChange, Store, TargetKind,
 };
 use serde_json::json;
+use tracing_subscriber::fmt::MakeWriter;
 
 use super::{
     BASE_SECONDS, FRAME_TIMEOUT, HELPER_TEST, REPORT_ENV, SUBSCRIPTION_ID, TARGET_ENV,
@@ -95,6 +98,71 @@ pub(crate) fn settings_with_named_secret(
         redacted: false,
     });
     settings
+}
+
+static CAPTURED_LOGS: Mutex<String> = Mutex::new(String::new());
+
+#[derive(Clone, Copy)]
+struct CaptureWriter;
+
+impl<'a> MakeWriter<'a> for CaptureWriter {
+    type Writer = CaptureWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        CaptureWriter
+    }
+}
+
+impl io::Write for CaptureWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let text = String::from_utf8_lossy(buffer);
+        match CAPTURED_LOGS.lock() {
+            Ok(mut logs) => logs.push_str(&text),
+            Err(poisoned) => poisoned.into_inner().push_str(&text),
+        }
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) async fn lock_log_capture() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
+}
+
+pub(crate) fn install_log_capture() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .flatten_event(true)
+            .with_current_span(false)
+            .with_span_list(false)
+            .with_target(false)
+            .with_ansi(false)
+            .with_writer(CaptureWriter)
+            .finish();
+        let _ = tracing::subscriber::set_global_default(subscriber);
+    });
+}
+
+pub(crate) fn clear_logs() {
+    match CAPTURED_LOGS.lock() {
+        Ok(mut logs) => logs.clear(),
+        Err(poisoned) => poisoned.into_inner().clear(),
+    }
+}
+
+pub(crate) fn log_event_count(event: &str) -> usize {
+    match CAPTURED_LOGS.lock() {
+        Ok(logs) => logs.matches(event).count(),
+        Err(poisoned) => poisoned.into_inner().matches(event).count(),
+    }
 }
 
 pub(crate) fn plain_settings(executable: &str, arguments: &[&str]) -> LocalAgentSettings {

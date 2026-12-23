@@ -3,6 +3,8 @@ mod ready_check_support;
 #[path = "sensitive_values/support.rs"]
 mod support;
 
+#[path = "sensitive_values/hard_stop.rs"]
+mod hard_stop;
 #[path = "sensitive_values/migration_and_agent.rs"]
 mod migration_and_agent;
 #[path = "sensitive_values/records.rs"]

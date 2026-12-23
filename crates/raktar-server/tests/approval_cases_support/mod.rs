@@ -121,7 +121,7 @@ async fn run_client(
         .open_session(marks.project())
         .await
         .map_err(|error| format!("open session: {error:?}"))?;
-    for turn in &case.turns {
+    for _ in &case.turns {
         connection
             .start_turn(TurnRequest {
                 message: "Case".to_owned(),

@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::logging::COMPONENT;
 
 pub const VALUE_RECORDS_FOLDER: &str = "sensitive-values";
+const VALUE_FILE_PREFIX: &str = "v-";
 const VALUE_FILE_SUFFIX: &str = ".value";
 const TEMP_FILE_PREFIX: &str = ".tmp-";
 const DELETE_RETRY_ATTEMPTS: u32 = 3;
@@ -59,7 +60,10 @@ pub fn value_record_path(state_home: &Path, provider_id: &str, variable: &str) -
 }
 
 fn value_file_name(variable: &str) -> String {
-    format!("v-{}{VALUE_FILE_SUFFIX}", base32_lower(variable.as_bytes()))
+    format!(
+        "{VALUE_FILE_PREFIX}{}{VALUE_FILE_SUFFIX}",
+        base32_lower(variable.as_bytes())
+    )
 }
 
 fn base32_lower(bytes: &[u8]) -> String {

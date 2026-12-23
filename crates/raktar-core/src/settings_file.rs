@@ -85,6 +85,8 @@ pub(crate) fn decide_reset_server_settings(
     Ok(Decision {
         events: vec![event],
         read_model_changes: Vec::new(),
+        queued_actions: Vec::new(),
+        cancelled_action_ids: Vec::new(),
         reply: Reply::ServerSettingsSaved {
             display_name: String::new(),
         },

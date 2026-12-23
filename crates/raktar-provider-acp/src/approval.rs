@@ -154,6 +154,9 @@ impl ChangedPathCollector {
             self.unreadable = true;
             return;
         }
+        if cfg!(windows) && has_windows_trailing_dot_or_space(path) {
+            self.unreadable = true;
+        }
         self.insert_path(path.to_owned(), role);
     }
 
@@ -329,6 +332,11 @@ fn has_alternate_colon(path: &str) -> bool {
         .iter()
         .enumerate()
         .any(|(index, &byte)| byte == b':' && Some(index) != drive_colon)
+}
+
+fn has_windows_trailing_dot_or_space(path: &str) -> bool {
+    path.split(['/', '\\'])
+        .any(|part| part != "." && part != ".." && (part.ends_with('.') || part.ends_with(' ')))
 }
 
 fn is_path_field(key: &str) -> bool {

@@ -102,6 +102,9 @@ fn resolve_changed_path(raw: &str, folder: &Path) -> Option<PathBuf> {
     if raw.trim().is_empty() || raw.contains('\0') || has_parent_dir(raw_path) {
         return None;
     }
+    if cfg!(windows) && has_windows_trailing_dot_or_space(raw) {
+        return None;
+    }
     let candidate = if raw_path.is_absolute() {
         raw_path.to_path_buf()
     } else {
@@ -115,6 +118,11 @@ fn resolve_changed_path(raw: &str, folder: &Path) -> Option<PathBuf> {
         return None;
     }
     resolve_existing_or_new(&candidate)
+}
+
+fn has_windows_trailing_dot_or_space(path: &str) -> bool {
+    path.split(['/', '\\'])
+        .any(|part| part != "." && part != ".." && (part.ends_with('.') || part.ends_with(' ')))
 }
 
 fn is_plain_relative(raw: &str, path: &Path) -> bool {

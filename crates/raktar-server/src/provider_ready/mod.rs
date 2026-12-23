@@ -13,9 +13,9 @@ use raktar_core::{
     LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID, PROVIDER_RECORD_KIND, ProviderCheckResult,
     RecordProviderCheck, check_cache_lifetime_ms, decode_stored_provider_record,
 };
-use raktar_messages::{ProviderRecord, ProviderStatus};
+use raktar_messages::{FromValue, LocalAgentSettingsSaved, ProviderRecord, ProviderStatus};
 use tokio::sync::{broadcast, mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
 use uuid::Uuid;
 
@@ -27,7 +27,7 @@ use crate::timestamp::ServerTime;
 
 use events::{handle_ready_event, wait_for_event};
 use requests::{CheckRequestSource, ReadyTrigger, TriggerInbox};
-use settings_source::load_local_settings;
+use settings_source::{load_local_enabled, load_local_settings};
 
 pub use config::{
     AGENT_VERSION_MAX_CHARS, MODEL_UPDATE_WAIT_TIMEOUT, PERIODIC_CHECK_INTERVAL,
@@ -42,6 +42,7 @@ const TASK_CLOSED_REASON: &str = "ready-check-closed";
 const CLOCK_ERROR_EVENT: &str = "provider_check_clock_error";
 const COMMIT_ERROR_EVENT: &str = "provider_check_commit_failed";
 const READ_ERROR_EVENT: &str = "provider_check_read_failed";
+const TASK_ERROR_EVENT: &str = "provider_check_task_failed";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReadyCheckStatus {
@@ -172,6 +173,19 @@ enum CheckKind {
     Periodic,
 }
 
+struct CheckCompletion {
+    token: u64,
+    kind: CheckKind,
+    result: ProviderCheckResult,
+}
+
+struct RunningCheck {
+    token: u64,
+    share_shared: bool,
+    handle: JoinHandle<CheckCompletion>,
+    replies: Vec<oneshot::Sender<()>>,
+}
+
 struct ReadyState {
     config: ReadyCheckConfig,
     status: Arc<Mutex<ReadyCheckStatus>>,
@@ -180,6 +194,9 @@ struct ReadyState {
     cache_lifetime_ms: i64,
     consecutive_periodic_failures: u32,
     retry_at: Option<Instant>,
+    agent_enabled: bool,
+    check_token: u64,
+    running_check: Option<RunningCheck>,
 }
 
 impl ReadyState {
@@ -192,6 +209,9 @@ impl ReadyState {
             cache_lifetime_ms: 0,
             consecutive_periodic_failures: 0,
             retry_at: None,
+            agent_enabled: true,
+            check_token: 0,
+            running_check: None,
         }
     }
 
@@ -204,6 +224,15 @@ impl ReadyState {
 
     fn next_periodic_tick(&self) -> Option<Instant> {
         self.retry_at
+    }
+
+    fn next_check_token(&mut self) -> u64 {
+        self.check_token = self.check_token.wrapping_add(1);
+        self.check_token
+    }
+
+    fn invalidate_check_token(&mut self) {
+        self.check_token = self.check_token.wrapping_add(1);
     }
 }
 
@@ -220,7 +249,7 @@ async fn run_ready_task(
     let mut live = commands.subscribe();
     let mut live_open = true;
     let mut inbox = TriggerInbox::new(triggers);
-    run_initial_check(&mut state, &commands, &store, &links, &mut inbox).await;
+    run_initial_check(&mut state, &commands, &store, &links).await;
     let mut periodic = tokio::time::interval_at(
         Instant::now() + config.periodic_interval,
         config.periodic_interval,
@@ -257,13 +286,14 @@ async fn run_initial_check(
     commands: &CommandHandle,
     store: &StoreHandle,
     links: &HostLink,
-    inbox: &mut TriggerInbox,
 ) {
-    load_start_record(state, commands, store).await;
-    // The record update is published through the command path.
-    inbox
-        .run_scheduled_check(state, commands, store, links, CheckKind::Fresh)
-        .await;
+    state.agent_enabled = load_local_enabled(store).await;
+    load_start_record(state, commands, store, state.agent_enabled).await;
+    if !state.agent_enabled {
+        commit_disabled(state, commands).await;
+        return;
+    }
+    start_scheduled_check(state, store, links, CheckKind::Fresh);
 }
 
 async fn handle_live_event(
@@ -273,50 +303,36 @@ async fn handle_live_event(
     commands: &CommandHandle,
     store: &StoreHandle,
     links: &HostLink,
-    inbox: &mut TriggerInbox,
 ) {
     match event {
-        Ok(live_event) if live_event.event.event_type == LOCAL_AGENT_SETTINGS_SAVED_EVENT => {
-            state.clear_cache();
-            // The record update is published through the command path.
-            inbox
-                .run_scheduled_check(state, commands, store, links, CheckKind::Fresh)
-                .await;
+        Ok(live_event) => {
+            if live_event.event.event_type == LOCAL_AGENT_SETTINGS_SAVED_EVENT {
+                let enabled = match LocalAgentSettingsSaved::from_value(live_event.event.payload) {
+                    Ok(saved) => saved.settings.enabled,
+                    Err(_) => load_local_enabled(store).await,
+                };
+                apply_settings_change(enabled, state, commands, store, links).await;
+            }
         }
-        Ok(_) => {}
         Err(broadcast::error::RecvError::Lagged(_)) => {}
         Err(broadcast::error::RecvError::Closed) => *live_open = false,
     }
 }
 
-async fn handle_periodic_tick(
-    state: &mut ReadyState,
-    commands: &CommandHandle,
-    store: &StoreHandle,
-    links: &HostLink,
-    inbox: &mut TriggerInbox,
-) {
+async fn handle_periodic_tick(state: &mut ReadyState, store: &StoreHandle, links: &HostLink) {
     update_status(&state.status, |status| {
         status.periodic_ticks = status.periodic_ticks.saturating_add(1);
     });
-    // The record update is published through the command path.
-    inbox
-        .run_scheduled_check(state, commands, store, links, CheckKind::Periodic)
-        .await;
+    if state.agent_enabled && state.running_check.is_none() {
+        start_scheduled_check(state, store, links, CheckKind::Periodic);
+    }
 }
 
-async fn handle_retry_tick(
-    state: &mut ReadyState,
-    commands: &CommandHandle,
-    store: &StoreHandle,
-    links: &HostLink,
-    inbox: &mut TriggerInbox,
-) {
+async fn handle_retry_tick(state: &mut ReadyState, store: &StoreHandle, links: &HostLink) {
     state.retry_at = None;
-    // The record update is published through the command path.
-    inbox
-        .run_scheduled_check(state, commands, store, links, CheckKind::Periodic)
-        .await;
+    if state.agent_enabled && state.running_check.is_none() {
+        start_scheduled_check(state, store, links, CheckKind::Periodic);
+    }
 }
 
 async fn sleep_until_optional(deadline: Option<Instant>) {
@@ -326,7 +342,12 @@ async fn sleep_until_optional(deadline: Option<Instant>) {
     }
 }
 
-async fn load_start_record(state: &mut ReadyState, commands: &CommandHandle, store: &StoreHandle) {
+async fn load_start_record(
+    state: &mut ReadyState,
+    commands: &CommandHandle,
+    store: &StoreHandle,
+    write_checking: bool,
+) {
     if store.settings_file_rejected() {
         return;
     }
@@ -343,10 +364,10 @@ async fn load_start_record(state: &mut ReadyState, commands: &CommandHandle, sto
     let existing = row.and_then(|text| decode_stored_provider_record(&text).ok());
     match existing {
         Some(record) => state.last_record = Some(record),
-        None => {
-            // A check failure is logged by commit_checking.
+        None if write_checking => {
             let _ = commit_checking(state, commands).await;
         }
+        None => {}
     }
 }
 
@@ -386,35 +407,118 @@ fn record_input(time: &ServerTime, result: ProviderCheckResult) -> RecordProvide
     }
 }
 
-async fn perform_check(
+fn start_scheduled_check(
+    state: &mut ReadyState,
+    store: &StoreHandle,
+    links: &HostLink,
+    kind: CheckKind,
+) {
+    if !state.agent_enabled || state.running_check.is_some() {
+        return;
+    }
+    if kind == CheckKind::Periodic && cache_is_fresh(state) {
+        return;
+    }
+    start_check(state, store, links, kind, false, Vec::new());
+}
+
+fn start_check(
+    state: &mut ReadyState,
+    store: &StoreHandle,
+    links: &HostLink,
+    kind: CheckKind,
+    share_shared: bool,
+    replies: Vec<oneshot::Sender<()>>,
+) {
+    update_status(&state.status, |status| {
+        status.checks_run = status.checks_run.saturating_add(1);
+    });
+    let token = state.next_check_token();
+    let config = state.config.clone();
+    let task_store = store.clone();
+    let task_links = links.clone();
+    let handle = tokio::spawn(async move {
+        let result = run_check_work(task_links, task_store, config).await;
+        CheckCompletion {
+            token,
+            kind,
+            result,
+        }
+    });
+    state.running_check = Some(RunningCheck {
+        token,
+        share_shared,
+        handle,
+        replies,
+    });
+}
+
+async fn run_check_work(
+    links: HostLink,
+    store: StoreHandle,
+    config: ReadyCheckConfig,
+) -> ProviderCheckResult {
+    match load_local_settings(&store).await {
+        Ok(settings) => check::run_provider_check(links, settings, &config).await,
+        Err(message) => ProviderCheckResult::DetectionError { message },
+    }
+}
+
+fn stop_running_check(state: &mut ReadyState) -> Vec<oneshot::Sender<()>> {
+    state.invalidate_check_token();
+    let Some(running) = state.running_check.take() else {
+        return Vec::new();
+    };
+    running.handle.abort();
+    running.replies
+}
+
+fn send_replies(replies: Vec<oneshot::Sender<()>>) {
+    for reply in replies {
+        // The requester may have dropped its reply receiver.
+        let _ = reply.send(());
+    }
+}
+
+async fn apply_settings_change(
+    enabled: bool,
     state: &mut ReadyState,
     commands: &CommandHandle,
     store: &StoreHandle,
     links: &HostLink,
-    kind: CheckKind,
-) -> Option<ProviderCheckResult> {
-    if kind == CheckKind::Periodic && cache_is_fresh(state) {
-        return None;
+) {
+    let was_enabled = state.agent_enabled;
+    let replies = stop_running_check(state);
+    state.agent_enabled = enabled;
+    state.clear_cache();
+    if !enabled {
+        commit_disabled(state, commands).await;
+        send_replies(replies);
+        return;
     }
-    update_status(&state.status, |status| {
-        status.checks_run = status.checks_run.saturating_add(1);
-    });
-    let result = match load_local_settings(store).await {
-        Ok(settings) => check::run_provider_check(links.clone(), settings, &state.config).await,
-        Err(message) => ProviderCheckResult::DetectionError { message },
-    };
+    if !was_enabled {
+        let _ = commit_checking(state, commands).await;
+    }
+    start_check(state, store, links, CheckKind::Fresh, false, replies);
+}
+
+async fn commit_disabled(state: &mut ReadyState, commands: &CommandHandle) {
+    if state
+        .last_record
+        .as_ref()
+        .is_some_and(|record| record.status == ProviderStatus::Disabled)
+    {
+        return;
+    }
     let time = match state.config.clock.now() {
         Ok(time) => time,
         Err(error) => {
             log_clock_error(error.tag());
-            return Some(result);
+            return;
         }
     };
-    if suppress_periodic_failure(state, &result, kind) {
-        return Some(result);
-    }
-    commit_result(state, commands, &time, &result).await;
-    Some(result)
+    let result = ProviderCheckResult::Disabled;
+    let _ = commit_record(state, commands, &time, &result).await;
 }
 
 fn cache_is_fresh(state: &ReadyState) -> bool {
@@ -459,12 +563,68 @@ fn is_detection_failure(result: &ProviderCheckResult) -> bool {
     )
 }
 
-async fn commit_result(
+async fn handle_check_finished(
+    outcome: Result<CheckCompletion, JoinError>,
+    state: &mut ReadyState,
+    commands: &CommandHandle,
+) {
+    let Some(running) = state.running_check.take() else {
+        return;
+    };
+    let replies = running.replies;
+    let completion = match outcome {
+        Ok(completion) => completion,
+        Err(_) => {
+            log_task_error();
+            send_replies(replies);
+            return;
+        }
+    };
+    if completion.token != running.token || completion.token != state.check_token {
+        send_replies(replies);
+        return;
+    }
+    finish_completed_check(completion, state, commands).await;
+    send_replies(replies);
+}
+
+async fn finish_completed_check(
+    completion: CheckCompletion,
+    state: &mut ReadyState,
+    commands: &CommandHandle,
+) {
+    let time = match state.config.clock.now() {
+        Ok(time) => time,
+        Err(error) => {
+            log_clock_error(error.tag());
+            return;
+        }
+    };
+    if suppress_periodic_failure(state, &completion.result, completion.kind) {
+        return;
+    }
+    commit_result_for_check(state, commands, completion.token, &time, &completion.result).await;
+}
+
+async fn commit_result_for_check(
+    state: &mut ReadyState,
+    commands: &CommandHandle,
+    token: u64,
+    time: &ServerTime,
+    result: &ProviderCheckResult,
+) {
+    if state.check_token != token {
+        return;
+    }
+    let _ = commit_record(state, commands, time, result).await;
+}
+
+async fn commit_record(
     state: &mut ReadyState,
     commands: &CommandHandle,
     time: &ServerTime,
     result: &ProviderCheckResult,
-) {
+) -> bool {
     let input = record_input(time, result.clone());
     match commands.record_provider_check(input).await {
         Ok(record) => {
@@ -472,8 +632,12 @@ async fn commit_result(
             state.retry_at = None;
             state.consecutive_periodic_failures = 0;
             update_cache(state, result, time.unix_millis);
+            true
         }
-        Err(error) => log_commit_error(error.tag()),
+        Err(error) => {
+            log_commit_error(error.tag());
+            false
+        }
     }
 }
 
@@ -535,5 +699,13 @@ fn log_read_error(tag: &str) {
         event = READ_ERROR_EVENT,
         error_tag = tag,
         message = "provider settings read failed"
+    );
+}
+
+fn log_task_error() {
+    tracing::warn!(
+        component = COMPONENT,
+        event = TASK_ERROR_EVENT,
+        message = "provider ready check task failed"
     );
 }

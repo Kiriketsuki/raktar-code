@@ -8,8 +8,17 @@ use crate::store_task::StoreHandle;
 use crate::value_records::read_value_record;
 
 pub(super) async fn load_local_settings(store: &StoreHandle) -> Result<LocalAgentSettings, String> {
+    let settings = load_stored_settings(store).await;
+    resolve_sensitive_values(store, settings).await
+}
+
+pub(super) async fn load_local_enabled(store: &StoreHandle) -> bool {
+    load_stored_settings(store).await.enabled
+}
+
+async fn load_stored_settings(store: &StoreHandle) -> LocalAgentSettings {
     if store.settings_file_rejected() {
-        return Ok(LocalAgentSettings::default());
+        return LocalAgentSettings::default();
     }
     let settings = match store
         .read_model_row(LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID)
@@ -28,7 +37,7 @@ pub(super) async fn load_local_settings(store: &StoreHandle) -> Result<LocalAgen
             LocalAgentSettings::default()
         }
     };
-    resolve_sensitive_values(store, settings).await
+    settings
 }
 
 async fn resolve_sensitive_values(

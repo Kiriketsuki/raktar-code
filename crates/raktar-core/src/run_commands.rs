@@ -5,33 +5,11 @@ use crate::run_actions::{
 use crate::run_state::{RunBuilder, advance_queue, latest_in_flight, queued_runs, require_ids};
 use crate::run_types::*;
 use crate::text::{trim_white_space, utf16_length};
-use crate::thread::{
-    THREAD_CREATED_EVENT, require_active_project, require_thread, validate_model,
-    validate_permission_mode, validate_provider_available, validate_provider_id_text,
-    validate_work_style, validated_title,
-};
+use crate::thread::require_thread;
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
     ApprovalRequestEnd, ApprovalRequestOutcome, PendingRequestSummary, ThreadRecord, ToValue,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CreateThreadWithFirstMessage {
-    pub command_id: String,
-    pub event_id: String,
-    pub occurred_at: String,
-    pub thread_id: String,
-    pub project_id: String,
-    pub title: String,
-    pub provider: String,
-    pub model: String,
-    pub permission_mode: String,
-    pub work_style: String,
-    pub message_id: String,
-    pub message_text: String,
-    pub run_id: String,
-    pub attempt_id: String,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendMessage {
@@ -74,121 +52,31 @@ pub struct ApprovalRequestEnded {
     pub outcome: ApprovalRequestOutcome,
 }
 
-pub fn decide_create_thread_with_first_message(
-    state: &DecisionState,
-    command: &CreateThreadWithFirstMessage,
-) -> Result<RunDecision, CoreError> {
-    require_ids(&[
-        &command.command_id,
-        &command.thread_id,
-        &command.project_id,
-        &command.message_id,
-        &command.run_id,
-        &command.attempt_id,
-    ])?;
-    validate_provider_id_text(&command.provider)?;
-    validate_model(&command.model)?;
-    validate_permission_mode(&command.permission_mode)?;
-    validate_work_style(&command.work_style)?;
-    let title = validated_title(&command.title)?;
-    let project_id = trim_white_space(&command.project_id).to_string();
-    let thread_id = trim_white_space(&command.thread_id).to_string();
-    let message_id = trim_white_space(&command.message_id).to_string();
-    let run_id = trim_white_space(&command.run_id).to_string();
-    let attempt_id = trim_white_space(&command.attempt_id).to_string();
-    require_active_project(state, &project_id)?;
-    if state.thread(&thread_id).is_some() {
-        return Err(CoreError::Thread(crate::ThreadError::ThreadExists));
-    }
-    let provider = validate_provider_available(state, &command.provider)?;
-    let thread_record =
-        first_message_thread_record(command, &thread_id, &project_id, title, provider);
-    let mut run = new_queued_run(
-        run_id.clone(),
-        &thread_record,
-        FIRST_RUN_ORDINAL,
-        message_id.clone(),
-        attempt_id.clone(),
-        &command.occurred_at,
-    );
-    run.status = THREAD_STATUS_PREPARING.to_string();
-    let attempt = new_attempt(attempt_id.clone(), run_id.clone());
-    let message = new_user_message(message_id, &thread_id, command.message_text.clone());
-    let mut builder = RunBuilder::new(
-        state,
-        &command.command_id,
-        &command.event_id,
-        &command.occurred_at,
-    );
-    builder.emit(
-        THREAD_CREATED_EVENT,
-        &thread_id,
-        None,
-        thread_record.to_value(),
-    )?;
-    builder.emit(
-        MESSAGE_SENT_EVENT,
-        &thread_id,
-        Some(&run_id),
-        message.to_value(),
-    )?;
-    builder.emit(RUN_CREATED_EVENT, &thread_id, Some(&run_id), run.to_value())?;
-    builder.emit(
-        ATTEMPT_CREATED_EVENT,
-        &thread_id,
-        Some(&run_id),
-        attempt.to_value(),
-    )?;
-    let thread = builder
-        .state
-        .thread(&thread_id)
-        .cloned()
-        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
-    let stored_run = builder
-        .state
-        .run(&run_id)
-        .cloned()
-        .ok_or(CoreError::Run(RunError::RunNotFound))?;
-    let stored_attempt = builder
-        .state
-        .attempt(&attempt_id)
-        .cloned()
-        .ok_or(CoreError::Run(RunError::AttemptNotFound))?;
-    builder.finish(RunReply::ThreadCreatedWithFirstMessage {
-        thread: Box::new(thread),
-        run: Box::new(stored_run),
-        attempt: Box::new(stored_attempt),
-    })
-}
-
-fn first_message_thread_record(
-    command: &CreateThreadWithFirstMessage,
-    thread_id: &str,
-    project_id: &str,
-    title: String,
-    provider: String,
-) -> ThreadRecord {
-    ThreadRecord {
-        thread_id: thread_id.to_string(),
-        project_id: project_id.to_string(),
-        title,
-        status: THREAD_STATUS_IDLE.to_string(),
-        provider,
-        model: trim_white_space(&command.model).to_string(),
-        permission_mode: trim_white_space(&command.permission_mode).to_string(),
-        work_style: trim_white_space(&command.work_style).to_string(),
-        retired: false,
-        retired_at: None,
-        created_at: command.occurred_at.clone(),
-        updated_at: command.occurred_at.clone(),
-        deleted_at: None,
-    }
-}
-
 pub fn decide_send_message(
     state: &DecisionState,
     command: &SendMessage,
 ) -> Result<RunDecision, CoreError> {
+    let (thread, ids) = validate_send_message(state, command)?;
+    let (mut builder, in_flight) = prepare_send_builder(state, command, &thread, &ids)?;
+    emit_new_message_run(&mut builder, command, &thread, &ids, in_flight)?;
+    builder.finish(RunReply::MessageSent {
+        thread_id: ids.thread_id,
+        message_id: ids.message_id,
+        run_id: ids.run_id,
+    })
+}
+
+struct SendMessageIds {
+    thread_id: String,
+    message_id: String,
+    run_id: String,
+    attempt_id: String,
+}
+
+fn validate_send_message(
+    state: &DecisionState,
+    command: &SendMessage,
+) -> Result<(ThreadRecord, SendMessageIds), CoreError> {
     require_ids(&[
         &command.command_id,
         &command.thread_id,
@@ -208,6 +96,21 @@ pub fn decide_send_message(
     let run_id = trim_white_space(&command.run_id).to_string();
     let attempt_id = trim_white_space(&command.attempt_id).to_string();
     let thread = require_thread(state, &thread_id)?.clone();
+    let ids = SendMessageIds {
+        thread_id,
+        message_id,
+        run_id,
+        attempt_id,
+    };
+    Ok((thread, ids))
+}
+
+fn prepare_send_builder(
+    state: &DecisionState,
+    command: &SendMessage,
+    thread: &ThreadRecord,
+    ids: &SendMessageIds,
+) -> Result<(RunBuilder, bool), CoreError> {
     let mut builder = RunBuilder::new(
         state,
         &command.command_id,
@@ -215,46 +118,57 @@ pub fn decide_send_message(
         &command.occurred_at,
     );
     if thread.retired {
-        reactivate_thread(&mut builder, &thread)?;
+        reactivate_thread(&mut builder, thread)?;
     }
-    release_held_runs(&mut builder, &thread_id)?;
-    advance_queue(&mut builder, &thread_id)?;
-    let in_flight = latest_in_flight(&builder.state, &thread_id).is_some();
-    let ordinal = next_run_ordinal(&builder.state, &thread_id)?;
+    release_held_runs(&mut builder, &ids.thread_id)?;
+    advance_queue(&mut builder, &ids.thread_id)?;
+    let in_flight = latest_in_flight(&builder.state, &ids.thread_id).is_some();
+    Ok((builder, in_flight))
+}
+
+fn emit_new_message_run(
+    builder: &mut RunBuilder,
+    command: &SendMessage,
+    thread: &ThreadRecord,
+    ids: &SendMessageIds,
+    in_flight: bool,
+) -> Result<(), CoreError> {
+    let ordinal = next_run_ordinal(&builder.state, &ids.thread_id)?;
     let mut run = new_queued_run(
-        run_id.clone(),
-        &thread,
+        ids.run_id.clone(),
+        thread,
         ordinal,
-        message_id.clone(),
-        attempt_id.clone(),
+        ids.message_id.clone(),
+        ids.attempt_id.clone(),
         &command.occurred_at,
     );
     if !in_flight {
         run.status = THREAD_STATUS_STARTING.to_string();
     }
-    let attempt = new_attempt(attempt_id.clone(), run_id.clone());
-    let message = new_user_message(message_id.clone(), &thread_id, command.text.clone());
+    let attempt = new_attempt(ids.attempt_id.clone(), ids.run_id.clone());
+    let message = new_user_message(ids.message_id.clone(), &ids.thread_id, command.text.clone());
     builder.emit(
         MESSAGE_SENT_EVENT,
-        &thread_id,
-        Some(&run_id),
+        &ids.thread_id,
+        Some(&ids.run_id),
         message.to_value(),
     )?;
-    builder.emit(RUN_CREATED_EVENT, &thread_id, Some(&run_id), run.to_value())?;
+    builder.emit(
+        RUN_CREATED_EVENT,
+        &ids.thread_id,
+        Some(&ids.run_id),
+        run.to_value(),
+    )?;
     builder.emit(
         ATTEMPT_CREATED_EVENT,
-        &thread_id,
-        Some(&run_id),
+        &ids.thread_id,
+        Some(&ids.run_id),
         attempt.to_value(),
     )?;
     if !in_flight {
-        queue_start_action(&mut builder, &thread_id, &run, &attempt)?;
+        queue_start_action(builder, &ids.thread_id, &run, &attempt)?;
     }
-    builder.finish(RunReply::MessageSent {
-        thread_id,
-        message_id,
-        run_id,
-    })
+    Ok(())
 }
 
 fn reactivate_thread(builder: &mut RunBuilder, thread: &ThreadRecord) -> Result<(), CoreError> {

@@ -1,0 +1,189 @@
+use crate::run_actions::{new_attempt, new_queued_run, new_user_message};
+use crate::run_state::{RunBuilder, require_ids};
+use crate::run_types::*;
+use crate::text::trim_white_space;
+use crate::thread::{
+    THREAD_CREATED_EVENT, require_active_project, validate_model, validate_permission_mode,
+    validate_provider_available, validate_provider_id_text, validate_work_style, validated_title,
+};
+use crate::{CoreError, DecisionState};
+use raktar_messages::ThreadRecord;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateThreadWithFirstMessage {
+    pub command_id: String,
+    pub event_id: String,
+    pub occurred_at: String,
+    pub thread_id: String,
+    pub project_id: String,
+    pub title: String,
+    pub provider: String,
+    pub model: String,
+    pub permission_mode: String,
+    pub work_style: String,
+    pub message_id: String,
+    pub message_text: String,
+    pub run_id: String,
+    pub attempt_id: String,
+}
+
+pub fn decide_create_thread_with_first_message(
+    state: &DecisionState,
+    command: &CreateThreadWithFirstMessage,
+) -> Result<RunDecision, CoreError> {
+    let (thread_record, ids) = validate_first_message(state, command)?;
+    let mut run = new_queued_run(
+        ids.run_id.clone(),
+        &thread_record,
+        FIRST_RUN_ORDINAL,
+        ids.message_id.clone(),
+        ids.attempt_id.clone(),
+        &command.occurred_at,
+    );
+    run.status = THREAD_STATUS_PREPARING.to_string();
+    let attempt = new_attempt(ids.attempt_id.clone(), ids.run_id.clone());
+    let message = new_user_message(
+        ids.message_id.clone(),
+        &ids.thread_id,
+        command.message_text.clone(),
+    );
+    let mut builder = RunBuilder::new(
+        state,
+        &command.command_id,
+        &command.event_id,
+        &command.occurred_at,
+    );
+    emit_first_message_created(&mut builder, &ids, &thread_record, &message, &run, &attempt)?;
+    finish_first_message_reply(builder, ids)
+}
+
+struct FirstMessageIds {
+    thread_id: String,
+    message_id: String,
+    run_id: String,
+    attempt_id: String,
+}
+
+fn validate_first_message(
+    state: &DecisionState,
+    command: &CreateThreadWithFirstMessage,
+) -> Result<(ThreadRecord, FirstMessageIds), CoreError> {
+    require_ids(&[
+        &command.command_id,
+        &command.thread_id,
+        &command.project_id,
+        &command.message_id,
+        &command.run_id,
+        &command.attempt_id,
+    ])?;
+    validate_provider_id_text(&command.provider)?;
+    validate_model(&command.model)?;
+    validate_permission_mode(&command.permission_mode)?;
+    validate_work_style(&command.work_style)?;
+    let title = validated_title(&command.title)?;
+    let project_id = trim_white_space(&command.project_id).to_string();
+    let thread_id = trim_white_space(&command.thread_id).to_string();
+    let message_id = trim_white_space(&command.message_id).to_string();
+    let run_id = trim_white_space(&command.run_id).to_string();
+    let attempt_id = trim_white_space(&command.attempt_id).to_string();
+    require_active_project(state, &project_id)?;
+    if state.thread(&thread_id).is_some() {
+        return Err(CoreError::Thread(crate::ThreadError::ThreadExists));
+    }
+    let provider = validate_provider_available(state, &command.provider)?;
+    let thread_record =
+        first_message_thread_record(command, &thread_id, &project_id, title, provider);
+    let ids = FirstMessageIds {
+        thread_id,
+        message_id,
+        run_id,
+        attempt_id,
+    };
+    Ok((thread_record, ids))
+}
+
+fn emit_first_message_created(
+    builder: &mut RunBuilder,
+    ids: &FirstMessageIds,
+    thread_record: &ThreadRecord,
+    message: &raktar_messages::MessageRecord,
+    run: &raktar_messages::RunRecord,
+    attempt: &raktar_messages::AttemptRecord,
+) -> Result<(), CoreError> {
+    use raktar_messages::ToValue;
+
+    builder.emit(
+        THREAD_CREATED_EVENT,
+        &ids.thread_id,
+        None,
+        thread_record.to_value(),
+    )?;
+    builder.emit(
+        MESSAGE_SENT_EVENT,
+        &ids.thread_id,
+        Some(&ids.run_id),
+        message.to_value(),
+    )?;
+    builder.emit(
+        RUN_CREATED_EVENT,
+        &ids.thread_id,
+        Some(&ids.run_id),
+        run.to_value(),
+    )?;
+    builder.emit(
+        ATTEMPT_CREATED_EVENT,
+        &ids.thread_id,
+        Some(&ids.run_id),
+        attempt.to_value(),
+    )
+}
+
+fn finish_first_message_reply(
+    builder: RunBuilder,
+    ids: FirstMessageIds,
+) -> Result<RunDecision, CoreError> {
+    let thread = builder
+        .state
+        .thread(&ids.thread_id)
+        .cloned()
+        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
+    let stored_run = builder
+        .state
+        .run(&ids.run_id)
+        .cloned()
+        .ok_or(CoreError::Run(RunError::RunNotFound))?;
+    let stored_attempt = builder
+        .state
+        .attempt(&ids.attempt_id)
+        .cloned()
+        .ok_or(CoreError::Run(RunError::AttemptNotFound))?;
+    builder.finish(RunReply::ThreadCreatedWithFirstMessage {
+        thread: Box::new(thread),
+        run: Box::new(stored_run),
+        attempt: Box::new(stored_attempt),
+    })
+}
+
+fn first_message_thread_record(
+    command: &CreateThreadWithFirstMessage,
+    thread_id: &str,
+    project_id: &str,
+    title: String,
+    provider: String,
+) -> ThreadRecord {
+    ThreadRecord {
+        thread_id: thread_id.to_string(),
+        project_id: project_id.to_string(),
+        title,
+        status: THREAD_STATUS_IDLE.to_string(),
+        provider,
+        model: trim_white_space(&command.model).to_string(),
+        permission_mode: trim_white_space(&command.permission_mode).to_string(),
+        work_style: trim_white_space(&command.work_style).to_string(),
+        retired: false,
+        retired_at: None,
+        created_at: command.occurred_at.clone(),
+        updated_at: command.occurred_at.clone(),
+        deleted_at: None,
+    }
+}

@@ -25,6 +25,7 @@ mod project;
 mod provider;
 mod run_actions;
 mod run_commands;
+mod run_create;
 mod run_inputs;
 mod run_read_models;
 mod run_state;
@@ -76,10 +77,11 @@ pub use provider::{
 };
 pub use raktar_messages::{ProjectRecord, ThreadRecord};
 pub use run_commands::{
-    ApprovalRequestEnded, ApprovalRequestPending, CreateThreadWithFirstMessage, SendMessage,
-    StopThread, decide_approval_request_ended, decide_approval_request_pending,
-    decide_create_thread_with_first_message, decide_send_message, decide_stop_thread,
+    ApprovalRequestEnded, ApprovalRequestPending, SendMessage, StopThread,
+    decide_approval_request_ended, decide_approval_request_pending, decide_send_message,
+    decide_stop_thread,
 };
+pub use run_create::{CreateThreadWithFirstMessage, decide_create_thread_with_first_message};
 pub use run_inputs::{
     TurnEnded, TurnStartFailed, TurnStarted, WorkspaceReady, decide_turn_ended,
     decide_turn_start_failed, decide_turn_started, decide_workspace_ready,

@@ -1,9 +1,12 @@
 use std::collections::BTreeSet;
 
-use raktar_app::local_state::{Draft, LocalState, PromotionTarget, ThreadTextKey, put_draft};
+use raktar_app::local_state::{
+    Draft, LocalState, PromotionTarget, ThreadTextKey, link_draft_for_send, put_draft,
+};
 use raktar_app::saved_text::{
-    LiveDataFacts, SavedTextEffect, accept_send_copy, clear_thread_text, delete_thread_texts,
-    dismiss_send_copy, fail_send, record_send_copy, resolve_saved_text_on_start, set_thread_text,
+    LiveDataFacts, SavedTextEffect, SendSave, accept_send_copy, clear_thread_text,
+    delete_environment_saved_data, delete_thread_texts, dismiss_send_copy, fail_send,
+    record_send_copy, resolve_saved_text_on_start, set_thread_text,
 };
 
 const ENVIRONMENT_ID: &str = "env-1";
@@ -56,6 +59,7 @@ fn promoting_draft_in(environment_id: &str, thread_id: &str) -> Draft {
             thread_id: thread_id.to_string(),
         }),
         first_message_id: Some(MESSAGE_1.to_string()),
+        promotion_started_this_run: false,
     }
 }
 
@@ -95,6 +99,18 @@ fn assert_no_entries(state: &LocalState, thread_id: &str) {
 
 fn loaded_thread() -> LiveDataFacts {
     facts_live(ENVIRONMENT_ID, &[THREAD_ID], &[], &[(THREAD_ID, &[])])
+}
+
+fn saved_copy(state: LocalState, key: &ThreadTextKey, message_id: &str, text: &str) -> LocalState {
+    let mut next = record_send_copy(state, key, message_id, text);
+    for threads in next.thread_texts.environments.values_mut() {
+        for entries in threads.values_mut() {
+            for entry in entries {
+                entry.sent_this_run = false;
+            }
+        }
+    }
+    next
 }
 
 #[test]
@@ -155,7 +171,7 @@ fn b167_order_reply_arrives_before_or_after_app_end_keeps_one_text() {
     let (reloaded_typed, effects) = resolve_saved_text_on_start(typed.clone(), &loaded);
     assert_unsent(&reloaded_typed, THREAD_ID, Some(FIRST_TEXT));
     assert!(effects.is_empty());
-    let sent = record_send_copy(typed, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
+    let sent = saved_copy(typed, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
     let accepted = accept_send_copy(sent.clone(), &key(THREAD_ID), MESSAGE_1);
     assert_no_entries(&accepted, THREAD_ID);
     let held = facts_live(
@@ -175,7 +191,7 @@ fn b167_order_reply_arrives_before_or_after_app_end_keeps_one_text() {
 #[test]
 fn b167_order_send_fails_with_empty_composer_before_or_after_app_end() {
     let typed = set_thread_text(LocalState::default(), &key(THREAD_ID), FIRST_TEXT);
-    let sent = record_send_copy(typed, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
+    let sent = saved_copy(typed, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
     let loaded = loaded_thread();
     let (after_fail, effect) = fail_send(sent.clone(), &key(THREAD_ID), MESSAGE_1);
     assert_unsent(&after_fail, THREAD_ID, Some(FIRST_TEXT));
@@ -193,7 +209,7 @@ fn b167_order_send_fails_with_empty_composer_before_or_after_app_end() {
 #[test]
 fn b167_o5_order_send_fails_with_filled_composer_keeps_both_texts_once() {
     let typed = set_thread_text(LocalState::default(), &key(THREAD_ID), FIRST_TEXT);
-    let sent = record_send_copy(typed, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
+    let sent = saved_copy(typed, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
     let filled = set_thread_text(sent.clone(), &key(THREAD_ID), SECOND_TEXT);
     let (after_fail, effect) = fail_send(filled.clone(), &key(THREAD_ID), MESSAGE_1);
     assert_eq!(
@@ -214,7 +230,7 @@ fn b167_o5_order_send_fails_with_filled_composer_keeps_both_texts_once() {
 
 #[test]
 fn b167_order_person_closes_notice_removes_the_copy_and_keeps_composer_text() {
-    let state = record_send_copy(
+    let state = saved_copy(
         LocalState::default(),
         &key(THREAD_ID),
         MESSAGE_1,
@@ -231,7 +247,7 @@ fn b167_order_person_closes_notice_removes_the_copy_and_keeps_composer_text() {
 
 #[test]
 fn b167_order_person_deletes_thread_removes_waiting_copy_and_notice() {
-    let state = record_send_copy(
+    let state = saved_copy(
         LocalState::default(),
         &key(THREAD_ID),
         MESSAGE_1,
@@ -246,13 +262,13 @@ fn b167_order_person_deletes_thread_removes_waiting_copy_and_notice() {
 
 #[test]
 fn b167_b168_waiting_copies_keep_order_after_restart() {
-    let state = record_send_copy(
+    let state = saved_copy(
         LocalState::default(),
         &key(THREAD_ID),
         MESSAGE_1,
         FIRST_TEXT,
     );
-    let state = record_send_copy(state, &key(THREAD_ID), MESSAGE_2, SECOND_TEXT);
+    let state = saved_copy(state, &key(THREAD_ID), MESSAGE_2, SECOND_TEXT);
     let (restarted, effects) = resolve_saved_text_on_start(state, &loaded_thread());
     assert_unsent(&restarted, THREAD_ID, Some(FIRST_TEXT));
     assert_copy(&restarted, THREAD_ID, MESSAGE_1, None);
@@ -268,7 +284,7 @@ fn b167_b168_waiting_copies_keep_order_after_restart() {
 
 #[test]
 fn b168_a54_clear_after_recovery_keeps_composer_empty_after_next_restart() {
-    let sent = record_send_copy(
+    let sent = saved_copy(
         LocalState::default(),
         &key(THREAD_ID),
         MESSAGE_1,
@@ -284,7 +300,7 @@ fn b168_a54_clear_after_recovery_keeps_composer_empty_after_next_restart() {
 
 #[test]
 fn b168_o1_o3_a_copy_waits_until_its_thread_messages_are_loaded() {
-    let sent = record_send_copy(
+    let sent = saved_copy(
         LocalState::default(),
         &key(THREAD_ID),
         MESSAGE_1,
@@ -318,9 +334,9 @@ fn b168_o1_o3_a_copy_waits_until_its_thread_messages_are_loaded() {
 fn b168_o2_live_data_changes_only_its_environment() {
     let other_key = ThreadTextKey::new(OTHER_ENVIRONMENT_ID, THREAD_ID);
     let mut state = LocalState::default();
-    state = record_send_copy(state, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
+    state = saved_copy(state, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
     state = set_thread_text(state, &key(THREAD_ID), SECOND_TEXT);
-    state = record_send_copy(state, &other_key, MESSAGE_2, FIRST_TEXT);
+    state = saved_copy(state, &other_key, MESSAGE_2, FIRST_TEXT);
     state = set_thread_text(state, &other_key, SECOND_TEXT);
     state = put_draft(
         state,
@@ -340,7 +356,7 @@ fn b168_o2_live_data_changes_only_its_environment() {
 
 #[test]
 fn b168_o6_deleted_thread_drops_its_texts_without_effect() {
-    let state = record_send_copy(
+    let state = saved_copy(
         LocalState::default(),
         &key(THREAD_ID),
         MESSAGE_1,
@@ -357,7 +373,7 @@ fn b168_o6_deleted_thread_drops_its_texts_without_effect() {
 
 #[test]
 fn b168_a_copy_gets_one_notice_offer_in_one_run() {
-    let state = record_send_copy(
+    let state = saved_copy(
         LocalState::default(),
         &key(THREAD_ID),
         MESSAGE_1,
@@ -403,8 +419,9 @@ fn b168_changes_nothing_before_live_data_arrives() {
 #[test]
 fn b168_promoting_draft_returns_to_saved_or_is_removed() {
     let state = put_draft(LocalState::default(), promoting_draft());
-    let empty = facts_live(ENVIRONMENT_ID, &[], &[], &[]);
-    let (saved, saved_effects) = resolve_saved_text_on_start(state.clone(), &empty);
+    let unknown =
+        facts_live(ENVIRONMENT_ID, &[], &[], &[]).with_unknown_threads(set(&[NEW_THREAD_ID]));
+    let (saved, saved_effects) = resolve_saved_text_on_start(state.clone(), &unknown);
     let draft = saved.drafts.get(DRAFT_ID).expect("draft returns to Saved");
     assert_eq!(draft.text, FIRST_TEXT);
     assert!(draft.promotion_target.is_none());
@@ -418,4 +435,117 @@ fn b168_promoting_draft_returns_to_saved_or_is_removed() {
     let (removed, removed_effects) = resolve_saved_text_on_start(state, &deleted);
     assert!(removed.drafts.is_empty());
     assert!(removed_effects.is_empty());
+}
+
+#[test]
+fn b168_f1_promoting_draft_waits_while_catalog_does_not_show_the_thread() {
+    let state = put_draft(LocalState::default(), promoting_draft());
+    let empty = facts_live(ENVIRONMENT_ID, &[], &[], &[]);
+    let (next, effects) = resolve_saved_text_on_start(state.clone(), &empty);
+    assert_eq!(next, state);
+    assert!(effects.is_empty());
+}
+
+#[test]
+fn b168_f1_a_copy_in_an_unknown_thread_goes_back_to_b168() {
+    let sent = saved_copy(
+        LocalState::default(),
+        &key(THREAD_ID),
+        MESSAGE_1,
+        FIRST_TEXT,
+    );
+    let unknown = facts_live(ENVIRONMENT_ID, &[], &[], &[]).with_unknown_threads(set(&[THREAD_ID]));
+    let (restored, effects) = resolve_saved_text_on_start(sent.clone(), &unknown);
+    assert_unsent(&restored, THREAD_ID, Some(FIRST_TEXT));
+    assert_copy(&restored, THREAD_ID, MESSAGE_1, None);
+    assert_eq!(effects, vec![put_effect(THREAD_ID, FIRST_TEXT)]);
+    let filled = set_thread_text(sent, &key(THREAD_ID), SECOND_TEXT);
+    let (offered, effects) = resolve_saved_text_on_start(filled, &unknown);
+    assert_unsent(&offered, THREAD_ID, Some(SECOND_TEXT));
+    assert_copy(&offered, THREAD_ID, MESSAGE_1, Some(FIRST_TEXT));
+    assert_eq!(
+        effects,
+        vec![notice_effect(THREAD_ID, MESSAGE_1, FIRST_TEXT)]
+    );
+}
+
+#[test]
+fn b168_p1_sends_of_this_run_stay_unchanged_while_the_rule_runs() {
+    let copy_state = record_send_copy(
+        LocalState::default(),
+        &key(THREAD_ID),
+        MESSAGE_1,
+        FIRST_TEXT,
+    );
+    let (next, effects) = resolve_saved_text_on_start(copy_state.clone(), &loaded_thread());
+    assert_eq!(next, copy_state);
+    assert!(effects.is_empty());
+    let draft = put_draft(
+        LocalState::default(),
+        promoting_draft_in(ENVIRONMENT_ID, NEW_THREAD_ID),
+    );
+    let draft = link_draft_for_send(
+        draft,
+        DRAFT_ID,
+        PromotionTarget {
+            environment_id: ENVIRONMENT_ID.to_string(),
+            thread_id: NEW_THREAD_ID.to_string(),
+        },
+        MESSAGE_1,
+    );
+    let held = facts_live(ENVIRONMENT_ID, &[NEW_THREAD_ID], &[], &[]);
+    let (next, effects) = resolve_saved_text_on_start(draft.clone(), &held);
+    assert_eq!(next, draft);
+    assert!(effects.is_empty());
+}
+
+#[test]
+fn f2_debug_of_text_records_shows_length_and_hides_text() {
+    let state = saved_copy(
+        LocalState::default(),
+        &key(THREAD_ID),
+        MESSAGE_1,
+        FIRST_TEXT,
+    );
+    let entry = state
+        .thread_texts
+        .entries(&key(THREAD_ID))
+        .first()
+        .expect("copy entry");
+    let debug = format!("{entry:?}");
+    assert!(!debug.contains(FIRST_TEXT));
+    assert!(debug.contains("10"));
+    let save = SendSave::Thread {
+        key: key(THREAD_ID),
+        message_id: MESSAGE_1.to_string(),
+        text: FIRST_TEXT.to_string(),
+    };
+    let debug = format!("{save:?}");
+    assert!(!debug.contains(FIRST_TEXT));
+    assert!(debug.contains("10"));
+    for effect in [
+        put_effect(THREAD_ID, FIRST_TEXT),
+        notice_effect(THREAD_ID, MESSAGE_1, FIRST_TEXT),
+    ] {
+        let debug = format!("{effect:?}");
+        assert!(!debug.contains(FIRST_TEXT));
+        assert!(debug.contains("10"));
+    }
+}
+
+#[test]
+fn b118_b161_delete_environment_saved_data_removes_only_its_records() {
+    let mut other_draft = promoting_draft_in(OTHER_ENVIRONMENT_ID, NEW_THREAD_ID);
+    other_draft.draft_id = "draft-2".to_string();
+    let other_key = ThreadTextKey::new(OTHER_ENVIRONMENT_ID, THREAD_ID);
+    let mut state = LocalState::default();
+    state = put_draft(state, promoting_draft());
+    state = put_draft(state, other_draft);
+    state = set_thread_text(state, &key(THREAD_ID), FIRST_TEXT);
+    state = set_thread_text(state, &other_key, SECOND_TEXT);
+    let next = delete_environment_saved_data(state, ENVIRONMENT_ID);
+    assert!(!next.drafts.contains_key(DRAFT_ID));
+    assert!(next.drafts.contains_key("draft-2"));
+    assert_no_entries(&next, THREAD_ID);
+    assert_eq!(next.thread_texts.unsent_text(&other_key), Some(SECOND_TEXT));
 }

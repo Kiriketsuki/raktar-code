@@ -30,6 +30,7 @@ fn empty_draft(id: &str) -> Draft {
         permission_mode: None,
         promotion_target: None,
         first_message_id: None,
+        promotion_started_this_run: false,
     }
 }
 

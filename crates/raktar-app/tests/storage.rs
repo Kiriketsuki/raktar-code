@@ -62,6 +62,7 @@ fn bare_draft(id: &str, text: &str) -> Draft {
         permission_mode: None,
         promotion_target: None,
         first_message_id: None,
+        promotion_started_this_run: false,
     }
 }
 
@@ -337,6 +338,11 @@ fn b167_save_before_send_writes_the_thread_copy_to_disk() {
         reloaded.thread_texts.send_copy(&key, "message-1"),
         Some("hello")
     );
+    let facts = LiveDataFacts::live("env-1").with_thread_messages("thread-1", Vec::<String>::new());
+    let (resolved, effects) = resolve_saved_text_on_start(reloaded, &facts);
+    assert_eq!(resolved.thread_texts.unsent_text(&key), Some("hello"));
+    assert_eq!(resolved.thread_texts.send_copy(&key, "message-1"), None);
+    assert_eq!(effects.len(), 1);
 }
 
 #[test]

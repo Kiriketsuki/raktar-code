@@ -289,6 +289,83 @@ fn b35_b36_unrestricted_needs_no_request_unless_policy_denies() {
     );
 }
 
+fn assert_git_path_asks(relative: &str) {
+    let folder = workspace_folder();
+    let changed = ChangedPaths::Known(vec![inside_path(relative)]);
+    assert!(
+        !workspace_change_allowed(&changed, &folder),
+        "path {relative}"
+    );
+    assert_eq!(
+        approval_outcome(
+            PermissionMode::AcceptEdits,
+            ToolKind::Edit,
+            &changed,
+            &folder,
+            false
+        ),
+        ApprovalOutcome::Request,
+        "path {relative}"
+    );
+}
+
+#[test]
+// Spec 05 B199 and A74.
+fn b199_a74_git_hook_path_asks_under_accept_edits() {
+    assert_git_path_asks(".git/hooks/pre-commit");
+}
+
+#[test]
+// Spec 05 B199 and A74.
+fn b199_a74_git_file_asks_under_accept_edits() {
+    assert_git_path_asks(".git");
+}
+
+#[test]
+// Spec 05 B199 and A74.
+fn b199_a74_git_config_in_subfolder_asks_under_accept_edits() {
+    assert_git_path_asks("sub/.git/config");
+}
+
+#[test]
+// Spec 05 B199 and A74.
+fn b199_a74_gitignore_and_github_pass_under_accept_edits() {
+    let folder = workspace_folder();
+    for relative in [".gitignore", ".github/workflows/ci.yml"] {
+        let changed = ChangedPaths::Known(vec![inside_path(relative)]);
+        assert!(
+            workspace_change_allowed(&changed, &folder),
+            "path {relative}"
+        );
+        assert_eq!(
+            approval_outcome(
+                PermissionMode::AcceptEdits,
+                ToolKind::Edit,
+                &changed,
+                &folder,
+                false
+            ),
+            ApprovalOutcome::ApproveWithoutPerson,
+            "path {relative}"
+        );
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+// Spec 05 B199 and A74.
+fn b199_a74_git_case_insensitive_part_asks() {
+    assert_git_path_asks(".GIT/hooks/pre-commit");
+}
+
+#[cfg(windows)]
+#[test]
+// Spec 05 B199 and A74.
+fn b199_a74_windows_git_trailing_dot_or_space_asks() {
+    assert_git_path_asks(".git./config");
+    assert_git_path_asks(".git /hooks/pre-commit");
+}
+
 #[test]
 // Owner rule, 23 December: Routine actions runs as Ask first for the local agent.
 fn owner_routine_actions_runs_as_ask_first() {

@@ -8,14 +8,6 @@ use crate::error::{HostError, HostErrorTag};
 use crate::messages::{FileContent, FileContentRequest, FileIdentity, HostReply};
 use crate::task::send_reply;
 
-#[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
-const O_NONBLOCK: i32 = 0o4000;
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-const O_NONBLOCK: i32 = 0x0004;
-#[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
-const O_NOFOLLOW: i32 = 0o400000;
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-const O_NOFOLLOW: i32 = 0x0100;
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
@@ -87,7 +79,7 @@ fn identity_from_metadata(metadata: &fs::Metadata) -> FileIdentity {
     use std::os::unix::fs::MetadataExt;
     FileIdentity {
         device: metadata.dev(),
-        inode: metadata.ino(),
+        file_id: metadata.ino(),
     }
 }
 
@@ -107,7 +99,7 @@ fn identity_from_file(
     let information = winapi_util::file::information(file).map_err(map_read_error)?;
     Ok(FileIdentity {
         device: information.volume_serial_number(),
-        inode: information.file_index(),
+        file_id: information.file_index(),
     })
 }
 
@@ -119,7 +111,7 @@ fn open_file(path: &Path) -> io::Result<fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         // A named pipe must not block an open before its kind can be checked.
         // A link at the last part must not be followed after the path check.
-        options.custom_flags(O_NONBLOCK | O_NOFOLLOW);
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
     #[cfg(windows)]
     {

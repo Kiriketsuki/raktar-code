@@ -244,7 +244,7 @@ fn file_content_messages_survive_json_round_trip() {
             size_in_bytes: 10,
             identity: FileIdentity {
                 device: 1,
-                inode: 2,
+                file_id: 2,
             },
             bytes: vec![1, 2, 3],
         },
@@ -269,7 +269,7 @@ fn file_content_debug_text_redacts_bytes() {
         size_in_bytes: 24,
         identity: FileIdentity {
             device: 1,
-            inode: 2,
+            file_id: 2,
         },
         bytes: b"secret-file-content-123".to_vec(),
     };

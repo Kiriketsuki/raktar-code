@@ -1,12 +1,29 @@
 //! Approval request data and permission option selection.
 
+use std::collections::{HashMap, HashSet};
+
 use agent_client_protocol::v1::schema::{
     PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionResponse,
-    SelectedPermissionOutcome, ToolCallUpdate, ToolKind,
+    SelectedPermissionOutcome, ToolKind,
 };
+
+use crate::path_form::path_form_unknown;
 
 /// Spec 05 Data: at most this many changed paths are readable.
 pub const MAX_CHANGED_PATHS: usize = 256;
+/// Spec 05 B201: with more marked tool calls, every call of the worker counts as marked.
+const MAX_MARKED_CALLS: usize = 4_096;
+/// Spec 05 B190 and B194: path fields of a tool call input.
+const INPUT_PATH_FIELDS: [&str; 8] = [
+    "path",
+    "filePath",
+    "file_path",
+    "relativePath",
+    "filename",
+    "fileName",
+    "newPath",
+    "oldPath",
+];
 
 /// Kind of operation that needs approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +63,9 @@ pub struct ApprovalRequest {
     pub tool_kind: ApprovalToolKind,
     pub prompt: String,
     pub changed_paths: ChangedPaths,
+    pub against_paths: ChangedPaths,
+    pub readable_paths: Vec<String>,
+    pub paths_unknown: bool,
 }
 
 /// Answer to a pending approval request.
@@ -85,36 +105,437 @@ pub(crate) fn policy_tool_kind(tool_kind: ToolKind) -> ApprovalToolKind {
     }
 }
 
-pub(crate) fn changed_paths_for_update(update: &ToolCallUpdate) -> ChangedPaths {
-    let Some(locations) = update.fields.locations.as_ref() else {
-        return ChangedPaths::Unknown;
-    };
-    if locations.is_empty() || locations.len() > MAX_CHANGED_PATHS {
-        return ChangedPaths::Unknown;
-    }
-    let mut paths = Vec::with_capacity(locations.len());
-    for location in locations {
-        let Some(text) = location.path.to_str() else {
-            return ChangedPaths::Unknown;
-        };
-        if !location.path.is_absolute() {
-            return ChangedPaths::Unknown;
-        }
-        paths.push(text.to_owned());
-    }
-    ChangedPaths::Known(paths)
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ChangedPathCollector {
+    paths: Vec<String>,
+    against: Vec<String>,
+    unreadable: bool,
 }
 
-pub(crate) fn prompt_for_update(update: &ToolCallUpdate) -> String {
-    if let Some(title) = update.fields.title.as_ref()
+struct CollectedPaths {
+    changed_paths: ChangedPaths,
+    against_paths: ChangedPaths,
+    readable_paths: Vec<String>,
+    paths_unknown: bool,
+}
+
+#[derive(Clone, Copy)]
+enum PathRole {
+    Changed,
+    Against,
+}
+
+impl ChangedPathCollector {
+    pub(crate) fn record_changed(&mut self, path: &str) {
+        self.push_path(path, PathRole::Changed);
+    }
+
+    pub(crate) fn record_input_value(&mut self, value: &serde_json::Value) -> bool {
+        self.record_input_paths(value)
+    }
+
+    pub(crate) fn mark_unreadable(&mut self) {
+        self.unreadable = true;
+    }
+
+    pub(crate) fn merge_from(&mut self, other: &ChangedPathCollector) {
+        self.unreadable |= other.unreadable;
+        for path in &other.paths {
+            self.insert_path(path.clone(), PathRole::Changed);
+        }
+        for path in &other.against {
+            self.insert_path(path.clone(), PathRole::Against);
+        }
+    }
+
+    fn push_path(&mut self, path: &str, role: PathRole) {
+        if path_form_unknown(path) {
+            self.unreadable = true;
+        }
+        let display = path.replace('\0', "\u{FFFD}");
+        self.insert_path(display, role);
+    }
+
+    fn insert_path(&mut self, path: String, role: PathRole) {
+        let known = match role {
+            PathRole::Changed => self.paths.contains(&path),
+            PathRole::Against => self.against.contains(&path),
+        };
+        if known {
+            return;
+        }
+        if self.paths.len() + self.against.len() >= MAX_CHANGED_PATHS {
+            self.unreadable = true;
+            return;
+        }
+        match role {
+            PathRole::Changed => self.paths.push(path),
+            PathRole::Against => self.against.push(path),
+        }
+    }
+
+    fn record_input_paths(&mut self, value: &serde_json::Value) -> bool {
+        let mut damaged = false;
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, child) in map {
+                    if is_path_field(key) {
+                        let role = if is_primary_input_field(key) {
+                            PathRole::Changed
+                        } else {
+                            PathRole::Against
+                        };
+                        damaged |= self.record_field_value(child, role);
+                    } else {
+                        damaged |= self.record_deeper_input_paths(child);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    damaged |= self.record_deeper_input_paths(item);
+                }
+            }
+            _ => {}
+        }
+        damaged
+    }
+
+    fn record_deeper_input_paths(&mut self, value: &serde_json::Value) -> bool {
+        let mut damaged = false;
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, child) in map {
+                    if is_path_field(key) {
+                        damaged |= self.record_field_value(child, PathRole::Against);
+                    } else {
+                        damaged |= self.record_deeper_input_paths(child);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    damaged |= self.record_deeper_input_paths(item);
+                }
+            }
+            _ => {}
+        }
+        damaged
+    }
+
+    fn record_field_value(&mut self, value: &serde_json::Value, role: PathRole) -> bool {
+        match value {
+            serde_json::Value::String(path) => {
+                self.push_path(path, role);
+                false
+            }
+            serde_json::Value::Null => false,
+            _ => {
+                self.unreadable = true;
+                false
+            }
+        }
+    }
+
+    fn into_paths(self) -> CollectedPaths {
+        let readable_paths = readable_union(&self.paths, &self.against);
+        let paths_unknown = self.unreadable;
+        if self.unreadable {
+            return CollectedPaths {
+                changed_paths: ChangedPaths::Unknown,
+                against_paths: ChangedPaths::Unknown,
+                readable_paths,
+                paths_unknown,
+            };
+        }
+        let changed_paths = if self.paths.is_empty() || self.paths.len() > MAX_CHANGED_PATHS {
+            ChangedPaths::Unknown
+        } else {
+            ChangedPaths::Known(self.paths)
+        };
+        let against_paths = if self.against.len() > MAX_CHANGED_PATHS {
+            ChangedPaths::Unknown
+        } else {
+            ChangedPaths::Known(self.against)
+        };
+        CollectedPaths {
+            changed_paths,
+            against_paths,
+            readable_paths,
+            paths_unknown,
+        }
+    }
+}
+
+fn readable_union(paths: &[String], against: &[String]) -> Vec<String> {
+    let mut readable = Vec::with_capacity(paths.len() + against.len());
+    for path in paths.iter().chain(against) {
+        if !readable.iter().any(|existing| existing == path) {
+            readable.push(path.clone());
+        }
+    }
+    readable
+}
+
+#[cfg(test)]
+impl ChangedPathCollector {
+    fn record_update(&mut self, update: &agent_client_protocol::v1::schema::ToolCallUpdate) {
+        let fields = &update.fields;
+        for location in fields.locations.as_deref().unwrap_or(&[]) {
+            let Some(path) = location.path.to_str() else {
+                self.unreadable = true;
+                continue;
+            };
+            self.record_changed(path);
+        }
+        for item in fields.content.as_deref().unwrap_or(&[]) {
+            match item {
+                agent_client_protocol::v1::schema::ToolCallContent::Diff(diff) => {
+                    let Some(path) = diff.path.to_str() else {
+                        self.unreadable = true;
+                        continue;
+                    };
+                    self.record_changed(path);
+                }
+                agent_client_protocol::v1::schema::ToolCallContent::Content(_) => {}
+                _ => self.unreadable = true,
+            }
+        }
+        if let Some(input) = fields.raw_input.as_ref() {
+            let _ = self.record_input_value(input);
+        }
+    }
+}
+
+fn is_path_field(key: &str) -> bool {
+    INPUT_PATH_FIELDS.contains(&key)
+}
+
+fn is_primary_input_field(key: &str) -> bool {
+    matches!(key, "path" | "filePath" | "file_path")
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ToolCallData {
+    paths: ChangedPathCollector,
+    title: Option<String>,
+    title_clear: bool,
+    kind: Option<ToolKind>,
+    kind_clear: bool,
+    kind_other_on_damage: bool,
+    raw_input: Option<serde_json::Value>,
+}
+
+impl ToolCallData {
+    pub(crate) fn record_title(&mut self, title: &str) {
+        if !title.is_empty() {
+            self.title = Some(title.to_owned());
+            self.title_clear = false;
+        }
+    }
+
+    pub(crate) fn clear_title(&mut self) {
+        self.title = None;
+        self.title_clear = true;
+    }
+
+    pub(crate) fn record_kind(&mut self, kind: ToolKind) {
+        self.kind = Some(kind);
+        self.kind_clear = false;
+    }
+
+    pub(crate) fn clear_kind(&mut self) {
+        self.kind = None;
+        self.kind_clear = true;
+    }
+
+    pub(crate) fn record_unknown_kind_damaged(&mut self) {
+        self.kind = Some(ToolKind::Other);
+        self.kind_clear = false;
+        self.kind_other_on_damage = true;
+    }
+
+    pub(crate) fn record_input(&mut self, input: &serde_json::Value) -> bool {
+        if input_has_field(input) {
+            self.raw_input = Some(input.clone());
+        }
+        self.paths.record_input_value(input)
+    }
+
+    pub(crate) fn record_changed_path(&mut self, path: &str) {
+        self.paths.record_changed(path);
+    }
+
+    pub(crate) fn mark_unreadable(&mut self) {
+        self.paths.mark_unreadable();
+    }
+
+    pub(crate) fn merge_request(&mut self, overlay: &ToolCallData) {
+        self.paths.merge_from(&overlay.paths);
+        if overlay.kind_clear {
+            self.kind = None;
+            self.kind_clear = true;
+        } else if overlay.kind.is_some() {
+            self.kind = overlay.kind;
+            self.kind_clear = false;
+        }
+        if let Some(title) = &overlay.title {
+            self.title = Some(title.clone());
+            self.title_clear = false;
+        } else if overlay.title_clear {
+            self.title = None;
+            self.title_clear = true;
+        }
+        if let Some(input) = &overlay.raw_input {
+            self.raw_input = Some(input.clone());
+        }
+    }
+
+    pub(crate) fn apply_valid(&mut self, other: ToolCallData) {
+        self.merge_request(&other);
+    }
+
+    pub(crate) fn apply_damaged(&mut self, overlay: &ToolCallData) {
+        self.paths.mark_unreadable();
+        if overlay.kind_other_on_damage {
+            self.kind = Some(ToolKind::Other);
+            self.kind_clear = false;
+        }
+    }
+}
+
+fn input_has_field(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Object(map) => !map.is_empty(),
+        serde_json::Value::Array(items) => !items.is_empty(),
+        _ => true,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ToolPathTracker {
+    calls: HashMap<String, ToolCallData>,
+    pending_request: Option<(ToolCallData, bool)>,
+    marks: CallMarks,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CallMarks {
+    ids: HashSet<String>,
+    all: bool,
+}
+
+impl CallMarks {
+    pub(crate) fn add(&mut self, id: &str) {
+        if self.all || self.ids.contains(id) {
+            return;
+        }
+        if self.ids.len() >= MAX_MARKED_CALLS {
+            self.all = true;
+            self.ids.clear();
+            return;
+        }
+        self.ids.insert(id.to_owned());
+    }
+
+    pub(crate) fn merge(&mut self, other: &CallMarks) {
+        if other.all {
+            self.all = true;
+            self.ids.clear();
+            return;
+        }
+        for id in &other.ids {
+            self.add(id);
+        }
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.all || self.ids.contains(id)
+    }
+}
+
+impl ToolPathTracker {
+    pub(crate) fn with_marks(marks: CallMarks) -> Self {
+        Self {
+            marks,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn marks(&self) -> &CallMarks {
+        &self.marks
+    }
+
+    pub(crate) fn add_mark(&mut self, id: &str) {
+        self.marks.add(id);
+    }
+
+    pub(crate) fn call_mut(&mut self, id: &str) -> &mut ToolCallData {
+        self.calls.entry(id.to_owned()).or_default()
+    }
+
+    pub(crate) fn mark_call_unknown(&mut self, id: &str) {
+        self.call_mut(id).mark_unreadable();
+        self.marks.add(id);
+    }
+
+    pub(crate) fn mark_all_unknown(&mut self) {
+        let ids: Vec<String> = self.calls.keys().cloned().collect();
+        for id in ids {
+            self.mark_call_unknown(&id);
+        }
+    }
+
+    pub(crate) fn set_pending_request(&mut self, request: Option<ToolCallData>, damaged: bool) {
+        self.pending_request = request.map(|call| (call, damaged));
+    }
+
+    pub(crate) fn clear_pending_request(&mut self) {
+        self.pending_request = None;
+    }
+
+    pub(crate) fn approval_request(&self, request_id: String, call_id: &str) -> ApprovalRequest {
+        let mut call = self.calls.get(call_id).cloned().unwrap_or_default();
+        if let Some((overlay, damaged)) = &self.pending_request {
+            if *damaged {
+                call.mark_unreadable();
+            }
+            call.merge_request(overlay);
+        }
+        if self.marks.contains(call_id) {
+            call.paths.mark_unreadable();
+        }
+        let tool_kind = call.kind.unwrap_or(ToolKind::Other);
+        let prompt = prompt_for_call(call.title.as_deref(), call.raw_input.as_ref(), call_id);
+        let paths = call.paths.into_paths();
+        ApprovalRequest {
+            request_id,
+            kind: kind_for_tool(tool_kind),
+            tool_kind: policy_tool_kind(tool_kind),
+            prompt,
+            changed_paths: paths.changed_paths,
+            against_paths: paths.against_paths,
+            readable_paths: paths.readable_paths,
+            paths_unknown: paths.paths_unknown,
+        }
+    }
+}
+
+fn prompt_for_call(
+    title: Option<&str>,
+    raw_input: Option<&serde_json::Value>,
+    call_id: &str,
+) -> String {
+    if let Some(title) = title
         && !title.is_empty()
     {
-        return title.clone();
+        return title.to_owned();
     }
-    if let Some(input) = update.fields.raw_input.as_ref() {
+    if let Some(input) = raw_input {
         return input.to_string();
     }
-    update.tool_call_id.to_string()
+    call_id.to_owned()
 }
 
 pub(crate) fn response_for(
@@ -163,8 +584,16 @@ pub(crate) fn response_for_automatic(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::v1::schema::{ToolCallId, ToolCallLocation, ToolCallUpdateFields};
+    use agent_client_protocol::v1::schema::{
+        Diff, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallUpdate, ToolCallUpdateFields,
+    };
     use std::path::PathBuf;
+
+    fn changed_paths_for_update(update: &ToolCallUpdate) -> ChangedPaths {
+        let mut collector = ChangedPathCollector::default();
+        collector.record_update(update);
+        collector.into_paths().changed_paths
+    }
 
     fn update_with_locations(paths: Vec<String>) -> ToolCallUpdate {
         let locations = paths
@@ -219,5 +648,51 @@ mod tests {
             changed_paths_for_update(&no_locations),
             ChangedPaths::Unknown
         );
+    }
+
+    #[test]
+    fn changed_paths_keep_relative_paths() {
+        let update = update_with_locations(vec!["src/lib.rs".to_owned()]);
+        assert_eq!(
+            changed_paths_for_update(&update),
+            ChangedPaths::Known(vec!["src/lib.rs".to_owned()])
+        );
+    }
+
+    #[test]
+    fn changed_paths_include_diff_paths_and_input_path_fields() {
+        let inside = std::env::temp_dir()
+            .join("workspace")
+            .join("inside.txt")
+            .to_string_lossy()
+            .into_owned();
+        let diff_path = std::env::temp_dir()
+            .join("outside")
+            .join("diff.txt")
+            .to_string_lossy()
+            .into_owned();
+        let input_path = std::env::temp_dir()
+            .join("outside")
+            .join("input.txt")
+            .to_string_lossy()
+            .into_owned();
+        let update = ToolCallUpdate::new(
+            ToolCallId::new("tool-1"),
+            ToolCallUpdateFields::new()
+                .locations(vec![ToolCallLocation::new(inside.as_str())])
+                .content(vec![ToolCallContent::Diff(Diff::new(
+                    diff_path.as_str(),
+                    "new text",
+                ))])
+                .raw_input(serde_json::json!({ "file_path": input_path })),
+        );
+        match changed_paths_for_update(&update) {
+            ChangedPaths::Known(paths) => {
+                assert!(paths.contains(&inside));
+                assert!(paths.contains(&diff_path));
+                assert!(paths.contains(&input_path));
+            }
+            ChangedPaths::Unknown => panic!("changed paths must be known"),
+        }
     }
 }

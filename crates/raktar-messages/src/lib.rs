@@ -51,6 +51,7 @@ mod local_agent;
 mod messages;
 mod project;
 mod provider;
+mod provider_engine;
 mod thread;
 mod value;
 
@@ -63,6 +64,11 @@ pub use messages::{
 pub use project::ProjectRecord;
 pub use provider::{
     ModelEntry, ProviderRecord, ProviderRecordChanged, ProviderStatus, SignInStatus,
+};
+pub use provider_engine::{
+    ApprovalDecision, ConfiguredProviderRecord, FailureItem, PermissionMode, RequestAnswer,
+    RequestAnswerReply, TurnStartReply, TurnStartRequest, TurnStopReply, TurnStopRequest,
+    WorkStyle,
 };
 pub use thread::ThreadRecord;
 pub use value::{

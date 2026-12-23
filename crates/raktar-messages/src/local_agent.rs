@@ -151,3 +151,34 @@ fn optional_list<T: FromValue>(value: &Value, name: &str) -> Result<Option<Vec<T
         Err(error) => Err(error),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LocalAgentEnvironmentVariable;
+
+    #[test]
+    fn debug_hides_a_sensitive_value() {
+        let variable = LocalAgentEnvironmentVariable {
+            name: "API_TOKEN".to_string(),
+            value: "secret-value".to_string(),
+            sensitive: true,
+            redacted: true,
+        };
+        let text = format!("{variable:?}");
+        assert!(!text.contains("secret-value"));
+        assert!(text.contains("[redacted]"));
+    }
+
+    #[test]
+    fn debug_never_shows_a_plain_value_either() {
+        let variable = LocalAgentEnvironmentVariable {
+            name: "MODE".to_string(),
+            value: "work".to_string(),
+            sensitive: false,
+            redacted: false,
+        };
+        let text = format!("{variable:?}");
+        assert!(!text.contains("work"));
+        assert!(text.contains("[redacted]"));
+    }
+}

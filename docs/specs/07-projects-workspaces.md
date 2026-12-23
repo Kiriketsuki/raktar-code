@@ -109,7 +109,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 
 ### Welcome gate
 
-- B16. The desktop app shows the welcome gate before the home view when a workspace needs setup as B17 defines. It waits for local settings, the catalog, live environment data and the startup report. The four seconds of E14 start when the app has read its local settings.
+- B16. The desktop app shows the welcome gate before the home view when a workspace needs setup as B17 defines. In Slice 2 it does not show with the mark of B54. It waits for local settings, the catalog, live environment data and the startup report. The four seconds of E14 start when the app has read its local settings.
 - B17. A workspace needs setup when it holds no project and no thread. It also needs setup when it holds only the startup project, with no thread or the unused startup thread.
 - B18. The startup project counts only when the server created it on this start and its root matches the start folder. The startup thread counts only when the server created it on this start. The startup thread has no run, no user message and no active work.
 - B19. The welcome gate skips when the workspace holds any other project or thread. The app opens as normal.
@@ -180,7 +180,7 @@ Welcome gate states:
 
 Allowed transitions:
 
-- Pending to Welcome when the workspace is first-run.
+- Pending to Welcome when the workspace is first-run and the device holds no mark of B54.
 - Pending to App when the workspace holds any other project or thread.
 - Pending to App when the device holds the mark of B54.
 - Welcome to App when the person selects start or start without an agent.
@@ -283,8 +283,8 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - A22. (B52) Open the welcome gate in a window of 400 by 360 logical pixels. Scroll the column. Check that the start actions come last. Check that the primary start action is the last one. Drag the window at the top edge of the gate. Check that the window moves.
 - A23. (E17) Create a project with the id of an active project. Check that the command gets `conflict` and that no project changes. Send this command again with the same command id. Check that it gets the same refusal. Delete a project in the store of the test. Create one with its id. Check that this command gets `conflict` too.
 - A24. (B16, E13, E14) Use a new state home, so that a workspace needs setup. Start with no file of local settings. Check that the welcome gate shows. Write a valid file of local settings and take the right to read it away. Start again. Check the recovery notice with Retry. Give the right back, hold back the live environment data and start again. Check the recovery notice with Reload after four seconds. Let the data arrive. Check that the notice goes away.
-- A25. (B17, B19, B53) Use a local environment with no project and a second environment with one project. Take the mark of B54 away before each start of this check. Start the app. Check that no gate shows. Delete the project there and start again. Check that the gate shows. Stop the server of the second environment and start again. Check the recovery notice of E14 after four seconds. Check that the gate shows after the third failed attempt.
-- A26. (B54, B55) Use a new state home. Start the app and check the gate. Leave it with the start without an agent action. Start the app again. Check that no gate shows. Take the mark away and add a project. Start the app two times. Delete the project between the two starts. Check that no gate shows at the second start. Take the mark away, delete each project and start again. Let the save of the local settings fail and select a start action. Check an error notice. Check that the gate stays. Let the save work and select the action again. Check that the gate goes away.
+- A25. (B17, B19, B53) Use a local environment with no project and a second environment with one project. Take the mark of B54 away before each start of this check. Start the app. Check that no gate shows. Delete this project in the store of the test and start again. Check that the gate shows. Stop the server of the second environment and start again. Check the recovery notice of E14 after four seconds. Check that the gate shows after the third failed attempt.
+- A26. (B54, B55) Use a new state home. Start the app and check the gate. Leave it with the start without an agent action. Start the app again. Check that no gate shows. Take the mark away and add a project. Start the app two times. Between the two starts, delete the project in the store of the test. Check that no gate shows at the second start. Take the mark away and start again with no project in the store of the test. Let the save of the local settings fail and select a start action. Check an error notice. Check that the gate stays. Let the save work and select the action again. Check that the gate goes away. Take the mark away and add a project. Let the save fail and start the app. Check that the app opens with no notice. Delete the project in the store of the test and start again. Check that the gate shows.
 
 ## Open questions
 

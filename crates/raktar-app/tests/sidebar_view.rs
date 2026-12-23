@@ -130,6 +130,7 @@ fn open_at(
     let (dir, window, mut visual) = open_raw(cx, name, width, height, prepare);
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_catalog_data(CatalogData::default(), cx);
+        cx.notify();
     });
     support::draw(&mut visual);
     (dir, window, visual)

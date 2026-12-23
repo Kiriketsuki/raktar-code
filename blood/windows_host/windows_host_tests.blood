@@ -1,0 +1,194 @@
+namespace windows_host
+
+const CMD: str = r"C:\Windows\System32\cmd.exe"
+const PING: str = r"C:\Windows\System32\ping.exe"
+const POWERSHELL: str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+const READ_NS: u64 = 10_000_000_000u64
+const WAIT_NS: u64 = 20_000_000_000u64
+const POLL_NS: i64 = 10_000_000i64
+const SPAWN_CHILD: str = r#"$psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = 'C:\Windows\System32\ping.exe'; $psi.Arguments = '-n 30 127.0.0.1'; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $p = [System.Diagnostics.Process]::Start($psi); [Console]::Out.WriteLine($p.Id); [Console]::Out.Flush(); $p.WaitForExit()"#
+const SPAWN_AND_EXIT: str = r#"$psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = 'C:\Windows\System32\ping.exe'; $psi.Arguments = '-n 30 127.0.0.1'; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $p = [System.Diagnostics.Process]::Start($psi); [Console]::Out.WriteLine($p.Id); [Console]::Out.Flush(); [Environment]::Exit(7)"#
+
+@derive(Copy)
+priv enum Probe { Alive, Gone, Other { code: i32 } }
+
+priv fn probe(pid: i32) -> Probe needs { std.sys.Process } {
+    if pid <= 0i32 { return Probe.Other { code: 0 } };
+    let state: Probe = try {
+        std.sys.Process.kill(pid.to_u64(), 0)?
+        Probe.Alive
+    } catch {
+        std.os.Errno { code } => if code == std.os.ESRCH { Probe.Gone } else { Probe.Other { code } },
+    };
+    state
+}
+
+priv fn wait_gone(pid: i32) -> bool needs { std.sys.Process, std.sys.Clock } {
+    if pid <= 0i32 { return false };
+    loop (turn: u64 = 0) {
+        match probe(pid) {
+            Probe.Gone => break true,
+            Probe.Other { .. } => break false,
+            Probe.Alive => (),
+        };
+        if turn >= 300u64 { break false };
+        std.sys.Clock.sleep(std.time.Duration { ns: POLL_NS });
+        continue(turn + 1)
+    }
+}
+
+priv fn read_all(mut child: std.sys.IoChild, stderr: bool) -> std.bytes.Bytes fails { std.sys.IoError } {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let n: u64 = if stderr {
+            std.sys.IoChild.read_stderr_within(mut child, mut buf, READ_NS)?
+        } else {
+            std.sys.IoChild.read_stdout_within(mut child, mut buf, READ_NS)?
+        };
+        if n == 0u64 { break }
+    }
+    buf
+}
+
+priv fn read_line(mut child: std.sys.IoChild) -> str {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop (turn: u64 = 0) {
+        let n: u64 = try {
+            std.sys.IoChild.read_stdout_within(mut child, mut buf, READ_NS)?
+        } catch {
+            std.sys.IoError { .. } => 0u64,
+        };
+        let text: str = std.text.from_utf8_lossy(buf.view_of())
+        if n == 0u64 || text.contains("\n") { break text }
+        continue(turn + 1)
+    }
+}
+
+priv fn pid_from(text: str) -> i32 {
+    (std.num.parse_u64(text.trim()) ?? 0u64).to_i32()
+}
+
+priv fn powershell_command(script: str) -> std.sys.Command {
+    let cmd: std.sys.Command = std.sys.command(POWERSHELL)
+    std.sys.arg(mut cmd, "-NoProfile")
+    std.sys.arg(mut cmd, "-NonInteractive")
+    std.sys.arg(mut cmd, "-Command")
+    std.sys.arg(mut cmd, script)
+    std.sys.timeout(mut cmd, WAIT_NS)
+    cmd
+}
+
+priv fn exit_status(script: str) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError } {
+    let child: std.sys.IoChild = std.sys.spawn_io(powershell_command(script), std.sys.SpawnOptions.piped())?
+    std.sys.IoChild.close_stdin(mut child)
+    std.sys.IoChild.wait(move child)?
+}
+
+/// cmd.exe does not use Windows quoting rules. Command.win_shell or raw_win_args avoids the escape.
+@target(os: "windows")
+@timeout(secs: 30)
+test "cmd_exe_quote_limit_alters_argument" {
+    provide { std.sys.SystemProcess } {
+        let cmd: std.sys.Command = std.sys.command(CMD)
+        std.sys.arg(mut cmd, "/d")
+        std.sys.arg(mut cmd, "/s")
+        std.sys.arg(mut cmd, "/c")
+        std.sys.arg(mut cmd, r#"echo "a b"&echo err 1>&2&exit 7"#)
+        std.sys.timeout(mut cmd, WAIT_NS)
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        std.sys.IoChild.close_stdin(mut child)
+        let out: std.bytes.Bytes = read_all(mut child, false) ?? std.bytes.Bytes.new()
+        let err: std.bytes.Bytes = read_all(mut child, true) ?? std.bytes.Bytes.new()
+        let status: std.sys.Exit = std.sys.IoChild.wait(move child)?
+        assert status is std.sys.Exit.Code { code: 7u8 }
+        assert std.text.from_utf8_lossy(out.view_of()).trim() == "\\\"a b\\\""
+        assert std.text.from_utf8_lossy(err.view_of()).trim() == "err"
+    }
+}
+
+@target(os: "windows")
+@timeout(secs: 30)
+test "powershell_receives_windows_quoted_argument" {
+    provide { std.sys.SystemProcess } {
+        let cmd: std.sys.Command = powershell_command(r#"Write-Output 'a "b c"'"#)
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        std.sys.IoChild.close_stdin(mut child)
+        let out: std.bytes.Bytes = read_all(mut child, false) ?? std.bytes.Bytes.new()
+        let status: std.sys.Exit = std.sys.IoChild.wait(move child)?
+        assert status is std.sys.Exit.Code { code: 0u8 }
+        assert std.text.from_utf8_lossy(out.view_of()).trim() == "a \"b c\""
+    }
+}
+
+@target(os: "windows")
+@timeout(secs: 30)
+test "time_limit_ends_ping" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let cmd: std.sys.Command = std.sys.command(PING)
+        std.sys.arg(mut cmd, "-n")
+        std.sys.arg(mut cmd, "10")
+        std.sys.arg(mut cmd, "127.0.0.1")
+        std.sys.timeout(mut cmd, 300_000_000u64)
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let pid: i32 = std.sys.IoChild.pid(child).to_i32()
+        std.sys.IoChild.close_stdin(mut child)
+        let timed_out: bool = try {
+            let _ = std.sys.IoChild.wait(move child)?
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => kind is std.sys.IoKind.TimedOut,
+        };
+        assert timed_out
+        assert wait_gone(pid)
+    }
+}
+
+@target(os: "windows")
+@timeout(secs: 60)
+test "abort_ends_child_process_by_pid" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let child: std.sys.IoChild = std.sys.spawn_io(powershell_command(SPAWN_CHILD), std.sys.SpawnOptions.piped())?
+        let leader: i32 = std.sys.IoChild.pid(child).to_i32()
+        std.sys.IoChild.close_stdin(mut child)
+        let grandchild: i32 = pid_from(read_line(mut child))
+        let before: bool = leader > 0 && grandchild > 0 && grandchild != leader && (probe(leader) is Probe.Alive) && (probe(grandchild) is Probe.Alive)
+        std.sys.IoChild.abort(move child)
+        assert before
+        assert wait_gone(leader)
+        assert wait_gone(grandchild)
+    }
+}
+
+@target(os: "windows")
+@timeout(secs: 60)
+test "leader_exit_ends_child_when_handle_closes" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let child: std.sys.IoChild = std.sys.spawn_io(powershell_command(SPAWN_AND_EXIT), std.sys.SpawnOptions.piped())?
+        let leader: i32 = std.sys.IoChild.pid(child).to_i32()
+        std.sys.IoChild.close_stdin(mut child)
+        let grandchild: i32 = pid_from(read_line(mut child))
+        let leader_gone: bool = grandchild > 0 && grandchild != leader && wait_gone(leader)
+        let child_alive: bool = leader_gone && (probe(grandchild) is Probe.Alive)
+        let status: std.sys.Exit = std.sys.IoChild.wait(move child)?
+        assert leader_gone && child_alive
+        assert status is std.sys.Exit.Code { code: 7u8 }
+        assert wait_gone(grandchild)
+    }
+}
+
+@target(os: "windows")
+@timeout(secs: 60)
+test "exit_codes_map_to_code_values" {
+    provide { std.sys.SystemProcess } {
+        let a: std.sys.Exit = exit_status("[Environment]::Exit(7)")?
+        assert a is std.sys.Exit.Code { code: 7u8 }
+        let b: std.sys.Exit = exit_status("[Environment]::Exit(255)")?
+        assert b is std.sys.Exit.Code { code: 255u8 }
+        let c: std.sys.Exit = exit_status("[Environment]::Exit(256)")?
+        assert c is std.sys.Exit.Code { code: 1u8 }
+        let d: std.sys.Exit = exit_status("[Environment]::Exit(300)")?
+        assert d is std.sys.Exit.Code { code: 44u8 }
+        let e: std.sys.Exit = exit_status("[Environment]::Exit(-1073741510)")?
+        assert e is std.sys.Exit.Signal { number: 2u8 }
+    }
+}

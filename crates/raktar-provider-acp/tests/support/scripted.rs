@@ -34,6 +34,8 @@ pub struct ScriptOptions {
     pub config_options: Option<Vec<SessionConfigOption>>,
     pub config_reply_options: Option<Vec<SessionConfigOption>>,
     pub post_new_session_config: Option<Vec<SessionConfigOption>>,
+    pub pre_new_session_updates: Vec<SessionUpdate>,
+    pub post_new_session_updates: Vec<(Duration, SessionUpdate)>,
     pub modes: Option<SessionModeState>,
     pub replay_updates: Vec<SessionUpdate>,
     pub turn: turn::TurnScript,
@@ -54,6 +56,8 @@ impl Default for ScriptOptions {
             config_options: None,
             config_reply_options: None,
             post_new_session_config: None,
+            pre_new_session_updates: Vec::new(),
+            post_new_session_updates: Vec::new(),
             modes: None,
             replay_updates: Vec::new(),
             turn: turn::TurnScript::default(),
@@ -216,6 +220,12 @@ fn script_new_session(
     if options.require_sign_in {
         return responder.respond_with_error(Error::auth_required());
     }
+    for update in &options.pre_new_session_updates {
+        cx.send_notification(SessionNotification::new(
+            options.new_session_id.clone(),
+            update.clone(),
+        ))?;
+    }
     responder.respond(
         NewSessionResponse::new(options.new_session_id.clone())
             .config_options(config_options)
@@ -228,7 +238,43 @@ fn script_new_session(
         );
         cx.send_notification(notification)?;
     }
+    schedule_post_new_session_updates(
+        cx,
+        options.new_session_id.clone(),
+        options.post_new_session_updates.clone(),
+        log,
+    )?;
     Ok(())
+}
+
+fn schedule_post_new_session_updates(
+    cx: ConnectionTo<Client>,
+    session_id: String,
+    updates: Vec<(Duration, SessionUpdate)>,
+    log: &SharedLog,
+) -> Result<()> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let task_cx = cx.clone();
+    let task_log = Arc::clone(log);
+    cx.spawn(async move {
+        let mut at = Duration::ZERO;
+        for (delay, update) in updates {
+            if delay > at {
+                super::turn::wait_delay(delay - at).await?;
+                at = delay;
+            }
+            if let SessionUpdate::ConfigOptionUpdate(update) = &update {
+                task_log
+                    .lock()
+                    .expect("script log lock")
+                    .agent_config_options = Some(update.config_options.clone());
+            }
+            task_cx.send_notification(SessionNotification::new(session_id.clone(), update))?;
+        }
+        Ok::<(), Error>(())
+    })
 }
 
 fn script_load(

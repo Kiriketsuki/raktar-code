@@ -127,9 +127,9 @@ fn b15_wait_for_model_update_reads_a_config_update() {
                 .open_session(&folder)
                 .await
                 .expect("open session");
-            let initial_count = session.models.models.len();
+            assert!(session.models.models.len() <= 1);
             let models = connection
-                .wait_for_model_update(initial_count, Duration::from_secs(2))
+                .wait_for_model_update(Duration::from_secs(2))
                 .await;
             connection.close().expect("close");
             models

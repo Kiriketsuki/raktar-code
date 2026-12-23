@@ -71,7 +71,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B8. Commands and reads use HTTP. Subscriptions, snapshots and updates use the WebSocket channel.
 - B9. A state-changing command is HTTP POST `/v1/commands` with kind `command`. Its envelope `id` is its command id.
 - B10. A command gets one reply or error with the same `id` and `name`. A reply carries the cursor after commit.
-- B11. Repeat safety follows `03-durable-state.md`. An accepted ordinary thread command repeats its stored reply. A stored rejection repeats its error. Other targets get `conflict`.
+- B11. Repeat safety follows `03-durable-state.md`. An accepted ordinary thread command repeats its stored reply. A stored rejection repeats its error. Other targets get `conflict`. `03-durable-state.md` B47 gives one exception, for an accepted command id with another command name.
 - B12. Domain areas name command operations and payloads.
 
 ### Environment card
@@ -248,7 +248,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B152. The snapshot carries the server settings and keyboard bindings of area 15.
 - B153. The snapshot carries the provider records and the local agent settings of area 06.
 - B154. In Slice 2 the snapshot also carries the reported addresses of area 18.
-- B155. After the snapshot, the server sends an update when one of these parts changes.
+- B155. After the snapshot, the server sends an update when one of these parts changes. The reported addresses are an exception. They have one late update at most, as `18-environments-and-access.md` B29 and B30 say.
 - B156. The update names the part and carries its new value.
 - B157. An update of the provider records carries all provider records of the environment, not only the changed ones.
 - B158. The form of an environment profile update is a build choice of Raktar Code.
@@ -340,7 +340,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 ### Slice 1 clarification: Routes of the reads
 
-- B211. Repository state read, File diff read and File content read are no commands, because they change nothing. Each one has a route of its own, and its operation name follows the rule for `name` in Data. The method, the path and the place of the request fields are a build choice. The reply is an envelope of the kind `reply` or `error`, as on the other routes.
+- B211. Repository state read, File diff read and File content read are no commands, because they change nothing. Each one has a route of its own, and its operation name follows the rule for `name` in Data. The method, the path and the place of the request fields are a build choice. The reply is an envelope of the kind `reply` or `error`, as on the other routes. Each other read message of an area spec that no table of this spec names is such a read too. One is the Provider record read of `06-provider-onboarding.md`. A failed read gets an error envelope. The reason of the area spec stands in `details.reason`. The tag that belongs to a reason is a build choice.
 
 ### Slice 2: Form and use of a proof token
 
@@ -355,6 +355,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B217. The server sends no update at the moment when an invitation or an access session reaches its end. The next access snapshot leaves out an expired invitation. It leaves out an expired access session too, except while a socket of this session is still open. When the last socket of an expired session closes, the server sends a removal update for this session. When another socket of it stays open, the server sends an update of the type `changed`. The app hides an expired invitation on its own under `18-environments-and-access.md` B68. The row of an expired access session stays until the next snapshot, the removal update or a revoke. This is baseline behaviour.
 - B218. The server trims white space at both ends of `label` and `operating_system`. A blank value, or a `device_kind` that is none of its five values, gets HTTP 400 `invalid-request` and changes nothing. A call can leave out each of the three fields. The desktop app sends the product name as the label, the kind `desktop` and the name of its operating system. This is baseline behaviour. In the baseline the server fills a missing kind and system from the header `User-Agent` of the call. This part waits, and a missing kind counts as `unknown`.
 - B219. A `label` and an `operating_system` have at most 256 characters after the trim, in the count of `04-orchestration-core.md` B112. A longer one gets HTTP 400 `invalid-request` and changes nothing. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for these texts.
+- B220. After the trim, a `label` and an `operating_system` hold none of these characters. The first group is the control characters U+0000 to U+001F and U+007F to U+009F. The second group is the line marks U+2028 and U+2029. The third group is the direction marks U+061C, U+200E and U+200F. The marks U+202A to U+202E and U+2066 to U+2069 belong to it too. A text with one of them gets HTTP 400 `invalid-request` and changes nothing. A joiner such as U+200D stays allowed, because some names and signs need it. B218, B219 and this rule hold for the label of an invitation too. This is a rule of Raktar Code, not baseline behaviour. A person reads these texts to choose the session to end, and such a character can show a false name.
 
 ## States and transitions
 
@@ -413,7 +414,7 @@ All fields below are visible and required unless marked optional.
 - `proof_token`: string, secret. Request proof, never stored or returned.
 - `access_session_id`: string. Access session id.
 - `token_expires_at`: timestamp. Session token end.
-- `label`: string, optional, at most 256 characters under B219. Invitation or client label.
+- `label`: string, optional, at most 256 characters under B219. B220 names the characters that it cannot hold. Invitation or client label.
 - `device_kind`: string, optional. One of `desktop`, `mobile`, `tablet`, `bot` and `unknown`.
 - `operating_system`: string, optional, at most 256 characters under B219. Client operating system.
 - `revoked`: boolean. True when the call ended the record.
@@ -478,7 +479,7 @@ Edges:
 - E8. An oversized HTTP body or socket frame gets `payload-too-large`, status 413 or a closed socket.
 - E9. A version other than 1 gets HTTP 426 or an error frame then closed socket, with tag `version-unsupported`.
 - E10. A cursor ahead of the latest sequence or older than the replay window gets a fresh snapshot and live updates. A malformed cursor gets `invalid-request`.
-- E11. A repeated command id for an accepted ordinary thread command returns its stored reply. A stored rejection returns its error. Other targets get `conflict`.
+- E11. A repeated command id for an accepted ordinary thread command returns its stored reply. A stored rejection returns its error. Other targets get `conflict`. `03-durable-state.md` B47 gives the exception of B11.
 - E12. A rejected domain command returns an error envelope with a basic tag, safe message and `details.reason`. It changes no domain state. It stores a rejection record when the rules record one.
 - E13. A subscription or history page for an unknown thread gets `not-found` with `details.reason` of `unknown-thread`.
 - E14. An invalid older page token gets `invalid-request` with `details.reason` of `invalid-cursor`.
@@ -556,6 +557,8 @@ Edges:
 - A53. (B113, B120, B125, B217) Keep an access stream open. Let an invitation and an access session with no socket reach their end. Check that no update arrives. Subscribe again. Check that the snapshot holds neither of them. Let a session with one open socket reach its end. Check that a removal update arrives. Let two more sessions with no socket expire. Call Access session revoke for one of them. Check that `revoked` is true. Check that a removal update arrives. Call Other access sessions revoke. Check that `ended_count` counts the other one.
 - A54. (B136, B137) Keep an access stream open. Create an invitation. Check that the update holds the whole record. Revoke it. Check that the update holds its id and no record.
 - A55. (B218, B219) Create a new invitation for each start of this check. Start a remote session with white space around its `label` and its `operating_system`. Check that the record holds both with no white space at their ends. Send a blank `label`. Check HTTP 400. Send a blank `operating_system`. Check HTTP 400. Send the device kind `watch`. Check HTTP 400. Send both texts with 256 characters each. Check that the start works. Send a `label` of 257 characters. Check HTTP 400. Send an `operating_system` of 257 characters. Check HTTP 400. Check after each refused call that its invitation is still open.
+- A56. (B155, B211) Use test interfaces and subscribe to the environment profile stream. Add a network address between the snapshot and the later resolution of the addresses. Check one update with the full new list. Add one more address. Check that no update arrives. Read a file outside its folder. Check an error envelope with the reason `path-outside-folder` in `details.reason`.
+- A57. (B220) Create a new invitation for each start of this check. Start a remote session with a line break inside its `label`. Check HTTP 400. Start one with U+202E in its `label`. Check HTTP 400. Start one with U+2066 in its `label`. Check HTTP 400. Start one with U+0085 inside its `operating_system`. Check HTTP 400. Check after each refused call that its invitation is still open. Start one with U+200D between two signs of its `label`. Check that the start works. Create an invitation with U+200F inside its `label`. Check HTTP 400. Check that no new invitation exists.
 
 ## Open questions
 

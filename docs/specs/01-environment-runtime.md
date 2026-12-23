@@ -97,7 +97,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B25. The desktop shell treats the local server as ready only after it receives the readiness report.
 - B26. The desktop shell waits up to three minutes for the readiness report.
 - B27. The server sends migration reports on the private control stream that carries the readiness report. The server sends a start report when pending migrations begin. It sends one progress report for each migration step and one finish report. Each step report carries the step number, the step count and a long-step flag. The server keeps a fixed list of long migration steps. The list holds the steps that scan or rewrite every stored item, event or message. On a first start with a new database the server sends the start report and the finish report, with no step report between them. A repeat report carries no visible change. While reports arrive, the desktop shell keeps waiting past the readiness limit.
-- B28. An early server exit before readiness starts a new server after a crash backoff delay.
+- B28. An early server exit before readiness starts a new server after a crash backoff delay. Each new start uses the port of the start before it, and the desktop shell makes no new scan. So a port that another program took stays the port of each new start until the person starts the app again. This is baseline behaviour.
 - B29. Crash backoff starts at half a second, doubles each failed start and caps at ten seconds.
 - B30. A successful readiness report resets the crash backoff delay to its starting value.
 - B31. After three failed starts without readiness, the desktop shell reports a startup failure to the user.
@@ -115,7 +115,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B40. When a launch starts with the saved mode Network mode and no usable address exists, the desktop shell sends the loopback bind host 127.0.0.1. The saved mode stays Network mode.
 - B41. A tailnet IPv4 address is a usable network address. In Network mode the desktop shell sends the bind host 0.0.0.0 when that is the only usable address.
 - B42. A new network address while the server runs does not start the server again. After a launch that used the loopback fallback, the next launch uses 0.0.0.0. This applies when Network mode is the saved mode and a usable address exists.
-- B43. A change of exposure mode saves the new mode and keeps the port of the running server for the new mode. The next launch picks its port by B16 and B17.
+- B43. A change of exposure mode saves the new mode. The relaunch of B44 picks its port by B16 and B17, so the port of the server can change. This is baseline behaviour.
 - B44. A change of exposure mode relaunches the desktop app. The relaunch stops the server and starts it again.
 - B45. Selecting the saved exposure mode while the server runs in that mode changes nothing and starts no server again.
 - B46. The port scan of B16 and B17 is the same in both modes. The readiness rules of B24 to B27 and the early crash restart of B28 to B32 are the same too.
@@ -263,11 +263,12 @@ The server writes this record after it binds its listener and removes it on clea
 - A22. (B36, B37, B38, B39, E16) Launch in Loopback mode and Network mode. Check the bind hosts sent, the IPv4 listener, the desktop app connection and both accepted hosts. Send another host and check exit code 1.
 - A23. (B40, B41) Launch with Network mode saved and no usable address, then with a tailnet address only. Check the loopback bind host with Network mode saved, then 0.0.0.0.
 - A24. (B42) Add a network address in Network mode. Check no restart. Add a usable address after a loopback fallback launch. Check no restart and 0.0.0.0 on the next launch.
-- A25. (B43, B44, B45, B47, E17) Change the exposure mode while the server runs. Check the saved mode, the kept port, the relaunch and the server start. Select the same mode and check no change. Select Network mode without a usable address and check the error and the saved mode. Add a usable address after a loopback fallback launch, select Network mode again and check the relaunch.
+- A25. (B43, B44, B45, B47, E17) Change the exposure mode while the server runs. Check the saved mode, the relaunch and the server start. Take the old port with another program before the relaunch. Check that the server starts with the next free port. Select the same mode and check no change. Select Network mode without a usable address and check the error and the saved mode. Add a usable address after a loopback fallback launch, select Network mode again and check the relaunch.
 - A26. (B46) Run the port scan, readiness check and early crash restart in both modes. Check the same results.
 - A27. (E18) Make the restarted server fail to become ready after a mode change. Check the startup failure rules.
 - A28. (B48) Start the packaged desktop app while another folder is the current folder. Check that the startup report names the home folder of the person as the start folder.
 - A29. (B49, E1) Start a server with no display name. Check that the environment card holds the name of the machine. Set a display name. Check that the card holds this name. Start the desktop app while another server owns the state home. Check that its error names the process and the port of the owner. Take the owner runtime record away while this server still runs. Start the desktop app again. Check that its error names no owner.
+- A30. (B28, B29) Use a test build that waits between the scan of the desktop shell and the start of the server. Let another program take the port in this time. Check that each new start of the server uses the same port. Free the port. Check that the next start works.
 
 ## Open questions
 

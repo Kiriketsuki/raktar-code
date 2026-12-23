@@ -1,5 +1,6 @@
 use gpui::{App, Global};
 
+use crate::code_tokenizer::TokenKind;
 use crate::preferences::AppearanceMode;
 
 const LIGHT_BACKGROUND: u32 = 0xF7F7F8;
@@ -10,6 +11,17 @@ const LIGHT_FOREGROUND: u32 = 0x1F2328;
 const LIGHT_MUTED_FOREGROUND: u32 = 0x6E7781;
 const LIGHT_ACCENT: u32 = 0x2A63D9;
 const LIGHT_DANGER: u32 = 0xB42318;
+const LIGHT_CODE_BACKGROUND: u32 = 0xF0F1F3;
+const LIGHT_SELECTION_BACKGROUND: u32 = 0xE8F0FF;
+const LIGHT_CODE_KEYWORD: u32 = 0x7A2E8E;
+const LIGHT_CODE_STRING: u32 = 0x1A6B3C;
+const LIGHT_CODE_NUMBER: u32 = 0x9A4D00;
+const LIGHT_CODE_COMMENT: u32 = 0x5C6570;
+const LIGHT_CODE_TYPE: u32 = 0x0B6570;
+const LIGHT_CODE_FUNCTION: u32 = 0x1F5FBF;
+const LIGHT_CODE_CONSTANT: u32 = 0xA0246B;
+const LIGHT_CODE_OPERATOR: u32 = 0x5A4A00;
+const LIGHT_CODE_PUNCTUATION: u32 = 0x5C6570;
 
 const DARK_BACKGROUND: u32 = 0x16181D;
 const DARK_PANEL: u32 = 0x1F2229;
@@ -19,6 +31,17 @@ const DARK_FOREGROUND: u32 = 0xE6E8EB;
 const DARK_MUTED_FOREGROUND: u32 = 0x9AA0AA;
 const DARK_ACCENT: u32 = 0x6E9BFF;
 const DARK_DANGER: u32 = 0xFF7B72;
+const DARK_CODE_BACKGROUND: u32 = 0x121419;
+const DARK_SELECTION_BACKGROUND: u32 = 0x22304A;
+const DARK_CODE_KEYWORD: u32 = 0xC792EA;
+const DARK_CODE_STRING: u32 = 0xA5D6A7;
+const DARK_CODE_NUMBER: u32 = 0xF2A65A;
+const DARK_CODE_COMMENT: u32 = 0x9AA0AA;
+const DARK_CODE_TYPE: u32 = 0x7FDBCA;
+const DARK_CODE_FUNCTION: u32 = 0x82AAFF;
+const DARK_CODE_CONSTANT: u32 = 0xFF9E64;
+const DARK_CODE_OPERATOR: u32 = 0xD9C27A;
+const DARK_CODE_PUNCTUATION: u32 = 0xB0B6C0;
 
 pub const WINDOW_DEFAULT_WIDTH: i32 = 1100;
 pub const WINDOW_DEFAULT_HEIGHT: i32 = 780;
@@ -55,6 +78,13 @@ pub const NOTICE_MAX_WIDTH: f32 = 360.0;
 pub const NOTICE_TOP: f32 = TOP_BAR_HEIGHT + CONTENT_GAP;
 pub const PANEL_WIDTH: f32 = 240.0;
 pub const DIALOG_WIDTH: f32 = 360.0;
+pub const MESSAGE_BLOCK_GAP: f32 = 8.0;
+pub const TABLE_CELL_PADDING_X: f32 = 8.0;
+pub const TABLE_CELL_PADDING_Y: f32 = 4.0;
+pub const TABLE_CELL_CHAR_WIDTH: f32 = 14.0;
+pub const LIST_MARKER_GAP: f32 = 6.0;
+pub const STRIKETHROUGH_THICKNESS: f32 = 1.0;
+pub const RULE_THICKNESS: f32 = 1.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SystemAppearance {
@@ -84,6 +114,17 @@ pub struct Palette {
     pub muted_foreground: u32,
     pub accent: u32,
     pub danger: u32,
+    pub code_background: u32,
+    pub selection_background: u32,
+    pub code_keyword: u32,
+    pub code_string: u32,
+    pub code_number: u32,
+    pub code_comment: u32,
+    pub code_type: u32,
+    pub code_function: u32,
+    pub code_constant: u32,
+    pub code_operator: u32,
+    pub code_punctuation: u32,
 }
 
 pub const LIGHT_PALETTE: Palette = Palette {
@@ -95,6 +136,17 @@ pub const LIGHT_PALETTE: Palette = Palette {
     muted_foreground: LIGHT_MUTED_FOREGROUND,
     accent: LIGHT_ACCENT,
     danger: LIGHT_DANGER,
+    code_background: LIGHT_CODE_BACKGROUND,
+    selection_background: LIGHT_SELECTION_BACKGROUND,
+    code_keyword: LIGHT_CODE_KEYWORD,
+    code_string: LIGHT_CODE_STRING,
+    code_number: LIGHT_CODE_NUMBER,
+    code_comment: LIGHT_CODE_COMMENT,
+    code_type: LIGHT_CODE_TYPE,
+    code_function: LIGHT_CODE_FUNCTION,
+    code_constant: LIGHT_CODE_CONSTANT,
+    code_operator: LIGHT_CODE_OPERATOR,
+    code_punctuation: LIGHT_CODE_PUNCTUATION,
 };
 
 pub const DARK_PALETTE: Palette = Palette {
@@ -106,6 +158,17 @@ pub const DARK_PALETTE: Palette = Palette {
     muted_foreground: DARK_MUTED_FOREGROUND,
     accent: DARK_ACCENT,
     danger: DARK_DANGER,
+    code_background: DARK_CODE_BACKGROUND,
+    selection_background: DARK_SELECTION_BACKGROUND,
+    code_keyword: DARK_CODE_KEYWORD,
+    code_string: DARK_CODE_STRING,
+    code_number: DARK_CODE_NUMBER,
+    code_comment: DARK_CODE_COMMENT,
+    code_type: DARK_CODE_TYPE,
+    code_function: DARK_CODE_FUNCTION,
+    code_constant: DARK_CODE_CONSTANT,
+    code_operator: DARK_CODE_OPERATOR,
+    code_punctuation: DARK_CODE_PUNCTUATION,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +217,21 @@ pub fn palette_for(cx: &App) -> Palette {
     match cx.try_global::<Theme>() {
         Some(theme) => theme.palette,
         None => LIGHT_PALETTE,
+    }
+}
+
+pub const fn code_color(palette: Palette, kind: TokenKind) -> u32 {
+    match kind {
+        TokenKind::Plain => palette.foreground,
+        TokenKind::Keyword => palette.code_keyword,
+        TokenKind::String => palette.code_string,
+        TokenKind::Number => palette.code_number,
+        TokenKind::Comment => palette.code_comment,
+        TokenKind::Type => palette.code_type,
+        TokenKind::Function => palette.code_function,
+        TokenKind::Constant => palette.code_constant,
+        TokenKind::Operator => palette.code_operator,
+        TokenKind::Punctuation => palette.code_punctuation,
     }
 }
 

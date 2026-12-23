@@ -3,7 +3,7 @@ use crate::run_actions::{
     turn_start_action_id,
 };
 use crate::run_state::{
-    RunBuilder, advance_queue, item_ordinal, latest_in_flight, next_run_start_number, queued_runs,
+    RunBuilder, advance_queue, item_ordinal, latest_in_flight, next_run_ordinal, queued_runs,
     require_ids,
 };
 use crate::run_types::*;
@@ -142,7 +142,7 @@ fn emit_new_message_run(
     ids: &SendMessageIds,
     in_flight: bool,
 ) -> Result<(), CoreError> {
-    let ordinal = next_run_ordinal(&builder.state, &ids.thread_id)?;
+    let ordinal = next_run_ordinal(&builder.state, &ids.thread_id, None)?;
     if in_flight {
         emit_queued_message_run(builder, command, thread, ids, ordinal)
     } else {
@@ -206,8 +206,7 @@ fn emit_starting_message_run(
     );
     run.status = THREAD_STATUS_STARTING.to_string();
     let attempt = new_attempt(ids.attempt_id.clone(), ids.run_id.clone());
-    let start_number = next_run_start_number(&builder.state, &ids.thread_id)?;
-    let message_ordinal = item_ordinal(start_number, FIRST_ITEM_NUMBER)?;
+    let message_ordinal = item_ordinal(ordinal, FIRST_ITEM_NUMBER)?;
     let message = new_user_message_item(
         ids.message_id.clone(),
         &ids.thread_id,
@@ -293,20 +292,6 @@ fn queue_start_action(
     )?;
     builder.queued_actions.push(action);
     Ok(())
-}
-
-fn next_run_ordinal(state: &DecisionState, thread_id: &str) -> Result<u64, CoreError> {
-    let highest = state
-        .runs()
-        .filter(|run| run.thread_id == thread_id)
-        .map(|run| run.ordinal)
-        .max();
-    match highest {
-        None => Ok(FIRST_RUN_ORDINAL),
-        Some(value) => value
-            .checked_add(1)
-            .ok_or(CoreError::StreamPositionOverflow),
-    }
 }
 
 pub fn decide_stop_thread(

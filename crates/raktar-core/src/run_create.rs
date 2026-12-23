@@ -43,7 +43,7 @@ pub fn decide_create_thread_with_first_message(
     );
     run.status = THREAD_STATUS_PREPARING.to_string();
     let attempt = new_attempt(ids.attempt_id.clone(), ids.run_id.clone());
-    let item_ordinal = item_ordinal(FIRST_RUN_START_NUMBER, FIRST_ITEM_NUMBER)?;
+    let item_ordinal = item_ordinal(FIRST_RUN_ORDINAL, FIRST_ITEM_NUMBER)?;
     let message = new_user_message_item(
         ids.message_id.clone(),
         &ids.thread_id,

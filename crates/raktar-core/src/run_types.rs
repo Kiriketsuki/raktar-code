@@ -46,9 +46,8 @@ pub const RELEASE_WORKER_ACTION_KIND: &str = "worker.release";
 pub const MESSAGE_TEXT_MAX_UTF16: usize = 120_000;
 pub const FIRST_RUN_ORDINAL: u64 = 1;
 pub const FIRST_ATTEMPT_ORDINAL: u64 = 1;
-pub const FIRST_RUN_START_NUMBER: u64 = 1;
 pub const FIRST_ITEM_NUMBER: u64 = 1;
-pub const RUN_START_STRIDE: u64 = 1 << 32;
+pub const RUN_ORDINAL_STRIDE: u64 = 1 << 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryChoice {

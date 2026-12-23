@@ -132,10 +132,6 @@ impl DecisionState {
         runs
     }
 
-    pub fn run_start_number(&self, run_id: &str) -> Option<u64> {
-        self.run_start_numbers.get(run_id).copied()
-    }
-
     pub fn attempt(&self, attempt_id: &str) -> Option<&AttemptRecord> {
         self.attempts.get(attempt_id)
     }
@@ -306,33 +302,31 @@ pub(crate) fn latest_in_flight(state: &DecisionState, thread_id: &str) -> Option
         .cloned()
 }
 
-pub(crate) fn next_run_start_number(
+pub(crate) fn next_run_ordinal(
     state: &DecisionState,
     thread_id: &str,
+    exclude_run_id: Option<&str>,
 ) -> Result<u64, CoreError> {
-    let current = state
-        .thread_run_start_counts
-        .get(thread_id)
-        .copied()
-        .unwrap_or(0);
-    if current >= RUN_START_STRIDE {
-        return Err(CoreError::Run(RunError::OrdinalOverflow));
+    let highest = state
+        .runs
+        .values()
+        .filter(|run| run.thread_id == thread_id && Some(run.run_id.as_str()) != exclude_run_id)
+        .map(|run| run.ordinal)
+        .max();
+    match highest {
+        None => Ok(FIRST_RUN_ORDINAL),
+        Some(value) => value
+            .checked_add(1)
+            .ok_or(CoreError::StreamPositionOverflow),
     }
-    let next = current
-        .checked_add(FIRST_RUN_START_NUMBER)
-        .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
-    if next >= RUN_START_STRIDE {
-        return Err(CoreError::Run(RunError::OrdinalOverflow));
-    }
-    Ok(next)
 }
 
-pub(crate) fn item_ordinal(start_number: u64, item_number: u64) -> Result<u64, CoreError> {
-    if !(FIRST_ITEM_NUMBER..RUN_START_STRIDE).contains(&item_number) {
+pub(crate) fn item_ordinal(run_ordinal: u64, item_number: u64) -> Result<u64, CoreError> {
+    if !(FIRST_ITEM_NUMBER..RUN_ORDINAL_STRIDE).contains(&item_number) {
         return Err(CoreError::Run(RunError::OrdinalOverflow));
     }
-    let base = start_number
-        .checked_mul(RUN_START_STRIDE)
+    let base = run_ordinal
+        .checked_mul(RUN_ORDINAL_STRIDE)
         .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
     base.checked_add(item_number)
         .ok_or(CoreError::Run(RunError::OrdinalOverflow))
@@ -381,7 +375,15 @@ pub(crate) fn advance_queue(
         .queued_message
         .clone()
         .ok_or(CoreError::Run(RunError::MessageNotFound))?;
-    emit_queued_message_item(builder, thread_id, &run.run_id, &queued_message)?;
+    let run_ordinal = next_run_ordinal(&builder.state, thread_id, Some(&run.run_id))?;
+    run.ordinal = run_ordinal;
+    emit_queued_message_item(
+        builder,
+        thread_id,
+        &run.run_id,
+        run_ordinal,
+        &queued_message,
+    )?;
     run.status = THREAD_STATUS_STARTING.to_string();
     run.queued_message = None;
     builder.emit(
@@ -406,10 +408,10 @@ fn emit_queued_message_item(
     builder: &mut RunBuilder,
     thread_id: &str,
     run_id: &str,
+    run_ordinal: u64,
     queued_message: &raktar_messages::QueuedMessage,
 ) -> Result<(), CoreError> {
-    let start_number = next_run_start_number(&builder.state, thread_id)?;
-    let ordinal = item_ordinal(start_number, FIRST_ITEM_NUMBER)?;
+    let ordinal = item_ordinal(run_ordinal, FIRST_ITEM_NUMBER)?;
     let item = queued_message_item(thread_id, run_id, ordinal, queued_message);
     builder.emit(
         crate::thread::ACTIVITY_ITEM_CHANGED_EVENT,
@@ -472,19 +474,7 @@ fn apply_run_changed(
         return Err(malformed_event());
     }
     let thread_id = record.thread_id.clone();
-    let run_id = record.run_id.clone();
-    let was_started = state.run_start_numbers.contains_key(&run_id);
-    let starts_now = !was_started
-        && record.status != THREAD_STATUS_QUEUED
-        && record.status != THREAD_STATUS_CANCELLED;
-    state.runs.insert(run_id.clone(), record);
-    if starts_now {
-        let start_number = next_run_start_number(&state, &thread_id)?;
-        state.run_start_numbers.insert(run_id, start_number);
-        state
-            .thread_run_start_counts
-            .insert(thread_id.clone(), start_number);
-    }
+    state.runs.insert(record.run_id.clone(), record);
     recompute_thread_status(&mut state, &thread_id, &event.occurred_at)?;
     Ok(state)
 }

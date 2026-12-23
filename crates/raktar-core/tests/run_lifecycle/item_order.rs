@@ -1,7 +1,7 @@
 use super::*;
 use raktar_core::{
     ACTIVITY_ITEM_CHANGED_EVENT, ATTEMPT_STATUS_CANCELLED, EditQueuedMessage, FIRST_ITEM_NUMBER,
-    FIRST_RUN_START_NUMBER, RUN_START_STRIDE, RemoveQueuedMessage, THREAD_STATUS_CANCELLED,
+    FIRST_RUN_ORDINAL, RUN_ORDINAL_STRIDE, RemoveQueuedMessage, THREAD_STATUS_CANCELLED,
     THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING, decide_edit_queued_message,
     decide_remove_queued_message,
 };
@@ -9,8 +9,8 @@ use raktar_messages::{
     ActivityItemChanged, ActivityItemRecord, FromValue, ToValue, Value, record_field,
 };
 
-fn item_ordinal(start_number: u64, item_number: u64) -> u64 {
-    start_number * RUN_START_STRIDE + item_number
+fn item_ordinal(run_ordinal: u64, item_number: u64) -> u64 {
+    run_ordinal * RUN_ORDINAL_STRIDE + item_number
 }
 
 fn attempt_for(run_id: &str) -> String {
@@ -67,10 +67,11 @@ fn b116_b117_late_item_of_an_older_run_stands_above_the_message_of_the_next_run(
     let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
     let state = complete_run(state, "run-1", "run-1");
     assert_eq!(
-        state.run_start_number("run-1"),
-        Some(FIRST_RUN_START_NUMBER)
+        state.run("run-1").expect("run 1").ordinal,
+        FIRST_RUN_ORDINAL
     );
-    let late_ordinal = item_ordinal(FIRST_RUN_START_NUMBER, 2);
+    assert_eq!(state.run("run-2").expect("run 2").ordinal, 2);
+    let late_ordinal = item_ordinal(FIRST_RUN_ORDINAL, 2);
     let late_item = ActivityItemRecord {
         item_id: "late-item-1".to_string(),
         thread_id: THREAD_ID.to_string(),
@@ -120,7 +121,7 @@ fn b116_b117_late_item_of_an_older_run_stands_above_the_message_of_the_next_run(
 }
 
 #[test]
-fn b18_b116_b117_two_runs_where_the_newer_run_starts_first_order_by_start_number() {
+fn b18_b116_b117_two_runs_where_the_newer_run_starts_first_order_by_ordinal() {
     let state = idle_thread_state();
     let (state, _) = send_message_state(state, "cmd-send-1", "run-1", DeliveryChoice::Automatic);
     let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
@@ -130,8 +131,6 @@ fn b18_b116_b117_two_runs_where_the_newer_run_starts_first_order_by_start_number
     let (state, _) = send_message_state(state, "cmd-send-3", "run-3", DeliveryChoice::Automatic);
     assert_eq!(state.run("run-2").expect("run 2").ordinal, 2);
     assert_eq!(state.run("run-3").expect("run 3").ordinal, 3);
-    assert_eq!(state.run_start_number("run-3"), Some(2));
-    assert_eq!(state.run_start_number("run-2"), None);
     assert_eq!(
         state.run("run-3").expect("run 3").status,
         THREAD_STATUS_STARTING
@@ -140,12 +139,22 @@ fn b18_b116_b117_two_runs_where_the_newer_run_starts_first_order_by_start_number
         state.run("run-2").expect("run 2").status,
         THREAD_STATUS_QUEUED
     );
+    assert_eq!(thread_status(&state), THREAD_STATUS_STARTING);
     let state = complete_run(state, "run-3", "run-3");
-    assert_eq!(state.run_start_number("run-2"), Some(3));
+    assert_eq!(state.run("run-2").expect("run 2").ordinal, 4);
+    assert_eq!(thread_status(&state), THREAD_STATUS_STARTING);
     let items = state.thread_items(THREAD_ID);
     let ids: Vec<&str> = items.iter().map(|item| item.item_id.as_str()).collect();
     assert_eq!(ids, vec!["message-run-1", "message-run-3", "message-run-2"]);
-    assert_eq!(items[2].ordinal, item_ordinal(3, FIRST_ITEM_NUMBER));
+    let ordinals: Vec<u64> = items.iter().map(|item| item.ordinal).collect();
+    assert_eq!(
+        ordinals,
+        vec![
+            item_ordinal(1, FIRST_ITEM_NUMBER),
+            item_ordinal(3, FIRST_ITEM_NUMBER),
+            item_ordinal(4, FIRST_ITEM_NUMBER),
+        ]
+    );
 }
 
 #[test]
@@ -178,6 +187,7 @@ fn b117_b119_a_queued_message_makes_no_item_until_its_run_starts() {
     assert_eq!(payload.item.item_id, "message-run-2");
     let run = state.run("run-2").expect("run 2");
     assert_eq!(run.status, THREAD_STATUS_STARTING);
+    assert_eq!(run.ordinal, 2);
     assert!(run.queued_message.is_none());
     let item = state.activity_item("message-run-2").expect("started item");
     assert_eq!(item.ordinal, item_ordinal(2, FIRST_ITEM_NUMBER));
@@ -249,11 +259,12 @@ fn b18_b116_b117_a_new_message_on_a_held_queue_starts_first_and_older_runs_follo
     assert!(state.run("run-2").expect("run 2").on_hold);
     assert!(state.run("run-3").expect("run 3").on_hold);
     let (state, _) = send_message_state(state, "cmd-send-4", "run-4", DeliveryChoice::Automatic);
-    assert_eq!(state.run_start_number("run-4"), Some(2));
+    assert_eq!(state.run("run-4").expect("run 4").ordinal, 4);
     assert_eq!(
         state.run("run-4").expect("run 4").status,
         THREAD_STATUS_STARTING
     );
+    assert_eq!(thread_status(&state), THREAD_STATUS_STARTING);
     assert_eq!(
         state.run("run-2").expect("run 2").status,
         THREAD_STATUS_QUEUED
@@ -267,10 +278,12 @@ fn b18_b116_b117_a_new_message_on_a_held_queue_starts_first_and_older_runs_follo
     assert!(state.activity_item("message-run-2").is_none());
     assert!(state.activity_item("message-run-3").is_none());
     let state = complete_run(state, "run-4", "run-4");
-    assert_eq!(state.run_start_number("run-2"), Some(3));
-    assert_eq!(state.run_start_number("run-3"), None);
+    assert_eq!(state.run("run-2").expect("run 2").ordinal, 5);
+    assert_eq!(state.run("run-3").expect("run 3").ordinal, 3);
+    assert_eq!(thread_status(&state), THREAD_STATUS_STARTING);
     let state = complete_run(state, "run-2", "run-2");
-    assert_eq!(state.run_start_number("run-3"), Some(4));
+    assert_eq!(state.run("run-3").expect("run 3").ordinal, 6);
+    assert_eq!(thread_status(&state), THREAD_STATUS_STARTING);
     let items = state.thread_items(THREAD_ID);
     let ids: Vec<&str> = items.iter().map(|item| item.item_id.as_str()).collect();
     assert_eq!(
@@ -287,9 +300,9 @@ fn b18_b116_b117_a_new_message_on_a_held_queue_starts_first_and_older_runs_follo
         ordinals,
         vec![
             item_ordinal(1, FIRST_ITEM_NUMBER),
-            item_ordinal(2, FIRST_ITEM_NUMBER),
-            item_ordinal(3, FIRST_ITEM_NUMBER),
             item_ordinal(4, FIRST_ITEM_NUMBER),
+            item_ordinal(5, FIRST_ITEM_NUMBER),
+            item_ordinal(6, FIRST_ITEM_NUMBER),
         ]
     );
 }

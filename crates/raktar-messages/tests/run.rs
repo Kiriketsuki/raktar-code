@@ -120,11 +120,12 @@ fn run_and_attempt_decode_accept_missing_optional_fields() {
     let run_text = remove_field(&sample_run(true, false, false), "stop_requested_at");
     let run: RunRecord = from_text(&run_text).expect("decode run without stop_requested_at");
     assert_eq!(run.stop_requested_at, None);
-    for field in ["started_at", "completed_at"] {
-        let text = remove_field(&sample_attempt(true, false), field);
-        let attempt: AttemptRecord = from_text(&text).expect("decode attempt");
-        assert_eq!(attempt, sample_attempt(false, false));
-    }
+    let started_missing = remove_field(&sample_attempt(true, false), "started_at");
+    let attempt: AttemptRecord = from_text(&started_missing).expect("decode attempt");
+    assert_eq!(attempt, sample_attempt(false, false));
+    let completed_missing = remove_field(&sample_attempt(true, false), "completed_at");
+    let attempt: AttemptRecord = from_text(&completed_missing).expect("decode attempt");
+    assert_eq!(attempt, sample_attempt(true, false));
 }
 
 #[test]

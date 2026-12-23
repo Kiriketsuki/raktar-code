@@ -9,7 +9,7 @@ use crate::command_task::LiveEvent;
 use raktar_core::{
     LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, THREAD_STATUS_IDLE, WORK_STYLE_NORMAL,
 };
-use raktar_messages::{Event, ProjectRecord, ThreadRecord, ToValue, Value, to_text};
+use raktar_messages::{Event, ProjectRecord, ThreadRecord, Value, to_text};
 use raktar_store::ReadModelRow;
 use raktar_wire::{
     CatalogSnapshot, Envelope, EnvelopeKind, MAX_SOCKET_FRAME_BYTES, SnapshotJoin, SnapshotJoiner,

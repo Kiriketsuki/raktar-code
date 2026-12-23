@@ -351,17 +351,15 @@ fn b199_a74_gitignore_and_github_pass_under_accept_edits() {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 #[test]
 // Spec 05 B199 and A74.
 fn b199_a74_git_case_insensitive_part_asks() {
     assert_git_path_asks(".GIT/hooks/pre-commit");
 }
 
-#[cfg(windows)]
 #[test]
 // Spec 05 B199 and A74.
-fn b199_a74_windows_git_trailing_dot_or_space_asks() {
+fn b199_a74_git_trailing_dot_or_space_asks() {
     assert_git_path_asks(".git./config");
     assert_git_path_asks(".git /hooks/pre-commit");
 }

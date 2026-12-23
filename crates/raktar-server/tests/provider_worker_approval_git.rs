@@ -187,10 +187,9 @@ async fn b199_a74_new_path_below_git_asks() {
     stop_rig(rig).await;
 }
 
-#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 // Spec 05 B199 and A74.
-async fn b199_a74_windows_git_trailing_dot_asks() {
+async fn b199_a74_git_trailing_dot_asks() {
     let rig = start_rig("worker-370-git-dot", fast_config()).await;
     fs::create_dir_all(rig.workspace.join(".git")).expect("create git folder");
     let location = rig
@@ -204,10 +203,9 @@ async fn b199_a74_windows_git_trailing_dot_asks() {
     stop_rig(rig).await;
 }
 
-#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 // Spec 05 B199 and A74.
-async fn b199_a74_windows_git_trailing_space_asks() {
+async fn b199_a74_git_trailing_space_asks() {
     let rig = start_rig("worker-370-git-space", fast_config()).await;
     fs::create_dir_all(rig.workspace.join(".git")).expect("create git folder");
     let location = rig

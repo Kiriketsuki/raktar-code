@@ -55,8 +55,15 @@ impl ValueRecordError {
 pub fn value_record_path(state_home: &Path, provider_id: &str, variable: &str) -> PathBuf {
     state_home
         .join(VALUE_RECORDS_FOLDER)
-        .join(provider_id)
+        .join(value_provider_folder(provider_id))
         .join(value_file_name(variable))
+}
+
+pub(crate) fn value_provider_folder(provider_id: &str) -> String {
+    format!(
+        "{VALUE_FILE_PREFIX}{}",
+        base32_lower(provider_id.as_bytes())
+    )
 }
 
 fn value_file_name(variable: &str) -> String {

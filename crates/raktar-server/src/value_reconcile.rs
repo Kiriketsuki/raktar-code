@@ -13,7 +13,7 @@ use raktar_store::ReadModelRow;
 
 use crate::value_records::{
     VALUE_RECORDS_FOLDER, ValueRecordError, record_first_error, remove_value_path,
-    value_record_path,
+    value_provider_folder, value_record_path,
 };
 
 type ExpectedRecords = BTreeSet<(String, String)>;
@@ -78,14 +78,13 @@ fn reconcile_provider_folder(
     folder: &Path,
     expected: &ExpectedRecords,
 ) -> Result<usize, ValueRecordError> {
-    let provider_name = folder
+    let provider_folder = folder
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or_default()
-        .to_string();
+        .unwrap_or_default();
     let expected_paths: BTreeSet<std::path::PathBuf> = expected
         .iter()
-        .filter(|(provider, _)| provider == &provider_name)
+        .filter(|(provider, _)| value_provider_folder(provider) == provider_folder)
         .map(|(provider, variable)| value_record_path(state_home, provider, variable))
         .collect();
     let entries = fs::read_dir(folder).map_err(|_| ValueRecordError::DeleteFailed)?;

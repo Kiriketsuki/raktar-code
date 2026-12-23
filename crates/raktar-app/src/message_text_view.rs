@@ -175,7 +175,7 @@ impl MessageTextView {
             });
         }
         self.table_scrolls.retain(|id, _| table_ids.contains(id));
-        for id in table_ids {
+        for &id in &table_ids {
             self.table_scrolls.entry(id).or_default();
         }
         self.table_columns.retain(|id, _| table_ids.contains(id));
@@ -262,7 +262,7 @@ impl MessageTextView {
         children: Vec<AnyElement>,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         div()
             .id("message-text-view")
             .track_focus(&self.focus_handle)

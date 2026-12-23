@@ -23,7 +23,7 @@ pub struct SendMessage {
     pub thread_id: String,
     pub message_id: String,
     pub text: String,
-    /// The steer delivery joins in issue 103.
+    /// The steer delivery joins in issue #456.
     pub delivery: DeliveryChoice,
     pub run_id: String,
     pub attempt_id: String,

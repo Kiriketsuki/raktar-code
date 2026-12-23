@@ -1,0 +1,107 @@
+use std::sync::atomic::Ordering;
+
+use agent_client_protocol::Result;
+use agent_client_protocol::v1::schema::{
+    PermissionOption, PermissionOptionKind, PromptResponse, RequestPermissionOutcome,
+    RequestPermissionRequest, ToolCallId, ToolCallLocation, ToolCallStatus, ToolCallUpdate,
+    ToolCallUpdateFields, ToolKind,
+};
+use agent_client_protocol::v1::{ConnectionTo, Responder};
+
+use super::{ALLOW_OPTION_ID, CANCEL_RECEIVED, REJECT_OPTION_ID, SESSION_ID, TOOL_CALL_ID};
+use crate::options::ScriptOptions;
+
+pub(super) fn request_permission_after(
+    cx: ConnectionTo<Client>,
+    permission_request: RequestPermissionRequest,
+    responder: Responder<PromptResponse>,
+    after: impl FnOnce(ConnectionTo<Client>, Responder<PromptResponse>, String, bool) -> Result<()>
+    + Send
+    + 'static,
+) -> Result<()> {
+    let task_cx = cx.clone();
+    cx.spawn(async move {
+        let permission = task_cx
+            .clone()
+            .send_request(permission_request)
+            .block_task()
+            .await?;
+        let cancelled = CANCEL_RECEIVED.swap(false, Ordering::SeqCst);
+        let choice = permission_choice(&permission.outcome);
+        after(task_cx, responder, choice, cancelled)
+    })
+}
+
+fn permission_choice(outcome: &RequestPermissionOutcome) -> String {
+    match outcome {
+        RequestPermissionOutcome::Selected(selected) => selected.option_id.to_string(),
+        RequestPermissionOutcome::Cancelled => "cancelled".to_owned(),
+        _ => "unknown".to_owned(),
+    }
+}
+
+pub(super) fn permission_request_for(
+    options: &ScriptOptions,
+    default_kind: ToolKind,
+    title: &str,
+) -> RequestPermissionRequest {
+    permission_request(
+        options.permission_kind.unwrap_or(default_kind),
+        title,
+        &options.permission_locations,
+        options.permission_option_list(vec![
+            PermissionOptionKind::AllowOnce,
+            PermissionOptionKind::RejectOnce,
+        ]),
+    )
+}
+
+fn permission_request(
+    kind: ToolKind,
+    title: &str,
+    locations: &[String],
+    option_kinds: Vec<PermissionOptionKind>,
+) -> RequestPermissionRequest {
+    let mut fields = ToolCallUpdateFields::new()
+        .title(title)
+        .kind(kind)
+        .status(ToolCallStatus::Pending);
+    if !locations.is_empty() {
+        let values = locations
+            .iter()
+            .map(|path| ToolCallLocation::new(path.as_str()))
+            .collect::<Vec<_>>();
+        fields = fields.locations(values);
+    }
+    let tool_call = ToolCallUpdate::new(ToolCallId::new(TOOL_CALL_ID), fields);
+    let options = option_kinds
+        .into_iter()
+        .map(permission_option_for)
+        .collect();
+    RequestPermissionRequest::new(SESSION_ID, tool_call, options)
+}
+
+fn permission_option_for(kind: PermissionOptionKind) -> PermissionOption {
+    match kind {
+        PermissionOptionKind::AllowOnce => PermissionOption::new(
+            ALLOW_OPTION_ID,
+            "Allow once",
+            PermissionOptionKind::AllowOnce,
+        ),
+        PermissionOptionKind::AllowAlways => PermissionOption::new(
+            "allow-always",
+            "Allow always",
+            PermissionOptionKind::AllowAlways,
+        ),
+        PermissionOptionKind::RejectOnce => PermissionOption::new(
+            REJECT_OPTION_ID,
+            "Reject once",
+            PermissionOptionKind::RejectOnce,
+        ),
+        _ => PermissionOption::new(
+            "reject-always",
+            "Reject always",
+            PermissionOptionKind::RejectAlways,
+        ),
+    }
+}

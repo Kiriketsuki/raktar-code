@@ -1,4 +1,5 @@
 mod options;
+mod permissions;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -8,19 +9,20 @@ use agent_client_protocol::v1::schema::{
     CloseSessionResponse, ConfigOptionUpdate, Content, ContentBlock, ContentChunk,
     DeleteSessionRequest, DeleteSessionResponse, Implementation, InitializeRequest,
     InitializeResponse, LoadSessionRequest, LoadSessionResponse, MessageId, NewSessionRequest,
-    NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
-    PlanEntryStatus, PlanMarkdown, PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest,
+    NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown,
+    PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest,
     PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
     ResumeSessionResponse, SessionCapabilities, SessionCloseCapabilities,
     SessionDeleteCapabilities, SessionNotification, SessionResumeCapabilities, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
     SetSessionModeResponse, StopReason, TextContent, ToolCall, ToolCallContent, ToolCallId,
-    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, ConnectTo, Error, ErrorCode, Result, Stdio};
 
 use options::{ScriptOptions, TurnScript};
+use permissions::{permission_request_for, request_permission_after};
 
 const SESSION_ID: &str = "scripted-session";
 const TOOL_CALL_ID: &str = "scripted-tool";
@@ -513,100 +515,6 @@ fn handle_full_prompt(
     )
 }
 
-fn request_permission_after(
-    cx: ConnectionTo<Client>,
-    permission_request: RequestPermissionRequest,
-    responder: Responder<PromptResponse>,
-    after: impl FnOnce(ConnectionTo<Client>, Responder<PromptResponse>, String, bool) -> Result<()>
-    + Send
-    + 'static,
-) -> Result<()> {
-    let task_cx = cx.clone();
-    cx.spawn(async move {
-        let permission = task_cx
-            .clone()
-            .send_request(permission_request)
-            .block_task()
-            .await?;
-        let cancelled = CANCEL_RECEIVED.swap(false, Ordering::SeqCst);
-        let choice = permission_choice(&permission.outcome);
-        after(task_cx, responder, choice, cancelled)
-    })
-}
-
-fn permission_choice(outcome: &RequestPermissionOutcome) -> String {
-    match outcome {
-        RequestPermissionOutcome::Selected(selected) => selected.option_id.to_string(),
-        RequestPermissionOutcome::Cancelled => "cancelled".to_owned(),
-        _ => "unknown".to_owned(),
-    }
-}
-
-fn permission_request_for(
-    options: &ScriptOptions,
-    default_kind: ToolKind,
-    title: &str,
-) -> RequestPermissionRequest {
-    permission_request(
-        options.permission_kind.unwrap_or(default_kind),
-        title,
-        &options.permission_locations,
-        options.permission_option_list(vec![
-            PermissionOptionKind::AllowOnce,
-            PermissionOptionKind::RejectOnce,
-        ]),
-    )
-}
-
-fn permission_request(
-    kind: ToolKind,
-    title: &str,
-    locations: &[String],
-    option_kinds: Vec<PermissionOptionKind>,
-) -> RequestPermissionRequest {
-    let mut fields = ToolCallUpdateFields::new()
-        .title(title)
-        .kind(kind)
-        .status(ToolCallStatus::Pending);
-    if !locations.is_empty() {
-        let values = locations
-            .iter()
-            .map(|path| ToolCallLocation::new(path.as_str()))
-            .collect::<Vec<_>>();
-        fields = fields.locations(values);
-    }
-    let tool_call = ToolCallUpdate::new(ToolCallId::new(TOOL_CALL_ID), fields);
-    let options = option_kinds
-        .into_iter()
-        .map(permission_option_for)
-        .collect();
-    RequestPermissionRequest::new(SESSION_ID, tool_call, options)
-}
-
-fn permission_option_for(kind: PermissionOptionKind) -> PermissionOption {
-    match kind {
-        PermissionOptionKind::AllowOnce => PermissionOption::new(
-            ALLOW_OPTION_ID,
-            "Allow once",
-            PermissionOptionKind::AllowOnce,
-        ),
-        PermissionOptionKind::AllowAlways => PermissionOption::new(
-            "allow-always",
-            "Allow always",
-            PermissionOptionKind::AllowAlways,
-        ),
-        PermissionOptionKind::RejectOnce => PermissionOption::new(
-            REJECT_OPTION_ID,
-            "Reject once",
-            PermissionOptionKind::RejectOnce,
-        ),
-        _ => PermissionOption::new(
-            "reject-always",
-            "Reject always",
-            PermissionOptionKind::RejectAlways,
-        ),
-    }
-}
 
 fn handle_simple_prompt(
     responder: Responder<PromptResponse>,

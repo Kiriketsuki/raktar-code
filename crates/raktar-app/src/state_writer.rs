@@ -104,6 +104,28 @@ impl StateWriteRunner {
         }
     }
 
+    #[cfg(test)]
+    fn with_inline_store<S>(state: LocalState, store: S) -> Self
+    where
+        S: LocalStateStore + Send + 'static,
+    {
+        let store: SharedStore = Arc::new(Mutex::new(
+            Box::new(store) as Box<dyn LocalStateStore + Send>
+        ));
+        let (_command_sender, _command_receiver) = mpsc::channel::<WriteCommand>();
+        let (_outcome_sender, outcomes) = mpsc::channel::<DueWrites>();
+        Self {
+            state,
+            schedule: WriteSchedule::default(),
+            commands: None,
+            outcomes,
+            join: None,
+            done: None,
+            inline_store: Some(store),
+            memory_only: false,
+        }
+    }
+
     pub fn state(&self) -> &LocalState {
         &self.state
     }
@@ -165,10 +187,15 @@ impl StateWriteRunner {
         self.drain_outcomes(now_ms);
         let (schedule, due) = flush_writes(self.schedule);
         self.schedule = schedule;
-        if due.any() && !self.memory_only && self.inline_store.is_none() {
+        if due.any() && !self.memory_only {
             let task = self.task_for(due);
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            self.flush_through_worker(task, due, now_ms, remaining);
+            if let Some(store) = self.inline_store.clone() {
+                let failed = write_task(&store, task);
+                self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
+            } else {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                self.flush_through_worker(task, due, now_ms, remaining);
+            }
         }
         self.stop_worker();
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -308,4 +335,63 @@ fn write_task(store: &SharedStore, task: WriteTask) -> DueWrites {
         failed.thread_texts = false;
     }
     failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preferences::DevicePreferences;
+    use crate::storage::StorageError;
+    use crate::window_placement::Placement;
+
+    struct MemoryStore {
+        saved_open: Arc<Mutex<Option<bool>>>,
+    }
+
+    impl LocalStateStore for MemoryStore {
+        fn load_state(&self) -> LocalState {
+            LocalState::default()
+        }
+
+        fn load_preferences(&self) -> DevicePreferences {
+            DevicePreferences::default()
+        }
+
+        fn load_window_placement(&self) -> Option<Placement> {
+            None
+        }
+
+        fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError> {
+            *self.saved_open.lock().expect("saved state") = Some(sidebar.is_sidebar_open());
+            Ok(())
+        }
+
+        fn save_drafts(&self, _drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn save_thread_texts(&self, _thread_texts: &SavedThreadTexts) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn save_preferences(&self, _preferences: &DevicePreferences) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn save_window_placement(&self, _placement: &Placement) -> Result<(), StorageError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn t1_shutdown_writes_a_pending_change_with_an_inline_store() {
+        let saved_open = Arc::new(Mutex::new(None));
+        let store = MemoryStore {
+            saved_open: Arc::clone(&saved_open),
+        };
+        let mut runner = StateWriteRunner::with_inline_store(LocalState::default(), store);
+        runner.set_sidebar_open(false, 0);
+        runner.shutdown(100);
+        assert_eq!(*saved_open.lock().expect("saved state"), Some(false));
+    }
 }

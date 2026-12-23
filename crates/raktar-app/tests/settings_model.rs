@@ -3,10 +3,10 @@ use raktar_app::preferences::{
     PreferenceWriteOutcome, SendShortcut,
 };
 use raktar_app::settings_model::{
-    APPEARANCE_MODES, CLOCK_FORMATS, INTERFACE_LANGUAGES, SEND_SHORTCUTS, PreferenceChoice,
+    APPEARANCE_MODES, CLOCK_FORMATS, INTERFACE_LANGUAGES, PreferenceChoice, SEND_SHORTCUTS,
     SettingsFrame, SettingsGroup, SettingsModel, SettingsPageId, available_pages,
-    changed_setting_names, is_narrow_navigation, navigation_width, page_def,
-    pages_in_group, resolve_preference_write, restore_dialog_text, setting_name,
+    changed_setting_names, is_narrow_navigation, navigation_width, page_def, pages_in_group,
+    resolve_preference_write, restore_dialog_text, setting_name,
 };
 use raktar_app::settings_texts as texts;
 use raktar_app::shortcuts::Platform;
@@ -56,14 +56,25 @@ fn b3_b4_b217_navigation_order_groups_and_available_pages() {
             SettingsPageId::ComposerPreferences,
         ]
     );
-    assert!(pages.iter().all(|page| page.group == SettingsGroup::General));
-    assert!(pages.iter().all(|page| !page.title.is_empty() && !page.icon.is_empty()));
+    assert!(
+        pages
+            .iter()
+            .all(|page| page.group == SettingsGroup::General)
+    );
+    assert!(
+        pages
+            .iter()
+            .all(|page| !page.title.is_empty() && !page.icon.is_empty())
+    );
     assert_eq!(SettingsGroup::General.title(), texts::GROUP_GENERAL_LABEL);
     assert_eq!(SettingsGroup::Agents.title(), texts::GROUP_AGENTS_LABEL);
     assert!(!SettingsGroup::General.has_visible_heading());
     assert!(SettingsGroup::Agents.has_visible_heading());
     assert!(pages_in_group(SettingsGroup::Agents).is_empty());
-    assert_eq!(page_def(SettingsPageId::LookSettings), pages.get(1).copied());
+    assert_eq!(
+        page_def(SettingsPageId::LookSettings),
+        pages.get(1).copied()
+    );
     assert!(page_def(SettingsPageId::Providers).is_none());
     assert!(page_def(SettingsPageId::KeyboardBindings).is_none());
 }
@@ -133,10 +144,14 @@ fn b26_b27_b28_a10_preference_choices_apply_at_once_and_keep_the_input() {
     assert_eq!(looks.appearance_mode, AppearanceMode::Dark);
     assert_eq!(start, DevicePreferences::defaults());
     let language = PreferenceChoice::Language(InterfaceLanguage::SystemDefault).apply(start);
-    assert_eq!(language.interface_language, InterfaceLanguage::SystemDefault);
+    assert_eq!(
+        language.interface_language,
+        InterfaceLanguage::SystemDefault
+    );
     let clock = PreferenceChoice::Clock(ClockFormat::TwentyFourHour).apply(start);
     assert_eq!(clock.clock_format, ClockFormat::TwentyFourHour);
-    let send = PreferenceChoice::SendShortcut(SendShortcut::PrimaryModifierEnterAlways).apply(start);
+    let send =
+        PreferenceChoice::SendShortcut(SendShortcut::PrimaryModifierEnterAlways).apply(start);
     assert_eq!(send.send_shortcut, SendShortcut::PrimaryModifierEnterAlways);
     assert_eq!(
         PreferenceChoice::Appearance(AppearanceMode::Light).setting(),
@@ -168,8 +183,8 @@ fn e1_e2_preference_write_failure_has_per_setting_results() {
     let result = resolve_preference_write(attempt, outcome);
     assert!(result.show_theme_notice);
     assert_eq!(result.preferences.appearance_mode, AppearanceMode::System);
-    let language = DevicePreferences::defaults()
-        .with_interface_language(InterfaceLanguage::SystemDefault);
+    let language =
+        DevicePreferences::defaults().with_interface_language(InterfaceLanguage::SystemDefault);
     let outcome = PreferenceWriteOutcome {
         changed: DeviceSetting::InterfaceLanguage,
         previous_appearance: AppearanceMode::System,
@@ -206,7 +221,10 @@ fn b39_b40_changed_names_and_restore_dialog_text_list_only_changed_settings() {
     assert!(dialog.contains(texts::SETTING_APPEARANCE));
     assert!(dialog.contains(texts::SETTING_CLOCK));
     assert!(!dialog.contains(texts::SETTING_LANGUAGE));
-    assert_eq!(setting_name(DeviceSetting::SendShortcut), texts::SETTING_SEND);
+    assert_eq!(
+        setting_name(DeviceSetting::SendShortcut),
+        texts::SETTING_SEND
+    );
     assert_eq!(changed.restore_defaults(), defaults);
 }
 

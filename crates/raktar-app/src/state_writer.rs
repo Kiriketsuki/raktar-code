@@ -11,6 +11,7 @@ use crate::local_state::{
     retry_failed_writes, schedule_draft_write, schedule_sidebar_write, schedule_thread_text_write,
     take_due_writes,
 };
+use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::storage::LocalStateStore;
 
 const WRITER_THREAD_NAME: &str = "local-state-writer";
@@ -18,6 +19,11 @@ const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 pub const WRITER_SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 type SharedStore = Arc<Mutex<Box<dyn LocalStateStore + Send>>>;
+
+fn shared_store<S: LocalStateStore + Send + 'static>(store: S) -> SharedStore {
+    let boxed: Box<dyn LocalStateStore + Send> = Box::new(store);
+    Arc::new(Mutex::new(boxed))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct WriteTask {
@@ -31,7 +37,23 @@ enum WriteCommand {
         task: WriteTask,
         reply: Option<Sender<DueWrites>>,
     },
+    Preferences {
+        preferences: DevicePreferences,
+        outcome: PreferenceWriteOutcome,
+    },
     Stop,
+}
+
+struct PendingPreferenceWrite {
+    preferences: DevicePreferences,
+    outcome: PreferenceWriteOutcome,
+}
+
+#[derive(Default)]
+struct PreferenceWrites {
+    outcomes: Vec<PreferenceWriteOutcome>,
+    inline: Vec<PendingPreferenceWrite>,
+    pending: usize,
 }
 
 /// State plus the delayed, flushed and retried save runner of spec 14.
@@ -40,6 +62,8 @@ pub struct StateWriteRunner {
     schedule: WriteSchedule,
     commands: Option<Sender<WriteCommand>>,
     outcomes: Receiver<DueWrites>,
+    preference_outcomes: Receiver<PreferenceWriteOutcome>,
+    preferences: PreferenceWrites,
     join: Option<JoinHandle<()>>,
     done: Option<Receiver<()>>,
     inline_store: Option<SharedStore>,
@@ -51,17 +75,21 @@ impl StateWriteRunner {
     where
         S: LocalStateStore + Send + 'static,
     {
-        let store: SharedStore = Arc::new(Mutex::new(
-            Box::new(store) as Box<dyn LocalStateStore + Send>
-        ));
+        let store = shared_store(store);
         let (command_sender, command_receiver) = mpsc::channel();
         let (outcome_sender, outcomes) = mpsc::channel();
+        let (preference_sender, preference_outcomes) = mpsc::channel();
         let (done_sender, done) = mpsc::channel();
         let thread_store = Arc::clone(&store);
         let spawned = thread::Builder::new()
             .name(WRITER_THREAD_NAME.to_string())
             .spawn(move || {
-                run_writer(thread_store, command_receiver, outcome_sender);
+                run_writer(
+                    thread_store,
+                    command_receiver,
+                    outcome_sender,
+                    preference_sender,
+                );
                 // A closed done receiver only means the runner let the thread go.
                 let _ = done_sender.send(());
             });
@@ -71,6 +99,8 @@ impl StateWriteRunner {
                 schedule: WriteSchedule::default(),
                 commands: Some(command_sender),
                 outcomes,
+                preference_outcomes,
+                preferences: PreferenceWrites::default(),
                 join: Some(join),
                 done: Some(done),
                 inline_store: None,
@@ -81,6 +111,8 @@ impl StateWriteRunner {
                 schedule: WriteSchedule::default(),
                 commands: None,
                 outcomes,
+                preference_outcomes,
+                preferences: PreferenceWrites::default(),
                 join: None,
                 done: None,
                 inline_store: Some(store),
@@ -92,11 +124,14 @@ impl StateWriteRunner {
     pub fn memory_only(state: LocalState) -> Self {
         let (_command_sender, _command_receiver) = mpsc::channel::<WriteCommand>();
         let (_outcome_sender, outcomes) = mpsc::channel::<DueWrites>();
+        let (_preference_sender, preference_outcomes) = mpsc::channel();
         Self {
             state,
             schedule: WriteSchedule::default(),
             commands: None,
             outcomes,
+            preference_outcomes,
+            preferences: PreferenceWrites::default(),
             join: None,
             done: None,
             inline_store: None,
@@ -109,16 +144,17 @@ impl StateWriteRunner {
     where
         S: LocalStateStore + Send + 'static,
     {
-        let store: SharedStore = Arc::new(Mutex::new(
-            Box::new(store) as Box<dyn LocalStateStore + Send>
-        ));
+        let store = shared_store(store);
         let (_command_sender, _command_receiver) = mpsc::channel::<WriteCommand>();
         let (_outcome_sender, outcomes) = mpsc::channel::<DueWrites>();
+        let (_preference_sender, preference_outcomes) = mpsc::channel();
         Self {
             state,
             schedule: WriteSchedule::default(),
             commands: None,
             outcomes,
+            preference_outcomes,
+            preferences: PreferenceWrites::default(),
             join: None,
             done: None,
             inline_store: Some(store),
@@ -132,6 +168,14 @@ impl StateWriteRunner {
 
     pub fn has_pending_writes(&self) -> bool {
         self.schedule.has_pending()
+    }
+
+    pub fn has_pending_preferences(&self) -> bool {
+        self.preferences.pending > 0
+    }
+
+    pub fn take_preference_outcomes(&mut self) -> Vec<PreferenceWriteOutcome> {
+        std::mem::take(&mut self.preferences.outcomes)
     }
 
     pub fn set_sidebar(&mut self, sidebar: SidebarState, now_ms: i64) {
@@ -154,8 +198,44 @@ impl StateWriteRunner {
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);
     }
 
+    pub fn save_preferences_now(
+        &mut self,
+        previous: DevicePreferences,
+        preferences: DevicePreferences,
+        changed: DeviceSetting,
+    ) {
+        if self.memory_only {
+            return;
+        }
+        let outcome = PreferenceWriteOutcome {
+            changed,
+            previous_appearance: previous.appearance_mode,
+            attempted_appearance: preferences.appearance_mode,
+            succeeded: false,
+        };
+        if let Some(commands) = self.commands.as_ref() {
+            let command = WriteCommand::Preferences {
+                preferences,
+                outcome,
+            };
+            if commands.send(command).is_ok() {
+                self.preferences.pending = self.preferences.pending.saturating_add(1);
+            } else {
+                self.preferences.outcomes.push(outcome);
+            }
+            return;
+        }
+        self.preferences.inline.push(PendingPreferenceWrite {
+            preferences,
+            outcome,
+        });
+        self.preferences.pending = self.preferences.pending.saturating_add(1);
+    }
+
     pub fn poll(&mut self, now_ms: i64) {
         self.drain_outcomes(now_ms);
+        self.drain_preference_outcomes();
+        self.drain_inline_preferences();
         let (schedule, due) = take_due_writes(self.schedule, now_ms);
         self.schedule = schedule;
         if due.any() {
@@ -165,6 +245,8 @@ impl StateWriteRunner {
 
     pub fn flush_now(&mut self, now_ms: i64) {
         self.drain_outcomes(now_ms);
+        self.drain_preference_outcomes();
+        self.drain_inline_preferences();
         let (schedule, due) = flush_writes(self.schedule);
         self.schedule = schedule;
         if !due.any() {
@@ -185,6 +267,8 @@ impl StateWriteRunner {
     pub fn shutdown(&mut self, now_ms: i64) {
         let deadline = Instant::now() + WRITER_SHUTDOWN_LIMIT;
         self.drain_outcomes(now_ms);
+        self.drain_preference_outcomes();
+        self.drain_inline_preferences();
         let (schedule, due) = flush_writes(self.schedule);
         self.schedule = schedule;
         if due.any() && !self.memory_only {
@@ -258,6 +342,30 @@ impl StateWriteRunner {
         }
     }
 
+    fn drain_preference_outcomes(&mut self) {
+        while let Ok(outcome) = self.preference_outcomes.try_recv() {
+            self.preferences.outcomes.push(outcome);
+            self.preferences.pending = self.preferences.pending.saturating_sub(1);
+        }
+    }
+
+    fn drain_inline_preferences(&mut self) {
+        if self.preferences.inline.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.preferences.inline);
+        let store = self.inline_store.clone();
+        for mut entry in pending {
+            let succeeded = match store.as_ref().map(|store| store.lock()) {
+                Some(Ok(guard)) => guard.save_preferences(&entry.preferences).is_ok(),
+                _ => false,
+            };
+            entry.outcome.succeeded = succeeded;
+            self.preferences.outcomes.push(entry.outcome);
+            self.preferences.pending = self.preferences.pending.saturating_sub(1);
+        }
+    }
+
     fn start_write(&mut self, due: DueWrites, now_ms: i64) {
         if self.memory_only {
             return;
@@ -293,7 +401,12 @@ impl Drop for StateWriteRunner {
     }
 }
 
-fn run_writer(store: SharedStore, commands: Receiver<WriteCommand>, outcomes: Sender<DueWrites>) {
+fn run_writer(
+    store: SharedStore,
+    commands: Receiver<WriteCommand>,
+    outcomes: Sender<DueWrites>,
+    preference_outcomes: Sender<PreferenceWriteOutcome>,
+) {
     while let Ok(command) = commands.recv() {
         match command {
             WriteCommand::Write { task, reply } => {
@@ -302,6 +415,18 @@ fn run_writer(store: SharedStore, commands: Receiver<WriteCommand>, outcomes: Se
                     // A closed reply receiver means the flush caller stopped waiting.
                     let _ = reply.send(failed);
                 } else if outcomes.send(failed).is_err() {
+                    break;
+                }
+            }
+            WriteCommand::Preferences {
+                preferences,
+                mut outcome,
+            } => {
+                outcome.succeeded = match store.lock() {
+                    Ok(guard) => guard.save_preferences(&preferences).is_ok(),
+                    Err(_) => false,
+                };
+                if preference_outcomes.send(outcome).is_err() {
                     break;
                 }
             }

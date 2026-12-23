@@ -52,6 +52,14 @@ pub enum DeviceSetting {
     SendShortcut,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreferenceWriteOutcome {
+    pub changed: DeviceSetting,
+    pub previous_appearance: AppearanceMode,
+    pub attempted_appearance: AppearanceMode,
+    pub succeeded: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DevicePreferences {

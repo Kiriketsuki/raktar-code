@@ -24,6 +24,7 @@ use crate::notice_view::StandingNoticeView;
 use crate::open_parts_state::OpenPartsState;
 use crate::preferences::DevicePreferences;
 use crate::route_view::RouteView;
+use crate::settings_ui::SettingsUi;
 use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle};
 use crate::sidebar_controller::bind_sidebar_shortcut;
@@ -263,6 +264,7 @@ pub struct MainWindow {
     pub(crate) app_shown: bool,
     pub(crate) frame: SidebarFrame,
     pub(crate) open_parts: Entity<OpenPartsState>,
+    pub(crate) settings_ui: SettingsUi,
     pub(crate) sidebar_toggle_focus: FocusHandle,
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
@@ -283,27 +285,10 @@ pub struct MainWindow {
 
 impl MainWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let should_poll = cx
-            .try_global::<AppRuntime>()
-            .is_some_and(|runtime| runtime.shell.is_some());
-        let poll_task = if should_poll {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(SHELL_POLL_INTERVAL).await;
-                    let alive = this
-                        .update(&mut *cx, |view, cx| {
-                            let now = runtime_now(&*cx);
-                            view.poll_at(now, cx);
-                        })
-                        .is_ok();
-                    if !alive {
-                        break;
-                    }
-                }
-            })
-        } else {
-            Task::ready(())
-        };
+        let poll_task = spawn_poll_task(cx);
+        let root_focus = cx.focus_handle();
+        let open_parts = cx.new(|_| OpenPartsState::new());
+        let settings_ui = SettingsUi::new(cx, open_parts.clone(), root_focus.clone());
         let saved_open = cx
             .try_global::<AppRuntime>()
             .is_none_or(|runtime| runtime.state_writer.state().sidebar.is_sidebar_open());
@@ -312,7 +297,8 @@ impl MainWindow {
             view: RouteView::new(),
             app_shown: false,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_open, false),
-            open_parts: cx.new(|_| OpenPartsState::new()),
+            open_parts,
+            settings_ui,
             sidebar_toggle_focus: cx.focus_handle(),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
@@ -326,7 +312,7 @@ impl MainWindow {
             retry_focus: cx.focus_handle(),
             home_focus: cx.focus_handle(),
             notice_focus: cx.focus_handle(),
-            root_focus: cx.focus_handle(),
+            root_focus,
             _poll_task: poll_task,
             _subscriptions: Vec::new(),
         }
@@ -334,6 +320,7 @@ impl MainWindow {
 
     pub fn install_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.frame = self.frame.clone().resized(viewport_width(window));
+        self.settings_ui.install_notice_host(window, cx);
         let subscription = cx.observe_window_bounds(window, |view, window, cx| {
             view.on_bounds_changed(window, cx);
         });
@@ -389,7 +376,8 @@ impl MainWindow {
             changed = true;
         }
         self.refresh_connection_notice(now, cx);
-        poll_state_writer(now, cx);
+        self.settings_ui
+            .apply_preference_outcomes(crate::settings_ui::poll_state_writer(now, cx), cx);
         poll_placement(now, cx);
         let migrating = matches!(
             self.state.content(now),
@@ -493,6 +481,7 @@ impl Render for MainWindow {
         let top_bar = self.render_top_bar_with_control(&theme, cx);
         let mut root = div()
             .id("main-window-root")
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -507,7 +496,8 @@ impl Render for MainWindow {
             root = root.child(notice);
         }
         let content_row = self.render_frame_content(&theme, main_area, cx);
-        root.child(content_row)
+        let root = root.child(content_row);
+        self.settings_ui.with_layers(root, window, cx)
     }
 }
 
@@ -681,12 +671,27 @@ fn poll_placement(now: Duration, cx: &mut App) {
     }
 }
 
-fn poll_state_writer(now: Duration, cx: &mut App) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
+fn spawn_poll_task(cx: &mut Context<MainWindow>) -> Task<()> {
+    let should_poll = cx
+        .try_global::<AppRuntime>()
+        .is_some_and(|runtime| runtime.shell.is_some());
+    if !should_poll {
+        return Task::ready(());
     }
-    let now_ms = duration_ms(now);
-    cx.global_mut::<AppRuntime>().state_writer.poll(now_ms);
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(SHELL_POLL_INTERVAL).await;
+            let alive = this
+                .update(&mut *cx, |view, cx| {
+                    let now = runtime_now(&*cx);
+                    view.poll_at(now, cx);
+                })
+                .is_ok();
+            if !alive {
+                break;
+            }
+        }
+    })
 }
 
 fn save_placement_on_close(window: &mut Window, cx: &mut App) {

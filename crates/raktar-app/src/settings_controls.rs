@@ -1,0 +1,81 @@
+//! Shared controls of the settings pages.
+
+use gpui::prelude::*;
+use gpui::{AnyElement, ClickEvent, FocusHandle, Role, Window, div, px, rgb};
+
+use crate::settings_texts as texts;
+use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
+
+pub(crate) fn render_radio_option(
+    theme: &Theme,
+    id: String,
+    debug_id: &'static str,
+    label: String,
+    selected: bool,
+    focus: &FocusHandle,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let border = if selected {
+        theme.palette.accent
+    } else {
+        theme.palette.border
+    };
+    let mark = if selected {
+        texts::SELECTED_MARK
+    } else {
+        texts::UNSELECTED_MARK
+    };
+    div()
+        .id(id)
+        .debug_selector(move || debug_id.to_string())
+        .track_focus(focus)
+        .tab_stop(true)
+        .role(Role::RadioButton)
+        .aria_label(label.clone())
+        .aria_selected(selected)
+        .flex()
+        .items_center()
+        .gap(px(CONTENT_GAP))
+        .px(px(CONTROL_PADDING_X))
+        .py(px(CONTROL_PADDING_Y))
+        .border_1()
+        .border_color(rgb(border))
+        .rounded_sm()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground))
+        .on_click(on_click)
+        .child(mark)
+        .child(label)
+        .into_any_element()
+}
+
+pub(crate) fn render_page_heading(theme: &Theme, title: &'static str) -> AnyElement {
+    div()
+        .role(Role::Heading)
+        .aria_label(title)
+        .text_size(px(crate::theme::TEXT_SIZE_HEADING))
+        .text_color(rgb(theme.palette.foreground))
+        .child(title)
+        .into_any_element()
+}
+
+pub(crate) fn render_setting_section(
+    theme: &Theme,
+    label: &'static str,
+    options: Vec<AnyElement>,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(CONTENT_GAP))
+        .child(
+            div()
+                .role(Role::Label)
+                .aria_label(label)
+                .text_size(px(crate::theme::TEXT_SIZE_HEADING))
+                .text_color(rgb(theme.palette.foreground))
+                .child(label),
+        )
+        .children(options)
+        .into_any_element()
+}

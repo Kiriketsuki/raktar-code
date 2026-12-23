@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use raktar_app::local_state::{Draft, LocalState, SavedThreadTexts, SidebarState, ThreadTextEntry};
-use raktar_app::preferences::DevicePreferences;
+use raktar_app::preferences::{AppearanceMode, DevicePreferences, DeviceSetting};
 use raktar_app::state_writer::{StateWriteRunner, WRITER_SHUTDOWN_LIMIT};
 use raktar_app::storage::{FileStateStore, LocalStateStore, StorageError};
 use raktar_app::window_placement::Placement;
@@ -291,4 +291,54 @@ fn spec14_e12_b27_close_failure_then_quit_writes_the_pending_sidebar() {
     fail.store(false, Ordering::SeqCst);
     runner.shutdown(600);
     assert_eq!(good.load_state().sidebar.sidebar_open, Some(false));
+}
+
+#[test]
+fn b27_preference_save_runs_on_the_worker_and_reports_success() {
+    let dir = TempDir::new("pref-save");
+    let store = FileStateStore::new(dir.path());
+    let mut runner = StateWriteRunner::new(LocalState::default(), store.clone());
+    let previous = DevicePreferences::defaults();
+    let next = previous.with_appearance_mode(AppearanceMode::Dark);
+    runner.save_preferences_now(previous, next, DeviceSetting::AppearanceMode);
+    assert!(runner.has_pending_preferences());
+    let mut outcomes = Vec::new();
+    assert!(wait_for(|| {
+        runner.poll(0);
+        outcomes.extend(runner.take_preference_outcomes());
+        !runner.has_pending_preferences()
+    }));
+    let Some(outcome) = outcomes.first() else {
+        return;
+    };
+    assert!(outcome.succeeded);
+    assert_eq!(outcome.changed, DeviceSetting::AppearanceMode);
+    assert_eq!(store.load_preferences(), next);
+    runner.shutdown(1_000);
+}
+
+#[test]
+fn e1_e2_preference_save_failure_reports_the_changed_setting() {
+    let dir = TempDir::new("pref-fail");
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, b"not a folder").expect("write blocker");
+    let store = FileStateStore::new(&blocker);
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    let previous = DevicePreferences::defaults();
+    let next = previous.with_appearance_mode(AppearanceMode::Dark);
+    runner.save_preferences_now(previous, next, DeviceSetting::AppearanceMode);
+    let mut outcomes = Vec::new();
+    assert!(wait_for(|| {
+        runner.poll(0);
+        outcomes.extend(runner.take_preference_outcomes());
+        !runner.has_pending_preferences()
+    }));
+    let Some(outcome) = outcomes.first() else {
+        return;
+    };
+    assert!(!outcome.succeeded);
+    assert_eq!(outcome.changed, DeviceSetting::AppearanceMode);
+    assert_eq!(outcome.previous_appearance, AppearanceMode::System);
+    assert_eq!(outcome.attempted_appearance, AppearanceMode::Dark);
+    runner.shutdown(1_000);
 }

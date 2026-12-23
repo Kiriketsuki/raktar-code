@@ -1,0 +1,153 @@
+//! Basic preferences page of spec 15 B14 to B19 and B39 to B40.
+
+use gpui::prelude::*;
+use gpui::{AnyElement, ClickEvent, Context, Role, div, px, rgb};
+
+use crate::preferences::{ClockFormat, DevicePreferences, InterfaceLanguage};
+use crate::settings_controls::{render_page_heading, render_radio_option, render_setting_section};
+use crate::settings_model::{CLOCK_FORMATS, INTERFACE_LANGUAGES, PreferenceChoice, SettingsScreen};
+use crate::settings_texts as texts;
+use crate::theme::{
+    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, SETTINGS_CONTENT_PADDING, TEXT_SIZE_BODY,
+    Theme,
+};
+
+pub(crate) fn render(
+    screen: &SettingsScreen,
+    theme: &Theme,
+    preferences: &DevicePreferences,
+    cx: &mut Context<SettingsScreen>,
+) -> AnyElement {
+    let mut column = div()
+        .id("settings-page-basic")
+        .debug_selector(|| "settings-page-basic".to_string())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .gap(px(SETTINGS_CONTENT_PADDING))
+        .p(px(SETTINGS_CONTENT_PADDING))
+        .child(render_page_heading(theme, texts::PAGE_BASIC_TITLE))
+        .child(render_language_section(screen, theme, preferences, cx))
+        .child(render_clock_section(screen, theme, preferences, cx));
+    if preferences.can_restore_defaults() {
+        column = column.child(render_restore_control(screen, theme, cx));
+    }
+    column.into_any_element()
+}
+
+fn render_language_section(
+    screen: &SettingsScreen,
+    theme: &Theme,
+    preferences: &DevicePreferences,
+    cx: &mut Context<SettingsScreen>,
+) -> AnyElement {
+    let mut options = Vec::new();
+    for (language, focus) in INTERFACE_LANGUAGES
+        .iter()
+        .copied()
+        .zip(screen.language_focus.iter())
+    {
+        let click = cx.listener(
+            move |this: &mut SettingsScreen, _: &ClickEvent, _window, cx| {
+                this.change_preference(PreferenceChoice::Language(language), cx);
+            },
+        );
+        options.push(render_radio_option(
+            theme,
+            format!("settings-language-{}", language_key(language)),
+            language_debug_id(language),
+            texts::language_label(language).to_string(),
+            preferences.interface_language == language,
+            focus,
+            click,
+        ));
+    }
+    render_setting_section(theme, texts::SETTING_LANGUAGE, options)
+}
+
+fn render_clock_section(
+    screen: &SettingsScreen,
+    theme: &Theme,
+    preferences: &DevicePreferences,
+    cx: &mut Context<SettingsScreen>,
+) -> AnyElement {
+    let mut options = Vec::new();
+    for (format, focus) in CLOCK_FORMATS.iter().copied().zip(screen.clock_focus.iter()) {
+        let click = cx.listener(
+            move |this: &mut SettingsScreen, _: &ClickEvent, _window, cx| {
+                this.change_preference(PreferenceChoice::Clock(format), cx);
+            },
+        );
+        options.push(render_radio_option(
+            theme,
+            format!("settings-clock-{}", clock_key(format)),
+            clock_debug_id(format),
+            texts::clock_format_label(format).to_string(),
+            preferences.clock_format == format,
+            focus,
+            click,
+        ));
+    }
+    render_setting_section(theme, texts::SETTING_CLOCK, options)
+}
+
+fn render_restore_control(
+    screen: &SettingsScreen,
+    theme: &Theme,
+    cx: &mut Context<SettingsScreen>,
+) -> AnyElement {
+    let click = cx.listener(|this: &mut SettingsScreen, _: &ClickEvent, window, cx| {
+        this.request_restore(window, cx);
+    });
+    div()
+        .id("settings-restore-defaults")
+        .debug_selector(|| "settings-restore-defaults".to_string())
+        .track_focus(&screen.restore_focus)
+        .tab_stop(true)
+        .role(Role::Button)
+        .aria_label(texts::RESTORE_BUTTON_LABEL)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(CONTENT_GAP))
+        .px(px(CONTROL_PADDING_X))
+        .py(px(CONTROL_PADDING_Y))
+        .border_1()
+        .border_color(rgb(theme.palette.border))
+        .rounded_sm()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground))
+        .on_click(click)
+        .child(texts::RESTORE_BUTTON_LABEL)
+        .into_any_element()
+}
+
+const fn language_key(language: InterfaceLanguage) -> &'static str {
+    match language {
+        InterfaceLanguage::SystemDefault => "system",
+        InterfaceLanguage::English => "en",
+    }
+}
+
+const fn language_debug_id(language: InterfaceLanguage) -> &'static str {
+    match language {
+        InterfaceLanguage::SystemDefault => "settings-language-system",
+        InterfaceLanguage::English => "settings-language-en",
+    }
+}
+
+const fn clock_key(format: ClockFormat) -> &'static str {
+    match format {
+        ClockFormat::SystemDefault => "system",
+        ClockFormat::TwelveHour => "12",
+        ClockFormat::TwentyFourHour => "24",
+    }
+}
+
+const fn clock_debug_id(format: ClockFormat) -> &'static str {
+    match format {
+        ClockFormat::SystemDefault => "settings-clock-system",
+        ClockFormat::TwelveHour => "settings-clock-12",
+        ClockFormat::TwentyFourHour => "settings-clock-24",
+    }
+}

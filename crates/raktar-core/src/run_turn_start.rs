@@ -2,7 +2,7 @@ use crate::thread::{
     PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_ROUTINE_ACTIONS,
     PERMISSION_MODE_UNRESTRICTED, WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY,
 };
-use crate::{CoreError, DecisionState};
+use crate::{CoreError, DecisionState, LOCAL_AGENT_PERMISSION_MODES, LOCAL_PROVIDER_ID};
 use raktar_messages::{
     ActivityItemRecord, AttemptRecord, FromValue, MessageError, PermissionMode, RunRecord,
     ThreadRecord, TurnStartRequest, Value, WorkStyle, record_field,
@@ -127,16 +127,24 @@ fn effective_permission_mode(
     state: &DecisionState,
     thread: &ThreadRecord,
 ) -> Result<PermissionMode, CoreError> {
-    let supported = state
-        .provider_record(&thread.provider)
-        .map(|record| record.permission_modes.as_slice())
-        .unwrap_or(&[]);
-    let mode =
-        if supported.is_empty() || supported.iter().any(|mode| mode == &thread.permission_mode) {
-            thread.permission_mode.as_str()
-        } else {
-            PERMISSION_MODE_ASK_FIRST
-        };
+    let supported = if thread.provider == LOCAL_PROVIDER_ID {
+        LOCAL_AGENT_PERMISSION_MODES.contains(&thread.permission_mode.as_str())
+    } else {
+        state
+            .provider_record(&thread.provider)
+            .is_none_or(|record| {
+                record.permission_modes.is_empty()
+                    || record
+                        .permission_modes
+                        .iter()
+                        .any(|mode| mode == &thread.permission_mode)
+            })
+    };
+    let mode = if supported {
+        thread.permission_mode.as_str()
+    } else {
+        PERMISSION_MODE_ASK_FIRST
+    };
     permission_mode_from_text(mode)
 }
 

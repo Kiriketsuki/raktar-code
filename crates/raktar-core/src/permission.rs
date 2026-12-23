@@ -143,9 +143,9 @@ fn is_git_component(component: Component<'_>) -> bool {
         text
     };
     if cfg!(any(windows, target_os = "macos")) {
-        trimmed.eq_ignore_ascii_case(".git")
+        trimmed.eq_ignore_ascii_case(".git") || trimmed.eq_ignore_ascii_case("git~1")
     } else {
-        trimmed == ".git"
+        trimmed == ".git" || trimmed.eq_ignore_ascii_case("git~1")
     }
 }
 

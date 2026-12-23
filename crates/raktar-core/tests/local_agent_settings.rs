@@ -24,10 +24,17 @@ fn variable(name: &str, value: &str, sensitive: bool) -> LocalAgentEnvironmentVa
 fn settings(environment: Vec<LocalAgentEnvironmentVariable>) -> LocalAgentSettings {
     LocalAgentSettings {
         enabled: true,
+        display_name: None,
         executable: "  agent  ".to_string(),
         arguments: vec!["--models".to_string(), "a=Model A".to_string()],
         environment,
     }
+}
+
+fn named_settings(display_name: Option<&str>) -> LocalAgentSettings {
+    let mut settings = settings(Vec::new());
+    settings.display_name = display_name.map(str::to_string);
+    settings
 }
 
 fn save_input(seq: u32, settings: LocalAgentSettings) -> SaveLocalAgentSettings {
@@ -83,6 +90,7 @@ fn b168_decode_local_agent_settings_applies_defaults_and_ignores_unknown_fields(
     let text = write(&value, VALUE_VERSION).expect("write settings");
     let decoded = decode_local_agent_settings(&text).expect("decode settings");
     assert!(decoded.enabled);
+    assert_eq!(decoded.display_name, None);
     assert_eq!(decoded.executable, "agent");
     assert!(decoded.arguments.is_empty());
     assert_eq!(decoded.environment, vec![variable("TOKEN", "", false)]);
@@ -98,6 +106,81 @@ fn b168_decode_local_agent_settings_applies_defaults_and_ignores_unknown_fields(
     )]);
     let missing_name_text = write(&missing_name, VALUE_VERSION).expect("write bad env");
     assert!(decode_local_agent_settings(&missing_name_text).is_err());
+}
+
+#[test]
+fn b159_save_local_agent_display_name_trims_and_rebuilds() {
+    let state = DecisionState::default();
+    let command = save_input(1, named_settings(Some("  Work Agent \t")));
+    let decision = decide_save_local_agent_settings(&state, &command).expect("save name");
+    assert_eq!(
+        decision.settings.display_name.as_deref(),
+        Some("Work Agent")
+    );
+    let next = apply(state, &decision.event).expect("apply event");
+    assert_eq!(
+        next.local_agent_settings(LOCAL_PROVIDER_ID)
+            .and_then(|saved| saved.display_name.as_deref()),
+        Some("Work Agent")
+    );
+    let rebuilt = rebuild(&[to_text(&decision.event).expect("encode event")]).expect("rebuild");
+    assert_eq!(rebuilt, next);
+}
+
+#[test]
+fn b159_display_name_blank_after_trim_is_rejected() {
+    let state = DecisionState::default();
+    for (index, blank) in ["", " \t\n", "\u{00A0}\u{FEFF}"].iter().enumerate() {
+        let command = save_input(index as u32, named_settings(Some(blank)));
+        let error = decide_save_local_agent_settings(&state, &command)
+            .expect_err("blank display name must fail");
+        assert_eq!(error, CoreError::InvalidLocalAgentSettings);
+    }
+}
+
+#[test]
+fn b159_display_name_has_no_maximum_length() {
+    let state = DecisionState::default();
+    let long = "A".repeat(4_096);
+    let command = save_input(1, named_settings(Some(&long)));
+    let decision = decide_save_local_agent_settings(&state, &command).expect("long name");
+    assert_eq!(
+        decision.settings.display_name.as_deref(),
+        Some(long.as_str())
+    );
+}
+
+#[test]
+fn b168_absent_display_name_is_valid_and_removes_stored_name() {
+    let state = DecisionState::default();
+    let first =
+        decide_save_local_agent_settings(&state, &save_input(1, named_settings(Some("Old"))))
+            .expect("save name");
+    let named = apply(state, &first.event).expect("apply name");
+    assert_eq!(
+        named
+            .local_agent_settings(LOCAL_PROVIDER_ID)
+            .and_then(|saved| saved.display_name.as_deref()),
+        Some("Old")
+    );
+    let second = decide_save_local_agent_settings(&named, &save_input(2, named_settings(None)))
+        .expect("remove name");
+    assert_eq!(second.settings.display_name, None);
+    let removed = apply(named, &second.event).expect("apply removal");
+    assert_eq!(
+        removed
+            .local_agent_settings(LOCAL_PROVIDER_ID)
+            .expect("settings")
+            .display_name,
+        None
+    );
+    let text = to_text(&second.settings).expect("encode settings");
+    assert_eq!(
+        decode_local_agent_settings(&text)
+            .expect("decode settings")
+            .display_name,
+        None
+    );
 }
 
 #[test]
@@ -303,6 +386,32 @@ fn bad_settings_event(position: u64) -> String {
 #[test]
 fn b166_b174_bad_last_local_agent_event_rejects_the_file() {
     let text = bad_settings_event(1);
+    let state = rebuild(&[text]).expect("rebuild");
+    assert!(state.settings_file_rejected());
+    assert!(state.local_agent_settings(LOCAL_PROVIDER_ID).is_none());
+}
+
+#[test]
+fn b166_b174_bad_last_display_name_event_rejects_the_file() {
+    let mut settings = named_settings(Some("   "));
+    settings.environment = vec![variable("GOOD", "value", false)];
+    let payload = LocalAgentSettingsSaved {
+        provider_id: LOCAL_PROVIDER_ID.to_string(),
+        settings,
+    };
+    let event = Event {
+        event_sequence: 0,
+        event_id: "evt-blank-name".to_string(),
+        command_id: Some("cmd-blank-name".to_string()),
+        stream: STREAM.to_string(),
+        stream_position: 1,
+        event_type: LOCAL_AGENT_SETTINGS_SAVED_EVENT.to_string(),
+        occurred_at: TIME.to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload: payload.to_value(),
+    };
+    let text = to_text(&event).expect("encode event");
     let state = rebuild(&[text]).expect("rebuild");
     assert!(state.settings_file_rejected());
     assert!(state.local_agent_settings(LOCAL_PROVIDER_ID).is_none());

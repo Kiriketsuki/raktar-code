@@ -16,6 +16,8 @@ pub const LOCAL_PROVIDER_ID: &str = "local-acp";
 pub const ENVIRONMENT_NAME_MAX_CHARS: usize = 128;
 /// Spec 04 input limits: configured provider id bound.
 pub const PROVIDER_ID_MAX_CHARS: usize = 64;
+/// Spec 05 B159 and its limits table: the local agent display name is nonblank after the trim.
+pub const LOCAL_AGENT_DISPLAY_NAME_MIN_CHARS: usize = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveLocalAgentSettings {
@@ -92,10 +94,22 @@ pub fn normalize_local_agent_settings(
     }
     Ok(LocalAgentSettings {
         enabled: settings.enabled,
+        display_name: normalize_display_name(settings.display_name)?,
         executable: trim_white_space(&settings.executable).to_string(),
         arguments: settings.arguments,
         environment,
     })
+}
+
+fn normalize_display_name(display_name: Option<String>) -> Result<Option<String>, CoreError> {
+    let Some(display_name) = display_name else {
+        return Ok(None);
+    };
+    let trimmed = trim_white_space(&display_name);
+    if utf16_length(trimmed) < LOCAL_AGENT_DISPLAY_NAME_MIN_CHARS {
+        return Err(CoreError::InvalidLocalAgentSettings);
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 fn normalize_environment_variable(
@@ -227,6 +241,7 @@ fn plan_sensitive_values(
     (
         LocalAgentSettings {
             enabled: incoming.enabled,
+            display_name: incoming.display_name,
             executable: incoming.executable,
             arguments: incoming.arguments,
             environment,

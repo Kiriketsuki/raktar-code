@@ -16,9 +16,8 @@ use crate::boot_view::{
     BootContent, ConnectionContent, MainContent, MainViewState, fatal_effect_message,
 };
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
-use crate::draft_host::DraftHost;
 use crate::environment_data::EnvironmentViewData;
-use crate::environment_view::{default_sidebar_shortcut_text, initial_sidebar_shortcuts};
+use crate::environment_view::{AppliedShortcuts, default_shortcuts, initial_shortcuts};
 use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
@@ -52,7 +51,7 @@ pub struct AppRuntime {
     started: Instant,
     pub(crate) fatal_shown: bool,
     pub(crate) state_writer: StateWriteRunner,
-    pub(crate) sidebar_shortcuts: Vec<String>,
+    pub(crate) shortcut_bindings: AppliedShortcuts,
 }
 
 impl Global for AppRuntime {}
@@ -75,7 +74,7 @@ impl AppRuntime {
             started,
             fatal_shown: false,
             state_writer,
-            sidebar_shortcuts: vec![default_sidebar_shortcut_text()],
+            shortcut_bindings: default_shortcuts(),
         }
     }
 }
@@ -272,12 +271,12 @@ pub struct MainWindow {
     pub(crate) sidebar_toggle_focus: FocusHandle,
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
-    pub(crate) drafts: DraftHost,
+    pub(crate) drafts: crate::draft_host::DraftHost,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
     pub(crate) environment: EnvironmentViewData,
-    pub(crate) applied_sidebar_shortcuts: Vec<String>,
+    pub(crate) applied_shortcuts: AppliedShortcuts,
     applied_title: Option<String>,
     pub(crate) minimize_focus: FocusHandle,
     pub(crate) maximize_focus: FocusHandle,
@@ -323,12 +322,12 @@ impl MainWindow {
             sidebar_toggle_focus: cx.focus_handle(),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
-            drafts: DraftHost::new(),
+            drafts: crate::draft_host::DraftHost::new(),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
             notice_view: None,
             environment: EnvironmentViewData::NotReadYet,
-            applied_sidebar_shortcuts: initial_sidebar_shortcuts(cx),
+            applied_shortcuts: initial_shortcuts(cx),
             applied_title: None,
             minimize_focus: cx.focus_handle(),
             maximize_focus: cx.focus_handle(),
@@ -351,10 +350,7 @@ impl MainWindow {
         let focus_lost = cx.on_focus_lost(window, |view, window, cx| {
             view.restore_focus_after_loss(window, cx);
         });
-        self._subscriptions.push(focus_lost);
-        let parts = self.open_parts.clone();
-        let draft_subscription = self.drafts.install(window, cx, parts);
-        self._subscriptions.push(draft_subscription);
+        self.install_drafts(window, cx, focus_lost);
         window.on_window_should_close(cx, |window, cx| {
             save_placement_on_close(window, cx);
             flush_state_on_close(cx);
@@ -439,9 +435,7 @@ impl MainWindow {
                 true
             }
             ShellEvent::Snapshot(snapshot) => {
-                let old_identity = self.state.connection.identity.clone();
-                self.state.apply_snapshot(snapshot);
-                self.on_environment_identity_changed(old_identity, cx);
+                self.apply_snapshot_with_draft_cleanup(snapshot, cx);
                 true
             }
             ShellEvent::Catalog(data) => {
@@ -497,7 +491,6 @@ impl MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = current_theme(cx);
-        self.apply_draft_composer_requests(window, cx);
         self.apply_window_title(window);
         let now = runtime_now(&*cx);
         let content = self.state.content(now);
@@ -517,6 +510,7 @@ impl Render for MainWindow {
             .track_focus(&self.root_focus)
             .bg(rgb(theme.palette.background))
             .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
+            .on_action(cx.listener(MainWindow::on_new_thread_action))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {

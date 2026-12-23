@@ -2,52 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use gpui::{Context, KeyDownEvent, Window};
+use gpui::{Context, Window, actions};
 
 use crate::catalog_data::CatalogData;
 use crate::home_route::pick_project;
 use crate::local_state::Draft;
 use crate::main_window::{AppRuntime, MainWindow};
 use crate::route_view::Route;
-use crate::shortcuts::Chord;
 
-pub const NEW_THREAD_KEY: &str = "n";
-pub const NEW_THREAD_SHIFTED_KEY: &str = "o";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ShortcutModifiers {
-    pub primary: bool,
-    pub control: bool,
-    pub alt: bool,
-    pub shift: bool,
-}
-
-pub fn new_thread_chords() -> [Chord; 2] {
-    [
-        Chord::primary(NEW_THREAD_KEY),
-        Chord {
-            primary: true,
-            control: false,
-            alt: false,
-            shift: true,
-            key: NEW_THREAD_SHIFTED_KEY.to_string(),
-        },
-    ]
-}
-
-pub fn matches_chord(chord: &Chord, key: &str, modifiers: ShortcutModifiers) -> bool {
-    chord.primary == modifiers.primary
-        && chord.control == modifiers.control
-        && chord.alt == modifiers.alt
-        && chord.shift == modifiers.shift
-        && chord.key.eq_ignore_ascii_case(key)
-}
-
-pub fn is_new_thread_shortcut(key: &str, modifiers: ShortcutModifiers) -> bool {
-    new_thread_chords()
-        .iter()
-        .any(|chord| matches_chord(chord, key, modifiers))
-}
+actions!(new_thread, [NewThread]);
 
 pub fn new_thread_allowed(
     app_shown: bool,
@@ -86,18 +49,12 @@ fn current_project_id(
 }
 
 impl MainWindow {
-    pub(crate) fn on_new_thread_key(
+    pub(crate) fn on_new_thread_action(
         &mut self,
-        event: &KeyDownEvent,
+        _: &NewThread,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if event.is_held {
-            return false;
-        }
-        if !shortcut_matches(event, cx) {
-            return false;
-        }
+    ) {
         let fatal_shown = cx
             .try_global::<AppRuntime>()
             .is_some_and(|runtime| runtime.fatal_shown);
@@ -115,29 +72,14 @@ impl MainWindow {
             modal_open,
             project_id.is_some(),
         ) {
-            return false;
+            return;
         }
         let Some(project_id) = project_id else {
-            return false;
+            return;
         };
         let Ok(draft_id) = self.open_project_draft(&project_id, cx) else {
-            return false;
+            return;
         };
         self.open_route(Route::Draft { draft_id }, window, cx);
-        true
     }
-}
-
-fn shortcut_matches(event: &KeyDownEvent, cx: &Context<MainWindow>) -> bool {
-    let modifiers = event.keystroke.modifiers;
-    let primary = modifiers.secondary(cx);
-    is_new_thread_shortcut(
-        event.keystroke.key.as_str(),
-        ShortcutModifiers {
-            primary,
-            control: modifiers.control && !primary,
-            alt: modifiers.alt,
-            shift: modifiers.shift,
-        },
-    )
 }

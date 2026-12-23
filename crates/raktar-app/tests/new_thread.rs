@@ -12,21 +12,27 @@ use gpui::{
 };
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadRow};
 use raktar_app::draft_view::{DRAFT_COMPOSER_ID, DRAFT_VIEW_ID};
+use raktar_app::environment_bindings::{KeyboardBindingRule, KeyboardBindings, NEW_THREAD_ACTION};
+use raktar_app::environment_data::{
+    EnvironmentAction, EnvironmentDataController, EnvironmentEvent, EnvironmentViewData,
+};
 use raktar_app::error_notice::ErrorOrigin;
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::Draft;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_error_window, open_main_window};
-use raktar_app::new_thread::{
-    ShortcutModifiers, is_new_thread_shortcut, new_thread_allowed, new_thread_chords,
-    new_thread_project_id,
-};
+use raktar_app::new_thread::{new_thread_allowed, new_thread_project_id};
 use raktar_app::route_view::{Route, TopBarContent};
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
-use raktar_app::shortcuts::{GPUI_PRIMARY_MACOS, GPUI_PRIMARY_OTHER, Platform, shortcut_label};
+use raktar_app::shortcuts::{
+    Chord, GPUI_PRIMARY_MACOS, GPUI_PRIMARY_OTHER, Platform, effective_new_thread_chords,
+    shortcut_label,
+};
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::texts;
 use raktar_app::window_placement::{PlacementTracker, default_placement};
 use raktar_client::{CatalogPhase, ConnectionState, ConnectionUpdate};
+use raktar_wire::EnvironmentSnapshot;
+use serde_json::json;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const ENVIRONMENT_ID: &str = "env-1";
@@ -235,6 +241,26 @@ fn catalog_with_project_and_thread() -> CatalogData {
     )
 }
 
+fn environment_data_with_new_thread(chord: &str) -> EnvironmentViewData {
+    let now = Instant::now();
+    let (controller, actions) =
+        EnvironmentDataController::new().apply(EnvironmentEvent::Connected, now);
+    let token = match actions.as_slice() {
+        [EnvironmentAction::Subscribe(token)] => *token,
+        other => panic!("expected subscribe, got {other:?}"),
+    };
+    let snapshot = EnvironmentSnapshot {
+        environment_profile: json!({"environment_identity": "env-1", "display_name": "Workstation", "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": "0.1.0", "protocol_version": 1}),
+        server_settings: json!({"display_name": "Workstation"}),
+        keyboard_bindings: json!({"effective": [{"action": NEW_THREAD_ACTION, "chord": chord}], "problems": []}),
+        provider_records: json!([]),
+        local_agent_settings: json!([]),
+        startup_report: None,
+    };
+    let event = EnvironmentEvent::Snapshot(token, Box::new(snapshot));
+    controller.apply(event, now).0.view().clone()
+}
+
 fn open_thread_fixture(
     cx: &mut TestAppContext,
     name: &str,
@@ -254,11 +280,11 @@ fn open_thread_fixture(
 
 #[test]
 fn b29_b34_a16_new_thread_chords_and_labels() {
-    let chords = new_thread_chords();
-    assert_eq!(chords[0].key, "n");
-    assert!(chords[0].primary && !chords[0].control && !chords[0].alt && !chords[0].shift);
+    let chords = effective_new_thread_chords(None);
+    assert_eq!(chords.len(), 2);
+    assert_eq!(chords[0], Chord::primary("n"));
     assert_eq!(chords[1].key, "o");
-    assert!(chords[1].primary && !chords[1].control && !chords[1].alt && chords[1].shift);
+    assert!(chords[1].primary && chords[1].shift && !chords[1].control && !chords[1].alt);
     assert_eq!(shortcut_label(&chords[0], Platform::MacOs), "Command+N");
     assert_eq!(shortcut_label(&chords[0], Platform::Other), "Control+N");
     assert_eq!(
@@ -269,20 +295,18 @@ fn b29_b34_a16_new_thread_chords_and_labels() {
         shortcut_label(&chords[1], Platform::Other),
         "Control+Shift+O"
     );
-    let primary = ShortcutModifiers {
-        primary: true,
-        ..ShortcutModifiers::default()
+    let bindings = KeyboardBindings {
+        effective: vec![KeyboardBindingRule {
+            action: NEW_THREAD_ACTION.to_string(),
+            chord: "primary+k".to_string(),
+            condition: None,
+        }],
+        problems: Vec::new(),
     };
-    let shifted = ShortcutModifiers {
-        primary: true,
-        shift: true,
-        ..ShortcutModifiers::default()
-    };
-    assert!(is_new_thread_shortcut("n", primary));
-    assert!(!is_new_thread_shortcut("n", shifted));
-    assert!(is_new_thread_shortcut("o", shifted));
-    assert!(!is_new_thread_shortcut("o", primary));
-    assert!(!is_new_thread_shortcut("x", primary));
+    assert_eq!(
+        effective_new_thread_chords(Some(&bindings)),
+        vec![Chord::primary("k")]
+    );
 }
 
 #[test]
@@ -404,6 +428,24 @@ fn a16_b17_shift_shortcut_creates_a_draft_and_reuses_the_empty_one(cx: &mut Test
         draft_id(&mut visual, window).as_deref(),
         Some(second.as_str())
     );
+}
+
+#[gpui::test]
+fn b30_a16_new_thread_shortcut_follows_environment_bindings(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_thread_fixture(cx, "shortcut-bindings");
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            ShellEvent::Environment(environment_data_with_new_thread("primary+k")),
+            Duration::ZERO,
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    focus_root(&mut visual, window);
+    press_shortcut(&mut visual, &primary_key("n"));
+    assert_eq!(route_of(&mut visual, window), thread_route());
+    press_shortcut(&mut visual, &primary_key("k"));
+    assert!(draft_id(&mut visual, window).is_some());
 }
 
 #[gpui::test]

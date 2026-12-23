@@ -1,13 +1,13 @@
 //! Main window wiring for the sidebar frame, overlay, focus and shortcut.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, IntoElement, KeyBinding,
-    KeyDownEvent, MouseDownEvent, ParentElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, IntoElement, KeyDownEvent,
+    MouseDownEvent, ParentElement, Styled, Window, div, px,
 };
 
 use crate::main_window::{AppRuntime, MainWindow, duration_ms, main_content_area, runtime_now};
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
-use crate::shortcuts::{Platform, chord_keybinding_text, effective_sidebar_toggle_chord};
+use crate::shortcuts::Platform;
 use crate::sidebar_frame::{ControlPlace, SidebarFrame, SidebarMode};
 use crate::sidebar_view::{
     ToggleSidebar, render_sidebar_control, render_sidebar_overlay, render_sidebar_panel,
@@ -23,23 +23,7 @@ pub(crate) fn saved_sidebar_open(cx: &Context<MainWindow>) -> bool {
 }
 
 pub(crate) fn bind_sidebar_shortcut(cx: &mut App) -> Result<(), String> {
-    let already_bound = cx
-        .key_bindings()
-        .borrow()
-        .bindings_for_action(&ToggleSidebar)
-        .next()
-        .is_some();
-    if already_bound {
-        return Ok(());
-    }
-    let chord = effective_sidebar_toggle_chord(None);
-    let text = chord_keybinding_text(&chord, Platform::current());
-    let binding = match KeyBinding::load(&text, Box::new(ToggleSidebar), None, false, None, cx) {
-        Ok(binding) => binding,
-        Err(error) => return Err(error.to_string()),
-    };
-    cx.bind_keys([binding]);
-    Ok(())
+    crate::environment_view::bind_default_shortcuts(cx)
 }
 
 impl MainWindow {
@@ -105,10 +89,6 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.on_new_thread_key(event, window, cx) {
-            cx.stop_propagation();
-            return;
-        }
         if handle_escape_key(&self.open_parts, event, window, cx) {
             cx.stop_propagation();
         }

@@ -9,6 +9,7 @@ use crate::main_window::{AppRuntime, MainWindow, duration_ms, runtime_now};
 use crate::open_parts_state::OpenPartsState;
 use crate::route_view::{Route, TopBarContent};
 use crate::saved_text::delete_environment_saved_data;
+use crate::shell_runner::ShellSnapshot;
 use crate::sidebar_frame::SidebarMode;
 use crate::theme::{SIDEBAR_WIDTH, TOP_BAR_HEIGHT};
 
@@ -18,6 +19,7 @@ pub struct DraftHost {
     pub bound_draft_id: Option<String>,
     pub focus_pending: bool,
     pub reset_pending: bool,
+    subscriptions: Vec<Subscription>,
 }
 
 impl DraftHost {
@@ -30,17 +32,40 @@ impl DraftHost {
         window: &mut Window,
         cx: &mut Context<MainWindow>,
         open_parts: Entity<OpenPartsState>,
-    ) -> Subscription {
+        focus_lost: Subscription,
+    ) {
         let composer =
             cx.new(move |composer_cx| ComposerView::new(window, composer_cx, open_parts, ""));
         self.composer = Some(composer.clone());
-        cx.subscribe(&composer, |this, _composer, event, cx| {
+        let composer_subscription = cx.subscribe(&composer, |this, _composer, event, cx| {
             this.on_composer_event(event, cx);
-        })
+        });
+        self.subscriptions.push(focus_lost);
+        self.subscriptions.push(composer_subscription);
     }
 }
 
 impl MainWindow {
+    pub(crate) fn install_drafts(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        focus_lost: Subscription,
+    ) {
+        let open_parts = self.open_parts.clone();
+        self.drafts.install(window, cx, open_parts, focus_lost);
+    }
+
+    pub(crate) fn apply_snapshot_with_draft_cleanup(
+        &mut self,
+        snapshot: ShellSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let old_identity = self.state.connection.identity.clone();
+        self.state.apply_snapshot(snapshot);
+        self.on_environment_identity_changed(old_identity, cx);
+    }
+
     pub fn composer_view(&self) -> Option<Entity<ComposerView>> {
         self.drafts.composer.clone()
     }

@@ -138,11 +138,12 @@ impl MainWindow {
     }
 
     pub(crate) fn render_route_area(
-        &self,
+        &mut self,
         theme: &Theme,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.apply_draft_composer_requests(window, cx);
         let home_click = cx
             .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
         let add_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| {

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
-    SessionConfigSelectOptions,
+    PermissionOptionKind, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOption, SessionConfigSelectOptions, ToolKind,
 };
 
 const MODELS_FLAG: &str = "--models";
@@ -19,6 +19,20 @@ const FAIL_SESSION_FLAG: &str = "--fail-session";
 const TURN_SCRIPT_FLAG: &str = "--turn-script";
 const RUN_COUNTER_FLAG: &str = "--run-counter";
 const STRICT_READY_CHECK_FLAG: &str = "--strict-ready-check";
+const RESUME_SESSION_FLAG: &str = "--resume-session";
+const CLOSE_SESSION_FLAG: &str = "--close-session";
+const REQUEST_LOG_FLAG: &str = "--request-log";
+const FAIL_LOAD_FLAG: &str = "--fail-load";
+const IGNORE_CANCEL_FLAG: &str = "--ignore-cancel";
+const PERMISSION_KIND_FLAG: &str = "--permission-kind";
+const PERMISSION_OPTIONS_FLAG: &str = "--permission-options";
+const PERMISSION_LOCATIONS_FLAG: &str = "--permission-locations";
+const REQUIRE_ENV_FLAG: &str = "--require-env";
+const EXIT_ON_PROMPT_FLAG: &str = "--exit-on-prompt";
+const PROMPT_DELAY_FLAG: &str = "--prompt-delay-ms";
+const PROMPT_COUNTER_FLAG: &str = "--prompt-counter";
+const HANG_FIRST_SET_CONFIG_FLAG: &str = "--hang-first-set-config";
+const FAIL_SET_CONFIG_FLAG: &str = "--fail-set-config";
 const MODEL_CONFIG_ID: &str = "model";
 const MODEL_CONFIG_NAME: &str = "Model";
 
@@ -37,6 +51,9 @@ pub enum TurnScript {
     Refusal,
     Cancelled,
     PromptError,
+    WaitCancel,
+    ExitPermission,
+    AnswerThenExit,
 }
 
 impl TurnScript {
@@ -54,6 +71,9 @@ impl TurnScript {
             "refusal" => Ok(Self::Refusal),
             "cancelled" => Ok(Self::Cancelled),
             "prompt-error" => Ok(Self::PromptError),
+            "wait-cancel" => Ok(Self::WaitCancel),
+            "exit-permission" => Ok(Self::ExitPermission),
+            "answer-then-exit" => Ok(Self::AnswerThenExit),
             other => Err(format!("unknown turn script: {other}")),
         }
     }
@@ -81,6 +101,20 @@ pub struct ScriptOptions {
     pub turn_script: TurnScript,
     pub run_counter: Option<String>,
     pub strict_ready_check: bool,
+    pub resume_session: bool,
+    pub close_session: bool,
+    pub request_log: Option<String>,
+    pub fail_load: bool,
+    pub ignore_cancel: bool,
+    pub permission_kind: Option<ToolKind>,
+    pub permission_options: Option<Vec<PermissionOptionKind>>,
+    pub permission_locations: Vec<String>,
+    pub require_env: Vec<(String, String)>,
+    pub exit_on_prompt: Option<usize>,
+    pub prompt_delay: Option<Duration>,
+    pub prompt_counter: Option<String>,
+    pub hang_first_set_config: bool,
+    pub fail_set_config: bool,
 }
 
 impl ScriptOptions {
@@ -122,6 +156,48 @@ impl ScriptOptions {
                     options.run_counter = Some(parse_text_arg(RUN_COUNTER_FLAG, args.next())?);
                 }
                 STRICT_READY_CHECK_FLAG => options.strict_ready_check = true,
+                RESUME_SESSION_FLAG => options.resume_session = true,
+                CLOSE_SESSION_FLAG => options.close_session = true,
+                REQUEST_LOG_FLAG => {
+                    options.request_log = Some(parse_text_arg(REQUEST_LOG_FLAG, args.next())?);
+                }
+                FAIL_LOAD_FLAG => options.fail_load = true,
+                IGNORE_CANCEL_FLAG => options.ignore_cancel = true,
+                PERMISSION_KIND_FLAG => {
+                    let value = parse_text_arg(PERMISSION_KIND_FLAG, args.next())?;
+                    options.permission_kind = Some(parse_tool_kind(&value)?);
+                }
+                PERMISSION_OPTIONS_FLAG => {
+                    let value = parse_text_arg(PERMISSION_OPTIONS_FLAG, args.next())?;
+                    options.permission_options = Some(parse_permission_options(&value)?);
+                }
+                PERMISSION_LOCATIONS_FLAG => {
+                    let value = parse_text_arg(PERMISSION_LOCATIONS_FLAG, args.next())?;
+                    options.permission_locations = parse_locations(&value);
+                }
+                REQUIRE_ENV_FLAG => {
+                    let value = parse_text_arg(REQUIRE_ENV_FLAG, args.next())?;
+                    options.require_env.push(parse_env_pair(&value)?);
+                }
+                EXIT_ON_PROMPT_FLAG => {
+                    let value = parse_text_arg(EXIT_ON_PROMPT_FLAG, args.next())?;
+                    let count = value
+                        .parse::<usize>()
+                        .map_err(|_| format!("invalid prompt count: {value}"))?;
+                    if count == 0 {
+                        return Err("prompt count must be positive".to_string());
+                    }
+                    options.exit_on_prompt = Some(count);
+                }
+                PROMPT_DELAY_FLAG => {
+                    options.prompt_delay = Some(parse_millis_arg(args.next())?);
+                }
+                PROMPT_COUNTER_FLAG => {
+                    options.prompt_counter =
+                        Some(parse_text_arg(PROMPT_COUNTER_FLAG, args.next())?);
+                }
+                HANG_FIRST_SET_CONFIG_FLAG => options.hang_first_set_config = true,
+                FAIL_SET_CONFIG_FLAG => options.fail_set_config = true,
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
@@ -151,6 +227,66 @@ impl ScriptOptions {
     pub fn update_model_config_options(&self) -> Option<Vec<SessionConfigOption>> {
         Self::config_options_for(&self.update_models)
     }
+
+    pub fn permission_option_list(
+        &self,
+        default: Vec<PermissionOptionKind>,
+    ) -> Vec<PermissionOptionKind> {
+        self.permission_options.clone().unwrap_or(default)
+    }
+}
+
+fn parse_tool_kind(value: &str) -> Result<ToolKind, String> {
+    match value {
+        "read" => Ok(ToolKind::Read),
+        "edit" => Ok(ToolKind::Edit),
+        "delete" => Ok(ToolKind::Delete),
+        "move" => Ok(ToolKind::Move),
+        "search" => Ok(ToolKind::Search),
+        "execute" => Ok(ToolKind::Execute),
+        "think" => Ok(ToolKind::Think),
+        "switch-mode" => Ok(ToolKind::SwitchMode),
+        "fetch" => Ok(ToolKind::Fetch),
+        "other" => Ok(ToolKind::Other),
+        other => Err(format!("unknown tool kind: {other}")),
+    }
+}
+
+fn parse_permission_options(value: &str) -> Result<Vec<PermissionOptionKind>, String> {
+    if value == "none" {
+        return Ok(Vec::new());
+    }
+    let mut kinds = Vec::new();
+    for item in value.split(',') {
+        let kind = match item {
+            "allow-once" => PermissionOptionKind::AllowOnce,
+            "allow-always" => PermissionOptionKind::AllowAlways,
+            "reject-once" => PermissionOptionKind::RejectOnce,
+            "reject-always" => PermissionOptionKind::RejectAlways,
+            other => return Err(format!("unknown permission option: {other}")),
+        };
+        kinds.push(kind);
+    }
+    Ok(kinds)
+}
+
+fn parse_locations(value: &str) -> Vec<String> {
+    value
+        .split('|')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn parse_env_pair(value: &str) -> Result<(String, String), String> {
+    let Some((name, expected)) = value.split_once('=') else {
+        return Err(format!("invalid environment check: {value}"));
+    };
+    if name.is_empty() {
+        return Err(format!("invalid environment check: {value}"));
+    }
+    Ok((name.to_owned(), expected.to_owned()))
 }
 
 fn parse_models_arg(options: &mut ScriptOptions, value: Option<String>) -> Result<(), String> {

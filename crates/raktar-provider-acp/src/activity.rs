@@ -56,6 +56,7 @@ pub enum ActivityBody {
     },
     Error {
         tag: String,
+        code: Option<String>,
         message: String,
     },
 }
@@ -200,11 +201,17 @@ impl ActivityMapper {
                 tool.status = status;
                 changes.push(tool_change(tool));
             }
+            drop_tool_sources(tool);
         }
         changes
     }
 
-    pub(crate) fn error_item(&mut self, tag: &str, message: &str) -> ActivityItemChange {
+    pub(crate) fn error_item(
+        &mut self,
+        tag: &str,
+        message: &str,
+        code: Option<String>,
+    ) -> ActivityItemChange {
         let item_id = self.allocate_id();
         ActivityItemChange {
             item_id,
@@ -213,6 +220,7 @@ impl ActivityMapper {
             streaming: false,
             body: ActivityBody::Error {
                 tag: tag.to_owned(),
+                code,
                 message: message.to_owned(),
             },
         }
@@ -321,7 +329,8 @@ impl ActivityMapper {
         let content = call.content.clone();
         let output =
             build_tool_output(kind == ActivityKind::Command, raw_output.as_ref(), &content);
-        let tool = TrackedTool {
+        let previous_status = index.map(|index| self.tools[index].status);
+        let mut tool = TrackedTool {
             item_id,
             tool_call_id: call_id,
             kind,
@@ -332,6 +341,9 @@ impl ActivityMapper {
             content,
             output,
         };
+        if previous_status.is_some_and(tool_is_open) && tool_ended(tool.status) {
+            drop_tool_sources(&mut tool);
+        }
         let change = tool_change(&tool);
         match index {
             Some(index) => self.tools[index] = tool,
@@ -352,7 +364,11 @@ impl ActivityMapper {
             .position(|tool| tool.tool_call_id == call_id)
         {
             let tool = &mut self.tools[index];
+            let was_open = tool_is_open(tool.status);
             apply_tool_fields(tool, fields);
+            if was_open && tool_ended(tool.status) {
+                drop_tool_sources(tool);
+            }
             return Some(tool_change(tool));
         }
         let title = fields.title.clone()?;
@@ -364,7 +380,7 @@ impl ActivityMapper {
         let content = fields.content.clone().unwrap_or_default();
         let output =
             build_tool_output(kind == ActivityKind::Command, raw_output.as_ref(), &content);
-        let tool = TrackedTool {
+        let mut tool = TrackedTool {
             item_id: self.allocate_id(),
             tool_call_id: call_id,
             kind,
@@ -378,6 +394,9 @@ impl ActivityMapper {
             content,
             output,
         };
+        if tool_ended(tool.status) {
+            drop_tool_sources(&mut tool);
+        }
         let change = tool_change(&tool);
         self.tools.push(tool);
         Some(change)
@@ -475,6 +494,27 @@ fn apply_tool_fields(
             tool.raw_output.as_ref(),
             &tool.content,
         );
+    }
+}
+
+fn tool_is_open(status: ActivityStatus) -> bool {
+    matches!(status, ActivityStatus::Pending | ActivityStatus::Running)
+}
+
+fn tool_ended(status: ActivityStatus) -> bool {
+    matches!(
+        status,
+        ActivityStatus::Completed
+            | ActivityStatus::Failed
+            | ActivityStatus::Interrupted
+            | ActivityStatus::Cancelled
+    )
+}
+
+fn drop_tool_sources(tool: &mut TrackedTool) {
+    if tool_ended(tool.status) {
+        tool.raw_output = None;
+        tool.content.clear();
     }
 }
 
@@ -583,4 +623,43 @@ fn plan_steps(entries: &[PlanEntry]) -> Vec<PlanStep> {
         steps.push(PlanStep { text, state });
     }
     steps
+}
+
+#[cfg(test)]
+mod tests {
+    use agent_client_protocol::v1::schema::{
+        Content, TextContent, ToolCallId, ToolCallUpdateFields,
+    };
+
+    use super::*;
+
+    #[test]
+    fn tool_sources_are_dropped_when_the_item_ends() {
+        let mut mapper = ActivityMapper::new(1);
+        let mut call = ToolCall::new("tool-1", "Run")
+            .kind(ToolKind::Execute)
+            .status(ToolCallStatus::InProgress);
+        call.raw_output = Some(serde_json::json!("raw output"));
+        call.content = vec![ToolCallContent::Content(Content::new(ContentBlock::Text(
+            TextContent::new("entry"),
+        )))];
+        let _ = mapper.apply_update(&SessionUpdate::ToolCall(call));
+        assert!(mapper.tools[0].raw_output.is_some());
+        assert!(!mapper.tools[0].content.is_empty());
+        let update = ToolCallUpdate::new(
+            ToolCallId::new("tool-1"),
+            ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+        );
+        let changes = mapper.apply_update(&SessionUpdate::ToolCallUpdate(update));
+        assert_eq!(changes.len(), 1);
+        match &changes[0].body {
+            ActivityBody::Tool {
+                output: Some(output),
+                ..
+            } => assert_eq!(output, "raw output"),
+            other => panic!("unexpected tool body: {other:?}"),
+        }
+        assert!(mapper.tools[0].raw_output.is_none());
+        assert!(mapper.tools[0].content.is_empty());
+    }
 }

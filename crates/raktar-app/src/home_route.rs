@@ -171,7 +171,7 @@ pub fn pick_project(catalog: &CatalogData) -> Option<HomeProjectPick> {
     candidates.sort_by(|left, right| {
         right
             .0
-            .cmp(left.0)
+            .cmp(&left.0)
             .then_with(|| left.1.cmp(right.1))
             .then_with(|| left.2.cmp(right.2))
     });
@@ -187,7 +187,7 @@ fn project_activity_time(catalog: &CatalogData, project: &ProjectRow) -> Option<
         .threads
         .iter()
         .filter(|thread| thread.project_id == project.project_id)
-        .map(ThreadRow::activity_time)
+        .filter_map(ThreadRow::activity_time)
         .max()
         .or(project.updated_at)
 }

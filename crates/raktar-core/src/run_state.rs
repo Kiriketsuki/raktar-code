@@ -468,15 +468,15 @@ fn recompute_thread_status(
         .cloned()
         .collect();
     let status = thread_status_from_runs(&runs);
-    if let Some(thread) = state.threads.get(thread_id) {
-        if thread.status != status {
-            let updated = ThreadRecord {
-                status,
-                updated_at: occurred_at.to_string(),
-                ..thread.clone()
-            };
-            state.threads.insert(thread_id.to_string(), updated);
-        }
+    if let Some(thread) = state.threads.get(thread_id)
+        && thread.status != status
+    {
+        let updated = ThreadRecord {
+            status,
+            updated_at: occurred_at.to_string(),
+            ..thread.clone()
+        };
+        state.threads.insert(thread_id.to_string(), updated);
     }
     Ok(())
 }

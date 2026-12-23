@@ -155,9 +155,9 @@ pub fn decide_create_thread_with_first_message(
         .cloned()
         .ok_or(CoreError::Run(RunError::AttemptNotFound))?;
     builder.finish(RunReply::ThreadCreatedWithFirstMessage {
-        thread,
-        run: stored_run,
-        attempt: stored_attempt,
+        thread: Box::new(thread),
+        run: Box::new(stored_run),
+        attempt: Box::new(stored_attempt),
     })
 }
 

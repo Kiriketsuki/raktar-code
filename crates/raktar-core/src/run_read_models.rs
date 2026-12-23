@@ -93,32 +93,32 @@ fn collect_record_changes(
     changes: &mut Vec<ReadModelChange>,
 ) -> Result<(), CoreError> {
     for message_id in &touched.messages {
-        if before.message(message_id) != after.message(message_id) {
-            if let Some(record) = after.message(message_id) {
-                changes.push(put_change(
-                    MESSAGE_RECORD_KIND,
-                    message_id,
-                    encode_record(record)?,
-                ));
-            }
+        if before.message(message_id) != after.message(message_id)
+            && let Some(record) = after.message(message_id)
+        {
+            changes.push(put_change(
+                MESSAGE_RECORD_KIND,
+                message_id,
+                encode_record(record)?,
+            ));
         }
     }
     for run_id in &touched.runs {
-        if before.run(run_id) != after.run(run_id) {
-            if let Some(record) = after.run(run_id) {
-                changes.push(put_change(RUN_RECORD_KIND, run_id, encode_record(record)?));
-            }
+        if before.run(run_id) != after.run(run_id)
+            && let Some(record) = after.run(run_id)
+        {
+            changes.push(put_change(RUN_RECORD_KIND, run_id, encode_record(record)?));
         }
     }
     for attempt_id in &touched.attempts {
-        if before.attempt(attempt_id) != after.attempt(attempt_id) {
-            if let Some(record) = after.attempt(attempt_id) {
-                changes.push(put_change(
-                    ATTEMPT_RECORD_KIND,
-                    attempt_id,
-                    encode_record(record)?,
-                ));
-            }
+        if before.attempt(attempt_id) != after.attempt(attempt_id)
+            && let Some(record) = after.attempt(attempt_id)
+        {
+            changes.push(put_change(
+                ATTEMPT_RECORD_KIND,
+                attempt_id,
+                encode_record(record)?,
+            ));
         }
     }
     Ok(())

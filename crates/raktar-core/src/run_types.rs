@@ -93,9 +93,9 @@ pub enum RunError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunReply {
     ThreadCreatedWithFirstMessage {
-        thread: ThreadRecord,
-        run: RunRecord,
-        attempt: AttemptRecord,
+        thread: Box<ThreadRecord>,
+        run: Box<RunRecord>,
+        attempt: Box<AttemptRecord>,
     },
     MessageSent {
         thread_id: String,

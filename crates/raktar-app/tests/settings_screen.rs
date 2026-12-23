@@ -10,6 +10,7 @@ use gpui::{
     Window, point, px, size,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
+use raktar_app::notices::{Notice, NoticeKind};
 use raktar_app::preferences::{
     AppearanceMode, ClockFormat, DevicePreferences, InterfaceLanguage, SendShortcut,
 };
@@ -538,4 +539,28 @@ fn b53_b65_a28_settings_from_overlay_closes_the_overlay(cx: &mut TestAppContext)
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
     assert!(visual.debug_bounds("settings-screen").is_none());
+}
+
+#[gpui::test]
+fn b49_s3_notice_layer_shows_above_settings_and_takes_no_press_outside(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "notice-layer", 1100, 700, |_, _| {});
+    open_settings(&mut visual);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.push_notice(
+            Notice::timed(
+                "s3-test-notice",
+                NoticeKind::Info,
+                "A notice over the settings",
+            ),
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds("notice-item-0").is_some());
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("A notice over the settings"));
+    click(&mut visual, "settings-close");
+    assert!(visual.debug_bounds("settings-screen").is_none());
+    assert!(visual.debug_bounds("notice-item-0").is_some());
 }

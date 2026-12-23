@@ -3,11 +3,10 @@
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{App, AppContext, Context, Div, Entity, FocusHandle, Stateful, Task, Window, div, px};
+use gpui::{App, AppContext, Context, Div, Entity, FocusHandle, Stateful, Task, Window};
 
 use crate::appearance::apply_theme;
 use crate::main_window::{AppRuntime, MainWindow, runtime_now};
-use crate::notice_view::NoticeHost;
 use crate::notices::{Notice, NoticeKind};
 use crate::open_parts_state::OpenPartsState;
 use crate::preferences::PreferenceWriteOutcome;
@@ -19,8 +18,6 @@ use crate::shell_runner::SHELL_POLL_INTERVAL;
 pub struct SettingsUi {
     pub(crate) screen: Entity<SettingsScreen>,
     pub(crate) sidebar_focus: FocusHandle,
-    notice_host: Option<Entity<NoticeHost>>,
-    pending_notices: Vec<Notice>,
 }
 
 impl SettingsUi {
@@ -33,34 +30,34 @@ impl SettingsUi {
         Self {
             screen,
             sidebar_focus: cx.focus_handle(),
-            notice_host: None,
-            pending_notices: Vec::new(),
         }
     }
 
-    pub(crate) fn install_notice_host(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<MainWindow>,
-    ) {
-        self.notice_host = Some(cx.new(|cx| NoticeHost::new(window, cx)));
+    pub(crate) fn with_screen(&self, mut root: Stateful<Div>) -> Stateful<Div> {
+        root = root.child(self.screen.clone());
+        root
     }
+}
 
+impl MainWindow {
     pub(crate) fn apply_preference_outcomes(
         &mut self,
         outcomes: Vec<PreferenceWriteOutcome>,
-        cx: &mut Context<MainWindow>,
+        cx: &mut Context<Self>,
     ) {
         let mut changed = false;
         for outcome in outcomes {
             let current = current_preferences(cx);
             let resolution = resolve_preference_write(current, outcome);
             if resolution.show_theme_notice {
-                self.pending_notices.push(Notice::timed(
-                    texts::THEME_NOTICE_ID,
-                    NoticeKind::Error,
-                    texts::THEME_NOT_SAVED_NOTICE,
-                ));
+                self.push_notice(
+                    Notice::timed(
+                        texts::THEME_NOTICE_ID,
+                        NoticeKind::Error,
+                        texts::THEME_NOT_SAVED_NOTICE,
+                    ),
+                    cx,
+                );
                 changed = true;
             }
             if resolution.preferences != current {
@@ -74,32 +71,6 @@ impl SettingsUi {
         }
     }
 
-    pub(crate) fn with_layers(
-        &mut self,
-        mut root: Stateful<Div>,
-        window: &mut Window,
-        cx: &mut Context<MainWindow>,
-    ) -> Stateful<Div> {
-        root = root.child(self.screen.clone());
-        let Some(host) = self.notice_host.clone() else {
-            return root;
-        };
-        let pending = std::mem::take(&mut self.pending_notices);
-        for notice in pending {
-            host.update(cx, |host, cx| host.push(notice, window, cx));
-        }
-        root.child(
-            div()
-                .absolute()
-                .top(px(0.0))
-                .left(px(0.0))
-                .size_full()
-                .child(host),
-        )
-    }
-}
-
-impl MainWindow {
     pub fn open_settings(
         &mut self,
         page: Option<SettingsPageId>,

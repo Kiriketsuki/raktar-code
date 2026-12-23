@@ -22,6 +22,7 @@ use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
 use crate::local_state::LocalState;
+use crate::notice_layer::NoticeLayer;
 use crate::notice_view::StandingNoticeView;
 use crate::open_parts_state::OpenPartsState;
 use crate::preferences::DevicePreferences;
@@ -270,6 +271,7 @@ pub struct MainWindow {
     pub(crate) frame: SidebarFrame,
     pub(crate) open_parts: Entity<OpenPartsState>,
     pub(crate) settings_ui: SettingsUi,
+    pub(crate) notice_layer: NoticeLayer,
     pub(crate) sidebar_toggle_focus: FocusHandle,
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
@@ -304,6 +306,7 @@ impl MainWindow {
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
             open_parts,
             settings_ui,
+            notice_layer: NoticeLayer::new(),
             sidebar_toggle_focus: cx.focus_handle(),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
@@ -327,7 +330,7 @@ impl MainWindow {
 
     pub fn install_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.frame = self.frame.clone().resized(viewport_width(window));
-        self.settings_ui.install_notice_host(window, cx);
+        self.notice_layer.install(window, cx);
         let subscription = cx.observe_window_bounds(window, |view, window, cx| {
             view.on_bounds_changed(window, cx);
         });
@@ -383,8 +386,7 @@ impl MainWindow {
             changed = true;
         }
         self.refresh_connection_notice(now, cx);
-        self.settings_ui
-            .apply_preference_outcomes(crate::settings_ui::poll_state_writer(now, cx), cx);
+        self.apply_preference_outcomes(crate::settings_ui::poll_state_writer(now, cx), cx);
         poll_placement(now, cx);
         let migrating = matches!(
             self.state.content(now),
@@ -512,7 +514,8 @@ impl Render for MainWindow {
         }
         let content_row = self.render_frame_content(&theme, main_area, cx);
         let root = root.child(content_row);
-        self.settings_ui.with_layers(root, window, cx)
+        let root = self.settings_ui.with_screen(root);
+        self.notice_layer.with_layer(root, window, cx)
     }
 }
 

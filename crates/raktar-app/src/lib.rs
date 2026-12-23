@@ -52,6 +52,7 @@ pub mod message_text_texts;
 pub mod message_text_view;
 #[cfg(test)]
 mod message_text_view_tests;
+pub(crate) mod notice_layer;
 pub mod notice_view;
 pub mod notices;
 pub mod open_parts;

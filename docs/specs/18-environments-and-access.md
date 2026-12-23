@@ -91,9 +91,9 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 
 - B14. In Loopback mode the server reports an empty `reported_addresses` list.
 - B15. In Network mode the server reports each usable network address as an HTTP base address with the server port.
-- B16. The server reports only private IPv4 addresses. It omits loopback addresses, link-local addresses and public addresses.
+- B16. The server reports only private IPv4 addresses. These are the addresses in `0.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and `198.18.0.0/15`. It omits loopback addresses, link-local addresses and public addresses. This is baseline behaviour.
 - B17. The server reports no IPv6 address in Slice 2.
-- B18. The server omits container, virtual machine and Kubernetes interfaces. It also omits bridge interfaces of containers and virtual machines.
+- B18. The server omits the interfaces of containers, of virtual machines and of Kubernetes. It knows such an interface by the start of its name, and the letter case counts. The starts are `docker`, `veth`, `virbr`, `vmnet`, `vboxnet`, `vEthernet`, `podman`, `cni`, `flannel`, `cali`, `tunl`, `kube-ipvs`, `lxcbr` and `lxdbr`. Two more names count on each system. One is `br-` with exactly 12 lowercase hexadecimal digits. The other starts with `bridge` and three digits, and the first digit is no zero. On Linux, the starts `ve-`, `vb-` and `vz-` count too. The server looks at no other mark of an interface, except in B19 and B20. This is baseline behaviour.
 - B19. On Linux the server omits a bridge with no port that leads to a hardware device.
 - B20. The server omits a Windows host-only adapter whose MAC address starts with `0a:00:27` or `00:50:56:c0:00`.
 - B21. An interface is a Tailscale interface when its name starts with `tailscale` ignoring case or it holds a tailnet IPv6 address.
@@ -105,7 +105,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 - B27. An empty `reported_addresses` list means that the server has no address to report.
 - B28. The snapshot carries the address list at the start of the subscription. The server resolves its addresses again after the subscription starts.
 - B29. When the later resolution differs from the list in the snapshot, the server sends one update with the full new list.
-- B30. A network address change while the server runs starts no server again and sends no update on an open stream. A new subscription reads the current list.
+- B30. After the later resolution of B28, a network address change starts no server again and sends no update on an open stream. A new subscription reads the current list.
 - B31. A snapshot or update that omits `reported_addresses` leaves the reported routes of the app unchanged as in `14-interface-state-and-sync.md` B87.
 
 ### Plain connections and address kinds
@@ -124,7 +124,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 
 - B41. The desktop app shows the reachable addresses of the local environment on the access page. It offers them as base addresses of an invitation link. This list is separate from the reported network addresses. The server does not send it.
 - B42. In Network mode the list starts with the loopback address. One local network address follows, when one exists. Each tailnet IPv4 address of the machine comes after that. Each one is an HTTP address with the server port.
-- B43. The local network address is a usable network address of `01-environment-runtime.md`. It is not an address on the tailnet and not in `100.64.0.0/10`. The app looks for it in three steps. Each step takes the first address in the interface order and the address order of the operating system.
+- B43. The local network address is a usable network address of `01-environment-runtime.md`. It is not an address on the tailnet and not in `100.64.0.0/10`. The app looks for it in three steps. Each step takes the first address in the interface order and the address order of the operating system. A public IPv4 address counts here too, so the app can show it. B16 still keeps it out of the reported addresses. This is baseline behaviour.
 - B44. Step one looks at the interfaces that are no virtual interface and whose name does not start with `br-`. When it finds none, step two looks at all interfaces that are no virtual interface. When it finds none, step three looks at every interface.
 - B45. The app knows a virtual interface by the start of its name. The names are `bridge` and a digit, `utun`, `ipsec`, `ppp`, `tun`, `tap`, `wg`, `docker`, `veth`, `virbr`, `vmnet`, `vboxnet`, `VirtualBox` or `VMware`. A name of `br-` and 12 lowercase hexadecimal digits is also a virtual interface.
 - B46. In Loopback mode the list is empty.
@@ -133,7 +133,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 
 - B47. A caller with `sessions-manage` creates an access invitation through Access invitation create of `02-wire-protocol.md`. It needs no `sessions-read` scope.
 - B48. The caller may put only scopes it holds into the invitation.
-- B49. The caller may give the invitation an optional label. `02-wire-protocol.md` B218 and B219 give the form and the bound of this label.
+- B49. The caller may give the invitation an optional label. `02-wire-protocol.md` B218 to B220 give the form, the bound and the characters of this label.
 - B50. The standard grant holds `state-read`, `state-operate`, `settings-update`, `providers-configure`, `files-read`, `sessions-read` and `sessions-manage`.
 - B51. When the create call omits `scopes`, the server takes the standard grant as the list. `02-wire-protocol.md` B102 says what a caller gets that lacks one scope of this grant.
 - B52. The app offers two presets for the scopes of a new invitation: read only and standard.
@@ -181,6 +181,10 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 ### Slice 2: Warning beside the scope that starts agents
 
 - B158. The app also warns while `state-operate` is selected. The warning says that the holder can set each thread to Unrestricted. It says that an agent can then run commands with no question. It has the form and the place of the warning of B57, and it shows in addition to the text of B152. This is a rule of Raktar Code, not baseline behaviour. The baseline has no such warning.
+
+### Slice 2: Warning on a public address
+
+- B159. While the machine has a public IPv4 address, the access page shows a warning beside the setting of the exposure mode. It says that in Network mode the server also listens on this address. It says that a host on the internet can reach the server when no firewall stops it. The warning shows in both modes and changes nothing. This is a rule of Raktar Code, not baseline behaviour. The baseline has no such warning.
 
 ### Invitation link and typed code
 
@@ -421,6 +425,8 @@ This area uses the wire protocol of `02-wire-protocol.md`. That spec owns every 
 - A34. (B145, B146, B147, B148, B149) Open the dialog in a session that holds every scope of the standard grant. Check the text beside the scope `providers-configure` and its meaning. Check that the text of the standard preset names the same ability. Check that the text of the read only preset does not name it. Clear the selection and check that these texts stay. Open the dialog in a session that holds only `state-read`, `state-operate` and `sessions-manage`. Check that the dialog has no check box for `providers-configure`. Check that the text of the standard preset names the start of an agent. Check that no text of the dialog names a program of the holder. Open a remote session that holds only `providers-configure`. Save another executable and the enabled flag of the local agent in this session. Check that the server accepts the save and that the ready check starts this executable.
 - A35. (B150, B151, B152, B153, B154, B155, B156, B157) Open the dialog in a session that holds every scope of the standard grant. Check that it has seven scope check boxes with one text each. Check the meaning of each text against B139, B145, B151 to B155 and B157. Clear the selection. Check that the seven texts stay and that the warning of B57 does not show. Select `sessions-manage`. Check that its text stays and that the warning shows too. Take this selection away. Check that the text stays and that the warning goes. Open the dialog in a session that holds only `state-read` and `sessions-manage`. Check that it has two scope check boxes with one text each.
 - A36. (B61, B158) Open the dialog in a session that holds every scope of the standard grant. Check that a warning on Unrestricted shows, because the dialog opens with the standard preset. Check that it says that an agent can then run commands with no question. Check that the text of the scope `state-operate` shows too. Take the selection of `state-operate` away. Check that this warning goes away and that the text of the scope stays. Create an invitation in a session with `sessions-manage` and without `sessions-read`. Check that the page shows no code and no link.
+- A37. (B16, B18, B43) Give the machine one address in each range of B16, one public address and one link-local address. Check that the server reports only the ones in the ranges of B16. Add an interface with the name `br-0123456789ab` and one with the name `br0`, each with a private address. Check that the server reports only the address of `br0`. Leave the machine with a public address only. Check that the person can select Network mode and that the access page shows this address.
+- A38. (B159) Open the access page on a machine with a public IPv4 address. Check the warning in both modes. Take the address away and open the page again. Check that no warning shows.
 
 ## Open questions
 

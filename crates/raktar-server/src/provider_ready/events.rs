@@ -13,7 +13,7 @@ use crate::store_task::StoreHandle;
 pub(super) enum ReadyTaskEvent {
     Shutdown,
     Trigger(Option<ReadyTrigger>),
-    Live(Result<LiveEvent, broadcast::error::RecvError>),
+    Live(Box<Result<LiveEvent, broadcast::error::RecvError>>),
     Periodic,
     Retry,
 }
@@ -33,7 +33,7 @@ pub(super) async fn wait_for_event(
         biased;
         _ = &mut *shutdown => ReadyTaskEvent::Shutdown,
         trigger = &mut next => ReadyTaskEvent::Trigger(trigger),
-        event = live.recv(), if live_open => ReadyTaskEvent::Live(event),
+        event = live.recv(), if live_open => ReadyTaskEvent::Live(Box::new(event)),
         _ = periodic.tick() => ReadyTaskEvent::Periodic,
         _ = sleep_until_optional(retry_deadline), if retry_deadline.is_some() => {
             ReadyTaskEvent::Retry
@@ -59,7 +59,7 @@ pub(super) async fn handle_ready_event(
             true
         }
         ReadyTaskEvent::Live(event) => {
-            handle_live_event(event, live_open, state, commands, store, links, inbox).await;
+            handle_live_event(*event, live_open, state, commands, store, links, inbox).await;
             true
         }
         ReadyTaskEvent::Periodic => {

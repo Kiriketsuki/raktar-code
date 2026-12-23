@@ -82,7 +82,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B1. A client creates a thread with the Create thread command and the `state-operate` scope.
 - B2. The Create thread command carries an optional thread id, a project id and a nonblank title. It also carries configured provider, model, permission mode, work style and an optional first message. First message fields: text and optional message id.
 - B3. The server allocates a thread id when absent. The reply carries the thread id, thread projection, commit cursor and a repeat flag.
-- B4. With a first message, the server commits the thread and first run together. The run starts in preparing and moves to starting when its workspace is ready. Without one, the thread has status idle and no run.
+- B4. With a first message, the server commits the thread and first run together. The run starts in preparing and moves to starting when its workspace is ready. Without one, the thread has status idle and no run. The text of the first message has the limit of B8. The server refuses a longer text together with the whole command, so it creates no thread and no run. This is baseline behaviour.
 - B5. A new thread starts in the project workspace folder from `07-projects-workspaces.md`.
 - B6. The reply reports commit, not provider completion.
 
@@ -333,6 +333,7 @@ These fields are visible to clients. A tool caller sets the maker to agent.
 | Create thread: title | Client | 1 to 1,000 characters after the trim. The server does not cut the title. | Blank text fails under E4. A longer title fails with `invalid-request`. |
 | Create thread: configured provider | Client | After the trim, 1 to 64 characters. The first character is a letter. Others are letters, digits, underscores or hyphens. | Fails validation with `invalid-request` under `02-wire-protocol.md` E6. |
 | Create thread: model | Client | 1 to 128 characters after the trim. | Fails with `invalid-request`. |
+| Create thread: text of the first message. Send message: text | Client | At most 120,000 characters in the count of B8. A blank text passes, as in the baseline. The app sends none under `10-thread-creation-and-composer.md` E1. | Fails with `invalid-request` under E6. |
 | Number of queued messages of one thread and number of threads of one project | Client | None | No refusal. |
 
 ## Messages and protocols
@@ -363,7 +364,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - E3. Create thread names an unknown or disabled configured provider. It fails and changes nothing.
 - E4. Create thread has a blank title. It fails validation and changes nothing.
 - E5. Send message names an unknown or deleted thread. It fails and creates nothing.
-- E6. Send message text exceeds 120,000 characters in the count of B8. It fails before commit and creates nothing.
+- E6. The text of Send message or of a first message exceeds 120,000 characters in the count of B8. The command fails before commit and creates nothing.
 - E7. A steer to a provider that cannot steer fails during a running provider turn when the provider does not accept queued messages. It also fails before the provider turn starts. It changes nothing. A steer to a run that Stop reached fails and changes nothing.
 - E8. Stop arrives during a running provider turn. The reply reports commit and the run stays running until the turn ends interrupted. A stop timeout follows `05-provider-engine.md` E5.
 - E9. Stop arrives before the provider turn starts. Run and attempt become interrupted at once. The reply reports commit.
@@ -395,7 +396,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 
 - A1. (B1, B2, B3, B5, E1, E2, E3, E4) Create with valid fields and no first message. Try bad project, duplicate id, disabled provider and blank title. Check scope, reply and errors.
 - A2. (B4, B6) Create with a first message. Check one commit, preparing to starting and a commit-only reply.
-- A3. (B7, B8, B9, B12) Send valid text, overlong text and a message to a bad thread. Send a text of 120,000 and of 120,001 code units. Send a text with characters of two code units. Check scope, reply and errors.
+- A3. (B7, B8, B9, B12) Send valid text, overlong text and a message to a bad thread. Send a text of 120,000 and of 120,001 code units. Send a text with characters of two code units. Check scope, reply and errors. Create a thread with a first message of 120,001 code units. Check that the command fails and that the catalog shows no new thread.
 - A4. (B10, B11, B13, B14, B15) Send to an idle thread. Check starting, pending to running, one status per thread, run fields and each turn ending.
 - A5. (B16, B17) Send into an active run with queue choice and automatic intent. Check queued runs, order and start after completion.
 - A6. (B19, B20, B21, B22, E7) Steer with active steering and interrupt restart. Check same run, new attempt, superseded attempt, queued steer and failures.

@@ -281,21 +281,29 @@ function Get-WindowMetrics {
     if (-not [AppWindowRunNative]::GetWindowRect($Handle, [ref]$rect)) {
         throw "GetWindowRect failed for window handle $Handle."
     }
+    $client = [AppWindowRunNative+WindowRect]::new()
+    if (-not [AppWindowRunNative]::GetClientRect($Handle, [ref]$client)) {
+        throw "GetClientRect failed for window handle $Handle."
+    }
     $dpi = [AppWindowRunNative]::GetDpiForWindow($Handle)
     if ($dpi -eq 0) {
         $dpi = 96
     }
-    $physicalWidth = [int]($rect.Right - $rect.Left)
-    $physicalHeight = [int]($rect.Bottom - $rect.Top)
-    $logicalWidth = [int][Math]::Round(($physicalWidth * 96.0) / $dpi)
-    $logicalHeight = [int][Math]::Round(($physicalHeight * 96.0) / $dpi)
+    $outerWidth = [int]($rect.Right - $rect.Left)
+    $outerHeight = [int]($rect.Bottom - $rect.Top)
+    $clientWidth = [int]($client.Right - $client.Left)
+    $clientHeight = [int]($client.Bottom - $client.Top)
+    $logicalWidth = [int][Math]::Round(($clientWidth * 96.0) / $dpi)
+    $logicalHeight = [int][Math]::Round(($clientHeight * 96.0) / $dpi)
     return [pscustomobject]@{
         Left = [int]$rect.Left
         Top = [int]$rect.Top
         Right = [int]$rect.Right
         Bottom = [int]$rect.Bottom
-        PhysicalWidth = $physicalWidth
-        PhysicalHeight = $physicalHeight
+        OuterWidth = $outerWidth
+        OuterHeight = $outerHeight
+        ClientWidth = $clientWidth
+        ClientHeight = $clientHeight
         Dpi = [int]$dpi
         LogicalWidth = $logicalWidth
         LogicalHeight = $logicalHeight
@@ -456,7 +464,7 @@ function Invoke-FirstRun {
     Add-SummaryLine "- Waited $SettleSeconds seconds after the window became visible."
     try {
         $metrics = Get-WindowMetrics -Handle $run.Handle
-        Add-SummaryLine "- Window size: $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (physical $($metrics.PhysicalWidth) x $($metrics.PhysicalHeight), dpi $($metrics.Dpi))."
+        Add-SummaryLine "- Window size: $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (client physical $($metrics.ClientWidth) x $($metrics.ClientHeight), outer physical $($metrics.OuterWidth) x $($metrics.OuterHeight), dpi $($metrics.Dpi))."
     } catch {
         Add-Failure "First start: could not measure the window: $($_.Exception.Message)"
     }
@@ -524,7 +532,7 @@ function Invoke-SecondRun {
         $widthDelta = [Math]::Abs($metrics.LogicalWidth - $expected.Width)
         $heightDelta = [Math]::Abs($metrics.LogicalHeight - $expected.Height)
         $sizeMatches = ($widthDelta -le $SizeToleranceLogicalPixels) -and ($heightDelta -le $SizeToleranceLogicalPixels)
-        Add-SummaryLine "- Second window size: $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (physical $($metrics.PhysicalWidth) x $($metrics.PhysicalHeight), dpi $($metrics.Dpi)). Placement: $($expected.Width) x $($expected.Height). Size matches: $sizeMatches."
+        Add-SummaryLine "- Second window size: $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (client physical $($metrics.ClientWidth) x $($metrics.ClientHeight), outer physical $($metrics.OuterWidth) x $($metrics.OuterHeight), dpi $($metrics.Dpi)). Placement: $($expected.Width) x $($expected.Height). Size matches: $sizeMatches."
         if (-not $sizeMatches) {
             Add-Failure "Second start: window size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) does not match the placement $($expected.Width) x $($expected.Height)."
         }
@@ -639,6 +647,8 @@ public static class AppWindowRunNative {
     }
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr handle, out WindowRect rect);
+    [DllImport("user32.dll")]
+    public static extern bool GetClientRect(IntPtr handle, out WindowRect rect);
     [DllImport("user32.dll")]
     public static extern uint GetDpiForWindow(IntPtr handle);
     [DllImport("user32.dll")]

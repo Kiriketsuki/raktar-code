@@ -344,6 +344,43 @@ fn a62_b183_session_load_bound_at_32_and_33() {
     );
 }
 
+fn run_resume_bound(other_count: usize) -> bool {
+    let native_id = "native-resume-bound";
+    let script = ScriptOptions {
+        resume: true,
+        config_options: Some(flat("reply", &[("reply", "Reply")])),
+        pre_resume_events: bound_events(native_id, other_count),
+        ..ScriptOptions::default()
+    };
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let (result, _log) =
+        run_scripted_scenario(script, AcpOptions::default(), async move |connection| {
+            let mut connection = connection.expect("connection");
+            let _initialize = connection.initialize().await.expect("initialize");
+            connection
+                .reactivate_session(native_id, &folder, true)
+                .await
+                .expect("resume");
+            try_run_turn(&mut connection, request("first", WorkStyle::Normal))
+                .await
+                .is_ok()
+        });
+    result
+}
+
+#[test]
+// Spec 05 B183, A62. A session/resume of a new worker has the same 32 update bound.
+fn a62_b183_session_resume_bound_at_32_and_33() {
+    assert!(
+        run_resume_bound(31),
+        "32 updates should keep the first update"
+    );
+    assert!(
+        !run_resume_bound(32),
+        "33 updates should drop the first update"
+    );
+}
+
 #[test]
 // Spec 05 B184. A second session/new on one agent process ignores early updates.
 fn b184_second_session_new_ignores_early_updates() {

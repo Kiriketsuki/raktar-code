@@ -158,6 +158,90 @@ fn a64_b185_later_resume_empty_reply_drops_config_update() {
 }
 
 #[test]
+// Spec 05 B182, A61. A load that opens a new worker ignores another session id update.
+fn a61_b182_load_new_worker_ignores_config_update_with_other_session_id() {
+    let script = ScriptOptions {
+        load_session: true,
+        config_options: Some(flat("reply", &[("reply", "Reply")])),
+        pre_load_events: vec![(
+            "other-session".to_owned(),
+            config_update(flat("other", &[("other", "Other")])),
+        )],
+        ..ScriptOptions::default()
+    };
+    let (result, _log) = run_reactivate(script, NATIVE_LOAD, true, async |connection| {
+        let reply = try_run_turn(connection, plain_request("reply", WorkStyle::Normal)).await;
+        let other = try_run_turn(connection, plain_request("other", WorkStyle::Normal)).await;
+        (reply, other)
+    });
+    assert_eq!(
+        result.0.expect("reply model starts").status,
+        TurnStatus::Completed
+    );
+    assert!(matches!(
+        result.1,
+        Err(AcpError::ModelNotAdvertised { .. })
+    ));
+}
+
+#[test]
+// Spec 05 B87. A later load without reply options keeps the last early config update.
+fn b87_later_load_without_reply_config_keeps_last_early_config_update() {
+    let script = ScriptOptions {
+        load_session: true,
+        config_options: None,
+        pre_load_events: vec![
+            (
+                NATIVE_LOAD.to_owned(),
+                config_update(flat("first", &[("first", "First")])),
+            ),
+            (
+                NATIVE_LOAD.to_owned(),
+                config_update(flat("last", &[("last", "Last")])),
+            ),
+        ],
+        ..ScriptOptions::default()
+    };
+    let (result, _log) = run_reactivate(script, NATIVE_LOAD, false, async |connection| {
+        let last = try_run_turn(connection, plain_request("last", WorkStyle::Normal)).await;
+        let first = try_run_turn(connection, plain_request("first", WorkStyle::Normal)).await;
+        (last, first)
+    });
+    assert_eq!(
+        result.0.expect("last model starts").status,
+        TurnStatus::Completed
+    );
+    assert!(matches!(
+        result.1,
+        Err(AcpError::ModelNotAdvertised { .. })
+    ));
+}
+
+#[test]
+// Spec 05 B87. A later load drops an early mode update and keeps the reply mode.
+fn b87_later_load_drops_early_mode_update() {
+    let script = ScriptOptions {
+        load_session: true,
+        config_options: Some(flat("reply", &[("reply", "Reply")])),
+        modes: Some(modes()),
+        pre_load_events: vec![(NATIVE_LOAD.to_owned(), mode_update("code"))],
+        ..ScriptOptions::default()
+    };
+    let (_, log) = run_reactivate(script, NATIVE_LOAD, false, async |connection| {
+        run_one_turn(connection, plain_request("reply", WorkStyle::PlanOnly)).await;
+        run_one_turn(connection, plain_request("reply", WorkStyle::Normal)).await;
+    });
+    let modes: Vec<String> = log
+        .lock()
+        .expect("script log")
+        .set_mode_requests
+        .iter()
+        .map(|request| request.mode_id.to_string())
+        .collect();
+    assert_eq!(modes, ["plan", "ask"]);
+}
+
+#[test]
 // Spec 05 B186, A65. A load that opens a new worker applies its early config update.
 fn a65_b186_load_new_worker_applies_early_config_update() {
     let script = ScriptOptions {

@@ -110,6 +110,34 @@ fn update_options() -> Vec<SessionConfigOption> {
 }
 
 #[test]
+// Spec 05 B182, A61. A changed model ignores a config update with another session id.
+fn a61_b182_changed_model_ignores_config_update_with_other_session_id() {
+    let script = ScriptOptions {
+        config_options: Some(two_model_options()),
+        config_reply_options: Some(flat("b", &[("b", "Beta"), ("c", "Gamma")])),
+        pre_set_config_events: vec![(
+            "other-session".to_owned(),
+            config_update(flat("x", &[("x", "X")])),
+        )],
+        ..ScriptOptions::default()
+    };
+    let (ends, log) = run_open(script, async |connection, _| {
+        let first = run_one_turn(connection, normal("b")).await;
+        let second = run_one_turn(connection, normal("c")).await;
+        (first, second)
+    });
+    assert_eq!(ends.0.status, TurnStatus::Completed);
+    assert_eq!(ends.1.status, TurnStatus::Completed);
+    assert_eq!(
+        model_values(&log),
+        vec![
+            ("model".to_owned(), "b".to_owned()),
+            ("model".to_owned(), "c".to_owned())
+        ]
+    );
+}
+
+#[test]
 // Spec 05 B187, A66. A config update before the answer makes the answer options ignored.
 fn a66_b187_config_update_before_answer_wins() {
     let script = ScriptOptions {

@@ -355,58 +355,12 @@ impl SharedState {
         match &notification.update {
             SessionUpdate::AvailableCommandsUpdate(_) => {}
             SessionUpdate::CurrentModeUpdate(update) => {
-                let mode_id = update.current_mode_id.to_string();
-                match inner.phase {
-                    SessionPhase::Idle => {
-                        if inner.matches_session(&session_id) {
-                            inner.setup.apply_mode_update(&mode_id);
-                        }
-                    }
-                    _ => hold_early_update(&mut inner, session_id, EarlyUpdateKind::Mode(mode_id)),
-                }
+                inner.handle_mode_update(session_id, update.current_mode_id.to_string());
             }
             SessionUpdate::ConfigOptionUpdate(update) => {
-                let options = update.config_options.clone();
-                let update_ready =
-                    !matches!(inner.phase, SessionPhase::OpeningNew { reopen: true });
-                if update_ready {
-                    apply_ready_config_options(&mut inner, &options);
-                    if matches!(inner.phase, SessionPhase::OpeningNew { .. }) {
-                        inner.ready_has_update = true;
-                    }
-                }
-                match inner.phase {
-                    SessionPhase::Idle => {
-                        if inner.matches_session(&session_id) {
-                            inner.setup.update_config_options(&options);
-                            inner.config_update_generation = inner
-                                .config_update_generation
-                                .wrapping_add(CONFIG_UPDATE_VERSION_STEP);
-                        }
-                    }
-                    _ => {
-                        hold_early_update(&mut inner, session_id, EarlyUpdateKind::Config(options))
-                    }
-                }
+                inner.handle_config_option_update(session_id, update.config_options.clone());
             }
-            _ => {
-                if inner.phase != SessionPhase::Idle {
-                    return;
-                }
-                if !inner.matches_session(&session_id) {
-                    return;
-                }
-                let Some(turn) = inner.active_turn.as_ref() else {
-                    return;
-                };
-                if turn
-                    .tx
-                    .unbounded_send(TurnSignal::Update(Box::new(notification.clone())))
-                    .is_err()
-                {
-                    // The turn receiver is closed, so no reader needs this update.
-                }
-            }
+            _ => inner.handle_turn_update(notification, &session_id),
         }
     }
 
@@ -420,6 +374,60 @@ impl SharedState {
 }
 
 impl SharedInner {
+    fn handle_mode_update(&mut self, session_id: String, mode_id: String) {
+        if self.phase == SessionPhase::Idle {
+            if self.matches_session(&session_id) {
+                self.setup.apply_mode_update(&mode_id);
+            }
+            return;
+        }
+        hold_early_update(self, session_id, EarlyUpdateKind::Mode(mode_id));
+    }
+
+    fn handle_config_option_update(
+        &mut self,
+        session_id: String,
+        options: Vec<SessionConfigOption>,
+    ) {
+        self.update_ready_models(&options);
+        if self.phase == SessionPhase::Idle {
+            if self.matches_session(&session_id) {
+                self.setup.update_config_options(&options);
+                self.config_update_generation = self
+                    .config_update_generation
+                    .wrapping_add(CONFIG_UPDATE_VERSION_STEP);
+            }
+            return;
+        }
+        hold_early_update(self, session_id, EarlyUpdateKind::Config(options));
+    }
+
+    fn update_ready_models(&mut self, options: &[SessionConfigOption]) {
+        if matches!(self.phase, SessionPhase::OpeningNew { reopen: true }) {
+            return;
+        }
+        apply_ready_config_options(self, options);
+        if matches!(self.phase, SessionPhase::OpeningNew { .. }) {
+            self.ready_has_update = true;
+        }
+    }
+
+    fn handle_turn_update(&mut self, notification: &SessionNotification, session_id: &str) {
+        if self.phase != SessionPhase::Idle || !self.matches_session(session_id) {
+            return;
+        }
+        let Some(turn) = self.active_turn.as_ref() else {
+            return;
+        };
+        if turn
+            .tx
+            .unbounded_send(TurnSignal::Update(Box::new(notification.clone())))
+            .is_err()
+        {
+            // The turn receiver is closed, so no reader needs this update.
+        }
+    }
+
     fn reset_session_data(&mut self) {
         self.setup = SessionSetupData::default();
         self.early_updates.clear();

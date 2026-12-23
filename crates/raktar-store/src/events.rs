@@ -48,11 +48,7 @@ impl Store {
     }
     /// Latest event sequence for the environment. Zero on an empty log.
     pub fn latest_sequence(&self) -> Result<i64, StoreError> {
-        self.connection
-            .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
-                row.get(0)
-            })
-            .map_err(StoreError::from_rusqlite)
+        latest_sequence_on(&self.connection)
     }
     /// Latest event sequence for one event stream. Zero when the stream has no event.
     pub fn latest_stream_sequence(&self, stream: &str) -> Result<i64, StoreError> {
@@ -100,6 +96,14 @@ pub(crate) fn insert_events(
         });
     }
     Ok(stored_events)
+}
+
+pub(crate) fn latest_sequence_on(connection: &Connection) -> Result<i64, StoreError> {
+    connection
+        .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
+            row.get(0)
+        })
+        .map_err(StoreError::from_rusqlite)
 }
 
 pub(crate) fn latest_stream_sequence_on(

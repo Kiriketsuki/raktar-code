@@ -87,6 +87,15 @@ fn blocked_subscribe_write_drops_the_socket_within_the_ping_guard() {
             connection.on_subscribe(entry),
         )
         .await;
+        let update = connection.supervisor.update();
+        println!(
+            "blocked subscribe: elapsed={:?} finished={} state={:?} failure={:?} socket_gone={}",
+            started.elapsed(),
+            finished.is_ok(),
+            update.state,
+            update.failure,
+            connection.socket.is_none()
+        );
         assert!(
             finished.is_ok(),
             "subscribe write did not end within the limit"
@@ -118,6 +127,15 @@ fn blocked_unsubscribe_write_drops_the_socket_within_the_ping_guard() {
             connection.on_unsubscribe("sub"),
         )
         .await;
+        let update = connection.supervisor.update();
+        println!(
+            "blocked unsubscribe: elapsed={:?} finished={} state={:?} failure={:?} socket_gone={}",
+            started.elapsed(),
+            finished.is_ok(),
+            update.state,
+            update.failure,
+            connection.socket.is_none()
+        );
         assert!(
             finished.is_ok(),
             "unsubscribe write did not end within the limit"

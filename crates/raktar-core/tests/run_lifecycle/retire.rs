@@ -24,7 +24,7 @@ fn a8_b29_e11_e12_e13_retire_refuses_each_blocker_and_stays_active() {
             blocker: RetireBlocker::InFlightRun,
         })
     );
-    assert_eq!(running.thread(THREAD_ID).expect("thread").retired, false);
+    assert!(!running.thread(THREAD_ID).expect("thread").retired);
     let state = idle_thread_state();
     let (state, _) = send_message_state(state, "cmd-1", RUN_ID, DeliveryChoice::Automatic);
     let (state, _) = send_message_state(state, "cmd-2", "run-2", DeliveryChoice::Automatic);

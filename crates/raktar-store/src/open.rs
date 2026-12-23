@@ -57,15 +57,26 @@ impl Store {
         let mut connection = Connection::open(path).map_err(StoreError::from_rusqlite)?;
         configure(&connection, &options)?;
         let schema_version = migrations::run_with_events(&mut connection, migrations, on_event)?;
+        let state_home = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
         Ok(Self {
             connection,
             schema_version,
+            state_home,
         })
     }
 
     /// Highest known migration version applied to the database.
     pub fn schema_version(&self) -> i64 {
         self.schema_version
+    }
+
+    /// Folder that holds the database file and the value records.
+    pub fn state_home(&self) -> &Path {
+        &self.state_home
     }
 }
 
@@ -86,6 +97,8 @@ fn configure(connection: &Connection, options: &StoreOptions) -> Result<(), Stor
         ));
     }
     connection
-        .execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")
+        .execute_batch(
+            "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;",
+        )
         .map_err(StoreError::from_rusqlite)
 }

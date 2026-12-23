@@ -11,6 +11,25 @@ impl Store {
     pub fn command_record(&self, command_id: &str) -> Result<Option<CommandRecord>, StoreError> {
         load_command_record(&self.connection, command_id)
     }
+
+    /// Read every stored command record in command id order.
+    pub fn command_records(&self) -> Result<Vec<CommandRecord>, StoreError> {
+        let sql =
+            format!("SELECT {COMMAND_RECORD_COLUMNS} FROM command_records ORDER BY command_id ASC");
+        let mut statement = self
+            .connection
+            .prepare(&sql)
+            .map_err(StoreError::from_rusqlite)?;
+        let rows = statement
+            .query_map([], map_raw_command_record)
+            .map_err(StoreError::from_rusqlite)?;
+        let mut records = Vec::new();
+        for row in rows {
+            let raw = row.map_err(StoreError::from_rusqlite)?;
+            records.push(parse_command_record(raw)?);
+        }
+        Ok(records)
+    }
 }
 
 struct RawCommandRecord {

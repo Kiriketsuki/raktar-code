@@ -43,8 +43,15 @@ pub(super) async fn add_reset_read_model_changes(
 /// Spec 15 B181 and B188: the reset takes effect at once and logs one safe line.
 pub(super) fn finish_accepted_reset(context: &CommandContext) {
     context.store.mark_settings_file_accepted();
-    // Spec 15 B198 and engine issue #240: delete each sensitive value record here
-    // with raktar_server::value_records::delete_all_value_records.
+    if let Err(error) = crate::value_records::delete_all_value_records(context.store.state_home()) {
+        tracing::warn!(
+            component = COMPONENT,
+            event = "value_record_reset_delete_failed",
+            environment_identity = context.environment_id.as_str(),
+            error_tag = error.tag(),
+            message = error.message()
+        );
+    }
     tracing::info!(
         component = COMPONENT,
         event = SETTINGS_FILE_RESET_LOG_EVENT,

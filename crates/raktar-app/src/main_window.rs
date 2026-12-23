@@ -511,7 +511,7 @@ impl Render for MainWindow {
     }
 }
 
-fn main_content_area(child: impl IntoElement) -> Div {
+pub(crate) fn main_content_area(child: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()

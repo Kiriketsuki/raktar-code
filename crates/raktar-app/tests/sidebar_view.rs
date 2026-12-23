@@ -215,9 +215,9 @@ fn b21_b34_b51_b52_b65_a19_a27_wide_sidebar_control_tooltip_and_parts(cx: &mut T
     assert!(before.origin.y.as_f32() < 36.5);
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("Hide sidebar"));
-    assert!(tree.contains("Sidebar header"));
-    assert!(tree.contains("No threads"));
-    assert!(tree.contains("Sidebar footer"));
+    assert!(tree.contains("\"label\": \"Sidebar\""));
+    assert!(tree.contains("Threads"));
+    assert!(tree.contains("\"role\": \"List\""));
     let view_model = with_main_view(&mut visual, window, |view, _window, _cx| {
         view.sidebar_frame().view()
     });

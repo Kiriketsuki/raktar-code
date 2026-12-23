@@ -5,7 +5,7 @@ use gpui::{
     KeyDownEvent, MouseDownEvent, ParentElement, Styled, Window, div, px,
 };
 
-use crate::main_window::{AppRuntime, MainWindow, duration_ms, runtime_now};
+use crate::main_window::{AppRuntime, MainWindow, duration_ms, main_content_area, runtime_now};
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::shortcuts::{Platform, chord_keybinding_text, effective_sidebar_toggle_chord};
 use crate::sidebar_frame::{ControlPlace, SidebarFrame, SidebarMode};
@@ -165,20 +165,21 @@ impl MainWindow {
             .flex_1()
             .w_full()
             .min_h(px(0.0));
+        let content = main_content_area(main_area);
         match view.sidebar {
-            SidebarMode::Docked => row.child(render_sidebar_panel(theme)).child(main_area),
+            SidebarMode::Docked => row.child(render_sidebar_panel(theme)).child(content),
             SidebarMode::Overlay => {
                 let close_press =
                     cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
                         this.on_overlay_outside_press(window, cx);
                     });
-                row.child(main_area).child(render_sidebar_overlay(
+                row.child(content).child(render_sidebar_overlay(
                     theme,
                     &self.sidebar_overlay_focus,
                     close_press,
                 ))
             }
-            SidebarMode::Nothing => row.child(main_area),
+            SidebarMode::Nothing => row.child(content),
         }
     }
 

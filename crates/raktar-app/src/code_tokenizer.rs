@@ -303,7 +303,7 @@ fn scan_normal<'a>(
             pos += used.max(1);
             continue;
         }
-        let Some(used) = scan_token(line, pos, spec, out, state) else {
+        let Some(used) = scan_token(line, pos, spec, out) else {
             break;
         };
         pos += used.max(1);
@@ -315,7 +315,6 @@ fn scan_token<'a>(
     pos: usize,
     spec: &LanguageSpec,
     out: &mut Vec<Token<'a>>,
-    state: &mut CodeState,
 ) -> Option<usize> {
     let rest = line.get(pos..).unwrap_or("");
     let ch = rest.chars().next()?;
@@ -756,10 +755,8 @@ fn markdown_line_marker_len(line: &str) -> usize {
     if first == '>' {
         return 1;
     }
-    if matches!(first, '-' | '*' | '+') {
-        if line.get(1..).is_some_and(|rest| rest.starts_with(' ')) {
-            return 1;
-        }
+    if matches!(first, '-' | '*' | '+') && line.get(1..).is_some_and(|rest| rest.starts_with(' ')) {
+        return 1;
     }
     let digits = line.chars().take_while(|ch| ch.is_ascii_digit()).count();
     if digits > 0 {

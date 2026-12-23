@@ -313,7 +313,7 @@ fn render_block(
         Block::Heading { level, spans } => div()
             .id(("message-text-heading", block_id))
             .role(Role::Heading)
-            .aria_level(usize::from(level.clamp(1, 6)))
+            .aria_level(usize::from((*level).clamp(1, 6)))
             .text_size(px(theme::TEXT_SIZE_HEADING))
             .child(render_selectable_inline(spans, block_id, state, cx))
             .into_any_element(),

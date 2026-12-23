@@ -30,6 +30,7 @@ Waiting for later specs and areas:
 - A short first tool list with a search for the other tools: a later part of this area and of `22-tool-gateway-and-secrets.md`. In this slice the agent gets the whole tool list.
 - The list of commands that an agent offers: a later part of this area and `10-thread-creation-and-composer.md`.
 - A notice that an agent sends: a later part of this area and of `11-conversation-timeline.md`.
+- File calls and terminal calls of the agent to the client: a later part of this area and `17-terminals-and-previews.md`.
 - Extra form requests of some agents: a later part of this area and `12-requests-and-approvals.md`.
 - Saved agent mode values and prompt instructions for Plan only: a later part of this area.
 - Subagent state and waiting for background work in session tool credentials: a later part of this area.
@@ -134,7 +135,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B32. A read-only tool call needs no approval request. B188 names the tool kinds that count as read-only.
 - B33. Under Ask first, every other tool call creates a pending approval request.
 - B34. Under Accept edits, a file change in the workspace needs no request. B189 to B192 say which file change this is. Other operations need a request.
-- B35. Under Routine actions or Unrestricted, operations need no request unless a sandbox policy denies them.
+- B35. Under Unrestricted, operations need no request unless a sandbox policy denies them. B195 and B196 say how a thread with Routine actions runs in this slice.
 - B36. An operation denied by policy receives a decline outcome without a request.
 - B37. An approval request waits until a person answers or the turn stops.
 - B38. Approve returns the ACP allow-once option to the waiting agent callback. Decline returns reject-once. The turn continues from the agent.
@@ -185,7 +186,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 
 - B72. A permission request for a tool endpoint call records a request kind under B31. A tool kind of other or no kind records request kind command.
 - B73. Under Ask first and Accept edits, a tool endpoint call that is not a read or workspace file change creates a pending approval request. The rules of B33 and B34 apply.
-- B74. Under Routine actions and Unrestricted, a tool endpoint call needs no approval request when no sandbox policy denies it. The engine answers it by B110.
+- B74. Under Unrestricted, a tool endpoint call needs no approval request when no sandbox policy denies it. The engine answers it by B110.
 - B75. When a sandbox policy denies a tool endpoint call, the engine sends no approval request. It answers by B111.
 - B76. A report from the agent of a tool endpoint call becomes one generic tool item in the thread activity. Its tool name is `raktar-code.<tool>`. It holds the call input, the call output and a status under B24 and B29.
 - B77. The label and icon of the tool item come from the tool list of area 22 when that list holds the tool. Otherwise the label is the `<tool>` part of the tool name, with one space for each group of underscores and hyphens.
@@ -252,7 +253,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 
 ### Slice 1 clarification: Answers without a person
 
-- B110. When the rules of this area approve an operation without a person, the engine returns the allow-once option of the agent. When the agent offers no allow-once option, the engine returns the allow-always option. When the agent offers neither, the engine returns a cancelled outcome. B38 and B39 stay as they are for the answer of a person.
+- B110. When the rules of this area approve an operation without a person, the engine returns the allow-once option of the agent. When the agent offers no allow-once option, the engine returns the allow-always option. A known limit, as in the baseline: an agent can keep the right of an allow-always option after a change of the permission mode. When the agent offers neither, the engine returns a cancelled outcome. B38 and B39 stay as they are for the answer of a person.
 - B111. When a policy denies an operation, the engine returns the reject-once option of the agent. When the agent offers no reject-once option, the engine returns a cancelled outcome.
 
 ### Slice 1 clarification: Length of one line
@@ -362,7 +363,17 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B191. The changed paths count as unknown in each of these cases. A location or a diff has no path. One of the three path fields of the input holds something other than a text, such as a list. A part of the tool call has a form that the server cannot read. A part of the content has a type that the server does not know. The server could not read an update of this tool call. The tool call names more than 256 paths. A path is blank or holds a NUL character. A relative path starts with `~`, an address scheme or a drive letter. On Linux and macOS, a relative path holds a backslash. This is baseline behaviour.
 - B192. The server compares resolved paths. A relative path starts at the folder in which the agent works. The server resolves each link in the changed path and in the folder, also a directory junction of Windows. A part of the path can be missing, as for a new file. The server then resolves the nearest folder above it that exists, and adds the missing part as the agent wrote it. A path that the server cannot resolve does not count as inside. Examples are a link that leads nowhere, a ring of links, a folder with no read right and a path that goes through a file. On Windows the compare ignores the letter case and takes a slash and a backslash as equal. On each system the resolved part has the letter case of the disk. This is baseline behaviour. A path with a `..` part never counts as inside. This last rule is a rule of Raktar Code, not baseline behaviour.
 - B193. An approval request of the agent can leave out the title, the kind, the input, the content or the locations of its tool call. The server then takes them from the earlier updates of the same tool call. An input with no field counts as left out. Without a kind there too, B188 holds for a kind that this area does not name. This is baseline behaviour.
-- B194. The server also checks five more fields at the top level of the input: `relativePath`, `filename`, `fileName`, `newPath` and `oldPath`. They give no changed path. Under Accept edits, the tool call asks when one of them names a path that does not lie below the folder of B189. It also asks when one of them has a value that makes the paths unknown under B191. The value null counts as absent. A tool call with paths in these five fields only has no changed path, so it asks too. The fields of each earlier update of the same tool call count too. This is a rule of Raktar Code, not baseline behaviour.
+- B194. The server also checks five more fields at the top level of the input: `relativePath`, `filename`, `fileName`, `newPath` and `oldPath`. They give no changed path. Under Accept edits, the tool call asks when one of them names a path that does not lie below the folder of B189. It also asks when one of them has a value that makes the paths unknown under B191. The value null counts as absent. A tool call with paths in these five fields only has no changed path, so it asks too. The fields of each earlier update of the same tool call count too. Each of the eight fields counts in the same way when it stands deeper in the input. This is a rule of Raktar Code, not baseline behaviour.
+
+### Slice 1 clarification: Permission modes of a provider
+
+- B195. A configured provider can list the permission modes that it supports. The provider record of `06-provider-onboarding.md` holds this list. With no list, or with an empty one, the provider supports each mode. A thread can have a mode that is not in the list of its provider. Each turn of this thread then runs as Ask first, and the thread keeps its mode. This is baseline behaviour.
+- B196. The local agent supports Ask first, Accept edits and Unrestricted. It does not support Routine actions. This list is a rule of Raktar Code, not baseline behaviour. The baseline gives this kind of agent no list.
+
+### Slice 1 clarification: Requests outside a turn and calls to the client
+
+- B197. An approval request counts only when a turn runs and the request carries the session id of this conversation. Each other approval request gets a cancelled outcome, and no card shows. A subagent with a conversation of its own is such a case, because subagents wait. This is a rule of Raktar Code, not baseline behaviour.
+- B198. The client capabilities of B8 offer the agent no file calls and no terminal calls. So the agent reads files, writes files and runs commands on its own. This is baseline behaviour. The baseline offers terminal calls to one kind of agent, and this part waits.
 
 ## States and transitions
 
@@ -591,7 +602,9 @@ Model Context Protocol exchange:
 - A68. (B34, B156, B189, B190, B191) Use Accept edits. Change a file of the project. Check that no request shows. Name one path inside and one outside. Check the request. Name an inside path in the locations and an outside path in the diff. Check the request. Name an outside path in an earlier update of the call and an inside path in the request. Check the request. Send a change with no path, one with a blank path and one with 257 paths. Check a request for each. Name the workspace root itself. Check the request.
 - A69. (B189, B192) Use Accept edits. Put a link to a folder outside into the project. Change a file behind it. Check the request. Create a new file behind this link. Check the request. On Windows, do both with a directory junction. Check a request for each. Put a link to another folder of the project there. Change a file behind it. Check that no request shows. Create a new file in a new folder of the project. Check that no request shows. Put a link that leads nowhere into the project. Change a file behind it. Check the request. On Windows, change a file of the project and name its path in capital letters. Check that no request shows.
 - A70. (B193) Use Accept edits. Send a tool call of the kind edit with a location in the project. Then ask permission with the id of this call only. Check that no request shows. Send a tool call with a title and no kind, and ask permission with its id only. Check the request. Check that its card shows the title.
-- A71. (B190, B191, B194) Use Accept edits. Send a change with an inside path in `path` and an outside path in `newPath`. Check the request. Send a change with an inside path in `fileName` and no other path. Check the request. Send a change with an inside path in `path` and the value null in `newPath`. Check that no request shows. Send a change with a list of inside paths in `path`. Check the request.
+- A71. (B190, B191, B194) Use Accept edits. Send a change with an inside path in `path` and an outside path in `newPath`. Check the request. Send a change with an inside path in `fileName` and no other path. Check the request. Send a change with an inside path in `path` and the value null in `newPath`. Check that no request shows. Send a change with a list of inside paths in `path`. Check the request. Send a change with an inside path in `path` and an outside path in a field `path` deeper in the input. Check the request. Send a change whose only inside path stands deeper in the input. Check the request.
+- A72. (B35, B195, B196) Use the local agent. Give a thread the mode Routine actions with the Set thread permission mode command of `04-orchestration-core.md` B125. Ask permission for a command. Check the request. Ask permission for a change of a project file. Check the request. Read a file. Check that no request shows. Read the thread snapshot. Check that the thread still has the mode Routine actions. Set the mode Unrestricted and ask permission for a command in the next turn. Check that no request shows.
+- A73. (B8, B197, B198) Let an agent ask permission after the end of its turn. Check that the agent gets the outcome cancelled. Check that no card shows. Let an agent ask permission in a turn with the session id of another conversation. Check that the agent gets the outcome cancelled. Check that no card shows. Read the initialize call of the server. Check that it offers no file calls and no terminal calls.
 
 ## Open questions
 

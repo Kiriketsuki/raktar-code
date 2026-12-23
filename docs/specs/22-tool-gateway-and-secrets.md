@@ -35,7 +35,7 @@ Waiting after Slice 2, with the owner of each part:
 - The answer to a request by a tool: a later part of `04-orchestration-core.md` and `12-requests-and-approvals.md`.
 - Proposed plans in thread reads: `05-provider-engine.md` and `11-conversation-timeline.md`.
 - Model options, provider refresh, favorite and hidden models, legacy models and full model catalog listing: a later part of this area and `06-provider-onboarding.md`.
-- The permission modes that a provider does not offer: `05-provider-engine.md` and a later part of this area.
+- The list of the supported permission modes in a provider entry: a later part of this area. The refusal of a mode without support waits too.
 - A new ready check of a provider with an error before the reply of `show_models`: `06-provider-onboarding.md` and a later part of this area.
 
 Other areas own these parts:
@@ -159,7 +159,7 @@ It adds these local terms:
 - B56. With `search`, a term matches a model when the model id or label holds the term. The match ignores letter case and uses Unicode NFD form for both texts. A term that names the provider id, driver or display name selects every model of that provider when no model matches the term. Every term must match. One provider entry lists up to 8 matches.
 - B57. `not_shown` is present when a provider entry leaves out models. Its value is the count of models left out. A provider entry with no match has an empty `models` list and no `not_shown`.
 - B58. `show_models` names the configured provider and the model of the thread of the tool caller. `begin_thread` uses both when the call names neither.
-- B59. Every permission mode of area 04 applies to every configured provider in this slice, so a provider entry names no modes.
+- B59. A provider entry names no permission modes in this slice. `05-provider-engine.md` B195 and B196 say which modes a provider supports and how a thread with another mode runs.
 - B60. A provider entry has `constraints`. Each entry is one reason in safe text why the provider cannot start a thread now. The reasons come from the provider record of `06-provider-onboarding.md`. The provider is disabled, its executable is not found, the record has the status error, or the provider needs a sign-in. A disabled provider has only the first reason. The list is empty when no reason applies.
 - B61. `show_models` returns the permission limit of the tool caller as `permission_mode` and `work_style`.
 

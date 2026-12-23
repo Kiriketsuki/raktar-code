@@ -4,16 +4,18 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, Global,
-    InteractiveElement, IntoElement, ParentElement, Pixels, PlatformDisplay, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window,
-    WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, point, px, rgb, size,
+    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Pixels, PlatformDisplay, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds,
+    WindowDecorations, WindowHandle, WindowOptions, div, point, px, rgb, size,
 };
 
+pub use crate::app_lifecycle::AppRuntime;
 pub use crate::app_lifecycle::install_quit_observer;
 use crate::app_lifecycle::{
-    flush_state_on_close, poll_placement, poll_state_writer, save_placement_on_close,
-    window_bounds_of,
+    bounds_changed, current_placement, drain_shell_events, fatal_shown, flush_state_on_close,
+    has_shell, poll_placement, poll_state_writer, retry_shell, runtime_now,
+    save_placement_on_close, saved_sidebar_open, snapshot_error, window_bounds_of,
 };
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{
@@ -23,7 +25,6 @@ use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
 use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
-use crate::local_state::LocalState;
 use crate::main_route::render_route_content;
 use crate::notice_view::StandingNoticeView;
 use crate::open_parts_state::OpenPartsState;
@@ -33,8 +34,7 @@ use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle};
 use crate::sidebar_controller::bind_sidebar_shortcut;
 use crate::sidebar_frame::SidebarFrame;
-use crate::state_writer::StateWriteRunner;
-use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
+use crate::storage::{FileStateStore, app_data_dir};
 use crate::system_clock::SystemClockFormat;
 use crate::texts;
 use crate::theme::{
@@ -47,40 +47,6 @@ use crate::window_placement::{
     Placement, PlacementTracker, Rect, default_placement, restore_placement,
 };
 use crate::window_title::window_title;
-
-/// App state that outlives the main window. The runtime stops the server on quit.
-pub struct AppRuntime {
-    pub(crate) shell: Option<ShellHandle>,
-    placement: PlacementTracker,
-    store: Option<FileStateStore>,
-    started: Instant,
-    pub(crate) fatal_shown: bool,
-    pub(crate) state_writer: StateWriteRunner,
-}
-
-impl Global for AppRuntime {}
-
-impl AppRuntime {
-    pub fn new(
-        shell: Option<ShellHandle>,
-        placement: PlacementTracker,
-        store: Option<FileStateStore>,
-        started: Instant,
-    ) -> Self {
-        let state_writer = match store.as_ref() {
-            Some(store) => StateWriteRunner::new(store.load_state(), store.clone()),
-            None => StateWriteRunner::memory_only(LocalState::default()),
-        };
-        Self {
-            shell,
-            placement,
-            store,
-            started,
-            fatal_shown: false,
-            state_writer,
-        }
-    }
-}
 
 /// Start the local server, then create the hidden main window. Spec 08 B1 to B5.
 pub fn start_app(cx: &mut App) {
@@ -102,9 +68,7 @@ pub fn start_app(cx: &mut App) {
 
 /// Reopen the main window on app activation when no window is open. Spec 08 B12 and E2.
 pub fn reopen_main_window(cx: &mut App) {
-    let fatal = cx
-        .try_global::<AppRuntime>()
-        .is_some_and(|runtime| runtime.fatal_shown);
+    let fatal = fatal_shown(cx);
     if !fatal && cx.windows().is_empty() {
         open_main_window(cx);
     }
@@ -165,10 +129,7 @@ pub fn open_main_window(cx: &mut App) {
         open_error_window(cx, ErrorOrigin::Startup, message);
         return;
     }
-    let placement = match cx.try_global::<AppRuntime>() {
-        Some(runtime) => runtime.placement.placement(),
-        None => default_placement(primary_display(cx)),
-    };
+    let placement = current_placement(cx).unwrap_or_else(|| default_placement(primary_display(cx)));
     let title = window_title(None, None);
     let options = main_window_options(placement, title);
     let opened = cx.open_window(options, |window, cx| {
@@ -210,10 +171,7 @@ fn main_window_options(placement: Placement, title: String) -> WindowOptions {
 fn reveal_main_window(cx: &mut App, opened: Task<gpui::Result<WindowHandle<MainWindow>>>) {
     cx.spawn(async move |cx| match opened.await {
         Ok(handle) => {
-            let fatal = cx.update(|cx| {
-                cx.try_global::<AppRuntime>()
-                    .is_some_and(|runtime| runtime.fatal_shown)
-            });
+            let fatal = cx.update(|cx| fatal_shown(cx));
             if !fatal
                 && handle
                     .update(&mut *cx, |_view, window, _cx| window.activate_window())
@@ -258,9 +216,7 @@ pub struct MainWindow {
 
 impl MainWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let should_poll = cx
-            .try_global::<AppRuntime>()
-            .is_some_and(|runtime| runtime.shell.is_some());
+        let should_poll = has_shell(&**cx);
         let poll_task = if should_poll {
             cx.spawn(async move |this, cx| {
                 loop {
@@ -279,9 +235,7 @@ impl MainWindow {
         } else {
             Task::ready(())
         };
-        let saved_open = cx
-            .try_global::<AppRuntime>()
-            .is_none_or(|runtime| runtime.state_writer.state().sidebar.is_sidebar_open());
+        let saved_open = saved_sidebar_open(&**cx);
         Self {
             state: MainViewState::new(),
             view: RouteView::new(),
@@ -327,17 +281,7 @@ impl MainWindow {
             flush_state_on_close(cx);
             true
         });
-        let snapshot_error = match cx.try_global::<AppRuntime>() {
-            Some(runtime) => match runtime.shell.as_ref() {
-                Some(shell) => shell
-                    .request_snapshot()
-                    .err()
-                    .map(|error| error.message().to_string()),
-                None => None,
-            },
-            None => None,
-        };
-        if let Some(message) = snapshot_error {
+        if let Some(message) = snapshot_error(&**cx) {
             open_error_window(cx, ErrorOrigin::Running, message);
         }
         self.applied_title = None;
@@ -373,13 +317,7 @@ impl MainWindow {
     }
 
     pub fn poll_at(&mut self, now: Duration, cx: &mut Context<Self>) {
-        let events = match cx.try_global::<AppRuntime>() {
-            Some(runtime) => runtime
-                .shell
-                .as_ref()
-                .map_or_else(Vec::new, ShellHandle::drain_events),
-            None => Vec::new(),
-        };
+        let events = drain_shell_events(&**cx);
         let mut changed = false;
         for event in events {
             changed |= self.apply_shell_event(event, now, cx);
@@ -446,23 +384,14 @@ impl MainWindow {
 
     fn on_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resize_sidebar_frame(viewport_width(window), window, cx);
-        if !cx.has_global::<AppRuntime>() {
-            return;
-        }
         let (bounds, maximized) = window_bounds_of(window);
         let now = runtime_now(&*cx);
-        cx.global_mut::<AppRuntime>()
-            .placement
-            .bounds_changed(bounds, maximized, now);
+        bounds_changed(&mut **cx, bounds, maximized, now);
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
-        let result = match cx.try_global::<AppRuntime>().and_then(|r| r.shell.as_ref()) {
-            Some(shell) => shell.request_retry(),
-            None => return,
-        };
-        if let Err(error) = result {
-            open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
+        if let Some(message) = retry_shell(&**cx) {
+            open_error_window(cx, ErrorOrigin::Running, message);
         }
     }
 
@@ -485,11 +414,7 @@ impl Render for MainWindow {
             cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.retry(cx));
         let home_click = cx
             .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
-        let thread_ready = self.app_shown
-            && matches!(
-                self.view.result(),
-                RouteResult::Ready(RouteContent::Thread { .. })
-            );
+        let thread_ready = self.thread_ready();
         let main_area = if self.app_shown {
             render_route_content(
                 &theme,
@@ -523,6 +448,16 @@ impl Render for MainWindow {
             self.render_frame_content(&theme, main_area, cx)
         };
         root.child(content_row)
+    }
+}
+
+impl MainWindow {
+    fn thread_ready(&self) -> bool {
+        self.app_shown
+            && matches!(
+                self.view.result(),
+                RouteResult::Ready(RouteContent::Thread { .. })
+            )
     }
 }
 
@@ -678,14 +613,6 @@ pub(crate) fn heading_text(theme: &Theme, text: impl Into<SharedString>) -> Div 
 }
 
 pub use crate::error_window::open_error_window;
-
-pub(crate) fn duration_ms(now: Duration) -> i64 {
-    i64::try_from(now.as_millis()).unwrap_or(i64::MAX)
-}
-
-pub(crate) fn runtime_now(cx: &impl gpui::AppContext) -> Duration {
-    cx.read_global(|runtime: &AppRuntime, _| runtime.started.elapsed())
-}
 
 pub(crate) fn current_theme(cx: &App) -> Theme {
     cx.try_global::<Theme>()

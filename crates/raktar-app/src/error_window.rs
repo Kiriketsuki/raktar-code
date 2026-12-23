@@ -6,8 +6,9 @@ use gpui::{
     WindowOptions, div, px, rgb, size,
 };
 
+use crate::app_lifecycle::claim_fatal_error;
 use crate::error_notice::ErrorOrigin;
-use crate::main_window::{AppRuntime, body_text, current_theme, heading_text};
+use crate::main_window::{body_text, current_theme, heading_text};
 use crate::texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, ERROR_DIALOG_HEIGHT, ERROR_DIALOG_PADDING,
@@ -78,12 +79,8 @@ impl Render for ErrorDialog {
 
 /// Open the small app error dialog, then quit when the person closes it. Spec 08 B5, E3.
 pub fn open_error_window(cx: &mut App, origin: ErrorOrigin, message: String) {
-    if cx.has_global::<AppRuntime>() {
-        let runtime = cx.global_mut::<AppRuntime>();
-        if runtime.fatal_shown {
-            return;
-        }
-        runtime.fatal_shown = true;
+    if !claim_fatal_error(cx) {
+        return;
     }
     let bounds = Bounds::centered(
         None,

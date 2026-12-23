@@ -122,8 +122,8 @@ fn thread_data(revision: u64, runs: Vec<Value>, items: Vec<Value>) -> ThreadData
 }
 
 fn open_thread(visual: &mut VisualTestContext, window: AnyWindowHandle, data: ThreadData) {
-    with_main(visual, window, |view, _window, cx| {
-        view.open_route(thread_route(), cx);
+    with_main(visual, window, |view, window, cx| {
+        view.open_route(thread_route(), window, cx);
         view.apply_catalog_data(catalog(), cx);
         view.apply_thread_data(Some(data), cx);
     });

@@ -1,8 +1,130 @@
-//! App quit, close and background poll duties of the desktop shell.
+//! App runtime, quit, close and background poll duties of the desktop shell.
 
-use gpui::{App, Bounds, Pixels, Window, WindowBounds};
+use std::time::{Duration, Instant};
 
-use crate::main_window::{AppRuntime, duration_ms};
+use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
+
+use crate::local_state::LocalState;
+use crate::shell_runner::{ShellEvent, ShellHandle};
+use crate::state_writer::StateWriteRunner;
+use crate::storage::FileStateStore;
+use crate::window_placement::{Placement, PlacementTracker, Rect};
+
+/// App state that outlives the main window. The runtime stops the server on quit.
+pub struct AppRuntime {
+    shell: Option<ShellHandle>,
+    placement: PlacementTracker,
+    store: Option<FileStateStore>,
+    started: Instant,
+    fatal_shown: bool,
+    state_writer: StateWriteRunner,
+}
+
+impl Global for AppRuntime {}
+
+impl AppRuntime {
+    pub fn new(
+        shell: Option<ShellHandle>,
+        placement: PlacementTracker,
+        store: Option<FileStateStore>,
+        started: Instant,
+    ) -> Self {
+        let state_writer = match store.as_ref() {
+            Some(store) => StateWriteRunner::new(store.load_state(), store.clone()),
+            None => StateWriteRunner::memory_only(LocalState::default()),
+        };
+        Self {
+            shell,
+            placement,
+            store,
+            started,
+            fatal_shown: false,
+            state_writer,
+        }
+    }
+}
+
+pub(crate) fn fatal_shown(cx: &App) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_some_and(|runtime| runtime.fatal_shown)
+}
+
+pub(crate) fn claim_fatal_error(cx: &mut App) -> bool {
+    if !cx.has_global::<AppRuntime>() {
+        return true;
+    }
+    let runtime = cx.global_mut::<AppRuntime>();
+    if runtime.fatal_shown {
+        return false;
+    }
+    runtime.fatal_shown = true;
+    true
+}
+
+pub(crate) fn current_placement(cx: &App) -> Option<Placement> {
+    cx.try_global::<AppRuntime>()
+        .map(|runtime| runtime.placement.placement())
+}
+
+pub(crate) fn has_shell(cx: &App) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_some_and(|runtime| runtime.shell.is_some())
+}
+
+pub(crate) fn saved_sidebar_open(cx: &App) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_none_or(|runtime| runtime.state_writer.state().sidebar.is_sidebar_open())
+}
+
+pub(crate) fn snapshot_error(cx: &App) -> Option<String> {
+    let runtime = cx.try_global::<AppRuntime>()?;
+    let shell = runtime.shell.as_ref()?;
+    shell
+        .request_snapshot()
+        .err()
+        .map(|error| error.message().to_string())
+}
+
+pub(crate) fn drain_shell_events(cx: &App) -> Vec<ShellEvent> {
+    cx.try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+        .map_or_else(Vec::new, ShellHandle::drain_events)
+}
+
+pub(crate) fn retry_shell(cx: &App) -> Option<String> {
+    let shell = cx.try_global::<AppRuntime>()?.shell.as_ref()?;
+    shell
+        .request_retry()
+        .err()
+        .map(|error| error.message().to_string())
+}
+
+pub(crate) fn set_shell_thread(cx: &App, route: Option<String>) -> Option<String> {
+    let shell = cx.try_global::<AppRuntime>()?.shell.as_ref()?;
+    shell
+        .set_thread(route)
+        .err()
+        .map(|error| error.message().to_string())
+}
+
+pub(crate) fn bounds_changed(cx: &mut App, bounds: Rect, maximized: bool, now: Duration) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    cx.global_mut::<AppRuntime>()
+        .placement
+        .bounds_changed(bounds, maximized, now);
+}
+
+pub(crate) fn set_sidebar_open(cx: &mut App, open: bool) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .set_sidebar_open(open, now_ms);
+}
 
 /// Register the quit flush and server stop at the synchronous part of App::on_app_quit.
 pub fn install_quit_observer(cx: &mut App) {
@@ -38,7 +160,7 @@ fn shutdown_app(cx: &mut App) {
     runtime.state_writer.shutdown(now_ms);
 }
 
-pub(crate) fn poll_placement(now: std::time::Duration, cx: &mut App) {
+pub(crate) fn poll_placement(now: Duration, cx: &mut App) {
     if !cx.has_global::<AppRuntime>() {
         return;
     }
@@ -55,7 +177,7 @@ pub(crate) fn poll_placement(now: std::time::Duration, cx: &mut App) {
     }
 }
 
-pub(crate) fn poll_state_writer(now: std::time::Duration, cx: &mut App) {
+pub(crate) fn poll_state_writer(now: Duration, cx: &mut App) {
     if !cx.has_global::<AppRuntime>() {
         return;
     }
@@ -89,7 +211,15 @@ pub(crate) fn flush_state_on_close(cx: &mut App) {
     runtime.state_writer.flush_now(now_ms);
 }
 
-pub(crate) fn window_bounds_of(window: &Window) -> (crate::window_placement::Rect, bool) {
+pub(crate) fn duration_ms(now: Duration) -> i64 {
+    i64::try_from(now.as_millis()).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn runtime_now(cx: &impl AppContext) -> Duration {
+    cx.read_global(|runtime: &AppRuntime, _| runtime.started.elapsed())
+}
+
+pub(crate) fn window_bounds_of(window: &Window) -> (Rect, bool) {
     match window.window_bounds() {
         WindowBounds::Windowed(bounds) => (window_rect(bounds), false),
         WindowBounds::Maximized(bounds) => (window_rect(bounds), true),
@@ -98,8 +228,8 @@ pub(crate) fn window_bounds_of(window: &Window) -> (crate::window_placement::Rec
     }
 }
 
-fn window_rect(bounds: Bounds<Pixels>) -> crate::window_placement::Rect {
-    crate::window_placement::Rect {
+fn window_rect(bounds: Bounds<Pixels>) -> Rect {
+    Rect {
         x: bounds.origin.x.as_f32().round() as i32,
         y: bounds.origin.y.as_f32().round() as i32,
         width: bounds.size.width.as_f32().round() as i32,

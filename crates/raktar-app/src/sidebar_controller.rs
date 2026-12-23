@@ -5,7 +5,8 @@ use gpui::{
     KeyDownEvent, MouseDownEvent, ParentElement, Styled, Window, div, px,
 };
 
-use crate::main_window::{AppRuntime, MainWindow, duration_ms, main_content_area, runtime_now};
+use crate::app_lifecycle::set_sidebar_open;
+use crate::main_window::{MainWindow, main_content_area};
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::shortcuts::{Platform, chord_keybinding_text, effective_sidebar_toggle_chord};
 use crate::sidebar_frame::{ControlPlace, SidebarFrame, SidebarMode};
@@ -256,11 +257,5 @@ impl MainWindow {
 }
 
 fn persist_sidebar_open(open: bool, cx: &mut Context<MainWindow>) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let now_ms = duration_ms(runtime_now(&*cx));
-    cx.global_mut::<AppRuntime>()
-        .state_writer
-        .set_sidebar_open(open, now_ms);
+    set_sidebar_open(&mut **cx, open);
 }

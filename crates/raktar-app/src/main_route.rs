@@ -7,8 +7,9 @@ use gpui::{
     IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
+use crate::app_lifecycle::{retry_shell, set_shell_thread};
 use crate::error_notice::ErrorOrigin;
-use crate::main_window::{AppRuntime, MainWindow, body_text, heading_text, open_error_window};
+use crate::main_window::{MainWindow, body_text, heading_text, open_error_window};
 use crate::notice_view::StandingNoticeView;
 use crate::route_view::{
     CatalogData, Route, RouteContent, RouteHistory, RouteResult, RouteView, ThreadData,
@@ -121,15 +122,8 @@ impl MainWindow {
     fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
         let after = self.current_thread_id();
         if before != after {
-            let result = match cx.try_global::<AppRuntime>() {
-                Some(runtime) => match runtime.shell.as_ref() {
-                    Some(shell) => shell.set_thread(after.clone()),
-                    None => Ok(()),
-                },
-                None => Ok(()),
-            };
-            if let Err(error) = result {
-                open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
+            if let Some(message) = set_shell_thread(&**cx, after.clone()) {
+                open_error_window(cx, ErrorOrigin::Running, message);
             }
             let route = after;
             self.timeline
@@ -142,15 +136,8 @@ impl MainWindow {
 }
 
 fn retry_click(_event: &ClickEvent, _window: &mut Window, cx: &mut App) {
-    let result = match cx.try_global::<AppRuntime>() {
-        Some(runtime) => match runtime.shell.as_ref() {
-            Some(shell) => shell.request_retry(),
-            None => return,
-        },
-        None => return,
-    };
-    if let Err(error) = result {
-        open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
+    if let Some(message) = retry_shell(cx) {
+        open_error_window(cx, ErrorOrigin::Running, message);
     }
 }
 

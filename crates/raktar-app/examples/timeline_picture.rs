@@ -155,7 +155,7 @@ fn start_picture(cx: &mut App, data: PictureData, palette: AppearanceMode) {
                 };
                 handle
                     .update(cx, |view, window, cx| {
-                        view.open_route(data.route.clone(), cx);
+                        view.open_route(data.route.clone(), window, cx);
                         view.apply_catalog_data(data.catalog.clone(), cx);
                         view.apply_thread_data(Some(data.thread.clone()), cx);
                         window.activate_window();

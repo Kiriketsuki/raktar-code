@@ -62,6 +62,23 @@ fn wait_agent_answer(client: &mut common::ws::WebSocketClient) -> String {
             "timed out waiting for the agent answer"
         );
         let frame = expect_frame(client);
+        if frame.kind == EnvelopeKind::Snapshot && frame.name == THREAD_STREAM {
+            let projection = &frame.payload["projection"];
+            if let Some(run_id) = projection["runs"]
+                .as_array()
+                .and_then(|runs| runs.first())
+                .and_then(|run| run["run_id"].as_str())
+            {
+                first_run_id = Some(run_id.to_string());
+            }
+            if projection_has_done(projection) {
+                saw_done = true;
+            }
+            if projection_completed(projection) {
+                run_completed = true;
+            }
+            continue;
+        }
         let Some(event) = thread_update_event(&frame) else {
             continue;
         };
@@ -70,11 +87,7 @@ fn wait_agent_answer(client: &mut common::ws::WebSocketClient) -> String {
         }
         if event["type"] == "activity_item.changed" {
             let item = &event["payload"]["item"];
-            if item["body"]["maker"] == "agent"
-                && item["body"]["text"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("Done."))
-            {
+            if item_has_done(item) {
                 saw_done = true;
             }
         }
@@ -83,6 +96,64 @@ fn wait_agent_answer(client: &mut common::ws::WebSocketClient) -> String {
         }
     }
     first_run_id.expect("first run id")
+}
+
+fn item_has_done(item: &Value) -> bool {
+    item["body"]["maker"] == "agent"
+        && item["body"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Done."))
+}
+
+fn projection_has_done(projection: &Value) -> bool {
+    projection["items"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(item_has_done))
+}
+
+fn projection_completed(projection: &Value) -> bool {
+    projection["thread"]["status"] == "completed"
+        || projection["runs"]
+            .as_array()
+            .is_some_and(|runs| runs.iter().any(|run| run["status"] == "completed"))
+}
+
+fn wait_error_item(client: &mut common::ws::WebSocketClient, folder: &str) {
+    let deadline = Instant::now() + FRAME_TIMEOUT;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the folder error item"
+        );
+        let frame = expect_frame(client);
+        if frame.kind == EnvelopeKind::Snapshot && frame.name == THREAD_STREAM {
+            if projection_has_folder_error(&frame.payload["projection"], folder) {
+                return;
+            }
+            continue;
+        }
+        let Some(event) = thread_update_event(&frame) else {
+            continue;
+        };
+        if event["type"] == "activity_item.changed"
+            && item_has_folder_error(&event["payload"]["item"], folder)
+        {
+            return;
+        }
+    }
+}
+
+fn projection_has_folder_error(projection: &Value, folder: &str) -> bool {
+    projection["items"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item_has_folder_error(item, folder)))
+}
+
+fn item_has_folder_error(item: &Value, folder: &str) -> bool {
+    item["item_type"] == "error"
+        && item["body"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(folder))
 }
 
 fn wait_second_run_created(client: &mut common::ws::WebSocketClient, first_run_id: &str) -> String {
@@ -190,13 +261,12 @@ fn loopback_project_thread_message_answer_and_second_run_stop() {
         project_payload("project-1", "Loopback", &workspace),
     );
     assert_eq!(project["project"]["project_id"], "project-1");
-    let thread = command_payload(
-        port,
-        &session,
-        "cmd-thread",
-        CREATE_THREAD,
-        thread_payload("project-1", "thread-1", "Loopback thread"),
-    );
+    let mut first_payload = thread_payload("project-1", "thread-1", "Loopback thread");
+    first_payload["first_message"] = json!({
+        "text": "Hello agent",
+        "message_id": "message-1",
+    });
+    let thread = command_payload(port, &session, "cmd-thread", CREATE_THREAD, first_payload);
     assert_eq!(thread["thread_id"], "thread-1");
 
     let mut client = open_socket(port, &session);
@@ -206,21 +276,6 @@ fn loopback_project_thread_message_answer_and_second_run_stop() {
         THREAD_STREAM,
         json!({"thread_id": "thread-1", "stream_text": false}),
     );
-    let snapshot = expect_frame(&mut client);
-    assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
-    assert_eq!(
-        snapshot.payload["projection"]["thread"]["thread_id"],
-        "thread-1"
-    );
-
-    let sent = command_payload(
-        port,
-        &session,
-        "cmd-send-1",
-        SEND_MESSAGE,
-        send_payload("thread-1", "message-1", "Hello agent", "automatic"),
-    );
-    assert!(sent["cursor"].as_i64().is_some());
     let first_run_id = wait_agent_answer(&mut client);
     wait_log_line(&request_log_text, "session/prompt");
 
@@ -298,6 +353,62 @@ fn loopback_project_thread_message_answer_and_second_run_stop() {
     assert!(stopped["cursor"].as_i64().is_some());
     wait_log_line(&request_log_text, "session/cancel");
     wait_run_ended(&mut client, &second_run_id);
+    let output = process.finish();
+    for line in output.stderr.iter().chain(output.stdout.iter()) {
+        assert!(
+            !line.contains("internal-error"),
+            "server logged an internal error: {line}"
+        );
+    }
+}
+
+#[test]
+fn loopback_first_message_missing_folder_shows_error_with_folder_name() {
+    let home = common::TempHome::new("engine-first-missing-folder");
+    let workspace = workspace_folder(&home);
+    let (process, port, startup_token) = spawn_process(&home);
+    let session = process_session(port, &startup_token);
+    let binary = fake_agent_path().to_string_lossy().into_owned();
+    let mut env_client = open_socket(port, &session);
+    subscribe(&mut env_client, "env-sub", "environment", json!({}));
+    let env_snapshot = expect_frame(&mut env_client);
+    assert_eq!(env_snapshot.kind, EnvelopeKind::Snapshot);
+    let configured = command_response(
+        port,
+        &session,
+        "cmd-agent",
+        LOCAL_AGENT_SETTINGS_UPDATE,
+        agent_payload(
+            &binary,
+            &["--turn-script", "full", "--models", "default=Default"],
+        ),
+    );
+    assert_eq!(configured.status, 200);
+    wait_provider_ready(&mut env_client);
+    let project = command_payload(
+        port,
+        &session,
+        "cmd-project",
+        PROJECT_CREATE,
+        project_payload("project-1", "Missing folder", &workspace),
+    );
+    assert_eq!(project["project"]["project_id"], "project-1");
+    std::fs::remove_dir_all(&workspace).expect("remove workspace folder");
+    let mut payload = thread_payload("project-1", "thread-1", "Missing folder thread");
+    payload["first_message"] = json!({
+        "text": "Hello missing folder",
+        "message_id": "message-1",
+    });
+    let thread = command_payload(port, &session, "cmd-thread", CREATE_THREAD, payload);
+    assert_eq!(thread["thread_id"], "thread-1");
+    let mut client = open_socket(port, &session);
+    subscribe(
+        &mut client,
+        "thread-sub",
+        THREAD_STREAM,
+        json!({"thread_id": "thread-1", "stream_text": false}),
+    );
+    wait_error_item(&mut client, &workspace);
     let output = process.finish();
     for line in output.stderr.iter().chain(output.stdout.iter()) {
         assert!(

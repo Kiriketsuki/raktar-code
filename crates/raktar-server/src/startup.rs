@@ -171,9 +171,7 @@ async fn run_startup_steps(
     http_state: &HttpState,
     http_server: &mut HttpServer,
 ) -> Result<(), ExitCode> {
-    if let Err(code) =
-        prepare_startup(config, identity, start_folder, command_system, http_state).await
-    {
+    if let Err(code) = prepare_startup(identity, start_folder, command_system, http_state).await {
         stop_failed_start(command_system, http_server, &config.home_path, identity).await;
         return Err(code);
     }
@@ -224,15 +222,12 @@ async fn bind_and_spawn_http(
 }
 
 async fn prepare_startup(
-    config: &ServerConfig,
     identity: &str,
     start_folder: &Path,
     command_system: &mut CommandSystem,
     http_state: &HttpState,
 ) -> Result<(), ExitCode> {
-    if !config.command_line {
-        record_paths(config, identity, start_folder, command_system.handle()).await?;
-    }
+    record_report(identity, start_folder, command_system.handle()).await?;
     http_state.mark_ready(command_system.handle());
     let fresh_home = !has_stored_provider_rows(command_system).await;
     let ready_handle =
@@ -240,21 +235,15 @@ async fn prepare_startup(
     if fresh_home {
         wait_for_first_check(&ready_handle).await;
     }
-    if config.command_line {
-        record_paths(config, identity, start_folder, command_system.handle()).await?;
-    }
     Ok(())
 }
 
-async fn record_paths(
-    config: &ServerConfig,
+async fn record_report(
     identity: &str,
     start_folder: &Path,
     handle: crate::command_task::CommandHandle,
 ) -> Result<(), ExitCode> {
-    match crate::startup_paths::record_startup_paths(&handle, start_folder, config.command_line)
-        .await
-    {
+    match crate::startup_paths::record_startup_paths(&handle, start_folder, false).await {
         Ok(_) => Ok(()),
         Err(error) => Err(fail_startup(identity, error.tag(), error.message())),
     }

@@ -4,7 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::{
-    TempHome, derive_token, free_loopback_port, spawn_ready_reports_in_folder, unique_secret,
+    TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, spawn_ready_reports_in_folder,
+    spawn_server_in_folder, unique_secret,
 };
 use raktar_core::{
     LOCAL_PROVIDER_ID, ProviderCheckResult, RecordProviderCheck, STARTUP_REPORT_CHANGED_EVENT,
@@ -142,6 +143,18 @@ fn assert_new_report(report: &StartupReportRecord, start: &Path) {
     assert_eq!(report.startup_thread_created, Some(true));
 }
 
+fn assert_no_startup_paths(report: &StartupReportRecord, start: &Path) {
+    assert_eq!(
+        fs::canonicalize(&report.start_folder).expect("resolve report start"),
+        fs::canonicalize(start).expect("resolve start folder")
+    );
+    assert_eq!(report.start_folder_name, expected_name());
+    assert_eq!(report.startup_project, None);
+    assert_eq!(report.startup_project_created, None);
+    assert_eq!(report.startup_thread, None);
+    assert_eq!(report.startup_thread_created, None);
+}
+
 async fn assert_command_reads(handle: &CommandHandle, report: &StartupReportRecord) {
     assert_eq!(
         handle.read_startup_report().await.expect("read report"),
@@ -268,21 +281,42 @@ fn a12_b28_desktop_start_records_report_with_no_startup_project_or_thread() {
         spawn_ready_reports_in_folder(&home.path, Some(&start), "127.0.0.1", port, &secret, &token);
     let _ = process.finish();
     let report = stored_report(&home);
-    assert_eq!(
-        fs::canonicalize(&report.start_folder).expect("resolve report start"),
-        fs::canonicalize(&start).expect("resolve start folder")
-    );
-    assert_eq!(report.start_folder_name, expected_name());
-    assert_eq!(report.startup_project, None);
-    assert_eq!(report.startup_project_created, None);
-    assert_eq!(report.startup_thread, None);
-    assert_eq!(report.startup_thread_created, None);
+    assert_no_startup_paths(&report, &start);
     assert_eq!(stored_catalog_row_count(&home), 0);
 }
 
+#[test]
+fn a12_b28_closed_stdin_start_writes_report_with_no_startup_paths() {
+    let home = TempHome::new("startup-closed-stdin");
+    let start = home.path.join("start");
+    fs::create_dir_all(&start).expect("create start folder");
+    let key = default_state_home_env_key();
+    let base = home.path.to_str().expect("home text");
+    let process = spawn_server_in_folder(None, &[(key, base)], Some(&start));
+    let ready_log = process.wait_for_stderr_line("server_ready", WAIT_TIMEOUT);
+    assert!(ready_log.contains("server_ready"));
+    let _ = process.finish();
+    let state_home = home.path.join(state_home::DEFAULT_STATE_HOME_FOLDER);
+    let report = stored_report_at(&state_home);
+    assert_no_startup_paths(&report, &start);
+    assert_eq!(stored_catalog_row_count_at(&state_home), 0);
+}
+
+fn default_state_home_env_key() -> &'static str {
+    if cfg!(windows) {
+        "LOCALAPPDATA"
+    } else {
+        "XDG_DATA_HOME"
+    }
+}
+
 fn stored_report(home: &TempHome) -> StartupReportRecord {
+    stored_report_at(&home.path)
+}
+
+fn stored_report_at(state_home: &Path) -> StartupReportRecord {
     let connection =
-        rusqlite::Connection::open(state_home::database_path(&home.path)).expect("open db");
+        rusqlite::Connection::open(state_home::database_path(state_home)).expect("open db");
     let text: String = connection
         .query_row(
             "SELECT record_text FROM read_models WHERE kind = ?1 AND \"key\" = ?2",
@@ -294,8 +328,12 @@ fn stored_report(home: &TempHome) -> StartupReportRecord {
 }
 
 fn stored_catalog_row_count(home: &TempHome) -> i64 {
+    stored_catalog_row_count_at(&home.path)
+}
+
+fn stored_catalog_row_count_at(state_home: &Path) -> i64 {
     let connection =
-        rusqlite::Connection::open(state_home::database_path(&home.path)).expect("open db");
+        rusqlite::Connection::open(state_home::database_path(state_home)).expect("open db");
     connection
         .query_row(
             "SELECT COUNT(*) FROM read_models WHERE kind IN (?1, ?2)",

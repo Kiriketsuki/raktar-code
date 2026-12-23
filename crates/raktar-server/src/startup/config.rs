@@ -17,7 +17,6 @@ pub(super) struct ServerConfig {
     pub(super) bind_host: IpAddr,
     pub(super) port: u16,
     pub(super) emit_readiness: bool,
-    pub(super) command_line: bool,
 }
 
 impl ServerConfig {
@@ -35,7 +34,6 @@ impl ServerConfig {
                     bind_host,
                     port,
                     emit_readiness: true,
-                    command_line: false,
                 },
                 RuntimeState::new(startup_secret),
             ),
@@ -45,7 +43,6 @@ impl ServerConfig {
                     bind_host: DEFAULT_BIND_HOST,
                     port: DEFAULT_PORT,
                     emit_readiness: false,
-                    command_line: true,
                 },
                 RuntimeState::without_startup_secret(),
             ),

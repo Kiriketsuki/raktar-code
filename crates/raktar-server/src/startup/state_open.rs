@@ -8,6 +8,7 @@ use raktar_store::{ErrorKind as StoreErrorKind, Store, StoreError};
 use crate::command_task::CommandSystem;
 use crate::error::{EXIT_INCOMPATIBLE_DATABASE, EXIT_STARTUP_FAILURE};
 use crate::logging::{self, COMPONENT};
+use crate::provider_worker::ProviderWorkerConfig;
 use crate::state_home;
 
 use super::failures::fail_startup;
@@ -43,7 +44,11 @@ async fn start_server_tasks(
     identity: &str,
     store: Store,
 ) -> Result<CommandSystem, ExitCode> {
-    let mut command_system = match CommandSystem::start(store, identity.to_string()) {
+    let mut command_system = match CommandSystem::start_with_provider(
+        store,
+        identity.to_string(),
+        ProviderWorkerConfig::default(),
+    ) {
         Ok(system) => system,
         Err(error) => {
             cleanup_owner_record(home_path, identity);

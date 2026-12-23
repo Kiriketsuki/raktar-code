@@ -45,6 +45,7 @@ Waiting after Slice 1. A later part of this area owns these sidebar parts.
 - Notices, update pills and warning badges: `08-desktop-shell-and-frame.md`, `13-thread-operations-and-status.md` and `15-settings-and-preferences.md`.
 - Sidebar show, hide, overlay and saved visibility: `08-desktop-shell-and-frame.md` and `14-interface-state-and-sync.md`.
 - Saved sidebar state: `14-interface-state-and-sync.md`.
+- The choice of several thread rows at one time and the actions on them: a later part of this area.
 
 Outside this area:
 
@@ -93,7 +94,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B15. Every active thread row shows the area 14 connection state instead of work status while the connection is not ready. An idle row shows none.
 - B16. The sidebar header has a new thread action. Its label names its purpose and its tooltip gives the area 08 new thread shortcut.
 - B17. Selecting it opens the project draft through area 10. It reuses an empty project draft. Such a draft keeps its permission mode. `10-thread-creation-and-composer.md` B88 says which model it shows then. Otherwise it creates one. It opens the draft route. In Slice 2 the draft gets its project from B52 to B54. A draft with text stays, and B66 gives its row.
-- B18. The new thread action is disabled when no project exists. In Slice 2 a project of any switched-on environment counts, including a held project of an away environment.
+- B18. The new thread action is disabled when no project exists. In Slice 2 a project of any switched-on environment counts, including a held project of an away environment. It stays enabled in a session without the scope `state-operate`. The draft then opens, and `10-thread-creation-and-composer.md` B61 disables its send. This is baseline behaviour.
 - B19. A row menu offers Rename. Double click and F2 on a focused row also start rename. Rename needs the `state-operate` scope. Without it the menu entry disables and other triggers do nothing. B73 says how the person opens the menu.
 - B20. Rename puts the title into a rename field with the title selected. Enter or focus loss commits. Escape cancels and keeps the old title.
 - B21. On commit, the app trims outer white space. A blank title shows a warning notice and keeps the old title. An unchanged title closes the field and sends no command. Otherwise the app sends the Rename thread command with thread id and trimmed title.
@@ -331,6 +332,7 @@ All fields below are visible to the client.
 - A37. (B73, B74) Click with the right button on a thread row. Check that the menu opens at the pointer with Rename and Delete. Press Escape. On Windows or Linux, focus the row and press the menu key. Check that the menu opens. Check that the row shows no button for the menu.
 - A38. (B26) Let an agent work and queue a message behind the run. Delete the thread. Check that the agent process ends. Check that no agent process starts for the queued message, also after a restart of the server.
 - A39. (B3, B17, B36, B71) Choose another permission mode in an empty draft and open a thread. Select the new thread action. Check that the same draft opens with the chosen mode. Type a text into it and open the thread again. Open the draft from its row and discard it there. Check that the home route opens an empty draft. Type a text into this empty draft. Use the undo control. Check that the discarded draft has its row again. Check that the other draft is still open with its text. Create two threads with the same creation time. Check that the thread with the lower id comes first.
+- A40. (B18) Use a session with no `state-operate` scope with the environment of a project. Select the new thread action. Check that a draft opens. Type a text. Check that the send control is disabled.
 
 ## Open questions
 

@@ -2,6 +2,7 @@
 
 mod config;
 mod data;
+mod paths;
 mod policy;
 mod worker;
 
@@ -19,6 +20,7 @@ use raktar_messages::{
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::timeout;
 
+use crate::command_task::CommandHandle;
 use crate::host_link::{HostLink, HostLinkTasks, spawn_host_link};
 use crate::store_task::StoreHandle;
 use crate::value_records::read_value_record;
@@ -34,9 +36,20 @@ pub use config::{
 pub use data::{
     ActivityBody, ActivityKind, ActivityStatus, ApprovalRequestRecord, ApprovalStatus,
     ConversationStatus, PlanStep, PlanStepState, ProviderActivityItem, ProviderConversationRecord,
-    ProviderEvent, ProviderSnapshot, ProviderTurnStatus, ProviderWorkerRecord, TurnRecord,
-    WorkerStatus,
+    ProviderEvent, ProviderInput, ProviderSnapshot, ProviderTurnStatus, ProviderWorkerRecord,
+    TurnRecord, WorkerStatus,
 };
+
+#[cfg(feature = "test-support")]
+pub fn approval_outcome_for_case(
+    mode: raktar_messages::PermissionMode,
+    tool_kind: raktar_provider_acp::ApprovalToolKind,
+    changed_paths: &raktar_provider_acp::ChangedPaths,
+    against_paths: &raktar_provider_acp::ChangedPaths,
+    folder: &str,
+) -> raktar_core::ApprovalOutcome {
+    policy::outcome_for(mode, tool_kind, changed_paths, against_paths, folder, false)
+}
 
 const EVENT_CAPACITY: usize = 256;
 const WORKER_COMMAND_CAPACITY: usize = 32;
@@ -74,6 +87,7 @@ pub struct ProviderWorkerHandle {
     state: SharedState,
     events: broadcast::Sender<ProviderEvent>,
     router: Arc<tokio::sync::Mutex<RouterState>>,
+    commands: Option<CommandHandle>,
 }
 
 pub struct ProviderWorkerSystem {
@@ -83,6 +97,22 @@ pub struct ProviderWorkerSystem {
 
 impl ProviderWorkerSystem {
     pub fn start(store: StoreHandle, config: ProviderWorkerConfig) -> Self {
+        Self::start_with_commands(store, config, None)
+    }
+
+    pub(crate) fn start_connected(
+        store: StoreHandle,
+        config: ProviderWorkerConfig,
+        commands: CommandHandle,
+    ) -> Self {
+        Self::start_with_commands(store, config, Some(commands))
+    }
+
+    fn start_with_commands(
+        store: StoreHandle,
+        config: ProviderWorkerConfig,
+        commands: Option<CommandHandle>,
+    ) -> Self {
         let host_tasks = spawn_host_link();
         let links = Arc::new(Mutex::new(Some(host_tasks.links.clone())));
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
@@ -93,6 +123,7 @@ impl ProviderWorkerSystem {
             state: Arc::new(Mutex::new(ProviderSnapshot::default())),
             events,
             router: Arc::new(tokio::sync::Mutex::new(RouterState::default())),
+            commands,
         };
         Self {
             handle,
@@ -188,6 +219,7 @@ impl ProviderWorkerHandle {
                     links: worker_link,
                     state: Arc::clone(&self.state),
                     events: self.events.clone(),
+                    commands: self.commands.clone(),
                 },
                 inbox,
                 Arc::clone(&alive),
@@ -240,6 +272,51 @@ impl ProviderWorkerHandle {
                 error: failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED),
             },
         }
+    }
+
+    pub async fn stop_turn_for_thread(&self, thread_id: &str) -> TurnStopReply {
+        let (conversation_id, turn_id) = {
+            let state = lock_state(&self.state);
+            let conversation_id = state
+                .conversations
+                .iter()
+                .rev()
+                .find(|conversation| conversation.thread_id == thread_id)
+                .map(|conversation| conversation.id.clone())
+                .unwrap_or_default();
+            let turn_id = state
+                .turns
+                .iter()
+                .rev()
+                .find(|turn| {
+                    turn.conversation_id == conversation_id
+                        && turn.status == ProviderTurnStatus::Running
+                })
+                .map(|turn| turn.id.clone())
+                .unwrap_or_default();
+            (conversation_id, turn_id)
+        };
+        self.stop_turn(TurnStopRequest {
+            thread_id: thread_id.to_string(),
+            conversation_id,
+            turn_id,
+        })
+        .await
+    }
+
+    pub async fn close_worker_for_thread(&self, thread_id: &str) -> bool {
+        let worker_id = {
+            let router = self.router.lock().await;
+            router
+                .slots
+                .iter()
+                .find(|(_, slot)| slot.thread_id == thread_id && slot.alive.load(Ordering::SeqCst))
+                .map(|(worker_id, _)| worker_id.clone())
+        };
+        let Some(worker_id) = worker_id else {
+            return false;
+        };
+        self.close_worker(&worker_id).await
     }
 
     pub async fn answer_request(&self, answer: RequestAnswer) -> RequestAnswerReply {

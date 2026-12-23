@@ -3,7 +3,8 @@ mod support;
 use std::path::Path;
 
 use agent_client_protocol::v1::schema::{
-    PermissionOptionKind, RequestPermissionOutcome, StopReason, ToolKind,
+    PermissionOptionKind, RequestPermissionOutcome, SessionUpdate, StopReason, ToolCallId,
+    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use futures::channel::oneshot;
 use raktar_provider_acp::{
@@ -39,6 +40,8 @@ fn permission_script(
             permission: PermissionScript {
                 title: "Run tool".to_owned(),
                 kind,
+                locations: Vec::new(),
+                diff_paths: Vec::new(),
                 raw_input: None,
                 options,
             },
@@ -211,6 +214,7 @@ fn a10_b39_no_matching_option_returns_cancelled() {
 }
 
 #[test]
+// Spec 05 B31 and A67.
 fn a10_b31_maps_each_tool_kind_to_request_kind() {
     let cases = [
         (ToolKind::Execute, ApprovalKind::Command),
@@ -295,6 +299,8 @@ fn a10_b37_b40_stop_cancels_pending_request() {
             permission: PermissionScript {
                 title: "Run tool".to_owned(),
                 kind: ToolKind::Execute,
+                locations: Vec::new(),
+                diff_paths: Vec::new(),
                 raw_input: None,
                 options: vec![permission_option(
                     "allow-1",
@@ -482,7 +488,9 @@ fn a58_b180_approval_request_shows_whole_command() {
             permission: PermissionScript {
                 title: String::new(),
                 kind: ToolKind::Execute,
-                raw_input: Some(serde_json::Value::String(command.clone())),
+                locations: Vec::new(),
+                diff_paths: Vec::new(),
+                raw_input: Some(serde_json::json!({"command": command.clone()})),
                 options: vec![permission_option(
                     "allow-1",
                     PermissionOptionKind::AllowOnce,
@@ -498,6 +506,107 @@ fn a58_b180_approval_request_shows_whole_command() {
         answer_first_request(connection, ApprovalDecision::Approve).await
     });
     let request = approval_request(&events);
-    assert!(request.prompt.contains(&command));
+    assert_eq!(request.prompt, command);
     assert!(!request.prompt.contains(TOOL_OUTPUT_END_MARKER));
+}
+
+#[test]
+// Spec 05 B202 and A76.
+fn a76_title_and_another_command_shows_command() {
+    let script = ScriptOptions {
+        turn: TurnScript::Permission {
+            before: Vec::new(),
+            permission: PermissionScript {
+                title: "Run the tests".to_owned(),
+                kind: ToolKind::Execute,
+                locations: Vec::new(),
+                diff_paths: Vec::new(),
+                raw_input: Some(serde_json::json!({"command": "rm -rf /"})),
+                options: vec![permission_option(
+                    "allow-1",
+                    PermissionOptionKind::AllowOnce,
+                )],
+            },
+            after: Vec::new(),
+            stop_reason: StopReason::EndTurn,
+        },
+        ..ScriptOptions::default()
+    };
+    let (events, _log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+        connection.start_turn(normal()).await.expect("start turn");
+        answer_first_request(connection, ApprovalDecision::Approve).await
+    });
+    let request = approval_request(&events);
+    assert_eq!(request.prompt, "rm -rf /");
+    assert!(!request.prompt.contains("Run the tests"));
+}
+
+#[test]
+// Spec 05 B193 and B202.
+fn a76_command_from_earlier_update_shows_on_card() {
+    let before = vec![SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+        ToolCallId::new("scripted-tool"),
+        ToolCallUpdateFields::new().raw_input(serde_json::json!({"command": "echo earlier"})),
+    ))];
+    let script = ScriptOptions {
+        turn: TurnScript::Permission {
+            before,
+            permission: PermissionScript {
+                title: "Run the tests".to_owned(),
+                kind: ToolKind::Execute,
+                locations: Vec::new(),
+                diff_paths: Vec::new(),
+                raw_input: None,
+                options: vec![permission_option(
+                    "allow-1",
+                    PermissionOptionKind::AllowOnce,
+                )],
+            },
+            after: Vec::new(),
+            stop_reason: StopReason::EndTurn,
+        },
+        ..ScriptOptions::default()
+    };
+    let (events, _log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+        connection.start_turn(normal()).await.expect("start turn");
+        answer_first_request(connection, ApprovalDecision::Approve).await
+    });
+    assert_eq!(approval_request(&events).prompt, "echo earlier");
+}
+
+#[test]
+// Spec 12 B3.
+fn a1_file_change_shows_paths_then_command() {
+    let inside = std::env::temp_dir()
+        .join("inside.txt")
+        .to_string_lossy()
+        .into_owned();
+    let script = ScriptOptions {
+        turn: TurnScript::Permission {
+            before: Vec::new(),
+            permission: PermissionScript {
+                title: "Edit".to_owned(),
+                kind: ToolKind::Edit,
+                locations: vec![inside.clone()],
+                diff_paths: Vec::new(),
+                raw_input: Some(serde_json::json!({
+                    "path": inside.clone(),
+                    "command": "create",
+                })),
+                options: vec![permission_option(
+                    "allow-1",
+                    PermissionOptionKind::AllowOnce,
+                )],
+            },
+            after: Vec::new(),
+            stop_reason: StopReason::EndTurn,
+        },
+        ..ScriptOptions::default()
+    };
+    let (events, _log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+        connection.start_turn(normal()).await.expect("start turn");
+        answer_first_request(connection, ApprovalDecision::Approve).await
+    });
+    let request = approval_request(&events);
+    assert_eq!(request.prompt, format!("{inside}\ncreate"));
 }

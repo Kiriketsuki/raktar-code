@@ -87,6 +87,9 @@ pub struct ApprovalRequestRecord {
     pub tool_kind: ToolKind,
     pub prompt: String,
     pub changed_paths: ChangedPaths,
+    pub against_paths: ChangedPaths,
+    pub readable_paths: Vec<String>,
+    pub paths_unknown: bool,
     pub status: ApprovalStatus,
 }
 
@@ -118,6 +121,35 @@ pub enum ProviderEvent {
         turn_id: String,
         status: ProviderTurnStatus,
         error: Option<FailureItem>,
+    },
+}
+
+/// Provider results that enter the command task through the bounded inbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderInput {
+    TurnStarted {
+        thread_id: String,
+        run_id: String,
+        attempt_id: String,
+        provider_conversation_id: String,
+    },
+    Activity {
+        thread_id: String,
+        run_id: String,
+        attempt_id: String,
+        turn_id: String,
+        item: ProviderActivityItem,
+    },
+    TurnEnded {
+        thread_id: String,
+        run_id: String,
+        attempt_id: String,
+        status: ProviderTurnStatus,
+    },
+    TurnStartFailed {
+        run_id: String,
+        attempt_id: String,
+        error: FailureItem,
     },
 }
 

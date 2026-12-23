@@ -12,10 +12,10 @@ fn send_with_text(state: &DecisionState, text: String) -> Result<RunDecision, Co
     decide_send_message(state, &command)
 }
 
-fn action_message_text(action: &raktar_messages::ActionRequest) -> &str {
-    match record_field(&action.request_body, "message_text") {
+fn action_text_field<'a>(action: &'a raktar_messages::ActionRequest, name: &str) -> &'a str {
+    match record_field(&action.request_body, name) {
         Ok(Value::Text(text)) => text.as_str(),
-        other => panic!("missing message text: {other:?}"),
+        other => panic!("missing text field {name}: {other:?}"),
     }
 }
 
@@ -48,9 +48,22 @@ fn a3_b7_b8_b10_b12_send_message_starts_run_and_reports_commit() {
     assert_eq!(decision.queued_actions.len(), 1);
     assert_eq!(decision.queued_actions[0].kind, START_TURN_ACTION_KIND);
     assert_eq!(
-        action_message_text(&decision.queued_actions[0]),
-        "Text for run-1"
+        action_text_field(&decision.queued_actions[0], "thread_id"),
+        THREAD_ID
     );
+    assert_eq!(
+        action_text_field(&decision.queued_actions[0], "run_id"),
+        RUN_ID
+    );
+    assert_eq!(
+        action_text_field(&decision.queued_actions[0], "attempt_id"),
+        ATTEMPT_ID
+    );
+    assert_eq!(
+        action_text_field(&decision.queued_actions[0], "user_message_id"),
+        "message-run-1"
+    );
+    assert!(record_field(&decision.queued_actions[0].request_body, "message_text").is_err());
     assert!(decision.cancelled_action_ids.is_empty());
     let next = apply_run(state, &decision);
     let run = next.run(RUN_ID).expect("run");
@@ -59,18 +72,6 @@ fn a3_b7_b8_b10_b12_send_message_starts_run_and_reports_commit() {
     assert_eq!(run.provider, PROVIDER);
     assert_eq!(run.model, MODEL);
     assert_eq!(run.user_message_id, "message-run-1");
-    let item = next
-        .activity_item(&run.user_message_id)
-        .expect("message item");
-    assert_eq!(item.item_id, "message-run-1");
-    assert_eq!(item.thread_id, THREAD_ID);
-    assert_eq!(item.run_id.as_deref(), Some(RUN_ID));
-    assert_eq!(item.item_type, raktar_core::ACTIVITY_ITEM_TYPE_MESSAGE);
-    assert_eq!(item.status, raktar_core::ACTIVITY_ITEM_STATUS_COMPLETED);
-    assert_eq!(item_body_text(&item.body, "role"), "user");
-    assert_eq!(item_body_text(&item.body, "maker"), "user");
-    assert_eq!(item_body_text(&item.body, "text"), "Text for run-1");
-    assert_eq!(item_body_text(&item.body, "created_at"), TIME_2);
     assert_eq!(run.current_attempt.as_deref(), Some(ATTEMPT_ID));
     assert_eq!(run.requested_at, TIME_2);
     assert_eq!(run.started_at, None);
@@ -108,6 +109,24 @@ fn a3_b7_b8_b10_b12_send_message_starts_run_and_reports_commit() {
     .expect("item record");
     let recorded_item =
         raktar_core::read_activity_item_record(&item_text).expect("decode item record");
+    assert_eq!(recorded_item.item_id, "message-run-1");
+    assert_eq!(recorded_item.thread_id, THREAD_ID);
+    assert_eq!(recorded_item.run_id.as_deref(), Some(RUN_ID));
+    assert_eq!(
+        recorded_item.item_type,
+        raktar_core::ACTIVITY_ITEM_TYPE_MESSAGE
+    );
+    assert_eq!(
+        recorded_item.status,
+        raktar_core::ACTIVITY_ITEM_STATUS_COMPLETED
+    );
+    assert_eq!(item_body_text(&recorded_item.body, "role"), "user");
+    assert_eq!(item_body_text(&recorded_item.body, "maker"), "user");
+    assert_eq!(
+        item_body_text(&recorded_item.body, "text"),
+        "Text for run-1"
+    );
+    assert_eq!(item_body_text(&recorded_item.body, "created_at"), TIME_2);
     assert_eq!(
         read_model_placement(
             &decision.read_model_changes,

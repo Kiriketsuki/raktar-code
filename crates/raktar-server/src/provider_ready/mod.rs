@@ -2,6 +2,8 @@
 
 mod check;
 mod config;
+mod events;
+mod requests;
 mod settings_source;
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -23,6 +25,8 @@ use crate::logging::COMPONENT;
 use crate::store_task::StoreHandle;
 use crate::timestamp::ServerTime;
 
+use events::{handle_ready_event, wait_for_event};
+use requests::{CheckRequestSource, ReadyTrigger, TriggerInbox};
 use settings_source::load_local_settings;
 
 pub use config::{
@@ -64,10 +68,6 @@ impl ReadyCheckError {
     }
 }
 
-enum ReadyTrigger {
-    CheckRequest { reply: oneshot::Sender<()> },
-}
-
 #[derive(Clone)]
 pub struct ReadyCheckHandle {
     triggers: mpsc::Sender<ReadyTrigger>,
@@ -85,9 +85,13 @@ impl ReadyCheckHandle {
                 "the configured provider is unknown",
             ));
         }
+        let source = match provider_id {
+            Some(_) => CheckRequestSource::Local,
+            None => CheckRequestSource::Shared,
+        };
         let (reply, reply_rx) = oneshot::channel();
         self.triggers
-            .send(ReadyTrigger::CheckRequest { reply })
+            .send(ReadyTrigger { source, reply })
             .await
             .map_err(|_| ReadyCheckError::new(TASK_CLOSED_REASON, "ready check task is closed"))?;
         reply_rx
@@ -207,7 +211,7 @@ async fn run_ready_task(
     commands: CommandHandle,
     store: StoreHandle,
     config: ReadyCheckConfig,
-    mut triggers: mpsc::Receiver<ReadyTrigger>,
+    triggers: mpsc::Receiver<ReadyTrigger>,
     links: HostLink,
     status: Arc<Mutex<ReadyCheckStatus>>,
     mut shutdown: oneshot::Receiver<()>,
@@ -215,31 +219,35 @@ async fn run_ready_task(
     let mut state = ReadyState::new(config.clone(), status);
     let mut live = commands.subscribe();
     let mut live_open = true;
-    run_initial_check(&mut state, &commands, &store, &links).await;
+    let mut inbox = TriggerInbox::new(triggers);
+    run_initial_check(&mut state, &commands, &store, &links, &mut inbox).await;
     let mut periodic = tokio::time::interval_at(
         Instant::now() + config.periodic_interval,
         config.periodic_interval,
     );
     periodic.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        let retry_deadline = state.next_periodic_tick();
-        tokio::select! {
-            biased;
-            _ = &mut shutdown => break,
-            trigger = triggers.recv() => {
-                let Some(trigger) = trigger else { break; };
-                handle_trigger(trigger, &mut state, &commands, &store, &links).await;
-            }
-            event = live.recv(), if live_open => {
-                handle_live_event(event, &mut live_open, &mut state, &commands, &store, &links)
-                    .await;
-            }
-            _ = periodic.tick() => {
-                handle_periodic_tick(&mut state, &commands, &store, &links).await;
-            }
-            _ = sleep_until_optional(retry_deadline), if retry_deadline.is_some() => {
-                handle_retry_tick(&mut state, &commands, &store, &links).await;
-            }
+        let event = wait_for_event(
+            &state,
+            &mut inbox,
+            &mut live,
+            live_open,
+            &mut periodic,
+            &mut shutdown,
+        )
+        .await;
+        let keep_running = handle_ready_event(
+            event,
+            &mut state,
+            &mut live_open,
+            &commands,
+            &store,
+            &links,
+            &mut inbox,
+        )
+        .await;
+        if !keep_running {
+            break;
         }
     }
 }
@@ -249,10 +257,13 @@ async fn run_initial_check(
     commands: &CommandHandle,
     store: &StoreHandle,
     links: &HostLink,
+    inbox: &mut TriggerInbox,
 ) {
     load_start_record(state, commands, store).await;
     // The record update is published through the command path.
-    perform_check(state, commands, store, links, CheckKind::Fresh).await;
+    inbox
+        .run_scheduled_check(state, commands, store, links, CheckKind::Fresh)
+        .await;
 }
 
 async fn handle_live_event(
@@ -262,12 +273,15 @@ async fn handle_live_event(
     commands: &CommandHandle,
     store: &StoreHandle,
     links: &HostLink,
+    inbox: &mut TriggerInbox,
 ) {
     match event {
         Ok(live_event) if live_event.event.event_type == LOCAL_AGENT_SETTINGS_SAVED_EVENT => {
             state.clear_cache();
             // The record update is published through the command path.
-            perform_check(state, commands, store, links, CheckKind::Fresh).await;
+            inbox
+                .run_scheduled_check(state, commands, store, links, CheckKind::Fresh)
+                .await;
         }
         Ok(_) => {}
         Err(broadcast::error::RecvError::Lagged(_)) => {}
@@ -280,12 +294,15 @@ async fn handle_periodic_tick(
     commands: &CommandHandle,
     store: &StoreHandle,
     links: &HostLink,
+    inbox: &mut TriggerInbox,
 ) {
     update_status(&state.status, |status| {
         status.periodic_ticks = status.periodic_ticks.saturating_add(1);
     });
     // The record update is published through the command path.
-    perform_check(state, commands, store, links, CheckKind::Periodic).await;
+    inbox
+        .run_scheduled_check(state, commands, store, links, CheckKind::Periodic)
+        .await;
 }
 
 async fn handle_retry_tick(
@@ -293,33 +310,19 @@ async fn handle_retry_tick(
     commands: &CommandHandle,
     store: &StoreHandle,
     links: &HostLink,
+    inbox: &mut TriggerInbox,
 ) {
     state.retry_at = None;
     // The record update is published through the command path.
-    perform_check(state, commands, store, links, CheckKind::Periodic).await;
+    inbox
+        .run_scheduled_check(state, commands, store, links, CheckKind::Periodic)
+        .await;
 }
 
 async fn sleep_until_optional(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => sleep_until(deadline).await,
         None => std::future::pending::<()>().await,
-    }
-}
-
-async fn handle_trigger(
-    trigger: ReadyTrigger,
-    state: &mut ReadyState,
-    commands: &CommandHandle,
-    store: &StoreHandle,
-    links: &HostLink,
-) {
-    match trigger {
-        ReadyTrigger::CheckRequest { reply } => {
-            // The record update is published through the command path.
-            perform_check(state, commands, store, links, CheckKind::Fresh).await;
-            // The requester may have dropped its reply receiver.
-            let _ = reply.send(());
-        }
     }
 }
 

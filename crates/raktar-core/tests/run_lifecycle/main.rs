@@ -3,12 +3,16 @@ use raktar_core::{
     CreateThreadWithFirstMessage, DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID,
     PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, RecordProviderCheck, RunDecision, RunError,
     RunReply, SendMessage, StopThread, TurnEndState, TurnEnded, TurnStartFailed, TurnStarted,
-    WORK_STYLE_NORMAL, WorkspaceReady, apply, decide, decide_approval_request_ended,
-    decide_approval_request_pending, decide_create_thread_with_first_message, decide_send_message,
-    decide_stop_thread, decide_turn_ended, decide_turn_start_failed, decide_turn_started,
-    decide_workspace_ready, read_run_record, rebuild, record_provider_check,
+    WORK_STYLE_NORMAL, WorkspaceReady, apply, decide, decide_activity_item_changed,
+    decide_approval_request_ended, decide_approval_request_pending,
+    decide_create_thread_with_first_message, decide_send_message, decide_stop_thread,
+    decide_turn_ended, decide_turn_start_failed, decide_turn_started, decide_workspace_ready,
+    read_run_record, rebuild, record_provider_check,
 };
-use raktar_messages::{ApprovalRequestOutcome, ReadModelChange, RunRecord, ThreadRecord, to_text};
+use raktar_messages::{
+    ActivityItemChanged, ActivityItemRecord, ApprovalRequestOutcome, FromValue, ReadModelChange,
+    RunRecord, ThreadRecord, to_text,
+};
 
 const TIME: &str = "2026-12-21T16:00:00Z";
 const TIME_2: &str = "2026-12-21T17:00:00Z";
@@ -21,6 +25,7 @@ const RUN_ID: &str = "run-1";
 const ATTEMPT_ID: &str = "attempt-1";
 const MESSAGE_ID: &str = "message-1";
 
+mod activity;
 mod create_first_message;
 mod item_order;
 mod pending_request;
@@ -29,8 +34,10 @@ mod rebuild;
 mod retire;
 mod runs;
 mod send_message;
+mod small_state;
 mod stop;
 mod thread_status;
+mod turn_start;
 
 fn base_state() -> DecisionState {
     let state = DecisionState::default();
@@ -195,6 +202,21 @@ fn apply_run(state: DecisionState, decision: &RunDecision) -> DecisionState {
         next = apply(next, event).expect("apply run event");
     }
     next
+}
+
+fn collect_item_events(decision: &RunDecision, items: &mut Vec<ActivityItemRecord>) {
+    for event in &decision.events {
+        if event.event_type == raktar_core::ACTIVITY_ITEM_CHANGED_EVENT {
+            let payload =
+                ActivityItemChanged::from_value(event.payload.clone()).expect("item payload");
+            items.push(payload.item);
+        }
+    }
+}
+
+fn sorted_items(mut items: Vec<ActivityItemRecord>) -> Vec<ActivityItemRecord> {
+    items.sort_by_key(|item| item.ordinal);
+    items
 }
 
 fn apply_run_recorded(

@@ -23,7 +23,9 @@ pub const ATTEMPT_STATUS_SUPERSEDED: &str = "superseded";
 pub const ATTEMPT_REASON_INITIAL: &str = "initial";
 pub const ATTEMPT_REASON_STEER_RESTART: &str = "steer_restart";
 pub const MESSAGE_ROLE_USER: &str = "user";
+pub const MESSAGE_ROLE_ASSISTANT: &str = "assistant";
 pub const MESSAGE_MAKER_USER: &str = "user";
+pub const MESSAGE_MAKER_AGENT: &str = "agent";
 
 pub const THREAD_REACTIVATED_EVENT: &str = "thread.reactivated";
 pub const RUN_CREATED_EVENT: &str = "run.created";
@@ -38,10 +40,16 @@ pub const ATTEMPT_RECORD_KIND: &str = "attempt";
 pub const ACTIVITY_ITEM_RECORD_KIND: &str = "activity_item";
 pub const PENDING_REQUEST_MARK_RECORD_KIND: &str = "pending_request_mark";
 pub const ACTIVITY_ITEM_TYPE_MESSAGE: &str = "message";
+pub const ACTIVITY_ITEM_TYPE_REASONING: &str = "reasoning";
+pub const ACTIVITY_ITEM_TYPE_ERROR: &str = "error";
+pub const ACTIVITY_ITEM_STATUS_PENDING: &str = "pending";
+pub const ACTIVITY_ITEM_STATUS_RUNNING: &str = "running";
 pub const ACTIVITY_ITEM_STATUS_COMPLETED: &str = "completed";
+pub const ACTIVITY_ITEM_STATUS_FAILED: &str = "failed";
 
 pub const START_TURN_ACTION_KIND: &str = "turn.start";
 pub const RELEASE_WORKER_ACTION_KIND: &str = "worker.release";
+pub const EMERGENCY_STOP_ACTION_KIND: &str = "thread.emergency_stop";
 
 pub const MESSAGE_TEXT_MAX_UTF16: usize = 120_000;
 pub const FIRST_RUN_ORDINAL: u64 = 1;
@@ -104,6 +112,7 @@ pub enum RunError {
     MessageIdExists,
     BlankEditText,
     OrdinalOverflow,
+    MalformedStartAction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +153,9 @@ pub enum RunReply {
     TurnStartFailed {
         run_id: String,
         attempt_id: String,
+    },
+    ActivityItemChanged {
+        item_id: String,
     },
     ApprovalRequestPending {
         request_id: String,

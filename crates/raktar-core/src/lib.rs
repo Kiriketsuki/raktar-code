@@ -24,12 +24,14 @@ mod permission;
 mod project;
 mod provider;
 mod run_actions;
+mod run_activity;
 mod run_commands;
 mod run_create;
 mod run_inputs;
 mod run_queue;
 mod run_read_models;
 mod run_state;
+mod run_turn_start;
 mod run_types;
 mod server_settings;
 mod settings_file;
@@ -63,7 +65,7 @@ pub use model_list::{
 };
 pub use permission::{
     ApprovalOutcome, ChangedPaths, MAX_CHANGED_PATHS, RequestKind, ToolKind, approval_outcome,
-    request_kind, workspace_change_allowed,
+    path_has_git_part, request_kind, workspace_change_allowed,
 };
 pub use project::{
     CreateProject, PROJECT_CREATED_EVENT, PROJECT_RECORD_KIND, PROJECT_TITLE_MAX_CHARS,
@@ -72,13 +74,14 @@ pub use project::{
 };
 pub use provider::{
     CHECK_CACHE_FEW_MODELS_BASE_MS, CHECK_CACHE_FEW_MODELS_MAX_MS, CHECK_CACHE_MANY_MODELS_MS,
-    NO_CHECK_CACHE_MS, PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_DISABLED_MESSAGE,
-    PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_NOT_FOUND_MESSAGE, PROVIDER_RECORD_KIND,
-    PROVIDER_RECORD_SAVED_EVENT, PROVIDER_SIGN_IN_REQUIRED_MESSAGE, PROVIDER_TIMEOUT_MESSAGE,
-    ProviderCheckResult, ProviderDecision, RecordProviderCheck, check_cache_lifetime_ms,
-    decode_stored_provider_record, record_provider_check,
+    LOCAL_AGENT_PERMISSION_MODES, NO_CHECK_CACHE_MS, PROVIDER_CHECK_FAILED_MESSAGE,
+    PROVIDER_DISABLED_MESSAGE, PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_NOT_FOUND_MESSAGE,
+    PROVIDER_RECORD_KIND, PROVIDER_RECORD_SAVED_EVENT, PROVIDER_SIGN_IN_REQUIRED_MESSAGE,
+    PROVIDER_TIMEOUT_MESSAGE, ProviderCheckResult, ProviderDecision, RecordProviderCheck,
+    check_cache_lifetime_ms, decode_stored_provider_record, record_provider_check,
 };
 pub use raktar_messages::{ProjectRecord, StartupReportRecord, ThreadRecord};
+pub use run_activity::{ActivityItemUpdate, decide_activity_item_changed, stored_activity_item_id};
 pub use run_commands::{
     ApprovalRequestEnded, ApprovalRequestPending, SendMessage, StopThread,
     decide_approval_request_ended, decide_approval_request_pending, decide_send_message,
@@ -97,20 +100,24 @@ pub use run_read_models::{
     read_activity_item_record, read_attempt_record, read_pending_request_mark, read_run_record,
 };
 pub use run_state::{presented_run, retire_blocker, thread_status_from_runs};
+pub use run_turn_start::{StartTurnIds, decode_start_turn_ids, turn_start_request};
 pub use run_types::{
-    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_TYPE_MESSAGE,
-    APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT,
-    ATTEMPT_REASON_INITIAL, ATTEMPT_REASON_STEER_RESTART, ATTEMPT_RECORD_KIND,
-    ATTEMPT_STATUS_CANCELLED, ATTEMPT_STATUS_COMPLETED, ATTEMPT_STATUS_FAILED,
-    ATTEMPT_STATUS_INTERRUPTED, ATTEMPT_STATUS_PENDING, ATTEMPT_STATUS_RUNNING,
-    ATTEMPT_STATUS_SUPERSEDED, ATTEMPT_UPDATED_EVENT, DeliveryChoice, FIRST_ATTEMPT_ORDINAL,
-    FIRST_ITEM_NUMBER, FIRST_RUN_ORDINAL, MESSAGE_MAKER_USER, MESSAGE_ROLE_USER,
-    MESSAGE_TEXT_MAX_UTF16, PENDING_REQUEST_MARK_RECORD_KIND, RELEASE_WORKER_ACTION_KIND,
-    RUN_CREATED_EVENT, RUN_ORDINAL_STRIDE, RUN_RECORD_KIND, RUN_UPDATED_EVENT, RetireBlocker,
-    RunDecision, RunError, RunReply, START_TURN_ACTION_KIND, THREAD_REACTIVATED_EVENT,
-    THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED, THREAD_STATUS_IDLE,
-    THREAD_STATUS_INTERRUPTED, THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED,
-    THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING, TurnEndState,
+    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_STATUS_FAILED,
+    ACTIVITY_ITEM_STATUS_PENDING, ACTIVITY_ITEM_STATUS_RUNNING, ACTIVITY_ITEM_TYPE_ERROR,
+    ACTIVITY_ITEM_TYPE_MESSAGE, ACTIVITY_ITEM_TYPE_REASONING, APPROVAL_REQUEST_ENDED_EVENT,
+    APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT, ATTEMPT_REASON_INITIAL,
+    ATTEMPT_REASON_STEER_RESTART, ATTEMPT_RECORD_KIND, ATTEMPT_STATUS_CANCELLED,
+    ATTEMPT_STATUS_COMPLETED, ATTEMPT_STATUS_FAILED, ATTEMPT_STATUS_INTERRUPTED,
+    ATTEMPT_STATUS_PENDING, ATTEMPT_STATUS_RUNNING, ATTEMPT_STATUS_SUPERSEDED,
+    ATTEMPT_UPDATED_EVENT, DeliveryChoice, EMERGENCY_STOP_ACTION_KIND, FIRST_ATTEMPT_ORDINAL,
+    FIRST_ITEM_NUMBER, FIRST_RUN_ORDINAL, MESSAGE_MAKER_AGENT, MESSAGE_MAKER_USER,
+    MESSAGE_ROLE_ASSISTANT, MESSAGE_ROLE_USER, MESSAGE_TEXT_MAX_UTF16,
+    PENDING_REQUEST_MARK_RECORD_KIND, RELEASE_WORKER_ACTION_KIND, RUN_CREATED_EVENT,
+    RUN_ORDINAL_STRIDE, RUN_RECORD_KIND, RUN_UPDATED_EVENT, RetireBlocker, RunDecision, RunError,
+    RunReply, START_TURN_ACTION_KIND, THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED,
+    THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED, THREAD_STATUS_IDLE, THREAD_STATUS_INTERRUPTED,
+    THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING,
+    TurnEndState,
 };
 pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
@@ -136,8 +143,8 @@ pub use thread::{
 };
 
 use raktar_messages::{
-    ActionRequest, ActivityItemRecord, AttemptRecord, Event, LocalAgentSettings, MessageError,
-    ProviderRecord, ReadModelChange, RunRecord, from_text,
+    ActionRequest, AttemptRecord, Event, LocalAgentSettings, MessageError, ProviderRecord,
+    ReadModelChange, RunRecord, from_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,7 +223,7 @@ pub struct DecisionState {
     thread_stream_positions: BTreeMap<String, u64>,
     runs: BTreeMap<String, RunRecord>,
     attempts: BTreeMap<String, AttemptRecord>,
-    activity_items: BTreeMap<String, ActivityItemRecord>,
+    item_numbers: BTreeMap<String, u64>,
     pending_approval_requests: BTreeMap<String, Vec<run_state::PendingApprovalRequest>>,
     settings_file_rejected: bool,
 }
@@ -468,6 +475,15 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
 }
 
 pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
+    rebuild_with_item_places_and_stream_positions(event_texts, &[], &[])
+}
+
+/// Rebuild state from event text, item places and stream positions of left-out events.
+pub fn rebuild_with_item_places_and_stream_positions(
+    event_texts: &[String],
+    item_places: &[(String, u64)],
+    excluded_stream_positions: &[(String, u64)],
+) -> Result<DecisionState, CoreError> {
     let mut events = Vec::with_capacity(event_texts.len());
     for text in event_texts {
         events.push(from_text(text).map_err(CoreError::Message)?);
@@ -493,7 +509,25 @@ pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
             state = apply(state, event)?;
         }
     }
-    Ok(state)
+    let mut seeded = state;
+    let run_by_ordinal: std::collections::HashMap<(String, u64), String> = seeded
+        .runs
+        .values()
+        .map(|run| ((run.thread_id.clone(), run.ordinal), run.run_id.clone()))
+        .collect();
+    for (thread_id, place) in item_places {
+        let run_ordinal = place
+            .checked_div(RUN_ORDINAL_STRIDE)
+            .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
+        let Some(run_id) = run_by_ordinal.get(&(thread_id.clone(), run_ordinal)) else {
+            continue;
+        };
+        run_state::record_item_place(&mut seeded, run_id, *place)?;
+    }
+    for (stream, stream_position) in excluded_stream_positions {
+        run_state::seed_thread_stream_position(&mut seeded, stream, *stream_position)?;
+    }
+    Ok(seeded)
 }
 
 // Spec 15 B174: only the last event of each setting holds its stored value.

@@ -7,7 +7,7 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, CancelNotification, CloseSessionRequest,
     CloseSessionResponse, ConfigOptionUpdate, Content, ContentBlock, ContentChunk,
-    DeleteSessionRequest, DeleteSessionResponse, Implementation, InitializeRequest,
+    DeleteSessionRequest, DeleteSessionResponse, Diff, Implementation, InitializeRequest,
     InitializeResponse, LoadSessionRequest, LoadSessionResponse, MessageId, NewSessionRequest,
     NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown,
     PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
@@ -15,14 +15,16 @@ use agent_client_protocol::v1::schema::{
     ResumeSessionResponse, SessionCapabilities, SessionCloseCapabilities,
     SessionDeleteCapabilities, SessionNotification, SessionResumeCapabilities, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
-    SetSessionModeResponse, StopReason, TextContent, ToolCall, ToolCallContent, ToolCallId,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    SetSessionModeResponse, StopReason, Terminal, TextContent, ToolCall, ToolCallContent,
+    ToolCallId, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{Agent, Client, ConnectTo, Error, ErrorCode, Result, Stdio};
+use agent_client_protocol::{
+    Agent, Client, ConnectTo, Error, ErrorCode, Result, Stdio, UntypedMessage,
+};
 
 use options::{ScriptOptions, TurnScript};
-use permissions::{permission_request_for, request_permission_after};
+use permissions::{permission_request_for, request_permission_after, request_raw_permission_after};
 
 const SESSION_ID: &str = "scripted-session";
 const TOOL_CALL_ID: &str = "scripted-tool";
@@ -91,11 +93,13 @@ macro_rules! on_request {
 }
 
 fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
+    let cancel_options = options.clone();
     let agent = Agent
         .v1()
         .name("raktar-fake-agent")
         .on_receive_notification(
             async move |_notification: CancelNotification, _cx| {
+                log_request(&cancel_options, "session/cancel");
                 CANCEL_RECEIVED.store(true, Ordering::SeqCst);
                 Ok(())
             },
@@ -480,49 +484,98 @@ fn handle_full_prompt(
     cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
-    let updates = [
+    let title = options
+        .tool_call_title
+        .clone()
+        .unwrap_or_else(|| FULL_TOOL_TITLE.to_owned());
+    let mut tool_call = ToolCall::new(TOOL_CALL_ID, title)
+        .status(ToolCallStatus::Pending)
+        .raw_input(FULL_TOOL_INPUT);
+    if !options.tool_call_no_kind {
+        tool_call = tool_call.kind(options.tool_call_kind.unwrap_or(ToolKind::Execute));
+    }
+    if !options.tool_call_locations.is_empty() {
+        let locations: Vec<ToolCallLocation> = options
+            .tool_call_locations
+            .iter()
+            .map(|path| ToolCallLocation::new(path.as_str()))
+            .collect();
+        tool_call = tool_call.locations(locations);
+    }
+    let mut updates = vec![
         message_chunk(FULL_FIRST_CHUNK),
         message_chunk(FULL_SECOND_CHUNK),
-        SessionUpdate::ToolCall(
-            ToolCall::new(TOOL_CALL_ID, FULL_TOOL_TITLE)
-                .kind(ToolKind::Execute)
-                .status(ToolCallStatus::Pending)
-                .raw_input(FULL_TOOL_INPUT),
-        ),
+        SessionUpdate::ToolCall(tool_call),
         tool_status_update(TOOL_CALL_ID, ToolCallStatus::InProgress),
     ];
+    if !options.permission_earlier_paths.is_empty() {
+        let content: Vec<ToolCallContent> = options
+            .permission_earlier_paths
+            .iter()
+            .map(|path| ToolCallContent::Diff(Diff::new(path.as_str(), "scripted diff")))
+            .collect();
+        updates.push(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            ToolCallId::new(TOOL_CALL_ID),
+            ToolCallUpdateFields::new().content(content),
+        )));
+    }
+    if options.earlier_unknown_content {
+        updates.push(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            ToolCallId::new(TOOL_CALL_ID),
+            ToolCallUpdateFields::new().content(vec![ToolCallContent::Terminal(Terminal::new(
+                "scripted-terminal",
+            ))]),
+        )));
+    }
     send_updates(&cx, &updates)?;
-    request_permission_after(
-        cx,
-        permission_request_for(options, ToolKind::Execute, FULL_TOOL_TITLE),
-        responder,
-        move |task_cx, responder, choice, cancelled| {
-            send_updates(
-                &task_cx,
-                &[
-                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                        ToolCallId::new(TOOL_CALL_ID),
-                        ToolCallUpdateFields::new()
-                            .status(ToolCallStatus::Completed)
-                            .content(vec![ToolCallContent::Content(Content::new(
-                                ContentBlock::Text(TextContent::new(FULL_TOOL_OUTPUT)),
-                            ))]),
-                    )),
-                    message_chunk_with_id(
-                        &format!("{FINAL_PREFIX}{choice}"),
-                        PERMISSION_MESSAGE_ID,
-                    ),
-                    message_chunk_with_id(FULL_FINAL_CHUNK, FINAL_MESSAGE_ID),
-                ],
-            )?;
-            let reason = if cancelled {
-                StopReason::Cancelled
-            } else {
-                StopReason::EndTurn
-            };
-            responder.respond(PromptResponse::new(reason))
-        },
-    )
+    for raw in &options.raw_early_updates {
+        let value = agent_client_protocol::__private::serde_json::from_str::<
+            agent_client_protocol::__private::serde_json::Value,
+        >(raw)
+        .map_err(|_| Error::invalid_params().data("bad raw update json"))?;
+        cx.send_notification(UntypedMessage::new("session/update", value)?)?;
+    }
+    let after = move |task_cx: ConnectionTo<Client>,
+                      responder: Responder<PromptResponse>,
+                      choice: String,
+                      cancelled: bool|
+          -> Result<()> {
+        send_updates(
+            &task_cx,
+            &[
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    ToolCallId::new(TOOL_CALL_ID),
+                    ToolCallUpdateFields::new()
+                        .status(ToolCallStatus::Completed)
+                        .content(vec![ToolCallContent::Content(Content::new(
+                            ContentBlock::Text(TextContent::new(FULL_TOOL_OUTPUT)),
+                        ))]),
+                )),
+                message_chunk_with_id(&format!("{FINAL_PREFIX}{choice}"), PERMISSION_MESSAGE_ID),
+                message_chunk_with_id(FULL_FINAL_CHUNK, FINAL_MESSAGE_ID),
+            ],
+        )?;
+        let reason = if cancelled {
+            StopReason::Cancelled
+        } else {
+            StopReason::EndTurn
+        };
+        responder.respond(PromptResponse::new(reason))
+    };
+    if let Some(raw) = &options.raw_permission_tool_call {
+        let tool_call = agent_client_protocol::__private::serde_json::from_str::<
+            agent_client_protocol::__private::serde_json::Value,
+        >(raw)
+        .map_err(|_| Error::invalid_params().data("bad raw permission json"))?;
+        request_raw_permission_after(cx, tool_call, responder, after)
+    } else {
+        request_permission_after(
+            cx,
+            permission_request_for(options, ToolKind::Execute, FULL_TOOL_TITLE),
+            responder,
+            after,
+        )
+    }
 }
 
 fn handle_simple_prompt(

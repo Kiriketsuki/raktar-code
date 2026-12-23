@@ -468,6 +468,14 @@ async fn seed_manual_thread(system: &CommandSystem, folder: &Path) {
         DeliveryChoice::Automatic,
     )
     .await;
+    let stopped = handle
+        .stop_thread("cmd-stop", THREAD_ID)
+        .await
+        .expect("stop");
+    assert!(matches!(
+        stopped.outcome,
+        RunCommandOutcome::Accepted { .. }
+    ));
 }
 
 fn delete_catalog_rows_and_marker(home_path: &Path) {

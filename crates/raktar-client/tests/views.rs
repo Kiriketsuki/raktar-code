@@ -276,6 +276,10 @@ fn a47_b30_b152_b153_catalog_rows_move_and_add_retired_threads() {
         &[row("t2", "new"), row("t8", "gone")]
     );
     assert_eq!(view.cursor(), Some(6));
+    let (view, action) = view.apply(removed(7, CATALOG_CHANGE_PROJECT_REMOVED, "p8"), t0);
+    assert_eq!(action, CatalogAction::None);
+    assert_eq!(view.projects().len(), 2);
+    assert_eq!(view.cursor(), Some(7));
 }
 
 #[test]

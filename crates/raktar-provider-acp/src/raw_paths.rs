@@ -16,7 +16,24 @@ pub(crate) fn record_update(tracker: &mut ToolPathTracker, params: &Value) {
         Some(Value::String(kind)) if kind == "tool_call" || kind == "tool_call_update" => {
             record_tool_update(tracker, update);
         }
+        Some(Value::String(kind)) if kind == "tool_call_content_chunk" => {
+            mark_whole_update_unknown(tracker, params);
+        }
         Some(Value::String(_)) => {}
+        _ => mark_whole_update_unknown(tracker, params),
+    }
+}
+
+pub(crate) fn record_bad_session_update(tracker: &mut ToolPathTracker, params: &Value) {
+    let kind = params
+        .get("update")
+        .and_then(Value::as_object)
+        .and_then(|update| update.get("sessionUpdate"));
+    match kind {
+        Some(Value::String(text))
+            if text != "tool_call"
+                && text != "tool_call_update"
+                && text != "tool_call_content_chunk" => {}
         _ => mark_whole_update_unknown(tracker, params),
     }
 }

@@ -409,10 +409,17 @@ impl SharedState {
         if inner.phase != SessionPhase::Idle {
             return;
         }
-        if let Some(session_id) = params.get("sessionId").and_then(serde_json::Value::as_str)
-            && !inner.matches_session(session_id)
-        {
-            return;
+        match params.get("sessionId") {
+            Some(serde_json::Value::String(session_id)) => {
+                if !inner.matches_session(session_id) {
+                    return;
+                }
+            }
+            _ if permission => return,
+            _ => {
+                crate::raw_paths::record_bad_session_update(&mut inner.changed_paths, params);
+                return;
+            }
         }
         if permission {
             if inner.active_turn.is_none() {

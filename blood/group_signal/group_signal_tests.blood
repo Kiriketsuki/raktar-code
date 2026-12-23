@@ -7,10 +7,6 @@ const CASE_IGNORE: str = r"( trap '' TERM; echo ready; while :; do sleep 30; don
 @derive(Copy)
 priv enum Way { ProcSys, Kill }
 priv struct BadGroup { id: i32 }
-priv struct FailWait {}
-priv struct FailReady {}
-priv struct FailLate {}
-priv struct FailSpawn {}
 @target(os = "linux", os = "macos")
 priv extern service GroupKill {
     fn send(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
@@ -38,15 +34,11 @@ priv fn read_until(mut child: std.sys.IoChild, mut out: std.bytes.Bytes, needle:
         if found && !eof { break true }
     }
 }
-priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.Process, std.sys.Clock, std.sys.ProcSys, GroupKill } fails { std.sys.IoError, FailSpawn, FailWait, FailReady, FailLate } {
+priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.Process, std.sys.Clock, std.sys.ProcSys, GroupKill } fails { std.sys.IoError } {
     let cmd: std.sys.Command = std.sys.command("/bin/sh")
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, script)
-    let child: std.sys.IoChild = try {
-        std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-    } catch {
-        std.sys.IoError { .. } => fail FailSpawn {},
-    };
+    let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     std.sys.IoChild.close_stdin(mut child)
     let leader: i32 = std.sys.IoChild.pid(child).to_i32()
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -72,14 +64,8 @@ priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.P
         e => Option.Some(e),
     };
     std.sys.IoChild.abort(move child)
-    match failure {
-        Option.Some(value) => {
-            if stage == 1 { fail FailWait {} }
-            if stage == 2 { fail FailReady {} }
-            fail FailLate {}
-        },
-        Option.None => (),
-    };
+    assert stage == 0
+    assert failure.is_none()
     let gone: bool = loop (turn: u64 = 0) {
         let present: bool = try { send_group(leader, 0, way)? } catch { BadGroup { .. } => true }
         if !present { break true }

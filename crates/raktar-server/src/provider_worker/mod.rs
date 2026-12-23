@@ -7,6 +7,7 @@ mod policy;
 mod worker;
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -516,30 +517,45 @@ async fn load_worker_settings(store: &StoreHandle) -> Result<LocalAgentSettings,
             .map_err(|_| failure(TAG_PROVIDER_UNAVAILABLE, MSG_PROVIDER_UNAVAILABLE))?,
         None => LocalAgentSettings::default(),
     };
-    resolve_sensitive_values(store, &mut settings)?;
+    resolve_sensitive_values(store, &mut settings).await?;
     Ok(settings)
 }
 
-fn resolve_sensitive_values(
+async fn resolve_sensitive_values(
     store: &StoreHandle,
     settings: &mut LocalAgentSettings,
 ) -> Result<(), FailureItem> {
-    let state_home = store.state_home().to_path_buf();
+    let state_home = store.state_home();
     for variable in &mut settings.environment {
         if !variable.sensitive || !variable.redacted {
             continue;
         }
         // Spec 15 E27: an absent record is empty and an unreadable record names the variable.
-        match read_value_record(&state_home, LOCAL_PROVIDER_ID, &variable.name) {
-            Ok(Some(value)) => variable.value = value,
-            Ok(None) => variable.value = String::new(),
-            Err(_) => {
-                let message = format!("The value record for {} cannot be read.", variable.name);
-                return Err(failure(TAG_PROVIDER_UNAVAILABLE, &message));
-            }
+        match resolve_sensitive_value(state_home, &variable.name).await? {
+            Some(value) => variable.value = value,
+            None => variable.value = String::new(),
         }
     }
     Ok(())
+}
+
+async fn resolve_sensitive_value(
+    state_home: &Path,
+    variable: &str,
+) -> Result<Option<String>, FailureItem> {
+    let home = state_home.to_path_buf();
+    let name = variable.to_string();
+    let joined = tokio::task::spawn_blocking(move || {
+        read_value_record(&home, LOCAL_PROVIDER_ID, &name)
+    })
+    .await;
+    match joined {
+        Ok(Ok(record)) => Ok(record),
+        Ok(Err(_)) | Err(_) => {
+            let message = format!("The value record for {} cannot be read.", variable);
+            Err(failure(TAG_PROVIDER_UNAVAILABLE, &message))
+        }
+    }
 }
 
 fn lock_state(state: &SharedState) -> std::sync::MutexGuard<'_, ProviderSnapshot> {

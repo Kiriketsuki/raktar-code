@@ -1,6 +1,6 @@
 //! Shared connection state updated by ACP callbacks and read by driver methods.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use agent_client_protocol::Error as SdkError;
@@ -17,11 +17,55 @@ use crate::approval::{
     ApprovalDecision, ApprovalRequest, kind_for_tool, prompt_for_update, response_for,
 };
 use crate::error::AcpError;
+use crate::models::read_models;
 use crate::session::SessionSetupData;
 use crate::turn::TurnSignal;
 
+/// Maximum early updates held before a session reply (spec 05 B183).
+const MAX_EARLY_UPDATES: usize = 32;
+const CONFIG_UPDATE_VERSION_STEP: u64 = 1;
+
 pub(crate) struct SharedState {
     inner: Mutex<SharedInner>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReactivationKind {
+    Load,
+    Resume,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SessionPhase {
+    #[default]
+    Idle,
+    OpeningNew {
+        reopen: bool,
+    },
+    Reactivating {
+        kind: ReactivationKind,
+        opens_new_worker: bool,
+    },
+}
+
+enum EarlyUpdateKind {
+    Config(Vec<SessionConfigOption>),
+    Mode(String),
+}
+
+struct EarlyUpdate {
+    session_id: String,
+    kind: EarlyUpdateKind,
+}
+
+impl EarlyUpdate {
+    fn same_kind(&self, kind: &EarlyUpdateKind) -> bool {
+        matches!(
+            (&self.kind, kind),
+            (EarlyUpdateKind::Config(_), EarlyUpdateKind::Config(_))
+                | (EarlyUpdateKind::Mode(_), EarlyUpdateKind::Mode(_))
+        )
+    }
 }
 
 struct ActiveTurnShared {
@@ -37,11 +81,12 @@ struct PendingApproval {
 #[derive(Default)]
 struct SharedInner {
     session_id: Option<String>,
-    loading_session: bool,
+    phase: SessionPhase,
     setup: SessionSetupData,
-    load_mode_update: Option<String>,
-    load_config_options: Option<Vec<SessionConfigOption>>,
-    config_update_received: bool,
+    early_updates: VecDeque<EarlyUpdate>,
+    ready_models: ModelList,
+    ready_has_update: bool,
+    config_update_generation: u64,
     model_waiters: Vec<oneshot::Sender<ModelList>>,
     active_turn: Option<ActiveTurnShared>,
     next_request: u64,
@@ -54,44 +99,106 @@ impl SharedState {
         })
     }
 
-    pub(crate) fn begin_new_session(&self) {
+    pub(crate) fn begin_new_session(&self, reopen: bool) {
         let mut inner = self.lock();
         inner.session_id = None;
-        inner.loading_session = false;
-        inner.setup = SessionSetupData::default();
-        inner.load_mode_update = None;
-        inner.load_config_options = None;
-        inner.config_update_received = false;
-        inner.model_waiters.clear();
+        inner.phase = SessionPhase::OpeningNew { reopen };
+        inner.reset_session_data();
     }
 
-    pub(crate) fn begin_loading(&self, session_id: String) {
+    pub(crate) fn begin_reactivating(
+        &self,
+        session_id: String,
+        kind: ReactivationKind,
+        opens_new_worker: bool,
+    ) {
         let mut inner = self.lock();
         inner.session_id = Some(session_id);
-        inner.loading_session = true;
-        inner.setup = SessionSetupData::default();
-        inner.load_mode_update = None;
-        inner.load_config_options = None;
-        inner.config_update_received = false;
-        inner.model_waiters.clear();
-    }
-
-    pub(crate) fn end_loading(&self) {
-        self.lock().loading_session = false;
+        inner.phase = SessionPhase::Reactivating {
+            kind,
+            opens_new_worker,
+        };
+        inner.reset_session_data();
     }
 
     pub(crate) fn clear_session(&self) {
         let mut inner = self.lock();
         inner.session_id = None;
-        inner.setup = SessionSetupData::default();
-        inner.load_mode_update = None;
-        inner.load_config_options = None;
-        inner.config_update_received = false;
-        inner.model_waiters.clear();
+        inner.phase = SessionPhase::Idle;
+        inner.reset_session_data();
     }
 
-    pub(crate) fn set_session_id(&self, session_id: String) {
-        self.lock().session_id = Some(session_id);
+    /// Apply the session/new reply and the held updates that count for it.
+    /// Spec 05 B181 to B184 and spec 06 B46, B48.
+    pub(crate) fn finish_new_session(
+        &self,
+        session_id: String,
+        modes: Option<&SessionModeState>,
+        config_options: Option<&[SessionConfigOption]>,
+    ) {
+        let mut inner = self.lock();
+        let reopen = match inner.phase {
+            SessionPhase::OpeningNew { reopen } => reopen,
+            _ => false,
+        };
+        inner.session_id = Some(session_id.clone());
+        inner.setup = SessionSetupData::default();
+        apply_reply_setup(&mut inner.setup, modes, config_options);
+        let early: Vec<EarlyUpdate> = inner
+            .early_updates
+            .drain(..)
+            .filter(|update| update.session_id == session_id)
+            .collect();
+        if !reopen {
+            for update in early {
+                apply_early_update(&mut inner.setup, update.kind);
+            }
+        }
+        if !inner.ready_has_update {
+            inner.ready_models = read_models(config_options).models;
+        }
+        inner.ready_has_update = false;
+        inner.phase = SessionPhase::Idle;
+    }
+
+    /// Apply the session/load or session/resume reply.
+    /// Spec 05 B86, B87, B181, B185, B186.
+    pub(crate) fn finish_reactivating(
+        &self,
+        session_id: &str,
+        modes: Option<&SessionModeState>,
+        config_options: Option<&[SessionConfigOption]>,
+    ) {
+        let mut inner = self.lock();
+        let phase = std::mem::take(&mut inner.phase);
+        let early: Vec<EarlyUpdate> = inner
+            .early_updates
+            .drain(..)
+            .filter(|update| update.session_id == session_id)
+            .collect();
+        inner.setup = SessionSetupData::default();
+        apply_reply_modes(&mut inner.setup, modes);
+        match phase {
+            SessionPhase::Reactivating {
+                opens_new_worker: true,
+                ..
+            } => {
+                apply_reply_config(&mut inner.setup, config_options);
+                for update in early {
+                    apply_early_update(&mut inner.setup, update.kind);
+                }
+            }
+            SessionPhase::Reactivating {
+                kind: ReactivationKind::Load,
+                opens_new_worker: false,
+            } => apply_followup_load(&mut inner.setup, config_options, &early),
+            SessionPhase::Reactivating {
+                kind: ReactivationKind::Resume,
+                opens_new_worker: false,
+            } => apply_reply_config(&mut inner.setup, config_options),
+            _ => {}
+        }
+        inner.phase = SessionPhase::Idle;
     }
 
     pub(crate) fn setup(&self) -> SessionSetupData {
@@ -101,7 +208,7 @@ impl SharedState {
     /// Subscribe for the next config option update with more than one model.
     pub(crate) fn subscribe_model_updates(&self) -> Option<oneshot::Receiver<ModelList>> {
         let mut inner = self.lock();
-        if inner.setup.models.models.len() > 1 {
+        if inner.ready_models.models.len() > 1 {
             return None;
         }
         let (sender, receiver) = oneshot::channel();
@@ -109,50 +216,29 @@ impl SharedState {
         Some(receiver)
     }
 
+    pub(crate) fn ready_models(&self) -> ModelList {
+        self.lock().ready_models.clone()
+    }
+
     pub(crate) fn set_current_mode(&self, mode_id: &str) {
-        self.lock().setup.update_mode(mode_id);
+        self.lock().setup.set_current_mode(mode_id);
     }
 
-    /// Apply the session/new reply. Spec 06 B46: an earlier config update counts first.
-    pub(crate) fn apply_new_session_response(
+    pub(crate) fn config_update_generation(&self) -> u64 {
+        self.lock().config_update_generation
+    }
+
+    /// Apply the answer unless a config update arrived first (spec 05 B187).
+    pub(crate) fn apply_option_response_if_unchanged(
         &self,
-        modes: Option<&SessionModeState>,
-        config_options: Option<&[SessionConfigOption]>,
+        generation: u64,
+        config_options: &[SessionConfigOption],
     ) {
         let mut inner = self.lock();
-        if let Some(modes) = modes {
-            inner.setup.modes = crate::session::read_modes(Some(modes));
+        if inner.config_update_generation != generation {
+            return;
         }
-        if let Some(options) = config_options
-            && !inner.config_update_received
-        {
-            apply_config_options(&mut inner, options);
-        }
-    }
-
-    /// Apply the agent answer to a changed option (spec 05 B166).
-    pub(crate) fn apply_option_response(&self, config_options: &[SessionConfigOption]) {
-        let mut inner = self.lock();
-        apply_config_options(&mut inner, config_options);
-    }
-
-    pub(crate) fn apply_load_response(
-        &self,
-        modes: Option<&SessionModeState>,
-        config_options: Option<&[SessionConfigOption]>,
-    ) {
-        let mut inner = self.lock();
-        if let Some(modes) = modes {
-            inner.setup.modes = crate::session::read_modes(Some(modes));
-        }
-        if let Some(options) = inner.load_config_options.take() {
-            apply_config_options(&mut inner, &options);
-        } else if let Some(options) = config_options {
-            apply_config_options(&mut inner, options);
-        }
-        if let Some(mode_id) = inner.load_mode_update.take() {
-            inner.setup.update_mode(&mode_id);
-        }
+        inner.setup.update_config_options(config_options);
     }
 
     pub(crate) fn start_turn(&self, tx: mpsc::UnboundedSender<TurnSignal>) -> Result<(), AcpError> {
@@ -226,7 +312,7 @@ impl SharedState {
             .session_id
             .as_ref()
             .is_none_or(|id| *id == request.session_id.to_string());
-        if inner.loading_session || !session_matches || inner.active_turn.is_none() {
+        if inner.phase != SessionPhase::Idle || !session_matches || inner.active_turn.is_none() {
             drop(inner);
             return respond_cancelled(responder);
         }
@@ -265,46 +351,16 @@ impl SharedState {
 
     pub(crate) fn handle_notification(&self, notification: &SessionNotification) {
         let mut inner = self.lock();
-        let session_matches = inner
-            .session_id
-            .as_ref()
-            .is_none_or(|id| *id == notification.session_id.to_string());
-        if !session_matches {
-            return;
-        }
+        let session_id = notification.session_id.to_string();
         match &notification.update {
             SessionUpdate::AvailableCommandsUpdate(_) => {}
             SessionUpdate::CurrentModeUpdate(update) => {
-                let mode_id = update.current_mode_id.to_string();
-                if inner.loading_session {
-                    inner.load_mode_update = Some(mode_id);
-                } else {
-                    inner.setup.update_mode(&mode_id);
-                }
+                inner.handle_mode_update(session_id, update.current_mode_id.to_string());
             }
             SessionUpdate::ConfigOptionUpdate(update) => {
-                if inner.loading_session {
-                    inner.load_config_options = Some(update.config_options.clone());
-                } else {
-                    inner.config_update_received = true;
-                    apply_config_options(&mut inner, &update.config_options);
-                }
+                inner.handle_config_option_update(session_id, update.config_options.clone());
             }
-            _ => {
-                if inner.loading_session {
-                    return;
-                }
-                let Some(turn) = inner.active_turn.as_ref() else {
-                    return;
-                };
-                if turn
-                    .tx
-                    .unbounded_send(TurnSignal::Update(Box::new(notification.clone())))
-                    .is_err()
-                {
-                    // The turn receiver is closed, so no reader needs this update.
-                }
-            }
+            _ => inner.handle_turn_update(notification, &session_id),
         }
     }
 
@@ -317,13 +373,152 @@ impl SharedState {
     }
 }
 
-fn apply_config_options(inner: &mut SharedInner, options: &[SessionConfigOption]) {
-    inner.setup.update_config_options(options);
-    if inner.setup.models.models.len() <= 1 {
+impl SharedInner {
+    fn handle_mode_update(&mut self, session_id: String, mode_id: String) {
+        if self.phase == SessionPhase::Idle {
+            if self.matches_session(&session_id) {
+                self.setup.apply_mode_update(&mode_id);
+            }
+            return;
+        }
+        hold_early_update(self, session_id, EarlyUpdateKind::Mode(mode_id));
+    }
+
+    fn handle_config_option_update(
+        &mut self,
+        session_id: String,
+        options: Vec<SessionConfigOption>,
+    ) {
+        self.update_ready_models(&options);
+        if self.phase == SessionPhase::Idle {
+            if self.matches_session(&session_id) {
+                self.setup.update_config_options(&options);
+                self.config_update_generation = self
+                    .config_update_generation
+                    .wrapping_add(CONFIG_UPDATE_VERSION_STEP);
+            }
+            return;
+        }
+        hold_early_update(self, session_id, EarlyUpdateKind::Config(options));
+    }
+
+    fn update_ready_models(&mut self, options: &[SessionConfigOption]) {
+        if matches!(self.phase, SessionPhase::OpeningNew { reopen: true }) {
+            return;
+        }
+        apply_ready_config_options(self, options);
+        if matches!(self.phase, SessionPhase::OpeningNew { .. }) {
+            self.ready_has_update = true;
+        }
+    }
+
+    fn handle_turn_update(&mut self, notification: &SessionNotification, session_id: &str) {
+        if self.phase != SessionPhase::Idle || !self.matches_session(session_id) {
+            return;
+        }
+        let Some(turn) = self.active_turn.as_ref() else {
+            return;
+        };
+        if turn
+            .tx
+            .unbounded_send(TurnSignal::Update(Box::new(notification.clone())))
+            .is_err()
+        {
+            // The turn receiver is closed, so no reader needs this update.
+        }
+    }
+
+    fn reset_session_data(&mut self) {
+        self.setup = SessionSetupData::default();
+        self.early_updates.clear();
+        self.ready_models = ModelList::default();
+        self.ready_has_update = false;
+        self.config_update_generation = 0;
+        self.model_waiters.clear();
+    }
+
+    fn matches_session(&self, session_id: &str) -> bool {
+        self.session_id
+            .as_deref()
+            .is_some_and(|id| id == session_id)
+    }
+}
+
+fn hold_early_update(inner: &mut SharedInner, session_id: String, kind: EarlyUpdateKind) {
+    inner
+        .early_updates
+        .retain(|update| !(update.session_id == session_id && update.same_kind(&kind)));
+    if inner.early_updates.len() >= MAX_EARLY_UPDATES {
+        inner.early_updates.pop_front();
+    }
+    inner
+        .early_updates
+        .push_back(EarlyUpdate { session_id, kind });
+}
+
+fn apply_reply_setup(
+    setup: &mut SessionSetupData,
+    modes: Option<&SessionModeState>,
+    config_options: Option<&[SessionConfigOption]>,
+) {
+    apply_reply_modes(setup, modes);
+    apply_reply_config(setup, config_options);
+}
+
+fn apply_reply_modes(setup: &mut SessionSetupData, modes: Option<&SessionModeState>) {
+    if modes.is_some() {
+        setup.modes = crate::session::read_modes(modes);
+    }
+}
+
+fn apply_reply_config(
+    setup: &mut SessionSetupData,
+    config_options: Option<&[SessionConfigOption]>,
+) {
+    if let Some(options) = config_options {
+        setup.update_config_options(options);
+    }
+}
+
+fn apply_followup_load(
+    setup: &mut SessionSetupData,
+    config_options: Option<&[SessionConfigOption]>,
+    early: &[EarlyUpdate],
+) {
+    let reply_has_options = config_options.is_some_and(|options| !options.is_empty());
+    if reply_has_options || !early_has_config(early) {
+        apply_reply_config(setup, config_options);
+        return;
+    }
+    let last_config = early.iter().rev().find_map(|update| match &update.kind {
+        EarlyUpdateKind::Config(options) => Some(options),
+        EarlyUpdateKind::Mode(_) => None,
+    });
+    if let Some(options) = last_config {
+        setup.update_config_options(options);
+    }
+}
+
+fn early_has_config(early: &[EarlyUpdate]) -> bool {
+    early
+        .iter()
+        .any(|update| matches!(update.kind, EarlyUpdateKind::Config(_)))
+}
+
+fn apply_early_update(setup: &mut SessionSetupData, kind: EarlyUpdateKind) {
+    match kind {
+        EarlyUpdateKind::Config(options) => setup.update_config_options(&options),
+        EarlyUpdateKind::Mode(mode_id) => setup.apply_mode_update(&mode_id),
+    }
+}
+
+fn apply_ready_config_options(inner: &mut SharedInner, options: &[SessionConfigOption]) {
+    inner.ready_models = read_models(Some(options)).models;
+    if inner.ready_models.models.len() <= 1 {
         return;
     }
     let waiters = std::mem::take(&mut inner.model_waiters);
-    let models = inner.setup.models.clone();
+    let models = inner.ready_models.clone();
     for waiter in waiters {
         // A waiter may have already timed out and dropped its receiver.
         let _ = waiter.send(models.clone());

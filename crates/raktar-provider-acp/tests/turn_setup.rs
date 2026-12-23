@@ -311,7 +311,7 @@ fn b121_a36_first_turn_after_load_runs_the_setup() {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
             let _session = connection
-                .reactivate_session("native-setup-load", Path::new(FOLDER))
+                .reactivate_session("native-setup-load", Path::new(FOLDER), true)
                 .await
                 .expect("load");
             let end = run_turn(
@@ -340,7 +340,7 @@ fn b121_a36_first_turn_after_resume_runs_the_setup() {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
             let _session = connection
-                .reactivate_session("native-setup-resume", Path::new(FOLDER))
+                .reactivate_session("native-setup-resume", Path::new(FOLDER), true)
                 .await
                 .expect("resume");
             let end = run_turn(

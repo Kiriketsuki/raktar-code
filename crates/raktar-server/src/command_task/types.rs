@@ -144,6 +144,7 @@ pub enum CommandSystemError {
     Replay(CoreError),
     Clock(ClockError),
     FollowUp(FollowUpTaskError),
+    ValueRecord(ValueRecordError),
 }
 
 impl CommandSystemError {
@@ -153,6 +154,7 @@ impl CommandSystemError {
             Self::Replay(_) => "state-replay-failed",
             Self::Clock(error) => error.tag(),
             Self::FollowUp(error) => error.tag(),
+            Self::ValueRecord(error) => error.tag(),
         }
     }
 
@@ -162,6 +164,7 @@ impl CommandSystemError {
             Self::Replay(_) => "stored events could not be replayed",
             Self::Clock(error) => error.message(),
             Self::FollowUp(error) => error.message(),
+            Self::ValueRecord(error) => error.message(),
         }
     }
 }

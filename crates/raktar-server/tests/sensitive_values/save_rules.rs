@@ -19,7 +19,7 @@ use super::support::{
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a53_a57_b189_b190_b191_b196_b162_sensitive_value_redacts_surfaces() {
+async fn b189_b190_b191_b196_b162_sensitive_value_redacts_surfaces() {
     let clock = TestClock::new(BASE_SECONDS);
     let rig = Rig::spawn("sensitive-a53", Arc::clone(&clock))
         .await
@@ -328,6 +328,23 @@ async fn a56_b197_save_plain_then_sensitive_redacts_older_event_and_reply() {
         .save_local_agent_settings("cmd-plain", settings.clone())
         .await
         .expect("plain save");
+    let before_store = Store::open(state_home::database_path(&rig.home.path)).expect("store");
+    let before_events = before_store
+        .read_events(&EventFilter::default())
+        .expect("events");
+    assert_eq!(before_events.len(), 1);
+    let before_event = &before_events[0];
+    let before_event_fields = (
+        before_event.seq,
+        before_event.event_id.clone(),
+        before_event.stream_position,
+        before_event.event_type.clone(),
+        before_event.occurred_at,
+    );
+    let before_reply = before_store
+        .command_record("cmd-plain")
+        .expect("record")
+        .expect("stored reply");
     settings.environment[0].sensitive = true;
     settings.environment[0].value = "sensitive-value-y".to_string();
     handle
@@ -335,10 +352,34 @@ async fn a56_b197_save_plain_then_sensitive_redacts_older_event_and_reply() {
         .await
         .expect("sensitive save");
     let store = Store::open(state_home::database_path(&rig.home.path)).expect("store");
-    for event in store.read_events(&EventFilter::default()).expect("events") {
+    let after_events = store.read_events(&EventFilter::default()).expect("events");
+    assert_eq!(after_events.len(), before_events.len() + 1);
+    let after_event = after_events
+        .iter()
+        .find(|event| event.seq == before_event.seq)
+        .expect("old event stays");
+    assert_eq!(
+        (
+            after_event.seq,
+            after_event.event_id.clone(),
+            after_event.stream_position,
+            after_event.event_type.clone(),
+            after_event.occurred_at,
+        ),
+        before_event_fields
+    );
+    for event in &after_events {
         assert!(!event.payload.contains("plain-value-x"));
         assert!(!event.payload.contains("sensitive-value-y"));
     }
+    let after_reply = store
+        .command_record("cmd-plain")
+        .expect("record")
+        .expect("stored reply");
+    assert_eq!(after_reply.command_id, before_reply.command_id);
+    assert_eq!(after_reply.outcome_sequence, before_reply.outcome_sequence);
+    assert_eq!(after_reply.accepted_at, before_reply.accepted_at);
+    assert_eq!(after_reply.command_name, before_reply.command_name);
     for record in store.command_records().expect("records") {
         if let Some(reply) = &record.reply_text {
             assert!(!reply.contains("plain-value-x"));

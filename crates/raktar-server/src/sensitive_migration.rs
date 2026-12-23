@@ -40,7 +40,7 @@ pub(crate) fn migrate_sensitive_values(
     let settings_rows = store.read_model_rows(LOCAL_AGENT_SETTINGS_KIND)?;
     let current = current_settings(&stored_events, &settings_rows);
     let sensitive_names = sensitive_names_by_provider(&current);
-    write_current_value_records(store, &current)?;
+    write_current_value_records(store, &current, environment_identity)?;
     let mut edits = Vec::new();
     rewrite_events(
         &stored_events,
@@ -97,6 +97,7 @@ fn sensitive_names_by_provider(
 fn write_current_value_records(
     store: &Store,
     current: &BTreeMap<String, LocalAgentSettings>,
+    environment_identity: &str,
 ) -> Result<(), StoreError> {
     let state_home = store.state_home();
     for (provider_id, settings) in current {
@@ -110,7 +111,16 @@ fn write_current_value_records(
             }
             match write_value_record(state_home, provider_id, &variable.name, &variable.value) {
                 Ok(()) => {}
-                Err(ValueRecordError::InvalidKey) => {}
+                Err(ValueRecordError::InvalidKey) => {
+                    tracing::warn!(
+                        component = COMPONENT,
+                        event = "sensitive_value_migration_value_record_skipped",
+                        environment_identity = environment_identity,
+                        variable = variable.name.as_str(),
+                        error_tag = ValueRecordError::InvalidKey.tag(),
+                        message = "sensitive value migration skipped a record with an invalid key"
+                    );
+                }
                 Err(_) => {
                     return Err(StoreError::new(
                         StoreErrorKind::Io,

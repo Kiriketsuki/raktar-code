@@ -40,6 +40,7 @@ pub(super) async fn save_local_agent_settings(
         Ok(time) => time,
         Err(error) => return Ok((state, Err(CommandError::Clock(error)))),
     };
+    let provider_id_for_edits = provider_id.clone();
     let command = raktar_core::SaveLocalAgentSettings {
         command_id: command_id.clone(),
         event_id: uuid::Uuid::new_v4().to_string(),
@@ -50,7 +51,15 @@ pub(super) async fn save_local_agent_settings(
     };
     match decide_save_local_agent_settings(&state, &command) {
         Ok(decision) => {
-            commit_local_agent_decision(state, context, &command_id, decision, &time).await
+            commit_local_agent_decision(
+                state,
+                context,
+                &command_id,
+                &provider_id_for_edits,
+                decision,
+                &time,
+            )
+            .await
         }
         Err(error) => Ok((
             state,
@@ -63,6 +72,7 @@ async fn commit_local_agent_decision(
     state: DecisionState,
     context: &CommandContext,
     command_id: &str,
+    provider_id: &str,
     decision: LocalAgentSettingsDecision,
     time: &ServerTime,
 ) -> Result<(DecisionState, Result<SettingsSaveOutcome, CommandError>), CommandTaskError> {
@@ -70,15 +80,13 @@ async fn commit_local_agent_decision(
         Ok(text) => text,
         Err(error) => return Ok((state, Err(error))),
     };
-    let edits = match build_sensitive_edits(&context.store, &decision.settings).await {
+    let edits = match build_sensitive_edits(&context.store, &state, provider_id, &decision.settings)
+        .await
+    {
         Ok(edits) => edits,
         Err(error) => return Ok((state, Err(error))),
     };
-    let prepared =
-        match prepare_value_changes(context.store.state_home(), &decision.value_record_changes) {
-            Ok(prepared) => prepared,
-            Err(error) => return Ok((state, Err(CommandError::ValueRecord(error)))),
-        };
+    let had_edits = !edits.is_empty();
     let commit = match build_commit(
         context,
         command_id,
@@ -91,23 +99,59 @@ async fn commit_local_agent_decision(
         Ok(commit) => commit,
         Err(error) => return Ok((state, Err(error))),
     };
+    let prepared =
+        match prepare_value_changes(context.store.state_home(), &decision.value_record_changes) {
+            Ok(prepared) => prepared,
+            Err(error) => return Ok((state, Err(CommandError::ValueRecord(error)))),
+        };
     let result = match context.store.commit_with_edits(commit, edits).await {
         Ok(result) => result,
-        Err(error) => return Ok((state, Err(map_store_error(error)))),
+        Err(error) => {
+            if let Err(rollback_error) = prepared.rollback() {
+                tracing::warn!(
+                    component = COMPONENT,
+                    event = "value_record_rollback_failed",
+                    error_tag = rollback_error.tag(),
+                    message = rollback_error.message()
+                );
+                return Ok((state, Err(CommandError::ValueRecord(rollback_error))));
+            }
+            return Ok((state, Err(map_store_error(error))));
+        }
     };
     if result.repeat {
-        drop(prepared);
+        if let Err(error) = prepared.rollback() {
+            tracing::warn!(
+                component = COMPONENT,
+                event = "value_record_rollback_failed",
+                error_tag = error.tag(),
+                message = error.message()
+            );
+            return Ok((state, Err(CommandError::ValueRecord(error))));
+        }
         let settings = match stored_reply(&result) {
             Ok(settings) => settings,
             Err(error) => return Ok((state, Err(error))),
         };
         return Ok((state, Ok(SettingsSaveOutcome::Saved(settings))));
     }
-    let apply_result = prepared.apply();
+    if let Err(error) = prepared.apply_after_commit() {
+        tracing::warn!(
+            component = COMPONENT,
+            event = "value_record_apply_failed",
+            error_tag = error.tag(),
+            message = error.message()
+        );
+    }
     let next_state =
         apply_decision_events(state, command_id, std::slice::from_ref(&decision.event))?;
-    if let Err(error) = apply_result {
-        return Ok((next_state, Err(CommandError::ValueRecord(error))));
+    if had_edits && let Err(error) = context.store.scrub_free_space().await {
+        tracing::warn!(
+            component = COMPONENT,
+            event = "value_record_scrub_failed",
+            error_tag = error.tag(),
+            message = error.message()
+        );
     }
     if let Err(error) = broadcast_live(context, result.outcome_sequence, &result, &[decision.event])
     {

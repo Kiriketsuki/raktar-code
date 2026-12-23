@@ -11,9 +11,12 @@ use std::path::{Path, PathBuf};
 use raktar_core::{is_valid_environment_name, is_valid_provider_id};
 use uuid::Uuid;
 
+use crate::logging::COMPONENT;
+
 pub const VALUE_RECORDS_FOLDER: &str = "sensitive-values";
 const VALUE_FILE_SUFFIX: &str = ".value";
 const TEMP_FILE_PREFIX: &str = ".tmp-";
+const DELETE_RETRY_ATTEMPTS: u32 = 3;
 #[cfg(unix)]
 const VALUE_FOLDER_MODE: u32 = 0o700;
 #[cfg(unix)]
@@ -82,8 +85,7 @@ pub fn write_value_record(
 ) -> Result<(), ValueRecordError> {
     validate_key(provider_id, variable)?;
     let path = value_record_path(state_home, provider_id, variable);
-    let temp = prepare_temp_file(&path, value)?;
-    replace_temp_file(&temp, &path)
+    write_value_bytes(&path, value.as_bytes())
 }
 
 /// Delete one value record. An absent record is no error.
@@ -128,35 +130,51 @@ pub fn delete_all_value_records(state_home: &Path) -> Result<usize, ValueRecordE
 }
 
 pub(crate) struct PreparedValueChanges {
-    puts: Option<Vec<(PathBuf, PathBuf)>>,
+    backups: Vec<(PathBuf, Option<Vec<u8>>)>,
     deletes: Vec<PathBuf>,
 }
 
 impl PreparedValueChanges {
-    pub(crate) fn apply(mut self) -> Result<(), ValueRecordError> {
-        let puts = self.puts.take().unwrap_or_default();
-        let mut puts = puts.into_iter();
-        while let Some((temp, path)) = puts.next() {
-            if let Err(error) = replace_temp_file(&temp, &path) {
-                for (leftover, _) in puts {
-                    let _ = fs::remove_file(leftover);
-                }
-                return Err(error);
+    pub(crate) fn rollback(mut self) -> Result<(), ValueRecordError> {
+        let mut first_error = None;
+        for (path, backup) in self.backups.drain(..).rev() {
+            let result = match backup {
+                Some(bytes) => write_value_bytes(&path, &bytes),
+                None => delete_path(&path),
+            };
+            if let Err(error) = result
+                && first_error.is_none()
+            {
+                first_error = Some(error);
             }
         }
-        for path in self.deletes.drain(..) {
-            delete_path(&path)?;
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
-        Ok(())
     }
-}
 
-impl Drop for PreparedValueChanges {
-    fn drop(&mut self) {
-        if let Some(puts) = self.puts.take() {
-            for (temp, _) in puts {
-                let _ = fs::remove_file(temp);
+    pub(crate) fn apply_after_commit(mut self) -> Result<(), ValueRecordError> {
+        self.backups.clear();
+        let mut first_error = None;
+        for path in self.deletes.drain(..) {
+            if let Err(error) = delete_path_with_retries(&path) {
+                if truncate_value_record(&path).is_err() {
+                    tracing::warn!(
+                        component = COMPONENT,
+                        event = "value_record_orphan_truncate_failed",
+                        error_tag = error.tag(),
+                        message = error.message()
+                    );
+                }
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
             }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 }
@@ -165,7 +183,7 @@ pub(crate) fn prepare_value_changes(
     state_home: &Path,
     changes: &[raktar_core::ValueRecordChange],
 ) -> Result<PreparedValueChanges, ValueRecordError> {
-    let mut puts = Vec::new();
+    let mut puts: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut deletes = Vec::new();
     for change in changes {
         match change {
@@ -176,15 +194,7 @@ pub(crate) fn prepare_value_changes(
             } => {
                 validate_key(provider_id, variable)?;
                 let path = value_record_path(state_home, provider_id, variable);
-                match prepare_temp_file(&path, value) {
-                    Ok(temp) => puts.push((temp, path)),
-                    Err(error) => {
-                        for (temp, _) in puts {
-                            let _ = fs::remove_file(temp);
-                        }
-                        return Err(error);
-                    }
-                }
+                puts.push((path, value.as_bytes().to_vec()));
             }
             raktar_core::ValueRecordChange::Delete {
                 provider_id,
@@ -195,10 +205,22 @@ pub(crate) fn prepare_value_changes(
             }
         }
     }
-    Ok(PreparedValueChanges {
-        puts: Some(puts),
-        deletes,
-    })
+    let mut backups = Vec::with_capacity(puts.len());
+    for (path, value) in puts {
+        let backup = match read_existing_bytes(&path) {
+            Ok(backup) => backup,
+            Err(error) => {
+                rollback_backups(backups);
+                return Err(error);
+            }
+        };
+        if let Err(error) = write_value_bytes(&path, &value) {
+            rollback_backups(backups);
+            return Err(error);
+        }
+        backups.push((path, backup));
+    }
+    Ok(PreparedValueChanges { backups, deletes })
 }
 
 fn validate_key(provider_id: &str, variable: &str) -> Result<(), ValueRecordError> {
@@ -209,7 +231,37 @@ fn validate_key(provider_id: &str, variable: &str) -> Result<(), ValueRecordErro
     }
 }
 
-fn prepare_temp_file(path: &Path, value: &str) -> Result<PathBuf, ValueRecordError> {
+fn write_value_bytes(path: &Path, bytes: &[u8]) -> Result<(), ValueRecordError> {
+    let temp = prepare_temp_file(path, bytes)?;
+    replace_temp_file(&temp, path)
+}
+
+fn read_existing_bytes(path: &Path) -> Result<Option<Vec<u8>>, ValueRecordError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(ValueRecordError::Unreadable),
+    }
+}
+
+fn rollback_backups(backups: Vec<(PathBuf, Option<Vec<u8>>)>) {
+    for (path, backup) in backups.into_iter().rev() {
+        let result = match backup {
+            Some(bytes) => write_value_bytes(&path, &bytes),
+            None => delete_path(&path),
+        };
+        if let Err(error) = result {
+            tracing::warn!(
+                component = COMPONENT,
+                event = "value_record_rollback_failed",
+                error_tag = error.tag(),
+                message = error.message()
+            );
+        }
+    }
+}
+
+fn prepare_temp_file(path: &Path, bytes: &[u8]) -> Result<PathBuf, ValueRecordError> {
     let parent = path.parent().ok_or(ValueRecordError::WriteFailed)?;
     ensure_value_folder(parent)?;
     let temp = parent.join(format!("{TEMP_FILE_PREFIX}{}", Uuid::new_v4()));
@@ -223,7 +275,7 @@ fn prepare_temp_file(path: &Path, value: &str) -> Result<PathBuf, ValueRecordErr
     let mut file: File = options
         .open(&temp)
         .map_err(|_| ValueRecordError::WriteFailed)?;
-    if file.write_all(value.as_bytes()).is_err() || file.sync_all().is_err() {
+    if file.write_all(bytes).is_err() || file.sync_all().is_err() {
         drop(file);
         let _ = fs::remove_file(&temp);
         return Err(ValueRecordError::WriteFailed);
@@ -276,10 +328,74 @@ fn replace_temp_file(temp: &Path, path: &Path) -> Result<(), ValueRecordError> {
 }
 
 fn delete_path(path: &Path) -> Result<(), ValueRecordError> {
+    #[cfg(feature = "test-support")]
+    if injected_delete_failure(path) {
+        return Err(ValueRecordError::DeleteFailed);
+    }
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(ValueRecordError::DeleteFailed),
+    }
+}
+
+fn delete_path_with_retries(path: &Path) -> Result<(), ValueRecordError> {
+    let mut last_error = None;
+    for _ in 0..DELETE_RETRY_ATTEMPTS {
+        match delete_path(path) {
+            Ok(()) => return Ok(()),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or(ValueRecordError::DeleteFailed))
+}
+
+fn truncate_value_record(path: &Path) -> Result<(), ValueRecordError> {
+    match OpenOptions::new().write(true).truncate(true).open(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(ValueRecordError::DeleteFailed),
+    }
+}
+
+pub(crate) fn remove_value_path(path: &Path) -> Result<(), ValueRecordError> {
+    delete_path(path)
+}
+
+#[cfg(feature = "test-support")]
+static DELETE_FAILURES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::BTreeMap<String, u32>>,
+> = std::sync::OnceLock::new();
+
+/// Test hook: fail the next `times` deletes for one variable name.
+#[cfg(feature = "test-support")]
+pub fn fail_value_record_delete(variable: &str, times: u32) {
+    let map =
+        DELETE_FAILURES.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    let mut guard = match map.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.insert(variable.to_string(), times);
+}
+
+#[cfg(feature = "test-support")]
+fn injected_delete_failure(path: &Path) -> bool {
+    let Some(variable) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    let map =
+        DELETE_FAILURES.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    let mut guard = match map.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    match guard.get_mut(variable) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            true
+        }
+        _ => false,
     }
 }
 

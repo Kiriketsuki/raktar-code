@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use raktar_core::LOCAL_AGENT_SETTINGS_KIND;
 use raktar_core::binding_rules::BindingRule;
 use raktar_core::{DecisionState, LOCAL_PROVIDER_ID, RecordProviderCheck, reject_settings_file};
 use raktar_messages::{LocalAgentSettings, ProviderRecord};
@@ -104,6 +105,13 @@ impl CommandSystem {
         let state = rebuild_decision_state(&store)?;
         let (state, settings_file_rejected) =
             prepare_start_state(&store, state, &environment_identity)?;
+        if !settings_file_rejected {
+            let rows = store
+                .read_model_rows(LOCAL_AGENT_SETTINGS_KIND)
+                .map_err(CommandSystemError::Store)?;
+            crate::value_reconcile::reconcile_rows(store.state_home(), &rows)
+                .map_err(CommandSystemError::ValueRecord)?;
+        }
         let queue = prepare_follow_up(&mut store, &follow_up_config)?;
         let (store_handle, store_join) = StoreHandle::spawn(store, settings_file_rejected);
         let (live, _) = broadcast::channel(LIVE_SUBSCRIBER_CAPACITY);
@@ -209,9 +217,42 @@ impl CommandSystem {
                 }
             }
         }
+        self.reconcile_value_records().await;
         self.store_handle.shutdown().await;
         if let Some(join) = self.store_join.take() {
             log_store_join(join.await);
+        }
+    }
+
+    async fn reconcile_value_records(&self) {
+        if self.store_handle.settings_file_rejected() {
+            return;
+        }
+        let rows = match self
+            .store_handle
+            .read_model_rows(LOCAL_AGENT_SETTINGS_KIND)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(
+                    component = COMPONENT,
+                    event = "value_record_reconcile_read_failed",
+                    error_tag = error.tag(),
+                    message = error.message()
+                );
+                return;
+            }
+        };
+        if let Err(error) =
+            crate::value_reconcile::reconcile_rows(self.store_handle.state_home(), &rows)
+        {
+            tracing::warn!(
+                component = COMPONENT,
+                event = "value_record_reconcile_failed",
+                error_tag = error.tag(),
+                message = error.message()
+            );
         }
     }
 }

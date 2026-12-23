@@ -74,6 +74,9 @@ enum StoreRequest {
     CommandRecords {
         reply: oneshot::Sender<Result<Vec<CommandRecord>, StoreError>>,
     },
+    ScrubFreeSpace {
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
     Shutdown,
 }
 
@@ -224,6 +227,18 @@ impl StoreHandle {
         }
     }
 
+    pub async fn scrub_free_space(&self) -> Result<(), StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.requests
+            .send(StoreRequest::ScrubFreeSpace { reply })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
     pub async fn shutdown(&self) {
         if self.requests.send(StoreRequest::Shutdown).await.is_err() {
             tracing::debug!(
@@ -269,6 +284,9 @@ async fn run_store_task(mut store: Store, mut inbox: mpsc::Receiver<StoreRequest
             }
             StoreRequest::CommandRecords { reply } => {
                 send_store_reply(reply, store.command_records(), "command records");
+            }
+            StoreRequest::ScrubFreeSpace { reply } => {
+                send_store_reply(reply, store.scrub_free_space(), "scrub free space");
             }
             StoreRequest::Shutdown => {
                 if let Err(error) = store.checkpoint_for_shutdown() {

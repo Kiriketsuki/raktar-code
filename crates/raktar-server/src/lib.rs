@@ -34,6 +34,7 @@ pub mod store_task;
 #[cfg(feature = "test-support")]
 pub mod test_actions;
 pub mod timestamp;
+mod value_reconcile;
 pub mod value_records;
 
 pub use startup::run;

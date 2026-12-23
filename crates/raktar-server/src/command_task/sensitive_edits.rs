@@ -4,7 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use raktar_core::LOCAL_AGENT_SETTINGS_SAVED_EVENT;
+use raktar_core::DecisionState;
+use raktar_core::{LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID};
 use raktar_messages::{
     Event, FromValue, LocalAgentSettings, LocalAgentSettingsSaved, MessageError, ToValue,
     VALUE_VERSION, Value, from_text, read, to_text, write,
@@ -16,24 +17,39 @@ use super::{CommandError, LOCAL_AGENT_SETTINGS_COMMAND_NAME, LOCAL_AGENT_SETTING
 
 pub(super) async fn build_sensitive_edits(
     store: &StoreHandle,
+    state: &DecisionState,
+    provider_id: &str,
     settings: &LocalAgentSettings,
 ) -> Result<Vec<StoredEdit>, CommandError> {
+    let previous = state.local_agent_settings(provider_id);
     let names: BTreeSet<String> = settings
         .environment
         .iter()
-        .filter(|variable| variable.sensitive)
+        .filter(|variable| variable.sensitive && had_plain_value(previous, &variable.name))
         .map(|variable| variable.name.clone())
         .collect();
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    let mut edits = build_event_edits(store, &names).await?;
-    edits.extend(build_reply_edits(store, &names).await?);
+    let mut edits = build_event_edits(store, provider_id, &names).await?;
+    if provider_id == LOCAL_PROVIDER_ID {
+        edits.extend(build_reply_edits(store, &names).await?);
+    }
     Ok(edits)
+}
+
+fn had_plain_value(previous: Option<&LocalAgentSettings>, name: &str) -> bool {
+    previous.is_some_and(|settings| {
+        settings
+            .environment
+            .iter()
+            .any(|variable| variable.name == name && !variable.sensitive)
+    })
 }
 
 async fn build_event_edits(
     store: &StoreHandle,
+    provider_id: &str,
     names: &BTreeSet<String>,
 ) -> Result<Vec<StoredEdit>, CommandError> {
     let filter = EventFilter {
@@ -52,6 +68,9 @@ async fn build_event_edits(
         let Ok(mut saved) = LocalAgentSettingsSaved::from_value(event.payload.clone()) else {
             continue;
         };
+        if saved.provider_id != provider_id {
+            continue;
+        }
         if !redact_named_values(&mut saved.settings, names) {
             continue;
         }

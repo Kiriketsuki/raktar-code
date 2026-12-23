@@ -40,9 +40,6 @@ impl Store {
         crate::edits::apply_stored_edits(&transaction, edits)?;
         let command_record = command_records::build_command_record(&request, outcome_sequence);
         transaction.commit().map_err(StoreError::from_rusqlite)?;
-        if !edits.is_empty() {
-            self.scrub_free_space()?;
-        }
         let events = events_for_reply(request.target_kind, stored_events);
         Ok(CommitResult {
             command_record,

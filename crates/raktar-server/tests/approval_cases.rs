@@ -13,14 +13,15 @@ const CASE_TIMEOUT: Duration = Duration::from_secs(15);
 // Spec 05 B188 to B202: every case in the shared table passes through the driver and the rule.
 async fn approval_cases_match_the_rules() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(CASE_FILE);
-    let Ok(text) = fs::read_to_string(&path) else {
-        eprintln!(
-            "skipping approval cases: {} is not in the repository",
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!("cannot read approval case file {}: {error}", path.display())
+    });
+    let file: CaseFile = serde_json::from_str(&text).unwrap_or_else(|error| {
+        panic!(
+            "cannot parse approval case file {}: {error}",
             path.display()
-        );
-        return;
-    };
-    let file: CaseFile = serde_json::from_str(&text).expect("parse approval cases");
+        )
+    });
     assert_eq!(file.form, 1, "approval cases form");
     let mut failures = Vec::new();
     let mut ran = 0_usize;

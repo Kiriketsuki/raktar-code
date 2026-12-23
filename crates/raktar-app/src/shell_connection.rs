@@ -84,6 +84,11 @@ impl LocalConnectionShell {
         &self.launcher
     }
 
+    /// Whether a readiness report arrived in this app run.
+    pub fn readiness_seen(&self) -> bool {
+        self.launcher.readiness_seen()
+    }
+
     /// Start the local server process.
     pub fn start(&mut self, now: Duration) -> Result<(), ShellConnectionError> {
         let effects = self.launcher.start(now)?;

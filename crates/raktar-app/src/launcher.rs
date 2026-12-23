@@ -131,6 +131,7 @@ pub struct LocalServerLauncher {
     local_address: Option<String>,
     migration_reports: Vec<MigrationReport>,
     process_ended: bool,
+    readiness_seen: bool,
 }
 
 impl LocalServerLauncher {
@@ -191,6 +192,7 @@ impl LocalServerLauncher {
             local_address: None,
             migration_reports: Vec::new(),
             process_ended: false,
+            readiness_seen: false,
         })
     }
 
@@ -209,6 +211,11 @@ impl LocalServerLauncher {
     /// Readiness report of the running server process.
     pub fn readiness_report(&self) -> Option<&ReadinessReport> {
         self.readiness.as_ref()
+    }
+
+    /// Whether a readiness report arrived in this app run.
+    pub fn readiness_seen(&self) -> bool {
+        self.readiness_seen
     }
 
     /// Loopback address of the running local server with its picked port.
@@ -237,6 +244,7 @@ impl LocalServerLauncher {
         }
         self.migration_reports.clear();
         self.process_ended = false;
+        self.readiness_seen = false;
         let outcome = self.supervision.apply(now, SupervisionEvent::Start);
         self.supervision = outcome.supervision;
         self.launch_if_requested(&outcome.effects)?;
@@ -295,6 +303,7 @@ impl LocalServerLauncher {
                 ServerStreamEvent::Readiness(report) => {
                     self.protocol_version = Some(report.protocol_version);
                     self.readiness = Some(report);
+                    self.readiness_seen = true;
                     events.push(SupervisionEvent::ReadinessReported);
                 }
                 ServerStreamEvent::Migration(report) => {

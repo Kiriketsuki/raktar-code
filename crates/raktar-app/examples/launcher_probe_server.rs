@@ -17,9 +17,11 @@ const PROTOCOL_VERSION: u32 = 1;
 const NO_READINESS_MARKER: &str = "probe-no-readiness";
 const IGNORE_STOP_MARKER: &str = "probe-ignore-stop";
 const PROGRESS_MARKER: &str = "probe-progress";
+const EXIT_AFTER_READY_MARKER: &str = "probe-exit-after-ready";
 const WORKING_FOLDER_MARKER: &str = "probe-working-folder";
 const WORKING_FOLDER_FILE: &str = "probe-working-folder.txt";
 const IDLE_SLEEP: Duration = Duration::from_secs(1);
+const EXIT_AFTER_READY_SLEEP: Duration = Duration::from_secs(1);
 const PROBE_STEP_NUMBER: u32 = 1;
 const PROBE_STEP_COUNT: u32 = 1;
 
@@ -46,6 +48,10 @@ fn main() -> ExitCode {
     }
     if std::io::stdout().flush().is_err() {
         return ExitCode::from(1);
+    }
+    if home.contains(EXIT_AFTER_READY_MARKER) {
+        std::thread::sleep(EXIT_AFTER_READY_SLEEP);
+        return ExitCode::SUCCESS;
     }
     if home.contains(IGNORE_STOP_MARKER) {
         loop {

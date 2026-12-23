@@ -6,6 +6,7 @@ use raktar_client::{ConnectionState, FailureReason};
 
 use crate::launcher::MigrationReport;
 use crate::local_connection::{LocalConnectionView, StartupNotice};
+use crate::shell_runner::ShellSnapshot;
 use crate::supervision::{RefusalKind, SupervisionEffect};
 
 /// Migration progress shown on the boot screen.
@@ -105,7 +106,6 @@ pub enum MainContent {
 pub struct MainViewState {
     pub boot: BootView,
     pub connection: LocalConnectionView,
-    pub server_ready: bool,
     readiness_seen: bool,
 }
 
@@ -120,7 +120,6 @@ impl MainViewState {
         Self {
             boot: BootView::new(),
             connection: LocalConnectionView::initial(),
-            server_ready: false,
             readiness_seen: false,
         }
     }
@@ -136,16 +135,9 @@ impl MainViewState {
         self.connection = self.connection.clone().apply_effects(effects);
     }
 
-    pub fn apply_connection(&mut self, view: LocalConnectionView) {
-        self.connection = view;
-    }
-
-    pub fn set_server_ready(&mut self, ready: bool) {
-        if ready {
-            self.readiness_seen = true;
-        }
-        self.server_ready = ready;
-        self.connection = self.connection.clone().apply_readiness(ready);
+    pub fn apply_snapshot(&mut self, snapshot: ShellSnapshot) {
+        self.connection = snapshot.view.apply_readiness(snapshot.server_ready);
+        self.readiness_seen = snapshot.readiness_seen;
     }
 
     /// Clear boot progress when the server process ends.
@@ -214,6 +206,18 @@ mod tests {
             retry_delay: None,
             identity: Some("env-a".to_string()),
         })
+    }
+
+    fn snapshot(
+        view: LocalConnectionView,
+        server_ready: bool,
+        readiness_seen: bool,
+    ) -> ShellSnapshot {
+        ShellSnapshot {
+            view,
+            server_ready,
+            readiness_seen,
+        }
     }
 
     #[test]
@@ -397,8 +401,7 @@ mod tests {
             StartupFailureKind::RepeatedEarlyExit,
         )]);
         assert!(state.connection.startup_notice.is_some());
-        state.apply_connection(failed_view());
-        state.set_server_ready(true);
+        state.apply_snapshot(snapshot(failed_view(), true, true));
         assert!(state.connection.startup_notice.is_none());
         assert_eq!(
             state.content(Duration::from_secs(10)),
@@ -415,7 +418,7 @@ mod tests {
             (ConnectionState::Reconnecting, true),
             (ConnectionState::Connected, false),
         ] {
-            state.apply_connection(connecting_view(connection_state));
+            state.apply_snapshot(snapshot(connecting_view(connection_state), true, true));
             match state.content(Duration::ZERO) {
                 MainContent::Connection(content) => {
                     assert_eq!(content.retry_visible, expected);
@@ -428,13 +431,20 @@ mod tests {
     #[test]
     fn b165_reconnecting_view_after_readiness_shows_startup_notice() {
         let mut state = MainViewState::new();
-        state.set_server_ready(true);
+        state.apply_snapshot(snapshot(
+            connecting_view(ConnectionState::Connected),
+            true,
+            true,
+        ));
         assert!(matches!(
             state.content(Duration::ZERO),
             MainContent::Connection(_)
         ));
-        state.apply_connection(connecting_view(ConnectionState::Reconnecting));
-        state.set_server_ready(false);
+        state.apply_snapshot(snapshot(
+            connecting_view(ConnectionState::Reconnecting),
+            false,
+            true,
+        ));
         match state.content(Duration::ZERO) {
             MainContent::Connection(content) => {
                 assert_eq!(content.state, ConnectionState::Reconnecting);
@@ -457,10 +467,30 @@ mod tests {
             }
             other => panic!("expected startup notice in connection view, got {other:?}"),
         }
-        state.set_server_ready(true);
+        state.apply_snapshot(snapshot(
+            connecting_view(ConnectionState::Connected),
+            true,
+            true,
+        ));
         match state.content(Duration::ZERO) {
             MainContent::Connection(content) => assert!(content.startup_notice.is_none()),
             other => panic!("expected connection view after new readiness, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn n1_snapshot_with_readiness_seen_shows_reconnecting_view() {
+        let mut state = MainViewState::new();
+        state.apply_snapshot(snapshot(
+            connecting_view(ConnectionState::Reconnecting),
+            false,
+            true,
+        ));
+        match state.content(Duration::ZERO) {
+            MainContent::Connection(content) => {
+                assert_eq!(content.state, ConnectionState::Reconnecting);
+            }
+            other => panic!("expected reconnecting connection view, got {other:?}"),
         }
     }
 }

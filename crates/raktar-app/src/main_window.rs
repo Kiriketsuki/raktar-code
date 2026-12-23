@@ -353,8 +353,7 @@ impl MainWindow {
                 true
             }
             ShellEvent::Snapshot(snapshot) => {
-                self.state.apply_connection(snapshot.view);
-                self.state.set_server_ready(snapshot.server_ready);
+                self.state.apply_snapshot(snapshot);
                 true
             }
             ShellEvent::Error(error) => {

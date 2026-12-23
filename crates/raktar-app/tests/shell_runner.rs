@@ -13,6 +13,8 @@ use raktar_client::ConnectionState;
 const TEST_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const OWNER_RECORD_FILE: &str = "owner-runtime.json";
+const EXAMPLE_EXE_STEM: &str = "launcher_probe_server";
+const EXIT_AFTER_READY_MARKER: &str = "probe-exit-after-ready";
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 struct TempHome {
@@ -20,10 +22,12 @@ struct TempHome {
 }
 
 impl TempHome {
-    fn new() -> Self {
+    fn new(name: &str) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("raktar-app-worker-{}-{id}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "raktar-app-worker-{name}-{}-{id}",
+            std::process::id()
+        ));
         fs::create_dir_all(&path).expect("create temp home");
         Self { path }
     }
@@ -35,9 +39,24 @@ impl Drop for TempHome {
     }
 }
 
+fn helper_binary() -> PathBuf {
+    let server = find_server_binary().expect("find real server binary");
+    let profile = server.parent().expect("server profile folder");
+    let helper = profile.join("examples").join(format!(
+        "{EXAMPLE_EXE_STEM}{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    assert!(
+        helper.is_file(),
+        "missing helper example binary at {}",
+        helper.display()
+    );
+    helper
+}
+
 #[test]
 fn a1_a48_shell_worker_drives_the_connection_and_stops_the_server() {
-    let home = TempHome::new();
+    let home = TempHome::new("connection");
     let launcher = LocalServerLauncher::with_binary(
         LauncherConfig::new(home.path.clone()),
         find_server_binary().expect("find server binary"),
@@ -63,4 +82,40 @@ fn a1_a48_shell_worker_drives_the_connection_and_stops_the_server() {
     assert!(connected, "worker did not reach a ready connection");
     handle.shutdown().expect("shutdown worker");
     assert!(!home.path.join(OWNER_RECORD_FILE).exists());
+}
+
+#[test]
+fn n1_worker_snapshot_keeps_readiness_seen_after_the_process_ends() {
+    let home = TempHome::new(EXIT_AFTER_READY_MARKER);
+    let launcher =
+        LocalServerLauncher::with_binary(LauncherConfig::new(home.path.clone()), helper_binary())
+            .expect("create launcher");
+    let mut shell = LocalConnectionShell::new(launcher);
+    shell.start(Duration::ZERO).expect("start shell");
+    let origin = Instant::now();
+    let handle = ShellHandle::spawn(shell, origin).expect("spawn worker");
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let mut saw_ready = false;
+    let mut saw_seen_after_end = false;
+    while Instant::now() < deadline && !(saw_ready && saw_seen_after_end) {
+        for event in handle.drain_events() {
+            if let ShellEvent::Snapshot(snapshot) = event {
+                if snapshot.server_ready && snapshot.readiness_seen {
+                    saw_ready = true;
+                }
+                if saw_ready && !snapshot.server_ready && snapshot.readiness_seen {
+                    saw_seen_after_end = true;
+                }
+            }
+        }
+        if !(saw_ready && saw_seen_after_end) {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+    assert!(saw_ready, "worker did not report a ready snapshot");
+    assert!(
+        saw_seen_after_end,
+        "worker dropped readiness_seen after the process ended"
+    );
+    handle.shutdown().expect("shutdown worker");
 }

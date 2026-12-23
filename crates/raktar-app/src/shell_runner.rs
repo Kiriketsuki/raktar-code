@@ -16,6 +16,7 @@ const WORKER_THREAD_NAME: &str = "shell-worker";
 pub struct ShellSnapshot {
     pub view: LocalConnectionView,
     pub server_ready: bool,
+    pub readiness_seen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +203,7 @@ fn snapshot(shell: &LocalConnectionShell) -> ShellSnapshot {
     ShellSnapshot {
         view: shell.view().clone(),
         server_ready: shell.launcher().readiness_report().is_some(),
+        readiness_seen: shell.readiness_seen(),
     }
 }
 

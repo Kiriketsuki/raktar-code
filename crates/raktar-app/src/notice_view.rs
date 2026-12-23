@@ -4,11 +4,13 @@ use crate::theme::{self, Palette};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, BackgroundExecutor, ClickEvent, Context, Div, FocusHandle, HoverListenerMode,
-    Role, Stateful, Subscription, Window, div, px, rgb,
+    Role, SharedString, Stateful, Subscription, Window, div, px, rgb,
 };
+use std::rc::Rc;
 use std::time::Duration;
 
 type ElapsedClock = Box<dyn Fn(&BackgroundExecutor) -> Duration>;
+type NoticeAction = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 struct NoticeItem {
     id: String,
@@ -243,6 +245,14 @@ impl Render for NoticeHost {
 pub struct StandingNoticeView {
     kind: NoticeKind,
     text: String,
+    retry: Option<StandingNoticeRetry>,
+}
+
+struct StandingNoticeRetry {
+    focus: FocusHandle,
+    label: SharedString,
+    aria_label: SharedString,
+    on_click: NoticeAction,
 }
 
 impl StandingNoticeView {
@@ -250,19 +260,75 @@ impl StandingNoticeView {
         Self {
             kind,
             text: text.into(),
+            retry: None,
         }
+    }
+
+    pub fn with_retry(
+        mut self,
+        focus: FocusHandle,
+        label: impl Into<SharedString>,
+        aria_label: impl Into<SharedString>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let callback: NoticeAction = Rc::new(on_click);
+        self.retry = Some(StandingNoticeRetry {
+            focus,
+            label: label.into(),
+            aria_label: aria_label.into(),
+            on_click: callback,
+        });
+        self
     }
 }
 
 impl Render for StandingNoticeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette_for(cx);
-        div()
+        let mut row = div()
             .id("standing-notice")
             .role(notice_role(self.kind))
             .aria_label(self.text.clone())
+            .debug_selector(|| "standing-notice".to_string())
+            .flex()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .gap(px(theme::CONTENT_GAP))
+            .px(px(theme::CONTROL_PADDING_X))
+            .py(px(theme::CONTROL_PADDING_Y))
+            .bg(rgb(palette.panel))
+            .border_b_1()
+            .border_color(rgb(palette.border))
             .text_color(rgb(palette.foreground))
-            .child(self.text.clone())
+            .child(self.text.clone());
+        if let Some(retry) = &self.retry {
+            let action = Rc::clone(&retry.on_click);
+            row = row.child(
+                div()
+                    .id("standing-notice-retry")
+                    .debug_selector(|| "standing-notice-retry".to_string())
+                    .track_focus(&retry.focus)
+                    .tab_stop(true)
+                    .role(Role::Button)
+                    .aria_label(retry.aria_label.clone())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(theme::CONTROL_PADDING_X))
+                    .py(px(theme::CONTROL_PADDING_Y))
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .rounded_sm()
+                    .on_click(
+                        move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            action(event, window, cx)
+                        },
+                    )
+                    .child(retry.label.clone()),
+            );
+        }
+        row
     }
 }
 

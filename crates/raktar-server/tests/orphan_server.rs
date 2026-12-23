@@ -548,6 +548,23 @@ fn wait_for_running_turn(home: &TempHome, request_log: &Path, request_log_text: 
         !processes_with_marker(request_log_text).is_empty(),
         "no agent process was running in the turn"
     );
+    assert!(
+        wait_for_ready_check_end(request_log_text, AGENT_WAIT),
+        "the ready check did not end"
+    );
+}
+
+fn wait_for_ready_check_end(marker: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if processes_with_marker(marker).len() == 1 {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(LOG_POLL);
+    }
 }
 
 #[test]
@@ -571,6 +588,10 @@ fn a31_delayed_close_force_ends_server_and_agent_after_the_limit() {
     assert!(
         !processes_with_marker(&request_log_text).is_empty(),
         "no agent process was running"
+    );
+    assert!(
+        wait_for_ready_check_end(&request_log_text, AGENT_WAIT),
+        "the ready check did not end before the forced end"
     );
     kill_desktop_parent(parent);
     assert!(

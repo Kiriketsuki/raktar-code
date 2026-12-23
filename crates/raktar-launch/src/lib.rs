@@ -16,6 +16,7 @@
 //! The desktop shell and the server share these definitions.
 //! Every failure is returned as a value.
 
+mod home_folder;
 mod launch;
 mod line;
 mod migration_report;
@@ -24,6 +25,7 @@ mod server_report;
 mod stop;
 mod token;
 
+pub use home_folder::{HomeFolderError, home_folder, home_folder_from_env};
 pub use launch::{
     LaunchError, LaunchInput, LaunchMessage, MAX_LAUNCH_MESSAGE_BYTES, MIN_STARTUP_SECRET_LENGTH,
     read_launch_message, validate_startup_secret, write_launch_message,

@@ -216,6 +216,27 @@ fn b14_e12_path_through_a_file_is_not_inside() {
 }
 
 #[test]
+fn b14_b15_e12_missing_folder_parent_dirs_cannot_escape_project() {
+    let home = TempHome::new("workspace-parent-escape");
+    let (project, _, start, _outside) = project_folders(&home);
+    let folders =
+        AllowedWorkspaceFolders::new(std::slice::from_ref(&start), std::slice::from_ref(&project));
+    let escape = project
+        .join("missing")
+        .join("..")
+        .join("..")
+        .join("outside");
+    assert!(!folders.allows_folder(&escape));
+    assert_eq!(
+        folders
+            .require_folder(&escape)
+            .expect_err("escape must fail")
+            .reason(),
+        "folder-not-allowed"
+    );
+}
+
+#[test]
 fn a13_b14_b15_e12_link_or_junction_to_outside_folder_fails() {
     let home = TempHome::new("workspace-a13-link");
     let (project, _, start, outside) = project_folders(&home);

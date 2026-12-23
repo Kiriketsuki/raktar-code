@@ -73,6 +73,12 @@ pub fn resolve_path_links(path: &Path) -> Result<PathBuf, PathResolveError> {
                 if remainder.as_os_str().is_empty() {
                     return Ok(resolved);
                 }
+                if remainder
+                    .components()
+                    .any(|component| matches!(component, Component::ParentDir))
+                {
+                    return Err(PathResolveError::NotFound);
+                }
                 if !resolved.is_dir() {
                     return Err(PathResolveError::NotFound);
                 }

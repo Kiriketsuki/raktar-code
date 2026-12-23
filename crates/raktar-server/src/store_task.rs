@@ -392,13 +392,12 @@ impl StoreHandle {
             .map_err(|_| StoreTaskError::Unavailable)?;
         match reply_rx.await {
             Ok(result) => {
-                let result = result.map_err(StoreTaskError::Store);
                 #[cfg(feature = "test-support")]
                 if let Ok(snapshot) = &result {
                     self.thread_rows_read
                         .fetch_add(snapshot.rows.len(), Ordering::Relaxed);
                 }
-                result
+                result.map_err(StoreTaskError::Store)
             }
             Err(_) => Err(StoreTaskError::Unavailable),
         }

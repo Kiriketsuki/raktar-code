@@ -187,6 +187,15 @@ fn equivalence_items() -> Vec<ActivityItemRecord> {
     items
 }
 
+fn run_bound_items() -> Vec<ActivityItemRecord> {
+    let mut items = Vec::new();
+    push_run(&mut items, 0, 1, "user", 0);
+    for run in 1..=304_u64 {
+        push_run(&mut items, run, 1, "agent", 0);
+    }
+    items
+}
+
 fn many_run_items() -> Vec<ActivityItemRecord> {
     let mut items = Vec::new();
     for run in 0..MANY_RUNS {
@@ -350,6 +359,26 @@ async fn b198_row_read_count_stays_within_page_plus_one_batch() {
     assert!(page.has_older_items);
     assert!(rows_read <= page.items.len() + batch);
     assert!(rows_read < items.len());
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn b198_300_run_bound_matches_oracle() {
+    let (_home, mut system, handle, _) = setup_ready("history-reader-runs").await;
+    let created = create_thread(&handle, "cmd-create", Some(THREAD_ID), "project-1", "Runs").await;
+    accepted_create(&created);
+    let store = system.store_handle();
+    let items = run_bound_items();
+    seed_items(&store, &items).await;
+    let page = page_at(&store, &items, ordinal(305, 0)).await;
+    assert_eq!(page.items.len(), 300);
+    assert!(page.has_older_items);
+    assert!(
+        page.items
+            .iter()
+            .all(|item| item.run_id.as_deref() != Some("run-0"))
+    );
     drop(handle);
     system.shutdown().await;
 }

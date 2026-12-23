@@ -10,7 +10,7 @@ use raktar_core::{
 };
 use raktar_messages::{
     ActivityItemRecord, AttemptRecord, PendingRequestSummary, RunRecord, ToValue,
-    Value as CoreValue, from_text, record_field,
+    Value as CoreValue, record_field,
 };
 use raktar_store::ReadModelRow;
 use serde::ser::{Error as SerdeError, SerializeStruct};
@@ -232,11 +232,11 @@ pub const FIRST_PAGE_ROW_READ_LIMIT: u32 = 501;
 const FIRST_PAGE_MAX_PERSON_RUNS: usize = 10;
 const FIRST_PAGE_MAX_RUNS: usize = 150;
 const FIRST_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE: usize = 75;
-const HISTORY_PAGE_MAX_ITEMS_B198: usize = 1_000;
-const HISTORY_PAGE_MAX_PERSON_RUNS_B198: usize = 40;
-const HISTORY_PAGE_MAX_RUNS_B198: usize = 300;
-const HISTORY_PAGE_MAX_BYTES_B200: usize = 2 * 1024 * 1024;
-const HISTORY_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE_B202: usize = 150;
+pub(crate) const HISTORY_PAGE_MAX_ITEMS_B198: usize = 1_000;
+pub(crate) const HISTORY_PAGE_MAX_PERSON_RUNS_B198: usize = 40;
+pub(crate) const HISTORY_PAGE_MAX_RUNS_B198: usize = 300;
+pub(crate) const HISTORY_PAGE_MAX_BYTES_B200: usize = 2 * 1024 * 1024;
+pub(crate) const HISTORY_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE_B202: usize = 150;
 pub const THREAD_ROW_READ_BATCH: u32 = 1_000;
 const MAKER_FIELD: &str = "maker";
 const PART_QUERIES: [(&str, Option<u32>); 4] = [
@@ -396,52 +396,7 @@ fn history_item_limit(has_person_start: bool) -> usize {
     }
 }
 
-fn decode_activity_items(
-    rows: Vec<ReadModelRow>,
-) -> Result<Vec<ActivityItemRecord>, ThreadPartsError> {
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
-        let item: ActivityItemRecord =
-            from_text(&row.record_text).map_err(|_| ThreadPartsError::Decode)?;
-        items.push(item);
-    }
-    Ok(items)
-}
-
-async fn read_older_items(
-    store: &StoreHandle,
-    thread_id: &str,
-    cursor: u64,
-) -> Result<Vec<ActivityItemRecord>, ThreadPartsError> {
-    let batch = usize::try_from(THREAD_ROW_READ_BATCH).map_err(|_| ThreadPartsError::Decode)?;
-    let mut below_place =
-        Some(i64::try_from(cursor).map_err(|_| ThreadPartsError::InvalidPageToken)?);
-    let mut items = Vec::new();
-    loop {
-        let snapshot = store
-            .read_model_thread_rows_snapshot(
-                ACTIVITY_ITEM_RECORD_KIND,
-                thread_id,
-                below_place,
-                THREAD_ROW_READ_BATCH,
-            )
-            .await
-            .map_err(ThreadPartsError::Store)?;
-        let count = snapshot.rows.len();
-        let next_below = snapshot.rows.last().and_then(|row| row.place);
-        items.extend(decode_activity_items(snapshot.rows)?);
-        if count < batch {
-            break;
-        }
-        let Some(place) = next_below else {
-            return Err(ThreadPartsError::Decode);
-        };
-        below_place = Some(place);
-    }
-    Ok(items)
-}
-
-fn serialized_size(item: &ActivityItemRecord) -> Result<usize, ThreadPartsError> {
+pub(crate) fn serialized_size(item: &ActivityItemRecord) -> Result<usize, ThreadPartsError> {
     let value = activity_item_json(item)?;
     serde_json::to_vec(&value)
         .map(|bytes| bytes.len())
@@ -540,6 +495,5 @@ pub async fn thread_history_page(
     }
     let before = before.ok_or(ThreadPartsError::InvalidPageToken)?;
     let cursor = before.ordinal()?;
-    let items = read_older_items(store, thread_id, cursor).await?;
-    fill_history_page(items, before)
+    crate::history_page::read_history_page(store, thread_id, cursor).await
 }

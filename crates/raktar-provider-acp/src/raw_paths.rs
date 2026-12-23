@@ -124,3 +124,48 @@ fn record_content(call: &mut ToolCallData, value: &Value) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::approval::{ApprovalToolKind, ToolPathTracker};
+    use serde_json::json;
+
+    #[test]
+    // Spec 05 B193 and the differential run A1.
+    fn a1_request_does_not_change_the_stored_call() {
+        let mut tracker = ToolPathTracker::default();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": "Run",
+                    "kind": "execute",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "toolCall": {
+                    "toolCallId": "c",
+                    "kind": "read",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        let first = tracker.approval_request("r1".to_owned(), "c");
+        assert_eq!(first.tool_kind, ApprovalToolKind::Read);
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let second = tracker.approval_request("r2".to_owned(), "c");
+        assert_eq!(second.tool_kind, ApprovalToolKind::Execute);
+    }
+}

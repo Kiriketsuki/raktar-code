@@ -88,7 +88,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B19. A new session replaces the active session. The old token fails with `unauthenticated` and old sockets close. This rule covers only the local desktop session in Slice 2.
 - B20. Pass request is HTTP POST `/v1/session/pass` with `Authorization: Bearer`. The reply has `pass` and `expires_at`. A pass lasts five minutes. A remote session pass request uses its session token and a proof token under B85.
 - B21. WebSocket `/v1/socket` needs a valid pass for a valid session. A bad pass or session gets HTTP 401 `unauthenticated`. A remote session socket open also needs a proof token under B88.
-- B22. A pass binds the socket to its session and scopes. One pass can open more than one socket until it expires or its session ends. The handshake adds no scope. A remote session pass also binds its possession key under B87.
+- B22. A pass binds the socket to its session and scopes. One pass can open more than one socket until it expires or its session ends. The handshake adds no scope. A remote session pass also binds its possession key under B87. An expired pass opens no new socket, and an open socket stays open. B23 says when a socket closes.
 - B23. Session expiry or replacement closes its sockets and refuses its token with `unauthenticated`. The close follows B3.
 
 ### Scopes
@@ -271,7 +271,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 2: Limit of the waiting data of one socket
 
 - B171. The frames that wait on one socket hold at most 64 MiB together. This is 67,108,864 bytes. The sum counts the snapshot, the replay and the live updates of each subscription. A frame counts from when the server queues it until the socket takes it. This is a rule of Raktar Code, not baseline behaviour. The baseline has no limit for this sum.
-- B172. The limits of B7, B184 and B193 hold for each subscription at the same time, and the server checks them first. One subscription holds at most 8 MiB for its snapshot or its replay, and 8 MiB of live updates. So a socket with four subscriptions or fewer never goes above the limit of B171.
+- B172. The limits of B7, B184 and B193 hold for each subscription at the same time, and the server checks them first. One subscription has at most 8 MiB of waiting frames of its snapshot or its replay, and 8 MiB of live updates. A larger snapshot has one waiting frame at a time under B193. So a socket with four subscriptions or fewer never goes above the limit of B171.
 - B173. A frame that would put the sum above 64 MiB ends its own subscription. The server does not send this frame. No other subscription ends.
 - B174. When a subscription ends under B7 or B173, the server drops its waiting frames. They no longer count. The client loses nothing, because it goes on from the last item that it got. This is a build choice of Raktar Code.
 - B175. The subscription ends with an error frame of tag `internal-error`, and `retryable` is true. Its `details.reason` is `window-full` under B7 and `socket-window-full` under B173.
@@ -338,6 +338,10 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B209. The catalog snapshot holds the 25 retired threads of the environment with the newest retired time. A thread with the same retired time as the last of them stays too. The server leaves each older retired thread out. This is baseline behaviour. The baseline keeps an older one in some cases that Slice 1 does not have. These are a pinned, snoozed or moved thread and a thread that still works. They are also a thread above a subagent or a companion thread, and a thread with tasks in another environment. These cases wait with their areas. The baseline also sends the number of the older ones for each project. This number waits with the retired thread section of `09-sidebar-and-threads.md`. The limit holds for the snapshot only. An update can add one more retired thread to the view of the app.
 - B210. The location in a catalog update names the list of the thread. The location `active` is for the list `threads`, and `retired` is for the list `retired_threads`. The server sends `retired` when a thread retires, and `active` when a message brings it back. Each other update of a retired thread has the location `retired` too, also its removal. The location `archived` is for an archived thread, and no update of Slice 1 has it. The baseline keeps the active and the retired threads in one list and marks a retired thread in its row. The own list and the location `retired` are a build choice of Raktar Code.
 
+### Slice 1 clarification: Routes of the reads
+
+- B211. Repository state read, File diff read and File content read are no commands, because they change nothing. Each one has a route of its own, and its operation name follows the rule for `name` in Data. The method, the path and the place of the request fields are a build choice. The reply is an envelope of the kind `reply` or `error`, as on the other routes.
+
 ## States and transitions
 
 Local desktop session states are Active, Replaced and Expired. Active works. Replaced and Expired revoke the session. New to Active on a successful start. Active to Replaced on a new session. Active to Expired at expiry. Replaced or Expired ends bound sockets.
@@ -376,7 +380,7 @@ Subscription states are Idle, Catching Up, Live and Ended. Idle to Catching Up o
 ### Stream records
 
 - Catalog snapshot: `cursor`, `projects`, `threads` and `retired_threads`. Required and visible. B209 says which threads `retired_threads` holds.
-- Catalog update: `cursor` and optional `change`. `change` has `type`, optional `location` of `active`, `retired` or `archived` under B210, and the record or id. A cursor only update has `cursor` and no `change`.
+- Catalog update: `cursor` and optional `change`. `change` has `type`, optional `location` of `active`, `retired` or `archived` under B210, and the record or id. A cursor only update has `cursor` and no `change`. The values of `type` are a build choice.
 - Thread snapshot: `cursor`, `projection` and optional `older_page_token` and `has_older_items`. Visible. B191 and B204 to B208 state the first page of its items.
 - Thread update: `cursor` and one `event` or one `text_chunk`.
 - `text_chunk`: `target_kind` string (`message`, `activity_item` or `plan`), `target_id` string, `offset` integer, `chunk` string and `recorded_at` timestamp. Required and visible.
@@ -530,6 +534,7 @@ Edges:
 - A45. (B191, B204, B205, B206, B207, B208) Read the snapshot of each thread of this check. The items have less than 1 KiB, except where a step says more. Use 200 runs of a person, each with the message and three more items. Check that the first page holds the newest 40 items, with the oldest first. Use 20 runs of a person with 100 items each. Check that the first page holds the newest 500 items. Use one run of a person with 500 items in all. Check that the first page holds all of them and that no older page exists. Use one run of a person with 501 items in all. Check that the first page holds the newest 75 items. Read the history page of its token. Check that this page ends directly before the oldest item of the first page. Use 2,000 items with no message of a person. Check that the first page holds the newest 75 items. Use 300 runs of two items each. A person started the 100th newest run, and an agent thread started all others. Check that the first page holds the newest 150 runs. Use one run of a person with ten assistant messages of 150 KiB. Check that the first page holds the newest three. Read one of these snapshots in a second session and check the same items.
 - A46. (B30, B209) Retire 27 threads, each one at another time. Load a catalog snapshot. Check that `retired_threads` holds the 25 newest ones. Check that `threads` holds none of the 27 threads.
 - A47. (B30, B210) Retire a thread. Check that the update has the location `retired` and the row of this thread. Rename the thread. Check that this update has the location `retired` too. Send a message to this thread. Check that the next update of its row has the location `active`.
+- A48. (B22, B211) Open a socket and wait until its pass has expired. Rename a thread. Check that the socket gets this update. Open another socket with this pass. Check HTTP 401. Read the content of a file, a file diff and the repository state. Check that each reply names its operation.
 
 ## Open questions
 

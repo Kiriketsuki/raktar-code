@@ -545,10 +545,9 @@ async fn resolve_sensitive_value(
 ) -> Result<Option<String>, FailureItem> {
     let home = state_home.to_path_buf();
     let name = variable.to_string();
-    let joined = tokio::task::spawn_blocking(move || {
-        read_value_record(&home, LOCAL_PROVIDER_ID, &name)
-    })
-    .await;
+    let joined =
+        tokio::task::spawn_blocking(move || read_value_record(&home, LOCAL_PROVIDER_ID, &name))
+            .await;
     match joined {
         Ok(Ok(record)) => Ok(record),
         Ok(Err(_)) | Err(_) => {

@@ -150,6 +150,8 @@ fn project_row(project_id: &str, title: &str, deleted_at: Option<&str>) -> ReadM
         kind: "project".to_string(),
         key: project_id.to_string(),
         record_text: to_text(&record).expect("project text"),
+        thread_id: None,
+        place: None,
     }
 }
 
@@ -166,6 +168,8 @@ fn thread_row(
         kind: "thread".to_string(),
         key: thread_id.to_string(),
         record_text: to_text(&record).expect("thread text"),
+        thread_id: None,
+        place: None,
     }
 }
 

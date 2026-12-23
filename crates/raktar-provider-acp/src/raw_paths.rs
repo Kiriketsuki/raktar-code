@@ -209,6 +209,9 @@ fn parse_diff(
     if !object.get("newText").is_some_and(Value::is_string) {
         damaged = true;
     }
+    if object.contains_key("changes") {
+        damaged = true;
+    }
     match object.get("path").and_then(Value::as_str) {
         Some(path) => call.record_changed_path(path),
         None => damaged = true,

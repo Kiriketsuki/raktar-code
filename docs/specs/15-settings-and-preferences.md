@@ -14,7 +14,7 @@ In scope for Slice 1:
 - The environment display name setting.
 - The composer preferences page with the send shortcut.
 - The keyboard bindings page with the new thread shortcut override and its conflict warning.
-- The providers page with the provider onboarding entry.
+- The providers page with the form of the local agent and the control for a new check.
 - Saving device preferences and reporting a save failure.
 - The restore device defaults action on the basic preferences page.
 - The reset action for a rejected settings file.
@@ -37,6 +37,7 @@ Waiting for later parts of this area:
 - Project and shared scopes wait for a later part of this area.
 - Inheritance and the conflict display for scoped values wait with those scopes.
 - All other settings pages wait for a later part of this area.
+- More parts of the providers page wait for a later part of this area. They are the control that adds an agent, the choice of a registry agent, the accent color and the choices on the model list.
 - Project and worktree page content belongs to `07-projects-workspaces.md` and `19-git-and-checkpoints.md`.
 - File, terminal, preview, source control, pull request, tool and secret page content belongs to areas 16 to 22.
 - Environment sharing waits for a later part of this area. Partner environment links belong to `18-environments-and-access.md`.
@@ -105,7 +106,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - Send shortcut. The setting that chooses which key combination sends a prompt.
 - Keyboard binding. A key chord assigned to one named action.
 - Shortcut override. A saved keyboard binding that replaces a default binding.
-- Provider onboarding entry. The control on the providers page that starts provider onboarding.
+- Provider onboarding entry. The part of the providers page in which a person sets the local agent. It is the form of B206.
 - Environments page. The settings page view that shows the environment list.
 - Access page. The settings page view that shows the exposure mode, access invitations and access sessions of one environment.
 - Access lists section. The part of the Access page that shows the access invitation list and the access session list.
@@ -119,8 +120,8 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B4. The Slice 1 navigation includes basic preferences, look settings, composer preferences, keyboard bindings and providers.
 - B5. Settings search matches page names, setting names and setting descriptions.
 - B6. Selecting a search result opens its page and moves to the matching setting.
-- B7. The providers page contains the provider onboarding entry.
-- B8. The provider onboarding entry opens the provider onboarding flow for the local environment.
+- B7. The providers page contains the provider onboarding entry. The entry is the form of the local agent under B206.
+- B8. The form of B206 sets the local agent of the local environment. The flows that install an agent or sign in wait for a later part of `06-provider-onboarding.md`.
 - B9. The look settings page offers the appearance mode values System, Light and Dark.
 - B10. The default appearance mode is System.
 - B11. Light shows the light palette and Dark shows the dark palette.
@@ -367,6 +368,16 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B204. The server replaces a value record only with a complete new one, as in the baseline. So the earlier value record stays whole when a hard stop comes during the write. The half written one can stay beside it. The delete of B203 also takes each half written value record, so no part of a value stays. The form of such a file is a build choice. This delete is a rule of Raktar Code, not baseline behaviour.
 - B205. The delete of a value record can fail after the commit of a save, at a start or at a clean stop. The save then stands, the start goes on and the clean stop goes on. The server writes a warning to the log. It tries the delete again at the next clean stop or start. While the server rejects the settings file, it runs no delete of B203 and B204, as B198 says. This is a rule of Raktar Code, not baseline behaviour.
 
+### Slice 1 clarification: Form of the local agent
+
+- B206. The providers page shows the form of the local agent as soon as it opens. The form has a switch for on and off. It has fields for the display name, the executable, the arguments and the environment variables. The page also shows the provider record of the agent, as `06-provider-onboarding.md` B38 says. This is baseline behaviour. The order and the look of these parts are a build choice.
+- B207. A text field saves when the person leaves it or presses Enter in it. A text that did not change saves nothing. The switch saves at once. This is baseline behaviour. `06-provider-onboarding.md` B31 starts a ready check after a save.
+- B208. The form shows one row for each argument, in launch order. One control adds a row at the end, and each row has a control that removes it. Both save at once, so a new row is an empty argument until the person types one. This is baseline behaviour.
+- B209. The form shows one row for each environment variable, with its name, its value and its sensitive flag. One control adds a row at the end, and each row has a control that removes it. B200 says how a sensitive variable shows. The control that removes a row and the control for the sensitive flag save at once. A new row that the person did not change does not count, and the form does not save it. While another row has no name, or a name with characters that `06-provider-onboarding.md` refuses, the form saves no change of the variables. It marks the name field of this row. This is baseline behaviour.
+- B210. A session without the scope `providers-configure` sees the form and can change nothing in it. A note on the page says so. This is baseline behaviour.
+- B211. The header of the providers page has a control that sends the check request of `06-provider-onboarding.md` B34. The control shows the time since the last check. While its check runs, it says so and is disabled. It is disabled too in a session without the scope `state-read`. This is baseline behaviour. It is disabled too in a session without the scope `state-operate`. This is a rule of Raktar Code, not baseline behaviour.
+- B212. While the connection of the local environment is not Connected, the providers page shows a note in place of the form. The note names the environment and asks the person to reconnect it. The keyboard bindings page shows a note too, and its controls are off. The settings that the app saves on the device still work. This is baseline behaviour.
+
 ## States and transitions
 
 Settings screen:
@@ -560,7 +571,7 @@ The server keeps one value record for each sensitive value that is not empty.
 
 ### Provider onboarding entry
 
-This area owns no provider data or onboarding fields. The providers page holds the entry only.
+This area owns no provider data. The providers page holds the form of B206. `05-provider-engine.md` and `06-provider-onboarding.md` own the fields, their defaults and their bounds.
 
 ### Slice 2: Default link address record
 
@@ -581,7 +592,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - Server settings reset: a client asks the server to take the content of a rejected settings file out of use. The operation name is `server-settings-reset`. The call is a command under `02-wire-protocol.md` B9. Its command id has the bound of `02-wire-protocol.md` B189. The payload is an object with no field, so the call has no other input limit. The server checks the scope `settings-update`, then the scope `providers-configure` and then the state of B177. The reply carries the server settings with their default values and no settings file problem. Area 02 owns the call encoding. The transport is a build choice. The call is a rule of Raktar Code, not baseline behaviour.
 - Keyboard binding reset: a client sends the default binding and the binding to replace. Each names its action, chord and optional condition. The server checks the scope `settings-update`, as in the baseline. The reply carries the effective list and the list of problems. The transport is a build choice.
 - Keyboard binding update: after a save or reset, every client of the environment shows the effective list. The update arrives on the environment profile stream of `02-wire-protocol.md`. The update carries the effective list and the list of problems. The transport is a build choice.
-- Provider onboarding entry action: the settings screen opens the provider onboarding flow of area 06. This area owns no fields.
+- Save of the form of the local agent: the app sends the message of `06-provider-onboarding.md` for the local agent settings. The server checks the scope `providers-configure`, as B50 of that spec says. This area owns no fields.
 - Access page reads and changes: the page reads the access stream. The page reads the scopes of its own session through Own session read of `02-wire-protocol.md`. The page sends Access invitation create, Access invitation revoke, Access session revoke and Other access sessions revoke. Area 02 owns the encoding, scopes and errors. This area adds no message.
 - Default link address read and save: the desktop app reads and saves the default link address through the device layer of area 14. No server message exists. Field names belong to Raktar Code. The transport is a build choice.
 - Exposure mode read and change: the Access page uses the exposure mode messages of area 18. This area adds no message.
@@ -616,12 +627,13 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - E25. A client sends a reset while the server holds no rejected settings file. The server replies with HTTP 409 `conflict` with `details.reason` of `settings-file-not-rejected` and changes nothing. The app closes the dialog and tells the person that the server does not reject the settings any more.
 - E26. A reset fails for another reason, such as a missing scope, a failed commit or a lost connection. The app shows an error notice with the cause. The dialog stays open, and its controls work again. After a lost connection, the next snapshot shows if the reset worked. When it worked, B187 closes the dialog.
 - E27. The server cannot read a value record. An absent value record is no such case, and B192 holds for it. The start of the server goes on, and the server does not reject the settings file. It starts no agent without the value. The detection fails under `06-provider-onboarding.md` B22, and the message names the variable. A save with a new value replaces the record. In the baseline no provider shows in this case and a save of a new value fails, so this is a rule of Raktar Code.
+- E28. The server refuses a save of the form of the local agent. The app shows an error notice with the reason. A text field shows the stored value again.
 
 ## Acceptance criteria
 
 - A1. (B1, B2, B3, B4) Open settings from a thread. Check the modal, close control, grouped navigation and five pages.
 - A2. (B5, B6, E7) Search by name and description. Check the result, the jump to the row and the empty message.
-- A3. (B7, B8) Open the providers page and start the entry. Check that provider onboarding opens for the local environment.
+- A3. (B7, B8, B206) Open the providers page. Check that it shows the form of the local agent with its switch and its fields. Check that it shows the provider record of this agent.
 - A4. (B9, B10, B11) Read the look settings page. Check the values, the System default and both palettes.
 - A5. (B12) Change the operating system appearance while System is active. Check the live update with no restart.
 - A6. (B13) Check the window chrome color against the resolved appearance for each mode.
@@ -678,6 +690,9 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A57. (B200) Open the form of the local agent settings and add a variable. Check that it has the sensitive flag. Save it with a value and open the form again. Check that the form shows the name and the mark and no value. Check that the name and the flag cannot change. Type a new value. Check that both can change.
 - A58. (B194, B195, B202, B203, B204) Use an agent that reports a digest of each variable that it gets. Do each of the four steps with a new store that holds one sensitive variable with a random text as its value. End the server process by force in the middle of a save, and start the server again. In the first step, save a new value. End the process after the change of the value record and before the commit. Check that the settings are as before and that the agent gets the new value. Check that no event and no stored reply exists for this save. In the second step, add another sensitive variable. End the process at the same point. Check that the settings do not name this variable. Check that no value record holds its value. In the third step, remove the variable. End the process after the commit and before the delete of the value record. Check that the settings do not name the variable and that the agent does not get it. Check that no value record holds its value. In the fourth step, save a new value. End the process while the server writes the value record. Check that the agent gets the first value. Search every file of the state home for a part of the new value. Check that there is no hit.
 - A59. (B194, B203, B205) Save a sensitive variable. Make the delete of its value record fail. Remove the variable. Check that the save stands, with one warning in the log. Check that the agent does not get the value. Let the delete work again and stop the server cleanly. Check that the value record is gone. Take a store with a value record that belongs to no variable. Make its delete fail and start the server. Check that the server reports ready, with one warning in the log. Stop the server cleanly, with the delete still failing. Check that the stop ends, with one more warning in the log. Let the delete work again and start the server again. Check that the value record is gone. Take such a store again. Store a display name of 65 units and start the server. Check that the value record stays.
+- A60. (B206, B207, B208, B209, E28) Use a new state home and open the providers page. Type the path of a local agent into the executable field and press Enter. Check that the server has the value. Check that the provider record shows a ready agent after the check. Add two arguments with a text each. Remove the first one. Check that the agent gets only the second one. Add a variable with a name and a value. Check that the agent gets it. Add a variable with a value and no name. Change the first variable. Check that the server keeps the old variables. Check that the form marks the empty name field. Remove the row with no name. Check that the server gets the changed variable. Turn the agent off. Check that the provider record has status disabled. Make the server refuse the next save. Type another executable and leave the field. Check that an error notice gives the reason. Check that the field shows the stored value again.
+- A61. (B210, B211) Open the providers page and select the check control. Check that it is disabled while its check runs. Check that it then shows the time since this check. Use a session without `providers-configure`. Check that the form shows, that no part of it can change and that a note says so. Use a session without `state-read`. Check that the check control is disabled. Use a session without `state-operate`. Check that the check control is disabled.
+- A62. (B212) Open the providers page and end the connection. Check that a note in place of the form asks the person to reconnect the environment. Open the keyboard bindings page. Check that its controls are off. Change the appearance mode. Check that the app saves the change. Connect again. Check that the providers page shows the form.
 
 ## Open questions
 

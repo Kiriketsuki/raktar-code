@@ -78,7 +78,10 @@ async fn f8_e27_unreadable_value_record_can_be_replaced_by_save() {
         read_value_record(&home.path, LOCAL_PROVIDER_ID, "UNREADABLE_VAR").expect("read"),
         Some("new-readable-value".to_string())
     );
-    let folder = home.path.join("sensitive-values").join(LOCAL_PROVIDER_ID);
+    let folder = value_record_path(&home.path, LOCAL_PROVIDER_ID, "UNREADABLE_VAR")
+        .parent()
+        .expect("value folder")
+        .to_path_buf();
     let leftovers: Vec<String> = fs::read_dir(&folder)
         .expect("value folder")
         .filter_map(Result::ok)
@@ -291,6 +294,34 @@ fn f1_value_record_paths_are_case_unique_and_never_device_names() {
         .expect("long file name")
         .len();
     assert!(file_name <= 255, "file name too long: {file_name}");
+}
+
+#[test]
+fn f1_value_record_folders_use_the_case_safe_form() {
+    let home = TempHome::new("sensitive-f1-folders");
+    let token = value_record_path(&home.path, "ProviderA", "VAR");
+    let lower = value_record_path(&home.path, "providera", "VAR");
+    let token_folder = token
+        .parent()
+        .and_then(|folder| folder.file_name())
+        .and_then(|name| name.to_str())
+        .expect("token folder name");
+    let lower_folder = lower
+        .parent()
+        .and_then(|folder| folder.file_name())
+        .and_then(|name| name.to_str())
+        .expect("lower folder name");
+    assert_ne!(token_folder, lower_folder);
+    assert_ne!(token_folder.to_lowercase(), lower_folder.to_lowercase());
+    assert!(token_folder.starts_with("v-"));
+    assert_eq!(token_folder, token_folder.to_lowercase());
+    assert!(
+        token_folder[2..]
+            .chars()
+            .all(|character| character.is_ascii_lowercase() || ('2'..='7').contains(&character)),
+        "folder name is not lower-case base32: {token_folder}"
+    );
+    assert!(token.starts_with(home.path.join("sensitive-values")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

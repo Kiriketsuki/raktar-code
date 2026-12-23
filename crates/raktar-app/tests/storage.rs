@@ -11,8 +11,9 @@ use raktar_app::preferences::{
 };
 use raktar_app::storage::{
     APP_FOLDER_NAME, DRAFTS_FILE, FileStateStore, LocalStateStore, PREFERENCES_FILE, SIDEBAR_FILE,
-    TEMP_FILE_SUFFIX, app_data_dir,
+    TEMP_FILE_SUFFIX, WINDOW_PLACEMENT_FILE, app_data_dir,
 };
+use raktar_app::window_placement::Placement;
 
 const CREATED_AT_MS: i64 = 1_700_000_000_000;
 const VISITED_AT_MS: i64 = 1_700_000_500_000;
@@ -247,6 +248,63 @@ fn app_data_dir_uses_the_device_local_folder() {
         .expect("platform data root")
         .join(APP_FOLDER_NAME);
     assert_eq!(app_data_dir().expect("app data dir"), expected);
+}
+
+#[test]
+fn b7_b8_window_placement_round_trips_through_the_file_store() {
+    let dir = TempDir::new("placement");
+    let store = FileStateStore::new(dir.path());
+    let record = Placement {
+        x: 120,
+        y: 80,
+        width: 1100,
+        height: 780,
+        maximized: true,
+    };
+    store
+        .save_window_placement(&record)
+        .expect("save placement");
+    assert_eq!(
+        FileStateStore::new(dir.path()).load_window_placement(),
+        Some(record)
+    );
+    assert!(dir.path().join(WINDOW_PLACEMENT_FILE).is_file());
+}
+
+#[test]
+fn e1_missing_corrupt_or_invalid_placement_loads_none() {
+    let empty = TempDir::new("placement-missing");
+    assert_eq!(
+        FileStateStore::new(empty.path()).load_window_placement(),
+        None
+    );
+    let corrupt = TempDir::new("placement-corrupt");
+    fs::write(corrupt.path().join(WINDOW_PLACEMENT_FILE), b"{not json")
+        .expect("write corrupt placement");
+    assert_eq!(
+        FileStateStore::new(corrupt.path()).load_window_placement(),
+        None
+    );
+    let invalid = TempDir::new("placement-invalid");
+    fs::write(
+        invalid.path().join(WINDOW_PLACEMENT_FILE),
+        r#"{"x":0,"y":0,"width":399,"height":780,"maximized":false}"#,
+    )
+    .expect("write invalid placement");
+    assert_eq!(
+        FileStateStore::new(invalid.path()).load_window_placement(),
+        None
+    );
+    let missing_field = TempDir::new("placement-missing-field");
+    fs::write(
+        missing_field.path().join(WINDOW_PLACEMENT_FILE),
+        r#"{"x":0,"y":0,"width":800,"height":600}"#,
+    )
+    .expect("write incomplete placement");
+    assert_eq!(
+        FileStateStore::new(missing_field.path()).load_window_placement(),
+        None
+    );
 }
 
 #[cfg(target_os = "windows")]

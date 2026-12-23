@@ -13,6 +13,7 @@ const EARLY_MODEL_UPDATE_FLAG: &str = "--early-model-update";
 const LOAD_SESSION_FLAG: &str = "--load-session";
 const DELETE_SESSION_FLAG: &str = "--delete-session";
 const DELETE_MARKER_FLAG: &str = "--delete-marker";
+const DELETE_DELAY_FLAG: &str = "--delete-delay-ms";
 const SLOW_HANDSHAKE_FLAG: &str = "--slow-handshake-ms";
 const REQUIRE_SIGN_IN_FLAG: &str = "--require-sign-in";
 const FAIL_SESSION_FLAG: &str = "--fail-session";
@@ -96,6 +97,7 @@ pub struct ScriptOptions {
     pub load_session: bool,
     pub delete_session: bool,
     pub delete_marker: Option<String>,
+    pub delete_delay: Option<Duration>,
     pub slow_handshake: Option<Duration>,
     pub sign_in_method: Option<String>,
     pub fail_session: bool,
@@ -141,6 +143,9 @@ impl ScriptOptions {
                 DELETE_SESSION_FLAG => options.delete_session = true,
                 DELETE_MARKER_FLAG => {
                     options.delete_marker = Some(parse_text_arg(DELETE_MARKER_FLAG, args.next())?);
+                }
+                DELETE_DELAY_FLAG => {
+                    options.delete_delay = Some(parse_millis_arg(args.next())?);
                 }
                 SLOW_HANDSHAKE_FLAG => {
                     options.slow_handshake = Some(parse_millis_arg(args.next())?);

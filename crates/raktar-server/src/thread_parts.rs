@@ -230,7 +230,6 @@ const FIRST_PAGE_MAX_ITEMS: usize = 500;
 const FIRST_PAGE_MAX_PERSON_RUNS: usize = 10;
 const FIRST_PAGE_MAX_RUNS: usize = 150;
 const FIRST_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE: usize = 75;
-const ACTIVITY_ITEM_KIND: &str = "activity_item";
 const HISTORY_PAGE_MAX_ITEMS_B198: usize = 1_000;
 const HISTORY_PAGE_MAX_PERSON_RUNS_B198: usize = 40;
 const HISTORY_PAGE_MAX_RUNS_B198: usize = 300;
@@ -419,7 +418,7 @@ async fn read_older_items(
     loop {
         let snapshot = store
             .read_model_thread_rows_snapshot(
-                ACTIVITY_ITEM_KIND,
+                ACTIVITY_ITEM_RECORD_KIND,
                 thread_id,
                 below_place,
                 THREAD_ROW_READ_BATCH,

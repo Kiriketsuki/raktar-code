@@ -4,7 +4,7 @@ use super::layout::VisibleRow;
 use super::model::{FieldMode, TextModel};
 use super::render::{PaintFrame, PaintShared, RowState};
 use super::text::Position;
-use super::view::{RenderStats, TextFieldProps};
+use super::view::{PaintMarks, RenderStats, TextFieldProps};
 use crate::shared_texts::{
     DISABLED_DESCRIPTION, TEXT_FIELD_DESCRIPTION_SEPARATOR, TEXT_FIELD_INVALID_DESCRIPTION,
     TEXT_FIELD_READ_ONLY_DESCRIPTION,
@@ -63,6 +63,7 @@ pub(super) fn paint_row_selection(
     row_top: f32,
     selection: Option<(Position, Position)>,
     color: Hsla,
+    marks: &mut PaintMarks,
 ) {
     let Some(selection) = selection else {
         return;
@@ -80,13 +81,17 @@ pub(super) fn paint_row_selection(
     if x1 <= x0 {
         return;
     }
-    window.paint_quad(fill(
-        Bounds::new(
-            point(px(frame.content_left + x0), px(row_top)),
-            size(px(x1 - x0), px(frame.line_height)),
-        ),
-        color,
-    ));
+    let Some(bounds) = clipped_bounds(
+        frame.text_left + x0,
+        frame.text_left + x1,
+        row_top,
+        frame.line_height,
+        frame,
+    ) else {
+        return;
+    };
+    window.paint_quad(fill(bounds, color));
+    marks.selection = Some(bounds);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -128,39 +133,74 @@ pub(super) fn paint_row_decorations(
     row_top: f32,
     state: &RowState,
     shared: &PaintShared,
+    marks: &mut PaintMarks,
 ) {
     if let Some(range) = state.composition {
-        paint_row_span(
+        let y = row_top + frame.line_height - theme::TEXT_FIELD_MARK_THICKNESS;
+        if let Some(bounds) = paint_row_span(
             window,
             model,
             row,
             shaped,
             row_start_x,
             range,
-            frame.content_left,
-            row_top + frame.line_height - theme::TEXT_FIELD_MARK_THICKNESS,
+            frame,
+            y,
             theme::TEXT_FIELD_MARK_THICKNESS,
             shared.mark_color,
-        );
+        ) {
+            marks.composition = Some(bounds);
+        }
     }
-    if !state.focused || row.line != state.cursor.line {
+    let Some(bounds) = caret_bounds(model, row, shaped, row_start_x, frame, row_top, state) else {
         return;
+    };
+    window.paint_quad(fill(bounds, shared.caret_color));
+    marks.caret = Some(bounds);
+}
+
+fn clipped_bounds(
+    left: f32,
+    right: f32,
+    y: f32,
+    height: f32,
+    frame: &PaintFrame,
+) -> Option<Bounds<Pixels>> {
+    let left = left.clamp(frame.viewport_left, frame.viewport_right);
+    let right = right.clamp(frame.viewport_left, frame.viewport_right);
+    if right <= left {
+        return None;
+    }
+    Some(Bounds::new(
+        point(px(left), px(y)),
+        size(px(right - left), px(height)),
+    ))
+}
+
+fn caret_bounds(
+    model: &TextModel,
+    row: &VisibleRow,
+    shaped: &gpui::ShapedLine,
+    row_start_x: f32,
+    frame: &PaintFrame,
+    row_top: f32,
+    state: &RowState,
+) -> Option<Bounds<Pixels>> {
+    if !state.focused || row.line != state.cursor.line {
+        return None;
     }
     let display_offset = model.display_offset(state.cursor.line, state.cursor.byte);
     if display_offset < row.display_start || display_offset > row.display_end {
-        return;
+        return None;
     }
     if display_offset == row.display_end && row.display_end < shaped.len() {
-        return;
+        return None;
     }
     let x = shaped.x_for_index(display_offset).as_f32() - row_start_x;
-    window.paint_quad(fill(
-        Bounds::new(
-            point(px(frame.content_left + x), px(row_top)),
-            size(px(frame.caret_width), px(frame.line_height)),
-        ),
-        shared.caret_color,
-    ));
+    Some(Bounds::new(
+        point(px(frame.text_left + x), px(row_top)),
+        size(px(frame.caret_width), px(frame.line_height)),
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -171,29 +211,25 @@ pub(super) fn paint_row_span(
     shaped: &gpui::ShapedLine,
     row_start_x: f32,
     range: (Position, Position),
-    content_left: f32,
+    frame: &PaintFrame,
     y: f32,
     height: f32,
     color: Hsla,
-) {
+) -> Option<Bounds<Pixels>> {
     let Some((start, end)) = line_display_range(model, row.line, range) else {
-        return;
+        return None;
     };
     let start = start.max(row.display_start);
     let end = end.min(row.display_end);
     if start >= end {
-        return;
+        return None;
     }
     let x0 = shaped.x_for_index(start).as_f32() - row_start_x;
     let x1 = shaped.x_for_index(end).as_f32() - row_start_x;
     if x1 <= x0 {
-        return;
+        return None;
     }
-    window.paint_quad(fill(
-        Bounds::new(
-            point(px(content_left + x0), px(y)),
-            size(px(x1 - x0), px(height)),
-        ),
-        color,
-    ));
+    let bounds = clipped_bounds(frame.text_left + x0, frame.text_left + x1, y, height, frame)?;
+    window.paint_quad(fill(bounds, color));
+    Some(bounds)
 }

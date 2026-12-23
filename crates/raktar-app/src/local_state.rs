@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 pub const SIDEBAR_WRITE_DELAY_MS: i64 = 500;
 pub const DRAFT_WRITE_DELAY_MS: i64 = 300;
 pub const THREAD_TEXT_WRITE_DELAY_MS: i64 = 300;
+pub const LOCAL_STATE_RETRY_DELAY_MS: i64 = 500;
 pub const DEFAULT_PROJECT_EXPANDED: bool = true;
+pub const DEFAULT_SIDEBAR_OPEN: bool = true;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -14,6 +16,8 @@ pub struct SidebarState {
     pub expanded_projects: BTreeMap<String, bool>,
     pub project_order: Vec<String>,
     pub last_visit_times: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_open: Option<bool>,
 }
 
 impl SidebarState {
@@ -42,6 +46,15 @@ impl SidebarState {
     pub fn record_thread_visit(mut self, thread_id: &str, visited_at_ms: i64) -> Self {
         self.last_visit_times
             .insert(thread_id.to_string(), visited_at_ms);
+        self
+    }
+
+    pub fn is_sidebar_open(&self) -> bool {
+        self.sidebar_open.unwrap_or(DEFAULT_SIDEBAR_OPEN)
+    }
+
+    pub fn set_sidebar_open(mut self, open: bool) -> Self {
+        self.sidebar_open = Some(open);
         self
     }
 }
@@ -348,6 +361,28 @@ pub fn flush_writes(state: WriteSchedule) -> (WriteSchedule, DueWrites) {
         thread_texts: state.thread_texts_due_at_ms.is_some(),
     };
     (WriteSchedule::default(), due)
+}
+
+/// Retry failed writes after the retry delay. A pending deadline stays in place.
+pub fn retry_failed_writes(state: WriteSchedule, failed: DueWrites, now_ms: i64) -> WriteSchedule {
+    let retry_at = now_ms.saturating_add(LOCAL_STATE_RETRY_DELAY_MS);
+    WriteSchedule {
+        sidebar_due_at_ms: retry_deadline(state.sidebar_due_at_ms, failed.sidebar, retry_at),
+        drafts_due_at_ms: retry_deadline(state.drafts_due_at_ms, failed.drafts, retry_at),
+        thread_texts_due_at_ms: retry_deadline(
+            state.thread_texts_due_at_ms,
+            failed.thread_texts,
+            retry_at,
+        ),
+    }
+}
+
+fn retry_deadline(deadline: Option<i64>, failed: bool, retry_at: i64) -> Option<i64> {
+    match deadline {
+        Some(_) => deadline,
+        None if failed => Some(retry_at),
+        None => None,
+    }
 }
 
 fn is_due(deadline: Option<i64>, now_ms: i64) -> bool {

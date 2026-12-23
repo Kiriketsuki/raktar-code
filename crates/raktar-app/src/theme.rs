@@ -55,6 +55,13 @@ pub const NOTICE_MAX_WIDTH: f32 = 360.0;
 pub const NOTICE_TOP: f32 = TOP_BAR_HEIGHT + CONTENT_GAP;
 pub const PANEL_WIDTH: f32 = 240.0;
 pub const DIALOG_WIDTH: f32 = 360.0;
+pub const SIDEBAR_WIDTH: f32 = 256.0;
+pub const SIDEBAR_OVERLAY_RIGHT_GAP: f32 = 12.0;
+pub const SIDEBAR_DOCK_MIN_WIDTH: i32 = 768;
+pub const SIDEBAR_PART_PADDING_X: f32 = 12.0;
+pub const SIDEBAR_PART_PADDING_Y: f32 = 8.0;
+pub const MACOS_TRAFFIC_LIGHTS_WIDTH: f32 = 68.0;
+pub const OVERLAY_DIM_RGBA: u32 = 0x00000080;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SystemAppearance {

@@ -88,7 +88,8 @@ fn saved_state() -> LocalState {
         .set_project_expanded("project-1", false)
         .set_project_expanded("project-2", true)
         .set_project_order(vec!["project-2".to_string(), "project-1".to_string()])
-        .record_thread_visit("thread-1", VISITED_AT_MS);
+        .record_thread_visit("thread-1", VISITED_AT_MS)
+        .set_sidebar_open(false);
     let state = set_sidebar(LocalState::default(), sidebar);
     let state = put_draft(state, full_draft("draft-1", "hello"));
     let state = put_draft(state, full_draft("draft-2", "world"));
@@ -129,6 +130,7 @@ fn missing_files_load_defaults_with_no_drafts() {
     let dir = TempDir::new("missing");
     let store = FileStateStore::new(dir.path());
     assert_eq!(store.load_state(), LocalState::default());
+    assert!(store.load_state().sidebar.is_sidebar_open());
     assert_eq!(store.load_preferences(), DevicePreferences::default());
 }
 
@@ -140,6 +142,7 @@ fn corrupt_files_load_defaults_with_no_drafts() {
     fs::write(dir.path().join(PREFERENCES_FILE), b"{not json").expect("write preferences");
     let store = FileStateStore::new(dir.path());
     assert_eq!(store.load_state(), LocalState::default());
+    assert!(store.load_state().sidebar.is_sidebar_open());
     assert_eq!(store.load_preferences(), DevicePreferences::default());
 }
 

@@ -1,5 +1,7 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use raktar_app::route_view::{CatalogData, ProjectRow, RouteView, ThreadRow};
 use raktar_app::stream_controller::{
     STREAM_RETRY_FIRST, STREAM_RETRY_MAX, StreamAction, StreamController,
 };
@@ -268,4 +270,27 @@ fn q2_r1_2_the_same_catalog_update_twice_adds_no_second_subscription() {
     );
     let second = controller.catalog_event(CatalogStreamEvent::Update(add_thread_update(3)), now);
     assert!(second.is_empty());
+}
+
+#[test]
+fn r1_10_catalog_rows_share_one_allocation_between_readers() {
+    let data = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: "p1".to_string(),
+            title: "Work".to_string(),
+        }]
+        .into(),
+        threads: vec![ThreadRow {
+            thread_id: "t1".to_string(),
+            project_id: "p1".to_string(),
+            title: "Alpha".to_string(),
+        }]
+        .into(),
+    };
+    let copy = data.clone();
+    assert!(Arc::ptr_eq(&data.projects, &copy.projects));
+    assert!(Arc::ptr_eq(&data.threads, &copy.threads));
+    let view = RouteView::new().apply_catalog(data.clone());
+    assert!(Arc::ptr_eq(&data.threads, &view.catalog().threads));
 }

@@ -1,0 +1,156 @@
+//! Shortcut chords and platform labels of spec 08 B22, B34 and A19.
+
+pub const PRIMARY_MODIFIER_MACOS_LABEL: &str = "Command";
+pub const PRIMARY_MODIFIER_OTHER_LABEL: &str = "Control";
+pub const CONTROL_MODIFIER_LABEL: &str = "Control";
+pub const ALT_MODIFIER_LABEL: &str = "Alt";
+pub const SHIFT_MODIFIER_LABEL: &str = "Shift";
+pub const SIDEBAR_TOGGLE_KEY: &str = "b";
+pub const LABEL_SEPARATOR: &str = "+";
+pub const GPUI_SEPARATOR: &str = "-";
+pub const GPUI_PRIMARY_MACOS: &str = "cmd";
+pub const GPUI_PRIMARY_OTHER: &str = "ctrl";
+pub const GPUI_CONTROL: &str = "ctrl";
+pub const GPUI_ALT: &str = "alt";
+pub const GPUI_SHIFT: &str = "shift";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    MacOs,
+    Other,
+}
+
+impl Platform {
+    pub fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Other
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chord {
+    pub primary: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub key: String,
+}
+
+impl Chord {
+    pub fn primary(key: &str) -> Self {
+        Self {
+            primary: true,
+            control: false,
+            alt: false,
+            shift: false,
+            key: key.to_string(),
+        }
+    }
+}
+
+/// The default sidebar shortcut. Settings can replace this one source later.
+pub fn effective_sidebar_toggle_chord() -> Chord {
+    Chord::primary(SIDEBAR_TOGGLE_KEY)
+}
+
+/// Turn one chord and platform into the words that a control label shows.
+pub fn shortcut_label(chord: &Chord, platform: Platform) -> String {
+    let mut parts = Vec::new();
+    let primary_label = match platform {
+        Platform::MacOs => PRIMARY_MODIFIER_MACOS_LABEL,
+        Platform::Other => PRIMARY_MODIFIER_OTHER_LABEL,
+    };
+    if chord.primary {
+        parts.push(primary_label.to_string());
+    }
+    if chord.control {
+        parts.push(CONTROL_MODIFIER_LABEL.to_string());
+    }
+    if chord.alt {
+        parts.push(ALT_MODIFIER_LABEL.to_string());
+    }
+    if chord.shift {
+        parts.push(SHIFT_MODIFIER_LABEL.to_string());
+    }
+    parts.push(chord.key.to_uppercase());
+    parts.join(LABEL_SEPARATOR)
+}
+
+/// Turn one chord into the text form that the GPUI keymap reads.
+pub fn chord_keybinding_text(chord: &Chord, platform: Platform) -> String {
+    let mut parts = Vec::new();
+    if chord.primary {
+        let primary = match platform {
+            Platform::MacOs => GPUI_PRIMARY_MACOS,
+            Platform::Other => GPUI_PRIMARY_OTHER,
+        };
+        parts.push(primary.to_string());
+    }
+    if chord.control {
+        parts.push(GPUI_CONTROL.to_string());
+    }
+    if chord.alt {
+        parts.push(GPUI_ALT.to_string());
+    }
+    if chord.shift {
+        parts.push(GPUI_SHIFT.to_string());
+    }
+    parts.push(chord.key.to_lowercase());
+    parts.join(GPUI_SEPARATOR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b22_a12_effective_sidebar_chord_is_primary_modifier_plus_b() {
+        let chord = effective_sidebar_toggle_chord();
+        assert!(chord.primary);
+        assert!(!chord.control && !chord.alt && !chord.shift);
+        assert_eq!(chord.key, "b");
+    }
+
+    #[test]
+    fn b34_a19_shortcut_labels_use_command_on_macos_and_control_elsewhere() {
+        let chord = effective_sidebar_toggle_chord();
+        assert_eq!(shortcut_label(&chord, Platform::MacOs), "Command+B");
+        assert_eq!(shortcut_label(&chord, Platform::Other), "Control+B");
+        assert_eq!(
+            shortcut_label(
+                &Chord {
+                    primary: true,
+                    control: false,
+                    alt: false,
+                    shift: true,
+                    key: "o".to_string(),
+                },
+                Platform::MacOs
+            ),
+            "Command+Shift+O"
+        );
+        assert_eq!(
+            shortcut_label(
+                &Chord {
+                    primary: true,
+                    control: false,
+                    alt: false,
+                    shift: true,
+                    key: "o".to_string(),
+                },
+                Platform::Other
+            ),
+            "Control+Shift+O"
+        );
+    }
+
+    #[test]
+    fn b22_a12_keybinding_text_names_the_primary_modifier_per_platform() {
+        let chord = effective_sidebar_toggle_chord();
+        assert_eq!(chord_keybinding_text(&chord, Platform::MacOs), "cmd-b");
+        assert_eq!(chord_keybinding_text(&chord, Platform::Other), "ctrl-b");
+    }
+}

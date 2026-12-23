@@ -40,6 +40,16 @@ pub const CONTROL_PADDING_Y: f32 = 6.0;
 pub const ERROR_DIALOG_WIDTH: f32 = 420.0;
 pub const ERROR_DIALOG_HEIGHT: f32 = 180.0;
 pub const ERROR_DIALOG_PADDING: f32 = 20.0;
+pub const LETTER_TILE_SIZE: f32 = 20.0;
+pub const LETTER_TILE_FONT_SIZE: f32 = 11.0;
+pub const LETTER_TILE_RADIUS: f32 = 4.0;
+pub const TOP_BAR_TEXT_SIZE: f32 = 13.0;
+pub const TOP_BAR_GAP: f32 = 6.0;
+pub const LETTER_TILE_FOREGROUND: u32 = 0xFFFFFF;
+pub const LETTER_TILE_COLORS: [u32; 8] = [
+    0x2A63D9, 0x1F8A70, 0xB42318, 0x8A4FD2, 0xC26A00, 0x0E7490, 0xA21CAF, 0x4D5B88,
+];
+pub const LETTER_TILE_COLOR_COUNT: usize = LETTER_TILE_COLORS.len();
 pub const NOTICE_RIGHT_GAP: f32 = 12.0;
 pub const NOTICE_MAX_WIDTH: f32 = 360.0;
 pub const NOTICE_TOP: f32 = TOP_BAR_HEIGHT + CONTENT_GAP;
@@ -145,6 +155,14 @@ pub fn palette_for(cx: &App) -> Palette {
         Some(theme) => theme.palette,
         None => LIGHT_PALETTE,
     }
+}
+
+pub fn letter_tile_color(index: usize) -> u32 {
+    let safe = index % LETTER_TILE_COLOR_COUNT.max(1);
+    LETTER_TILE_COLORS
+        .get(safe)
+        .copied()
+        .unwrap_or(LETTER_TILE_FOREGROUND)
 }
 
 pub fn resolve_appearance(mode: AppearanceMode, system: SystemAppearance) -> ResolvedAppearance {

@@ -280,6 +280,9 @@ fn dispatch_call(
         HostCall::ReadFileDiff(request) => {
             crate::task_git::handle_read_file_diff(config, &state.git_reads, request, reply);
         }
+        HostCall::ReadFileContent(request) => {
+            crate::task_file::handle_read_file_content(request, reply);
+        }
     }
 }
 

@@ -280,20 +280,22 @@ fn resolve_existing_or_new(candidate: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod probe {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::cell::Cell;
 
-    static RESOLVE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static RESOLVE_CALLS: Cell<usize> = const { Cell::new(0) };
+    }
 
     pub(super) fn reset() {
-        RESOLVE_CALLS.store(0, Ordering::SeqCst);
+        RESOLVE_CALLS.with(|count| count.set(0));
     }
 
     pub(super) fn count() -> usize {
-        RESOLVE_CALLS.load(Ordering::SeqCst)
+        RESOLVE_CALLS.with(Cell::get)
     }
 
     pub(super) fn note() {
-        RESOLVE_CALLS.fetch_add(1, Ordering::SeqCst);
+        RESOLVE_CALLS.with(|count| count.set(count.get().saturating_add(1)));
     }
 }
 

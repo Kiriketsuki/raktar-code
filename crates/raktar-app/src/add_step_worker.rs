@@ -1,19 +1,16 @@
-//! Worker thread for the add step file check and project create call.
+//! Worker thread for the add step folder check.
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use crate::add_step_model::{
-    FolderProbe, ProjectCreateCall, ProjectCreateRequest, ProjectCreateResult,
-};
+use crate::add_step_model::FolderProbe;
 
 const WORKER_THREAD_NAME: &str = "add-project-worker";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddStepWorkerEvent {
     Check { revision: u64, missing: bool },
-    Create(ProjectCreateResult),
 }
 
 enum AddStepWorkerCommand {
@@ -21,10 +18,6 @@ enum AddStepWorkerCommand {
         revision: u64,
         path: String,
         probe: Arc<dyn FolderProbe>,
-    },
-    Create {
-        request: ProjectCreateRequest,
-        call: Arc<dyn ProjectCreateCall>,
     },
 }
 
@@ -48,15 +41,16 @@ impl AddStepWorker {
     }
 
     pub fn check(&self, revision: u64, path: String, probe: Arc<dyn FolderProbe>) -> bool {
-        self.send(AddStepWorkerCommand::Check {
-            revision,
-            path,
-            probe,
-        })
-    }
-
-    pub fn create(&self, request: ProjectCreateRequest, call: Arc<dyn ProjectCreateCall>) -> bool {
-        self.send(AddStepWorkerCommand::Create { request, call })
+        match self.commands.as_ref() {
+            Some(commands) => commands
+                .send(AddStepWorkerCommand::Check {
+                    revision,
+                    path,
+                    probe,
+                })
+                .is_ok(),
+            None => false,
+        }
     }
 
     pub fn drain(&self) -> Vec<AddStepWorkerEvent> {
@@ -65,13 +59,6 @@ impl AddStepWorker {
             events.push(event);
         }
         events
-    }
-
-    fn send(&self, command: AddStepWorkerCommand) -> bool {
-        match self.commands.as_ref() {
-            Some(commands) => commands.send(command).is_ok(),
-            None => false,
-        }
     }
 }
 
@@ -82,22 +69,14 @@ impl Default for AddStepWorker {
 }
 
 fn run_worker(commands: Receiver<AddStepWorkerCommand>, results: Sender<AddStepWorkerEvent>) {
-    while let Ok(command) = commands.recv() {
-        match command {
-            AddStepWorkerCommand::Check {
-                revision,
-                path,
-                probe,
-            } => {
-                let missing = !probe.folder_exists(&path);
-                // A closed receiver only means the add step view is gone.
-                let _ = results.send(AddStepWorkerEvent::Check { revision, missing });
-            }
-            AddStepWorkerCommand::Create { request, call } => {
-                let result = call.create_project(request);
-                // A closed receiver only means the add step view is gone.
-                let _ = results.send(AddStepWorkerEvent::Create(result));
-            }
-        }
+    while let Ok(AddStepWorkerCommand::Check {
+        revision,
+        path,
+        probe,
+    }) = commands.recv()
+    {
+        let missing = !probe.folder_exists(&path);
+        // A closed receiver only means the add step view is gone.
+        let _ = results.send(AddStepWorkerEvent::Check { revision, missing });
     }
 }

@@ -97,6 +97,18 @@ pub fn project_title(text: &str, platform: PathPlatform) -> String {
         .to_string()
 }
 
+pub fn project_title_for_path(
+    text: &str,
+    platform: PathPlatform,
+    home_folder: Option<&str>,
+    open_project_root: Option<&str>,
+) -> String {
+    let raw = trim_path(text);
+    let resolved = target_for_probe(raw, platform, home_folder, open_project_root)
+        .unwrap_or_else(|| raw.to_string());
+    project_title(&resolved, platform)
+}
+
 pub fn last_name_ends_with_whitespace(text: &str, platform: PathPlatform) -> bool {
     let trimmed = text.trim_end_matches(|ch| is_separator(ch, platform));
     let name = match trimmed
@@ -417,6 +429,26 @@ mod tests {
         assert_eq!(
             project_title("\\\\server\\share\\harbor", Windows),
             "harbor"
+        );
+    }
+
+    #[test]
+    fn b2_a4_title_uses_the_resolved_folder_for_home_dot_and_dotdot() {
+        assert_eq!(
+            project_title_for_path("~", Windows, Some("C:\\home\\person"), None),
+            "person"
+        );
+        assert_eq!(
+            project_title_for_path(".", Other, Some("/home/person"), Some("/work/harbor")),
+            "harbor"
+        );
+        assert_eq!(
+            project_title_for_path("..", Other, Some("/home/person"), Some("/work/harbor")),
+            "work"
+        );
+        assert_eq!(
+            project_title_for_path("C:\\", Windows, Some("C:\\home\\person"), None),
+            "C:\\"
         );
     }
 

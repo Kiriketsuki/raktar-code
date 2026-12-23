@@ -1,10 +1,9 @@
 mod support;
 
-use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -12,7 +11,7 @@ use gpui::{
 };
 use raktar_app::add_step;
 use raktar_app::add_step_model::{
-    AddStepEnvironment, ProjectCreateCall, ProjectCreateRequest, ProjectCreateResult,
+    AddStepEnvironment, ProjectCreateCall, ProjectCreateOutcome, ProjectCreateRequest,
 };
 use raktar_app::add_step_texts::{
     ADD_PROJECT_CREATE_LABEL, ADD_PROJECT_LABEL, MISSING_FOLDER_NOTE, RELATIVE_PATH_NOTE,
@@ -32,7 +31,11 @@ use raktar_app::route_view::Route;
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
 use raktar_app::storage::FileStateStore;
 use raktar_app::window_placement::{PlacementTracker, default_placement};
-use raktar_client::{CatalogPhase, ConnectionState, ConnectionUpdate};
+use raktar_client::{CatalogPhase, ClientError, ConnectionState, ConnectionUpdate};
+use raktar_wire::{
+    ErrorPayload, ErrorReason, ErrorTag, PAYLOAD_FIELD_REASON, PAYLOAD_FIELD_REQUIRED_SCOPE, Scope,
+};
+use serde_json::{Map, Value};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const IDENTITY: &str = "env-add";
@@ -60,7 +63,6 @@ impl Drop for TempDir {
 
 struct RecordingCall {
     requests: Mutex<Vec<ProjectCreateRequest>>,
-    results: Mutex<VecDeque<ProjectCreateResult>>,
     create_folders: bool,
 }
 
@@ -68,13 +70,8 @@ impl RecordingCall {
     fn new(create_folders: bool) -> Arc<Self> {
         Arc::new(Self {
             requests: Mutex::new(Vec::new()),
-            results: Mutex::new(VecDeque::new()),
             create_folders,
         })
-    }
-
-    fn queue(&self, result: ProjectCreateResult) {
-        self.results.lock().expect("results").push_back(result);
     }
 
     fn requests(&self) -> Vec<ProjectCreateRequest> {
@@ -83,71 +80,17 @@ impl RecordingCall {
 }
 
 impl ProjectCreateCall for RecordingCall {
-    fn create_project(&self, request: ProjectCreateRequest) -> ProjectCreateResult {
-        self.requests
-            .lock()
-            .expect("requests")
-            .push(request.clone());
-        if let Some(result) = self.results.lock().expect("results").pop_front() {
-            return result;
-        }
+    fn start_project_create(&self, request: ProjectCreateRequest) {
         if self.create_folders {
             let _ = fs::create_dir_all(&request.folder);
         }
-        ProjectCreateResult::created(request.project_id.clone())
+        self.requests.lock().expect("requests").push(request);
     }
 }
 
 struct StandInDialog {
     starts: Mutex<Vec<String>>,
     next: Mutex<Option<FolderDialogOutcome>>,
-}
-
-struct BlockingCall {
-    started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
-    release: Arc<(Mutex<bool>, Condvar)>,
-    result: ProjectCreateResult,
-    requests: Mutex<Vec<ProjectCreateRequest>>,
-}
-
-impl BlockingCall {
-    fn new(result: ProjectCreateResult) -> (Arc<Self>, std::sync::mpsc::Receiver<()>) {
-        let (started_sender, started_receiver) = std::sync::mpsc::channel();
-        (
-            Arc::new(Self {
-                started: Mutex::new(Some(started_sender)),
-                release: Arc::new((Mutex::new(false), Condvar::new())),
-                result,
-                requests: Mutex::new(Vec::new()),
-            }),
-            started_receiver,
-        )
-    }
-
-    fn release(&self) {
-        let (lock, condition) = &*self.release;
-        *lock.lock().expect("release") = true;
-        condition.notify_all();
-    }
-
-    fn requests(&self) -> Vec<ProjectCreateRequest> {
-        self.requests.lock().expect("requests").clone()
-    }
-}
-
-impl ProjectCreateCall for BlockingCall {
-    fn create_project(&self, request: ProjectCreateRequest) -> ProjectCreateResult {
-        self.requests.lock().expect("requests").push(request);
-        if let Some(started) = self.started.lock().expect("started").take() {
-            let _ = started.send(());
-        }
-        let (lock, condition) = &*self.release;
-        let mut released = lock.lock().expect("release");
-        while !*released {
-            released = condition.wait(released).expect("wait");
-        }
-        self.result.clone()
-    }
 }
 
 impl StandInDialog {
@@ -182,6 +125,33 @@ impl FolderDialogPort for StandInDialog {
             on_result(outcome, window, cx);
         });
     }
+}
+
+fn server_refusal(
+    tag: ErrorTag,
+    reason: Option<ErrorReason>,
+    scope: Option<Scope>,
+    message: &str,
+) -> ClientError {
+    let mut details = Map::new();
+    if let Some(reason) = reason {
+        details.insert(
+            PAYLOAD_FIELD_REASON.to_string(),
+            Value::String(reason.as_str().to_string()),
+        );
+    }
+    if let Some(scope) = scope {
+        details.insert(
+            PAYLOAD_FIELD_REQUIRED_SCOPE.to_string(),
+            Value::String(scope.as_str().to_string()),
+        );
+    }
+    let payload = if details.is_empty() {
+        ErrorPayload::new(tag, message)
+    } else {
+        ErrorPayload::new(tag, message).with_details(details)
+    };
+    ClientError::server(payload)
 }
 
 fn snapshot(state: ConnectionState) -> ShellEvent {
@@ -294,6 +264,13 @@ fn set_path(visual: &mut VisualTestContext, window: AnyWindowHandle, text: &str)
     support::draw(visual);
 }
 
+fn set_call(visual: &mut VisualTestContext, window: AnyWindowHandle, call: Arc<RecordingCall>) {
+    with_main_view(visual, window, |view, _window, cx| {
+        let step = view.add_step();
+        step.update(cx, |step, _| step.set_call(call));
+    });
+}
+
 fn step_model(
     visual: &mut VisualTestContext,
     window: AnyWindowHandle,
@@ -332,12 +309,31 @@ fn wait_for(
     false
 }
 
-fn wait_step_idle(visual: &mut VisualTestContext, window: AnyWindowHandle) {
-    let idle = wait_for(visual, window, |view, cx| {
-        view.add_step()
-            .read_with(cx, |step, _| !step.model().is_busy())
+fn wait_requests(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    call: &Arc<RecordingCall>,
+    count: usize,
+) -> Vec<ProjectCreateRequest> {
+    let call = call.clone();
+    let ready = wait_for(visual, window, |_view, _cx| call.requests().len() >= count);
+    assert!(ready, "requests arrive");
+    call.requests()
+}
+
+fn complete_create(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    command_id: &str,
+    result: ProjectCreateOutcome,
+) {
+    with_main_view(visual, window, |view, _window, cx| {
+        let step = view.add_step();
+        step.update(cx, |step, cx| {
+            step.apply_project_result(command_id, result, cx);
+        });
     });
-    assert!(idle, "step becomes idle");
+    support::draw(visual);
     support::draw(visual);
 }
 
@@ -406,31 +402,35 @@ fn a18_b41_b42_b48_add_step_opens_with_focus_and_closes_with_no_change(cx: &mut 
 fn a18_a20_enter_and_add_button_send_create_and_open_draft(cx: &mut TestAppContext) {
     let (dir, window, mut visual) = open_empty_home(cx, "a18-create");
     let call = RecordingCall::new(true);
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        let step = view.add_step();
-        step.update(cx, |step, _| step.set_call(call.clone()));
-    });
+    set_call(&mut visual, window, call.clone());
     open_step_from_home(&mut visual);
     let missing = dir.path.join("missing-project");
     set_path(&mut visual, window, &missing.to_string_lossy());
     support::press(&mut visual, "enter");
-    wait_step_idle(&mut visual, window);
-    let requests = call.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].folder, missing.to_string_lossy().into_owned());
-    assert_eq!(requests[0].title, "missing-project");
-    assert!(requests[0].create_missing);
+    let requests = wait_requests(&mut visual, window, &call, 1);
+    let request = requests[0].clone();
+    complete_create(
+        &mut visual,
+        window,
+        &request.command_id,
+        Ok(request.project_id.clone()),
+    );
+    assert_eq!(request.folder, missing.to_string_lossy().into_owned());
+    assert_eq!(request.title, "missing-project");
+    assert!(request.create_missing);
     assert!(missing.is_dir());
     assert!(!step_model(&mut visual, window).is_open());
     assert!(matches!(route_of(&mut visual, window), Route::Draft { .. }));
+    let focused = with_main_view(&mut visual, window, |view, window, _cx| {
+        view.root_focus().is_focused(window)
+    });
+    assert!(focused, "the window root has focus after success");
     let existing = dir.path.join("existing-project");
     fs::create_dir_all(&existing).expect("create existing");
     open_step_direct(&mut visual, window);
     set_path(&mut visual, window, &existing.to_string_lossy());
     click_id(&mut visual, ADD_STEP_ADD_ID);
-    wait_step_idle(&mut visual, window);
-    let requests = call.requests();
-    assert_eq!(requests.len(), 2);
+    let requests = wait_requests(&mut visual, window, &call, 2);
     assert_eq!(requests[1].folder, existing.to_string_lossy().into_owned());
 }
 
@@ -438,10 +438,7 @@ fn a18_a20_enter_and_add_button_send_create_and_open_draft(cx: &mut TestAppConte
 fn a18_b44_folder_dialog_starts_at_folder_part_and_chooses_or_cancels(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_empty_home(cx, "a18-dialog");
     let call = RecordingCall::new(false);
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        let step = view.add_step();
-        step.update(cx, |step, _| step.set_call(call.clone()));
-    });
+    set_call(&mut visual, window, call.clone());
     other_platform(&mut visual, window);
     open_step_from_home(&mut visual);
     set_path(&mut visual, window, "/home/person/work/project");
@@ -454,10 +451,16 @@ fn a18_b44_folder_dialog_starts_at_folder_part_and_chooses_or_cancels(cx: &mut T
     });
     click_id(&mut visual, ADD_STEP_FOLDER_ID);
     assert_eq!(dialog.starts(), vec!["/home/person/work/".to_string()]);
-    wait_step_idle(&mut visual, window);
-    assert_eq!(call.requests().len(), 1);
-    assert_eq!(call.requests()[0].folder, "/home/person/chosen");
-    assert_eq!(call.requests()[0].title, "chosen");
+    let requests = wait_requests(&mut visual, window, &call, 1);
+    let request = requests[0].clone();
+    complete_create(
+        &mut visual,
+        window,
+        &request.command_id,
+        Ok(request.project_id.clone()),
+    );
+    assert_eq!(request.folder, "/home/person/chosen");
+    assert_eq!(request.title, "chosen");
     open_step_direct(&mut visual, window);
     let cancel = StandInDialog::new(FolderDialogOutcome::Cancelled);
     with_main_view(&mut visual, window, |view, _window, cx| {
@@ -474,10 +477,7 @@ fn a18_b44_folder_dialog_starts_at_folder_part_and_chooses_or_cancels(cx: &mut T
 fn b43_b47_b49_a19_visibility_disabled_reasons_and_missing_note(cx: &mut TestAppContext) {
     let (dir, window, mut visual) = open_empty_home(cx, "a19-controls");
     let call = RecordingCall::new(false);
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        let step = view.add_step();
-        step.update(cx, |step, _| step.set_call(call.clone()));
-    });
+    set_call(&mut visual, window, call.clone());
     open_step_from_home(&mut visual);
     set_path(&mut visual, window, "");
     assert!(visual.debug_bounds(ADD_STEP_ADD_ID).is_none());
@@ -562,10 +562,7 @@ fn b43_b47_b49_a19_visibility_disabled_reasons_and_missing_note(cx: &mut TestApp
 fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_empty_home(cx, "a20-refusals");
     let call = RecordingCall::new(false);
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        let step = view.add_step();
-        step.update(cx, |step, _| step.set_call(call.clone()));
-    });
+    set_call(&mut visual, window, call.clone());
     other_platform(&mut visual, window);
     open_step_from_home(&mut visual);
     let dialog = StandInDialog::new(FolderDialogOutcome::Chosen("/home/name ".to_string()));
@@ -589,22 +586,20 @@ fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
     assert!(model.is_open() && model.path() == "C:\\work\\folder");
     assert!(call.requests().is_empty());
     let refused = [
-        "project-folder-not-directory",
-        "project-folder-create-failed",
-        "project-workspace-root-taken",
-        "project-wsl-share",
-        "project-worktree-metadata",
+        ErrorReason::Other("project-folder-not-directory".to_string()),
+        ErrorReason::Other("project-folder-create-failed".to_string()),
+        ErrorReason::ProjectWorkspaceRootTaken,
+        ErrorReason::Other("project-wsl-share".to_string()),
+        ErrorReason::Other("project-worktree-metadata".to_string()),
     ];
-    for (index, reason) in refused.iter().enumerate() {
+    for (index, reason) in refused.into_iter().enumerate() {
         let path = format!("/home/person/refused-{index}");
         set_path(&mut visual, window, &path);
-        call.queue(ProjectCreateResult::refused(
-            "conflict",
-            Some((*reason).to_string()),
-            "",
-        ));
         click_id(&mut visual, ADD_STEP_ADD_ID);
-        wait_step_idle(&mut visual, window);
+        let requests = wait_requests(&mut visual, window, &call, index + 1);
+        let command_id = requests[index].command_id.clone();
+        let error = server_refusal(ErrorTag::Conflict, Some(reason), None, "");
+        complete_create(&mut visual, window, &command_id, Err(error));
         let model = step_model(&mut visual, window);
         assert!(model.is_open());
         assert_eq!(model.path(), path.as_str());
@@ -631,6 +626,10 @@ fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(snapshot(ConnectionState::Connected), Duration::ZERO, cx);
     });
+    wait_for(&mut visual, window, |view, cx| {
+        view.add_step()
+            .read_with(cx, |step, _| step.model().environment().connected)
+    });
     set_environment(&mut visual, window, |env| env.can_operate = false);
     let scope_dialog = StandInDialog::new(FolderDialogOutcome::Chosen(
         "/home/person/scope".to_string(),
@@ -655,10 +654,7 @@ fn a20_b8_b45_existing_project_opens_newest_thread_or_draft_without_command(
     fs::create_dir_all(&root).expect("create root");
     let root_text = root.to_string_lossy().into_owned();
     let call = RecordingCall::new(false);
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        let step = view.add_step();
-        step.update(cx, |step, _| step.set_call(call.clone()));
-    });
+    set_call(&mut visual, window, call.clone());
     let catalog = live(
         vec![project("p1", &root_text)],
         vec![
@@ -705,22 +701,14 @@ fn a20_b8_b45_existing_project_opens_newest_thread_or_draft_without_command(
 #[gpui::test]
 fn b46_a20_server_refusal_notice_shows_after_step_closed(cx: &mut TestAppContext) {
     let (dir, window, mut visual) = open_empty_home(cx, "b46-closed");
-    let (call, started) = BlockingCall::new(ProjectCreateResult::refused(
-        "conflict",
-        Some("project-workspace-root-taken".to_string()),
-        "",
-    ));
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        let step = view.add_step();
-        step.update(cx, |step, _| step.set_call(call.clone()));
-    });
+    let call = RecordingCall::new(false);
+    set_call(&mut visual, window, call.clone());
     open_step_from_home(&mut visual);
     let folder = dir.path.join("taken");
     set_path(&mut visual, window, &folder.to_string_lossy());
     click_id(&mut visual, ADD_STEP_ADD_ID);
-    started
-        .recv_timeout(Duration::from_secs(5))
-        .expect("create started");
+    let requests = wait_requests(&mut visual, window, &call, 1);
+    let command_id = requests[0].command_id.clone();
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
     let closed = wait_for(&mut visual, window, |view, cx| {
@@ -728,14 +716,13 @@ fn b46_a20_server_refusal_notice_shows_after_step_closed(cx: &mut TestAppContext
             .read_with(cx, |step, _| !step.model().is_open())
     });
     assert!(closed);
-    call.release();
-    let idle = wait_for(&mut visual, window, |view, cx| {
-        view.add_step()
-            .read_with(cx, |step, _| !step.model().is_busy())
-    });
-    assert!(idle);
-    support::draw(&mut visual);
-    support::draw(&mut visual);
+    let error = server_refusal(
+        ErrorTag::Conflict,
+        Some(ErrorReason::ProjectWorkspaceRootTaken),
+        None,
+        "",
+    );
+    complete_create(&mut visual, window, &command_id, Err(error));
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("No project was added: another active project uses this folder"));
     assert_eq!(call.requests().len(), 1);
@@ -761,14 +748,22 @@ fn b49_a26_four_notices_show_three_and_press_beside_reaches_step(cx: &mut TestAp
     assert!(visual.debug_bounds("notice-item-2").is_some());
     assert!(visual.debug_bounds("notice-item-3").is_none());
     let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains("four") && tree.contains("three") && tree.contains("two"));
-    assert!(!tree.contains("one"));
+    assert!(
+        tree.contains("\"label\": \"four\"")
+            && tree.contains("\"label\": \"three\"")
+            && tree.contains("\"label\": \"two\"")
+    );
+    assert!(!tree.contains("\"label\": \"one\""));
     open_step_from_home(&mut visual);
     assert!(visual.debug_bounds(ADD_STEP_ROOT_ID).is_some());
-    visual.simulate_click(
-        gpui::point(gpui::px(20.0), gpui::px(200.0)),
-        Modifiers::none(),
+    let notice = visual
+        .debug_bounds("notice-host")
+        .expect("notice host bounds");
+    let beside = gpui::point(
+        notice.origin.x - gpui::px(20.0),
+        notice.origin.y + gpui::px(20.0),
     );
+    visual.simulate_click(beside, Modifiers::none());
     support::draw(&mut visual);
     support::draw(&mut visual);
     assert!(visual.debug_bounds(ADD_STEP_ROOT_ID).is_none());

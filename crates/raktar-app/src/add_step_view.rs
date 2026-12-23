@@ -11,19 +11,19 @@ use gpui::{
 };
 
 use crate::add_step_model::{
-    AddStepEnvironment, AddStepEvent, AddStepModel, FolderProbe, LocalFolderProbe,
-    NotConnectedProjectCreate, ProjectCreateCall, ProjectCreateResult, SubmitDecision,
-    refusal_notice,
+    AddStepEnvironment, AddStepEvent, AddStepModel, AddStepRefusal, FolderProbe, LocalFolderProbe,
+    ProjectCreateCall, ProjectCreateOutcome, SubmitDecision, local_refusal_notice,
 };
 use crate::add_step_texts::{
     ADD_PROJECT_BUSY_LABEL, ADD_STEP_BACK_LABEL, ADD_STEP_FIELD_LABEL, ADD_STEP_FOLDER_LABEL,
-    ADD_STEP_HEADING, APP_TAG_DIALOG_FAILED, APP_TAG_WORKER_FAILED,
+    ADD_STEP_HEADING,
 };
 use crate::add_step_worker::{AddStepWorker, AddStepWorkerEvent};
 use crate::client_ids::random_id_source;
 use crate::focus_return::FocusReturn;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::project_path::PathPlatform;
+use crate::route_view::Route;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::text_field::{TextConfig, TextEvent, TextFieldProps, TextFieldView, TextKey, TextModel};
 use crate::theme::{
@@ -31,6 +31,7 @@ use crate::theme::{
     MAIN_CONTENT_PADDING, OVERLAY_DIM_RGBA, Palette, TEXT_SIZE_BODY, TEXT_SIZE_HEADING,
     palette_for,
 };
+use raktar_client::ConnectionState;
 
 pub const ADD_STEP_ROOT_ID: &str = "add-step";
 pub const ADD_STEP_PANEL_ID: &str = "add-step-panel";
@@ -38,6 +39,14 @@ pub const ADD_STEP_BACK_ID: &str = "add-step-back";
 pub const ADD_STEP_FOLDER_ID: &str = "add-step-folder-dialog";
 pub const ADD_STEP_ADD_ID: &str = "add-step-add";
 pub const ADD_STEP_CHECK_DELAY: Duration = Duration::from_millis(300);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EnvironmentStamp {
+    pub catalog_pointer: usize,
+    pub route: Route,
+    pub connection_state: ConnectionState,
+    pub identity: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderDialogOutcome {
@@ -104,9 +113,10 @@ pub struct AddStepView {
     add_focus: FocusHandle,
     focus_return: FocusReturn,
     worker: AddStepWorker,
-    call: Arc<dyn ProjectCreateCall>,
+    call: Option<Arc<dyn ProjectCreateCall>>,
     probe: Arc<dyn FolderProbe>,
     dialog: Arc<dyn FolderDialogPort>,
+    environment_stamp: Option<EnvironmentStamp>,
     _release: Subscription,
 }
 
@@ -132,9 +142,10 @@ impl AddStepView {
             add_focus: cx.focus_handle().tab_stop(true),
             focus_return: FocusReturn::new(),
             worker: AddStepWorker::new(),
-            call: Arc::new(NotConnectedProjectCreate),
+            call: None,
             probe: Arc::new(LocalFolderProbe),
             dialog: Arc::new(GpuiFolderDialog),
+            environment_stamp: None,
             _release: release,
         }
     }
@@ -158,7 +169,11 @@ impl AddStepView {
     }
 
     pub fn set_call(&mut self, call: Arc<dyn ProjectCreateCall>) {
-        self.call = call;
+        self.call = Some(call);
+    }
+
+    pub fn call(&self) -> Option<Arc<dyn ProjectCreateCall>> {
+        self.call.clone()
     }
 
     pub fn set_probe(&mut self, probe: Arc<dyn FolderProbe>) {
@@ -178,6 +193,14 @@ impl AddStepView {
             return false;
         }
         self.model = self.model.clone().set_environment(env);
+        true
+    }
+
+    pub(crate) fn environment_needs_refresh(&mut self, stamp: EnvironmentStamp) -> bool {
+        if self.environment_stamp.as_ref() == Some(&stamp) {
+            return false;
+        }
+        self.environment_stamp = Some(stamp);
         true
     }
 
@@ -255,15 +278,17 @@ impl AddStepView {
                         cx.notify();
                     }
                 }
-                AddStepWorkerEvent::Create(result) => {
-                    self.apply_create_result(result, cx);
-                }
             }
         }
     }
 
-    fn apply_create_result(&mut self, result: ProjectCreateResult, cx: &mut Context<Self>) {
-        let (next, events) = self.model.clone().apply_create_result(result);
+    pub fn apply_project_result(
+        &mut self,
+        command_id: &str,
+        result: ProjectCreateOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        let (next, events) = self.model.clone().apply_create_result(command_id, result);
         self.model = next;
         if !self.model.is_open() {
             let part_id = self.part_id.clone();
@@ -339,17 +364,8 @@ impl AddStepView {
     ) {
         match decision {
             SubmitDecision::None => {}
-            SubmitDecision::Refused {
-                tag,
-                reason,
-                message,
-            } => {
-                cx.emit(AddStepEvent::Notice(refusal_notice(
-                    &tag,
-                    reason.as_deref(),
-                    None,
-                    &message,
-                )));
+            SubmitDecision::Refused(refusal) => {
+                cx.emit(AddStepEvent::Notice(local_refusal_notice(&refusal)));
                 cx.notify();
             }
             SubmitDecision::ExistingProject { project_id } => {
@@ -357,14 +373,8 @@ impl AddStepView {
                 cx.emit(AddStepEvent::ExistingProject { project_id });
             }
             SubmitDecision::Start(request) => {
-                if self.worker.create(request, self.call.clone()) {
-                    cx.notify();
-                } else {
-                    self.apply_create_result(
-                        ProjectCreateResult::refused(APP_TAG_WORKER_FAILED, None, ""),
-                        cx,
-                    );
-                }
+                cx.emit(AddStepEvent::CreateProject(request));
+                cx.notify();
             }
         }
     }
@@ -399,12 +409,9 @@ impl AddStepView {
         match outcome {
             FolderDialogOutcome::Chosen(path) => self.submit_folder_chosen(&path, window, cx),
             FolderDialogOutcome::Cancelled => {}
-            FolderDialogOutcome::Failed(message) => {
-                cx.emit(AddStepEvent::Notice(refusal_notice(
-                    APP_TAG_DIALOG_FAILED,
-                    None,
-                    None,
-                    &message,
+            FolderDialogOutcome::Failed(_message) => {
+                cx.emit(AddStepEvent::Notice(local_refusal_notice(
+                    &AddStepRefusal::DialogFailed,
                 )));
                 cx.notify();
             }

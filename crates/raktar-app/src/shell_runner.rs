@@ -1,13 +1,13 @@
 //! Background worker that keeps the blocking shell calls off the frame path.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use raktar_client::{ClientError, CreateProjectInput};
 
-use crate::add_step_model::{ProjectCreateCall, ProjectCreateRequest, ProjectCreateResult};
+use crate::add_step_model::ProjectCreateOutcome;
+use crate::command_runner::CommandRunner;
 use crate::environment_data::EnvironmentViewData;
 use crate::launcher::MigrationReport;
 use crate::local_connection::LocalConnectionView;
@@ -17,7 +17,7 @@ use crate::supervision::SupervisionEffect;
 
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const WORKER_THREAD_NAME: &str = "shell-worker";
-const PROJECT_CREATE_CLOSED_MESSAGE: &str = "the shell worker is not running";
+const CLIENT_UNAVAILABLE_MESSAGE: &str = "the connection client is not running";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellSnapshot {
@@ -35,6 +35,10 @@ pub enum ShellEvent {
     Catalog(CatalogData),
     Thread(Option<ThreadData>),
     Environment(EnvironmentViewData),
+    ProjectCreate {
+        command_id: String,
+        result: ProjectCreateOutcome,
+    },
     Error(ShellConnectionError),
 }
 
@@ -45,42 +49,8 @@ enum ShellCommand {
     CreateProject {
         command_id: String,
         input: CreateProjectInput,
-        reply: Sender<ProjectCreateResult>,
     },
     Quit,
-}
-
-#[derive(Clone)]
-pub(crate) struct ShellProjectCreate {
-    commands: Arc<Mutex<Sender<ShellCommand>>>,
-}
-
-impl ProjectCreateCall for ShellProjectCreate {
-    fn create_project(&self, request: ProjectCreateRequest) -> ProjectCreateResult {
-        let input = CreateProjectInput {
-            project_id: request.project_id,
-            title: request.title,
-            workspace_root: request.folder,
-            create_folder: request.create_missing,
-        };
-        let (reply_sender, reply_receiver) = mpsc::channel();
-        let sent = match self.commands.lock() {
-            Ok(commands) => commands
-                .send(ShellCommand::CreateProject {
-                    command_id: request.command_id,
-                    input,
-                    reply: reply_sender,
-                })
-                .is_ok(),
-            Err(_) => false,
-        };
-        if !sent {
-            return project_create_failed(PROJECT_CREATE_CLOSED_MESSAGE);
-        }
-        reply_receiver
-            .recv()
-            .unwrap_or_else(|_| project_create_failed(PROJECT_CREATE_CLOSED_MESSAGE))
-    }
 }
 
 /// Error from the shell worker thread handle.
@@ -157,10 +127,12 @@ impl ShellHandle {
         self.send_command(ShellCommand::SetThread(thread_id))
     }
 
-    pub(crate) fn project_create_handle(&self) -> ShellProjectCreate {
-        ShellProjectCreate {
-            commands: Arc::new(Mutex::new(self.commands.clone())),
-        }
+    pub fn start_project_create(
+        &self,
+        command_id: String,
+        input: CreateProjectInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::CreateProject { command_id, input })
     }
 
     fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
@@ -199,10 +171,14 @@ fn run_worker(
 ) {
     let mut last_snapshot = snapshot(&shell);
     emit(&events, ShellEvent::Snapshot(last_snapshot.clone()));
+    let mut project_calls: CommandRunner<ProjectCreateOutcome> = CommandRunner::new();
     let mut keep_stepping = true;
     while keep_stepping {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
-            Ok(ShellCommand::Quit) => break,
+            Ok(ShellCommand::Quit) => {
+                project_calls.clear();
+                break;
+            }
             Ok(ShellCommand::Sync) => {
                 shell.resend_notices();
                 emit(&events, ShellEvent::Snapshot(snapshot(&shell)));
@@ -213,20 +189,30 @@ fn run_worker(
                 }
             }
             Ok(ShellCommand::SetThread(thread_id)) => shell.set_thread(thread_id),
-            Ok(ShellCommand::CreateProject {
-                command_id,
-                input,
-                reply,
-            }) => {
-                let result = match shell.create_project(&command_id, input) {
-                    Ok(created) => ProjectCreateResult::created(created.project.project_id),
-                    Err(error) => project_create_result(&error),
-                };
-                // A closed receiver only means the add step no longer waits.
-                let _ = reply.send(result);
+            Ok(ShellCommand::CreateProject { command_id, input }) => {
+                if let Some(client) = shell.client() {
+                    let call_id = command_id.clone();
+                    project_calls.start(command_id, async move {
+                        match client.create_project(&call_id, input).await {
+                            Ok(reply) => Ok(reply.project.project_id),
+                            Err(error) => Err(error),
+                        }
+                    });
+                } else {
+                    emit(
+                        &events,
+                        ShellEvent::ProjectCreate {
+                            command_id,
+                            result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+                        },
+                    );
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+        for (command_id, result) in project_calls.poll_ready() {
+            emit(&events, ShellEvent::ProjectCreate { command_id, result });
         }
         match shell.step(origin.elapsed()) {
             Ok(effects) => {
@@ -245,6 +231,7 @@ fn run_worker(
             }
         }
     }
+    project_calls.clear();
     match shell.quit(origin.elapsed()) {
         Ok(effects) if !effects.is_empty() => emit(&events, ShellEvent::Effects(effects)),
         Ok(_) => {}
@@ -293,30 +280,4 @@ fn snapshot(shell: &LocalConnectionShell) -> ShellSnapshot {
 fn emit(events: &Sender<ShellEvent>, event: ShellEvent) {
     // A closed receiver only means the app dropped its handle.
     let _ = events.send(event);
-}
-
-fn project_create_failed(message: &str) -> ProjectCreateResult {
-    ProjectCreateResult::refused("transport", None, message.to_string())
-}
-
-fn project_create_result(error: &ClientError) -> ProjectCreateResult {
-    if let Some(refusal) = error.refusal() {
-        ProjectCreateResult {
-            tag: refusal.tag.as_str().to_string(),
-            reason: refusal.reason.map(|reason| reason.as_str().to_string()),
-            scope: refusal
-                .required_scope
-                .map(|scope| scope.as_str().to_string()),
-            message: error.message().to_string(),
-            project_id: None,
-        }
-    } else {
-        ProjectCreateResult {
-            tag: error.tag().to_string(),
-            reason: None,
-            scope: None,
-            message: error.message().to_string(),
-            project_id: None,
-        }
-    }
 }

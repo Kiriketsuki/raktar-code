@@ -24,6 +24,7 @@ pub mod catalog_data;
 pub mod client_ids;
 mod code_language;
 pub mod code_tokenizer;
+pub mod command_runner;
 pub mod connection_notice;
 pub mod dialog;
 pub mod draft_view;
@@ -56,6 +57,7 @@ pub mod message_text_texts;
 pub mod message_text_view;
 #[cfg(test)]
 mod message_text_view_tests;
+#[allow(unused_mut)]
 pub(crate) mod notice_layer;
 pub mod notice_view;
 pub mod notices;

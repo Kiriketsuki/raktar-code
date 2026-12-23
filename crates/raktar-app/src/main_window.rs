@@ -460,6 +460,12 @@ impl MainWindow {
                 self.apply_environment_data(data, cx);
                 true
             }
+            ShellEvent::ProjectCreate { command_id, result } => {
+                self.add_step.update(cx, |step, cx| {
+                    step.apply_project_result(&command_id, result, cx);
+                });
+                true
+            }
             ShellEvent::Error(error) => {
                 open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
                 false

@@ -1,17 +1,14 @@
 //! Wiring from the desktop shell server process to the client connection.
 
-use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::task::{Context, Poll, Wake, Waker};
-use std::thread::Thread;
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime};
 
 use raktar_client::{
     CatalogStreamEvent, ClientError, ConnectionClient, ConnectionConfig, ConnectionState,
-    ConnectionUpdate, CreateProjectInput, CreateProjectReply, KeepAliveTiming, StartupTokenSource,
-    Subscription, ThreadStreamEvent,
+    ConnectionUpdate, KeepAliveTiming, StartupTokenSource, Subscription, ThreadStreamEvent,
 };
 use raktar_wire::StartupToken;
 
@@ -26,7 +23,7 @@ use crate::supervision::SupervisionEffect;
 
 const TOKEN_CLOCK_MESSAGE: &str = "the startup token clock is not valid";
 const TOKEN_DERIVE_MESSAGE: &str = "the startup token could not be derived";
-const CLIENT_NOT_RUNNING_MESSAGE: &str = "the connection client is not running";
+const CLIENT_STILL_BUSY_MESSAGE: &str = "the connection client still has a running call";
 
 /// One plain update of the catalog or thread stream for the main window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +71,7 @@ impl From<ClientError> for ShellConnectionError {
 /// Desktop shell side of the local connection. The process report drives readiness.
 pub struct LocalConnectionShell {
     launcher: LocalServerLauncher,
-    client: Option<ConnectionClient>,
+    client: Option<Arc<ConnectionClient>>,
     updates: Option<Receiver<ConnectionUpdate>>,
     view: LocalConnectionView,
     forwarded_ready: bool,
@@ -116,6 +113,10 @@ impl LocalConnectionShell {
     /// State for the GPUI view.
     pub fn view(&self) -> &LocalConnectionView {
         &self.view
+    }
+
+    pub(crate) fn client(&self) -> Option<Arc<ConnectionClient>> {
+        self.client.clone()
     }
 
     /// Launcher of the local server process.
@@ -171,6 +172,9 @@ impl LocalConnectionShell {
         self.desired_thread_id = None;
         self.stream_notices.clear();
         if let Some(client) = self.client.take() {
+            let client = Arc::try_unwrap(client).map_err(|_| {
+                ShellConnectionError::Client(ClientError::runtime(CLIENT_STILL_BUSY_MESSAGE))
+            })?;
             client.shutdown()?;
         }
         self.updates = None;
@@ -202,18 +206,6 @@ impl LocalConnectionShell {
     /// Drain the plain stream updates since the previous call.
     pub fn take_stream_notices(&mut self) -> Vec<StreamNotice> {
         std::mem::take(&mut self.stream_notices)
-    }
-
-    /// Send the typed project create call and wait on this worker thread.
-    pub(crate) fn create_project(
-        &mut self,
-        command_id: &str,
-        input: CreateProjectInput,
-    ) -> Result<CreateProjectReply, ClientError> {
-        let Some(client) = self.client.as_ref() else {
-            return Err(ClientError::runtime(CLIENT_NOT_RUNNING_MESSAGE));
-        };
-        block_on(client.create_project(command_id, input))
     }
 
     /// Queue the current stream data for a window that opens again.
@@ -290,7 +282,7 @@ impl LocalConnectionShell {
             expected_environment_identity: None,
         };
         let (client, updates) = ConnectionClient::start(config)?;
-        self.client = Some(client);
+        self.client = Some(Arc::new(client));
         self.updates = Some(updates);
         let now = Instant::now();
         let mut controller = StreamController::new();
@@ -329,7 +321,7 @@ impl LocalConnectionShell {
         let Some(link) = self.environment.as_mut() else {
             return;
         };
-        link.poll(self.client.as_ref(), now);
+        link.poll(self.client.as_deref(), now);
         self.push_environment_notice();
     }
 
@@ -342,7 +334,7 @@ impl LocalConnectionShell {
         let Some(link) = self.environment.as_mut() else {
             return;
         };
-        link.connection_changed(previous, state, self.client.as_ref(), now);
+        link.connection_changed(previous, state, self.client.as_deref(), now);
         self.push_environment_notice();
     }
 
@@ -350,7 +342,7 @@ impl LocalConnectionShell {
         let Some(link) = self.environment.as_mut() else {
             return;
         };
-        link.tick(self.client.as_ref(), now);
+        link.tick(self.client.as_deref(), now);
         self.push_environment_notice();
     }
 
@@ -580,28 +572,4 @@ fn token_source(secret: StartupSecret) -> StartupTokenSource {
             .map_err(|_| ClientError::input(TOKEN_DERIVE_MESSAGE))?;
         Ok(StartupToken::new(token))
     })
-}
-
-struct ThreadWaker(Thread);
-
-impl Wake for ThreadWaker {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.0.unpark();
-    }
-}
-
-fn block_on<F: Future>(future: F) -> F::Output {
-    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
-    let mut context = Context::from_waker(&waker);
-    let mut future = pin!(future);
-    loop {
-        match future.as_mut().poll(&mut context) {
-            Poll::Ready(value) => return value,
-            Poll::Pending => std::thread::park(),
-        }
-    }
 }

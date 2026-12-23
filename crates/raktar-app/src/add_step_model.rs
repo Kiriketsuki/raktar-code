@@ -1,9 +1,8 @@
 //! Pure view model of the add project step of spec 07 B2, B5, B8, B41 to B50 and E1 to E10.
 
 use crate::add_step_texts::{
-    ADD_PROJECT_BUSY_LABEL, ADD_PROJECT_CREATE_LABEL, ADD_PROJECT_LABEL, APP_TAG_NO_SCOPE,
-    APP_TAG_NOT_CONNECTED, APP_TAG_TRAILING_SPACE, APP_TAG_WINDOWS_PATH, CREATE_TAG_CREATED,
-    CREATE_TAG_TRANSPORT, MISSING_FOLDER_NOTE, NOT_CONNECTED_NOTE, RELATIVE_PATH_NOTE, SCOPE_NOTE,
+    ADD_PROJECT_BUSY_LABEL, ADD_PROJECT_CREATE_LABEL, ADD_PROJECT_LABEL, MISSING_FOLDER_NOTE,
+    NOT_CONNECTED_NOTE, RELATIVE_PATH_NOTE, SCOPE_NOTE, create_error_words, local_refusal_words,
     no_project_notice_text,
 };
 use crate::catalog_data::CatalogData;
@@ -11,11 +10,14 @@ use crate::client_ids::{IdError, new_command_id, new_project_id};
 use crate::notices::{Notice, NoticeKind};
 use crate::project_path::{
     HOME_MARKER, PathPlatform, folder_part, is_path, is_relative_path, is_windows_style_path,
-    last_name_ends_with_whitespace, normalize_for_compare, project_title, submit_folder,
+    last_name_ends_with_whitespace, normalize_for_compare, project_title_for_path, submit_folder,
     target_for_probe, trim_path,
 };
+use raktar_client::ClientError;
 
 pub const ADD_STEP_ERROR_NOTICE_ID: &str = "add-step-error";
+
+pub type ProjectCreateOutcome = Result<String, ClientError>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectWorkspace {
@@ -55,55 +57,18 @@ pub struct ProjectCreateRequest {
     pub create_missing: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectCreateResult {
-    pub tag: String,
-    pub reason: Option<String>,
-    pub scope: Option<String>,
-    pub message: String,
-    pub project_id: Option<String>,
-}
-
-impl ProjectCreateResult {
-    pub fn created(project_id: impl Into<String>) -> Self {
-        Self {
-            tag: CREATE_TAG_CREATED.to_string(),
-            reason: None,
-            scope: None,
-            message: String::new(),
-            project_id: Some(project_id.into()),
-        }
-    }
-
-    pub fn refused(
-        tag: impl Into<String>,
-        reason: Option<String>,
-        message: impl Into<String>,
-    ) -> Self {
-        Self {
-            tag: tag.into(),
-            reason,
-            scope: None,
-            message: message.into(),
-            project_id: None,
-        }
-    }
-}
-
 pub trait ProjectCreateCall: Send + Sync + 'static {
-    fn create_project(&self, request: ProjectCreateRequest) -> ProjectCreateResult;
+    fn start_project_create(&self, request: ProjectCreateRequest);
 }
 
-pub struct NotConnectedProjectCreate;
-
-impl ProjectCreateCall for NotConnectedProjectCreate {
-    fn create_project(&self, _request: ProjectCreateRequest) -> ProjectCreateResult {
-        ProjectCreateResult::refused(
-            crate::add_step_texts::APP_TAG_NOT_CONNECTED_YET,
-            None,
-            String::new(),
-        )
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddStepRefusal {
+    WindowsPath,
+    TrailingSpace,
+    NotConnected,
+    NoScope,
+    DialogFailed,
+    Id(IdError),
 }
 
 pub trait FolderProbe: Send + Sync + 'static {
@@ -122,6 +87,7 @@ impl FolderProbe for LocalFolderProbe {
 pub enum AddStepEvent {
     ExistingProject { project_id: String },
     Created { project_id: String },
+    CreateProject(ProjectCreateRequest),
     Notice(Notice),
 }
 
@@ -129,14 +95,8 @@ pub enum AddStepEvent {
 pub enum SubmitDecision {
     None,
     Start(ProjectCreateRequest),
-    ExistingProject {
-        project_id: String,
-    },
-    Refused {
-        tag: String,
-        reason: Option<String>,
-        message: String,
-    },
+    ExistingProject { project_id: String },
+    Refused(AddStepRefusal),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +109,7 @@ pub enum ExistingProjectAction {
 struct PendingCreate {
     command_id: String,
     project_id: String,
+    folder: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,16 +317,16 @@ impl AddStepModel {
         let platform = self.env.platform;
         let mut next = self.clone().set_path(chosen);
         if platform != PathPlatform::Windows && is_windows_style_path(trim_path(chosen)) {
-            return (next, refused(APP_TAG_WINDOWS_PATH));
+            return (next, refused(AddStepRefusal::WindowsPath));
         }
         if platform != PathPlatform::Windows && last_name_ends_with_whitespace(chosen, platform) {
-            return (next, refused(APP_TAG_TRAILING_SPACE));
+            return (next, refused(AddStepRefusal::TrailingSpace));
         }
         if !next.is_path() {
             return (next, SubmitDecision::None);
         }
         if !next.env.connected {
-            return (next, refused(APP_TAG_NOT_CONNECTED));
+            return (next, refused(AddStepRefusal::NotConnected));
         }
         if let Some(project_id) = next.matching_project() {
             next.open = false;
@@ -374,36 +335,38 @@ impl AddStepModel {
             return (next, SubmitDecision::ExistingProject { project_id });
         }
         if !next.env.can_operate {
-            return (next, refused(APP_TAG_NO_SCOPE));
+            return (next, refused(AddStepRefusal::NoScope));
         }
         next.submit_start(source)
     }
 
-    pub fn apply_create_result(mut self, result: ProjectCreateResult) -> (Self, Vec<AddStepEvent>) {
+    pub fn apply_create_result(
+        mut self,
+        command_id: &str,
+        result: ProjectCreateOutcome,
+    ) -> (Self, Vec<AddStepEvent>) {
         let Some(pending) = self.pending.clone() else {
             return (self, Vec::new());
         };
-        if !self.busy {
+        if !self.busy || pending.command_id != command_id {
             return (self, Vec::new());
         }
         self.busy = false;
-        if result.tag == CREATE_TAG_CREATED {
-            self.pending = None;
-            self.open = false;
-            self.missing_folder = false;
-            let project_id = result.project_id.unwrap_or(pending.project_id);
-            return (self, vec![AddStepEvent::Created { project_id }]);
+        match result {
+            Ok(project_id) => {
+                self.pending = None;
+                self.open = false;
+                self.missing_folder = false;
+                (self, vec![AddStepEvent::Created { project_id }])
+            }
+            Err(error) => {
+                if error.refusal().is_some() {
+                    self.pending = None;
+                }
+                let notice = create_error_notice(&error);
+                (self, vec![AddStepEvent::Notice(notice)])
+            }
         }
-        if result.tag != CREATE_TAG_TRANSPORT {
-            self.pending = None;
-        }
-        let notice = refusal_notice(
-            &result.tag,
-            result.reason.as_deref(),
-            result.scope.as_deref(),
-            &result.message,
-        );
-        (self, vec![AddStepEvent::Notice(notice)])
     }
 
     fn matching_project(&self) -> Option<String> {
@@ -436,8 +399,8 @@ impl AddStepModel {
             return (self, SubmitDecision::None);
         };
         let pending = match self.pending.clone() {
-            Some(pending) => pending,
-            None => {
+            Some(pending) if pending.folder == folder => pending,
+            _ => {
                 let command_id = match new_command_id(&mut source) {
                     Ok(id) => id,
                     Err(error) => return (self, id_refused(error)),
@@ -449,13 +412,19 @@ impl AddStepModel {
                 PendingCreate {
                     command_id,
                     project_id,
+                    folder: folder.clone(),
                 }
             }
         };
         let request = ProjectCreateRequest {
             command_id: pending.command_id.clone(),
             project_id: pending.project_id.clone(),
-            title: project_title(trim_path(&self.path), self.env.platform),
+            title: project_title_for_path(
+                &self.path,
+                self.env.platform,
+                self.env.home_folder.as_deref(),
+                self.env.open_project_root.as_deref(),
+            ),
             folder,
             create_missing: true,
         };
@@ -465,16 +434,19 @@ impl AddStepModel {
     }
 }
 
-pub fn refusal_notice(
-    tag: &str,
-    reason: Option<&str>,
-    scope: Option<&str>,
-    message: &str,
-) -> Notice {
+pub fn local_refusal_notice(refusal: &AddStepRefusal) -> Notice {
     Notice::timed(
         ADD_STEP_ERROR_NOTICE_ID,
         NoticeKind::Error,
-        no_project_notice_text(tag, reason, scope, message),
+        no_project_notice_text(&local_refusal_words(refusal)),
+    )
+}
+
+pub fn create_error_notice(error: &ClientError) -> Notice {
+    Notice::timed(
+        ADD_STEP_ERROR_NOTICE_ID,
+        NoticeKind::Error,
+        no_project_notice_text(&create_error_words(error)),
     )
 }
 
@@ -509,27 +481,56 @@ pub fn existing_project_action(catalog: &CatalogData, project_id: &str) -> Exist
     }
 }
 
-fn refused(tag: &str) -> SubmitDecision {
-    SubmitDecision::Refused {
-        tag: tag.to_string(),
-        reason: None,
-        message: String::new(),
-    }
+fn refused(refusal: AddStepRefusal) -> SubmitDecision {
+    SubmitDecision::Refused(refusal)
 }
 
 fn id_refused(error: IdError) -> SubmitDecision {
-    SubmitDecision::Refused {
-        tag: error.tag().to_string(),
-        reason: None,
-        message: error.message().to_string(),
-    }
+    SubmitDecision::Refused(AddStepRefusal::Id(error))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalog_data::{ProjectRow, ThreadRow};
+    use raktar_client::FailureReason;
+    use raktar_wire::{
+        ErrorPayload, ErrorReason, ErrorTag, PAYLOAD_FIELD_REASON, PAYLOAD_FIELD_REQUIRED_SCOPE,
+        Scope,
+    };
+    use serde_json::{Map, Value};
     use std::sync::Arc;
+
+    fn server_refusal(
+        tag: ErrorTag,
+        reason: Option<ErrorReason>,
+        scope: Option<Scope>,
+        message: &str,
+    ) -> ClientError {
+        let mut details = Map::new();
+        if let Some(reason) = reason {
+            details.insert(
+                PAYLOAD_FIELD_REASON.to_string(),
+                Value::String(reason.as_str().to_string()),
+            );
+        }
+        if let Some(scope) = scope {
+            details.insert(
+                PAYLOAD_FIELD_REQUIRED_SCOPE.to_string(),
+                Value::String(scope.as_str().to_string()),
+            );
+        }
+        let payload = if details.is_empty() {
+            ErrorPayload::new(tag, message)
+        } else {
+            ErrorPayload::new(tag, message).with_details(details)
+        };
+        ClientError::server(payload)
+    }
+
+    fn transport_error() -> ClientError {
+        ClientError::transport(FailureReason::ConnectionBreak, "lost")
+    }
 
     fn env(platform: PathPlatform) -> AddStepEnvironment {
         AddStepEnvironment {
@@ -607,7 +608,7 @@ mod tests {
         assert!(step.notes().contains(&SCOPE_NOTE));
         assert_eq!(
             step.submit_folder_chosen("/tmp/new", source()).1,
-            refused(APP_TAG_NO_SCOPE)
+            refused(AddStepRefusal::NoScope)
         );
     }
 
@@ -615,18 +616,18 @@ mod tests {
     fn b46_e2_e4_e16_folder_choice_refusals_keep_step_open_and_path() {
         let other = open_step(PathPlatform::Other);
         let (step, decision) = other.submit_folder_chosen("C:\\work\\folder", source());
-        assert_eq!(decision, refused(APP_TAG_WINDOWS_PATH));
+        assert_eq!(decision, refused(AddStepRefusal::WindowsPath));
         assert!(step.is_open() && step.path() == "C:\\work\\folder");
         let (step, decision) =
             open_step(PathPlatform::Other).submit_folder_chosen("/home/name ", source());
-        assert_eq!(decision, refused(APP_TAG_TRAILING_SPACE));
+        assert_eq!(decision, refused(AddStepRefusal::TrailingSpace));
         assert!(step.is_open() && step.path() == "/home/name ");
         let mut disconnected = env(PathPlatform::Other);
         disconnected.connected = false;
         let (step, decision) = open_step(PathPlatform::Other)
             .set_environment(disconnected)
             .submit_folder_chosen("/home/person/new", source());
-        assert_eq!(decision, refused(APP_TAG_NOT_CONNECTED));
+        assert_eq!(decision, refused(AddStepRefusal::NotConnected));
         assert!(step.is_open());
     }
 
@@ -642,12 +643,13 @@ mod tests {
         };
         let closed = busy.close();
         assert!(!closed.is_open() && closed.is_busy());
-        let refused_result = ProjectCreateResult::refused(
-            "conflict",
-            Some("project-workspace-root-taken".into()),
+        let refused_result = server_refusal(
+            ErrorTag::Conflict,
+            Some(ErrorReason::ProjectWorkspaceRootTaken),
+            None,
             "",
         );
-        let (done, events) = closed.apply_create_result(refused_result);
+        let (done, events) = closed.apply_create_result(&request.command_id, Err(refused_result));
         assert!(!done.is_open() && !done.is_busy());
         let AddStepEvent::Notice(notice) = events.first().cloned().expect("notice") else {
             panic!("expected notice");
@@ -661,20 +663,19 @@ mod tests {
     }
 
     #[test]
-    fn b46_command_id_repeats_after_transport_loss_and_changes_after_refusal() {
+    fn a2_b46_command_id_repeats_on_same_folder_and_frees_after_refusal() {
         let step = open_step(PathPlatform::Other).set_path("/home/person/work");
         let (busy, SubmitDecision::Start(first)) = step.submit_typed(source()) else {
             panic!("expected start");
         };
-        let transport = ProjectCreateResult::refused(CREATE_TAG_TRANSPORT, None, "lost");
-        let (again, _) = busy.apply_create_result(transport);
+        let (again, _) = busy.apply_create_result(&first.command_id, Err(transport_error()));
         let (busy_again, SubmitDecision::Start(second)) = again.submit_typed(source()) else {
             panic!("expected retry start");
         };
         assert_eq!(first.command_id, second.command_id);
         assert_eq!(first.project_id, second.project_id);
-        let conflict = ProjectCreateResult::refused("conflict", None, "taken");
-        let (retryable, _) = busy_again.apply_create_result(conflict);
+        let conflict = server_refusal(ErrorTag::Conflict, None, None, "taken");
+        let (retryable, _) = busy_again.apply_create_result(&second.command_id, Err(conflict));
         let (_busy_second, SubmitDecision::Start(third)) = retryable.submit_typed(source()) else {
             panic!("expected new start");
         };
@@ -682,14 +683,76 @@ mod tests {
     }
 
     #[test]
+    fn a2_transport_retry_with_another_folder_makes_new_ids() {
+        let step = open_step(PathPlatform::Other).set_path("/home/person/one");
+        let (busy, SubmitDecision::Start(first)) = step.submit_typed(source()) else {
+            panic!("expected start");
+        };
+        let (failed, _) = busy.apply_create_result(&first.command_id, Err(transport_error()));
+        let (changed_busy, SubmitDecision::Start(second)) =
+            failed.set_path("/home/person/two").submit_typed(source())
+        else {
+            panic!("expected start");
+        };
+        assert_ne!(first.command_id, second.command_id);
+        assert_ne!(first.project_id, second.project_id);
+        let (runtime_failed, _) = changed_busy.apply_create_result(
+            &second.command_id,
+            Err(ClientError::runtime("the client is gone")),
+        );
+        let (_again, SubmitDecision::Start(third)) = runtime_failed.submit_typed(source()) else {
+            panic!("expected retry start");
+        };
+        assert_eq!(second.command_id, third.command_id);
+        assert_eq!(second.project_id, third.project_id);
+    }
+
+    #[test]
     fn b43_b46_unknown_tag_shows_server_message_without_project_lead() {
-        let notice = refusal_notice("brand-new-tag", None, None, "the server gave a reason");
+        let unknown = server_refusal(ErrorTag::NotFound, None, None, "the server gave a reason");
+        let notice = create_error_notice(&unknown);
         assert_eq!(
             notice.text,
             "No project was added: the server gave a reason"
         );
-        let known = refusal_notice("invalid-request", None, None, "server text");
+        let known = server_refusal(ErrorTag::InvalidRequest, None, None, "server text");
+        let known = create_error_notice(&known);
         assert!(known.text.contains("the folder path or title is not valid"));
+        let folder = server_refusal(
+            ErrorTag::Conflict,
+            Some(ErrorReason::Other(
+                "project-folder-not-directory".to_string(),
+            )),
+            None,
+            "",
+        );
+        assert!(
+            create_error_notice(&folder)
+                .text
+                .contains("the path is not a folder")
+        );
+        let scope = server_refusal(ErrorTag::ScopeDenied, None, Some(Scope::StateOperate), "");
+        assert!(create_error_notice(&scope).text.contains(SCOPE_NOTE));
+        let transport = create_error_notice(&transport_error());
+        assert!(transport.text.contains("the connection was lost"));
+    }
+
+    #[test]
+    fn b2_a4_submit_titles_resolve_home_and_drive_root() {
+        let (_, decision) = open_step(PathPlatform::Other)
+            .set_path("~")
+            .submit_typed(source());
+        let SubmitDecision::Start(request) = decision else {
+            panic!("expected home start");
+        };
+        assert_eq!(request.title, "person");
+        let (_, decision) = open_step(PathPlatform::Windows)
+            .set_path("C:\\")
+            .submit_typed(source());
+        let SubmitDecision::Start(request) = decision else {
+            panic!("expected drive start");
+        };
+        assert_eq!(request.title, "C:\\");
     }
 
     #[test]

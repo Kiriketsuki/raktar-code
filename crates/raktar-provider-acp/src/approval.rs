@@ -24,6 +24,9 @@ const INPUT_PATH_FIELDS: [&str; 8] = [
     "newPath",
     "oldPath",
 ];
+const COMMAND_FIELD: &str = "command";
+const EXECUTABLE_FIELD: &str = "executable";
+const ARGS_FIELD: &str = "args";
 
 /// Kind of operation that needs approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,8 +133,8 @@ impl ChangedPathCollector {
         self.push_path(path, PathRole::Changed);
     }
 
-    pub(crate) fn record_input_value(&mut self, value: &serde_json::Value) -> bool {
-        self.record_input_paths(value)
+    pub(crate) fn record_input_value(&mut self, value: &serde_json::Value) {
+        self.record_input_paths(value);
     }
 
     pub(crate) fn mark_unreadable(&mut self) {
@@ -174,8 +177,7 @@ impl ChangedPathCollector {
         }
     }
 
-    fn record_input_paths(&mut self, value: &serde_json::Value) -> bool {
-        let mut damaged = false;
+    fn record_input_paths(&mut self, value: &serde_json::Value) {
         match value {
             serde_json::Value::Object(map) => {
                 for (key, child) in map {
@@ -185,54 +187,49 @@ impl ChangedPathCollector {
                         } else {
                             PathRole::Against
                         };
-                        damaged |= self.record_field_value(child, role);
+                        self.record_field_value(child, role);
                     } else {
-                        damaged |= self.record_deeper_input_paths(child);
+                        self.record_deeper_input_paths(child);
                     }
                 }
             }
             serde_json::Value::Array(items) => {
                 for item in items {
-                    damaged |= self.record_deeper_input_paths(item);
+                    self.record_deeper_input_paths(item);
                 }
             }
             _ => {}
         }
-        damaged
     }
 
-    fn record_deeper_input_paths(&mut self, value: &serde_json::Value) -> bool {
-        let mut damaged = false;
+    fn record_deeper_input_paths(&mut self, value: &serde_json::Value) {
         match value {
             serde_json::Value::Object(map) => {
                 for (key, child) in map {
                     if is_path_field(key) {
-                        damaged |= self.record_field_value(child, PathRole::Against);
+                        self.record_field_value(child, PathRole::Against);
                     } else {
-                        damaged |= self.record_deeper_input_paths(child);
+                        self.record_deeper_input_paths(child);
                     }
                 }
             }
             serde_json::Value::Array(items) => {
                 for item in items {
-                    damaged |= self.record_deeper_input_paths(item);
+                    self.record_deeper_input_paths(item);
                 }
             }
             _ => {}
         }
-        damaged
     }
 
-    fn record_field_value(&mut self, value: &serde_json::Value, role: PathRole) -> bool {
+    fn record_field_value(&mut self, value: &serde_json::Value, role: PathRole) {
         match value {
             serde_json::Value::String(path) => {
                 self.push_path(path, role);
-                false
             }
-            serde_json::Value::Null => false,
+            serde_json::Value::Null => {}
             _ => {
                 self.unreadable = true;
-                false
             }
         }
     }
@@ -302,7 +299,7 @@ impl ChangedPathCollector {
             }
         }
         if let Some(input) = fields.raw_input.as_ref() {
-            let _ = self.record_input_value(input);
+            self.record_input_value(input);
         }
     }
 }
@@ -323,7 +320,8 @@ pub(crate) struct ToolCallData {
     kind: Option<ToolKind>,
     kind_clear: bool,
     kind_other_on_damage: bool,
-    raw_input: Option<serde_json::Value>,
+    has_input: bool,
+    command_text: Option<String>,
 }
 
 impl ToolCallData {
@@ -355,11 +353,12 @@ impl ToolCallData {
         self.kind_other_on_damage = true;
     }
 
-    pub(crate) fn record_input(&mut self, input: &serde_json::Value) -> bool {
+    pub(crate) fn record_input(&mut self, input: &serde_json::Value) {
         if input_has_field(input) {
-            self.raw_input = Some(input.clone());
+            self.has_input = true;
+            self.command_text = command_text_from_input(input);
         }
-        self.paths.record_input_value(input)
+        self.paths.record_input_value(input);
     }
 
     pub(crate) fn record_changed_path(&mut self, path: &str) {
@@ -386,8 +385,9 @@ impl ToolCallData {
             self.title = None;
             self.title_clear = true;
         }
-        if let Some(input) = &overlay.raw_input {
-            self.raw_input = Some(input.clone());
+        if overlay.has_input {
+            self.has_input = true;
+            self.command_text = overlay.command_text.clone();
         }
     }
 
@@ -507,11 +507,22 @@ impl ToolPathTracker {
             call.paths.mark_unreadable();
         }
         let tool_kind = call.kind.unwrap_or(ToolKind::Other);
-        let prompt = prompt_for_call(call.title.as_deref(), call.raw_input.as_ref(), call_id);
+        let kind = kind_for_tool(tool_kind);
+        let command_text = call
+            .command_text
+            .clone()
+            .or_else(|| title_command_text(tool_kind, call.title.as_deref()));
         let paths = call.paths.into_paths();
+        let prompt = approval_prompt(
+            kind,
+            command_text.as_deref(),
+            call.title.as_deref(),
+            &paths.readable_paths,
+            call_id,
+        );
         ApprovalRequest {
             request_id,
-            kind: kind_for_tool(tool_kind),
+            kind,
             tool_kind: policy_tool_kind(tool_kind),
             prompt,
             changed_paths: paths.changed_paths,
@@ -522,20 +533,104 @@ impl ToolPathTracker {
     }
 }
 
-fn prompt_for_call(
+fn command_text_from_input(input: &serde_json::Value) -> Option<String> {
+    let fields = input.as_object()?;
+    if let Some(command) = fields.get(COMMAND_FIELD).and_then(text_or_text_list) {
+        return Some(command);
+    }
+    let executable = fields
+        .get(EXECUTABLE_FIELD)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())?;
+    let mut command = executable.to_owned();
+    if let Some(args) = fields.get(ARGS_FIELD).and_then(text_or_text_list) {
+        command.push(' ');
+        command.push_str(&args);
+    }
+    Some(command)
+}
+
+fn text_or_text_list(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => text_entry(text),
+        serde_json::Value::Array(items) => {
+            let parts: Vec<&str> = items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|text| !is_blank(text))
+                .collect();
+            if parts.is_empty() {
+                None
+            } else {
+                Some(parts.join(" "))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn text_entry(text: &str) -> Option<String> {
+    if is_blank(text) {
+        None
+    } else {
+        Some(text.to_owned())
+    }
+}
+
+fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
+fn title_command_text(tool_kind: ToolKind, title: Option<&str>) -> Option<String> {
+    if tool_kind != ToolKind::Execute {
+        return None;
+    }
+    let title = title?;
+    let start = title.find('`')?;
+    let after_start = &title[start + 1..];
+    let end = after_start.find('`')?;
+    let part = &after_start[..end];
+    if is_blank(part) {
+        None
+    } else {
+        Some(part.to_owned())
+    }
+}
+
+fn approval_prompt(
+    kind: ApprovalKind,
+    command_text: Option<&str>,
     title: Option<&str>,
-    raw_input: Option<&serde_json::Value>,
+    readable_paths: &[String],
     call_id: &str,
 ) -> String {
-    if let Some(title) = title
-        && !title.is_empty()
-    {
-        return title.to_owned();
+    match kind {
+        ApprovalKind::FileChange => file_change_prompt(readable_paths, command_text, call_id),
+        ApprovalKind::Command => command_text
+            .or(title)
+            .map(str::to_owned)
+            .unwrap_or_else(|| call_id.to_owned()),
+        ApprovalKind::FileRead => title
+            .map(str::to_owned)
+            .unwrap_or_else(|| call_id.to_owned()),
     }
-    if let Some(input) = raw_input {
-        return input.to_string();
+}
+
+fn file_change_prompt(
+    readable_paths: &[String],
+    command_text: Option<&str>,
+    call_id: &str,
+) -> String {
+    let mut lines: Vec<String> = readable_paths.to_vec();
+    if let Some(command) = command_text {
+        lines.push(command.to_owned());
     }
-    call_id.to_owned()
+    if lines.is_empty() {
+        call_id.to_owned()
+    } else {
+        lines.join("\n")
+    }
 }
 
 pub(crate) fn response_for(

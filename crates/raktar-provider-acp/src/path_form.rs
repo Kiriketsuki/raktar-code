@@ -107,4 +107,10 @@ mod tests {
         }
         assert!(!path_form_unknown("./x"));
     }
+
+    #[test]
+    // Spec 05 B191: a root without a drive letter is not an unknown form.
+    fn b191_root_without_a_drive_is_not_unknown() {
+        assert!(!path_form_unknown("/tmp/inside.txt"));
+    }
 }

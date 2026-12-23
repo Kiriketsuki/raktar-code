@@ -151,12 +151,22 @@ fn parse_title(
         }
         Some(Value::Null) => false,
         Some(Value::String(text)) => {
-            call.record_title(text);
+            if is_blank(text) {
+                if mode == ParseMode::Request {
+                    call.clear_title();
+                }
+            } else {
+                call.record_title(text);
+            }
             false
         }
         Some(_) => true,
         None => false,
     }
+}
+
+fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
 }
 
 fn parse_kind(

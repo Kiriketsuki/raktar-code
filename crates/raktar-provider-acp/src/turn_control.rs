@@ -108,6 +108,11 @@ impl AcpConnection {
         self.shared.answer_request_automatic(request_id, answer)
     }
 
+    /// Answer one pending approval request with cancelled (spec 05 B197).
+    pub fn cancel_approval(&mut self, request_id: &str) -> Result<(), AcpError> {
+        self.shared.cancel_request(request_id)
+    }
+
     /// Ask the agent to cancel the current turn and wait for confirmation.
     pub async fn stop_turn(&mut self) -> Result<(), AcpError> {
         let active = self.turn.as_ref().is_some_and(|turn| !turn.prompt_received);

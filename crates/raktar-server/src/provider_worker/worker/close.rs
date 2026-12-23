@@ -1,7 +1,8 @@
+use raktar_core::ApprovalRequestEndReason;
 use raktar_provider_acp::AcpConnection;
 
 use super::super::config::CONNECTION_CLOSE_TIMEOUT;
-use super::super::data::{ApprovalStatus, ConversationStatus, ProviderEvent, WorkerStatus};
+use super::super::data::{ConversationStatus, ProviderEvent, WorkerStatus};
 use super::state::{timestamp, upsert_worker};
 use super::{
     AgentRuntime, EVENT_CLOSE_FAILED, EVENT_CLOSE_SESSION_FAILED, EVENT_CLOSE_TASK_FAILED,
@@ -10,7 +11,8 @@ use super::{
 
 impl WorkerActor {
     pub(super) async fn close_worker(&mut self) {
-        self.cancel_pending(ApprovalStatus::Cancelled);
+        self.cancel_pending(ApprovalRequestEndReason::OrderlyClose)
+            .await;
         if let Some(turn) = self.active_turn.take() {
             self.finish_cancelled_turn(&turn).await;
         }

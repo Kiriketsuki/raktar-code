@@ -2,17 +2,21 @@
 
 mod common;
 
-use common::{block_on, start_real_client, wait_provider_status};
+use std::time::{Duration, Instant};
+
+use common::{block_on, fake_agent_path, start_real_client, wait_provider_status};
 use raktar_client::{
-    CheckRequestInput, ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply,
+    AnswerApprovalRequestInput, AnswerApprovalRequestReply, ApprovalDecision, CheckRequestInput,
+    ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply,
     LocalAgentSettingsUpdate, LocalAgentVariable, MessageDelivery, PermissionMode, ProviderStatus,
-    SendMessageInput, StopThreadInput, WorkStyle,
+    SendMessageInput, StopThreadInput, Subscription, ThreadStreamEvent, WorkStyle,
 };
 use raktar_wire::{ErrorReason, ErrorTag};
 
 const LOCAL_PROVIDER_ID: &str = "local-acp";
 const MODEL: &str = "default";
 const THREAD_INPUT_LIMIT_MESSAGE: &str = "thread input is outside its limit";
+const APPROVAL_WAIT: Duration = Duration::from_secs(15);
 
 fn workspace_folder(server: &common::RunningServer, name: &str) -> String {
     let folder = server.home().join(name);
@@ -400,4 +404,130 @@ fn local_agent_settings_request_debug_hides_every_value() {
     assert!(!text.contains(secret));
     assert!(!text.contains(plain_value));
     assert!(text.contains("[redacted]"));
+}
+
+fn wait_pending_request(subscription: &mut Subscription<ThreadStreamEvent>) -> String {
+    let deadline = Instant::now() + APPROVAL_WAIT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for approval request"
+        );
+        let event = block_on(async {
+            tokio::time::timeout(remaining, subscription.next())
+                .await
+                .expect("approval request wait")
+                .expect("thread event")
+        });
+        match event {
+            ThreadStreamEvent::Snapshot(snapshot) => {
+                if let Some(request_id) = snapshot.projection["pending_requests"]
+                    .as_array()
+                    .and_then(|requests| requests.first())
+                    .and_then(|request| request["request_id"].as_str())
+                {
+                    return request_id.to_string();
+                }
+            }
+            ThreadStreamEvent::Update(update) => {
+                if let Some(event) = &update.event
+                    && event["type"] == "approval_request.pending"
+                {
+                    return event["payload"]["request_id"]
+                        .as_str()
+                        .expect("pending request id")
+                        .to_string();
+                }
+            }
+            ThreadStreamEvent::Error(payload) => {
+                panic!("thread stream error: {}", payload.message);
+            }
+            ThreadStreamEvent::Closed => panic!("thread stream closed"),
+            ThreadStreamEvent::Failed(error) => panic!("thread stream failed: {error}"),
+            ThreadStreamEvent::Marker => {}
+        }
+    }
+}
+
+#[test]
+fn answer_approval_request_call_answers_and_maps_refusals() {
+    let (server, client) = start_real_client("typed-approval");
+    let root = workspace_folder(&server, "workspace");
+    let binary = fake_agent_path().to_string_lossy().into_owned();
+    let saved = block_on(client.update_local_agent_settings(
+        "cmd-agent",
+        LocalAgentSettingsUpdate {
+            enabled: true,
+            display_name: Some("Local Agent".to_string()),
+            executable: binary,
+            arguments: vec![
+                "--turn-script".to_string(),
+                "full".to_string(),
+                "--models".to_string(),
+                "default=Default".to_string(),
+            ],
+            environment_variables: Vec::new(),
+        },
+    ))
+    .expect("save local agent");
+    assert!(saved.cursor > 0);
+    wait_provider_status(&client, ProviderStatus::Ready);
+    create_project(&client, &root);
+    let created = block_on(client.create_thread(
+        "cmd-thread",
+        CreateThreadInput {
+            thread_id: Some("thread-1".to_string()),
+            project_id: "project-1".to_string(),
+            title: "Approval".to_string(),
+            provider_id: LOCAL_PROVIDER_ID.to_string(),
+            model: MODEL.to_string(),
+            permission_mode: PermissionMode::AskFirst,
+            work_style: WorkStyle::NormalWork,
+            first_message: None,
+        },
+    ))
+    .expect("create thread");
+    assert_eq!(created.thread_id, "thread-1");
+    let mut subscription = client
+        .subscribe_thread("thread-1", None, false)
+        .expect("subscribe thread");
+    let sent = block_on(client.send_message(
+        "cmd-send",
+        SendMessageInput {
+            thread_id: "thread-1".to_string(),
+            message_id: "message-1".to_string(),
+            text: "Run the scripted tool".to_string(),
+            delivery: MessageDelivery::Automatic,
+        },
+    ))
+    .expect("send message");
+    assert!(sent.cursor > 0);
+    let request_id = wait_pending_request(&mut subscription);
+    let answered: AnswerApprovalRequestReply = block_on(client.answer_approval_request(
+        "cmd-answer",
+        AnswerApprovalRequestInput {
+            thread_id: "thread-1".to_string(),
+            request_id: request_id.clone(),
+            decision: ApprovalDecision::Approve,
+        },
+    ))
+    .expect("answer approval request");
+    assert!(answered.cursor > 0);
+    let error = block_on(client.answer_approval_request(
+        "cmd-answer-again",
+        AnswerApprovalRequestInput {
+            thread_id: "thread-1".to_string(),
+            request_id,
+            decision: ApprovalDecision::Decline,
+        },
+    ))
+    .expect_err("ended approval request must be refused");
+    let refusal = error.refusal().expect("server refusal");
+    assert_eq!(refusal.tag, ErrorTag::Conflict);
+    assert_eq!(
+        refusal.reason,
+        Some(ErrorReason::Other("request-ended".to_string()))
+    );
+    client.shutdown().expect("shutdown");
 }

@@ -4,13 +4,14 @@ use crate::run_types::{
     RELEASE_WORKER_ACTION_KIND, START_TURN_ACTION_KIND, THREAD_STATUS_QUEUED,
 };
 use raktar_messages::{
-    ActionRequest, ActionStatus, ActionTimes, ActivityItemRecord, AttemptRecord, QueuedMessage,
-    RunRecord, ThreadRecord, Value,
+    ActionRequest, ActionStatus, ActionTimes, ActivityItemRecord, ApprovalDecision, AttemptRecord,
+    QueuedMessage, RunRecord, ThreadRecord, ToValue, Value,
 };
 
 const TURN_START_ACTION_PREFIX: &str = "turn-start:";
 const TURN_STOP_ACTION_PREFIX: &str = "turn-stop:";
 const RELEASE_WORKER_ACTION_PREFIX: &str = "worker-release:";
+const ANSWER_REQUEST_ACTION_PREFIX: &str = "request-answer:";
 
 pub(crate) fn turn_start_action_id(attempt_id: &str, run_ordinal: u64) -> String {
     // A run can return to the queue and start again. The start place keeps
@@ -61,6 +62,28 @@ pub(crate) fn stop_turn_action(
         thread_id,
         crate::STOP_ACTION_KIND,
         stop_turn_action_id(command_id, attempt_id),
+        body,
+    )
+}
+
+pub(crate) fn answer_request_action(
+    command_id: &str,
+    occurred_at: &str,
+    thread_id: &str,
+    request_id: &str,
+    decision: ApprovalDecision,
+) -> ActionRequest {
+    let body = Value::Record(vec![
+        text_field("request_id", request_id),
+        ("decision".to_string(), decision.to_value()),
+    ]);
+    let action_id = format!("{ANSWER_REQUEST_ACTION_PREFIX}{request_id}:{command_id}");
+    action_request(
+        command_id,
+        occurred_at,
+        thread_id,
+        crate::ANSWER_REQUEST_ACTION_KIND,
+        action_id,
         body,
     )
 }

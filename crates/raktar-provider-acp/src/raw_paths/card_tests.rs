@@ -1,5 +1,7 @@
 use super::*;
-use crate::approval::{ApprovalKind, ApprovalToolKind, ChangedPaths, ToolPathTracker};
+use crate::approval::{
+    ApprovalKind, ApprovalToolKind, ChangedPaths, NO_CARD_TEXT, ToolPathTracker,
+};
 use serde_json::json;
 
 fn permission_call(tool_call: serde_json::Value) -> serde_json::Value {
@@ -168,9 +170,114 @@ fn a76_no_command_and_no_title_is_not_input_json() {
         })),
     );
     let request = tracker.approval_request("r".to_owned(), "c");
-    assert_eq!(request.prompt, "c");
+    assert_eq!(request.prompt, NO_CARD_TEXT);
     assert!(!request.prompt.contains("hidden"));
     assert!(!request.prompt.contains("path"));
+}
+
+#[test]
+// Spec 05 B193 and A76: a blank title in an update keeps an earlier title.
+fn b193_blank_title_in_update_keeps_earlier_title() {
+    let mut tracker = ToolPathTracker::default();
+    record_update(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c",
+                "title": "Run the tests",
+                "kind": "execute",
+            },
+        }),
+    );
+    record_update(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "c",
+                "title": "   ",
+            },
+        }),
+    );
+    record_permission(&mut tracker, &permission_call(json!({"toolCallId": "c"})));
+    let request = tracker.approval_request("r".to_owned(), "c");
+    assert_eq!(request.prompt, "Run the tests");
+}
+
+#[test]
+// Spec 05 B193 and A76: a blank title in a request clears an earlier title.
+fn b193_blank_title_in_request_has_no_earlier_title() {
+    let mut tracker = ToolPathTracker::default();
+    record_update(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c",
+                "title": "Run the tests",
+                "kind": "execute",
+            },
+        }),
+    );
+    record_permission(
+        &mut tracker,
+        &permission_call(json!({
+            "toolCallId": "c",
+            "title": "   ",
+        })),
+    );
+    let request = tracker.approval_request("r".to_owned(), "c");
+    assert_eq!(request.prompt, NO_CARD_TEXT);
+    assert!(!request.prompt.contains("Run the tests"));
+}
+
+#[test]
+// Spec 05 B193 and A76: a blank title in a request with no earlier title shows the fixed text.
+fn b193_blank_title_in_request_with_no_earlier_title() {
+    let mut tracker = ToolPathTracker::default();
+    record_permission(
+        &mut tracker,
+        &permission_call(json!({
+            "toolCallId": "c",
+            "title": "   ",
+            "kind": "execute",
+        })),
+    );
+    let request = tracker.approval_request("r".to_owned(), "c");
+    assert_eq!(request.prompt, NO_CARD_TEXT);
+    assert!(!request.prompt.trim().is_empty());
+}
+
+#[test]
+// Spec 05 B193: a rawInput with no field counts as left out for each form.
+fn b193_raw_input_without_field_keeps_earlier_command_text() {
+    for input in [
+        json!("bare text"),
+        json!(42),
+        json!(["first", "second"]),
+        json!([1, 2, 3]),
+    ] {
+        let mut tracker = ToolPathTracker::default();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": "Run",
+                    "kind": "execute",
+                    "rawInput": {"command": "first"},
+                },
+            }),
+        );
+        update_input(&mut tracker, input);
+        assert_eq!(id_only_prompt(&mut tracker), "first");
+    }
 }
 
 #[test]

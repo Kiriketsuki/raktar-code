@@ -131,7 +131,7 @@ impl DialogView {
             None => 0,
         };
         if let Some(handle) = order.get(next) {
-            window.focus(*handle, cx);
+            window.focus(handle, cx);
         }
     }
     fn on_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {

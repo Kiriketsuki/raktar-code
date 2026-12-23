@@ -308,9 +308,7 @@ fn copy_footer_control(
     active: bool,
     copy_focus: Option<&FocusHandle>,
 ) -> Option<AnyElement> {
-    if message.copy_source.is_none() {
-        return None;
-    }
+    message.copy_source.as_ref()?;
     let handle = copy_focus?;
     let id = message.item_id.as_str();
     if active {

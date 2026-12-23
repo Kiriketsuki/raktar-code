@@ -23,6 +23,7 @@ use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
 use crate::local_state::LocalState;
+use crate::notice_layer::NoticeLayer;
 use crate::notice_view::StandingNoticeView;
 use crate::open_parts_state::OpenPartsState;
 use crate::preferences::DevicePreferences;
@@ -270,6 +271,7 @@ pub struct MainWindow {
     pub(crate) frame: SidebarFrame,
     pub(crate) open_parts: Entity<OpenPartsState>,
     pub(crate) add_step: Entity<AddStepView>,
+    pub(crate) notice_layer: NoticeLayer,
     pub(crate) sidebar_toggle_focus: FocusHandle,
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
@@ -323,6 +325,7 @@ impl MainWindow {
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
             open_parts,
             add_step,
+            notice_layer: NoticeLayer::new(),
             sidebar_toggle_focus: cx.focus_handle(),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
@@ -346,6 +349,7 @@ impl MainWindow {
 
     pub fn install_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.frame = self.frame.clone().resized(viewport_width(window));
+        self.notice_layer.install(window, cx);
         let subscription = cx.observe_window_bounds(window, |view, window, cx| {
             view.on_bounds_changed(window, cx);
         });
@@ -531,7 +535,8 @@ impl Render for MainWindow {
             root = root.child(notice);
         }
         let content_row = self.render_frame_content(&theme, main_area, cx);
-        root.child(content_row).child(self.add_step.clone())
+        let root = root.child(content_row).child(self.add_step.clone());
+        self.notice_layer.with_layer(root, window, cx)
     }
 }
 

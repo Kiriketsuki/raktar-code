@@ -117,9 +117,8 @@ impl MainWindow {
         }
     }
 
-    fn show_notice(&mut self, _notice: Notice, _window: &mut Window, _cx: &mut Context<Self>) {
-        // The main window gains its timed notice list with the settings screen.
-        // Connect this call to that list in one line after the merge.
+    fn show_notice(&mut self, notice: Notice, _window: &mut Window, cx: &mut Context<Self>) {
+        self.push_notice(notice, cx);
     }
 }
 

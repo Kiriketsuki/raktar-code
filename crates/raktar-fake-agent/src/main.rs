@@ -1,23 +1,28 @@
 mod options;
+mod permissions;
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, AuthMethod, AuthMethodAgent, ConfigOptionUpdate, Content, ContentBlock,
-    ContentChunk, DeleteSessionRequest, DeleteSessionResponse, Implementation, InitializeRequest,
+    AgentCapabilities, AuthMethod, AuthMethodAgent, CancelNotification, CloseSessionRequest,
+    CloseSessionResponse, ConfigOptionUpdate, Content, ContentBlock, ContentChunk,
+    DeleteSessionRequest, DeleteSessionResponse, Implementation, InitializeRequest,
     InitializeResponse, LoadSessionRequest, LoadSessionResponse, MessageId, NewSessionRequest,
-    NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
-    PlanEntryStatus, PlanMarkdown, PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest,
-    PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionCapabilities,
-    SessionDeleteCapabilities, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse, StopReason,
-    TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind,
+    NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown,
+    PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
+    ResumeSessionResponse, SessionCapabilities, SessionCloseCapabilities,
+    SessionDeleteCapabilities, SessionNotification, SessionResumeCapabilities, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
+    SetSessionModeResponse, StopReason, TextContent, ToolCall, ToolCallContent, ToolCallId,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, ConnectTo, Error, ErrorCode, Result, Stdio};
 
 use options::{ScriptOptions, TurnScript};
+use permissions::{permission_request_for, request_permission_after};
 
 const SESSION_ID: &str = "scripted-session";
 const TOOL_CALL_ID: &str = "scripted-tool";
@@ -37,6 +42,15 @@ const PERMISSION_MESSAGE_ID: &str = "permission-choice";
 const FINAL_MESSAGE_ID: &str = "final";
 const EXIT_DELAY: Duration = Duration::from_millis(50);
 const PROMPT_ERROR_MESSAGE: &str = "The scripted prompt failed.";
+const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
+const ENV_MISMATCH_MESSAGE: &str = "scripted environment mismatch";
+const WAIT_CANCEL_CHUNK: &str = "Working.";
+const EXIT_PERMISSION_CHUNK: &str = "Working before exit.";
+const ANSWER_THEN_EXIT_CHUNK: &str = "Done before exit.";
+
+static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
+static PROMPT_COUNT: AtomicUsize = AtomicUsize::new(0);
+static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -70,7 +84,16 @@ macro_rules! on_request {
 }
 
 fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
-    let agent = Agent.v1().name("raktar-fake-agent");
+    let agent = Agent
+        .v1()
+        .name("raktar-fake-agent")
+        .on_receive_notification(
+            async move |_notification: CancelNotification, _cx| {
+                CANCEL_RECEIVED.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        );
     let agent = on_request!(agent, InitializeRequest, handle_initialize, options.clone());
     let agent = on_request!(
         agent,
@@ -82,6 +105,18 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
         agent,
         LoadSessionRequest,
         handle_load_session,
+        options.clone()
+    );
+    let agent = on_request!(
+        agent,
+        ResumeSessionRequest,
+        handle_resume_session,
+        options.clone()
+    );
+    let agent = on_request!(
+        agent,
+        CloseSessionRequest,
+        handle_close_session,
         options.clone()
     );
     let agent = on_request!(
@@ -111,6 +146,13 @@ async fn handle_set_config(
     _cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
+    log_request(options, "session/set_config_option");
+    if options.fail_set_config {
+        return responder.respond_with_error(Error::invalid_params().data("model refused"));
+    }
+    if options.hang_first_set_config && SET_CONFIG_COUNT.fetch_add(1, Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    }
     responder.respond(SetSessionConfigOptionResponse::new(
         options.model_config_options().unwrap_or_default(),
     ))
@@ -120,8 +162,9 @@ async fn handle_set_mode(
     _request: SetSessionModeRequest,
     responder: Responder<SetSessionModeResponse>,
     _cx: ConnectionTo<Client>,
-    _options: &ScriptOptions,
+    options: &ScriptOptions,
 ) -> Result<()> {
+    log_request(options, "session/set_mode");
     responder.respond(SetSessionModeResponse::new())
 }
 
@@ -131,8 +174,15 @@ async fn handle_initialize(
     _cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
+    log_request(options, "initialize");
     if let Some(delay) = options.slow_handshake {
         tokio::time::sleep(delay).await;
+    }
+    for (name, expected) in &options.require_env {
+        if std::env::var(name).ok().as_deref() != Some(expected.as_str()) {
+            return responder
+                .respond_with_error(Error::invalid_params().data(ENV_MISMATCH_MESSAGE));
+        }
     }
     if options.strict_ready_check && !ready_check_capabilities_ok(&initialize) {
         return responder.respond_with_error(
@@ -142,6 +192,12 @@ async fn handle_initialize(
     let mut session = SessionCapabilities::new();
     if options.delete_session {
         session = session.delete(SessionDeleteCapabilities::new());
+    }
+    if options.resume_session {
+        session = session.resume(SessionResumeCapabilities::new());
+    }
+    if options.close_session {
+        session = session.close(SessionCloseCapabilities::new());
     }
     let capabilities = AgentCapabilities::new()
         .load_session(options.load_session)
@@ -170,6 +226,7 @@ async fn handle_new_session(
     cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
+    log_request(options, "session/new");
     if options.sign_in_method.is_some() {
         return responder.respond_with_error(Error::auth_required());
     }
@@ -235,13 +292,51 @@ async fn handle_load_session(
     _cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
+    log_request(options, "session/load");
     if !options.load_session {
         return responder.respond_with_error(Error::method_not_found());
+    }
+    if options.fail_load {
+        return responder
+            .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, LOAD_ERROR_MESSAGE));
     }
     if options.sign_in_method.is_some() {
         return responder.respond_with_error(Error::auth_required());
     }
     responder.respond(LoadSessionResponse::new().config_options(options.model_config_options()))
+}
+
+async fn handle_resume_session(
+    _request: ResumeSessionRequest,
+    responder: Responder<ResumeSessionResponse>,
+    _cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    log_request(options, "session/resume");
+    if !options.resume_session {
+        return responder.respond_with_error(Error::method_not_found());
+    }
+    if options.fail_load {
+        return responder
+            .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, LOAD_ERROR_MESSAGE));
+    }
+    if options.sign_in_method.is_some() {
+        return responder.respond_with_error(Error::auth_required());
+    }
+    responder.respond(ResumeSessionResponse::new().config_options(options.model_config_options()))
+}
+
+async fn handle_close_session(
+    _request: CloseSessionRequest,
+    responder: Responder<CloseSessionResponse>,
+    _cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    log_request(options, "session/close");
+    if !options.close_session {
+        return responder.respond_with_error(Error::method_not_found());
+    }
+    responder.respond(CloseSessionResponse::new())
 }
 
 async fn handle_delete_session(
@@ -250,6 +345,7 @@ async fn handle_delete_session(
     _cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
+    log_request(options, "session/delete");
     if !options.delete_session {
         return responder.respond_with_error(Error::method_not_found());
     }
@@ -267,9 +363,21 @@ async fn handle_prompt(
     cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
+    log_request(options, "session/prompt");
+    let count = next_prompt_count(options);
+    CANCEL_RECEIVED.store(false, Ordering::SeqCst);
+    if let Some(delay) = options.prompt_delay {
+        tokio::time::sleep(delay).await;
+    }
+    if options.exit_on_prompt == Some(count) {
+        if options.turn_script == TurnScript::ExitPermission {
+            return handle_exit_permission_prompt(responder, cx, options);
+        }
+        return handle_exit_prompt(responder, cx);
+    }
     match options.turn_script {
-        TurnScript::Legacy => handle_legacy_prompt(responder, cx),
-        TurnScript::Full => handle_full_prompt(responder, cx),
+        TurnScript::Legacy => handle_legacy_prompt(responder, cx, options),
+        TurnScript::Full => handle_full_prompt(responder, cx, options),
         TurnScript::EndTurn => handle_simple_prompt(
             responder,
             cx,
@@ -289,6 +397,14 @@ async fn handle_prompt(
         TurnScript::Plan => handle_plan_prompt(responder, cx),
         TurnScript::ToolFailure => handle_tool_failure_prompt(responder, cx),
         TurnScript::ExitDuringTurn => handle_exit_prompt(responder, cx),
+        TurnScript::ExitPermission => handle_simple_prompt(
+            responder,
+            cx,
+            &[message_chunk("Done.")],
+            StopReason::EndTurn,
+        ),
+        TurnScript::AnswerThenExit => handle_answer_then_exit(responder, cx, options),
+        TurnScript::WaitCancel => handle_wait_cancel(responder, cx, options),
         TurnScript::MaxTokens => handle_stop_prompt(responder, cx, StopReason::MaxTokens),
         TurnScript::MaxTurnRequests => {
             handle_stop_prompt(responder, cx, StopReason::MaxTurnRequests)
@@ -300,9 +416,27 @@ async fn handle_prompt(
     }
 }
 
+fn next_prompt_count(options: &ScriptOptions) -> usize {
+    let Some(path) = &options.prompt_counter else {
+        return PROMPT_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        use std::io::Write as _;
+        let _ = writeln!(file, "prompt");
+    }
+    std::fs::read_to_string(path)
+        .map(|text| text.lines().count().max(1))
+        .unwrap_or(1)
+}
+
 fn handle_legacy_prompt(
     responder: Responder<PromptResponse>,
     cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
 ) -> Result<()> {
     send_updates(
         &cx,
@@ -312,18 +446,29 @@ fn handle_legacy_prompt(
             tool_status_update(TOOL_CALL_ID, ToolCallStatus::InProgress),
         ],
     )?;
-    request_permission_after(cx, legacy_permission_request(), move |task_cx, choice| {
-        send_updates(
-            &task_cx,
-            &[message_chunk(&format!("{FINAL_PREFIX}{choice}"))],
-        )?;
-        responder.respond(PromptResponse::new(StopReason::EndTurn))
-    })
+    request_permission_after(
+        cx,
+        permission_request_for(options, ToolKind::Read, TOOL_TITLE),
+        responder,
+        move |task_cx, responder, choice, cancelled| {
+            send_updates(
+                &task_cx,
+                &[message_chunk(&format!("{FINAL_PREFIX}{choice}"))],
+            )?;
+            let reason = if cancelled {
+                StopReason::Cancelled
+            } else {
+                StopReason::EndTurn
+            };
+            responder.respond(PromptResponse::new(reason))
+        },
+    )
 }
 
 fn handle_full_prompt(
     responder: Responder<PromptResponse>,
     cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
 ) -> Result<()> {
     let updates = [
         message_chunk(FULL_FIRST_CHUNK),
@@ -337,82 +482,36 @@ fn handle_full_prompt(
         tool_status_update(TOOL_CALL_ID, ToolCallStatus::InProgress),
     ];
     send_updates(&cx, &updates)?;
-    request_permission_after(cx, full_permission_request(), move |task_cx, choice| {
-        send_updates(
-            &task_cx,
-            &[
-                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                    ToolCallId::new(TOOL_CALL_ID),
-                    ToolCallUpdateFields::new()
-                        .status(ToolCallStatus::Completed)
-                        .content(vec![ToolCallContent::Content(Content::new(
-                            ContentBlock::Text(TextContent::new(FULL_TOOL_OUTPUT)),
-                        ))]),
-                )),
-                message_chunk_with_id(&format!("{FINAL_PREFIX}{choice}"), PERMISSION_MESSAGE_ID),
-                message_chunk_with_id(FULL_FINAL_CHUNK, FINAL_MESSAGE_ID),
-            ],
-        )?;
-        responder.respond(PromptResponse::new(StopReason::EndTurn))
-    })
-}
-
-fn request_permission_after(
-    cx: ConnectionTo<Client>,
-    permission_request: RequestPermissionRequest,
-    after: impl FnOnce(ConnectionTo<Client>, String) -> Result<()> + Send + 'static,
-) -> Result<()> {
-    let task_cx = cx.clone();
-    cx.spawn(async move {
-        let permission = task_cx
-            .clone()
-            .send_request(permission_request)
-            .block_task()
-            .await?;
-        let choice = permission_choice(&permission.outcome);
-        after(task_cx, choice)
-    })
-}
-
-fn permission_choice(outcome: &RequestPermissionOutcome) -> String {
-    match outcome {
-        RequestPermissionOutcome::Selected(selected) => selected.option_id.to_string(),
-        RequestPermissionOutcome::Cancelled => "cancelled".to_owned(),
-        _ => "unknown".to_owned(),
-    }
-}
-
-fn legacy_permission_request() -> RequestPermissionRequest {
-    permission_request(ToolKind::Read, TOOL_TITLE)
-}
-
-fn full_permission_request() -> RequestPermissionRequest {
-    permission_request(ToolKind::Execute, FULL_TOOL_TITLE)
-}
-
-fn permission_request(kind: ToolKind, title: &str) -> RequestPermissionRequest {
-    let tool_call = ToolCallUpdate::new(
-        ToolCallId::new(TOOL_CALL_ID),
-        ToolCallUpdateFields::new()
-            .title(title)
-            .kind(kind)
-            .status(ToolCallStatus::Pending),
-    );
-    RequestPermissionRequest::new(
-        SESSION_ID,
-        tool_call,
-        vec![
-            PermissionOption::new(
-                ALLOW_OPTION_ID,
-                "Allow once",
-                PermissionOptionKind::AllowOnce,
-            ),
-            PermissionOption::new(
-                REJECT_OPTION_ID,
-                "Reject once",
-                PermissionOptionKind::RejectOnce,
-            ),
-        ],
+    request_permission_after(
+        cx,
+        permission_request_for(options, ToolKind::Execute, FULL_TOOL_TITLE),
+        responder,
+        move |task_cx, responder, choice, cancelled| {
+            send_updates(
+                &task_cx,
+                &[
+                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                        ToolCallId::new(TOOL_CALL_ID),
+                        ToolCallUpdateFields::new()
+                            .status(ToolCallStatus::Completed)
+                            .content(vec![ToolCallContent::Content(Content::new(
+                                ContentBlock::Text(TextContent::new(FULL_TOOL_OUTPUT)),
+                            ))]),
+                    )),
+                    message_chunk_with_id(
+                        &format!("{FINAL_PREFIX}{choice}"),
+                        PERMISSION_MESSAGE_ID,
+                    ),
+                    message_chunk_with_id(FULL_FINAL_CHUNK, FINAL_MESSAGE_ID),
+                ],
+            )?;
+            let reason = if cancelled {
+                StopReason::Cancelled
+            } else {
+                StopReason::EndTurn
+            };
+            responder.respond(PromptResponse::new(reason))
+        },
     )
 }
 
@@ -499,6 +598,89 @@ fn handle_exit_prompt(
         tokio::time::sleep(EXIT_DELAY).await;
         std::process::exit(0);
     })
+}
+
+fn handle_exit_permission_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    send_updates(&cx, &[message_chunk(EXIT_PERMISSION_CHUNK)])?;
+    let exit_cx = cx.clone();
+    exit_cx.spawn(async move {
+        tokio::time::sleep(EXIT_DELAY).await;
+        std::process::exit(0);
+    })?;
+    let request = permission_request_for(options, ToolKind::Execute, FULL_TOOL_TITLE);
+    let task_cx = cx.clone();
+    cx.spawn(async move {
+        let _result = request_permission_result(request, task_cx).await;
+        let _pending = responder;
+        Ok(())
+    })
+}
+
+async fn request_permission_result(
+    request: RequestPermissionRequest,
+    cx: ConnectionTo<Client>,
+) -> Result<RequestPermissionOutcome> {
+    let response = cx.send_request(request).block_task().await?;
+    Ok(response.outcome)
+}
+
+fn handle_answer_then_exit(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    if options.exit_on_prompt.is_none() {
+        send_updates(&cx, &[message_chunk(ANSWER_THEN_EXIT_CHUNK)])?;
+        responder.respond(PromptResponse::new(StopReason::EndTurn))?;
+        return cx.spawn(async move {
+            tokio::time::sleep(EXIT_DELAY).await;
+            std::process::exit(0);
+        });
+    }
+    handle_simple_prompt(
+        responder,
+        cx,
+        &[message_chunk(ANSWER_THEN_EXIT_CHUNK)],
+        StopReason::EndTurn,
+    )
+}
+
+fn handle_wait_cancel(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    send_updates(&cx, &[message_chunk(WAIT_CANCEL_CHUNK)])?;
+    let ignore = options.ignore_cancel;
+    cx.spawn(async move {
+        if ignore {
+            let _pending = responder;
+            std::future::pending::<()>().await;
+            return Ok(());
+        }
+        while !CANCEL_RECEIVED.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        responder.respond(PromptResponse::new(StopReason::Cancelled))
+    })
+}
+
+fn log_request(options: &ScriptOptions, method: &str) {
+    let Some(path) = &options.request_log else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        use std::io::Write as _;
+        let _ = writeln!(file, "{method}");
+    }
 }
 
 fn send_updates(cx: &ConnectionTo<Client>, updates: &[SessionUpdate]) -> Result<()> {

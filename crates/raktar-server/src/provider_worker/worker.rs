@@ -1,0 +1,350 @@
+mod close;
+mod start;
+mod state;
+mod turn;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use raktar_messages::{
+    ConfiguredProviderRecord, FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply,
+    TurnStartRequest, TurnStopReply, TurnStopRequest,
+};
+use raktar_provider_acp::{AcpConnection, AcpError, CapabilityReport, TurnEvent};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use super::config::ProviderWorkerConfig;
+use super::data::{
+    ApprovalRequestRecord, ApprovalStatus, ConversationStatus, ProviderConversationRecord,
+    ProviderEvent, ProviderSnapshot, ProviderWorkerRecord, TurnContext, WorkerStatus,
+};
+use super::host_link::{HostLink, HostProcess};
+
+use self::state::{
+    failure, lock_state, timestamp, upsert_approval, upsert_conversation, upsert_worker,
+};
+
+const DRIVER_NAME: &str = "acp";
+const EVENT_AUTO_APPROVAL_FAILED: &str = "provider_worker_auto_approval_failed";
+const EVENT_CLOSE_FAILED: &str = "provider_worker_close_failed";
+const EVENT_CLOSE_SESSION_FAILED: &str = "provider_worker_close_session_failed";
+const EVENT_CLOSE_TASK_FAILED: &str = "provider_worker_close_task_failed";
+const EVENT_CLOSE_TIMEOUT: &str = "provider_worker_close_timeout";
+const EVENT_PENDING_CANCEL_FAILED: &str = "provider_worker_pending_cancel_failed";
+const TAG_AGENT_START_FAILED: &str = "agent-start-failed";
+const TAG_INVALID_FOLDER: &str = "invalid-folder";
+const TAG_INTERRUPTED: &str = "interrupted";
+const TAG_TURN_ALREADY_ACTIVE: &str = "turn-already-active";
+const TAG_NO_ACTIVE_TURN: &str = "no-active-turn";
+const TAG_REQUEST_NOT_FOUND: &str = "request-not-found";
+const TAG_STOP_TIMEOUT: &str = "stop-timeout";
+const TAG_WORKER_CLOSED: &str = "worker-closed";
+const TAG_TRANSPORT_CLOSED: &str = "transport-closed";
+const TAG_PROMPT_ERROR: &str = "prompt-error";
+const TAG_CLOSE_TASK_FAILED: &str = "close-task-failed";
+const TAG_CLOSE_TIMEOUT: &str = "connection-close-timeout";
+const MSG_TURN_ALREADY_ACTIVE: &str = "a turn is already active on this conversation";
+const MSG_REQUEST_NOT_FOUND: &str = "approval request is not pending";
+const MSG_NO_ACTIVE_TURN: &str = "no turn is active on this conversation";
+const MSG_WORKER_CLOSED: &str = "the provider worker is closed";
+const MSG_RESOLVE_TIMEOUT: &str = "The agent executable check timed out.";
+const MSG_RESOLVE_FAILED: &str = "The agent executable check did not finish.";
+const MSG_EXECUTABLE_EMPTY: &str = "The agent executable is not set.";
+const MSG_FOLDER_MISSING: &str = "The workspace folder does not exist.";
+const MSG_INTERRUPTED: &str = "The turn start was stopped.";
+
+pub(crate) type SharedState = Arc<std::sync::Mutex<ProviderSnapshot>>;
+
+pub(super) struct WorkerInit {
+    pub(super) worker_id: String,
+    pub(super) conversation_id: String,
+    pub(super) thread_id: String,
+    pub(super) folder: String,
+    pub(super) provider: ConfiguredProviderRecord,
+    pub(super) config: ProviderWorkerConfig,
+    pub(super) links: HostLink,
+    pub(super) state: SharedState,
+    pub(super) events: broadcast::Sender<ProviderEvent>,
+}
+
+pub(super) enum WorkerCommand {
+    StartTurn {
+        provider: ConfiguredProviderRecord,
+        request: Box<TurnStartRequest>,
+        reply: oneshot::Sender<TurnStartReply>,
+    },
+    StopTurn {
+        request: TurnStopRequest,
+        reply: oneshot::Sender<TurnStopReply>,
+    },
+    Answer {
+        answer: RequestAnswer,
+        reply: oneshot::Sender<RequestAnswerReply>,
+    },
+    Close {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+struct AgentRuntime {
+    process: HostProcess,
+    connection: AcpConnection,
+    loaded_conversation: bool,
+}
+
+struct PendingEntry {
+    driver_request_id: String,
+}
+
+struct WorkerActor {
+    worker_id: String,
+    conversation_id: String,
+    thread_id: String,
+    provider: ConfiguredProviderRecord,
+    config: ProviderWorkerConfig,
+    links: HostLink,
+    state: SharedState,
+    events: broadcast::Sender<ProviderEvent>,
+    record: ProviderWorkerRecord,
+    conversation: ProviderConversationRecord,
+    agent: Option<AgentRuntime>,
+    next_request_seq: u64,
+    pending: HashMap<String, PendingEntry>,
+    active_turn: Option<TurnContext>,
+    conversation_open_attempted: bool,
+}
+
+enum StartPrepared {
+    Started(Box<(AgentRuntime, TurnContext)>),
+    Failed(FailureItem),
+    Closed(oneshot::Sender<()>),
+}
+
+enum TurnStep {
+    Event(Result<TurnEvent, AcpError>),
+    Command(Option<WorkerCommand>),
+}
+
+enum StartStep {
+    Done(Result<(), AcpError>),
+    Command(Option<WorkerCommand>),
+}
+
+enum DriverStartOutcome {
+    Started,
+    Failed(FailureItem),
+    Interrupted,
+    CloseRequested(oneshot::Sender<()>),
+}
+
+struct FinishedTurn {
+    transport_closed: bool,
+}
+
+pub(super) async fn run_worker(
+    init: WorkerInit,
+    mut inbox: mpsc::Receiver<WorkerCommand>,
+) -> ProviderWorkerRecord {
+    let mut actor = WorkerActor::new(init);
+    loop {
+        let Some(command) = inbox.recv().await else {
+            break;
+        };
+        let should_exit = actor.handle_command(command, &mut inbox).await;
+        if should_exit {
+            break;
+        }
+    }
+    if actor.record.status == WorkerStatus::Ready {
+        actor.close_worker().await;
+    } else if actor.record.status == WorkerStatus::Error {
+        actor.release_conversation_worker().await;
+    }
+    actor.record
+}
+
+impl WorkerActor {
+    fn new(init: WorkerInit) -> Self {
+        let timestamp = timestamp(&init.config);
+        let record = ProviderWorkerRecord {
+            id: init.worker_id.clone(),
+            configured_provider: init.provider.id.clone(),
+            driver: DRIVER_NAME.to_string(),
+            status: WorkerStatus::Error,
+            folder: init.folder.clone(),
+            model: None,
+            capability_report: CapabilityReport::base(),
+            last_error: None,
+            created_at: timestamp.clone(),
+            updated_at: timestamp,
+        };
+        let existing_conversation = {
+            let state = lock_state(&init.state);
+            state
+                .conversations
+                .iter()
+                .find(|conversation| conversation.id == init.conversation_id)
+                .cloned()
+        };
+        let mut conversation =
+            existing_conversation.unwrap_or_else(|| ProviderConversationRecord {
+                id: init.conversation_id.clone(),
+                thread_id: init.thread_id.clone(),
+                configured_provider: init.provider.id.clone(),
+                worker_id: None,
+                native_conversation_id: None,
+                status: ConversationStatus::Reserved,
+            });
+        conversation.worker_id = Some(init.worker_id.clone());
+        conversation.configured_provider = init.provider.id.clone();
+        Self {
+            worker_id: init.worker_id,
+            conversation_id: init.conversation_id,
+            thread_id: init.thread_id,
+            provider: init.provider,
+            config: init.config,
+            links: init.links,
+            state: init.state,
+            events: init.events,
+            record,
+            conversation,
+            agent: None,
+            next_request_seq: 0,
+            pending: HashMap::new(),
+            active_turn: None,
+            conversation_open_attempted: false,
+        }
+    }
+
+    async fn handle_command(
+        &mut self,
+        command: WorkerCommand,
+        inbox: &mut mpsc::Receiver<WorkerCommand>,
+    ) -> bool {
+        match command {
+            WorkerCommand::StartTurn {
+                provider,
+                request,
+                reply,
+            } => {
+                let request = *request;
+                if request.thread_id != self.thread_id {
+                    let _ = reply.send(TurnStartReply::Failed {
+                        error: failure(
+                            "worker-thread-conflict",
+                            "The worker serves another thread.",
+                        ),
+                    });
+                    return false;
+                }
+                if self.active_turn.is_some() {
+                    let _ = reply.send(TurnStartReply::Failed {
+                        error: failure(TAG_TURN_ALREADY_ACTIVE, MSG_TURN_ALREADY_ACTIVE),
+                    });
+                    return false;
+                }
+                self.run_turn_flow(provider, request, reply, inbox).await
+            }
+            WorkerCommand::StopTurn { reply, .. } => {
+                let _ = reply.send(TurnStopReply::Failed {
+                    error: failure(TAG_NO_ACTIVE_TURN, MSG_NO_ACTIVE_TURN),
+                });
+                false
+            }
+            WorkerCommand::Answer { reply, .. } => {
+                let _ = reply.send(RequestAnswerReply::Failed {
+                    error: failure(TAG_REQUEST_NOT_FOUND, MSG_REQUEST_NOT_FOUND),
+                });
+                false
+            }
+            WorkerCommand::Close { reply } => {
+                self.close_worker().await;
+                let _ = reply.send(());
+                true
+            }
+        }
+    }
+
+    pub(super) fn publish(&self, event: ProviderEvent) {
+        if self.events.send(event).is_err() {
+            // No live subscriber needs this event.
+        }
+    }
+
+    pub(super) fn publish_worker(&mut self) {
+        self.record.updated_at = timestamp(&self.config);
+        upsert_worker(&self.state, &self.record);
+        self.publish(ProviderEvent::WorkerChanged(self.record.clone()));
+    }
+
+    pub(super) fn publish_conversation(&self) {
+        upsert_conversation(&self.state, &self.conversation);
+        self.publish(ProviderEvent::ConversationChanged(
+            self.conversation.clone(),
+        ));
+    }
+
+    fn upsert_approval_record(&self, record: &ApprovalRequestRecord) {
+        upsert_approval(&self.state, record);
+    }
+
+    pub(super) fn publish_approval(&self, record: ApprovalRequestRecord) {
+        self.upsert_approval_record(&record);
+        match record.status {
+            ApprovalStatus::Pending => self.publish(ProviderEvent::ApprovalRequested(record)),
+            ApprovalStatus::Resolved => self.publish(ProviderEvent::ApprovalResolved {
+                request_id: record.request_id,
+            }),
+            ApprovalStatus::Cancelled => self.publish(ProviderEvent::ApprovalCancelled {
+                request_id: record.request_id,
+            }),
+            ApprovalStatus::Expired => self.publish(ProviderEvent::ApprovalExpired {
+                request_id: record.request_id,
+            }),
+        }
+    }
+
+    pub(super) fn log_event(&self, event: &'static str, error_tag: &'static str) {
+        tracing::debug!(
+            component = crate::logging::COMPONENT,
+            event = event,
+            error_tag = error_tag,
+            worker_id = self.worker_id.as_str(),
+            message = "provider worker event"
+        );
+    }
+
+    pub(super) fn log_warning(&self, event: &'static str, error_tag: &'static str) {
+        tracing::warn!(
+            component = crate::logging::COMPONENT,
+            event = event,
+            error_tag = error_tag,
+            worker_id = self.worker_id.as_str(),
+            message = "provider worker warning"
+        );
+    }
+
+    pub(super) fn policy_denies(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        {
+            self.config.deny_all_operations
+        }
+        #[cfg(not(feature = "test-support"))]
+        {
+            false
+        }
+    }
+
+    pub(super) fn fail_worker(&mut self, failure_item: FailureItem) -> FailureItem {
+        self.record.status = WorkerStatus::Error;
+        self.record.last_error = Some(failure_item.message.clone());
+        self.publish_worker();
+        failure_item
+    }
+}
+
+enum TurnExit {
+    Continue,
+    Ended { close_connection: bool },
+    Closed,
+}

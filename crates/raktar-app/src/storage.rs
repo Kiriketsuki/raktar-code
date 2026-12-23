@@ -12,12 +12,14 @@ use crate::local_state::{
     Draft, LocalState, SavedThreadTexts, SidebarState, ThreadTextEntry, prune_empty_drafts,
 };
 use crate::preferences::DevicePreferences;
+use crate::window_placement::Placement;
 
 pub const APP_FOLDER_NAME: &str = "raktar-code";
 pub const SIDEBAR_FILE: &str = "sidebar.json";
 pub const DRAFTS_FILE: &str = "drafts.json";
 pub const THREAD_TEXTS_FILE: &str = "thread-texts.json";
 pub const PREFERENCES_FILE: &str = "device-preferences.json";
+pub const WINDOW_PLACEMENT_FILE: &str = "window-placement.json";
 pub const TEMP_FILE_SUFFIX: &str = ".tmp";
 
 #[cfg(target_os = "windows")]
@@ -94,10 +96,12 @@ impl std::error::Error for StorageError {}
 pub trait LocalStateStore {
     fn load_state(&self) -> LocalState;
     fn load_preferences(&self) -> DevicePreferences;
+    fn load_window_placement(&self) -> Option<Placement>;
     fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError>;
     fn save_drafts(&self, drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError>;
     fn save_thread_texts(&self, thread_texts: &SavedThreadTexts) -> Result<(), StorageError>;
     fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError>;
+    fn save_window_placement(&self, placement: &Placement) -> Result<(), StorageError>;
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +183,13 @@ impl LocalStateStore for FileStateStore {
         load_default(&self.path(PREFERENCES_FILE))
     }
 
+    fn load_window_placement(&self) -> Option<Placement> {
+        match read_document::<Placement>(&self.path(WINDOW_PLACEMENT_FILE)) {
+            Ok(Some(placement)) if placement.is_valid() => Some(placement),
+            Ok(Some(_)) | Ok(None) | Err(_) => None,
+        }
+    }
+
     fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError> {
         self.write_document(SIDEBAR_FILE, sidebar)
     }
@@ -193,6 +204,10 @@ impl LocalStateStore for FileStateStore {
 
     fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError> {
         self.write_document(PREFERENCES_FILE, preferences)
+    }
+
+    fn save_window_placement(&self, placement: &Placement) -> Result<(), StorageError> {
+        self.write_document(WINDOW_PLACEMENT_FILE, placement)
     }
 }
 

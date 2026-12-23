@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use raktar_app::launcher::{LauncherConfig, LauncherError, LocalServerLauncher};
+use raktar_app::launcher::{LauncherConfig, LauncherError, LocalServerLauncher, MigrationReport};
 use raktar_app::port_scan::DEFAULT_PORT;
 use raktar_app::server_binary::find_server_binary;
 use raktar_app::supervision::{
@@ -547,4 +547,36 @@ fn launcher_rejects_start_twice() {
     let error = item.start(Duration::ZERO).expect_err("second start");
     assert!(matches!(error, LauncherError::InvalidState));
     item.quit(started.elapsed()).expect("quit");
+}
+
+#[test]
+fn b27_launcher_carries_migration_report_step_content() {
+    let _guard = test_lock();
+    let home = TempHome::new("b27-probe-progress");
+    let mut item = launcher(&home, helper_binary());
+    let started = Instant::now();
+    item.start(Duration::ZERO).expect("start probe");
+    let mut reports = Vec::new();
+    while reports.len() < 3 {
+        item.step(started.elapsed()).expect("step probe");
+        reports.extend(item.take_migration_reports());
+        assert!(
+            started.elapsed() < TEST_TIMEOUT,
+            "timed out waiting for migration reports: {reports:?}"
+        );
+        thread::sleep(POLL_INTERVAL);
+    }
+    assert_eq!(
+        reports,
+        vec![
+            MigrationReport::Start,
+            MigrationReport::Step {
+                step_number: 1,
+                step_count: 1,
+                long_step: false,
+            },
+            MigrationReport::Finish,
+        ]
+    );
+    item.quit(started.elapsed()).expect("quit probe");
 }

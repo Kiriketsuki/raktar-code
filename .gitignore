@@ -3,6 +3,10 @@
 **/*.rs.bk
 *.pdb
 
+# Blood
+.blood/
+.blood-db/
+
 # Environment & secrets
 .env
 .env.*

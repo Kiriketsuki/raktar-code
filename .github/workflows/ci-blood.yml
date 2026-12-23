@@ -1,0 +1,84 @@
+name: Blood
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "blood/**"
+      - ".github/workflows/ci-blood.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "blood/**"
+      - ".github/workflows/ci-blood.yml"
+  workflow_dispatch:
+    inputs:
+      test_filter:
+        description: "Run only blood test -k with this value"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  blood:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the Clang version
+        run: |
+          set -euo pipefail
+          clang --version | head -n 1
+          major=$(clang -dumpversion | cut -d. -f1)
+          if [ "$major" -lt 16 ]; then
+            echo "Blood needs Clang 16 or later" >&2
+            exit 1
+          fi
+      - name: Install Blood 0.0.19
+        run: |
+          set -euo pipefail
+          version=0.0.19
+          archive=blood-$version-linux-x86_64.tar.gz
+          sha256=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+          base=https://github.com/anomalyco/blood/releases/download/v$version
+          install_dir="$HOME/.local/blood"
+          mkdir -p "$install_dir"
+          curl -fsSL --proto '=https' "$base/$archive" -o "$install_dir/$archive"
+          echo "$sha256  $install_dir/$archive" | sha256sum -c -
+          tar -xzf "$install_dir/$archive" -C "$install_dir"
+          rm "$install_dir/$archive"
+          if [ ! -x "$install_dir/blood" ] || [ ! -s "$install_dir/std-store/sysroot.k2" ]; then
+            echo "Blood archive is incomplete" >&2
+            exit 1
+          fi
+          echo "$install_dir" >> "$GITHUB_PATH"
+      - name: Show the Blood version
+        run: blood --version
+      - name: Check Blood sources
+        if: inputs.test_filter == ''
+        working-directory: blood
+        run: blood check
+      - name: Lint Blood sources
+        if: inputs.test_filter == ''
+        working-directory: blood
+        run: blood lint
+      - name: Run Blood tests
+        if: inputs.test_filter == ''
+        working-directory: blood
+        run: blood test
+      - name: Run filtered Blood tests
+        if: inputs.test_filter != ''
+        working-directory: blood
+        env:
+          BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
+        run: blood test -k "$BLOOD_TEST_FILTER"

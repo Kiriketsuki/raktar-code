@@ -14,7 +14,8 @@ use futures::channel::{mpsc, oneshot};
 
 use crate::ModelList;
 use crate::approval::{
-    ApprovalDecision, ApprovalRequest, kind_for_tool, prompt_for_update, response_for,
+    ApprovalDecision, ApprovalRequest, AutomaticAnswer, changed_paths_for_update, kind_for_tool,
+    policy_tool_kind, prompt_for_update, response_for, response_for_automatic,
 };
 use crate::error::AcpError;
 use crate::models::read_models;
@@ -316,6 +317,26 @@ impl SharedState {
         request_id: &str,
         decision: ApprovalDecision,
     ) -> Result<(), AcpError> {
+        self.answer_request_with_outcome(request_id, |options| {
+            response_for(decision, options).outcome
+        })
+    }
+
+    pub(crate) fn answer_request_automatic(
+        &self,
+        request_id: &str,
+        answer: AutomaticAnswer,
+    ) -> Result<(), AcpError> {
+        self.answer_request_with_outcome(request_id, |options| {
+            response_for_automatic(answer, options).outcome
+        })
+    }
+
+    pub(crate) fn answer_request_with_outcome(
+        &self,
+        request_id: &str,
+        build: impl FnOnce(&[PermissionOption]) -> RequestPermissionOutcome,
+    ) -> Result<(), AcpError> {
         let approval = {
             let mut inner = self.lock();
             let Some(turn) = inner.active_turn.as_mut() else {
@@ -328,7 +349,7 @@ impl SharedState {
         };
         approval
             .responder
-            .respond(response_for(decision, &approval.options))
+            .respond(RequestPermissionResponse::new(build(&approval.options)))
             .map_err(|error| crate::error::from_protocol_error(&error, &[]))
     }
 
@@ -355,7 +376,9 @@ impl SharedState {
         let approval = ApprovalRequest {
             request_id: request_id.clone(),
             kind: kind_for_tool(request.tool_call.fields.kind.unwrap_or_default()),
+            tool_kind: policy_tool_kind(request.tool_call.fields.kind.unwrap_or_default()),
             prompt: prompt_for_update(&request.tool_call),
+            changed_paths: changed_paths_for_update(&request.tool_call),
         };
         let Some(turn) = inner.active_turn.as_mut() else {
             drop(inner);

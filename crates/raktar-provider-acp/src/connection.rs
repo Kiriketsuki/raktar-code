@@ -8,8 +8,8 @@ use std::time::Duration;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    ClientCapabilities, DeleteSessionRequest, FileSystemCapabilities, Implementation,
-    InitializeRequest, InitializeResponse, LoadSessionRequest, NewSessionRequest,
+    ClientCapabilities, CloseSessionRequest, DeleteSessionRequest, FileSystemCapabilities,
+    Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, NewSessionRequest,
     RequestPermissionRequest, ResumeSessionRequest, SessionId, SessionNotification,
 };
 use agent_client_protocol::{
@@ -26,8 +26,8 @@ use crate::session::ReactivateResponse;
 use crate::state::{ReactivationKind, SessionCallId, SharedState};
 use crate::timeout::{WaitError, run_with_timeout};
 use crate::{
-    CANCELLED_STOP_WAIT, INITIALIZE_TIMEOUT, SESSION_DELETE_TIMEOUT, SESSION_LOAD_TIMEOUT,
-    SESSION_NEW_TIMEOUT, SESSION_RESUME_TIMEOUT, STOP_CONFIRMATION_TIMEOUT,
+    CANCELLED_STOP_WAIT, INITIALIZE_TIMEOUT, SESSION_CLOSE_TIMEOUT, SESSION_DELETE_TIMEOUT,
+    SESSION_LOAD_TIMEOUT, SESSION_NEW_TIMEOUT, SESSION_RESUME_TIMEOUT, STOP_CONFIRMATION_TIMEOUT,
 };
 
 const CLIENT_NAME: &str = "raktar-code";
@@ -42,6 +42,7 @@ pub struct AcpOptions {
     pub load_session_timeout: Duration,
     pub resume_session_timeout: Duration,
     pub delete_timeout: Duration,
+    pub close_session_timeout: Duration,
     pub stop_confirmation_timeout: Duration,
     pub cancelled_stop_wait: Duration,
     pub agent_program: Option<String>,
@@ -55,6 +56,7 @@ impl Default for AcpOptions {
             load_session_timeout: SESSION_LOAD_TIMEOUT,
             resume_session_timeout: SESSION_RESUME_TIMEOUT,
             delete_timeout: SESSION_DELETE_TIMEOUT,
+            close_session_timeout: SESSION_CLOSE_TIMEOUT,
             stop_confirmation_timeout: STOP_CONFIRMATION_TIMEOUT,
             cancelled_stop_wait: CANCELLED_STOP_WAIT,
             agent_program: None,
@@ -232,6 +234,7 @@ impl AcpConnection {
         } else {
             ReactivationKind::Resume
         };
+        self.session_id = None;
         let call_id = self
             .shared
             .begin_reactivating(native_id.to_owned(), kind, opens_new_worker);
@@ -269,6 +272,37 @@ impl AcpConnection {
             Err(WaitError::Elapsed) => Err(AcpError::DeleteTimeout),
             Err(WaitError::TimerSpawnFailed) => Err(AcpError::Internal),
         }
+    }
+
+    /// Whether the agent advertises ACP session/close (spec 05 B105).
+    pub fn supports_close(&self) -> bool {
+        self.support.is_some_and(|support| support.close)
+    }
+
+    /// Send ACP session/close on an orderly close (spec 05 B105).
+    pub async fn close_session(&self) -> Result<(), AcpError> {
+        let Some(support) = self.support else {
+            return Err(AcpError::NotInitialized);
+        };
+        if !support.close {
+            return Ok(());
+        }
+        let Some(session_id) = self.session_id.clone() else {
+            return Ok(());
+        };
+        let request = CloseSessionRequest::new(session_id);
+        let future = self.cx.send_request(request).block_task();
+        match run_with_timeout(self.options.close_session_timeout, future).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error)) => Err(self.map_error(&error)),
+            Err(WaitError::Elapsed) => Err(AcpError::SessionCloseTimeout),
+            Err(WaitError::TimerSpawnFailed) => Err(AcpError::Internal),
+        }
+    }
+
+    /// Whether the agent transport has ended (spec 05 B11, B146).
+    pub fn is_transport_closed(&self) -> bool {
+        self.read_failure.error().is_some() || self.cx.is_incoming_closed()
     }
 
     /// Spec 06 B15, B45 and B46: wait for a config option update with more than one model.
@@ -436,6 +470,7 @@ impl AcpConnection {
             resume: session.resume.is_some(),
             fork: session.fork.is_some(),
             delete: session.delete.is_some(),
+            close: session.close.is_some(),
         };
         self.support = Some(support);
         support

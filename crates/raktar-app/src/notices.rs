@@ -96,7 +96,7 @@ impl NoticeList {
         &self.notices
     }
 
-    pub fn push(mut self, notice: Notice, now: Duration, pause: &NoticePause) -> Self {
+    pub fn push(self, notice: Notice, now: Duration, pause: &NoticePause) -> Self {
         let mut next = self.advance(now, pause);
         next.last_time = Some(now);
         next.notices.retain(|existing| existing.id != notice.id);

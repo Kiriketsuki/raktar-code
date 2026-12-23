@@ -54,8 +54,6 @@ fn b48_busy_top_part_keeps_its_place_and_consumes_escape() {
     assert!(parts.is_empty());
     assert!(!parts.escape_is_free(true));
     let (parts, outcome) = parts.escape(false);
-    assert_eq!(
-        (outcome, parts.escape_is_free(false)),
-        (EscapeOutcome::NotConsumed, true)
-    );
+    assert_eq!(outcome, EscapeOutcome::NotConsumed);
+    assert!(parts.escape_is_free(false));
 }

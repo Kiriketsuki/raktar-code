@@ -114,6 +114,25 @@ async fn process_message(
             handle_test_action_commit(context, command_id, thread_id, actions, reply).await;
             Ok(state)
         }
+        #[cfg(feature = "test-support")]
+        CommandMessage::SeedTestTurn {
+            thread_id,
+            run_id,
+            attempt_id,
+            reply,
+        } => {
+            let previous = state.clone();
+            match super::test_turn::seed_test_turn(state, &thread_id, &run_id, &attempt_id) {
+                Ok(next) => {
+                    let _ = reply.send(Ok(()));
+                    Ok(next)
+                }
+                Err(_) => {
+                    let _ = reply.send(Err(CommandError::TaskClosed));
+                    Ok(previous)
+                }
+            }
+        }
         CommandMessage::SaveLocalAgentSettings {
             command_id,
             provider_id,

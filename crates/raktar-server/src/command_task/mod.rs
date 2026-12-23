@@ -12,6 +12,8 @@ mod startup_clear;
 mod startup_report;
 mod system;
 mod task_loop;
+#[cfg(feature = "test-support")]
+mod test_turn;
 mod thread_commands;
 mod thread_first_message;
 mod types;

@@ -121,6 +121,26 @@ fn wait_run_ended(client: &mut common::ws::WebSocketClient, run_id: &str) {
     }
 }
 
+fn wait_run_running(client: &mut common::ws::WebSocketClient, run_id: &str) {
+    let deadline = Instant::now() + FRAME_TIMEOUT;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for run running"
+        );
+        let frame = expect_frame(client);
+        let Some(event) = thread_update_event(&frame) else {
+            continue;
+        };
+        if event["type"] == "run.updated"
+            && event["payload"]["run_id"] == run_id
+            && event["payload"]["status"] == "running"
+        {
+            return;
+        }
+    }
+}
+
 #[test]
 fn loopback_project_thread_message_answer_and_second_run_stop() {
     let home = common::TempHome::new("engine-loopback");
@@ -226,6 +246,7 @@ fn loopback_project_thread_message_answer_and_second_run_stop() {
         },
         "second run did not reach the agent",
     );
+    wait_run_running(&mut client, &second_run_id);
     let stopped = command_payload(
         port,
         &session,

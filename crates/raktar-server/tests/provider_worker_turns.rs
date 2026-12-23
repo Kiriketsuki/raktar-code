@@ -397,6 +397,11 @@ async fn e20_a38_refused_model_call_fails_with_model_error_and_no_prompt() {
         WorkStyle::Normal,
     );
     request.model = "a".to_string();
+    rig.system
+        .handle()
+        .seed_test_turn(&request.thread_id, &request.run_id, &request.attempt_id)
+        .await
+        .expect("seed test turn");
     match rig.workers.start_turn(request).await {
         TurnStartReply::Failed { error } => {
             assert_eq!(error.tag, "model-not-advertised");

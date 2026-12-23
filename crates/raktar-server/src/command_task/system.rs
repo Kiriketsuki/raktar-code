@@ -86,6 +86,13 @@ pub(super) enum CommandMessage {
         actions: Vec<ActionRecord>,
         reply: oneshot::Sender<Result<CommitResult, CommandError>>,
     },
+    #[cfg(feature = "test-support")]
+    SeedTestTurn {
+        thread_id: String,
+        run_id: String,
+        attempt_id: String,
+        reply: oneshot::Sender<Result<(), CommandError>>,
+    },
     SubmitRun {
         request: RunCommandRequest,
         reply: oneshot::Sender<Result<RunCommandReply, CommandError>>,
@@ -685,6 +692,27 @@ impl CommandHandle {
             .await
             .map_err(|_| CommandError::TaskClosed)?;
         reply_rx.await.map_err(|_| CommandError::TaskClosed)
+    }
+
+    #[cfg(feature = "test-support")]
+    /// Seed an in-flight turn without a stored command for worker tests.
+    pub async fn seed_test_turn(
+        &self,
+        thread_id: &str,
+        run_id: &str,
+        attempt_id: &str,
+    ) -> Result<(), CommandError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::SeedTestTurn {
+                thread_id: thread_id.to_string(),
+                run_id: run_id.to_string(),
+                attempt_id: attempt_id.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
     }
 
     #[cfg(feature = "test-support")]

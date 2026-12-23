@@ -78,6 +78,7 @@ async fn a1_project_create_returns_record_catalog_entry_and_errors() {
     let root = workspace_folder(&rig.home);
     let second_root = rig.home.path.join("second");
     std::fs::create_dir_all(&second_root).expect("create second folder");
+    let second_root_text = second_root.to_string_lossy().into_owned();
     let session = rig_session(rig.port);
     let payload = command_payload(
         rig.port,
@@ -108,11 +109,7 @@ async fn a1_project_create_returns_record_catalog_entry_and_errors() {
         &session,
         "cmd-project-1",
         PROJECT_CREATE,
-        project_payload(
-            "project-1",
-            "Other",
-            &second_root.to_string_lossy().into_owned(),
-        ),
+        project_payload("project-1", "Other", &second_root_text),
     );
     assert_eq!(repeated.status, 200);
     assert_eq!(repeated.json()["payload"], payload);
@@ -145,11 +142,7 @@ async fn a1_project_create_returns_record_catalog_entry_and_errors() {
         &session,
         "cmd-duplicate",
         PROJECT_CREATE,
-        project_payload(
-            "project-1",
-            "Duplicate",
-            &second_root.to_string_lossy().into_owned(),
-        ),
+        project_payload("project-1", "Duplicate", &second_root_text),
     );
     let duplicate_envelope = assert_error(&duplicate, 409, "conflict");
     assert!(
@@ -162,11 +155,7 @@ async fn a1_project_create_returns_record_catalog_entry_and_errors() {
         &session,
         "cmd-duplicate",
         PROJECT_CREATE,
-        project_payload(
-            "project-1",
-            "Other",
-            &second_root.to_string_lossy().into_owned(),
-        ),
+        project_payload("project-1", "Other", &second_root_text),
     );
     assert_eq!(repeated.status, duplicate.status);
     assert_eq!(repeated.json(), duplicate.json());
@@ -579,6 +568,7 @@ async fn a7_stop_thread_with_and_without_scope_and_with_no_active_run() {
         json!({"thread_id": "thread-1"}),
     );
     assert_eq!(scope_denied_scope(&denied), STATE_OPERATE_SCOPE);
+    let session = rig_session(rig.port);
 
     let before = rig.system.handle().decision_state().await.expect("before");
     let payload = command_payload(

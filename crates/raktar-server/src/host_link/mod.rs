@@ -13,9 +13,9 @@ mod routes;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use io::{HostInputWriter, HostOutputReader};
 use io::run_writer;
-use routes::{Routes, RoutesInner, lock_routes, register_route, remove_route, route_event};
+pub(crate) use io::{HostInputWriter, HostOutputReader};
+use routes::{Routes, RoutesInner, StartGuard, remove_route, route_event};
 
 #[derive(Clone)]
 pub(crate) struct HostLink {
@@ -67,13 +67,11 @@ impl HostProcess {
         request: StartProcess,
         grace_ms: u64,
     ) -> Result<Self, String> {
+        let guard = StartGuard::begin(&links.routes);
         match links.handle.call(HostCall::StartProcess(request)).await {
             HostReply::ProcessStarted { process_id } => {
                 let (sender, receiver) = mpsc::unbounded_channel();
-                {
-                    let mut inner = lock_routes(&links.routes);
-                    register_route(&mut inner, process_id, sender);
-                }
+                guard.register(process_id, sender);
                 let (input_tx, input_rx) = mpsc::unbounded_channel();
                 tokio::spawn(run_writer(links.handle.clone(), process_id, input_rx));
                 Ok(Self {

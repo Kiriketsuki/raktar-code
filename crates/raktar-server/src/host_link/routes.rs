@@ -1,22 +1,20 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use raktar_host::{HostEvent, ProcessId};
 use tokio::sync::mpsc;
 
 pub(super) const PENDING_EVENT_LIMIT: usize = 256;
-const RETIRED_ROUTE_LIMIT: usize = 256;
 pub(super) const EVENT_HOST_EVENT_DROPPED: &str = "provider_worker_host_event_dropped";
 pub(super) const DROP_PENDING_LIMIT: &str = "pending-event-limit";
+pub(super) const DROP_NO_ROUTE: &str = "no-route";
 const DROP_ROUTE_CLOSED: &str = "route-closed";
-const DROP_ROUTE_RETIRED: &str = "route-retired";
 
 #[derive(Default)]
 pub(super) struct RoutesInner {
     pub(super) active: HashMap<ProcessId, mpsc::UnboundedSender<HostEvent>>,
     pub(super) pending: HashMap<ProcessId, Vec<HostEvent>>,
-    pub(super) retired: HashSet<ProcessId>,
-    pub(super) retired_order: VecDeque<ProcessId>,
+    pub(super) starts_in_flight: usize,
 }
 
 pub(super) type Routes = Arc<Mutex<RoutesInner>>;
@@ -31,14 +29,10 @@ pub(super) fn route_event(routes: &Routes, event: HostEvent) {
         }
         return;
     }
-    if inner.retired.contains(&process_id)
-        || inner
-            .retired_order
-            .back()
-            .is_some_and(|newest| process_id.0 <= newest.0)
-    {
+    if inner.starts_in_flight == 0 {
+        inner.pending.clear();
         drop(inner);
-        log_dropped_event(DROP_ROUTE_RETIRED);
+        log_dropped_event(DROP_NO_ROUTE);
         return;
     }
     let at_limit = inner
@@ -80,7 +74,6 @@ pub(super) fn register_route(
     process_id: ProcessId,
     sender: mpsc::UnboundedSender<HostEvent>,
 ) {
-    unretire(inner, process_id);
     let buffered = inner.pending.remove(&process_id).unwrap_or_default();
     for event in buffered {
         if sender.send(event).is_err() {
@@ -94,24 +87,48 @@ pub(super) fn remove_route(routes: &Routes, process_id: ProcessId) {
     let mut inner = lock_routes(routes);
     inner.active.remove(&process_id);
     inner.pending.remove(&process_id);
-    mark_retired(&mut inner, process_id);
 }
 
-fn unretire(inner: &mut RoutesInner, process_id: ProcessId) {
-    if inner.retired.remove(&process_id) {
-        inner.retired_order.retain(|id| *id != process_id);
+pub(super) struct StartGuard {
+    routes: Routes,
+    armed: bool,
+}
+
+impl StartGuard {
+    pub(super) fn begin(routes: &Routes) -> Self {
+        let mut inner = lock_routes(routes);
+        inner.starts_in_flight = inner.starts_in_flight.saturating_add(1);
+        Self {
+            routes: Arc::clone(routes),
+            armed: true,
+        }
+    }
+
+    pub(super) fn register(
+        mut self,
+        process_id: ProcessId,
+        sender: mpsc::UnboundedSender<HostEvent>,
+    ) {
+        let mut inner = lock_routes(&self.routes);
+        register_route(&mut inner, process_id, sender);
+        finish_start(&mut inner);
+        self.armed = false;
     }
 }
 
-fn mark_retired(inner: &mut RoutesInner, process_id: ProcessId) {
-    if !inner.retired.insert(process_id) {
-        return;
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut inner = lock_routes(&self.routes);
+        finish_start(&mut inner);
     }
-    inner.retired_order.push_back(process_id);
-    while inner.retired.len() > RETIRED_ROUTE_LIMIT {
-        let Some(oldest) = inner.retired_order.pop_front() else {
-            break;
-        };
-        inner.retired.remove(&oldest);
+}
+
+fn finish_start(inner: &mut RoutesInner) {
+    inner.starts_in_flight = inner.starts_in_flight.saturating_sub(1);
+    if inner.starts_in_flight == 0 {
+        inner.pending.clear();
     }
 }

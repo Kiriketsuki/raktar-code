@@ -14,7 +14,6 @@ use super::super::config::ProviderWorkerConfig;
 use super::super::data::{
     ConversationStatus, ProviderEvent, ProviderTurnStatus, TurnContext, TurnRecord, WorkerStatus,
 };
-use crate::host_link::{HostProcess, environment_variables};
 use super::state::{failure, lock_state, timestamp, upsert_turn};
 use super::{
     AgentRuntime, DriverStartOutcome, MSG_EXECUTABLE_EMPTY, MSG_FOLDER_MISSING, MSG_INTERRUPTED,
@@ -23,6 +22,7 @@ use super::{
     TAG_INVALID_FOLDER, TAG_REQUEST_NOT_FOUND, TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE,
     TAG_WORKER_CLOSED, WorkerActor, WorkerCommand,
 };
+use crate::host_link::{HostProcess, environment_variables};
 
 impl WorkerActor {
     pub(super) async fn run_turn_flow(

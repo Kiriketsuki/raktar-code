@@ -10,8 +10,8 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use super::HostOutputReader;
 use super::routes::{
-    EVENT_HOST_EVENT_DROPPED, PENDING_EVENT_LIMIT, RETIRED_ROUTE_LIMIT, Routes, lock_routes,
-    register_route, remove_route, route_event,
+    DROP_NO_ROUTE, EVENT_HOST_EVENT_DROPPED, PENDING_EVENT_LIMIT, Routes, StartGuard, lock_routes,
+    remove_route, route_event,
 };
 
 #[derive(Clone)]
@@ -122,6 +122,7 @@ fn ready_check_read_keeps_three_output_events_after_exited_in_order() {
 fn pending_event_overflow_drops_events_with_a_warning_and_no_value() {
     let routes = Routes::default();
     let process_id = ProcessId(7);
+    let _start = StartGuard::begin(&routes);
     {
         let mut inner = lock_routes(&routes);
         let buffered = inner.pending.entry(process_id).or_default();
@@ -151,37 +152,52 @@ fn pending_event_overflow_drops_events_with_a_warning_and_no_value() {
 }
 
 #[test]
-fn event_after_remove_route_is_dropped() {
+fn event_with_no_route_and_no_start_in_flight_clears_waiting_map_and_logs_no_value() {
     let routes = Routes::default();
     let process_id = ProcessId(1);
-    let (sender, _receiver) = mpsc::unbounded_channel();
-    register_route(&mut lock_routes(&routes), process_id, sender);
+    let other = ProcessId(2);
+    {
+        let mut inner = lock_routes(&routes);
+        inner
+            .pending
+            .insert(other, vec![output_event(other, b"stale\n".to_vec())]);
+    }
     remove_route(&routes, process_id);
-    route_event(&routes, output_event(process_id, b"late\n".to_vec()));
+    let secret = "SECRET_LATE_VALUE";
+    let logs = capture_logs(|| {
+        route_event(
+            &routes,
+            output_event(process_id, secret.as_bytes().to_vec()),
+        );
+    });
+    assert_eq!(logs.matches(EVENT_HOST_EVENT_DROPPED).count(), 1);
+    assert!(logs.contains(DROP_NO_ROUTE));
+    assert!(!logs.contains(secret));
     let inner = lock_routes(&routes);
     assert!(inner.active.is_empty());
     assert!(inner.pending.is_empty());
 }
 
 #[test]
-fn retired_routes_are_bounded_and_a_late_event_for_the_oldest_leaves_no_pending_entry() {
+fn second_agent_start_and_end_while_first_registers_keeps_first_output() {
     let routes = Routes::default();
-    let limit = u64::try_from(RETIRED_ROUTE_LIMIT).expect("limit fits");
-    for raw in 1..=limit + 1 {
-        remove_route(&routes, ProcessId(raw));
-    }
-    {
-        let inner = lock_routes(&routes);
-        assert_eq!(inner.retired.len(), RETIRED_ROUTE_LIMIT);
-        assert_eq!(inner.retired_order.len(), RETIRED_ROUTE_LIMIT);
-        assert!(!inner.retired.contains(&ProcessId(1)));
-    }
-    let oldest = ProcessId(1);
-    let logs = capture_logs(|| {
-        route_event(&routes, output_event(oldest, b"late\n".to_vec()));
-    });
-    assert_eq!(logs.matches(EVENT_HOST_EVENT_DROPPED).count(), 1);
-    let inner = lock_routes(&routes);
-    assert_eq!(inner.retired.len(), RETIRED_ROUTE_LIMIT);
-    assert!(!inner.pending.contains_key(&oldest));
+    let first_id = ProcessId(1);
+    let second_id = ProcessId(2);
+    let first_start = StartGuard::begin(&routes);
+    route_event(&routes, output_event(first_id, b"first\n".to_vec()));
+    let second_start = StartGuard::begin(&routes);
+    let (second_sender, mut second_receiver) = mpsc::unbounded_channel();
+    second_start.register(second_id, second_sender);
+    route_event(&routes, output_event(second_id, b"second\n".to_vec()));
+    assert_eq!(
+        second_receiver.try_recv().ok(),
+        Some(output_event(second_id, b"second\n".to_vec()))
+    );
+    remove_route(&routes, second_id);
+    let (first_sender, mut first_receiver) = mpsc::unbounded_channel();
+    first_start.register(first_id, first_sender);
+    assert_eq!(
+        first_receiver.try_recv().ok(),
+        Some(output_event(first_id, b"first\n".to_vec()))
+    );
 }

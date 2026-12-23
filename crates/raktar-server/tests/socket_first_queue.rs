@@ -15,8 +15,8 @@ use serde_json::json;
 const HOST: &str = "127.0.0.1";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const SETTLE_WAIT: Duration = Duration::from_millis(500);
-/// A fresh start commits the checking record and the not configured record.
-const STARTUP_PROVIDER_RECORD_EVENTS: usize = 2;
+/// A fresh start commits the startup report, the checking record and the not configured record.
+const STARTUP_EVENTS: usize = 3;
 
 fn seed_event(index: usize) -> NewEvent {
     let event_id = format!("seed-event-{index}");
@@ -152,10 +152,7 @@ fn start_catalog_client(home: &TempHome) -> (common::ServerProcess, u16, String,
 #[test]
 fn a36_b183_b184_catalog_replay_at_bound_with_marker_succeeds() {
     let home = TempHome::new("socket-a36");
-    seed_catalog_events(
-        &home,
-        CATALOG_REPLAY_MAX_EVENTS - STARTUP_PROVIDER_RECORD_EVENTS,
-    );
+    seed_catalog_events(&home, CATALOG_REPLAY_MAX_EVENTS - STARTUP_EVENTS);
     let (process, _port, _session, mut client) = start_catalog_client(&home);
     let limit = u64::try_from(CATALOG_REPLAY_MAX_EVENTS).expect("limit");
     let id = "replay";
@@ -176,10 +173,7 @@ fn a36_b183_b184_catalog_replay_at_bound_with_marker_succeeds() {
 #[test]
 fn a37_b185_live_updates_wait_behind_replay_and_marker_in_cursor_order() {
     let home = TempHome::new("socket-a37");
-    seed_catalog_events(
-        &home,
-        CATALOG_REPLAY_MAX_EVENTS - STARTUP_PROVIDER_RECORD_EVENTS,
-    );
+    seed_catalog_events(&home, CATALOG_REPLAY_MAX_EVENTS - STARTUP_EVENTS);
     let (process, port, session, mut client) = start_catalog_client(&home);
     let limit = u64::try_from(CATALOG_REPLAY_MAX_EVENTS).expect("limit");
     let id = "replay";

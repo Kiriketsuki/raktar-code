@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use raktar_core::binding_rules::BindingRule;
 use raktar_core::{
-    DecisionState, LOCAL_PROVIDER_ID, RecordProviderCheck, Reply, THREAD_ID_NAMESPACE,
-    reject_settings_file, trim_white_space,
+    DecisionState, LOCAL_PROVIDER_ID, RecordProviderCheck, Reply, StartupReportRecord,
+    THREAD_ID_NAMESPACE, reject_settings_file, trim_white_space,
 };
 use raktar_messages::{LocalAgentSettings, ProviderRecord};
 #[cfg(feature = "test-support")]
@@ -67,6 +67,10 @@ pub(super) enum CommandMessage {
     RecordProviderCheck {
         input: RecordProviderCheck,
         reply: oneshot::Sender<Result<ProviderRecord, CommandError>>,
+    },
+    RecordStartupReport {
+        report: StartupReportRecord,
+        reply: oneshot::Sender<Result<StartupReportRecord, CommandError>>,
     },
     #[cfg(feature = "test-support")]
     CommitTestActions {
@@ -372,6 +376,18 @@ impl CommandHandle {
         reply_rx.await.map_err(|_| CommandError::TaskClosed)?
     }
 
+    pub async fn record_startup_report(
+        &self,
+        report: StartupReportRecord,
+    ) -> Result<StartupReportRecord, CommandError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::RecordStartupReport { report, reply })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
+    }
+
     pub async fn create_project(
         &self,
         command_id: &str,
@@ -581,6 +597,7 @@ fn thread_create_reply(reply: CommandReply) -> Result<ThreadCreateReply, Command
                 let projection = ThreadProjection {
                     thread,
                     runs: Vec::new(),
+                    attempts: Vec::new(),
                     pending_requests: Vec::new(),
                     items: Vec::new(),
                     has_older_items: false,

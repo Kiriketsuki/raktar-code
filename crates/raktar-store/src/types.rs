@@ -86,6 +86,18 @@ pub struct StoredEvent {
     pub payload: String,
     pub schema_version: i64,
 }
+/// One event stream and its highest stored stream position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamPosition {
+    pub stream: String,
+    pub stream_position: u64,
+}
+/// One thread and the highest read model place in one run group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadPlace {
+    pub thread_id: String,
+    pub place: u64,
+}
 /// Plain read model change applied in a commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadModelChange {
@@ -193,5 +205,13 @@ pub struct ReadModelRowsSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadModelThreadRowsSnapshot {
     pub rows: Vec<ReadModelRow>,
+    pub position: i64,
+}
+
+/// One thread row, all parts of that thread and the projection position from one read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadModelThreadSnapshot {
+    pub row: Option<ReadModelRow>,
+    pub parts: Vec<ReadModelRow>,
     pub position: i64,
 }

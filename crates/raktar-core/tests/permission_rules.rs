@@ -28,6 +28,7 @@ fn outside_path(name: &str) -> String {
 }
 
 #[test]
+// Spec 05 B31 and A67.
 fn b31_maps_each_tool_kind_to_a_request_kind() {
     let cases = [
         (ToolKind::Execute, RequestKind::Command),
@@ -47,6 +48,7 @@ fn b31_maps_each_tool_kind_to_a_request_kind() {
 }
 
 #[test]
+// Spec 05 B32, B188 and A67.
 fn b32_read_only_tool_call_needs_no_approval_request_in_each_mode() {
     let modes = [
         PermissionMode::AskFirst,
@@ -56,10 +58,50 @@ fn b32_read_only_tool_call_needs_no_approval_request_in_each_mode() {
     ];
     let paths = ChangedPaths::Unknown;
     for mode in modes {
-        for kind in [ToolKind::Read, ToolKind::Search, ToolKind::Fetch] {
+        for kind in [ToolKind::Read, ToolKind::Search, ToolKind::Think] {
             assert_eq!(
                 approval_outcome(mode, kind, &paths, &workspace_folder(), false),
                 ApprovalOutcome::ApproveWithoutPerson
+            );
+        }
+    }
+}
+
+#[test]
+// Spec 05 B188 and A67.
+fn b31_fetch_asks_under_ask_first_and_accept_edits() {
+    let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);
+    for mode in [
+        PermissionMode::AskFirst,
+        PermissionMode::AcceptEdits,
+        PermissionMode::RoutineActions,
+    ] {
+        assert_eq!(
+            approval_outcome(mode, ToolKind::Fetch, &paths, &workspace_folder(), false),
+            ApprovalOutcome::Request
+        );
+    }
+    assert_eq!(
+        approval_outcome(
+            PermissionMode::Unrestricted,
+            ToolKind::Fetch,
+            &paths,
+            &workspace_folder(),
+            false
+        ),
+        ApprovalOutcome::ApproveWithoutPerson
+    );
+}
+
+#[test]
+// Spec 05 B188 and A67.
+fn a67_unnamed_kind_asks_under_ask_first_and_accept_edits() {
+    let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);
+    for mode in [PermissionMode::AskFirst, PermissionMode::AcceptEdits] {
+        for kind in [ToolKind::Other, ToolKind::SwitchMode] {
+            assert_eq!(
+                approval_outcome(mode, kind, &paths, &workspace_folder(), false),
+                ApprovalOutcome::Request
             );
         }
     }
@@ -223,16 +265,153 @@ fn owner_rule_parent_dir_never_passes_the_check_with_linux_forms() {
 }
 
 #[test]
-fn b35_b36_routine_and_unrestricted_need_no_request_unless_policy_denies() {
+fn b35_b36_unrestricted_needs_no_request_unless_policy_denies() {
     let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);
-    for mode in [PermissionMode::RoutineActions, PermissionMode::Unrestricted] {
-        assert_eq!(
-            approval_outcome(mode, ToolKind::Execute, &paths, &workspace_folder(), false),
-            ApprovalOutcome::ApproveWithoutPerson
+    assert_eq!(
+        approval_outcome(
+            PermissionMode::Unrestricted,
+            ToolKind::Execute,
+            &paths,
+            &workspace_folder(),
+            false
+        ),
+        ApprovalOutcome::ApproveWithoutPerson
+    );
+    assert_eq!(
+        approval_outcome(
+            PermissionMode::Unrestricted,
+            ToolKind::Execute,
+            &paths,
+            &workspace_folder(),
+            true
+        ),
+        ApprovalOutcome::DeclineByPolicy
+    );
+}
+
+fn assert_git_path_asks(relative: &str) {
+    let folder = workspace_folder();
+    let changed = ChangedPaths::Known(vec![inside_path(relative)]);
+    assert!(
+        !workspace_change_allowed(&changed, &folder),
+        "path {relative}"
+    );
+    assert_eq!(
+        approval_outcome(
+            PermissionMode::AcceptEdits,
+            ToolKind::Edit,
+            &changed,
+            &folder,
+            false
+        ),
+        ApprovalOutcome::Request,
+        "path {relative}"
+    );
+}
+
+#[test]
+// Spec 05 B199 and A74.
+fn b199_a74_git_hook_path_asks_under_accept_edits() {
+    assert_git_path_asks(".git/hooks/pre-commit");
+}
+
+#[test]
+// Spec 05 B199 and A74.
+fn b199_a74_git_file_asks_under_accept_edits() {
+    assert_git_path_asks(".git");
+}
+
+#[test]
+// Spec 05 B199 and A74.
+fn b199_a74_git_config_in_subfolder_asks_under_accept_edits() {
+    assert_git_path_asks("sub/.git/config");
+}
+
+#[test]
+// Spec 05 B199 and A74.
+fn b199_a74_gitignore_and_github_pass_under_accept_edits() {
+    let folder = workspace_folder();
+    for relative in [".gitignore", ".github/workflows/ci.yml"] {
+        let changed = ChangedPaths::Known(vec![inside_path(relative)]);
+        assert!(
+            workspace_change_allowed(&changed, &folder),
+            "path {relative}"
         );
         assert_eq!(
-            approval_outcome(mode, ToolKind::Execute, &paths, &workspace_folder(), true),
-            ApprovalOutcome::DeclineByPolicy
+            approval_outcome(
+                PermissionMode::AcceptEdits,
+                ToolKind::Edit,
+                &changed,
+                &folder,
+                false
+            ),
+            ApprovalOutcome::ApproveWithoutPerson,
+            "path {relative}"
         );
     }
+}
+
+#[test]
+// Spec 05 B199 and A74.
+fn b199_a74_git_case_insensitive_part_asks() {
+    assert_git_path_asks(".GIT/hooks/pre-commit");
+}
+
+#[test]
+// Spec 05 B199 and A74.
+fn b199_a74_git_trailing_dot_or_space_asks() {
+    assert_git_path_asks(".git./config");
+    assert_git_path_asks(".git /hooks/pre-commit");
+}
+
+#[test]
+// Spec 05 B199.
+fn c_git_short_name_asks_under_accept_edits() {
+    assert_git_path_asks("git~1/config");
+    assert_git_path_asks("sub/GIT~1/config");
+}
+
+#[test]
+// Spec 05 B195, B196 and A72: Routine actions runs as Ask first for the local agent.
+fn owner_routine_actions_runs_as_ask_first() {
+    let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);
+    for kind in [
+        ToolKind::Execute,
+        ToolKind::Fetch,
+        ToolKind::Edit,
+        ToolKind::Other,
+    ] {
+        assert_eq!(
+            approval_outcome(
+                PermissionMode::RoutineActions,
+                kind,
+                &paths,
+                &workspace_folder(),
+                false
+            ),
+            ApprovalOutcome::Request
+        );
+    }
+    for kind in [ToolKind::Read, ToolKind::Search, ToolKind::Think] {
+        assert_eq!(
+            approval_outcome(
+                PermissionMode::RoutineActions,
+                kind,
+                &paths,
+                &workspace_folder(),
+                false
+            ),
+            ApprovalOutcome::ApproveWithoutPerson
+        );
+    }
+    assert_eq!(
+        approval_outcome(
+            PermissionMode::RoutineActions,
+            ToolKind::Execute,
+            &paths,
+            &workspace_folder(),
+            true
+        ),
+        ApprovalOutcome::DeclineByPolicy
+    );
 }

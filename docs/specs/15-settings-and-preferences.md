@@ -202,7 +202,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 ### Slice 2: Exposure mode control
 
-- B78. The network exposure part has one switch control and a description of the shown exposure mode.
+- B78. The network exposure part has one switch control and a description of the shown exposure mode. `18-environments-and-access.md` B159 says when a warning stands beside them.
 - B79. The switch shows the mode in which the server runs. After the loopback fallback of `01-environment-runtime.md` B40, the switch shows Loopback mode.
 - B80. The switch is checked in Network mode. It is disabled while the exposure state loads, while a change runs, or when the state is unavailable.
 - B81. The description follows the shown exposure mode rules of area 18. While the state loads, the description shows a loading text.
@@ -227,7 +227,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B94. The label field is optional and receives focus when the dialog opens.
 - B95. The permissions section has a read only preset control, a standard preset control and the scope check boxes of area 18. The dialog opens with the scopes of the standard preset selected.
 - B96. Activating a preset control replaces the scope selection with the result of area 18 for that preset. Toggling a scope check box changes the selection at once.
-- B97. The empty selection notice, the disabled create control and the sessions-manage warning of area 18 follow the current selection.
+- B97. The empty selection notice, the disabled create control and the two warnings of area 18 (B57 and B158) follow the current selection.
 - B98. The create control shows a busy label while a create call runs. The label field, preset controls, scope check boxes, cancel control and create control are disabled during the call.
 - B99. Pressing Enter in the label field starts the create call when at least one scope is selected. Enter during text composition does nothing.
 - B100. The create invitation dialog shows the plain connection warning of area 18 when the app can make an invitation link. It shows it when the default link address is outside the tailnet. For an environment on another machine the app makes no link, so the dialog shows no warning. This is a rule of Raktar Code, not baseline behaviour.

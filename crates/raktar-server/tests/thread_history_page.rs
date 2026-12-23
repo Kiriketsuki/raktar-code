@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
 use raktar_core::ThreadRecord;
-use raktar_messages::{ActivityItemRecord, Value};
+use raktar_messages::{ActivityItemRecord, RunRecord, Value};
 use raktar_server::thread_parts::{
-    HistoryPage, PageToken, RunProjection, ThreadProjection, fill_first_page, fill_history_page,
+    HistoryPage, PageToken, ThreadProjection, fill_first_page, fill_history_page,
 };
 
 const RUN_GAP: u64 = 1_u64 << 32;
@@ -57,8 +57,8 @@ fn item(
     }
 }
 
-fn run_record(ordinal_index: u64, start_id: &str) -> RunProjection {
-    RunProjection {
+fn run_record(ordinal_index: u64, start_id: &str) -> RunRecord {
+    RunRecord {
         run_id: format!("run-{ordinal_index}"),
         thread_id: "thread-1".to_string(),
         ordinal: ordinal_index,
@@ -70,7 +70,9 @@ fn run_record(ordinal_index: u64, start_id: &str) -> RunProjection {
         requested_at: STAMP.to_string(),
         started_at: None,
         completed_at: None,
-        attempts: Vec::new(),
+        on_hold: false,
+        stop_requested_at: None,
+        queued_message: None,
     }
 }
 
@@ -79,7 +81,7 @@ fn run_series(
     items_per_run: u64,
     start_maker: impl Fn(u64) -> &'static str,
     extra_text_bytes: usize,
-) -> (Vec<ActivityItemRecord>, Vec<RunProjection>) {
+) -> (Vec<ActivityItemRecord>, Vec<RunRecord>) {
     let mut items = Vec::new();
     let mut runs = Vec::new();
     for run in 0..run_count {
@@ -109,10 +111,11 @@ fn run_series(
     (items, runs)
 }
 
-fn first_page_token(items: &[ActivityItemRecord], runs: Vec<RunProjection>) -> PageToken {
+fn first_page_token(items: &[ActivityItemRecord], runs: Vec<RunRecord>) -> PageToken {
     let projection = fill_first_page(ThreadProjection {
         thread: thread_record(),
         runs,
+        attempts: Vec::new(),
         pending_requests: Vec::new(),
         items: items.to_vec(),
         has_older_items: false,

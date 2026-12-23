@@ -98,6 +98,7 @@ pub struct ProviderRecord {
     pub message: Option<String>,
     pub checked_at: String,
     pub models: Vec<ModelEntry>,
+    pub permission_modes: Vec<String>,
 }
 
 impl ToValue for ProviderRecord {
@@ -113,12 +114,24 @@ impl ToValue for ProviderRecord {
             "models".to_string(),
             Value::List(self.models.iter().map(ToValue::to_value).collect()),
         ));
+        if !self.permission_modes.is_empty() {
+            fields.push((
+                "permission_modes".to_string(),
+                Value::List(
+                    self.permission_modes
+                        .iter()
+                        .map(|mode| Value::Text(mode.clone()))
+                        .collect(),
+                ),
+            ));
+        }
         Value::Record(fields)
     }
 }
 
 impl FromValue for ProviderRecord {
     fn from_value(value: Value) -> Result<Self, ValueError> {
+        let permission_modes = optional_text_list(&value, "permission_modes")?;
         Ok(Self {
             status: required(&value, "status")?,
             found: required(&value, "found")?,
@@ -127,7 +140,23 @@ impl FromValue for ProviderRecord {
             message: optional(&value, "message")?,
             checked_at: required(&value, "checked_at")?,
             models: list_field(&value, "models")?,
+            permission_modes,
         })
+    }
+}
+
+fn optional_text_list(value: &Value, name: &str) -> Result<Vec<String>, ValueError> {
+    match record_field(value, name) {
+        Ok(field) => match field {
+            Value::List(items) => items
+                .iter()
+                .cloned()
+                .map(String::from_value)
+                .collect::<Result<Vec<_>, _>>(),
+            _ => Err(wrong_kind()),
+        },
+        Err(error) if error.kind == ErrorKind::MissingField => Ok(Vec::new()),
+        Err(error) => Err(error),
     }
 }
 

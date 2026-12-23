@@ -1,7 +1,7 @@
 mod support;
 
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
-use raktar_app::message_text_model::COPY_CONFIRMATION_DURATION;
+use raktar_app::message_text_model::{COPY_CONFIRMATION_DURATION, PARSE_MIN_INTERVAL};
 use raktar_app::message_text_view::MessageTextView;
 
 #[gpui::test]
@@ -79,6 +79,7 @@ fn b49_b61_a14_wrap_copy_and_code_title(cx: &mut TestAppContext) {
     cx.executor().advance_clock(COPY_CONFIRMATION_DURATION);
     for _ in 0..5 {
         cx.run_until_parked();
+        cx.executor().advance_clock(PARSE_MIN_INTERVAL);
         let settled = view.read_with(cx, |view, _| {
             view.model().generation() == view.model().applied_generation()
         });

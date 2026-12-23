@@ -37,6 +37,7 @@ impl PathResolveError {
 pub enum WorkspaceFolderError {
     Store(StoreTaskError),
     Decode,
+    Blocking,
     Resolve(PathResolveError),
     NotAllowed,
 }
@@ -46,6 +47,7 @@ impl WorkspaceFolderError {
         match self {
             Self::Store(error) => error.tag(),
             Self::Decode => "workspace-folder-decode-failed",
+            Self::Blocking => "workspace-folder-task-failed",
             Self::Resolve(error) => error.tag(),
             Self::NotAllowed => FOLDER_NOT_ALLOWED_REASON,
         }
@@ -55,6 +57,7 @@ impl WorkspaceFolderError {
         match self {
             Self::Store(error) => error.message(),
             Self::Decode => "stored project record could not be decoded",
+            Self::Blocking => "the workspace folder task ended without a result",
             Self::Resolve(error) => error.message(),
             Self::NotAllowed => FOLDER_NOT_ALLOWED_MESSAGE,
         }
@@ -281,7 +284,10 @@ pub async fn load_local_session_folders(
     start_folder: &Path,
 ) -> Result<AllowedWorkspaceFolders, WorkspaceFolderError> {
     let roots = load_project_roots(store).await?;
-    AllowedWorkspaceFolders::local_session(start_folder, &roots)
+    let start = start_folder.to_path_buf();
+    tokio::task::spawn_blocking(move || AllowedWorkspaceFolders::local_session(&start, &roots))
+        .await
+        .map_err(|_| WorkspaceFolderError::Blocking)?
 }
 
 fn absolute_path(path: &Path) -> Result<PathBuf, PathResolveError> {

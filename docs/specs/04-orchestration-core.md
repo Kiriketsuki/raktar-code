@@ -291,7 +291,7 @@ Turn:
 
 ## Data
 
-Record fields in `03-durable-state.md` stay there. This area defines the Thread retirement fields and the Attempt record. All fields below are visible to clients.
+Record fields in `03-durable-state.md` stay there. This area defines the Thread retirement fields, the Attempt record and the User message record. All fields below are visible to clients.
 
 ### Thread
 
@@ -309,14 +309,14 @@ Record fields in `03-durable-state.md` stay there. This area defines the Thread 
 - Provider conversation id. Text, required. Provider conversation from `05-provider-engine.md` bound to the attempt.
 - Started at and completed at. Timestamps, optional. Start and end time.
 
-### User message
+### Slice 1 clarification: User message
 
 The server keeps one record for each user message from the send on. The thread snapshot holds the record of each queued message. The thread updates carry each change of it. This is baseline behaviour.
 
 - Message id. Text, required. Unique id.
 - Run id. Text, required. The run that the message started. A steer has the run that it joined.
-- Text. Text, required. The text as sent. An edit under `13-thread-operations-and-status.md` B28 replaces it.
-- Created at. Timestamp, required. Time of the send.
+- Text. Text, required. The text as sent. An edit under `13-thread-operations-and-status.md` B29 replaces it.
+- Created at. Timestamp, required. Time of the send. A message that waited under B21 gets the time at which it joins the run.
 
 ### Slice 2: Tool caller mark
 
@@ -333,7 +333,7 @@ These fields are visible to clients. A tool caller sets the maker to agent.
 | Create thread: title | Client | 1 to 1,000 characters after the trim. The server does not cut the title. | Blank text fails under E4. A longer title fails with `invalid-request`. |
 | Create thread: configured provider | Client | After the trim, 1 to 64 characters. The first character is a letter. Others are letters, digits, underscores or hyphens. | Fails validation with `invalid-request` under `02-wire-protocol.md` E6. |
 | Create thread: model | Client | 1 to 128 characters after the trim. | Fails with `invalid-request`. |
-| Create thread: text of the first message. Send message: text | Client | At most 120,000 characters in the count of B8. A blank text passes, as in the baseline. The app sends none under `10-thread-creation-and-composer.md` E1. | Fails with `invalid-request` under E6. |
+| Create thread: text of the first message. Send message: text | Client | At most 120,000 characters in the count of B8. A blank text passes, as in the baseline. The app sends none under `10-thread-creation-and-composer.md` B17 and E1. | Fails with `invalid-request` under E6. |
 | Number of queued messages of one thread and number of threads of one project | Client | None | No refusal. |
 
 ## Messages and protocols
@@ -396,7 +396,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 
 - A1. (B1, B2, B3, B5, E1, E2, E3, E4) Create with valid fields and no first message. Try bad project, duplicate id, disabled provider and blank title. Check scope, reply and errors.
 - A2. (B4, B6) Create with a first message. Check one commit, preparing to starting and a commit-only reply.
-- A3. (B7, B8, B9, B12) Send valid text, overlong text and a message to a bad thread. Send a text of 120,000 and of 120,001 code units. Send a text with characters of two code units. Check scope, reply and errors. Create a thread with a first message of 120,001 code units. Check that the command fails and that the catalog shows no new thread.
+- A3. (B4, B7, B8, B9, B12, E6) Send valid text, overlong text and a message to a bad thread. Send a text of 120,000 and of 120,001 code units. Send a text with characters of two code units. Check scope, reply and errors. Create a thread with a first message of 120,001 code units. Check that the command fails and that the catalog shows no new thread.
 - A4. (B10, B11, B13, B14, B15) Send to an idle thread. Check starting, pending to running, one status per thread, run fields and each turn ending.
 - A5. (B16, B17) Send into an active run with queue choice and automatic intent. Check queued runs, order and start after completion.
 - A6. (B19, B20, B21, B22, E7) Steer with active steering and interrupt restart. Check same run, new attempt, superseded attempt, queued steer and failures.
@@ -423,8 +423,8 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A27. (B112, B113) For each row with a size, a length, a count or a character set, send two values. Send one at the bound and one a step outside it. Check that the first one passes. Check that the second one has the result of its row and that nothing else changes.
 - A28. (B114) Add many queued messages to one thread and many threads to one project. Check that the server takes them.
 - A29. (B115) Create a thread with a title of 1,000 characters and of 1,001 characters. Do the same with a model of 128 characters and of 129 characters. Check that the bound itself passes this check. Check that each longer value gets `invalid-request` and creates no thread.
-- A30. (B116, B117, B119) Let an agent write two items in a run and send a message with the queue choice. Read the thread snapshot. Check that no item holds the text of this message. Check that its user message record holds the text. Let the agent write one more item and end the run. Check that the item of the message comes after this last one. Let the agent begin an answer in the second run and steer it. Check that the item of the steer comes after this answer. Let the new attempt write. Check that its items come after the steer.
-- A31. (B18, B117) Queue a message and stop the run. Send another message. Check that its run starts at once. Let this run end. Check that the queued run starts then. Check that its message comes after all items of the newer run.
+- A30. (B21, B116, B117, B119) Let an agent write two items in a run and send a message with the queue choice. Read the thread snapshot. Check that no item holds the text of this message. Check that its user message record holds the text. Let the agent write one more item and end the run. Check that the item of the message comes after this last one. Let the agent begin an answer in the second run and steer it. Check that the item of the steer comes after this answer. Let the agent write more text into an older item. Check that this item keeps its place. Let the new attempt write. Check that its items come after the steer.
+- A31. (B18, B21, B116, B117, B119) Queue a message and stop the run. Wait until the run has ended. Send another message. Check that its run starts at once. Let an item of the stopped run arrive now. Check that it stands before the new message. Let the new run end. Check that the queued run starts then. Check that its message comes after all items of the newer run. Send a message, and steer before its provider turn starts. Let the turn start. Check that the item of the steer stands in this run. Check that the queued run of the steer has the status cancelled.
 - A32. (B35, B118) Send a message and end the server by force before the provider turn starts. Start the server again. Check that the timeline shows no row for the message and that the list of the queue shows it. Send a second message and let both runs end. Check that the first message comes after all items of the second run. Do the first three steps again and remove the message from the queue. Check that the timeline shows no row for it.
 
 ## Open questions

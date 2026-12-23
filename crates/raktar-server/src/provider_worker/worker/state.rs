@@ -88,6 +88,16 @@ pub(super) fn timestamp(config: &ProviderWorkerConfig) -> String {
     }
 }
 
+pub(super) fn timestamp_ms(config: &ProviderWorkerConfig) -> u64 {
+    match config.clock.now() {
+        Ok(time) => u64::try_from(time.unix_millis).unwrap_or_default(),
+        Err(error) => {
+            log_clock_error(error.tag());
+            0
+        }
+    }
+}
+
 fn log_clock_error(tag: &str) {
     tracing::warn!(
         component = crate::logging::COMPONENT,

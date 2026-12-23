@@ -1,7 +1,5 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-#[cfg(feature = "test-support")]
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use raktar_store::{
@@ -13,6 +11,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::logging::COMPONENT;
+#[cfg(feature = "test-support")]
+use crate::store_task_counters::{StoreTaskCounters, commit_write_bytes};
 
 const STORE_REQUEST_CAPACITY: usize = 16;
 
@@ -45,7 +45,7 @@ pub struct StoreHandle {
     schema_version: i64,
     state_home: PathBuf,
     #[cfg(feature = "test-support")]
-    thread_rows_read: Arc<AtomicUsize>,
+    counters: StoreTaskCounters,
 }
 
 enum StoreRequest {
@@ -128,7 +128,7 @@ impl StoreHandle {
                 schema_version,
                 state_home,
                 #[cfg(feature = "test-support")]
-                thread_rows_read: Arc::new(AtomicUsize::new(0)),
+                counters: StoreTaskCounters::default(),
             },
             join,
         )
@@ -152,24 +152,44 @@ impl StoreHandle {
 
     #[cfg(feature = "test-support")]
     pub fn thread_row_read_count(&self) -> usize {
-        self.thread_rows_read.load(Ordering::Relaxed)
+        self.counters.thread_row_read_count()
     }
 
     #[cfg(feature = "test-support")]
     pub fn reset_thread_row_read_count(&self) {
-        self.thread_rows_read.store(0, Ordering::Relaxed);
+        self.counters.reset_thread_row_read_count();
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn commit_write_count(&self) -> usize {
+        self.counters.commit_write_count()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn commit_write_bytes(&self) -> usize {
+        self.counters.commit_write_bytes()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn reset_commit_write_stats(&self) {
+        self.counters.reset_commit_write_stats();
     }
 
     pub async fn commit(&self, request: CommitRequest) -> Result<CommitResult, StoreTaskError> {
+        #[cfg(feature = "test-support")]
+        let write_bytes = commit_write_bytes(&request);
         let (reply, reply_rx) = oneshot::channel();
         self.requests
             .send(StoreRequest::Commit { request, reply })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
+        let result = match reply_rx.await {
             Ok(result) => result.map_err(StoreTaskError::Store),
             Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        };
+        #[cfg(feature = "test-support")]
+        self.counters.record_commit_write(&result, write_bytes);
+        result
     }
 
     pub async fn commit_with_edits(
@@ -177,6 +197,8 @@ impl StoreHandle {
         request: CommitRequest,
         edits: Vec<StoredEdit>,
     ) -> Result<CommitResult, StoreTaskError> {
+        #[cfg(feature = "test-support")]
+        let write_bytes = commit_write_bytes(&request);
         let (reply, reply_rx) = oneshot::channel();
         self.requests
             .send(StoreRequest::CommitWithEdits {
@@ -186,10 +208,13 @@ impl StoreHandle {
             })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
+        let result = match reply_rx.await {
             Ok(result) => result.map_err(StoreTaskError::Store),
             Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        };
+        #[cfg(feature = "test-support")]
+        self.counters.record_commit_write(&result, write_bytes);
+        result
     }
 
     pub async fn save_action(&self, action: ActionRecord) -> Result<(), StoreTaskError> {
@@ -394,8 +419,7 @@ impl StoreHandle {
             Ok(result) => {
                 #[cfg(feature = "test-support")]
                 if let Ok(snapshot) = &result {
-                    self.thread_rows_read
-                        .fetch_add(snapshot.rows.len(), Ordering::Relaxed);
+                    self.counters.record_thread_rows(snapshot.rows.len());
                 }
                 result.map_err(StoreTaskError::Store)
             }

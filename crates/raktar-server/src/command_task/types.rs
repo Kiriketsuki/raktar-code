@@ -10,6 +10,12 @@ use crate::thread_parts::ThreadProjection;
 use crate::value_records::ValueRecordError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirstMessageInput {
+    pub message_id: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandPayload {
     SaveServerSettings {
         display_name: Option<String>,
@@ -35,6 +41,7 @@ pub enum CommandPayload {
         model: String,
         permission_mode: String,
         work_style: String,
+        first_message: Option<FirstMessageInput>,
     },
     RenameThread {
         title: String,

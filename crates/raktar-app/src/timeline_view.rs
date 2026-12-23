@@ -31,7 +31,8 @@ pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{
     GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_blocks,
     build_entries_and_ranges, centered_note, centered_row, clock_style, distance_from_end,
-    ensure_focus_in, focus_handle, note_text, prune_focus, row_entries, row_id, text_message,
+    ensure_focus_in, entry_identity, entry_position, focus_handle, note_text, prune_focus,
+    restore_place, row_entries, row_id, text_message,
 };
 
 struct TextSource {
@@ -68,6 +69,10 @@ pub struct TimelineView {
     full_sync_count: usize,
     #[cfg(test)]
     flush_batches: usize,
+    #[cfg(test)]
+    area_notifies: usize,
+    #[cfg(test)]
+    last_flush_batch: usize,
 }
 
 impl TimelineView {
@@ -110,11 +115,23 @@ impl TimelineView {
             full_sync_count: 0,
             #[cfg(test)]
             flush_batches: 0,
+            #[cfg(test)]
+            area_notifies: 0,
+            #[cfg(test)]
+            last_flush_batch: 0,
         }
     }
 
-    pub(crate) fn set_area_width(&mut self, area_width: f32) {
-        self.area_width = area_width.max(0.0);
+    fn observe_area_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if width <= 0.0 || (width - self.area_width).abs() <= f32::EPSILON {
+            return;
+        }
+        self.area_width = width;
+        #[cfg(test)]
+        {
+            self.area_notifies = self.area_notifies.saturating_add(1);
+        }
+        cx.notify();
     }
 
     pub(crate) fn set_thread_route(&mut self, thread_id: Option<String>, cx: &mut Context<Self>) {
@@ -283,8 +300,7 @@ impl TimelineView {
         {
             self.full_sync_count = self.full_sync_count.saturating_add(1);
         }
-        let previous_top = self.list.logical_scroll_top();
-        let previous_entry = self.entry_identity(previous_top.item_ix, previous_top.offset_in_item);
+        let previous_entry = self.scroll_identity();
         let next_rows = self.model.rows().to_vec();
         self.row_positions.clear();
         for (index, row) in next_rows.iter().enumerate() {
@@ -322,6 +338,13 @@ impl TimelineView {
         self.restore_or_follow(previous_entry);
     }
 
+    fn scroll_identity(&self) -> Option<(String, Option<usize>, gpui::Pixels)> {
+        let top = self.list.logical_scroll_top();
+        let entries = self.entries.borrow();
+        let rows = self.rows.borrow();
+        entry_identity(&entries, &rows, top.item_ix, top.offset_in_item)
+    }
+
     fn restore_or_follow(&mut self, previous_entry: Option<(String, Option<usize>, gpui::Pixels)>) {
         if self.model.follow().is_following() {
             self.pending_place = None;
@@ -332,13 +355,15 @@ impl TimelineView {
             if self.try_restore_place(&place) {
                 self.pending_place = None;
             }
-        } else if let Some((row, block, offset)) = previous_entry
-            && let Some(index) = self.entry_position(&row, block)
-        {
-            self.list.scroll_to(ListOffset {
-                item_ix: index,
-                offset_in_item: offset,
-            });
+        } else if let Some((row, block, offset)) = previous_entry {
+            let entries = self.entries.borrow();
+            let rows = self.rows.borrow();
+            if let Some(index) = entry_position(&entries, &rows, &row, block) {
+                self.list.scroll_to(ListOffset {
+                    item_ix: index,
+                    offset_in_item: offset,
+                });
+            }
         }
     }
 
@@ -453,6 +478,10 @@ impl TimelineView {
         let ids: Vec<String> = std::mem::take(&mut self.dirty_sources)
             .into_iter()
             .collect();
+        #[cfg(test)]
+        {
+            self.last_flush_batch = ids.len();
+        }
         let mut updated = false;
         for id in ids {
             updated |= self.flush_source(&id, cx);
@@ -576,69 +605,10 @@ impl TimelineView {
         self.list.remeasure_items(range);
     }
 
-    fn entry_identity(
-        &self,
-        index: usize,
-        offset: gpui::Pixels,
-    ) -> Option<(String, Option<usize>, gpui::Pixels)> {
-        let entries = self.entries.borrow();
-        if entries.is_empty() {
-            return None;
-        }
-        let entry_index = index.min(entries.len().saturating_sub(1));
-        let entry = entries.get(entry_index)?;
-        let rows = self.rows.borrow();
-        let row = rows.get(entry.row_index)?;
-        Some((row_id(row), entry.block_index, offset))
-    }
-
-    fn entry_position(&self, row: &str, block: Option<usize>) -> Option<usize> {
-        if let Some(index) = self.entry_position_exact(row, block) {
-            return Some(index);
-        }
-        let entries = self.entries.borrow();
-        let rows = self.rows.borrow();
-        entries.iter().position(|entry| {
-            rows.get(entry.row_index)
-                .is_some_and(|value| row_id(value) == row)
-        })
-    }
-
-    fn entry_position_exact(&self, row: &str, block: Option<usize>) -> Option<usize> {
-        let entries = self.entries.borrow();
-        let rows = self.rows.borrow();
-        entries.iter().position(|entry| {
-            rows.get(entry.row_index)
-                .is_some_and(|value| row_id(value) == row && entry.block_index == block)
-        })
-    }
-
     fn try_restore_place(&mut self, place: &KeptPlace) -> bool {
-        if place.first_row.is_empty() {
-            self.list.scroll_to(ListOffset {
-                item_ix: 0,
-                offset_in_item: px(0.0),
-            });
-            return true;
-        }
-        if let Some(index) = self.entry_position_exact(&place.first_row, place.block_index) {
-            self.list.scroll_to(ListOffset {
-                item_ix: index,
-                offset_in_item: px(place.offset.max(0) as f32),
-            });
-            return true;
-        }
-        let row_exists = {
-            let rows = self.rows.borrow();
-            rows.iter().any(|row| row_id(row) == place.first_row)
-        };
-        if row_exists || self.entry_count == 0 {
-            return false;
-        }
-        if place.at_end {
-            self.list.scroll_to_end();
-        }
-        true
+        let entries = self.entries.borrow();
+        let rows = self.rows.borrow();
+        restore_place(&self.list, &entries, &rows, self.entry_count, place)
     }
 }
 
@@ -659,7 +629,17 @@ impl Render for TimelineView {
         let root = self.add_notice(root, &theme, notice, &focus, &weak);
         let root = self.add_body(root, &theme, list_el);
         let root = self.add_note(root, &theme);
-        self.add_scroll_control(root, &theme, show_scroll, &focus, &weak)
+        let root = self.add_scroll_control(root, &theme, show_scroll, &focus, &weak);
+        let area_weak = weak.clone();
+        root.on_children_prepainted(move |bounds, _window, cx| {
+            let width = bounds
+                .iter()
+                .map(|bounds| bounds.size.width.as_f32())
+                .fold(0.0, f32::max);
+            if width > 0.0 {
+                let _ = area_weak.update(cx, |view, cx| view.observe_area_width(width, cx));
+            }
+        })
     }
 }
 

@@ -2,8 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
@@ -58,23 +56,25 @@ const ENDED_RUN_STATUSES: [&str; 4] = [
 ];
 
 #[cfg(test)]
-static COPIED_TEXT_BYTES: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static COPIED_TEXT_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 pub(crate) fn note_text_copy(len: usize) {
     #[cfg(test)]
-    COPIED_TEXT_BYTES.fetch_add(len, Ordering::Relaxed);
+    COPIED_TEXT_BYTES.with(|bytes| bytes.set(bytes.get().saturating_add(len)));
     #[cfg(not(test))]
     let _ = len;
 }
 
 #[cfg(test)]
 pub(crate) fn reset_copied_text_bytes() {
-    COPIED_TEXT_BYTES.store(0, Ordering::Relaxed);
+    COPIED_TEXT_BYTES.with(|bytes| bytes.set(0));
 }
 
 #[cfg(test)]
 pub(crate) fn copied_text_bytes() -> usize {
-    COPIED_TEXT_BYTES.load(Ordering::Relaxed)
+    COPIED_TEXT_BYTES.with(std::cell::Cell::get)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,8 +280,8 @@ fn run_is_active(run: &Value) -> bool {
     text_field(run, RUN_STATUS_FIELD).is_some_and(|status| ACTIVE_RUN_STATUSES.contains(&status))
 }
 
-fn last_assistant_messages<'a>(
-    ordered: &[(u64, &'a Value)],
+fn last_assistant_messages(
+    ordered: &[(u64, &Value)],
     queued_runs: &HashSet<String>,
 ) -> HashMap<String, String> {
     let mut result = HashMap::new();

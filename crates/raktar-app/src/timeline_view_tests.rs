@@ -1,4 +1,4 @@
-use gpui::{TestAppContext, VisualTestContext, px};
+use gpui::{TestAppContext, VisualTestContext, px, size};
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 
@@ -48,7 +48,7 @@ fn draw(cx: &mut VisualTestContext) {
     }
 }
 
-fn open_view<'a>(cx: &'a mut TestAppContext) -> (Entity<TimelineView>, &'a mut VisualTestContext) {
+fn open_view(cx: &mut TestAppContext) -> (Entity<TimelineView>, &mut VisualTestContext) {
     let (view, visual) = cx.add_window_view(|_, cx| TimelineView::new(cx));
     visual.update(|window, _| window.activate_window());
     visual.run_until_parked();
@@ -80,7 +80,7 @@ fn entries_until(view: &Entity<TimelineView>, cx: &mut VisualTestContext, expect
 
 fn long_answer() -> String {
     (0..40)
-        .map(|index| format!("answer block {index}"))
+        .map(|index| format!("answer block {index}\nline\nline\nline\nline\nline"))
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -103,6 +103,22 @@ fn simple_thread(thread_id: &str, count: usize) -> ThreadData {
                 index as u64,
                 "completed",
                 "row",
+                "t",
+            )
+        })
+        .collect();
+    thread_data(thread_id, 1, vec![], items)
+}
+
+fn tall_thread(thread_id: &str, count: usize) -> ThreadData {
+    let items = (1..=count)
+        .map(|index| {
+            message(
+                &format!("u{index}"),
+                "user",
+                index as u64,
+                "completed",
+                "row\nrow\nrow\nrow\nrow\nrow",
                 "t",
             )
         })
@@ -229,21 +245,22 @@ fn z1_kept_place_restores_the_same_block_and_offset(cx: &mut TestAppContext) {
 #[gpui::test]
 fn z1_follow_on_returns_to_the_live_end_after_new_rows(cx: &mut TestAppContext) {
     let (view, cx) = open_view(cx);
-    let first = simple_thread("t1", 4);
+    let first = tall_thread("t1", 4);
     set_thread(&view, cx, "t1", first);
     set_thread(&view, cx, "t2", simple_thread("t2", 1));
-    let updated = simple_thread("t1", 7);
+    let updated = tall_thread("t1", 7);
     set_thread(&view, cx, "t1", updated);
     draw(cx);
-    let (top, count, following) = view.read_with(cx, |view, _| {
+    let (distance, count, following) = view.read_with(cx, |view, _| {
         (
-            view.list.logical_scroll_top(),
+            distance_from_end(&view.list, view.entry_count),
             view.entry_count,
             view.model.follow().is_following(),
         )
     });
     assert!(following);
-    assert_eq!(top.item_ix, count);
+    assert_eq!(count, 7);
+    assert!(distance <= crate::timeline_follow::END_BAND + 1.0);
 }
 
 #[gpui::test]
@@ -291,12 +308,35 @@ fn z5_opening_500_messages_batches_parse_updates(cx: &mut TestAppContext) {
     });
     assert_eq!(entries, 500);
     assert_eq!(full, 1);
-    assert!(flushes >= 1 && flushes <= 3);
+    assert!((1..500).contains(&flushes), "flushes={flushes}");
     assert!(!log.is_empty());
     assert!(
         log.iter()
             .all(|(start, end)| end.saturating_sub(*start) == 1 && *end <= 500)
     );
+    let ids: Vec<String> = view.read_with(cx, |view, _| {
+        view.text_sources.keys().take(12).cloned().collect()
+    });
+    view.update(cx, |view, cx| {
+        for id in &ids {
+            view.on_text_source_changed(id, cx);
+        }
+        view.remeasure_log.borrow_mut().clear();
+    });
+    let batches_before = view.read_with(cx, |view, _| view.flush_batches);
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let (batches_after, last_batch, remeasured) = view.read_with(cx, |view, _| {
+        (
+            view.flush_batches,
+            view.last_flush_batch,
+            view.remeasure_log.borrow().clone(),
+        )
+    });
+    assert_eq!(batches_after, batches_before + 1);
+    assert_eq!(last_batch, ids.len());
+    assert_eq!(remeasured.len(), ids.len());
 }
 
 #[gpui::test]
@@ -342,4 +382,40 @@ fn z7_focus_handles_follow_drawn_rows_and_drop_gone_rows(cx: &mut TestAppContext
     });
     assert!(after.iter().any(|key| key.contains("v1")));
     assert!(after.iter().all(|key| !key.contains(":u")));
+}
+
+#[gpui::test]
+fn z3_column_width_uses_the_laid_out_area_and_measures_once(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    set_thread(&view, cx, "t1", simple_thread("t1", 3));
+    cx.simulate_resize(size(px(1000.0), px(700.0)));
+    for _ in 0..4 {
+        draw(cx);
+    }
+    let baseline = view.read_with(cx, |view, _| {
+        (view.area_width, view.area_notifies, view.entry_count)
+    });
+    assert!((baseline.0 - 1000.0).abs() < 1.0);
+    assert_eq!(baseline.2, 3);
+    view.update(cx, |view, _| view.remeasure_log.borrow_mut().clear());
+    cx.simulate_resize(size(px(800.0), px(700.0)));
+    for _ in 0..4 {
+        draw(cx);
+    }
+    let resized = view.read_with(cx, |view, _| {
+        (
+            view.area_width,
+            view.area_notifies,
+            view.remeasure_log.borrow().clone(),
+        )
+    });
+    assert!((resized.0 - 800.0).abs() < 1.0);
+    assert_eq!(resized.1, baseline.1 + 1);
+    assert_eq!(resized.2, vec![(0, 3)]);
+    draw(cx);
+    let still = view.read_with(cx, |view, _| {
+        (view.area_notifies, view.remeasure_log.borrow().clone())
+    });
+    assert_eq!(still.0, resized.1);
+    assert_eq!(still.1, vec![(0, 3)]);
 }

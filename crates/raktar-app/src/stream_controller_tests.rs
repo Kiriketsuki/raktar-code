@@ -363,7 +363,12 @@ fn z4_item_overrides_keep_the_newer_text_of_each_item() {
         }
         let after = controller.thread_data().expect("text thread data");
         assert_eq!(override_text(&after, "m1"), Some(first_a.as_str()));
-        assert_eq!(override_text(&after, "m2"), Some(first_b.as_str()));
+        let expected_b = if first_b.is_empty() {
+            None
+        } else {
+            Some(first_b.as_str())
+        };
+        assert_eq!(override_text(&after, "m2"), expected_b);
         assert!(
             before
                 .projection

@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Font, IntoElement, ListState,
-    ParentElement, Styled, div, px,
+    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Font, IntoElement, ListOffset,
+    ListState, ParentElement, Styled, div, px,
 };
 use raktar_client::ThreadNote;
 
@@ -18,6 +18,7 @@ use crate::preferences::DevicePreferences;
 use crate::system_clock::SystemClockFormat;
 use crate::texts;
 use crate::theme::{CONTENT_GAP, TEXT_SIZE_BODY, Theme};
+use crate::timeline_follow::KeptPlace;
 use crate::timeline_model::ClipboardPort;
 use crate::timeline_row_view::TimelineEntry;
 use crate::timeline_rows::{TimelineRow, TimelineRow::Assistant, TimelineRow::User};
@@ -194,6 +195,79 @@ pub(crate) fn distance_from_end(list: &ListState, count: usize) -> f32 {
         Some(bounds) => (bounds.bottom().as_f32() - viewport.bottom().as_f32()).max(0.0),
         None => f32::INFINITY,
     }
+}
+
+pub(crate) fn entry_identity(
+    entries: &[TimelineEntry],
+    rows: &[TimelineRow],
+    index: usize,
+    offset: gpui::Pixels,
+) -> Option<(String, Option<usize>, gpui::Pixels)> {
+    if entries.is_empty() {
+        return None;
+    }
+    let entry_index = index.min(entries.len().saturating_sub(1));
+    let entry = entries.get(entry_index)?;
+    let row = rows.get(entry.row_index)?;
+    Some((row_id(row), entry.block_index, offset))
+}
+
+pub(crate) fn entry_position(
+    entries: &[TimelineEntry],
+    rows: &[TimelineRow],
+    row: &str,
+    block: Option<usize>,
+) -> Option<usize> {
+    if let Some(index) = entry_position_exact(entries, rows, row, block) {
+        return Some(index);
+    }
+    entries.iter().position(|entry| {
+        rows.get(entry.row_index)
+            .is_some_and(|value| row_id(value) == row)
+    })
+}
+
+pub(crate) fn entry_position_exact(
+    entries: &[TimelineEntry],
+    rows: &[TimelineRow],
+    row: &str,
+    block: Option<usize>,
+) -> Option<usize> {
+    entries.iter().position(|entry| {
+        rows.get(entry.row_index)
+            .is_some_and(|value| row_id(value) == row && entry.block_index == block)
+    })
+}
+
+pub(crate) fn restore_place(
+    list: &ListState,
+    entries: &[TimelineEntry],
+    rows: &[TimelineRow],
+    entry_count: usize,
+    place: &KeptPlace,
+) -> bool {
+    if place.first_row.is_empty() {
+        list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.0),
+        });
+        return true;
+    }
+    if let Some(index) = entry_position_exact(entries, rows, &place.first_row, place.block_index) {
+        list.scroll_to(ListOffset {
+            item_ix: index,
+            offset_in_item: px(place.offset.max(0) as f32),
+        });
+        return true;
+    }
+    let row_exists = rows.iter().any(|row| row_id(row) == place.first_row);
+    if row_exists || entry_count == 0 {
+        return false;
+    }
+    if place.at_end {
+        list.scroll_to_end();
+    }
+    true
 }
 
 pub(crate) struct GpuiClipboard<'a> {

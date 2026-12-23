@@ -2,6 +2,12 @@ name: Blood Windows build
 
 on:
   workflow_dispatch:
+    inputs:
+      compiler_run_id:
+        description: "Run id with the Blood Windows compiler artifact"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -14,11 +20,14 @@ env:
   LLVM_VERSION: "21.1.8"
   LLVM_WINDOWS_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
   LLVM_WINDOWS_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
+  BLOOD_WINDOWS_ARTIFACT: "blood-windows-x86_64-0.0.19"
+  BLOOD_WINDOWS_ARTIFACT_DIGEST: "sha256:df65a15dc419b2b846fd4268484d1d0f8c5cc33dd9d2e4c66c6080231887b09d"
 
 # The jobs stage the compiler bootstrap closure from tools/bootstrap-members.txt, not the full checkout, to stay under the seed package limit.
 jobs:
   ir:
     name: Write the Windows IR
+    if: inputs.compiler_run_id == ''
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -179,6 +188,7 @@ jobs:
   windows:
     name: Build the Windows compiler
     needs: ir
+    if: inputs.compiler_run_id == ''
     runs-on: windows-2025
     timeout-minutes: 150
     defaults:
@@ -302,6 +312,12 @@ jobs:
           git config --global core.eol lf
           git config --global core.symlinks false
 
+      - name: Check out the workflow repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: workflow-repo
+          persist-credentials: false
+
       - name: Check out the Blood source at the pinned commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -319,70 +335,13 @@ jobs:
           }
           Write-Host "Blood commit $head"
 
-      - name: Set up the MSVC environment
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          if (-not (Test-Path -LiteralPath $vswhere)) { throw 'vswhere.exe not found' }
-          $vsLines = @(& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
-          $vsCode = $LASTEXITCODE
-          $vsPath = if ($vsLines.Count -gt 0) { $vsLines[0] } else { '' }
-          if ($vsCode -ne 0 -or [string]::IsNullOrWhiteSpace($vsPath)) {
-            throw 'Visual Studio Build Tools not found'
-          }
-          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
-          $before = @{}
-          foreach ($entry in ($env:PATH -split ';')) {
-            if ($entry) { $before[$entry.ToLowerInvariant()] = $true }
-          }
-          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-          foreach ($entry in ($env:PATH -split ';')) {
-            if ($entry -and -not $before.ContainsKey($entry.ToLowerInvariant())) {
-              $entry | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            }
-          }
-          foreach ($name in @('INCLUDE','LIB','LIBPATH','WindowsSdkDir','WindowsSDKVersion','VCToolsInstallDir')) {
-            $value = [Environment]::GetEnvironmentVariable($name)
-            if (-not [string]::IsNullOrWhiteSpace($value)) {
-              "$name=$value" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-          Write-Host "Visual Studio at $vsPath"
-
-      - name: Download and unpack LLVM
-        run: |
-          $ErrorActionPreference = 'Stop'
-          . "$env:RUNNER_TEMP\measure.ps1"
-          Measure-Step -Name 'Download and unpack LLVM 21.1.8' -Action {
-            $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$($env:LLVM_VERSION)/$($env:LLVM_WINDOWS_ARCHIVE)"
-            $archive = Join-Path $env:RUNNER_TEMP $env:LLVM_WINDOWS_ARCHIVE
-            $root = Join-Path $env:RUNNER_TEMP "llvm-$($env:LLVM_VERSION)"
-            if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }
-            if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
-            New-Item -ItemType Directory -Force -Path $root | Out-Null
-            & curl.exe -fsSL --retry 3 --retry-delay 5 --proto '=https' -o $archive $url
-            if ($LASTEXITCODE -ne 0) { throw "LLVM download failed with exit code $LASTEXITCODE" }
-            $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actual -ne $env:LLVM_WINDOWS_SHA256) {
-              throw "LLVM archive SHA-256 mismatch: expected $($env:LLVM_WINDOWS_SHA256), got $actual"
-            }
-            & tar.exe -xf $archive --strip-components=1 -C $root
-            if ($LASTEXITCODE -ne 0) { throw "LLVM unpack failed with exit code $LASTEXITCODE" }
-            Remove-Item -LiteralPath $archive -Force
-            $bin = Join-Path $root 'bin'
-            $clang = Join-Path $bin 'clang.exe'
-            $lldLink = Join-Path $bin 'lld-link.exe'
-            if (-not (Test-Path -LiteralPath $clang -PathType Leaf)) { throw 'clang.exe missing after LLVM unpack' }
-            if (-not (Test-Path -LiteralPath $lldLink -PathType Leaf)) { throw 'lld-link.exe missing after LLVM unpack' }
-            $versionText = (& $clang --version) -join "`n"
-            if ($LASTEXITCODE -ne 0 -or $versionText -notmatch [regex]::Escape($env:LLVM_VERSION)) {
-              throw "Unexpected Clang version output: $versionText"
-            }
-            $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            "CC=$clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            "BLOOD_CC=$clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            Write-Host ($versionText -split "`n" | Select-Object -First 1)
-          }
+      - name: Set up the Windows build toolchain
+        uses: ./workflow-repo/.github/actions/windows-build-toolchain
+        with:
+          llvm_version: ${{ env.LLVM_VERSION }}
+          llvm_archive: ${{ env.LLVM_WINDOWS_ARCHIVE }}
+          llvm_sha256: ${{ env.LLVM_WINDOWS_SHA256 }}
+          measure: "true"
 
       - name: Download the Windows IR
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -587,3 +546,225 @@ jobs:
           path: ${{ runner.temp }}/dist
           if-no-files-found: error
           retention-days: 7
+
+  windows-host:
+    name: Test the host part on Windows
+    if: inputs.compiler_run_id != ''
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Use LF line endings for the checkout
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the compiler artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPILER_RUN_ID: ${{ inputs.compiler_run_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runId = [string]$env:COMPILER_RUN_ID
+          if ([string]::IsNullOrWhiteSpace($runId)) { throw 'compiler_run_id is empty' }
+          $name = $env:BLOOD_WINDOWS_ARTIFACT
+          $dest = Join-Path $env:RUNNER_TEMP 'compiler'
+          if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          $json = & gh api "repos/$($env:GITHUB_REPOSITORY)/actions/runs/$runId/artifacts?per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw "artifact lookup failed with exit code $LASTEXITCODE" }
+          $artifacts = ($json -join "`n") | ConvertFrom-Json
+          $artifact = @($artifacts.artifacts | Where-Object { $_.name -eq $name }) | Select-Object -First 1
+          if ($null -eq $artifact) { throw "artifact $name not found in run $runId" }
+          if ($artifact.expired) { throw "artifact $name is expired" }
+          if ($artifact.digest -ne $env:BLOOD_WINDOWS_ARTIFACT_DIGEST) {
+            throw "artifact digest mismatch: expected $($env:BLOOD_WINDOWS_ARTIFACT_DIGEST), got $($artifact.digest)"
+          }
+          Write-Host "artifact $name digest $($artifact.digest)"
+          & gh run download $runId --repo $env:GITHUB_REPOSITORY --name $name --dir $dest
+          if ($LASTEXITCODE -ne 0) { throw "artifact download failed with exit code $LASTEXITCODE" }
+          "BLOOD_EXE=$(Join-Path $dest 'blood.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify the artifact files
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:RUNNER_TEMP 'compiler'
+          $sums = Join-Path $dest 'SHA256SUMS.txt'
+          if (-not (Test-Path -LiteralPath $sums -PathType Leaf)) { throw 'SHA256SUMS.txt is missing' }
+          $listed = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+          $lines = @(Get-Content -LiteralPath $sums)
+          if ($lines.Count -eq 0) { throw 'SHA256SUMS.txt is empty' }
+          foreach ($line in $lines) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            if ($line -notmatch '^([0-9a-fA-F]{64})  (.+)$') { throw "bad SHA256SUMS line: $line" }
+            $want = $Matches[1].ToLowerInvariant()
+            $rel = $Matches[2]
+            [void]$listed.Add($rel)
+            $file = Join-Path $dest ($rel -replace '/', '\')
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "missing artifact file: $rel" }
+            $got = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($got -ne $want) { throw "SHA-256 mismatch for ${rel}: expected $want, got $got" }
+          }
+          foreach ($file in @(Get-ChildItem -LiteralPath $dest -Recurse -File)) {
+            $rel = [System.IO.Path]::GetRelativePath($dest, $file.FullName).Replace('\', '/')
+            if ($rel -eq 'SHA256SUMS.txt') { continue }
+            if (-not $listed.Contains($rel)) { throw "unlisted artifact file: $rel" }
+          }
+          Write-Host "Verified $($listed.Count) artifact files against SHA256SUMS.txt"
+
+      - name: Set up the Windows test toolchain
+        uses: ./.github/actions/windows-build-toolchain
+        with:
+          llvm_version: ${{ env.LLVM_VERSION }}
+          llvm_archive: ${{ env.LLVM_WINDOWS_ARCHIVE }}
+          llvm_sha256: ${{ env.LLVM_WINDOWS_SHA256 }}
+          measure: "false"
+
+      - name: Stage a workspace with only windows_host
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ws = Join-Path $env:RUNNER_TEMP 'windows-host-ws'
+          if (Test-Path -LiteralPath $ws) { Remove-Item -LiteralPath $ws -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $ws | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'blood\windows_host') -Destination (Join-Path $ws 'windows_host') -Recurse
+          $text = "Workspace { members: [`"windows_host`"] toolchain: `"0.0.19`" }`n"
+          [System.IO.File]::WriteAllText((Join-Path $ws 'workspace.blood'), $text, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Check the host package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location (Join-Path $env:RUNNER_TEMP 'windows-host-ws')
+          try {
+            & $env:BLOOD_EXE check
+            if ($LASTEXITCODE -ne 0) { throw "blood check failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Lint the host package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location (Join-Path $env:RUNNER_TEMP 'windows-host-ws')
+          try {
+            & $env:BLOOD_EXE lint
+            if ($LASTEXITCODE -ne 0) { throw "blood lint failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Test the host package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location (Join-Path $env:RUNNER_TEMP 'windows-host-ws')
+          try {
+            & $env:BLOOD_EXE test
+            if ($LASTEXITCODE -ne 0) { throw "blood test failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Check the whole Blood workspace
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'blood')
+          try {
+            $out = (& $env:BLOOD_EXE check 2>&1 | Out-String)
+            $code = $LASTEXITCODE
+          } finally {
+            Pop-Location
+          }
+          Write-Host "Whole workspace blood check exit code: $code"
+          Write-Host $out
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value @(
+            '### Whole workspace blood check',
+            '',
+            "Exit code: $code",
+            '',
+            '```',
+            $out.TrimEnd(),
+            '```'
+          )
+
+      - name: Build capture and check three requests on Windows
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ws = Join-Path $env:RUNNER_TEMP 'capture-ws'
+          if (Test-Path -LiteralPath $ws) { Remove-Item -LiteralPath $ws -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $ws | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'blood\capture') -Destination (Join-Path $ws 'capture') -Recurse
+          $text = "Workspace { members: [`"capture`"] toolchain: `"0.0.19`" }`n"
+          [System.IO.File]::WriteAllText((Join-Path $ws 'workspace.blood'), $text, [System.Text.UTF8Encoding]::new($false))
+          $capture = Join-Path $env:RUNNER_TEMP 'raktar-capture.exe'
+          Push-Location $ws
+          try {
+            & $env:BLOOD_EXE build capture.main -o $capture
+            if ($LASTEXITCODE -ne 0) { throw "blood build capture.main failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+          function Invoke-Capture {
+            param([string]$Request)
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $capture
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardInput = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $p.StandardInput.Write($Request)
+            $p.StandardInput.Close()
+            $out = $p.StandardOutput.ReadToEnd()
+            $err = $p.StandardError.ReadToEnd()
+            $p.WaitForExit()
+            if ($p.ExitCode -ne 0) { throw "capture exited with code $($p.ExitCode): $err" }
+            return $out.Trim()
+          }
+          function New-Request {
+            param([string]$Program, [string[]]$Arguments, [int]$TimeoutMs)
+            return ([ordered]@{
+              program = $Program
+              arguments = @($Arguments)
+              environment = @()
+              remove_environment = @()
+              working_folder = $env:RUNNER_TEMP
+              timeout_ms = $TimeoutMs
+              stdout_bytes = 4096
+              stderr_bytes = 4096
+              stop_on_stdout_limit = $true
+              stop_on_stderr_limit = $true
+            } | ConvertTo-Json -Compress -Depth 5)
+          }
+          $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+          $ping = Join-Path $env:SystemRoot 'System32\ping.exe'
+          $exitRequest = New-Request -Program $cmd -Arguments @('/d','/s','/c','echo out&echo err 1>&2&exit 7') -TimeoutMs 5000
+          $exitReply = (Invoke-Capture -Request $exitRequest) | ConvertFrom-Json
+          if ($exitReply.exit_code -ne 7) { throw "capture exit code: expected 7, got $($exitReply.exit_code)" }
+          $stdoutText = -join @($exitReply.stdout | ForEach-Object { [char]$_ })
+          $stderrText = -join @($exitReply.stderr | ForEach-Object { [char]$_ })
+          if ($stdoutText -ne "out`r`n") { throw 'capture stdout mismatch' }
+          if ($stderrText -ne "err`r`n") { throw 'capture stderr mismatch' }
+          if ($exitReply.stdout_overflow -or $exitReply.stderr_overflow) { throw 'capture overflow flag is set' }
+          $timeRequest = New-Request -Program $cmd -Arguments @('/d','/s','/c',"$ping -n 10 127.0.0.1") -TimeoutMs 400
+          $timeReply = (Invoke-Capture -Request $timeRequest) | ConvertFrom-Json
+          if ($timeReply.error.tag -ne 'process-wait-timeout') { throw "capture timeout tag: got $($timeReply.error.tag)" }
+          if ($timeReply.error.message -ne 'process exit timed out') { throw "capture timeout message: got $($timeReply.error.message)" }
+          $batch = Join-Path $env:RUNNER_TEMP 'refuse.bat'
+          [System.IO.File]::WriteAllText($batch, "@echo off`r`n", [System.Text.UTF8Encoding]::new($false))
+          $batchRequest = New-Request -Program $batch -Arguments @() -TimeoutMs 5000
+          $batchReply = (Invoke-Capture -Request $batchRequest) | ConvertFrom-Json
+          if ($batchReply.error.tag -ne 'batch-file-unsupported') { throw "capture batch tag: got $($batchReply.error.tag)" }
+          if ($batchReply.error.message -ne 'batch file is not supported. Use the underlying executable') { throw "capture batch message: got $($batchReply.error.message)" }
+          Write-Host 'capture exit code, timeout, and batch refusal: ok'

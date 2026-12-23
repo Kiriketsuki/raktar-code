@@ -1,8 +1,11 @@
-//! Texts of the main window, the boot screen, the connection view and the error dialog.
+//! Texts of the main window, the boot screen, the connection view, the route
+//! screens, the top bar and the error dialog.
 
 use std::time::Duration;
 
 use raktar_client::{ConnectionState, FailureReason};
+
+use crate::error_notice::ErrorOrigin;
 
 pub const APP_DISPLAY_NAME: &str = "Raktar Code";
 pub const APP_ICON_MARK: &str = "R";
@@ -19,8 +22,26 @@ pub const CONNECTION_HEADING: &str = "Local connection";
 pub const RETRY_LABEL: &str = "Retry";
 pub const RETRY_ARIA_LABEL: &str = "Retry local connection";
 pub const ERROR_HEADING: &str = "The app could not start";
+pub const ERROR_HEADING_RUNNING: &str = "The app stopped because of an error";
 pub const QUIT_LABEL: &str = "Quit";
 pub const QUIT_ARIA_LABEL: &str = "Quit Raktar Code";
+pub const ROUTE_LOADING_TEXT: &str = "Loading";
+pub const HOME_PLACEHOLDER_TEXT: &str = "Home";
+pub const THREAD_PLACEHOLDER_TEXT: &str = "Thread";
+pub const THREAD_LOAD_FAILED_HEADING: &str = "The thread could not load";
+pub const PAGE_NOT_FOUND_HEADING: &str = "Page not found";
+pub const PAGE_NOT_FOUND_TEXT: &str = "This page does not exist.";
+pub const HOME_LABEL: &str = "Home";
+pub const HOME_ARIA_LABEL: &str = "Go to home";
+pub const TOP_BAR_SEPARATOR: &str = "/";
+pub const LETTER_TILE_FALLBACK: &str = "RC";
+
+pub const fn error_heading(origin: ErrorOrigin) -> &'static str {
+    match origin {
+        ErrorOrigin::Startup => ERROR_HEADING,
+        ErrorOrigin::Running => ERROR_HEADING_RUNNING,
+    }
+}
 
 pub fn migration_step_text(step_number: u32, step_count: u32) -> String {
     format!("Step {step_number} of {step_count}")
@@ -114,5 +135,14 @@ mod tests {
         for (reason, expected) in reasons {
             assert_eq!(failure_reason_text(reason), expected);
         }
+    }
+
+    #[test]
+    fn b5_e3_r1_8_error_window_has_two_texts_by_origin() {
+        let startup = error_heading(ErrorOrigin::Startup);
+        let running = error_heading(ErrorOrigin::Running);
+        assert_eq!(startup, "The app could not start");
+        assert!(!running.is_empty());
+        assert_ne!(startup, running);
     }
 }

@@ -3,10 +3,15 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use gpui::{Bounds, TestAppContext, VisualTestContext, WindowBounds, point, px, size};
-use raktar_app::main_window::{
-    AppRuntime, install_quit_observer, open_error_window, open_main_window,
+use gpui::{
+    AnyWindowHandle, Bounds, Context, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext,
+    VisualTestContext, Window, WindowBounds, point, px, size,
 };
+use raktar_app::error_notice::ErrorOrigin;
+use raktar_app::main_window::{
+    AppRuntime, MainWindow, install_quit_observer, open_error_window, open_main_window,
+};
+use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::window_placement::{Placement, PlacementTracker, default_placement};
@@ -56,6 +61,50 @@ fn install_runtime(
             install_quit_observer(app);
         }
     });
+}
+
+fn with_main_view<R>(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    change: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) -> R,
+) -> R {
+    visual
+        .update_window(window, |root, window, cx| {
+            let view = root
+                .downcast::<MainWindow>()
+                .map_err(|_| ())
+                .expect("main window view");
+            view.update(cx, |view, cx| change(view, window, cx))
+        })
+        .expect("update main window")
+}
+
+fn draw_window(visual: &mut VisualTestContext) {
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn catalog_with_thread_title(title: &str) -> CatalogData {
+    CatalogData {
+        phase: raktar_client::CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: "p1".to_string(),
+            title: "Work".to_string(),
+        }],
+        threads: vec![ThreadRow {
+            thread_id: "t1".to_string(),
+            project_id: "p1".to_string(),
+            title: title.to_string(),
+        }],
+    }
+}
+
+fn thread_route() -> Route {
+    Route::Thread {
+        environment_id: "env-1".to_string(),
+        thread_id: "t1".to_string(),
+    }
 }
 
 #[gpui::test]
@@ -129,10 +178,124 @@ fn b7_e15_a20_quit_flushes_a_pending_placement_save(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn b5_e3_fatal_error_opens_an_app_error_dialog(cx: &mut TestAppContext) {
-    cx.update(|app| open_error_window(app, "another live server owns the state home".to_string()));
+    cx.update(|app| {
+        open_error_window(
+            app,
+            ErrorOrigin::Startup,
+            "another live server owns the state home".to_string(),
+        );
+    });
     cx.run_until_parked();
     let windows = cx.windows();
     assert_eq!(windows.len(), 1);
     let mut visual = VisualTestContext::from_window(windows[0], cx);
     assert_eq!(visual.window_title().as_deref(), Some("Raktar Code"));
+}
+
+#[gpui::test]
+fn b14_b20_r1_5_window_title_follows_catalog_titles_and_renames(cx: &mut TestAppContext) {
+    let dir = TempDir::new("title");
+    install_runtime(
+        cx,
+        default_placement(None),
+        Some(FileStateStore::new(dir.path())),
+        false,
+    );
+    cx.update(open_main_window);
+    cx.run_until_parked();
+    let windows = cx.windows();
+    let mut visual = VisualTestContext::from_window(windows[0], cx);
+    with_main_view(&mut visual, windows[0], |view, _window, cx| {
+        view.open_route(thread_route(), cx);
+        view.apply_catalog_data(catalog_with_thread_title("Alpha"), cx);
+    });
+    draw_window(&mut visual);
+    assert_eq!(visual.window_title().as_deref(), Some("Work / Alpha"));
+    let top = with_main_view(&mut visual, windows[0], |view, _window, _cx| {
+        view.route_view().top_bar()
+    });
+    assert_eq!(top.project_title.as_deref(), Some("Work"));
+    assert_eq!(top.thread_title.as_deref(), Some("Alpha"));
+    with_main_view(&mut visual, windows[0], |view, _window, cx| {
+        view.apply_catalog_data(catalog_with_thread_title("Gamma"), cx);
+    });
+    draw_window(&mut visual);
+    assert_eq!(visual.window_title().as_deref(), Some("Work / Gamma"));
+    with_main_view(&mut visual, windows[0], |view, _window, cx| {
+        view.apply_catalog_data(catalog_with_thread_title("   "), cx);
+    });
+    draw_window(&mut visual);
+    assert_eq!(visual.window_title().as_deref(), Some("Raktar Code"));
+}
+
+#[gpui::test]
+fn b19_e7_a10_r1_4_not_found_home_control_works_by_keyboard(cx: &mut TestAppContext) {
+    let dir = TempDir::new("not-found");
+    install_runtime(
+        cx,
+        default_placement(None),
+        Some(FileStateStore::new(dir.path())),
+        false,
+    );
+    cx.update(open_main_window);
+    cx.run_until_parked();
+    let windows = cx.windows();
+    let mut visual = VisualTestContext::from_window(windows[0], cx);
+    with_main_view(&mut visual, windows[0], |view, _window, cx| {
+        view.open_route(Route::Unknown, cx);
+    });
+    draw_window(&mut visual);
+    assert_eq!(
+        with_main_view(&mut visual, windows[0], |view, _window, _cx| {
+            view.route().clone()
+        }),
+        Route::Unknown
+    );
+    with_main_view(&mut visual, windows[0], |view, window, cx| {
+        let focus = view.home_focus().clone();
+        window.focus(&focus, cx);
+    });
+    draw_window(&mut visual);
+    let enter = Keystroke::parse("enter").expect("enter keystroke");
+    visual.simulate_event(KeyDownEvent {
+        keystroke: enter.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.simulate_event(KeyUpEvent { keystroke: enter });
+    draw_window(&mut visual);
+    let route = with_main_view(&mut visual, windows[0], |view, _window, _cx| {
+        view.route().clone()
+    });
+    assert_eq!(route, Route::Home);
+    let history_len = with_main_view(&mut visual, windows[0], |view, _window, _cx| {
+        view.route_history().entries().len()
+    });
+    assert_eq!(history_len, 2);
+}
+
+#[gpui::test]
+fn b34_b40_a17_r1_6_letter_tile_adds_no_screen_reader_text(cx: &mut TestAppContext) {
+    let dir = TempDir::new("tile-a11y");
+    install_runtime(
+        cx,
+        default_placement(None),
+        Some(FileStateStore::new(dir.path())),
+        false,
+    );
+    cx.update(open_main_window);
+    cx.run_until_parked();
+    let windows = cx.windows();
+    let mut visual = VisualTestContext::from_window(windows[0], cx);
+    with_main_view(&mut visual, windows[0], |view, _window, cx| {
+        view.open_route(thread_route(), cx);
+        view.apply_catalog_data(catalog_with_thread_title("Alpha"), cx);
+    });
+    draw_window(&mut visual);
+    visual.simulate_accessibility_activation();
+    draw_window(&mut visual);
+    let tree = visual
+        .update(|window, _cx| window.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(!tree.contains("HR"));
 }

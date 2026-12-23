@@ -145,6 +145,11 @@ impl MainViewState {
         self.boot.process_ended();
     }
 
+    /// Whether the first connection is ready and the app view can show. Spec 08 B3.
+    pub fn app_ready(&self) -> bool {
+        self.readiness_seen && self.connection.state == ConnectionState::Connected
+    }
+
     pub fn content(&self, now: Duration) -> MainContent {
         let startup_notice = self.connection.startup_notice;
         if self.readiness_seen {
@@ -231,6 +236,30 @@ mod tests {
                 show_starting: true,
             })
         );
+    }
+
+    #[test]
+    fn b3_app_ready_waits_for_readiness_and_a_connected_session() {
+        let mut state = MainViewState::new();
+        assert!(!state.app_ready());
+        state.apply_snapshot(snapshot(
+            connecting_view(ConnectionState::Connecting),
+            true,
+            true,
+        ));
+        assert!(!state.app_ready());
+        state.apply_snapshot(snapshot(
+            connecting_view(ConnectionState::Connected),
+            true,
+            true,
+        ));
+        assert!(state.app_ready());
+        state.apply_snapshot(snapshot(
+            connecting_view(ConnectionState::Reconnecting),
+            true,
+            true,
+        ));
+        assert!(!state.app_ready());
     }
 
     #[test]

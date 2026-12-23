@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use crate::launcher::MigrationReport;
 use crate::local_connection::LocalConnectionView;
-use crate::shell_connection::{LocalConnectionShell, ShellConnectionError};
+use crate::route_view::{CatalogData, ThreadData};
+use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
 use crate::supervision::SupervisionEffect;
 
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -25,12 +26,15 @@ pub enum ShellEvent {
     ProcessEnded,
     Effects(Vec<SupervisionEffect>),
     Snapshot(ShellSnapshot),
+    Catalog(CatalogData),
+    Thread(Option<ThreadData>),
     Error(ShellConnectionError),
 }
 
 enum ShellCommand {
     Sync,
     Retry,
+    SetThread(Option<String>),
     Quit,
 }
 
@@ -103,6 +107,11 @@ impl ShellHandle {
         self.send_command(ShellCommand::Sync)
     }
 
+    /// Ask the worker to open one thread subscription or close the open one.
+    pub fn set_thread(&self, thread_id: Option<String>) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::SetThread(thread_id))
+    }
+
     fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
         self.commands
             .send(command)
@@ -149,6 +158,7 @@ fn run_worker(
                     emit(&events, ShellEvent::Error(error));
                 }
             }
+            Ok(ShellCommand::SetThread(thread_id)) => shell.set_thread(thread_id),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -191,6 +201,13 @@ fn emit_step_outcome(
     }
     if !effects.is_empty() {
         emit(events, ShellEvent::Effects(effects));
+    }
+    for notice in shell.take_stream_notices() {
+        match notice {
+            StreamNotice::Catalog(data) => emit(events, ShellEvent::Catalog(data)),
+            StreamNotice::Thread(data) => emit(events, ShellEvent::Thread(data)),
+            StreamNotice::Error(error) => emit(events, ShellEvent::Error(error)),
+        }
     }
     let next = snapshot(shell);
     if next != *last_snapshot {

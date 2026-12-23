@@ -25,6 +25,7 @@ In scope for Slice 1:
 In scope for Slice 2:
 
 - The home route over several environments.
+- The view for a thread of an environment that the app does not know.
 
 Waiting after Slice 1:
 
@@ -93,7 +94,7 @@ Main window and startup:
 - B14. The window title shows project and thread title separated by a slash. With no project it shows the thread title. With no open server thread it shows the app display name.
 - B15. The thread route names one environment id and one thread id. The app keeps a route history under B35 to B40.
 - B16. The thread route shows the sidebar and the thread content of areas 09, 10 and 11.
-- B17. Once the catalog is live, an unknown, deleted or archived thread returns the app to the home route. While it waits, it shows no thread content.
+- B17. Once the catalog is live, an unknown, deleted or archived thread returns the app to the home route. While it waits, it shows no thread content. B55 gives the exception for an unknown environment.
 - B18. When the thread fails to load, the app shows a thread load failure view with the cause.
 - B19. When the app must open a route that it does not know, it shows a page not found view. The view has a control to the home route. Deep links can lead there, and they wait for a later part of this area. So no action of a person leads there in Slice 1. The form of this view is a build choice.
 - B20. The top bar shows the project icon and display title, a slash separator and the thread title. The draft title comes from area 10. `07-projects-workspaces.md` B34 to B40 state the icon. The height of the top bar and the cut of a long title are build choices.
@@ -133,6 +134,10 @@ Main window and startup:
 
 - B46. The home route counts the projects of every switched-on environment. A project of a connected environment comes first, and the local environment counts as connected while it starts. When no such project exists, a held project of an away environment counts. B42 gives the order inside each group. This is baseline behaviour.
 - B47. The home route waits for the first catalog of the local environment for at most 5 seconds, while its connection starts or is connected. The empty view shows only after the first catalog of every switched-on environment. An environment that is away after three failed attempts, or that has a blocking failure, does not hold it up. This is baseline behaviour.
+
+### Slice 2: Thread of an unknown environment
+
+- B55. The route of a thread can name an environment that the app does not know, such as one that the person removed. The route then stays, and the app does not return to the home route. In place of the thread, the view says that the app has no connection to the environment of this thread. A control there opens the Environments page of `15-settings-and-preferences.md`. The same view shows for an environment that is off, when the app holds no row of the thread. With a held row, the thread stays on screen under `14-interface-state-and-sync.md` B126 and B130. The app waits for its saved environment entries before it decides. This is baseline behaviour.
 
 ### Slice 1 clarification: Escape, notices and sidebar frame
 
@@ -253,6 +258,7 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 - A26. (B49, B50, B54) Let four notices come in less than 5 seconds, for example with renames that fail. Check that three notices show. Check that they stand at the top right, below the top bar, with the newest first. Check that each one has a close control. Check that each one goes away after 5 seconds. Show one notice and hold the pointer over it for 10 seconds. Check that it still shows. Take the pointer away. Check that it goes away. Show one notice and make another window the active one for 10 seconds. Check that the notice still shows. Put a text of more than 120,000 characters into the composer and send it. Check that its notice stands at the composer. Check that it still shows after 10 seconds.
 - A27. (B21, B51, B52) Open a window of 1100 logical pixels with more threads than the sidebar can show. Check that the sidebar is 256 logical pixels wide. Scroll the list. Check that the header and the footer keep their place. Hide the sidebar. Check that the show and hide control keeps its place at the left end of the top edge.
 - A28. (B24, B53) Open the overlay in a window of 600 logical pixels. Check that it leaves 12 logical pixels free at the right edge. Check that the rest is dim. Check that the show and hide control does not show. Press Escape. Check that the overlay closes. Open it again and press outside of it. Check that it closes. Open it again and open a thread from it. Check that it closes.
+- A29. (B17, B55) Open a thread of a second environment. Open the settings and remove this environment. Close the settings. Check that the route is still the one of the thread. Check that the view says that the app has no connection to its environment. Select the control. Check that the Environments page shows. Add the environment again and go back to the thread. Check that the thread shows.
 
 ## Open questions
 

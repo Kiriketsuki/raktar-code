@@ -97,7 +97,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B25. The desktop shell treats the local server as ready only after it receives the readiness report.
 - B26. The desktop shell waits up to three minutes for the readiness report.
 - B27. The server sends migration reports on the private control stream that carries the readiness report. The server sends a start report when pending migrations begin. It sends one progress report for each migration step and one finish report. Each step report carries the step number, the step count and a long-step flag. The server keeps a fixed list of long migration steps. The list holds the steps that scan or rewrite every stored item, event or message. On a first start with a new database the server sends the start report and the finish report, with no step report between them. A repeat report carries no visible change. While reports arrive, the desktop shell keeps waiting past the readiness limit.
-- B28. An early server exit before readiness starts a new server after a crash backoff delay. Each new start uses the port of the start before it, and the desktop shell makes no new scan. So a port that another program took stays the port of each new start until the person starts the app again. This is baseline behaviour.
+- B28. An early server exit before readiness starts a new server after a crash backoff delay. Before each new start the desktop shell makes the scan of B16 and B17 again. So the server gets the same port when this port is free, and the next free one when another program took it. This scan is a rule of Raktar Code, not baseline behaviour. The baseline keeps the port of the start before it.
 - B29. Crash backoff starts at half a second, doubles each failed start and caps at ten seconds.
 - B30. A successful readiness report resets the crash backoff delay to its starting value.
 - B31. After three failed starts without readiness, the desktop shell reports a startup failure to the user.
@@ -268,7 +268,7 @@ The server writes this record after it binds its listener and removes it on clea
 - A27. (E18) Make the restarted server fail to become ready after a mode change. Check the startup failure rules.
 - A28. (B48) Start the packaged desktop app while another folder is the current folder. Check that the startup report names the home folder of the person as the start folder.
 - A29. (B49, E1) Start a server with no display name. Check that the environment card holds the name of the machine. Set a display name. Check that the card holds this name. Start the desktop app while another server owns the state home. Check that its error names the process and the port of the owner. Take the owner runtime record away while this server still runs. Start the desktop app again. Check that its error names no owner.
-- A30. (B28, B29) Use a test build that waits between the scan of the desktop shell and the start of the server. Let another program take the port in this time. Check that each new start of the server uses the same port. Free the port. Check that the next start works.
+- A30. (B16, B17, B28, B29) Use a test build that waits between the scan of the desktop shell and the start of the server. Let another program take the port in this time. Check that the next start of the server uses the next free port. Check that the app connects to it. Quit the app and do the same again, but free the port before the next start. Check that this start uses the same port.
 
 ## Open questions
 

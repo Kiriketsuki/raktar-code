@@ -221,7 +221,10 @@ fn send_model_update(cx: &ConnectionTo<Client>, options: &ScriptOptions) -> Resu
     let Some(config_options) = options.update_model_config_options() else {
         return Ok(());
     };
-    let session_id = options.update_session_id.as_deref().unwrap_or(SESSION_ID);
+    let session_id = options
+        .update_session_id
+        .clone()
+        .unwrap_or_else(|| SESSION_ID.to_owned());
     let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(config_options));
     cx.send_notification(SessionNotification::new(session_id, update))
 }

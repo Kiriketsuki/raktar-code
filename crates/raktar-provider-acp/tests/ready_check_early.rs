@@ -107,10 +107,7 @@ fn b46_b48_ready_reply_two_models_and_early_other_update_three_models() {
         config_options: Some(flat("reply-a", &[("reply-a", "A"), ("reply-b", "B")])),
         pre_new_session_events: vec![(
             OTHER_SESSION.to_owned(),
-            config_update(flat(
-                "x",
-                &[("x", "X"), ("y", "Y"), ("z", "Z")],
-            )),
+            config_update(flat("x", &[("x", "X"), ("y", "Y"), ("z", "Z")])),
         )],
         ..ScriptOptions::default()
     };

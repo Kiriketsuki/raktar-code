@@ -8,8 +8,8 @@ use agent_client_protocol::v1::schema::{
 use futures::channel::oneshot;
 use raktar_provider_acp::{
     AcpConnection, AcpError, AcpOptions, ActivityBody, ActivityItemChange, ApprovalDecision,
-    ApprovalKind, ApprovalRequest, PermissionMode, TurnEnd, TurnEvent, TurnRequest, TurnStatus,
-    WorkStyle,
+    ApprovalKind, ApprovalRequest, AutomaticAnswer, PermissionMode, TurnEnd, TurnEvent,
+    TurnRequest, TurnStatus, WorkStyle,
 };
 
 use support::scripted::{ScriptOptions, run_scripted_scenario_with_limit};
@@ -394,4 +394,78 @@ fn a10_failure_expires_pending_request() {
         },
     );
     assert_eq!(error, AcpError::RequestNotFound);
+}
+
+fn automatic_answer(
+    options: Vec<agent_client_protocol::v1::schema::PermissionOption>,
+    answer: AutomaticAnswer,
+) -> (
+    Vec<TurnEvent>,
+    agent_client_protocol::v1::schema::RequestPermissionOutcome,
+) {
+    let script = permission_script(ToolKind::Execute, options);
+    let (events, log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+        connection.start_turn(normal()).await.expect("start turn");
+        loop {
+            let event = connection.next_turn_event().await.expect("turn event");
+            if let TurnEvent::ApprovalRequest(request) = &event {
+                connection
+                    .answer_approval_automatic(&request.request_id, answer)
+                    .expect("automatic answer");
+                break;
+            }
+        }
+        collect_events(connection).await
+    });
+    let outcome = log.lock().expect("script log").permission_outcomes[0].clone();
+    (events, outcome)
+}
+
+#[test]
+fn b110_automatic_allow_prefers_allow_once_then_allow_always_then_cancelled() {
+    let both = vec![
+        permission_option("allow-always", PermissionOptionKind::AllowAlways),
+        permission_option("allow-1", PermissionOptionKind::AllowOnce),
+    ];
+    let (events, outcome) = automatic_answer(both, AutomaticAnswer::Allow);
+    assert_eq!(end_status(&events), TurnStatus::Completed);
+    assert_eq!(selected_option(&outcome).as_deref(), Some("allow-1"));
+    let always = vec![permission_option(
+        "allow-always",
+        PermissionOptionKind::AllowAlways,
+    )];
+    let (events, outcome) = automatic_answer(always, AutomaticAnswer::Allow);
+    assert_eq!(end_status(&events), TurnStatus::Completed);
+    assert_eq!(selected_option(&outcome).as_deref(), Some("allow-always"));
+    let none = vec![permission_option(
+        "reject-1",
+        PermissionOptionKind::RejectOnce,
+    )];
+    let (events, outcome) = automatic_answer(none, AutomaticAnswer::Allow);
+    assert_eq!(end_status(&events), TurnStatus::Completed);
+    assert_eq!(
+        outcome,
+        agent_client_protocol::v1::schema::RequestPermissionOutcome::Cancelled
+    );
+}
+
+#[test]
+fn b111_automatic_deny_returns_reject_once_then_cancelled() {
+    let options = vec![
+        permission_option("allow-1", PermissionOptionKind::AllowOnce),
+        permission_option("reject-1", PermissionOptionKind::RejectOnce),
+    ];
+    let (events, outcome) = automatic_answer(options, AutomaticAnswer::Deny);
+    assert_eq!(end_status(&events), TurnStatus::Completed);
+    assert_eq!(selected_option(&outcome).as_deref(), Some("reject-1"));
+    let none = vec![permission_option(
+        "allow-1",
+        PermissionOptionKind::AllowOnce,
+    )];
+    let (events, outcome) = automatic_answer(none, AutomaticAnswer::Deny);
+    assert_eq!(end_status(&events), TurnStatus::Completed);
+    assert_eq!(
+        outcome,
+        agent_client_protocol::v1::schema::RequestPermissionOutcome::Cancelled
+    );
 }

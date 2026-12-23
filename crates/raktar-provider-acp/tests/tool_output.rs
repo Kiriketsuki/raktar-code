@@ -156,6 +156,34 @@ fn b171_command_update_keeps_omitted_source() {
 }
 
 #[test]
+// Spec 05 B171, B172, B173. A tool call update that creates a new item builds its output.
+fn b171_b172_b173_new_tool_update_builds_output() {
+    let command_events = run_updates(vec![update_fields(
+        ToolCallUpdateFields::new()
+            .title("Run")
+            .kind(ToolKind::Execute)
+            .status(ToolCallStatus::Completed)
+            .raw_output(json!("new raw"))
+            .content(vec![text_entry("entry")]),
+    )]);
+    assert_eq!(
+        last_output(&command_events, ActivityKind::Command),
+        Some("new raw".to_owned())
+    );
+    let generic_events = run_updates(vec![update_fields(
+        ToolCallUpdateFields::new()
+            .title("Other")
+            .kind(ToolKind::Other)
+            .status(ToolCallStatus::Completed)
+            .content(vec![text_entry("only entry")]),
+    )]);
+    assert_eq!(
+        last_output(&generic_events, ActivityKind::OtherTool),
+        Some("only entry".to_owned())
+    );
+}
+
+#[test]
 // Spec 05 B171, B172, A55. Command output uses the latest raw output over content entries.
 fn b171_b172_command_both_sources_prefer_raw_output() {
     let mut call = ToolCall::new("t1", "Run")

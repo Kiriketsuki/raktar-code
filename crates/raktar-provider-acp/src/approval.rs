@@ -5,6 +5,9 @@ use agent_client_protocol::v1::schema::{
     SelectedPermissionOutcome, ToolCallUpdate, ToolKind,
 };
 
+/// Spec 05 Data: at most this many changed paths are readable.
+pub const MAX_CHANGED_PATHS: usize = 256;
+
 /// Kind of operation that needs approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalKind {
@@ -13,12 +16,36 @@ pub enum ApprovalKind {
     FileChange,
 }
 
+/// Tool kind reported on an approval request for the policy rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalToolKind {
+    Read,
+    Edit,
+    Delete,
+    Move,
+    Search,
+    Execute,
+    Think,
+    SwitchMode,
+    Fetch,
+    Other,
+}
+
+/// Changed paths of the tool call, or the fact that they are unknown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangedPaths {
+    Known(Vec<String>),
+    Unknown,
+}
+
 /// Pending approval request reported to the caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalRequest {
     pub request_id: String,
     pub kind: ApprovalKind,
+    pub tool_kind: ApprovalToolKind,
     pub prompt: String,
+    pub changed_paths: ChangedPaths,
 }
 
 /// Answer to a pending approval request.
@@ -28,12 +55,54 @@ pub enum ApprovalDecision {
     Decline,
 }
 
+/// Answer of the engine without a person (spec 05 B110 and B111).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutomaticAnswer {
+    Allow,
+    Deny,
+}
+
 pub(crate) fn kind_for_tool(tool_kind: ToolKind) -> ApprovalKind {
     match tool_kind {
         ToolKind::Read | ToolKind::Search | ToolKind::Fetch => ApprovalKind::FileRead,
         ToolKind::Edit | ToolKind::Delete | ToolKind::Move => ApprovalKind::FileChange,
         _ => ApprovalKind::Command,
     }
+}
+
+pub(crate) fn policy_tool_kind(tool_kind: ToolKind) -> ApprovalToolKind {
+    match tool_kind {
+        ToolKind::Read => ApprovalToolKind::Read,
+        ToolKind::Edit => ApprovalToolKind::Edit,
+        ToolKind::Delete => ApprovalToolKind::Delete,
+        ToolKind::Move => ApprovalToolKind::Move,
+        ToolKind::Search => ApprovalToolKind::Search,
+        ToolKind::Execute => ApprovalToolKind::Execute,
+        ToolKind::Think => ApprovalToolKind::Think,
+        ToolKind::SwitchMode => ApprovalToolKind::SwitchMode,
+        ToolKind::Fetch => ApprovalToolKind::Fetch,
+        _ => ApprovalToolKind::Other,
+    }
+}
+
+pub(crate) fn changed_paths_for_update(update: &ToolCallUpdate) -> ChangedPaths {
+    let Some(locations) = update.fields.locations.as_ref() else {
+        return ChangedPaths::Unknown;
+    };
+    if locations.is_empty() || locations.len() > MAX_CHANGED_PATHS {
+        return ChangedPaths::Unknown;
+    }
+    let mut paths = Vec::with_capacity(locations.len());
+    for location in locations {
+        let Some(text) = location.path.to_str() else {
+            return ChangedPaths::Unknown;
+        };
+        if !location.path.is_absolute() {
+            return ChangedPaths::Unknown;
+        }
+        paths.push(text.to_owned());
+    }
+    ChangedPaths::Known(paths)
 }
 
 pub(crate) fn prompt_for_update(update: &ToolCallUpdate) -> String {
@@ -64,4 +133,91 @@ pub(crate) fn response_for(
         None => RequestPermissionOutcome::Cancelled,
     };
     RequestPermissionResponse::new(outcome)
+}
+
+pub(crate) fn response_for_automatic(
+    answer: AutomaticAnswer,
+    options: &[PermissionOption],
+) -> RequestPermissionResponse {
+    let wanted: &[PermissionOptionKind] = match answer {
+        // Spec 05 B110: allow once, then allow always, then cancelled.
+        AutomaticAnswer::Allow => &[
+            PermissionOptionKind::AllowOnce,
+            PermissionOptionKind::AllowAlways,
+        ],
+        // Spec 05 B111: reject once, then cancelled.
+        AutomaticAnswer::Deny => &[PermissionOptionKind::RejectOnce],
+    };
+    let selected = wanted
+        .iter()
+        .find_map(|kind| options.iter().find(|option| option.kind == *kind));
+    let outcome = match selected {
+        Some(option) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+            option.option_id.clone(),
+        )),
+        None => RequestPermissionOutcome::Cancelled,
+    };
+    RequestPermissionResponse::new(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::{ToolCallId, ToolCallLocation, ToolCallUpdateFields};
+    use std::path::PathBuf;
+
+    fn update_with_locations(paths: Vec<String>) -> ToolCallUpdate {
+        let locations = paths
+            .into_iter()
+            .map(|path| ToolCallLocation::new(PathBuf::from(path)))
+            .collect::<Vec<_>>();
+        ToolCallUpdate::new(
+            ToolCallId::new("tool-1"),
+            ToolCallUpdateFields::new().locations(locations),
+        )
+    }
+
+    #[test]
+    fn changed_paths_keep_up_to_256_absolute_paths() {
+        let paths: Vec<String> = (0..MAX_CHANGED_PATHS)
+            .map(|index| {
+                std::env::temp_dir()
+                    .join(format!("file-{index}.txt"))
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            changed_paths_for_update(&update_with_locations(paths.clone())),
+            ChangedPaths::Known(paths)
+        );
+    }
+
+    #[test]
+    fn changed_paths_unknown_above_the_limit_or_missing() {
+        let too_many: Vec<String> = (0..=MAX_CHANGED_PATHS)
+            .map(|index| {
+                std::env::temp_dir()
+                    .join(format!("file-{index}.txt"))
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            changed_paths_for_update(&update_with_locations(too_many)),
+            ChangedPaths::Unknown
+        );
+        assert_eq!(
+            changed_paths_for_update(&update_with_locations(Vec::new())),
+            ChangedPaths::Unknown
+        );
+        let no_locations = ToolCallUpdate::new(
+            ToolCallId::new("tool-1"),
+            ToolCallUpdateFields::new().title("Edit"),
+        );
+        assert_eq!(
+            changed_paths_for_update(&no_locations),
+            ChangedPaths::Unknown
+        );
+    }
 }

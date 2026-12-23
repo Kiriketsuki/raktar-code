@@ -12,7 +12,7 @@ use futures::channel::mpsc;
 use futures::future::Either;
 
 use crate::activity::{ActivityMapper, ActivityStatus};
-use crate::approval::ApprovalDecision;
+use crate::approval::{ApprovalDecision, AutomaticAnswer};
 use crate::connection::AcpConnection;
 use crate::error::{AcpError, from_protocol_error};
 use crate::session::SessionSetupData;
@@ -99,6 +99,15 @@ impl AcpConnection {
         self.shared.answer_request(request_id, decision)
     }
 
+    /// Answer one pending approval request without a person (spec 05 B110, B111).
+    pub fn answer_approval_automatic(
+        &mut self,
+        request_id: &str,
+        answer: AutomaticAnswer,
+    ) -> Result<(), AcpError> {
+        self.shared.answer_request_automatic(request_id, answer)
+    }
+
     /// Ask the agent to cancel the current turn and wait for confirmation.
     pub async fn stop_turn(&mut self) -> Result<(), AcpError> {
         let active = self.turn.as_ref().is_some_and(|turn| !turn.prompt_received);
@@ -109,10 +118,12 @@ impl AcpConnection {
         if let Some(turn) = self.turn.as_mut() {
             turn.stop_requested = true;
         }
-        self.shared.cancel_pending()?;
-        self.cx
+        let notification_result = self
+            .cx
             .send_notification(CancelNotification::new(session_id))
-            .map_err(|error| from_protocol_error(&error, &self.auth_methods))?;
+            .map_err(|error| from_protocol_error(&error, &self.auth_methods));
+        self.shared.cancel_pending()?;
+        notification_result?;
         let limit = self.options.stop_confirmation_timeout;
         let future = self.wait_for_stop();
         match run_with_timeout(limit, future).await {
@@ -260,7 +271,7 @@ impl AcpConnection {
             )),
         };
         let (status, error) = outcome?;
-        self.finish_turn(status, error);
+        self.finish_turn(status, error, None);
         Ok(())
     }
 
@@ -294,42 +305,49 @@ impl AcpConnection {
             self.finish_transport_closed();
             return;
         }
-        let message = safe_agent_message(error);
-        self.finish_turn(TurnStatus::Failed, Some((TAG_PROMPT_ERROR, message)));
+        let message = error.message.clone();
+        let code = error.code.value().to_string();
+        self.finish_turn(
+            TurnStatus::Failed,
+            Some((TAG_PROMPT_ERROR, message)),
+            Some(code),
+        );
     }
 
     fn finish_transport_closed(&mut self) {
         self.finish_turn(
             TurnStatus::Failed,
             Some((TAG_TRANSPORT_CLOSED, MSG_TRANSPORT_CLOSED.to_owned())),
+            None,
         );
     }
 
-    fn finish_turn(&mut self, status: TurnStatus, error: Option<(&'static str, String)>) {
-        let mut final_status = status;
-        let mut final_error = error;
-        if let Err(cancel_error) = self.shared.cancel_pending()
-            && final_status != TurnStatus::Failed
-        {
-            final_status = TurnStatus::Failed;
-            final_error = Some((cancel_error.tag(), cancel_error.message()));
-        }
+    fn finish_turn(
+        &mut self,
+        status: TurnStatus,
+        error: Option<(&'static str, String)>,
+        code: Option<String>,
+    ) {
+        // A failed cancel of a pending request is logged by the server.
+        // It does not turn a completed turn into a failed one.
+        let pending_cancel_error = self.shared.cancel_pending().err();
         self.shared.end_turn();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         turn.prompt_received = true;
-        let changes = turn.mapper.finish(activity_status(final_status));
+        let changes = turn.mapper.finish(activity_status(status));
         for change in changes {
             turn.pending_events.push_back(TurnEvent::Activity(change));
         }
-        let error_item = match final_error {
-            Some((tag, message)) => Some(turn.mapper.error_item(tag, &message)),
+        let error_item = match error {
+            Some((tag, message)) => Some(turn.mapper.error_item(tag, &message, code)),
             None => None,
         };
         turn.pending_events.push_back(TurnEvent::End(TurnEnd {
-            status: final_status,
+            status,
             error_item,
+            pending_cancel_error,
         }));
     }
 
@@ -348,7 +366,6 @@ impl AcpConnection {
         }
     }
 }
-
 fn activity_status(status: TurnStatus) -> ActivityStatus {
     match status {
         TurnStatus::Running => ActivityStatus::Running,
@@ -356,14 +373,5 @@ fn activity_status(status: TurnStatus) -> ActivityStatus {
         TurnStatus::Failed => ActivityStatus::Failed,
         TurnStatus::Interrupted => ActivityStatus::Interrupted,
         TurnStatus::Cancelled => ActivityStatus::Cancelled,
-    }
-}
-
-fn safe_agent_message(error: &SdkError) -> String {
-    let message = error.message.trim();
-    if message.is_empty() {
-        "The agent rejected the prompt.".to_owned()
-    } else {
-        message.to_owned()
     }
 }

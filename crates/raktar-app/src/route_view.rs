@@ -1,10 +1,8 @@
 //! Pure route history, route results and top bar titles of spec 08 B14 to B20.
 
-use std::sync::Arc;
+use raktar_client::{CatalogPhase, ThreadPhase};
 
-use raktar_client::{CatalogPhase, ThreadNote, ThreadPhase};
-use serde_json::Value;
-
+pub use crate::thread_data::{ThreadData, ThreadFailure};
 use crate::window_title::window_title;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,45 +130,6 @@ impl CatalogData {
         self.projects
             .iter()
             .find(|row| row.project_id == project_id)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThreadFailure {
-    pub cause: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct ThreadData {
-    pub thread_id: String,
-    pub revision: u64,
-    pub phase: ThreadPhase,
-    pub has_projection: bool,
-    pub failure: Option<ThreadFailure>,
-    pub absent: bool,
-    pub title: Option<String>,
-    pub note: Option<ThreadNote>,
-    pub projection: Option<Arc<Value>>,
-}
-
-impl PartialEq for ThreadData {
-    fn eq(&self, other: &Self) -> bool {
-        self.revision == other.revision
-            && self.thread_id == other.thread_id
-            && self.phase == other.phase
-            && self.has_projection == other.has_projection
-            && self.failure == other.failure
-            && self.absent == other.absent
-            && self.title == other.title
-            && self.note == other.note
-    }
-}
-
-impl Eq for ThreadData {}
-
-impl ThreadData {
-    pub fn content(&self) -> Option<&Value> {
-        self.projection.as_deref()
     }
 }
 

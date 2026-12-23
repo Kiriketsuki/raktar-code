@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
 use crate::error_notice::ErrorOrigin;
@@ -15,6 +15,7 @@ use crate::route_view::{
 };
 use crate::texts;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
+use crate::timeline_view::TimelineView;
 
 impl MainWindow {
     pub fn route(&self) -> &Route {
@@ -111,19 +112,24 @@ impl MainWindow {
 
     fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
         let after = self.current_thread_id();
-        if before == after {
-            return;
+        if before != after {
+            let result = match cx.try_global::<AppRuntime>() {
+                Some(runtime) => match runtime.shell.as_ref() {
+                    Some(shell) => shell.set_thread(after.clone()),
+                    None => Ok(()),
+                },
+                None => Ok(()),
+            };
+            if let Err(error) = result {
+                open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
+            }
+            let route = after;
+            self.timeline
+                .update(cx, |timeline, cx| timeline.set_thread_route(route, cx));
         }
-        let result = match cx.try_global::<AppRuntime>() {
-            Some(runtime) => match runtime.shell.as_ref() {
-                Some(shell) => shell.set_thread(after),
-                None => return,
-            },
-            None => return,
-        };
-        if let Err(error) = result {
-            open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
-        }
+        let data = self.view.thread().cloned();
+        self.timeline
+            .update(cx, |timeline, cx| timeline.apply_thread_data(data, cx));
     }
 }
 
@@ -145,6 +151,7 @@ pub(crate) fn render_route_content(
     result: RouteResult,
     home_focus: &FocusHandle,
     home_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    timeline: &Entity<TimelineView>,
 ) -> Div {
     match result {
         RouteResult::Loading => plain_route_view(theme, texts::ROUTE_LOADING_TEXT),
@@ -152,7 +159,7 @@ pub(crate) fn render_route_content(
             plain_route_view(theme, texts::HOME_PLACEHOLDER_TEXT)
         }
         RouteResult::Ready(RouteContent::Thread { .. }) => {
-            plain_route_view(theme, texts::THREAD_PLACEHOLDER_TEXT)
+            div().size_full().child(timeline.clone())
         }
         RouteResult::Failed(failure) => div()
             .flex()

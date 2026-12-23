@@ -1,0 +1,355 @@
+//! Pure timeline rows of spec 11 B7 to B13, B36 and B60.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::Value;
+
+pub const RUN_STATUS_QUEUED: &str = "queued";
+pub const RUN_STATUS_PREPARING: &str = "preparing";
+pub const RUN_STATUS_STARTING: &str = "starting";
+pub const RUN_STATUS_RUNNING: &str = "running";
+pub const RUN_STATUS_COMPLETED: &str = "completed";
+pub const RUN_STATUS_INTERRUPTED: &str = "interrupted";
+pub const RUN_STATUS_FAILED: &str = "failed";
+pub const RUN_STATUS_CANCELLED: &str = "cancelled";
+
+pub const ITEM_STATUS_RUNNING: &str = "running";
+pub const ITEM_STATUS_COMPLETED: &str = "completed";
+pub const ITEM_STATUS_FAILED: &str = "failed";
+pub const ITEM_STATUS_INTERRUPTED: &str = "interrupted";
+pub const ITEM_STATUS_CANCELLED: &str = "cancelled";
+pub const EARLY_STATUS: &str = "pending";
+
+const ITEM_TYPE_MESSAGE: &str = "message";
+const ROLE_USER: &str = "user";
+const ROLE_ASSISTANT: &str = "assistant";
+
+const RUN_ID_FIELD: &str = "run_id";
+const RUN_STATUS_FIELD: &str = "status";
+const QUEUED_MESSAGE_FIELD: &str = "queued_message";
+const MESSAGE_ID_FIELD: &str = "message_id";
+const ITEM_ID_FIELD: &str = "item_id";
+const ORDINAL_FIELD: &str = "ordinal";
+const TYPE_FIELD: &str = "type";
+const STATUS_FIELD: &str = "status";
+const BODY_FIELD: &str = "body";
+const ROLE_FIELD: &str = "role";
+const TEXT_FIELD: &str = "text";
+const CREATED_AT_FIELD: &str = "created_at";
+const UPDATED_AT_FIELD: &str = "updated_at";
+
+const ACTIVE_RUN_STATUSES: [&str; 4] = [
+    RUN_STATUS_QUEUED,
+    RUN_STATUS_PREPARING,
+    RUN_STATUS_STARTING,
+    RUN_STATUS_RUNNING,
+];
+
+const ENDED_RUN_STATUSES: [&str; 4] = [
+    RUN_STATUS_COMPLETED,
+    RUN_STATUS_INTERRUPTED,
+    RUN_STATUS_FAILED,
+    RUN_STATUS_CANCELLED,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusMark {
+    Failed,
+    Interrupted,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageRow {
+    pub item_id: String,
+    pub role: MessageRole,
+    pub text: String,
+    pub streaming: bool,
+    pub status: String,
+    pub time: Option<String>,
+    pub status_mark: Option<StatusMark>,
+    pub empty_response: bool,
+    pub copy_source: Option<String>,
+    pub run_id: Option<String>,
+}
+
+/// Row place for the tool rows of issue #335.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolRow {
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TimelineRow {
+    User(MessageRow),
+    Assistant(MessageRow),
+    Tool(ToolRow),
+}
+
+/// Optimistic row of one send before the server commits the message. Spec 11 B8.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlyMessage {
+    pub message_id: String,
+    pub text: String,
+    pub created_at: Option<String>,
+}
+
+/// Build the visible rows from the four parts of the thread view. Spec 11 B7.
+pub fn timeline_rows(
+    _thread: &Value,
+    runs: &[Value],
+    _pending_requests: &[Value],
+    items: &[Value],
+    early: Option<&EarlyMessage>,
+) -> Vec<TimelineRow> {
+    let queued_runs = queued_run_ids(runs);
+    let ended_runs = ended_run_ids(runs);
+    let mut ordered: Vec<(u64, &Value)> = items
+        .iter()
+        .filter_map(|item| ordinal_of(item).map(|ordinal| (ordinal, item)))
+        .collect();
+    ordered.sort_by_key(|(ordinal, _)| *ordinal);
+    let last_assistant = last_assistant_messages(&ordered, &queued_runs);
+    let mut rows = Vec::new();
+    for (_, item) in &ordered {
+        if let Some(row) = item_row(item, &queued_runs, &ended_runs, &last_assistant) {
+            rows.push(row);
+        }
+    }
+    if let Some(early) = early
+        && early_row_visible(early, runs, items)
+    {
+        rows.push(TimelineRow::User(early_message_row(early)));
+    }
+    rows
+}
+
+/// True when the thread has no rows and no active run. Spec 11 B36 and E1.
+pub fn shows_empty_note(rows: &[TimelineRow], runs: &[Value]) -> bool {
+    rows.is_empty() && !runs.iter().any(run_is_active)
+}
+
+pub fn status_mark(status: &str) -> Option<StatusMark> {
+    match status {
+        ITEM_STATUS_FAILED => Some(StatusMark::Failed),
+        ITEM_STATUS_INTERRUPTED => Some(StatusMark::Interrupted),
+        ITEM_STATUS_CANCELLED => Some(StatusMark::Cancelled),
+        _ => None,
+    }
+}
+
+fn queued_run_ids(runs: &[Value]) -> HashSet<&str> {
+    runs.iter()
+        .filter(|run| text_field(run, RUN_STATUS_FIELD) == Some(RUN_STATUS_QUEUED))
+        .filter_map(|run| text_field(run, RUN_ID_FIELD))
+        .collect()
+}
+
+fn ended_run_ids(runs: &[Value]) -> HashSet<&str> {
+    runs.iter()
+        .filter(|run| {
+            text_field(run, RUN_STATUS_FIELD)
+                .is_some_and(|status| ENDED_RUN_STATUSES.contains(&status))
+        })
+        .filter_map(|run| text_field(run, RUN_ID_FIELD))
+        .collect()
+}
+
+fn run_is_active(run: &Value) -> bool {
+    text_field(run, RUN_STATUS_FIELD).is_some_and(|status| ACTIVE_RUN_STATUSES.contains(&status))
+}
+
+fn last_assistant_messages<'a>(
+    ordered: &[(u64, &'a Value)],
+    queued_runs: &HashSet<&str>,
+) -> HashMap<&'a str, &'a str> {
+    let mut result = HashMap::new();
+    for (_, item) in ordered {
+        let Some(item_id) = text_field(item, ITEM_ID_FIELD) else {
+            continue;
+        };
+        let Some(run_id) = text_field(item, RUN_ID_FIELD) else {
+            continue;
+        };
+        if queued_runs.contains(run_id) {
+            continue;
+        }
+        if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_MESSAGE) {
+            continue;
+        }
+        let Some(body) = item.get(BODY_FIELD) else {
+            continue;
+        };
+        if text_field(body, ROLE_FIELD) != Some(ROLE_ASSISTANT) {
+            continue;
+        }
+        result.insert(run_id, item_id);
+    }
+    result
+}
+
+fn item_row(
+    item: &Value,
+    queued_runs: &HashSet<&str>,
+    ended_runs: &HashSet<&str>,
+    last_assistant: &HashMap<&str, &str>,
+) -> Option<TimelineRow> {
+    if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_MESSAGE) {
+        return None;
+    }
+    let run_id = text_field(item, RUN_ID_FIELD);
+    if run_id.is_some_and(|id| queued_runs.contains(id)) {
+        return None;
+    }
+    let item_id = text_field(item, ITEM_ID_FIELD)?;
+    let body = item.get(BODY_FIELD)?;
+    let role = match text_field(body, ROLE_FIELD) {
+        Some(ROLE_USER) => MessageRole::User,
+        Some(ROLE_ASSISTANT) => MessageRole::Assistant,
+        _ => return None,
+    };
+    let text = text_field(body, TEXT_FIELD).unwrap_or_default().to_string();
+    let status = text_field(item, STATUS_FIELD)
+        .unwrap_or_default()
+        .to_string();
+    let run_id = run_id.map(str::to_string);
+    Some(match role {
+        MessageRole::User => TimelineRow::User(user_row(item, body, item_id, text, status, run_id)),
+        MessageRole::Assistant => TimelineRow::Assistant(assistant_row(
+            item,
+            body,
+            item_id,
+            text,
+            status,
+            run_id,
+            ended_runs,
+            last_assistant,
+        )),
+    })
+}
+
+fn user_row(
+    item: &Value,
+    body: &Value,
+    item_id: String,
+    text: String,
+    status: String,
+    run_id: Option<String>,
+) -> MessageRow {
+    MessageRow {
+        item_id,
+        role: MessageRole::User,
+        streaming: false,
+        time: user_time(item, body),
+        status_mark: status_mark(&status),
+        empty_response: false,
+        copy_source: copy_text(&text),
+        text,
+        status,
+        run_id,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assistant_row(
+    item: &Value,
+    body: &Value,
+    item_id: String,
+    text: String,
+    status: String,
+    run_id: Option<String>,
+    ended_runs: &HashSet<&str>,
+    last_assistant: &HashMap<&str, &str>,
+) -> MessageRow {
+    let streaming = status == ITEM_STATUS_RUNNING;
+    let completed = status == ITEM_STATUS_COMPLETED;
+    let last = last_assistant
+        .get(run_id.as_deref().unwrap_or(""))
+        .is_some_and(|last_id| *last_id == item_id);
+    let ended = run_id.as_deref().is_some_and(|id| ended_runs.contains(id));
+    let copy = if last && ended {
+        copy_text(&text)
+    } else {
+        None
+    };
+    MessageRow {
+        item_id,
+        role: MessageRole::Assistant,
+        streaming,
+        time: if completed && !streaming {
+            assistant_time(item, body)
+        } else {
+            None
+        },
+        status_mark: status_mark(&status),
+        empty_response: completed && text.is_empty(),
+        copy_source: copy,
+        text,
+        status,
+        run_id,
+    }
+}
+
+fn early_row_visible(early: &EarlyMessage, runs: &[Value], items: &[Value]) -> bool {
+    let committed = items
+        .iter()
+        .any(|item| text_field(item, ITEM_ID_FIELD) == Some(early.message_id.as_str()));
+    if committed {
+        return false;
+    }
+    let queued = runs.iter().any(|run| {
+        run.get(QUEUED_MESSAGE_FIELD).is_some_and(|queued| {
+            text_field(queued, MESSAGE_ID_FIELD) == Some(early.message_id.as_str())
+        })
+    });
+    !queued
+}
+
+fn early_message_row(early: &EarlyMessage) -> MessageRow {
+    MessageRow {
+        item_id: early.message_id.clone(),
+        role: MessageRole::User,
+        text: early.text.clone(),
+        streaming: false,
+        status: EARLY_STATUS.to_string(),
+        time: early.created_at.clone(),
+        status_mark: None,
+        empty_response: false,
+        copy_source: copy_text(&early.text),
+        run_id: None,
+    }
+}
+
+fn copy_text(text: &str) -> Option<String> {
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
+}
+
+fn user_time(item: &Value, body: &Value) -> Option<String> {
+    text_field(body, CREATED_AT_FIELD)
+        .or_else(|| text_field(item, UPDATED_AT_FIELD))
+        .map(str::to_string)
+}
+
+fn assistant_time(item: &Value, body: &Value) -> Option<String> {
+    text_field(item, UPDATED_AT_FIELD)
+        .or_else(|| text_field(body, CREATED_AT_FIELD))
+        .map(str::to_string)
+}
+
+fn ordinal_of(item: &Value) -> Option<u64> {
+    item.get(ORDINAL_FIELD).and_then(Value::as_u64)
+}
+
+fn text_field<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    value.get(field).and_then(Value::as_str)
+}

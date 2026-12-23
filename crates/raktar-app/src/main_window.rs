@@ -20,7 +20,7 @@ use crate::launcher::{LauncherConfig, LocalServerLauncher};
 use crate::main_route::render_route_content;
 use crate::notice_view::StandingNoticeView;
 use crate::preferences::DevicePreferences;
-use crate::route_view::RouteView;
+use crate::route_view::{RouteContent, RouteResult, RouteView};
 use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle};
 use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
@@ -31,6 +31,7 @@ use crate::theme::{
     MAIN_CONTENT_PADDING, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, TRAFFIC_LIGHT_INSET_X,
     TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
+use crate::timeline_view::TimelineView;
 use crate::top_bar::{TopBarFocus, render_top_bar, render_top_bar_content};
 use crate::window_placement::{
     Placement, PlacementTracker, Rect, default_placement, restore_placement,
@@ -245,6 +246,7 @@ fn reveal_main_window(cx: &mut App, opened: Task<gpui::Result<WindowHandle<MainW
 pub struct MainWindow {
     pub(crate) state: MainViewState,
     pub(crate) view: RouteView,
+    pub(crate) timeline: Entity<TimelineView>,
     pub(crate) app_shown: bool,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
@@ -287,6 +289,7 @@ impl MainWindow {
         Self {
             state: MainViewState::new(),
             view: RouteView::new(),
+            timeline: cx.new(TimelineView::new),
             app_shown: false,
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
@@ -352,8 +355,10 @@ impl MainWindow {
         };
         if let Some(next) = next {
             cx.set_global(next);
-            cx.notify();
         }
+        self.timeline
+            .update(cx, |timeline, cx| timeline.refresh_clock(cx));
+        cx.notify();
     }
 
     fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -474,10 +479,20 @@ impl Render for MainWindow {
         let home_click =
             cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.go_home(cx));
         let main_area = if self.app_shown {
-            render_route_content(&theme, self.view.result(), &self.home_focus, home_click)
+            render_route_content(
+                &theme,
+                self.view.result(),
+                &self.home_focus,
+                home_click,
+                &self.timeline,
+            )
         } else {
             render_main_content(&theme, content, &self.retry_focus, retry_click)
         };
+        let thread_ready = matches!(
+            self.view.result(),
+            RouteResult::Ready(RouteContent::Thread { .. })
+        );
         let focus = TopBarFocus {
             minimize: &self.minimize_focus,
             maximize: &self.maximize_focus,
@@ -504,7 +519,11 @@ impl Render for MainWindow {
         {
             root = root.child(notice);
         }
-        root.child(main_content_area(main_area))
+        if self.app_shown && thread_ready {
+            root.child(div().flex().flex_col().flex_1().w_full().child(main_area))
+        } else {
+            root.child(main_content_area(main_area))
+        }
     }
 }
 

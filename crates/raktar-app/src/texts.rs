@@ -35,6 +35,25 @@ pub const HOME_LABEL: &str = "Home";
 pub const HOME_ARIA_LABEL: &str = "Go to home";
 pub const TOP_BAR_SEPARATOR: &str = "/";
 pub const LETTER_TILE_FALLBACK: &str = "RC";
+pub const TIMELINE_EMPTY_NOTE: &str = "Send a message to start the conversation.";
+pub const TIMELINE_EMPTY_RESPONSE_NOTE: &str = "The agent sent no text.";
+pub const TIMELINE_COPY_LABEL: &str = "Copy";
+pub const TIMELINE_COPY_ARIA_LABEL: &str = "Copy message";
+pub const TIMELINE_COPIED_LABEL: &str = "Copied";
+pub const TIMELINE_STATUS_FAILED: &str = "Failed";
+pub const TIMELINE_STATUS_INTERRUPTED: &str = "Interrupted";
+pub const TIMELINE_STATUS_CANCELLED: &str = "Cancelled";
+pub const TIMELINE_SHOW_ALL_TEXT: &str = "Show full message";
+pub const TIMELINE_FOLD_TEXT: &str = "Fold message";
+pub const TIMELINE_SCROLL_TO_END: &str = "Scroll to end";
+pub const TIMELINE_LOADING_NOTE: &str = "Loading messages";
+pub const TIMELINE_SYNCING_NOTE: &str = "Catching up";
+pub const TIMELINE_FAILED_NOTE: &str = "Could not catch up";
+pub const TIMELINE_COPY_REFUSED_REASON: &str = "the system refused the copy";
+
+pub fn timeline_copy_error(reason: &str) -> String {
+    format!("Could not copy the message: {reason}")
+}
 
 pub const fn error_heading(origin: ErrorOrigin) -> &'static str {
     match origin {

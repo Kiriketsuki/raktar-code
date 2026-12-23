@@ -58,6 +58,21 @@ pub struct TimeDisplay {
 /// One conversion from a server timestamp to shown text.
 pub type ServerTimeText = fn(&str, &LocalZone, PresentTime, ClockStyle) -> Option<TimeDisplay>;
 
+/// One immutable time formatting setup for the frames of a screen.
+#[derive(Debug, Clone)]
+pub struct ClockConfig {
+    pub zone: LocalZone,
+    pub present: PresentTime,
+    pub style: ClockStyle,
+    pub time_text: ServerTimeText,
+}
+
+impl ClockConfig {
+    pub fn display(&self, server_time: &str) -> Option<TimeDisplay> {
+        (self.time_text)(server_time, &self.zone, self.present, self.style)
+    }
+}
+
 /// Convert one server timestamp to local shown text.
 pub fn format_server_time(
     value: &str,
@@ -76,7 +91,7 @@ pub fn format_server_time(
     })
 }
 
-pub const fn resolve_style(format: ClockFormat, short_time: Option<&str>) -> ClockStyle {
+pub fn resolve_style(format: ClockFormat, short_time: Option<&str>) -> ClockStyle {
     match format {
         ClockFormat::TwelveHour => ClockStyle::TwelveHour,
         ClockFormat::TwentyFourHour => ClockStyle::TwentyFourHour,

@@ -55,6 +55,20 @@ pub const NOTICE_MAX_WIDTH: f32 = 360.0;
 pub const NOTICE_TOP: f32 = TOP_BAR_HEIGHT + CONTENT_GAP;
 pub const PANEL_WIDTH: f32 = 240.0;
 pub const DIALOG_WIDTH: f32 = 360.0;
+pub const TIMELINE_COLUMN_MAX_WIDTH: f32 = 736.0;
+pub const TIMELINE_SIDE_MARGIN: f32 = 48.0;
+pub const TIMELINE_NARROW_WINDOW: f32 = 640.0;
+pub const TIMELINE_NARROW_MARGIN: f32 = 12.0;
+pub const TIMELINE_MESSAGE_BOX_FRACTION: f32 = 0.8;
+pub const TIMELINE_MESSAGE_FOLD_THRESHOLD: f32 = 352.0;
+pub const TIMELINE_MESSAGE_FOLD_HEIGHT: f32 = 176.0;
+pub const TIMELINE_END_BAND: f32 = 48.0;
+pub const TIMELINE_GAP: f32 = 12.0;
+pub const TIMELINE_COPY_FEEDBACK_SECONDS: u64 = 2;
+pub const TIMELINE_TEXT_LINE_HEIGHT: f32 = 20.0;
+pub const TIMELINE_MESSAGE_PADDING_X: f32 = 12.0;
+pub const TIMELINE_MESSAGE_PADDING_Y: f32 = 8.0;
+pub const TIMELINE_SCROLL_INSET: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SystemAppearance {

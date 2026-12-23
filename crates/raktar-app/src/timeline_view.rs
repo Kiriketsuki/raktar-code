@@ -1,0 +1,503 @@
+//! GPUI view state and scrolling of the conversation timeline of spec 11.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    App, AppContext, ClipboardItem, Context, FocusHandle, IntoElement, ListAlignment, ListOffset,
+    ListScrollEvent, ListState, ParentElement, Render, Styled, Window, div, list, px,
+};
+use raktar_client::{ThreadData, ThreadNote};
+
+use crate::local_time::{ClockStyle, PresentTime};
+use crate::main_window::current_theme;
+use crate::preferences::DevicePreferences;
+use crate::system_clock::SystemClockFormat;
+use crate::texts;
+use crate::theme::{CONTENT_GAP, TEXT_SIZE_BODY, TIMELINE_END_BAND, TIMELINE_SCROLL_INSET, Theme};
+use crate::timeline_follow::KeptPlace;
+use crate::timeline_layout::column_layout;
+use crate::timeline_model::{COPY_FEEDBACK, ClipboardPort, TimelineModel};
+use crate::timeline_row_view::{
+    RenderContext, copy_notice_line, note_line, notice_close_button, render_row,
+    scroll_to_end_button,
+};
+use crate::timeline_rows::{
+    TimelineRow, TimelineRow::Assistant, TimelineRow::Tool, TimelineRow::User,
+};
+
+pub struct TimelineView {
+    model: TimelineModel,
+    list: ListState,
+    entries: Rc<Vec<TimelineRow>>,
+    expanded: Rc<BTreeSet<String>>,
+    entry_count: usize,
+    pending_place: Option<KeptPlace>,
+    focus: Rc<RefCell<HashMap<String, FocusHandle>>>,
+    hovered: Option<String>,
+    note: Option<ThreadNote>,
+    started: Duration,
+    last_column_width: f32,
+}
+
+impl TimelineView {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let started = cx.background_executor().now();
+        let list = ListState::new(0, ListAlignment::Top, px(TIMELINE_END_BAND));
+        let weak = cx.weak_entity();
+        let state = list.clone();
+        list.set_scroll_handler(move |event, _window, cx| {
+            let state = state.clone();
+            let _ = weak.update(cx, |view, cx| view.on_list_scrolled(&state, event, cx));
+        });
+        Self {
+            model: TimelineModel::new(),
+            list,
+            entries: Rc::new(Vec::new()),
+            expanded: Rc::new(BTreeSet::new()),
+            entry_count: 0,
+            pending_place: None,
+            focus: Rc::new(RefCell::new(HashMap::new())),
+            hovered: None,
+            note: None,
+            started,
+            last_column_width: 0.0,
+        }
+    }
+
+    pub(crate) fn set_thread_route(&mut self, thread_id: Option<String>, cx: &mut Context<Self>) {
+        let current = self.model.thread_id().map(str::to_string);
+        if current == thread_id {
+            return;
+        }
+        if current.is_some() {
+            self.save_place();
+        }
+        let saved = self.model.open_thread(thread_id);
+        self.pending_place = saved;
+        self.entries = Rc::new(Vec::new());
+        self.expanded = Rc::new(BTreeSet::new());
+        self.entry_count = 0;
+        self.hovered = None;
+        self.note = None;
+        self.list.reset(0);
+        cx.notify();
+    }
+
+    pub(crate) fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
+        self.sync_clock(cx);
+        self.note = data.as_ref().and_then(|value| value.note);
+        if self.model.apply_thread_data(data.as_ref()) {
+            self.sync_entries();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn refresh_clock(&mut self, cx: &mut Context<Self>) {
+        self.sync_clock(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_hovered(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
+        let next = if hovered {
+            Some(id.to_string())
+        } else if self.hovered.as_deref() == Some(id) {
+            None
+        } else {
+            self.hovered.clone()
+        };
+        if next != self.hovered {
+            self.hovered = next;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_fold(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        self.model.toggle_expanded(item_id);
+        self.expanded = Rc::new(self.model.expanded_rows().clone());
+        if self.entry_count > 0 {
+            self.list.remeasure_items(0..self.entry_count);
+        }
+        if self.model.follow().is_following() {
+            self.list.scroll_to_end();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn jump_to_end(&mut self, cx: &mut Context<Self>) {
+        self.model.jump_to_end();
+        self.list.scroll_to_end();
+        cx.notify();
+    }
+
+    pub(crate) fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        self.model.dismiss_notice();
+        cx.notify();
+    }
+
+    pub(crate) fn copy_item(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        let now = self.now(cx);
+        let success = {
+            let app: &App = cx;
+            let mut clipboard = GpuiClipboard { app };
+            self.model.copy_row(item_id, &mut clipboard, now)
+        };
+        if success {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(COPY_FEEDBACK).await;
+                let updated = this.update(cx, |view, cx| {
+                    let now = view.now(cx);
+                    view.model.expire_copied(now);
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    // The timeline view is gone, so the timer stops.
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn on_list_scrolled(
+        &mut self,
+        list: &ListState,
+        _event: &ListScrollEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let distance = distance_from_end(list, self.entry_count);
+        self.model.person_scrolled(distance);
+        cx.notify();
+    }
+
+    fn sync_clock(&mut self, cx: &mut Context<Self>) {
+        self.model.set_clock_style(clock_style(cx));
+        if let Some(now) = PresentTime::now() {
+            self.model.set_present(now);
+        }
+    }
+
+    fn now(&self, cx: &Context<Self>) -> Duration {
+        cx.background_executor().now().saturating_sub(self.started)
+    }
+
+    fn save_place(&mut self) {
+        let rows = self.entries.clone();
+        let (first_row, offset) = if rows.is_empty() {
+            (String::new(), 0)
+        } else {
+            let top = self.list.logical_scroll_top();
+            let index = top.item_ix.min(rows.len().saturating_sub(1));
+            let id = rows.get(index).map(row_id).unwrap_or_default();
+            let offset = if top.item_ix >= rows.len() {
+                0
+            } else {
+                top.offset_in_item.as_f32().round() as i32
+            };
+            (id, offset)
+        };
+        self.model.leave_thread(&first_row, offset);
+    }
+
+    fn sync_entries(&mut self) {
+        let next_entries = Rc::new(self.model.rows().to_vec());
+        let next_expanded = Rc::new(self.model.expanded_rows().clone());
+        let old = self.entry_count;
+        let new = next_entries.len();
+        if new == 0 {
+            self.list.reset(0);
+        } else if old != new {
+            if old == 0 {
+                self.list.reset(new);
+            } else {
+                self.list.splice(0..old, new);
+            }
+        } else {
+            self.list.remeasure_items(0..new);
+        }
+        self.entries = next_entries;
+        self.expanded = next_expanded;
+        self.entry_count = new;
+        if let Some(place) = self.pending_place.take() {
+            self.restore_place(&place);
+        } else if self.model.follow().is_following() && new > 0 {
+            self.list.scroll_to_end();
+        }
+    }
+
+    fn restore_place(&mut self, place: &KeptPlace) {
+        if place.first_row.is_empty() {
+            self.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.0),
+            });
+            return;
+        }
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|row| row_id(row) == place.first_row)
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix: index,
+                offset_in_item: px(place.offset.max(0) as f32),
+            });
+        } else if place.at_end && self.entry_count > 0 {
+            self.list.scroll_to_end();
+        }
+    }
+
+    fn ensure_entry_focus(
+        &self,
+        focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+        cx: &mut Context<Self>,
+    ) {
+        for row in self.entries.iter() {
+            let id = row_id(row);
+            let _ = ensure_focus(focus, cx, &format!("row:{id}"));
+            match row {
+                User(message) => {
+                    let _ = ensure_focus(focus, cx, &format!("fold:{id}"));
+                    if message.copy_source.is_some() {
+                        let _ = ensure_focus(focus, cx, &format!("copy:{id}"));
+                    }
+                }
+                Assistant(message) => {
+                    if message.copy_source.is_some() {
+                        let _ = ensure_focus(focus, cx, &format!("copy:{id}"));
+                    }
+                }
+                Tool(_) => {}
+            }
+        }
+    }
+}
+
+impl Render for TimelineView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = current_theme(cx);
+        self.sync_clock(cx);
+        let column_width = self.sync_column_width(window);
+        let focus = self.focus.clone();
+        self.ensure_entry_focus(&focus, cx);
+        let notice = self.model.notice().map(|item| item.reason.clone());
+        let show_scroll = self.model.follow().shows_scroll_to_end();
+        self.ensure_controls(&focus, cx, notice.is_some(), show_scroll);
+        let weak = cx.weak_entity();
+        let context = self.render_context(&theme, column_width, &focus, &weak, cx);
+        let list_el = self.list_element(context);
+        let root = div().relative().flex().flex_col().size_full();
+        let root = self.add_notice(root, &theme, notice, &focus, &weak);
+        let root = self.add_body(root, &theme, list_el);
+        let root = self.add_note(root, &theme);
+        self.add_scroll_control(root, &theme, show_scroll, &focus, &weak)
+    }
+}
+
+impl TimelineView {
+    fn sync_column_width(&mut self, window: &Window) -> f32 {
+        let column = column_layout(window.viewport_size().width.as_f32());
+        if (column.width - self.last_column_width).abs() > f32::EPSILON {
+            self.last_column_width = column.width;
+            if self.entry_count > 0 {
+                self.list.remeasure_items(0..self.entry_count);
+            }
+        }
+        column.width
+    }
+
+    fn ensure_controls(
+        &self,
+        focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+        cx: &mut Context<Self>,
+        notice: bool,
+        show_scroll: bool,
+    ) {
+        if show_scroll {
+            let _ = ensure_focus(focus, cx, "scroll-end");
+        }
+        if notice {
+            let _ = ensure_focus(focus, cx, "notice-close");
+        }
+    }
+
+    fn render_context(
+        &self,
+        theme: &Theme,
+        column_width: f32,
+        focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+        weak: &gpui::WeakEntity<Self>,
+        cx: &Context<Self>,
+    ) -> RenderContext {
+        let now = self.now(cx);
+        RenderContext {
+            theme: *theme,
+            column_width,
+            clock: Rc::new(self.model.clock_config()),
+            expanded: self.expanded.clone(),
+            focus: focus.clone(),
+            hovered: self.hovered.clone(),
+            copied: self.model.copied_item(now).map(str::to_string),
+            weak: weak.clone(),
+        }
+    }
+
+    fn list_element(&self, context: RenderContext) -> gpui::List {
+        let entries = self.entries.clone();
+        list(self.list.clone(), move |index, window, _cx| {
+            render_row(index, &entries, &context, window)
+        })
+        .flex_1()
+        .w_full()
+    }
+
+    fn add_notice(
+        &self,
+        mut root: gpui::Div,
+        theme: &Theme,
+        notice: Option<String>,
+        focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+        weak: &gpui::WeakEntity<Self>,
+    ) -> gpui::Div {
+        if let Some(reason) = notice {
+            let close = focus_handle(focus, "notice-close")
+                .map(|handle| notice_close_button(theme, &handle, weak))
+                .unwrap_or_else(|| div().into_any_element());
+            root = root.child(copy_notice_line(theme, &reason, close));
+        }
+        root
+    }
+
+    fn add_body(&self, mut root: gpui::Div, theme: &Theme, list_el: gpui::List) -> gpui::Div {
+        if self.model.shows_empty_note() {
+            root = root.child(centered_note(
+                theme,
+                "timeline-empty",
+                texts::TIMELINE_EMPTY_NOTE,
+            ));
+        } else {
+            root = root.child(list_el);
+        }
+        root
+    }
+
+    fn add_note(&self, mut root: gpui::Div, theme: &Theme) -> gpui::Div {
+        if let Some(text) = self.note.map(note_text) {
+            root = root.child(centered_row(note_line(theme, "timeline-note", text)));
+        }
+        root
+    }
+
+    fn add_scroll_control(
+        &self,
+        mut root: gpui::Div,
+        theme: &Theme,
+        show_scroll: bool,
+        focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+        weak: &gpui::WeakEntity<Self>,
+    ) -> gpui::Div {
+        if show_scroll {
+            if let Some(handle) = focus_handle(focus, "scroll-end") {
+                root = root.child(
+                    div()
+                        .absolute()
+                        .bottom(px(TIMELINE_SCROLL_INSET))
+                        .right(px(TIMELINE_SCROLL_INSET))
+                        .child(scroll_to_end_button(theme, &handle, weak)),
+                );
+            }
+        }
+        root
+    }
+}
+
+struct GpuiClipboard<'a> {
+    app: &'a App,
+}
+
+impl ClipboardPort for GpuiClipboard<'_> {
+    fn write(&mut self, text: &str) -> Result<(), String> {
+        self.app
+            .write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        match self.app.read_from_clipboard().and_then(|item| item.text()) {
+            Some(copied) if copied == text => Ok(()),
+            _ => Err(texts::TIMELINE_COPY_REFUSED_REASON.to_string()),
+        }
+    }
+}
+
+fn clock_style(cx: &App) -> ClockStyle {
+    let preferences = cx
+        .try_global::<DevicePreferences>()
+        .copied()
+        .unwrap_or_default();
+    let system = cx
+        .try_global::<SystemClockFormat>()
+        .cloned()
+        .unwrap_or_default();
+    system.style(preferences.clock_format)
+}
+
+fn note_text(note: ThreadNote) -> &'static str {
+    match note {
+        ThreadNote::Loading => texts::TIMELINE_LOADING_NOTE,
+        ThreadNote::Syncing => texts::TIMELINE_SYNCING_NOTE,
+        ThreadNote::Failed => texts::TIMELINE_FAILED_NOTE,
+    }
+}
+
+fn row_id(row: &TimelineRow) -> String {
+    match row {
+        User(message) | Assistant(message) => message.item_id.clone(),
+        Tool(tool) => tool.item_id.clone(),
+    }
+}
+
+fn distance_from_end(list: &ListState, count: usize) -> f32 {
+    if count == 0 {
+        return 0.0;
+    }
+    let viewport = list.viewport_bounds();
+    match list.bounds_for_item(count - 1) {
+        Some(bounds) => (bounds.bottom().as_f32() - viewport.bottom().as_f32()).max(0.0),
+        None => f32::INFINITY,
+    }
+}
+
+fn ensure_focus(
+    focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+    cx: &mut Context<TimelineView>,
+    key: &str,
+) -> Option<FocusHandle> {
+    if let Some(handle) = focus.borrow().get(key) {
+        return Some(handle.clone());
+    }
+    let handle = cx.focus_handle().tab_stop(true);
+    focus.borrow_mut().insert(key.to_string(), handle.clone());
+    Some(handle)
+}
+
+fn focus_handle(
+    focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+    key: &str,
+) -> Option<FocusHandle> {
+    focus.borrow().get(key).cloned()
+}
+
+fn centered_note(theme: &Theme, selector: &'static str, text: &'static str) -> gpui::Div {
+    centered_row(note_line(theme, selector, text))
+}
+
+fn centered_row(child: impl IntoElement) -> gpui::Div {
+    div()
+        .flex()
+        .flex_1()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .py(px(CONTENT_GAP))
+        .text_size(px(TEXT_SIZE_BODY))
+        .child(child)
+}

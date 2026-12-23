@@ -163,7 +163,9 @@ pub(crate) fn response_for_automatic(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::v1::schema::{ToolCallId, ToolCallLocation, ToolCallUpdateFields};
+    use agent_client_protocol::v1::schema::{
+        Diff, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallUpdateFields,
+    };
     use std::path::PathBuf;
 
     fn update_with_locations(paths: Vec<String>) -> ToolCallUpdate {
@@ -219,5 +221,51 @@ mod tests {
             changed_paths_for_update(&no_locations),
             ChangedPaths::Unknown
         );
+    }
+
+    #[test]
+    fn changed_paths_keep_relative_paths() {
+        let update = update_with_locations(vec!["src/lib.rs".to_owned()]);
+        assert_eq!(
+            changed_paths_for_update(&update),
+            ChangedPaths::Known(vec!["src/lib.rs".to_owned()])
+        );
+    }
+
+    #[test]
+    fn changed_paths_include_diff_paths_and_input_path_fields() {
+        let inside = std::env::temp_dir()
+            .join("workspace")
+            .join("inside.txt")
+            .to_string_lossy()
+            .into_owned();
+        let diff_path = std::env::temp_dir()
+            .join("outside")
+            .join("diff.txt")
+            .to_string_lossy()
+            .into_owned();
+        let input_path = std::env::temp_dir()
+            .join("outside")
+            .join("input.txt")
+            .to_string_lossy()
+            .into_owned();
+        let update = ToolCallUpdate::new(
+            ToolCallId::new("tool-1"),
+            ToolCallUpdateFields::new()
+                .locations(vec![ToolCallLocation::new(inside.as_str())])
+                .content(vec![ToolCallContent::Diff(Diff::new(
+                    diff_path.as_str(),
+                    "new text",
+                ))])
+                .raw_input(serde_json::json!({ "file_path": input_path })),
+        );
+        match changed_paths_for_update(&update) {
+            ChangedPaths::Known(paths) => {
+                assert!(paths.contains(&inside));
+                assert!(paths.contains(&diff_path));
+                assert!(paths.contains(&input_path));
+            }
+            ChangedPaths::Unknown => panic!("changed paths must be known"),
+        }
     }
 }

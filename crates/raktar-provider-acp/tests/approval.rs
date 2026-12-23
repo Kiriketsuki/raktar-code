@@ -39,6 +39,8 @@ fn permission_script(
             permission: PermissionScript {
                 title: "Run tool".to_owned(),
                 kind,
+                locations: Vec::new(),
+                diff_paths: Vec::new(),
                 raw_input: None,
                 options,
             },
@@ -216,11 +218,11 @@ fn a10_b31_maps_each_tool_kind_to_request_kind() {
         (ToolKind::Execute, ApprovalKind::Command),
         (ToolKind::Read, ApprovalKind::FileRead),
         (ToolKind::Search, ApprovalKind::FileRead),
-        (ToolKind::Fetch, ApprovalKind::FileRead),
+        (ToolKind::Fetch, ApprovalKind::Command),
         (ToolKind::Edit, ApprovalKind::FileChange),
         (ToolKind::Delete, ApprovalKind::FileChange),
         (ToolKind::Move, ApprovalKind::FileChange),
-        (ToolKind::Think, ApprovalKind::Command),
+        (ToolKind::Think, ApprovalKind::FileRead),
         (ToolKind::SwitchMode, ApprovalKind::Command),
         (ToolKind::Other, ApprovalKind::Command),
     ];
@@ -295,6 +297,8 @@ fn a10_b37_b40_stop_cancels_pending_request() {
             permission: PermissionScript {
                 title: "Run tool".to_owned(),
                 kind: ToolKind::Execute,
+                locations: Vec::new(),
+                diff_paths: Vec::new(),
                 raw_input: None,
                 options: vec![permission_option(
                     "allow-1",
@@ -482,6 +486,8 @@ fn a58_b180_approval_request_shows_whole_command() {
             permission: PermissionScript {
                 title: String::new(),
                 kind: ToolKind::Execute,
+                locations: Vec::new(),
+                diff_paths: Vec::new(),
                 raw_input: Some(serde_json::Value::String(command.clone())),
                 options: vec![permission_option(
                     "allow-1",

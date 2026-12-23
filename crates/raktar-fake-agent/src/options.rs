@@ -28,6 +28,9 @@ const IGNORE_CANCEL_FLAG: &str = "--ignore-cancel";
 const PERMISSION_KIND_FLAG: &str = "--permission-kind";
 const PERMISSION_OPTIONS_FLAG: &str = "--permission-options";
 const PERMISSION_LOCATIONS_FLAG: &str = "--permission-locations";
+const PERMISSION_DIFF_PATHS_FLAG: &str = "--permission-diff-paths";
+const PERMISSION_INPUT_PATH_FLAG: &str = "--permission-input-path";
+const PERMISSION_EARLIER_PATHS_FLAG: &str = "--permission-earlier-paths";
 const REQUIRE_ENV_FLAG: &str = "--require-env";
 const EXIT_ON_PROMPT_FLAG: &str = "--exit-on-prompt";
 const PROMPT_DELAY_FLAG: &str = "--prompt-delay-ms";
@@ -111,6 +114,9 @@ pub struct ScriptOptions {
     pub permission_kind: Option<ToolKind>,
     pub permission_options: Option<Vec<PermissionOptionKind>>,
     pub permission_locations: Vec<String>,
+    pub permission_diff_paths: Vec<String>,
+    pub permission_input_path: Option<String>,
+    pub permission_earlier_paths: Vec<String>,
     pub require_env: Vec<(String, String)>,
     pub exit_on_prompt: Option<usize>,
     pub prompt_delay: Option<Duration>,
@@ -179,6 +185,18 @@ impl ScriptOptions {
                 PERMISSION_LOCATIONS_FLAG => {
                     let value = parse_text_arg(PERMISSION_LOCATIONS_FLAG, args.next())?;
                     options.permission_locations = parse_locations(&value);
+                }
+                PERMISSION_DIFF_PATHS_FLAG => {
+                    let value = parse_text_arg(PERMISSION_DIFF_PATHS_FLAG, args.next())?;
+                    options.permission_diff_paths = parse_locations(&value);
+                }
+                PERMISSION_INPUT_PATH_FLAG => {
+                    options.permission_input_path =
+                        Some(parse_text_arg(PERMISSION_INPUT_PATH_FLAG, args.next())?);
+                }
+                PERMISSION_EARLIER_PATHS_FLAG => {
+                    let value = parse_text_arg(PERMISSION_EARLIER_PATHS_FLAG, args.next())?;
+                    options.permission_earlier_paths = parse_locations(&value);
                 }
                 REQUIRE_ENV_FLAG => {
                     let value = parse_text_arg(REQUIRE_ENV_FLAG, args.next())?;

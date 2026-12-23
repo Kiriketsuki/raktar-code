@@ -33,11 +33,11 @@ fn b31_maps_each_tool_kind_to_a_request_kind() {
         (ToolKind::Execute, RequestKind::Command),
         (ToolKind::Read, RequestKind::FileRead),
         (ToolKind::Search, RequestKind::FileRead),
-        (ToolKind::Fetch, RequestKind::FileRead),
+        (ToolKind::Fetch, RequestKind::Command),
         (ToolKind::Edit, RequestKind::FileChange),
         (ToolKind::Delete, RequestKind::FileChange),
         (ToolKind::Move, RequestKind::FileChange),
-        (ToolKind::Think, RequestKind::Command),
+        (ToolKind::Think, RequestKind::FileRead),
         (ToolKind::SwitchMode, RequestKind::Command),
         (ToolKind::Other, RequestKind::Command),
     ];
@@ -56,12 +56,29 @@ fn b32_read_only_tool_call_needs_no_approval_request_in_each_mode() {
     ];
     let paths = ChangedPaths::Unknown;
     for mode in modes {
-        for kind in [ToolKind::Read, ToolKind::Search, ToolKind::Fetch] {
+        for kind in [ToolKind::Read, ToolKind::Search, ToolKind::Think] {
             assert_eq!(
                 approval_outcome(mode, kind, &paths, &workspace_folder(), false),
                 ApprovalOutcome::ApproveWithoutPerson
             );
         }
+    }
+}
+
+#[test]
+fn b31_fetch_asks_under_ask_first_and_accept_edits() {
+    let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);
+    for mode in [PermissionMode::AskFirst, PermissionMode::AcceptEdits] {
+        assert_eq!(
+            approval_outcome(mode, ToolKind::Fetch, &paths, &workspace_folder(), false),
+            ApprovalOutcome::Request
+        );
+    }
+    for mode in [PermissionMode::RoutineActions, PermissionMode::Unrestricted] {
+        assert_eq!(
+            approval_outcome(mode, ToolKind::Fetch, &paths, &workspace_folder(), false),
+            ApprovalOutcome::ApproveWithoutPerson
+        );
     }
 }
 

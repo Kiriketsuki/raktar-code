@@ -1,9 +1,9 @@
 use std::sync::atomic::Ordering;
 
 use agent_client_protocol::v1::schema::{
-    PermissionOption, PermissionOptionKind, PromptResponse, RequestPermissionOutcome,
-    RequestPermissionRequest, ToolCallId, ToolCallLocation, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind,
+    Diff, PermissionOption, PermissionOptionKind, PromptResponse, RequestPermissionOutcome,
+    RequestPermissionRequest, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallStatus,
+    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Result};
@@ -49,6 +49,7 @@ pub(super) fn permission_request_for(
         options.permission_kind.unwrap_or(default_kind),
         title,
         &options.permission_locations,
+        options,
         options.permission_option_list(vec![
             PermissionOptionKind::AllowOnce,
             PermissionOptionKind::RejectOnce,
@@ -60,6 +61,7 @@ fn permission_request(
     kind: ToolKind,
     title: &str,
     locations: &[String],
+    options: &ScriptOptions,
     option_kinds: Vec<PermissionOptionKind>,
 ) -> RequestPermissionRequest {
     let mut fields = ToolCallUpdateFields::new()
@@ -72,6 +74,19 @@ fn permission_request(
             .map(|path| ToolCallLocation::new(path.as_str()))
             .collect::<Vec<_>>();
         fields = fields.locations(values);
+    }
+    if !options.permission_diff_paths.is_empty() {
+        let content = options
+            .permission_diff_paths
+            .iter()
+            .map(|path| ToolCallContent::Diff(Diff::new(path.as_str(), "scripted diff")))
+            .collect();
+        fields = fields.content(content);
+    }
+    if let Some(path) = &options.permission_input_path {
+        fields = fields.raw_input(agent_client_protocol::serde_json::json!({
+            "file_path": path
+        }));
     }
     let tool_call = ToolCallUpdate::new(ToolCallId::new(TOOL_CALL_ID), fields);
     let options = option_kinds

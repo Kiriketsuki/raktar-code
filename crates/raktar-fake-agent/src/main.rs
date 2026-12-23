@@ -7,7 +7,7 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, CancelNotification, CloseSessionRequest,
     CloseSessionResponse, ConfigOptionUpdate, Content, ContentBlock, ContentChunk,
-    DeleteSessionRequest, DeleteSessionResponse, Implementation, InitializeRequest,
+    DeleteSessionRequest, DeleteSessionResponse, Diff, Implementation, InitializeRequest,
     InitializeResponse, LoadSessionRequest, LoadSessionResponse, MessageId, NewSessionRequest,
     NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown,
     PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
@@ -477,7 +477,7 @@ fn handle_full_prompt(
     cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
-    let updates = [
+    let mut updates = vec![
         message_chunk(FULL_FIRST_CHUNK),
         message_chunk(FULL_SECOND_CHUNK),
         SessionUpdate::ToolCall(
@@ -488,6 +488,17 @@ fn handle_full_prompt(
         ),
         tool_status_update(TOOL_CALL_ID, ToolCallStatus::InProgress),
     ];
+    if !options.permission_earlier_paths.is_empty() {
+        let content = options
+            .permission_earlier_paths
+            .iter()
+            .map(|path| ToolCallContent::Diff(Diff::new(path.as_str(), "scripted diff")))
+            .collect();
+        updates.push(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            ToolCallId::new(TOOL_CALL_ID),
+            ToolCallUpdateFields::new().content(content),
+        )));
+    }
     send_updates(&cx, &updates)?;
     request_permission_after(
         cx,

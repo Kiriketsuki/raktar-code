@@ -12,6 +12,7 @@
 
 pub mod appearance;
 pub mod boot_view;
+pub mod code_tokenizer;
 pub mod dialog;
 mod focus_return;
 pub mod launcher;
@@ -20,6 +21,10 @@ pub mod local_connection;
 pub mod local_state;
 pub mod main_window;
 pub mod menu;
+pub mod message_text_model;
+pub mod message_text_parser;
+pub mod message_text_texts;
+pub mod message_text_view;
 pub mod notice_view;
 pub mod notices;
 pub mod open_parts;

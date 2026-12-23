@@ -151,7 +151,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 ### Slice 2: Stops and messages of an agent
 
 - B54. A stop that an agent makes with the tool `halt_thread` shows in the app like a stop of the person. The pending stop state of B20, the notice of B22 and the line of B46 show in each open client. The control for Emergency stop is the same too. This is baseline behaviour.
-- B55. A message of an agent in the queue shows its sender under `11-conversation-timeline.md` B37 and B38. It shows one line, and it opens and closes under B39 to B43 there. The controls of B48 stay. This is baseline behaviour.
+- B55. A message of an agent in the queue shows its sender under `11-conversation-timeline.md` B37 and B38. It shows one line, and it opens and closes under B39 to B41 there. The control of B42 there shows on hover and on keyboard focus, also while the row is closed. The controls of B48 stay. This is baseline behaviour.
 
 ## States and transitions
 

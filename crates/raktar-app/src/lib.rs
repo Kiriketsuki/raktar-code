@@ -13,6 +13,8 @@
 pub mod appearance;
 pub mod boot_view;
 pub mod client_ids;
+mod code_language;
+pub mod code_tokenizer;
 pub mod connection_notice;
 pub mod dialog;
 pub mod error_notice;
@@ -26,6 +28,17 @@ pub mod local_state;
 mod main_route;
 pub mod main_window;
 pub mod menu;
+mod message_text_code_block;
+pub mod message_text_model;
+pub mod message_text_parser;
+#[cfg(test)]
+mod message_text_parser_tests;
+mod message_text_prepared;
+mod message_text_table;
+pub mod message_text_texts;
+pub mod message_text_view;
+#[cfg(test)]
+mod message_text_view_tests;
 pub mod notice_view;
 pub mod notices;
 pub mod open_parts;

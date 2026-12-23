@@ -207,13 +207,15 @@ impl WorkerActor {
         turn: &TurnContext,
         request: ApprovalRequest,
     ) {
-        let outcome = policy::outcome_for(
+        let outcome = policy::outcome_for_offloaded(
             turn.request.permission_mode,
             request.tool_kind,
             &request.changed_paths,
+            &request.against_paths,
             &turn.request.folder,
             self.policy_denies(),
-        );
+        )
+        .await;
         if let Some(answer) = policy::automatic_answer(outcome) {
             if let Err(error) = runtime
                 .connection
@@ -234,6 +236,9 @@ impl WorkerActor {
             tool_kind: policy::map_tool_kind(request.tool_kind),
             prompt: request.prompt,
             changed_paths: policy::map_changed_paths(&request.changed_paths),
+            against_paths: policy::map_changed_paths(&request.against_paths),
+            readable_paths: request.readable_paths,
+            paths_unknown: request.paths_unknown,
             status: ApprovalStatus::Pending,
         };
         self.pending.insert(

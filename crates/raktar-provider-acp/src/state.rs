@@ -14,12 +14,13 @@ use futures::channel::{mpsc, oneshot};
 
 use crate::ModelList;
 use crate::approval::{
-    ApprovalDecision, ApprovalRequest, AutomaticAnswer, changed_paths_for_update, kind_for_tool,
-    policy_tool_kind, prompt_for_update, response_for, response_for_automatic,
+    ApprovalDecision, AutomaticAnswer, CallMarks, ToolPathTracker, response_for,
+    response_for_automatic,
 };
 use crate::error::AcpError;
 use crate::models::read_models;
 use crate::session::SessionSetupData;
+use crate::state_early::{EarlyUpdate, EarlyUpdateKind};
 use crate::turn::TurnSignal;
 
 /// Maximum early updates held before a session reply (spec 05 B183).
@@ -63,29 +64,10 @@ impl SessionPhase {
     }
 }
 
-enum EarlyUpdateKind {
-    Config(Vec<SessionConfigOption>),
-    Mode(String),
-}
-
-struct EarlyUpdate {
-    session_id: String,
-    kind: EarlyUpdateKind,
-}
-
-impl EarlyUpdate {
-    fn same_kind(&self, kind: &EarlyUpdateKind) -> bool {
-        matches!(
-            (&self.kind, kind),
-            (EarlyUpdateKind::Config(_), EarlyUpdateKind::Config(_))
-                | (EarlyUpdateKind::Mode(_), EarlyUpdateKind::Mode(_))
-        )
-    }
-}
-
 struct ActiveTurnShared {
     tx: mpsc::UnboundedSender<TurnSignal>,
     pending: HashMap<String, PendingApproval>,
+    changed_paths: ToolPathTracker,
 }
 
 struct PendingApproval {
@@ -106,6 +88,7 @@ struct SharedInner {
     model_waiters: Vec<oneshot::Sender<ModelList>>,
     active_turn: Option<ActiveTurnShared>,
     next_request: u64,
+    marks: CallMarks,
 }
 
 impl SharedState {
@@ -277,15 +260,20 @@ impl SharedState {
         if inner.active_turn.is_some() {
             return Err(AcpError::TurnAlreadyActive);
         }
+        let marks = inner.marks.clone();
         inner.active_turn = Some(ActiveTurnShared {
             tx,
             pending: HashMap::new(),
+            changed_paths: ToolPathTracker::with_marks(marks),
         });
         Ok(())
     }
 
     pub(crate) fn end_turn(&self) {
-        self.lock().active_turn = None;
+        let mut inner = self.lock();
+        if let Some(turn) = inner.active_turn.take() {
+            inner.marks.merge(turn.changed_paths.marks());
+        }
     }
 
     pub(crate) fn cancel_pending(&self) -> Result<(), AcpError> {
@@ -373,17 +361,15 @@ impl SharedState {
         };
         inner.next_request = next;
         let request_id = format!("request-{next}");
-        let approval = ApprovalRequest {
-            request_id: request_id.clone(),
-            kind: kind_for_tool(request.tool_call.fields.kind.unwrap_or_default()),
-            tool_kind: policy_tool_kind(request.tool_call.fields.kind.unwrap_or_default()),
-            prompt: prompt_for_update(&request.tool_call),
-            changed_paths: changed_paths_for_update(&request.tool_call),
-        };
         let Some(turn) = inner.active_turn.as_mut() else {
             drop(inner);
             return respond_cancelled(responder);
         };
+        let call_id = request.tool_call.tool_call_id.to_string();
+        let approval = turn
+            .changed_paths
+            .approval_request(request_id.clone(), &call_id);
+        turn.changed_paths.clear_pending_request();
         turn.pending.insert(
             request_id.clone(),
             PendingApproval {
@@ -422,6 +408,47 @@ impl SharedState {
             Ok(guard) => guard,
             // No critical section can panic, so a poisoned lock still holds valid state.
             Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    pub(crate) fn record_raw(&self, permission: bool, params: &serde_json::Value) {
+        let mut inner = self.lock();
+        if inner.phase != SessionPhase::Idle {
+            return;
+        }
+        let in_turn = inner.active_turn.is_some();
+        let session_bad = match params.get("sessionId") {
+            Some(serde_json::Value::String(session_id)) => {
+                if !inner.matches_session(session_id) {
+                    return;
+                }
+                false
+            }
+            _ if permission => return,
+            _ => true,
+        };
+        if in_turn {
+            let Some(turn) = inner.active_turn.as_mut() else {
+                return;
+            };
+            if permission {
+                crate::raw_paths::record_permission(&mut turn.changed_paths, params);
+            } else if session_bad {
+                crate::raw_paths::record_bad_session_update(&mut turn.changed_paths, params, true);
+            } else {
+                crate::raw_paths::record_update(&mut turn.changed_paths, params);
+            }
+        } else {
+            if permission {
+                return;
+            }
+            let mut scratch = ToolPathTracker::with_marks(inner.marks.clone());
+            if session_bad {
+                crate::raw_paths::record_bad_session_update(&mut scratch, params, false);
+            } else {
+                crate::raw_paths::record_update_between_turns(&mut scratch, params);
+            }
+            inner.marks.merge(scratch.marks());
         }
     }
 }
@@ -499,6 +526,7 @@ impl SharedInner {
         self.ready_has_update = false;
         self.config_update_generation = 0;
         self.model_waiters.clear();
+        self.marks = CallMarks::default();
     }
 
     fn matches_session(&self, session_id: &str) -> bool {
@@ -593,4 +621,206 @@ fn respond_cancelled(responder: Responder<RequestPermissionResponse>) -> Result<
     responder.respond(RequestPermissionResponse::new(
         RequestPermissionOutcome::Cancelled,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::approval::{ApprovalRequest, ApprovalToolKind, ChangedPaths};
+    use serde_json::json;
+
+    fn active_request(state: &SharedState, call_id: &str) -> ApprovalRequest {
+        let inner = state.lock();
+        let turn = inner.active_turn.as_ref().expect("active turn");
+        turn.changed_paths.approval_request("r".to_owned(), call_id)
+    }
+
+    #[test]
+    // Spec 05 B200 and B201.
+    fn comparison_update_without_readable_session_id_marks_named_call() {
+        for session_id in [None, Some(json!(7))] {
+            let state = SharedState::new();
+            {
+                let mut inner = state.lock();
+                inner.session_id = Some("s".to_owned());
+            }
+            let (tx, _rx) = mpsc::unbounded();
+            state.start_turn(tx).expect("start turn");
+            state.record_raw(
+                false,
+                &json!({
+                    "sessionId": "s",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "c",
+                        "title": "Edit",
+                        "kind": "edit",
+                        "locations": [{"path": "/tmp/inside.txt"}],
+                    },
+                }),
+            );
+            let mut params = serde_json::Map::new();
+            params.insert(
+                "update".to_owned(),
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "kind": "read",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                }),
+            );
+            if let Some(session_id) = &session_id {
+                params.insert("sessionId".to_owned(), session_id.clone());
+            }
+            state.record_raw(false, &serde_json::Value::Object(params));
+            let request = active_request(&state, "c");
+            assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
+            assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+            assert!(request.paths_unknown);
+        }
+    }
+
+    #[test]
+    // Spec 05 B201: between turns, an unnamed message counts for nothing.
+    fn b201_between_turns_unnamed_message_counts_for_nothing() {
+        let state = SharedState::new();
+        {
+            let mut inner = state.lock();
+            inner.session_id = Some("s".to_owned());
+        }
+        let (tx, _rx) = mpsc::unbounded();
+        state.start_turn(tx).expect("start first turn");
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": "Edit",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        state.end_turn();
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "kind": "read",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        let (tx, _rx) = mpsc::unbounded();
+        state.start_turn(tx).expect("start second turn");
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": "Edit",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        state.record_raw(
+            true,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let request = active_request(&state, "c");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
+        assert_eq!(
+            request.changed_paths,
+            ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
+        );
+        assert!(!request.paths_unknown);
+    }
+
+    #[test]
+    // Spec 05 B201: between turns, a named damaged message marks that call.
+    fn b201_between_turns_named_message_marks_that_call() {
+        let state = SharedState::new();
+        {
+            let mut inner = state.lock();
+            inner.session_id = Some("s".to_owned());
+        }
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "title": 9,
+                },
+            }),
+        );
+        let (tx, _rx) = mpsc::unbounded();
+        state.start_turn(tx).expect("start turn");
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": "Edit",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        state.record_raw(
+            true,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let request = active_request(&state, "c");
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+        assert!(request.paths_unknown);
+    }
+
+    #[test]
+    // Spec 05 B193: call data ends with the turn.
+    fn b193_call_data_ends_with_the_turn() {
+        let state = SharedState::new();
+        {
+            let mut inner = state.lock();
+            inner.session_id = Some("s".to_owned());
+        }
+        let (tx, _rx) = mpsc::unbounded();
+        state.start_turn(tx).expect("start first turn");
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "1",
+                    "title": "Read",
+                    "kind": "read",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        state.end_turn();
+        let (tx, _rx) = mpsc::unbounded();
+        state.start_turn(tx).expect("start second turn");
+        state.record_raw(
+            true,
+            &json!({
+                "sessionId": "s",
+                "toolCall": {"toolCallId": "1"},
+            }),
+        );
+        let request = active_request(&state, "1");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Other);
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+    }
 }

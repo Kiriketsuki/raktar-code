@@ -1,6 +1,6 @@
 //! Pure permission rules for provider tool calls.
 //!
-//! Rules: spec 05 B31 to B36 and B156.
+//! Rules: spec 05 B31 to B36, B156, B188, B189, B195 and B199.
 
 use std::path::{Component, Path};
 
@@ -50,14 +50,23 @@ pub enum ApprovalOutcome {
 /// Spec 05 B31: map the tool kind to the request kind.
 pub fn request_kind(tool_kind: ToolKind) -> RequestKind {
     match tool_kind {
-        ToolKind::Execute => RequestKind::Command,
         ToolKind::Read | ToolKind::Search | ToolKind::Fetch => RequestKind::FileRead,
         ToolKind::Edit | ToolKind::Delete | ToolKind::Move => RequestKind::FileChange,
-        ToolKind::Think | ToolKind::SwitchMode | ToolKind::Other => RequestKind::Command,
+        ToolKind::Execute | ToolKind::Think | ToolKind::SwitchMode | ToolKind::Other => {
+            RequestKind::Command
+        }
     }
 }
 
-/// Spec 05 B32 to B36 and B156: decide whether the engine asks a person or not.
+/// Spec 05 B32 and B188: only read, search and think are read-only.
+fn is_read_only_tool(tool_kind: ToolKind) -> bool {
+    matches!(
+        tool_kind,
+        ToolKind::Read | ToolKind::Search | ToolKind::Think
+    )
+}
+
+/// Spec 05 B32 to B36, B156 and B188: decide whether the engine asks a person or not.
 pub fn approval_outcome(
     mode: PermissionMode,
     tool_kind: ToolKind,
@@ -69,11 +78,12 @@ pub fn approval_outcome(
         return ApprovalOutcome::DeclineByPolicy;
     }
     let kind = request_kind(tool_kind);
-    if kind == RequestKind::FileRead {
+    if is_read_only_tool(tool_kind) {
         return ApprovalOutcome::ApproveWithoutPerson;
     }
     match mode {
-        PermissionMode::AskFirst => ApprovalOutcome::Request,
+        // Spec 05 B195, B196 and A72: Routine actions runs as Ask first for the local agent.
+        PermissionMode::AskFirst | PermissionMode::RoutineActions => ApprovalOutcome::Request,
         PermissionMode::AcceptEdits => {
             if kind == RequestKind::FileChange
                 && workspace_change_allowed(changed_paths, workspace_folder)
@@ -83,14 +93,12 @@ pub fn approval_outcome(
                 ApprovalOutcome::Request
             }
         }
-        PermissionMode::RoutineActions | PermissionMode::Unrestricted => {
-            ApprovalOutcome::ApproveWithoutPerson
-        }
+        PermissionMode::Unrestricted => ApprovalOutcome::ApproveWithoutPerson,
     }
 }
 
 /// Spec 05 B34 and B156: a file change is inside the workspace only when every
-/// changed path is known and inside the workspace folder.
+/// changed path is known, inside the workspace folder and has no `.git` part.
 pub fn workspace_change_allowed(changed_paths: &ChangedPaths, workspace_folder: &str) -> bool {
     let ChangedPaths::Known(paths) = changed_paths else {
         return false;
@@ -105,11 +113,32 @@ pub fn workspace_change_allowed(changed_paths: &ChangedPaths, workspace_folder: 
     let folder_components = folder.components().count();
     paths.iter().all(|raw_path| {
         let path = Path::new(raw_path);
-        path.is_absolute()
+        let inside = path.is_absolute()
             && !has_parent_dir(path)
             && path.starts_with(folder)
-            && path.components().count() > folder_components
+            && path.components().count() > folder_components;
+        if !inside {
+            return false;
+        }
+        path.strip_prefix(folder)
+            .is_ok_and(|relative| !relative.components().any(is_git_component))
     })
+}
+
+/// Spec 05 B199: a path with a part named `.git`.
+pub fn path_has_git_part(raw: &str) -> bool {
+    Path::new(raw).components().any(is_git_component)
+}
+
+fn is_git_component(component: Component<'_>) -> bool {
+    let Component::Normal(name) = component else {
+        return false;
+    };
+    let Some(text) = name.to_str() else {
+        return false;
+    };
+    let trimmed = text.trim_end_matches(['.', ' ']);
+    trimmed.eq_ignore_ascii_case(".git") || trimmed.eq_ignore_ascii_case("git~1")
 }
 
 fn has_parent_dir(path: &Path) -> bool {

@@ -64,7 +64,7 @@ pub use model_list::{
 };
 pub use permission::{
     ApprovalOutcome, ChangedPaths, MAX_CHANGED_PATHS, RequestKind, ToolKind, approval_outcome,
-    request_kind, workspace_change_allowed,
+    path_has_git_part, request_kind, workspace_change_allowed,
 };
 pub use project::{
     CreateProject, PROJECT_CREATED_EVENT, PROJECT_RECORD_KIND, PROJECT_TITLE_MAX_CHARS,

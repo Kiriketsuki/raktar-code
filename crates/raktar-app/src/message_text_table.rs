@@ -1,5 +1,6 @@
 //! Table rendering for the message text view.
 
+use gpui::prelude::*;
 use gpui::{AnyElement, Context, Role, div, px, rgb};
 
 use crate::message_text_parser::{Span, Table};

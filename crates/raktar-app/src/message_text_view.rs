@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, BackgroundExecutor, ClipboardItem, Context, Div, Entity, FocusHandle,
     FontStyle, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Render, Role, ScrollHandle, SharedString, Stateful,
-    StrikethroughStyle, StyledText, div, px, rgb,
+    StrikethroughStyle, StyledText, Window, div, px, rgb,
 };
 
 use crate::message_text_code_block::render_code_block;
@@ -18,7 +18,6 @@ use crate::message_text_model::{COPY_CONFIRMATION_DURATION, MessageTextModel, Pa
 use crate::message_text_parser::{Block, ListBlock, parse_message_text};
 use crate::message_text_prepared::{PreparedLeaf, PreparedText, RunStyle, prepare_text};
 use crate::message_text_table::render_table;
-use crate::message_text_texts as texts;
 use crate::theme::{self, Palette};
 
 type ElapsedClock = Box<dyn Fn(&BackgroundExecutor) -> Duration>;
@@ -274,12 +273,9 @@ impl MessageTextBlockView {
 impl Render for MessageTextBlockView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let index = self.block_index;
-        let rendered = self
+        let (focus, child) = self
             .source
             .update(cx, |source, cx| source.render_block_at(index, cx));
-        let Ok((focus, child)) = rendered else {
-            return div().into_any_element();
-        };
         let key_source = self.source.clone();
         let move_source = self.source.clone();
         let up_source = self.source.clone();
@@ -287,22 +283,13 @@ impl Render for MessageTextBlockView {
             .id(("message-text-block-view", index))
             .track_focus(&focus)
             .on_key_down(move |event, _window, cx| {
-                let updated = key_source.update(cx, |view, cx| view.on_key_down(event, cx));
-                if updated.is_err() {
-                    // The view is gone, so the key press is dropped.
-                }
+                key_source.update(cx, |view, cx| view.on_key_down(event, cx));
             })
             .on_mouse_move(move |event, _window, cx| {
-                let updated = move_source.update(cx, |view, _cx| view.on_pointer_move(event));
-                if updated.is_err() {
-                    // The view is gone, so the move is dropped.
-                }
+                move_source.update(cx, |view, _cx| view.on_pointer_move(event));
             })
             .on_mouse_up(MouseButton::Left, move |_, _window, cx| {
-                let updated = up_source.update(cx, |view, _cx| view.on_pointer_up());
-                if updated.is_err() {
-                    // The view is gone, so the release is dropped.
-                }
+                up_source.update(cx, |view, _cx| view.on_pointer_up());
             })
             .flex()
             .flex_col()

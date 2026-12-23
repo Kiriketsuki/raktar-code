@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FocusHandle, Role, SharedString, Stateful,
     StyledText, Toggled, Window, div, px, rgb,

@@ -9,11 +9,12 @@ use raktar_messages::LocalAgentSettings;
 use raktar_provider_acp::{AcpConnection, AcpError, AcpOptions, ModelList};
 
 use super::config::{AGENT_VERSION_MAX_CHARS, CONNECTION_CLOSE_TIMEOUT, ReadyCheckConfig};
-use super::host_link::{HostLink, HostProcess, environment_variables};
+use crate::host_link::{HostLink, HostProcess, environment_variables};
 
 const RESOLVE_TASK_FAILED_MESSAGE: &str = "the executable check did not finish";
 const CURRENT_FOLDER_FAILED_MESSAGE: &str = "the server working folder is not available";
 const PROCESS_START_FAILED_MESSAGE: &str = "the agent process could not start";
+const READY_CHECK_STOP_GRACE_MS: u64 = 0;
 
 struct ResolvedExecutable {
     program: String,
@@ -52,7 +53,7 @@ pub(crate) async fn run_provider_check(
         remove_environment: Vec::new(),
         working_folder: resolved.working_folder.clone(),
     };
-    let mut process = match HostProcess::start(&links, request).await {
+    let mut process = match HostProcess::start(&links, request, READY_CHECK_STOP_GRACE_MS).await {
         Ok(process) => process,
         Err(message) => {
             return ProviderCheckResult::DetectionError {

@@ -14,7 +14,7 @@ use super::super::config::ProviderWorkerConfig;
 use super::super::data::{
     ConversationStatus, ProviderEvent, ProviderTurnStatus, TurnContext, TurnRecord, WorkerStatus,
 };
-use super::super::host_link::{HostProcess, environment_variables};
+use crate::host_link::{HostProcess, environment_variables};
 use super::state::{failure, lock_state, timestamp, upsert_turn};
 use super::{
     AgentRuntime, DriverStartOutcome, MSG_EXECUTABLE_EMPTY, MSG_FOLDER_MISSING, MSG_INTERRUPTED,

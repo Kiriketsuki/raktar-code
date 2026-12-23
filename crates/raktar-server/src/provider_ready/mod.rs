@@ -2,7 +2,6 @@
 
 mod check;
 mod config;
-mod host_link;
 mod settings_source;
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -19,11 +18,11 @@ use tokio::time::{Instant, MissedTickBehavior, sleep_until};
 use uuid::Uuid;
 
 use crate::command_task::{CommandHandle, LiveEvent};
+use crate::host_link::{HostLink, HostLinkTasks, spawn_host_link};
 use crate::logging::COMPONENT;
 use crate::store_task::StoreHandle;
 use crate::timestamp::ServerTime;
 
-use host_link::{HostLink, HostLinkTasks, spawn_host_link};
 use settings_source::load_local_settings;
 
 pub use config::{

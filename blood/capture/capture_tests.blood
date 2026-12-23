@@ -89,7 +89,7 @@ priv fn text_of(bytes: Vec<u8>) -> str {
 }
 
 priv fn all_bytes(bytes: Vec<u8>, value: u8) -> bool {
-    for i in 0u64..bytes.len {
+    for i in 0u64..bytes.len() {
         if bytes[i] != value {
             return false
         }
@@ -99,7 +99,7 @@ priv fn all_bytes(bytes: Vec<u8>, value: u8) -> bool {
 
 priv fn pid_part(text: str, index: u64) -> i32 {
     let parts: Vec<str> = text.trim().split(" ")
-    if index >= parts.len {
+    if index >= parts.len() {
         return 0
     };
     (std.num.parse_u64(parts[index].trim()) ?? 0u64).to_i32()
@@ -130,10 +130,10 @@ priv fn gone(pid: i32) -> bool needs { std.sys.Process, std.sys.Clock } {
 test "append_capped_allows_exact_limit_and_flags_extra_byte" {
     let target: Vec<u8> = Vec.new()
     let overflow: bool = false
-    overflow = append_capped(mut target, b"abcd", 4u64, overflow)
+    overflow = append_capped(mut target, b"abcd", 4u64, mut overflow)
     assert std.text.from_utf8_lossy(target.view_of()) == "abcd"
     assert !overflow
-    overflow = append_capped(mut target, b"e", 4u64, overflow)
+    overflow = append_capped(mut target, b"e", 4u64, mut overflow)
     assert std.text.from_utf8_lossy(target.view_of()) == "abcd"
     assert overflow
 }
@@ -154,7 +154,7 @@ test "process_spawns_with_environment_folder_arguments_and_exit_code" {
     let reply: CaptureReply = std.json.decode<CaptureReply>(raw)?
     assert reply.exit_code == Option.Some { value: 7i64 }
     assert text_of(reply.stdout) == "hello-env\n[]\n/tmp\n"
-    assert reply.stderr.len == 0u64
+    assert reply.stderr.len() == 0u64
     assert !reply.stdout_overflow && !reply.stderr_overflow
 }
 
@@ -176,7 +176,7 @@ test "a1_exit_report_waits_bounded_for_descendant_pipes" {
     let elapsed: u64 = provide { std.sys.Clock.Live } { std.sys.Clock.now() - started }
     let reply: CaptureReply = std.json.decode<CaptureReply>(raw)?
     assert reply.exit_code == Option.Some { value: 0i64 }
-    assert reply.stdout.len == 0u64 && reply.stderr.len == 0u64
+    assert reply.stdout.len() == 0u64 && reply.stderr.len() == 0u64
     assert elapsed < 3_000_000_000u64
 }
 
@@ -298,7 +298,7 @@ test "captures_large_stdout_and_stderr_together" {
     let raw: str = run_captured(shell_request(script, "/tmp", 10_000u64, size, size, false, false))
     let reply: CaptureReply = std.json.decode<CaptureReply>(raw)?
     assert reply.exit_code == Option.Some { value: 0i64 }
-    assert reply.stdout.len == size && reply.stderr.len == size
+    assert reply.stdout.len() == size && reply.stderr.len() == size
     assert all_bytes(reply.stdout, 'o') && all_bytes(reply.stderr, 'e')
     assert !reply.stdout_overflow && !reply.stderr_overflow
 }
@@ -320,7 +320,7 @@ test "captures_non_utf8_bytes_byte_for_byte" {
     let raw: str = run_captured(shell_request(script, "/tmp", 5000u64, 4u64, 4u64, true, true))
     let reply: CaptureReply = std.json.decode<CaptureReply>(raw)?
     assert reply.exit_code == Option.Some { value: 0i64 }
-    assert reply.stdout.len == 3u64 && reply.stderr.len == 2u64
+    assert reply.stdout.len() == 3u64 && reply.stderr.len() == 2u64
     assert reply.stdout[0u64] == 255u8 && reply.stdout[1u64] == 128u8 && reply.stdout[2u64] == 65u8
     assert reply.stderr[0u64] == 254u8 && reply.stderr[1u64] == 66u8
     assert !reply.stdout_overflow && !reply.stderr_overflow

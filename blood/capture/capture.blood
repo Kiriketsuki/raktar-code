@@ -91,8 +91,8 @@ priv fn error_reply(tag: ErrorTag) -> str {
 
 priv fn success_reply(
     exit_code: Option<i64>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    move stdout: Vec<u8>,
+    move stderr: Vec<u8>,
     stdout_overflow: bool,
     stderr_overflow: bool,
 ) -> str {
@@ -180,8 +180,8 @@ pub fn handle_request(request: StartRequest) -> str needs { std.sys.Env, std.sys
 priv fn reply_from(data: CaptureData) -> str {
     let CaptureData { stdout, stderr, stdout_overflow, stderr_overflow, finish } = move data
     match finish {
-        Finish.Exited { code } => success_reply(code, stdout, stderr, stdout_overflow, stderr_overflow),
-        Finish.LimitStop => success_reply(Option.None, stdout, stderr, stdout_overflow, stderr_overflow),
+        Finish.Exited { code } => success_reply(code, move stdout, move stderr, stdout_overflow, stderr_overflow),
+        Finish.LimitStop => success_reply(Option.None, move stdout, move stderr, stdout_overflow, stderr_overflow),
         Finish.TimedOut => error_reply(ErrorTag.ProcessWaitTimeout),
         Finish.Failed => error_reply(ErrorTag.ProcessWaitFailed),
     }

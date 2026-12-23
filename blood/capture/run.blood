@@ -73,9 +73,9 @@ priv fn pump_stream(
             };
             let was: bool = if is_stderr { state.stderr_overflow } else { state.stdout_overflow };
             let now: bool = if is_stderr {
-                append_capped(mut state.stderr, scratch.view_of(), limit, was)
+                append_capped(mut state.stderr, scratch.view_of(), limit, mut was)
             } else {
-                append_capped(mut state.stdout, scratch.view_of(), limit, was)
+                append_capped(mut state.stdout, scratch.view_of(), limit, mut was)
             };
             if is_stderr { state.stderr_overflow = now } else { state.stdout_overflow = now };
             if stop && now { return PumpResult.LimitHit };

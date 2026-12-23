@@ -655,18 +655,18 @@ async fn assert_recovered(server: &RunningServer, run_id: &str) {
 async fn b121_orderly_stop_cancels_run_adds_one_notice_and_thread_takes_new_message() {
     let case = ServerCase::new("run-recovery-orderly");
     let run_id = {
-        let server = start_server(&case).await;
+        let mut server = start_server(&case).await;
         let run_id = start_running_turn(&case, &server).await;
         server.system.shutdown().await;
         run_id
     };
     {
-        let server = start_server(&case).await;
+        let mut server = start_server(&case).await;
         assert_recovered(&server, &run_id).await;
         server.system.shutdown().await;
     }
     {
-        let server = start_server(&case).await;
+        let mut server = start_server(&case).await;
         let projection = projection_of(&server, THREAD_ID).await;
         assert_eq!(
             projection
@@ -712,13 +712,13 @@ fn a33_forced_end_cancels_run_adds_one_notice_and_thread_takes_new_message() {
     };
     let runtime = build_runtime();
     runtime.block_on(async {
-        let server = start_server(&case).await;
+        let mut server = start_server(&case).await;
         assert_recovered(&server, &run_id).await;
         server.system.shutdown().await;
     });
     let runtime = build_runtime();
     runtime.block_on(async {
-        let server = start_server(&case).await;
+        let mut server = start_server(&case).await;
         let projection = projection_of(&server, THREAD_ID).await;
         assert_eq!(
             projection

@@ -1,12 +1,12 @@
 use std::sync::atomic::Ordering;
 
-use agent_client_protocol::{Client, Result};
 use agent_client_protocol::v1::schema::{
     PermissionOption, PermissionOptionKind, PromptResponse, RequestPermissionOutcome,
     RequestPermissionRequest, ToolCallId, ToolCallLocation, ToolCallStatus, ToolCallUpdate,
     ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
+use agent_client_protocol::{Client, Result};
 
 use super::{ALLOW_OPTION_ID, CANCEL_RECEIVED, REJECT_OPTION_ID, SESSION_ID, TOOL_CALL_ID};
 use crate::options::ScriptOptions;

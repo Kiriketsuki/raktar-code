@@ -191,7 +191,9 @@ fn parse_content_item(call: &mut ToolCallData, item: &Value, mode: ParseMode) ->
         return true;
     };
     match kind {
-        // Spec 05 B198: a terminal or session entry makes paths unknown.
+        // Spec 05 B198: our client offers no terminal calls and no subagents.
+        // A terminal entry can change more than its locations say, so paths count as unknown.
+        // Resources and resource links are Content blocks and pass.
         "terminal" | "session" => true,
         "content" => content_block_damaged(object, mode) || damaged,
         "diff" => parse_diff(call, object, mode) || damaged,

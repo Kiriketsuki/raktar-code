@@ -320,6 +320,10 @@ impl SharedState {
         })
     }
 
+    pub(crate) fn cancel_request(&self, request_id: &str) -> Result<(), AcpError> {
+        self.answer_request_with_outcome(request_id, |_| RequestPermissionOutcome::Cancelled)
+    }
+
     pub(crate) fn answer_request_with_outcome(
         &self,
         request_id: &str,

@@ -30,6 +30,9 @@ const UNKNOWN_THREAD_TAG: &str = "unknown-thread";
 const NOT_FOUND_TAG: &str = "not-found";
 const UNKNOWN_PROJECT_TAG: &str = "unknown-project";
 const UNKNOWN_PROVIDER_TAG: &str = "unknown-provider";
+const UNKNOWN_REQUEST_TAG: &str = "unknown-request";
+const REQUEST_ENDED_TAG: &str = "request-ended";
+const REQUEST_UNAVAILABLE_TAG: &str = "request-unavailable";
 
 const CONFLICT_REASONS: &[&str] = &[
     CONFLICT_TAG,
@@ -37,12 +40,15 @@ const CONFLICT_REASONS: &[&str] = &[
     PROJECT_EXISTS_TAG,
     WORKSPACE_ROOT_TAKEN_TAG,
     PROVIDER_DISABLED_TAG,
+    REQUEST_ENDED_TAG,
+    REQUEST_UNAVAILABLE_TAG,
 ];
 const NOT_FOUND_REASONS: &[&str] = &[
     UNKNOWN_THREAD_TAG,
     NOT_FOUND_TAG,
     UNKNOWN_PROJECT_TAG,
     UNKNOWN_PROVIDER_TAG,
+    UNKNOWN_REQUEST_TAG,
 ];
 
 /// Build the reply or rejection response for one command outcome.
@@ -183,7 +189,9 @@ pub(crate) fn run_command_response(
 ) -> Response {
     match outcome {
         RunCommandOutcome::Accepted { reply, cursor } => match reply {
-            RunReply::MessageSent { .. } | RunReply::ThreadStopped { .. } => {
+            RunReply::MessageSent { .. }
+            | RunReply::ThreadStopped { .. }
+            | RunReply::ApprovalRequestAnswered { .. } => {
                 respond::reply_response(id, name, json!({ PAYLOAD_FIELD_CURSOR: cursor }))
             }
             _ => respond::internal_error_response(id, name),

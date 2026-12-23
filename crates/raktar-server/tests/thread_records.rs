@@ -1,6 +1,6 @@
 use raktar_core::ThreadRecord;
 use raktar_messages::{
-    ActivityItemChanged, ActivityItemRecord, AttemptRecord, PendingRequestSummary, RunRecord,
+    ActivityItemChanged, ActivityItemRecord, ApprovalRequestRecord, AttemptRecord, RunRecord,
     ToValue, Value,
 };
 use raktar_server::thread_parts::{ThreadProjection, activity_item_json, core_value_json};
@@ -131,11 +131,15 @@ fn attempt_record() -> AttemptRecord {
     }
 }
 
-fn pending_request() -> PendingRequestSummary {
-    PendingRequestSummary {
+fn pending_request() -> ApprovalRequestRecord {
+    ApprovalRequestRecord {
         request_id: "request-1".to_string(),
         kind: "command".to_string(),
+        state: "pending".to_string(),
+        approval_decision: None,
+        answer_state: "live".to_string(),
         created_at: FIXED_TIME.to_string(),
+        resolved_at: None,
     }
 }
 

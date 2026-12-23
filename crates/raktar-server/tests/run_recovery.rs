@@ -244,6 +244,9 @@ fn seed_recovery_state(store: &mut Store, identity: &str) {
             run_id: "run-1".to_string(),
             request_id: "request-1".to_string(),
             kind: "command".to_string(),
+            detail: "Run the tests".to_string(),
+            paths_unknown: false,
+            reason: None,
         },
     )
     .expect("pending request");

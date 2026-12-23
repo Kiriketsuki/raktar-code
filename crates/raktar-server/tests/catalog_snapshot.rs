@@ -188,6 +188,8 @@ fn seed_project_change(index: usize, title: &str) -> ReadModelChange {
         kind: PROJECT_RECORD_KIND.to_string(),
         key: project_id,
         record_text: to_text(&record).expect("project text"),
+        thread_id: None,
+        place: None,
     }
 }
 
@@ -198,6 +200,8 @@ fn seed_thread_change(index: usize, title: &str) -> ReadModelChange {
         kind: THREAD_RECORD_KIND.to_string(),
         key: thread_id,
         record_text: to_text(&record).expect("thread text"),
+        thread_id: None,
+        place: None,
     }
 }
 
@@ -297,6 +301,8 @@ fn seed_retired_changes() -> Vec<ReadModelChange> {
                 kind: THREAD_RECORD_KIND.to_string(),
                 key: record.thread_id.clone(),
                 record_text: to_text(&record).expect("thread text"),
+                thread_id: None,
+                place: None,
             }
         })
         .collect();
@@ -308,6 +314,8 @@ fn seed_retired_changes() -> Vec<ReadModelChange> {
         kind: THREAD_RECORD_KIND.to_string(),
         key: deleted.thread_id.clone(),
         record_text: to_text(&deleted).expect("thread text"),
+        thread_id: None,
+        place: None,
     });
     changes
 }

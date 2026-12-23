@@ -1,11 +1,11 @@
 //! Thread subscription snapshot, replay and live update frames.
 
 use raktar_core::thread_stream;
-use raktar_messages::{Event, Value as CoreValue, from_text};
+use raktar_messages::{Event, from_text};
 use raktar_store::StoredEvent;
 use raktar_wire::{Envelope, EnvelopeKind, ErrorTag, ThreadSnapshot, ThreadUpdate};
 use serde::Serialize;
-use serde_json::{Map, Number, Value as JsonValue};
+use serde_json::Value as JsonValue;
 
 use super::super::frames::{self, THREAD_STREAM};
 use super::catalog::latest_sequence;
@@ -254,38 +254,10 @@ fn event_json(event: &Event, sequence: u64) -> Result<JsonValue, ReplayError> {
         occurred_at: &event.occurred_at,
         run_id: event.run_id.as_deref(),
         turn_step_id: event.turn_step_id.as_deref(),
-        payload: core_value_to_json(&event.payload)?,
+        payload: thread_parts::core_value_json(&event.payload)
+            .map_err(|_| ReplayError::Internal)?,
     };
     serde_json::to_value(wire).map_err(|_| ReplayError::Internal)
-}
-
-fn core_value_to_json(value: &CoreValue) -> Result<JsonValue, ReplayError> {
-    match value {
-        CoreValue::Bool(inner) => Ok(JsonValue::Bool(*inner)),
-        CoreValue::I64(inner) => Ok(JsonValue::Number(Number::from(*inner))),
-        CoreValue::U64(inner) => Ok(JsonValue::Number(Number::from(*inner))),
-        CoreValue::Text(inner) => Ok(JsonValue::String(inner.clone())),
-        CoreValue::List(items) => {
-            let mut values = Vec::with_capacity(items.len());
-            for item in items {
-                values.push(core_value_to_json(item)?);
-            }
-            Ok(JsonValue::Array(values))
-        }
-        CoreValue::Record(fields) => {
-            let mut object = Map::new();
-            for (name, field) in fields {
-                object.insert(name.clone(), core_value_to_json(field)?);
-            }
-            Ok(JsonValue::Object(object))
-        }
-        CoreValue::Variant { tag, value } => {
-            let mut object = Map::new();
-            object.insert("tag".to_string(), JsonValue::String(tag.clone()));
-            object.insert("value".to_string(), core_value_to_json(value)?);
-            Ok(JsonValue::Object(object))
-        }
-    }
 }
 
 fn fail_subscribe(mut state: StreamState, id: &str, message: &'static str) -> (StreamState, bool) {

@@ -4,9 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use raktar_core::{
-    LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID,
-};
+use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID};
 use raktar_messages::{
     Event, FromValue, LocalAgentSettings, LocalAgentSettingsSaved, ToValue, VALUE_VERSION, Value,
     from_text, read, to_text, write,
@@ -50,12 +48,7 @@ pub(crate) fn migrate_sensitive_values(
         environment_identity,
         &mut edits,
     )?;
-    rewrite_replies(
-        &records,
-        &sensitive_names,
-        environment_identity,
-        &mut edits,
-    )?;
+    rewrite_replies(&records, &sensitive_names, environment_identity, &mut edits)?;
     let row_changes = rewrite_rows(&settings_rows, &sensitive_names)?;
     store.apply_data_migration(SENSITIVE_VALUE_MIGRATION_NAME, &edits, &row_changes)
 }
@@ -166,11 +159,12 @@ fn rewrite_event(
 ) -> Result<RewriteResult, StoreError> {
     let mut event = match from_text::<Event>(&stored.payload) {
         Ok(event) => event,
-        Err(_) => return mark_unreadable_event(stored),
+        Err(_) => return mark_unreadable_event(stored, None),
     };
+    let previous_payload = event.payload.clone();
     let saved = match LocalAgentSettingsSaved::from_value(event.payload.clone()) {
         Ok(saved) => saved,
-        Err(_) => return mark_unreadable_event(stored),
+        Err(_) => return mark_unreadable_event(stored, Some(&previous_payload)),
     };
     let mut saved = saved;
     let names = sensitive_names.get(&saved.provider_id);
@@ -183,7 +177,20 @@ fn rewrite_event(
     Ok(RewriteResult::Updated(text))
 }
 
-fn mark_unreadable_event(stored: &StoredEvent) -> Result<RewriteResult, StoreError> {
+fn mark_unreadable_event(
+    stored: &StoredEvent,
+    previous_payload: Option<&Value>,
+) -> Result<RewriteResult, StoreError> {
+    let provider_id = previous_payload
+        .and_then(provider_id_from_payload)
+        .unwrap_or_else(|| LOCAL_PROVIDER_ID.to_string());
+    let mark = Value::Record(vec![
+        ("provider_id".to_string(), Value::Text(provider_id)),
+        (
+            "unreadable_mark".to_string(),
+            Value::Text(UNREADABLE_MARK.to_string()),
+        ),
+    ]);
     let event = Event {
         event_sequence: u64::try_from(stored.seq).unwrap_or(0),
         event_id: stored.event_id.clone(),
@@ -194,11 +201,18 @@ fn mark_unreadable_event(stored: &StoredEvent) -> Result<RewriteResult, StoreErr
         occurred_at: stored.occurred_at.to_string(),
         run_id: stored.run_id.clone(),
         turn_step_id: stored.turn_step_id.clone(),
-        payload: Value::Text(UNREADABLE_MARK.to_string()),
+        payload: mark,
     };
     let text = to_text(&event)
         .map_err(|_| StoreError::new(StoreErrorKind::Io, "migration mark encode failed"))?;
     Ok(RewriteResult::Unreadable(text))
+}
+
+fn provider_id_from_payload(payload: &Value) -> Option<String> {
+    match raktar_messages::record_field(payload, "provider_id") {
+        Ok(Value::Text(provider_id)) if !provider_id.is_empty() => Some(provider_id.clone()),
+        _ => None,
+    }
 }
 
 fn rewrite_replies(

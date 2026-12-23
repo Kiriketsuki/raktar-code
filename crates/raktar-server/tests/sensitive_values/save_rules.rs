@@ -1,8 +1,8 @@
 use std::fs;
 use std::sync::Arc;
 
-use common::rig::{Rig, TestClock};
-use common::{WAIT_TIMEOUT, TempHome, unique_name};
+use crate::common::rig::{Rig, TestClock};
+use crate::common::{WAIT_TIMEOUT, unique_name};
 use raktar_core::LOCAL_PROVIDER_ID;
 use raktar_messages::{LocalAgentEnvironmentVariable, LocalAgentSettings, to_text};
 use raktar_server::command_task::SettingsSaveOutcome;
@@ -21,7 +21,10 @@ use super::support::{
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a53_a57_b189_b190_b191_b196_b162_sensitive_value_redacts_surfaces() {
     let clock = TestClock::new(BASE_SECONDS);
-    let rig = Rig::spawn("sensitive-a53", Arc::clone(&clock)).await.ready().await;
+    let rig = Rig::spawn("sensitive-a53", Arc::clone(&clock))
+        .await
+        .ready()
+        .await;
     let session = session_token(rig.port);
     let mut client = open_socket(rig.port, &session);
     subscribe_environment(&mut client);
@@ -61,6 +64,14 @@ async fn a53_a57_b189_b190_b191_b196_b162_sensitive_value_redacts_surfaces() {
         json!({"name": "SECRET", "sensitive": true, "redacted": true})
     );
     assert!(!update.payload.to_string().contains(&secret));
+    let mut fresh_client = open_socket(rig.port, &session);
+    subscribe_environment(&mut fresh_client);
+    let fresh = expect_frame(&mut fresh_client);
+    assert_eq!(
+        fresh.payload["local_agent_settings"][0]["environment_variables"][1],
+        json!({"name": "SECRET", "sensitive": true, "redacted": true})
+    );
+    assert!(!fresh.payload.to_string().contains(&secret));
     let view = local_agent_settings(&rig.system.store_handle())
         .await
         .expect("settings view");
@@ -96,7 +107,11 @@ async fn a53_a57_b189_b190_b191_b196_b162_sensitive_value_redacts_surfaces() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&value_path).expect("metadata").permissions().mode() & 0o777;
+        let mode = fs::metadata(&value_path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600);
     }
     assert_eq!(files_containing(&rig.home.path, &secret), vec![value_path]);
@@ -120,7 +135,10 @@ async fn a53_a57_b189_b190_b191_b196_b162_sensitive_value_redacts_surfaces() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a54_b192_b193_b194_save_rules_delete_and_replace_value_records() {
     let clock = TestClock::new(BASE_SECONDS);
-    let rig = Rig::spawn("sensitive-a54", Arc::clone(&clock)).await.ready().await;
+    let rig = Rig::spawn("sensitive-a54", Arc::clone(&clock))
+        .await
+        .ready()
+        .await;
     let handle = rig.system.handle();
     let mut settings = plain_settings("agent", &[]);
     settings.environment.push(LocalAgentEnvironmentVariable {
@@ -142,12 +160,16 @@ async fn a54_b192_b193_b194_save_rules_delete_and_replace_value_records() {
         .expect("first secret");
     {
         let store = Store::open(state_home::database_path(&rig.home.path)).expect("store");
-        assert!(!stored_events(&store)
-            .iter()
-            .any(|(_, text)| text.contains("plain-old")));
-        assert!(!stored_replies(&store).iter().any(|(_, reply)| reply
-            .as_deref()
-            .is_some_and(|text| text.contains("plain-old"))));
+        assert!(
+            !stored_events(&store)
+                .iter()
+                .any(|(_, text)| text.contains("plain-old"))
+        );
+        assert!(!stored_replies(&store).iter().any(|(_, reply)| {
+            reply
+                .as_deref()
+                .is_some_and(|text| text.contains("plain-old"))
+        }));
     }
     let mut second = settings.clone();
     second.environment[0].value = "second-secret".to_string();
@@ -249,12 +271,16 @@ async fn a54_b192_b193_b194_save_rules_delete_and_replace_value_records() {
         let hits = files_containing(&rig.home.path, step_value);
         assert!(hits.is_empty(), "step {index} left value: {hits:?}");
         let store = Store::open(state_home::database_path(&rig.home.path)).expect("store");
-        assert!(!stored_events(&store)
-            .iter()
-            .any(|(_, text)| text.contains(step_value)));
-        assert!(!stored_replies(&store).iter().any(|(_, reply)| reply
-            .as_deref()
-            .is_some_and(|text| text.contains(step_value))));
+        assert!(
+            !stored_events(&store)
+                .iter()
+                .any(|(_, text)| text.contains(step_value))
+        );
+        assert!(!stored_replies(&store).iter().any(|(_, reply)| {
+            reply
+                .as_deref()
+                .is_some_and(|text| text.contains(step_value))
+        }));
     }
     let mut final_settings = base;
     final_settings.environment[0].value = "final-secret".to_string();
@@ -263,23 +289,33 @@ async fn a54_b192_b193_b194_save_rules_delete_and_replace_value_records() {
         .save_local_agent_settings("cmd-final", final_settings)
         .await
         .expect("final save");
-    rig.shutdown().await;
+    let Rig {
+        home,
+        mut server,
+        mut system,
+        ..
+    } = rig;
+    server.shutdown().await;
+    system.shutdown().await;
     for old in ["plain-old", "first-secret", "second-secret"]
         .into_iter()
         .chain(step_values.into_iter())
     {
-        let hits = files_containing(&rig.home.path, old);
+        let hits = files_containing(&home.path, old);
         assert!(hits.is_empty(), "old value {old} remains: {hits:?}");
     }
-    let final_hits = files_containing(&rig.home.path, "final-secret");
-    let expected = value_record_path(&rig.home.path, LOCAL_PROVIDER_ID, "PRIMARY");
+    let final_hits = files_containing(&home.path, "final-secret");
+    let expected = value_record_path(&home.path, LOCAL_PROVIDER_ID, "PRIMARY");
     assert_eq!(final_hits, vec![expected]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a56_b197_save_plain_then_sensitive_redacts_older_event_and_reply() {
     let clock = TestClock::new(BASE_SECONDS);
-    let rig = Rig::spawn("sensitive-a56-b197", Arc::clone(&clock)).await.ready().await;
+    let rig = Rig::spawn("sensitive-a56-b197", Arc::clone(&clock))
+        .await
+        .ready()
+        .await;
     let handle = rig.system.handle();
     let mut settings = plain_settings("agent", &[]);
     settings.environment.push(LocalAgentEnvironmentVariable {

@@ -135,17 +135,19 @@ pub(crate) struct PreparedValueChanges {
 impl PreparedValueChanges {
     pub(crate) fn apply(mut self) -> Result<(), ValueRecordError> {
         let puts = self.puts.take().unwrap_or_default();
-        for (temp, path) in puts {
-            replace_temp_file(&temp, &path)?;
+        let mut puts = puts.into_iter();
+        while let Some((temp, path)) = puts.next() {
+            if let Err(error) = replace_temp_file(&temp, &path) {
+                for (leftover, _) in puts {
+                    let _ = fs::remove_file(leftover);
+                }
+                return Err(error);
+            }
         }
         for path in self.deletes.drain(..) {
             delete_path(&path)?;
         }
         Ok(())
-    }
-
-    pub(crate) fn cancel(mut self) {
-        self.puts.take();
     }
 }
 
@@ -218,7 +220,9 @@ fn prepare_temp_file(path: &Path, value: &str) -> Result<PathBuf, ValueRecordErr
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(VALUE_FILE_MODE);
     }
-    let mut file: File = options.open(&temp).map_err(|_| ValueRecordError::WriteFailed)?;
+    let mut file: File = options
+        .open(&temp)
+        .map_err(|_| ValueRecordError::WriteFailed)?;
     if file.write_all(value.as_bytes()).is_err() || file.sync_all().is_err() {
         drop(file);
         let _ = fs::remove_file(&temp);

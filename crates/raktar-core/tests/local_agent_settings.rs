@@ -1,8 +1,8 @@
 use raktar_core::{
     CoreError, DecisionState, LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT,
-    LOCAL_PROVIDER_ID, SaveLocalAgentSettings, apply, decide_save_local_agent_settings,
-    decode_local_agent_settings, normalize_environment_name, rebuild, reject_settings_file,
-    ValueRecordChange,
+    LOCAL_PROVIDER_ID, SaveLocalAgentSettings, ValueRecordChange, apply,
+    decide_save_local_agent_settings, decode_local_agent_settings, normalize_environment_name,
+    rebuild, reject_settings_file,
 };
 use raktar_messages::{
     Event, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved, ToValue,

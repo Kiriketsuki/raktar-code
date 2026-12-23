@@ -1,8 +1,6 @@
 //! Load local agent settings and resolve sensitive values for the ready check.
 
-use raktar_core::{
-    LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, decode_local_agent_settings,
-};
+use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, decode_local_agent_settings};
 use raktar_messages::LocalAgentSettings;
 
 use crate::logging::COMPONENT;

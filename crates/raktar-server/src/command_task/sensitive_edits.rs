@@ -12,9 +12,7 @@ use raktar_messages::{
 use raktar_store::{EventFilter, StoredEdit};
 
 use super::super::store_task::StoreHandle;
-use super::{
-    CommandError, LOCAL_AGENT_SETTINGS_COMMAND_NAME, LOCAL_AGENT_SETTINGS_REPLY_TAG,
-};
+use super::{CommandError, LOCAL_AGENT_SETTINGS_COMMAND_NAME, LOCAL_AGENT_SETTINGS_REPLY_TAG};
 
 pub(super) async fn build_sensitive_edits(
     store: &StoreHandle,
@@ -58,7 +56,8 @@ async fn build_event_edits(
             continue;
         }
         event.payload = saved.to_value();
-        let payload = to_text(&event).map_err(|error| CommandError::Encode(MessageError::Write(error)))?;
+        let payload =
+            to_text(&event).map_err(|error| CommandError::Encode(MessageError::Write(error)))?;
         edits.push(StoredEdit::EventPayload {
             seq: stored.seq,
             payload,

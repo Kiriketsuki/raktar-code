@@ -1,11 +1,12 @@
 mod common;
 mod ready_check_support;
+#[path = "sensitive_values/support.rs"]
 mod support;
 
-#[path = "sensitive_values/save_rules.rs"]
-mod save_rules;
 #[path = "sensitive_values/migration_and_agent.rs"]
 mod migration_and_agent;
+#[path = "sensitive_values/save_rules.rs"]
+mod save_rules;
 
 use std::fs;
 use std::path::Path;

@@ -161,7 +161,10 @@ pub struct ReadModelRow {
 /// One stored text edit allowed by spec 03 B45.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoredEdit {
-    EventPayload { seq: i64, payload: String },
+    EventPayload {
+        seq: i64,
+        payload: String,
+    },
     CommandReply {
         command_id: String,
         reply_text: String,

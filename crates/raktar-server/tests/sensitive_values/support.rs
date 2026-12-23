@@ -3,13 +3,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::http::{issue_pass, start_session};
-use common::rig::token_for_seconds;
-use common::ws::{Handshake, WebSocketClient, WsRead, connect};
-use common::{WAIT_TIMEOUT, TempHome, contains_bytes};
-use raktar_core::{
-    LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID,
-};
+use crate::common::http::{issue_pass, start_session};
+use crate::common::rig::token_for_seconds;
+use crate::common::ws::{Handshake, WebSocketClient, WsRead, connect};
+use crate::common::{TempHome, WAIT_TIMEOUT, contains_bytes};
+use crate::ready_check_support::{AdvanceClock, ReadyRig, base_config, follow_up};
+use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID};
 use raktar_messages::{
     Event, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved, ToValue,
     VALUE_VERSION, Value, to_text, write,
@@ -21,7 +20,6 @@ use raktar_server::state_home;
 use raktar_store::{
     CommandStatus, CommitRequest, EventFilter, NewEvent, ReadModelChange, Store, TargetKind,
 };
-use ready_check_support::{AdvanceClock, ReadyRig, base_config, follow_up};
 use serde_json::json;
 
 use super::{BASE_SECONDS, FRAME_TIMEOUT, HELPER_TEST, REPORT_ENV, SUBSCRIPTION_ID, TARGET_ENV};
@@ -268,9 +266,8 @@ pub(crate) fn seed_old_store(
 pub(crate) fn ready_rig_on_home(home: TempHome, clock: Arc<AdvanceClock>) -> ReadyRig {
     let identity = load_or_create_environment_identity(&home.path).expect("identity");
     let store = Store::open(state_home::database_path(&home.path)).expect("store");
-    let mut system =
-        CommandSystem::start_with_follow_up(store, identity, follow_up(clock.clone()))
-            .expect("command system");
+    let mut system = CommandSystem::start_with_follow_up(store, identity, follow_up(clock.clone()))
+        .expect("command system");
     let handle = system.start_ready_check(base_config(clock.clone()));
     ReadyRig {
         home,

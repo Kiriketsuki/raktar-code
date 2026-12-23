@@ -14,9 +14,8 @@ impl Store {
 
     /// Read every stored command record in command id order.
     pub fn command_records(&self) -> Result<Vec<CommandRecord>, StoreError> {
-        let sql = format!(
-            "SELECT {COMMAND_RECORD_COLUMNS} FROM command_records ORDER BY command_id ASC"
-        );
+        let sql =
+            format!("SELECT {COMMAND_RECORD_COLUMNS} FROM command_records ORDER BY command_id ASC");
         let mut statement = self
             .connection
             .prepare(&sql)

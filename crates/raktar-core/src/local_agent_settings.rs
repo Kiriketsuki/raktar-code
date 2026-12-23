@@ -1,11 +1,11 @@
 use crate::settings_file::settings_file_guard;
 use crate::text::{trim_white_space, utf16_length};
 use crate::{CoreError, DecisionState, SettingsFileRejected};
-use std::collections::{BTreeMap, BTreeSet};
 use raktar_messages::{
     Event, FromValue, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved,
     MessageError, ReadModelChange, ToValue, from_text, to_text,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Spec 15 B172 and the setting event rule: one saved local agent settings event.
 pub const LOCAL_AGENT_SETTINGS_SAVED_EVENT: &str = "setting.local_agent_settings_saved";

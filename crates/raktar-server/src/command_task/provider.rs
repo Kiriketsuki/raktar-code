@@ -8,6 +8,7 @@ use super::system::CommandContext;
 use super::task_loop::environment_stream;
 use super::types::{CommandError, CommandTaskError, Rejection, SettingsSaveOutcome};
 use super::{LOCAL_AGENT_SETTINGS_COMMAND_NAME, LOCAL_AGENT_SETTINGS_REPLY_TAG};
+use crate::value_records::prepare_value_changes;
 use raktar_core::{
     CoreError, DecisionState, LocalAgentSettingsDecision, RecordProviderCheck,
     decide_save_local_agent_settings, record_provider_check as core_record_provider_check,
@@ -20,7 +21,6 @@ use raktar_store::{
     CommandStatus as StoreCommandStatus, CommitRequest, CommitResult, ErrorKind as StoreErrorKind,
     ReadModelChange as StoreReadModelChange, TargetKind,
 };
-use crate::value_records::{PreparedValueChanges, prepare_value_changes};
 
 const COMMAND_TARGET_KIND: TargetKind = TargetKind::Project;
 const PROVIDER_RECORD_CHECK_COMMAND_NAME: &str = "provider-record-check";
@@ -74,13 +74,11 @@ async fn commit_local_agent_decision(
         Ok(edits) => edits,
         Err(error) => return Ok((state, Err(error))),
     };
-    let prepared = match prepare_value_changes(
-        context.store.state_home(),
-        &decision.value_record_changes,
-    ) {
-        Ok(prepared) => prepared,
-        Err(error) => return Ok((state, Err(CommandError::ValueRecord(error)))),
-    };
+    let prepared =
+        match prepare_value_changes(context.store.state_home(), &decision.value_record_changes) {
+            Ok(prepared) => prepared,
+            Err(error) => return Ok((state, Err(CommandError::ValueRecord(error)))),
+        };
     let commit = match build_commit(
         context,
         command_id,
@@ -105,7 +103,7 @@ async fn commit_local_agent_decision(
         };
         return Ok((state, Ok(SettingsSaveOutcome::Saved(settings))));
     }
-    let apply_result = apply_prepared(prepared);
+    let apply_result = prepared.apply();
     let next_state =
         apply_decision_events(state, command_id, std::slice::from_ref(&decision.event))?;
     if let Err(error) = apply_result {
@@ -119,12 +117,6 @@ async fn commit_local_agent_decision(
         next_state,
         Ok(SettingsSaveOutcome::Saved(decision.settings)),
     ))
-}
-
-fn apply_prepared(
-    prepared: PreparedValueChanges,
-) -> Result<(), crate::value_records::ValueRecordError> {
-    prepared.apply()
 }
 
 pub(super) async fn record_provider_check(

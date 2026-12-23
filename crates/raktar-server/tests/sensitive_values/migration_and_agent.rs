@@ -1,26 +1,23 @@
 use std::fs;
+use std::time::Duration;
 
-use common::{TempHome, WAIT_TIMEOUT, free_loopback_port, parse_logs, spawn_ready};
-use raktar_core::{
-    DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_PROVIDER_ID, ValueRecordChange,
+use crate::common::{TempHome, WAIT_TIMEOUT, free_loopback_port, parse_logs, spawn_ready};
+use crate::ready_check_support::{
+    AdvanceClock, base_config, follow_up, start_rig, wait_for_record,
 };
-use raktar_messages::{ProviderStatus, VALUE_VERSION, Value, write};
+use raktar_core::{DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_PROVIDER_ID};
+use raktar_messages::{LocalAgentEnvironmentVariable, ProviderStatus, VALUE_VERSION, Value, write};
 use raktar_server::command_task::{CommandSystem, SettingsSaveOutcome};
 use raktar_server::environment_parts::{local_agent_settings, read_server_settings};
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::state_home;
-use raktar_server::value_records::{
-    delete_value_record, read_value_record, value_record_path,
-};
-use raktar_store::{EventFilter, Store};
-use ready_check_support::{
-    AdvanceClock, base_config, follow_up, start_rig, wait_for_record,
-};
+use raktar_server::value_records::{delete_value_record, read_value_record, value_record_path};
+use raktar_store::{EventFilter, Store, StoreOptions};
 
 use super::support::{
-    digest_hex, files_containing, helper_settings, ready_rig_on_home, save_settings,
-    seed_old_store, settings_with_secret, stored_events, stored_replies, stored_settings_row,
-    wait_check_finished, wait_report_digest,
+    digest_hex, files_containing, helper_settings, plain_settings, ready_rig_on_home,
+    save_settings, seed_old_store, settings_with_secret, stored_events, stored_replies,
+    stored_settings_row, wait_check_finished, wait_report_digest,
 };
 use super::{TARGET_ENV, WARNING_EVENT};
 
@@ -29,11 +26,21 @@ async fn a54_b192_agent_receives_replaced_and_kept_sensitive_values() {
     let clock = AdvanceClock::new();
     let mut rig = start_rig("sensitive-agent", clock.clone(), base_config(clock.clone())).await;
     let report = rig.home.path.join("agent-report.txt");
-    let outcome = save_settings(&rig, "cmd-one", settings_with_secret(&report, "first", false)).await;
+    let outcome = save_settings(
+        &rig,
+        "cmd-one",
+        settings_with_secret(&report, "first", false),
+    )
+    .await;
     assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
     wait_report_digest(&report, &digest_hex(b"first"));
     fs::remove_file(&report).expect("clear report");
-    let outcome = save_settings(&rig, "cmd-two", settings_with_secret(&report, "second", false)).await;
+    let outcome = save_settings(
+        &rig,
+        "cmd-two",
+        settings_with_secret(&report, "second", false),
+    )
+    .await;
     assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
     wait_report_digest(&report, &digest_hex(b"second"));
     fs::remove_file(&report).expect("clear report");
@@ -52,46 +59,53 @@ async fn a54_b192_agent_receives_replaced_and_kept_sensitive_values() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a55_b195_failed_commit_keeps_value_records() {
     let home = TempHome::new("sensitive-a55-commit");
-    let clock = AdvanceClock::new();
-    let mut rig = ready_rig_on_home(home, clock.clone());
-    let report = rig.home.path.join("agent-report.txt");
-    let first = settings_with_secret(&report, "first", false);
-    let outcome = save_settings(&rig, "cmd-first", first.clone()).await;
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let options = StoreOptions {
+        busy_timeout: Duration::from_millis(100),
+    };
+    let store =
+        Store::open_with_options(state_home::database_path(&home.path), options).expect("store");
+    let mut system = CommandSystem::start(store, identity).expect("command system");
+    let handle = system.handle();
+    let mut first = plain_settings("agent", &[]);
+    first.environment.push(LocalAgentEnvironmentVariable {
+        name: TARGET_ENV.to_string(),
+        value: "first".to_string(),
+        sensitive: true,
+        redacted: false,
+    });
+    let outcome = handle
+        .save_local_agent_settings("cmd-first", first.clone())
+        .await
+        .expect("first save");
     assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
-    let blocker = rusqlite::Connection::open(state_home::database_path(&rig.home.path))
-        .expect("blocker");
+    let blocker =
+        rusqlite::Connection::open(state_home::database_path(&home.path)).expect("blocker");
     blocker
         .execute_batch("BEGIN IMMEDIATE")
         .expect("lock write");
-    let error = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        rig.system
-            .handle()
-            .save_local_agent_settings("cmd-new", settings_with_secret(&report, "second", false)),
-    )
-    .await
-    .expect("timeout")
-    .expect_err("commit must fail");
+    let mut second = first.clone();
+    second.environment[0].value = "second".to_string();
+    let error = handle
+        .save_local_agent_settings("cmd-new", second)
+        .await
+        .expect_err("commit must fail");
     assert_eq!(error.tag(), "busy");
     let mut removal = first;
-    removal.environment[1].value.clear();
-    removal.environment[1].redacted = false;
-    let error = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        rig.system
-            .handle()
-            .save_local_agent_settings("cmd-remove", removal),
-    )
-    .await
-    .expect("timeout")
-    .expect_err("commit must fail");
+    removal.environment[0].value.clear();
+    removal.environment[0].redacted = false;
+    let error = handle
+        .save_local_agent_settings("cmd-remove", removal)
+        .await
+        .expect_err("commit must fail");
     assert!(!error.tag().is_empty());
     assert_eq!(
-        read_value_record(&rig.home.path, LOCAL_PROVIDER_ID, TARGET_ENV).expect("read"),
+        read_value_record(&home.path, LOCAL_PROVIDER_ID, TARGET_ENV).expect("read"),
         Some("first".to_string())
     );
     blocker.execute_batch("ROLLBACK").expect("unlock");
-    rig.system.shutdown().await;
+    drop(handle);
+    system.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -233,12 +247,7 @@ async fn a56_b199_b201_migration_moves_current_value_and_cleans_old_copies() {
     let mut rig = ready_rig_on_home(home, clock.clone());
     wait_report_digest(&report, &digest_hex(current_value.as_bytes()));
     wait_check_finished(&rig.handle);
-    let state = rig
-        .system
-        .handle()
-        .decision_state()
-        .await
-        .expect("state");
+    let state = rig.system.handle().decision_state().await.expect("state");
     assert!(!state.settings_file_rejected());
     assert_eq!(
         read_value_record(&rig.home.path, LOCAL_PROVIDER_ID, TARGET_ENV).expect("read"),
@@ -254,23 +263,23 @@ async fn a56_b199_b201_migration_moves_current_value_and_cleans_old_copies() {
         .iter()
         .any(|event| event.payload.contains(old_value)
             || event.payload.contains(current_value)));
-    assert!(!replies.iter().any(|(_, reply)| reply.as_deref().is_some_and(
-        |text| text.contains(old_value) || text.contains(current_value)
-    )));
-    assert!(!row
-        .as_deref()
-        .is_some_and(|text| text.contains(old_value) || text.contains(current_value)));
+    assert!(!replies.iter().any(|(_, reply)| {
+        reply
+            .as_deref()
+            .is_some_and(|text| text.contains(old_value) || text.contains(current_value))
+    }));
+    assert!(
+        !row.as_deref()
+            .is_some_and(|text| text.contains(old_value) || text.contains(current_value))
+    );
     let home = rig.home;
     rig.system.shutdown().await;
     {
         let identity = load_or_create_environment_identity(&home.path).expect("identity");
         let store = Store::open(state_home::database_path(&home.path)).expect("reopen");
-        let mut system = CommandSystem::start_with_follow_up(
-            store,
-            identity,
-            follow_up(clock.clone()),
-        )
-        .expect("second start");
+        let mut system =
+            CommandSystem::start_with_follow_up(store, identity, follow_up(clock.clone()))
+                .expect("second start");
         system.shutdown().await;
     }
     let store = Store::open(state_home::database_path(&home.path)).expect("reopen");
@@ -287,8 +296,8 @@ async fn a56_b199_b201_migration_moves_current_value_and_cleans_old_copies() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a56_b201_unreadable_older_event_warns_once_and_hides_old_value() {
+#[test]
+fn a56_b201_unreadable_older_event_warns_once_and_hides_old_value() {
     let home = TempHome::new("sensitive-a56-unreadable");
     let report = home.path.join("agent-report.txt");
     let old_value = "UNREADABLE-OLD-SECRET-VALUE";
@@ -302,15 +311,20 @@ async fn a56_b201_unreadable_older_event_warns_once_and_hides_old_value() {
     let mut lines = vec![warning];
     lines.extend(output.stderr);
     let logs = parse_logs(&lines);
-    let warnings = logs.iter().filter(|log| log["event"] == WARNING_EVENT).count();
+    let warnings = logs
+        .iter()
+        .filter(|log| log["event"] == WARNING_EVENT)
+        .count();
     assert_eq!(warnings, 1);
     assert!(!logs.iter().any(|log| log.to_string().contains(old_value)));
     let store = Store::open(state_home::database_path(&home.path)).expect("store");
-    assert!(!store
-        .read_events(&EventFilter::default())
-        .expect("events")
-        .iter()
-        .any(|event| event.payload.contains(old_value)));
+    assert!(
+        !store
+            .read_events(&EventFilter::default())
+            .expect("events")
+            .iter()
+            .any(|event| event.payload.contains(old_value))
+    );
     let hits = files_containing(&home.path, old_value);
     assert!(hits.is_empty(), "old value remains: {hits:?}");
     assert_eq!(
@@ -329,8 +343,4 @@ fn value_record_read_delete_and_missing_file_are_values() {
     delete_value_record(&home.path, LOCAL_PROVIDER_ID, "MISSING").expect("delete missing");
     delete_value_record(&home.path, LOCAL_PROVIDER_ID, "MISSING").expect("repeat delete");
     assert!(read_value_record(&home.path, "../bad", "NAME").is_err());
-    let _ = ValueRecordChange::Delete {
-        provider_id: LOCAL_PROVIDER_ID.to_string(),
-        variable: "UNUSED".to_string(),
-    };
 }

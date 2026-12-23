@@ -75,13 +75,13 @@ fn p1_render_takes_current_palette_without_new_parse(cx: &mut TestAppContext) {
     let generation = view.read_with(cx, |view, _| {
         (view.model().generation(), view.model().applied_generation())
     });
-    cx.update(|cx| cx.set_global(Theme::dark()));
+    cx.update(|_window, cx| cx.set_global(Theme::dark()));
     draw(cx);
     let after = view.read_with(cx, |view, _| {
         (view.model().generation(), view.model().applied_generation())
     });
     assert_eq!(after, generation);
-    let dark = cx.update(|cx| theme::palette_for(cx));
+    let dark = cx.update(|_window, cx| theme::palette_for(cx));
     let (inline, code) = view.read_with(cx, |view, _| {
         (
             view.model().prepared().leaf(0).cloned(),

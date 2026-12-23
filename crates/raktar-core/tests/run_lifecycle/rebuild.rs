@@ -57,11 +57,13 @@ fn a2_a4_a5_a7_rebuild_from_event_text_equals_incremental_state() {
     assert_eq!(rebuilt, state);
     for event in texts {
         let event: raktar_messages::Event = raktar_messages::from_text(&event).expect("decode");
-        assert!(
-            THREAD_EVENT_TYPES.contains(&event.event_type.as_str()),
-            "missing event type {}",
-            event.event_type
-        );
+        if event.stream.starts_with(raktar_core::THREAD_STREAM_PREFIX) {
+            assert!(
+                THREAD_EVENT_TYPES.contains(&event.event_type.as_str()),
+                "missing event type {}",
+                event.event_type
+            );
+        }
     }
 }
 

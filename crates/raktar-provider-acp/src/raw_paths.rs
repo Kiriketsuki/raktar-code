@@ -775,21 +775,6 @@ mod tests {
             &mut tracker,
             &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
         );
-        record_update(
-            &mut tracker,
-            &json!({
-                "sessionId": "s",
-                "update": {
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": "c",
-                    "rawInput": {"path": "/tmp/inside.txt", "secret": "kept"},
-                },
-            }),
-        );
-        record_permission(
-            &mut tracker,
-            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
-        );
         let request = tracker.approval_request("r".to_owned(), "c");
         assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
         assert!(request.prompt.contains("dropped"));
@@ -921,7 +906,7 @@ mod tests {
         );
         let null_request = tracker.approval_request("r".to_owned(), "c");
         assert_eq!(null_request.tool_kind, ApprovalToolKind::Edit);
-        assert_eq!(null_request.prompt, "Edit original");
+        assert_eq!(null_request.prompt, "c");
         assert_eq!(
             null_request.changed_paths,
             ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])

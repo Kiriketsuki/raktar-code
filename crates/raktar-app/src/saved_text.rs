@@ -203,6 +203,9 @@ fn restore_promoting_drafts(drafts: &mut BTreeMap<String, Draft>, live: &LiveDat
         } else {
             draft.promotion_target = None;
             draft.first_message_id = None;
+            if !draft.should_keep() {
+                remove_ids.push(draft_id.clone());
+            }
         }
     }
     for draft_id in remove_ids {

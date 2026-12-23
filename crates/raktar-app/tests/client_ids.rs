@@ -42,7 +42,7 @@ fn b189_generated_ids_stay_within_the_client_limit() {
     let id = new_message_id(|| Ok(long.clone())).expect("id at the limit");
     assert_eq!(id.encode_utf16().count(), MAX_CLIENT_ID_CHARS);
     let too_long = "a".repeat(max_source_len + 1);
-    let error = new_message_id(|| Ok(too_long)).expect_err("id over the limit");
+    let error = new_message_id(|| Ok(too_long.clone())).expect_err("id over the limit");
     assert_eq!(error, IdError::TooLong);
     assert_eq!(error.tag(), "id-too-long");
 }

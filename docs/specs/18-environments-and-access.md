@@ -21,7 +21,7 @@ Waiting for later parts and areas:
 - HTTPS through the tailnet proxy waits for a later part of this area.
 - SSH launch, tunnels and the hosted relay wait for a later part of this area.
 - Partner environment links, partner threads and environment moves wait for a later part of this area.
-- The report of a public address by the server and the class VPN wait for a later part of this area.
+- The report of a public address by the server waits for a later part of this area.
 - The command line and services wait for a later part of this area.
 - An invitation that only one possession key can redeem waits for a later part of this area.
 - QR codes for invitation links wait for `26-mobile-app.md`.
@@ -66,7 +66,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 - Invitation link. A URL with an environment address, the path `/join` and the invitation code in its fragment.
 - Plain connection. An HTTP connection that is not HTTPS.
 - Standard grant. The default list of scopes of a new access invitation.
-- Address on the tailnet. An address of the class tailnet under `14-interface-state-and-sync.md` B172.
+- Address on the tailnet. A name ending with `.ts.net`, an IPv6 address in `fd7a:115c:a1e0::/48` or an address to which the server or the desktop shell gives the class `tailnet`.
 - Reachable address. An address of the local environment that the desktop app finds and offers for an invitation link.
 
 ## Behaviour
@@ -233,7 +233,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 ### Environment list and its actions
 
 - B101. The environment list shows one row for each environment entry. The local environment has no row.
-- B102. A row shows the display name and the connection state. With one route it shows the address of the route. With more than one route it shows the class of the route in use, or of the first route when none is in use.
+- B102. A row shows the display name and the connection state. With one route it shows the address of the route. With more than one route it shows the class of the route in use, or of the first route when none is in use. A public route shows its host name in place of the class. This is baseline behaviour.
 - B103. A row shows the route count, a pin control, a switch and an actions menu.
 - B104. The routes of an entry show each route by class and address. A route has at most two marks for its state. One says that it is in use, and the other says that the server refused this device there. A reported route has one more mark, which says that the app found it automatically. This is baseline behaviour.
 - B105. A paused environment entry has its connection closed and keeps its saved routes, token entries and cached views. The server keeps its session and the environment runs unchanged. It stays paused after a new start of the app.

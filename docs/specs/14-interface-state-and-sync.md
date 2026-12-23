@@ -28,7 +28,7 @@ Waiting after Slice 1:
 - Offline pause, the Unsupported state, version checks, shared cache, sync between windows and client commands: this area after Slice 2.
 - Device approval and its retry wait: `18-environments-and-access.md`.
 - The search for a better route while connected and route rest wait for a later part of this area. The current address check after a transport failure and silent route rotation between attempts also wait.
-- Public network and VPN addresses: `18-environments-and-access.md`.
+- The report of a public address by the server: `18-environments-and-access.md`.
 - HTTPS routes, SSH routes, tunnels and hosted relay: `18-environments-and-access.md`.
 - Environment list, exposure and invitations: `18-environments-and-access.md`. Version data: `01-environment-runtime.md` and `02-wire-protocol.md`.
 - Other subscriptions: settings and providers (`05-provider-engine.md`, `15-settings-and-preferences.md`). Clones (`07-projects-workspaces.md`). Repository and worktrees (`19-git-and-checkpoints.md`). Terminals and previews (`17-terminals-and-previews.md`). Pull requests (`20-pull-requests-and-issues.md`). Workflows and attention queues (`23-scheduling-and-workflows.md`). Resource data (`25-observability-and-policy.md`).
@@ -66,7 +66,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - Saved sidebar state. Local state that restores the sidebar.
 - Saved draft. Local state that restores a draft.
 - Stored route. A stored route holds one environment address, its route class and its token entry.
-- Route class. A route class is loopback, local network, tailnet or public. B172 gives the class of an address.
+- Route class. A route class is loopback, local network, tailnet, VPN or public. B172 gives the class of an address.
 - Reported address. A reported address is one address that a server reports.
 - Reported route. A reported route is a route that the app makes from a reported address.
 - Token entry. A token entry holds one session token and its expiry.
@@ -151,7 +151,7 @@ Saved local interface state:
 
 ### Slice 2: Order of the routes and one connection attempt
 
-- B58. The app places a new route by its class. The classes rank first to last as loopback, local network, tailnet and public.
+- B58. The app places a new route by its class. The classes rank first to last as loopback, local network, tailnet, VPN and public. VPN has the rank of the tailnet. A route that the person adds goes before the first route of its own class or of a later rank. Otherwise it goes at the end.
 - B59. Stored routes keep their saved order.
 - B60. A route that the person adds at a new address goes first among the routes of its class.
 - B61. A route that the person adds at an address that already has a route replaces that route. The new token takes the place of the old one in the same token entry, so the reported routes of this entry use it too. The order of the routes stays the same. The connection closes and opens again. The old access session stays on the server until it ends. This is baseline behaviour.
@@ -201,7 +201,7 @@ Saved local interface state:
 - B96. The route that owns a token entry may always carry its token.
 - B97. An HTTPS route may carry the token.
 - B98. A tailnet plain HTTP route may carry the token.
-- B99. A local network plain HTTP route may carry the token only in one case. The token came over plain HTTP on a local network or at a public address.
+- B99. A local network or VPN plain HTTP route may carry the token only in one case. The token came over plain HTTP on a local network or at a public address.
 - B100. A loopback plain HTTP route may carry the token only in one case. The token came over plain HTTP on a local network or at a public address.
 - B101. The app does not use a route that breaks this rule. It also does not make a reported route that breaks this rule.
 
@@ -259,7 +259,7 @@ Saved local interface state:
 
 ### Slice 2: Class of an address, kept tokens and the own scopes
 
-- B172. The classes of Slice 2 are loopback, local network, tailnet and public. A route that a person adds takes its class from the host alone, so the scheme does not count. The host ignores letter case and trailing dots, and the brackets around an IPv6 address do not count. Loopback is `localhost`, `127.0.0.0/8` and `::1`. Tailnet is a name that ends with `.ts.net` and an IPv6 address in `fd7a:115c:a1e0::/48`. Local network is each address in `0.0.0.0/8`, `10.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `198.18.0.0/15`, `fc00::/7` and `fe80::/10`. Local network is also `::`. Local network is also an IPv4-mapped IPv6 address whose IPv4 part is in one of these IPv4 ranges, in `127.0.0.0/8` or in `100.64.0.0/10`. Local network is also a host name with no dot and no colon, and a name that ends with `.local`, `.lan`, `.localhost` or `.home.arpa`. Local network is also the name `home.arpa`. Each address outside the classes above and outside `100.64.0.0/10` is public. A reported address with the server class `tailnet` gives a route of the class tailnet. Each other reported address gives a route of the class that its host gives. This is baseline behaviour. The baseline has a class VPN for an IPv4 address in `100.64.0.0/10`, with the rank of the tailnet. That class waits for a later part of this area.
+- B172. The host of an address gives the class of its route, so the scheme does not count. Letter case, dots at the end and the brackets of an IPv6 address do not count either. The first class that fits holds. Loopback is `localhost`, `127.0.0.0/8` and `::1`. Tailnet is a name that ends with `.ts.net` and an IPv6 address in `fd7a:115c:a1e0::/48`. VPN is an IPv4 address in `100.64.0.0/10`. Local network is each address in `0.0.0.0/8`, `10.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `198.18.0.0/15`, `fc00::/7` and `fe80::/10`. It is also the address `::`. An IPv4-mapped IPv6 address is local network when its IPv4 part is in one of these ranges, in `127.0.0.0/8` or in `100.64.0.0/10`. A name with no dot and no colon is local network too. So is the name `home.arpa` and each name that ends with `.local`, `.lan`, `.localhost` or `.home.arpa`. Each other address is public. A reported address with the class `tailnet` gives a route of this class. For each other reported address its host decides. This is baseline behaviour.
 - B173. The token entry stays after its access session expired or ended. So the next attempt over this route fails with the same reason. An attempt still tries each other route that has a token entry of its own. A new invitation for the same address replaces the token under B61, and the removal of the route deletes it under B116. This is baseline behaviour.
 - B174. The app reads the scopes of its own access session with Own session read of `02-wire-protocol.md`. It does so after each new connection and after each new session token. It keeps the scopes in memory only. Until it knows them, each control that needs a scope is disabled or does not show. This is baseline behaviour.
 
@@ -442,7 +442,7 @@ Storage rules:
 ### Slice 2: Stored route
 
 - Route id. Text, required, not shown.
-- Class. Loopback, local network, tailnet or public. Required, visible.
+- Class. Loopback, local network, tailnet, VPN or public. Required, visible.
 - Address. Text, required, visible.
 - Token entry id. Optional text, not shown.
 - Reported. Boolean, optional, not shown.
@@ -603,7 +603,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A56. (B31, B36, B85, B118, E40) Switch an environment entry off and start the app again. Check that it is still off. Check that the app opens no connection for it. Switch it on and check a connection at once. Let the active route change and let the server report a new address. Check that the older reported route keeps its token entry. Type a text in a started thread there, open a tab in its work panel and visit a second thread. Remove the entry. Add it again. Check that the text is gone. Check that the last visits, the state of the work panel and the possession key are as before.
 - A57. (B131, B169, B170) Use a test build that can hold the switch off of an entry and can let it fail. Put the environment of an open thread away and wait 20 seconds. Select the disconnect action. Check that the home route shows and that the entry is off. Do the same again. Open the settings before the switch off ends. Check that the settings stay open. Hold the next switch off. Check that the disconnect action is disabled in this time. Let the switch off fail. Check an error notice. Check that the thread stays. End the local desktop session from another machine. Check that the note of the local connection asks for a new start of the app and names no invitation. Start the app again and check Connected.
 - A58. (B121, B171) Use a second environment that has a thread with a pending approval request and a changed file. Answer the request in the app. Check that the run goes on there. Open the changed file and its file diff. Check that the contents come from that machine. Check that the server of the local environment got no command and no read of this check.
-- A59. (B58, B172) Add one environment with a route at `127.0.0.1`, one at `192.168.7.4`, one at a name that ends with `.ts.net` and one at `https://host.example`. Add them in the opposite order. Check that the list shows them in the order loopback, local network, tailnet and public. Add a route at a name that ends with `.local`. Check that its class is local network.
+- A59. (B58, B172) Add one environment with a route at `127.0.0.1`, one at `192.168.7.4`, one at a name that ends with `.ts.net` and one at `https://host.example`. Add them in the opposite order. Check that the list shows them in the order loopback, local network, tailnet and public. Add a route at a name that ends with `.local`. Check that its class is local network. Add a route at `100.101.102.103`. Check that its class is VPN. Check that it stands after the tailnet route and before the public one.
 - A60. (B55, B61, B105, B173, B174) Use a session with no scope `state-operate`. Check that the connection is Connected. Check that Send is disabled. Use a session with no scope `state-read`. Check the Failed state with the reason missing scope. End the access session of an environment with one route. Start two attempts. Check the reason revoked session after each one. Add the same address with a new invitation. Check that the connection is Connected and that the entry has one route.
 
 ## Open questions

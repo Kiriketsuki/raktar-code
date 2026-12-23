@@ -337,7 +337,7 @@ async fn b103_shutdown_closes_all_workers_and_advertised_session_close_runs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a39_e6_b129_prompt_error_item_holds_message_and_code_without_data() {
+async fn spec05_a39_e6_b129_prompt_error_item_holds_message_and_code_without_data() {
     let rig = start_rig("worker-b132", fast_config()).await;
     let binary = fake_agent_path();
     let data_marker = "prompt-error-data-marker-463";

@@ -367,7 +367,7 @@ fn b199_a74_windows_git_trailing_dot_or_space_asks() {
 }
 
 #[test]
-// Owner rule, 23 December: Routine actions runs as Ask first for the local agent.
+// Spec 05 B195, B196 and A72: Routine actions runs as Ask first for the local agent.
 fn owner_routine_actions_runs_as_ask_first() {
     let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);
     for kind in [

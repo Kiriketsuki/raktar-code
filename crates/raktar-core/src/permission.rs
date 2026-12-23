@@ -82,7 +82,7 @@ pub fn approval_outcome(
         return ApprovalOutcome::ApproveWithoutPerson;
     }
     match mode {
-        // Owner rule, 23 December: Routine actions runs as Ask first for the local agent.
+        // Spec 05 B195, B196 and A72: Routine actions runs as Ask first for the local agent.
         PermissionMode::AskFirst | PermissionMode::RoutineActions => ApprovalOutcome::Request,
         PermissionMode::AcceptEdits => {
             if kind == RequestKind::FileChange

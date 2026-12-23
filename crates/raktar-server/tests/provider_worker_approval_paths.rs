@@ -478,7 +478,7 @@ async fn b191_unknown_changed_paths_ask_under_accept_edits() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-// Owner rule, 23 December: Routine actions runs as Ask first for the local agent.
+// Spec 05 B195, B196 and A72: Routine actions runs as Ask first for the local agent.
 async fn owner_routine_actions_asks_as_ask_first() {
     let rig = start_rig("worker-370-routine", fast_config()).await;
     let inside = rig

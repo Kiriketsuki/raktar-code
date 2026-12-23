@@ -9,7 +9,7 @@ use agent_client_protocol::v1::schema::{
 
 /// Spec 05 Data: at most this many changed paths are readable.
 pub const MAX_CHANGED_PATHS: usize = 256;
-/// Owner rule: the input path fields of a tool call.
+/// Spec 05 B190 and B194: path fields of a tool call input.
 const INPUT_PATH_FIELDS: [&str; 8] = [
     "path",
     "filePath",

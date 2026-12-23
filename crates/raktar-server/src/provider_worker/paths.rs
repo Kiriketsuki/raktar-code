@@ -1,6 +1,6 @@
 //! Resolve workspace paths before the pure approval rule.
 //!
-//! Rules: spec 05 B34, B156 and the Accept edits path rules of issue 370.
+//! Rules: spec 05 B34, B156, B188 to B199 and spec 12 B3.
 
 use std::fs;
 use std::io;

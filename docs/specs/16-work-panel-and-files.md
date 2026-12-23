@@ -179,6 +179,10 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B69. The server looks at the target of each link before it follows the link. A target can be a network path that is not inside `folder`. The read then fails under E7, and the server makes no contact with the host of this target. B49 holds for a remote session. This holds for a relative path, an absolute host path and a home marker path. It holds for each link on the way, so for a chain of links and for a link inside the path of a target. It holds for a directory junction of Windows and for a drive letter that stands for a network share. Windows can write a target in another form, such as `\??\UNC\server\share`. This is a network path too, and `\??\C:\notes` is a local one. A drive letter that stands in the path of the request itself follows B61. This is a rule of Raktar Code, not baseline behaviour. The baseline follows the link first. Windows can then send the sign-in data of the account of the server to the host.
 - B70. The server reads each path by the rules of its own operating system. B63 names the only other forms that it knows. Outside WSL, a path with a drive letter has no meaning on Linux and macOS, so it counts as a relative path there. B63 says what waits inside WSL. The read then fails when `folder` holds no file with this name. This is baseline behaviour.
 
+### Slice 2: Session with no right to read files
+
+- B71. In a session with no scope `files-read`, the file preview and the diff view show a note in place of the content. It says that this connection cannot read files there. The app sends no read, and the controls for a new read are off. The list of changed files and the state of the repository still show, because they need `state-read` only. A path reference and the control of a changed file still open their view, with this note in it. This is baseline behaviour.
+
 ## States and transitions
 
 Work panel states:
@@ -313,6 +317,7 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - A25. (B60, B61, B69, E7) On Windows, put a link to a file on a host of the network into a local project. Read it by its relative path, by its absolute path and by a home marker path. Check that each read fails with `path-resolves-outside-folder`. Check that the host got no connection from the server. Do the same with a link that leads to a second link with this target. Do the same with a directory junction. Do the same with a link to a folder of the machine that holds such a link. Read a file by a path that starts with the letter of a connected drive. Check that this read returns the text.
 - A26. (B63, B70, E19) On Linux outside WSL, read the file path `C:\notes\a.md`. Check that the read fails and returns no data. Read a file path of 4096 characters. Check that the read fails under E1 and not in the validation. Read one of 4097 characters. Check that it fails validation. On Windows, start the server from a folder on another drive than the project. Read a file of the project by its path with no drive letter, so from the first backslash on. Check that the read returns its text.
 - A27. (B32) Open a file diff of a thread on a Windows machine from an app on Linux or macOS. Copy the path. Check that it holds backslashes only. Do the same from Windows with a thread on a Linux machine. Check that it holds slashes only.
+- A28. (B71) Use a session with the scopes `state-read` and `state-operate` only. Open a path reference. Check a note in place of the text. Open the diff of a changed file from its row. Check a note in place of the diff. Check that the server got no file content read and no file diff read. Check that the row still lists the changed files.
 
 ## Open questions
 

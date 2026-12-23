@@ -64,7 +64,7 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 
 ### Thread header
 
-- B1. The header shows the thread title. A server title change updates it without reload.
+- B1. The header shows the thread title. A server title change updates it at once, with no action of the person.
 - B2. Double-click opens a rename field with the title selected.
 - B3. Enter commits the field. Escape closes it and keeps the old title. Focus loss commits, except when focus moves to a button. That closes the field and keeps the old title.
 - B4. Blank or whitespace title shows a warning notice and keeps the old title. An unchanged title sends nothing.
@@ -184,7 +184,7 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 - E2. Bad rename title. Blank or whitespace shows a warning notice. Unchanged sends nothing. Old title stays.
 - E3. Rename without `state-operate`. Title does not open. A direct command fails with `scope-denied`.
 - E4. Rename fails. Error notice and old title.
-- E5. Server title change updates the header without reload.
+- E5. A server title change updates the header at once.
 - E6. Completed assistant message with no text shows the empty response note.
 - E7. A failure, cancellation or interruption ends a message. The row keeps its text and status mark.
 - E8. Send fails before server acceptance. The optimistic row leaves. Area 10 restores the text when the composer stayed empty. With new draft content it keeps that draft and offers a copy action for the failed text.

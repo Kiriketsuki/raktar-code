@@ -25,7 +25,7 @@ In scope for Slice 2:
 
 Waiting after Slice 1:
 
-- Offline pause, the Unsupported state, version checks, shared cache, multi tab sync and client commands: this area after Slice 2.
+- Offline pause, the Unsupported state, version checks, shared cache, sync between windows and client commands: this area after Slice 2.
 - Device approval and its retry wait: `18-environments-and-access.md`.
 - The search for a better route while connected and route rest wait for a later part of this area. The current address check after a transport failure and silent route rotation between attempts also wait.
 - Public network and VPN addresses: `18-environments-and-access.md`.
@@ -113,8 +113,8 @@ Saved local interface state:
 
 - B25. The app saves sidebar view state on the client device: project expansion, project order and thread last visit times.
 - B26. The app saves a local draft on the client device. It holds draft id, environment, project, created time, text, configured provider, model, permission mode and promotion target.
-- B27. The app writes sidebar changes after 500 milliseconds and draft changes after 300 milliseconds. It flushes pending writes on window unload.
-- B28. Saved sidebar state and drafts survive a restart or reload. They stay on that device only.
+- B27. The app writes sidebar changes after 500 milliseconds and draft changes after 300 milliseconds. It writes pending changes at once when the main window closes and when the app quits.
+- B28. Saved sidebar state and drafts survive a restart of the app. They stay on that device only.
 - B29. The app removes a saved draft on send or clear. After a send it links the draft to the new thread until the server thread shows the message or a run. It then removes the record and moves remaining text.
 - B30. The app does not keep a draft with no text and no stored choice.
 
@@ -331,8 +331,8 @@ Catalog transitions:
 - Synchronizing to Live on snapshot and marker.
 - Synchronizing to Empty on early failure. App retries.
 - Live to Held on drop. Rows stay.
-- Held to Synchronizing on reconnect. App resumes or reloads.
-- Any row state to Synchronizing on gap reload.
+- Held to Synchronizing on reconnect. The app resumes or loads a fresh snapshot.
+- Any row state to Synchronizing when the app loads a fresh snapshot after a gap.
 
 Thread view states:
 
@@ -347,7 +347,7 @@ Thread transitions:
 - Empty to Synchronizing on view open.
 - Synchronizing to Live on catch up with marker.
 - Live to Held on drop. Content stays.
-- Held to Synchronizing on reconnect. App resumes or reloads.
+- Held to Synchronizing on reconnect. The app resumes or loads a fresh snapshot.
 - Any content state to Synchronizing on resync.
 - Any state to Deleted on deletion or missing thread. Content drops and view leaves.
 
@@ -383,7 +383,7 @@ Draft transitions:
 - Expanded projects. Project id to expanded or collapsed. Map, optional, visible. No entry means expanded.
 - Project order. Project ids in order. List, optional, visible.
 - Last visit time. Thread id to timestamp. Map, optional, visible through area 13 unread state.
-- Sidebar open. True for shown and false for hidden. Boolean, optional, visible. No entry means shown. The app saves it for windows 768 pixels and wider. A narrower window starts with the overlay closed and saves no change.
+- Sidebar open. True for shown and false for hidden. Boolean, optional, visible. No entry means shown. The app saves it for windows 768 logical pixels and wider. A narrower window starts with the overlay closed and saves no change.
 
 ### Saved draft
 
@@ -400,7 +400,7 @@ Draft transitions:
 Storage rules:
 
 - Both sets stay on the client device only.
-- Writes use the delays above and flush on unload. Saved state loads at start before the sidebar and drafts show.
+- Writes use the delays above, and B27 says when the app writes pending changes at once. Saved state loads at start before the sidebar and drafts show.
 
 ### Slice 2: Environment entry
 

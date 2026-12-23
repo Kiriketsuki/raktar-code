@@ -314,6 +314,16 @@ impl WorkerActor {
         );
     }
 
+    pub(super) fn log_warning(&self, event: &'static str, error_tag: &'static str) {
+        tracing::warn!(
+            component = crate::logging::COMPONENT,
+            event = event,
+            error_tag = error_tag,
+            worker_id = self.worker_id.as_str(),
+            message = "provider worker warning"
+        );
+    }
+
     pub(super) fn policy_denies(&self) -> bool {
         #[cfg(feature = "test-support")]
         {

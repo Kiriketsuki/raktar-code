@@ -219,7 +219,7 @@ impl WorkerActor {
                 .connection
                 .answer_approval_automatic(&request.request_id, answer)
             {
-                self.log_event(EVENT_AUTO_APPROVAL_FAILED, error.tag());
+                self.log_warning(EVENT_AUTO_APPROVAL_FAILED, error.tag());
             }
             return;
         }

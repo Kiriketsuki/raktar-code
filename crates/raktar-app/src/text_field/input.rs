@@ -195,7 +195,11 @@ impl EntityInputHandler for TextFieldView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.model.borrow().hidden() {
+        let can_edit = {
+            let model = self.model.borrow();
+            !model.hidden() && model.can_edit()
+        };
+        if !can_edit {
             return;
         }
         let (start, end) = {

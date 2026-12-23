@@ -158,6 +158,9 @@ impl TextModel {
     }
 
     pub fn with_mode(mut self, mode: FieldMode) -> Self {
+        if self.config.mode != mode && self.composition.is_some() {
+            self = self.settle_composition();
+        }
         self.config.mode = mode;
         self
     }

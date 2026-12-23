@@ -569,6 +569,54 @@ fn r1_11_disabled_form_has_description(cx: &mut TestAppContext) {
     assert!(tree.contains("Disabled"));
 }
 
+fn drive_mutating_hooks(field: &Entity<TextFieldView>, cx: &mut VisualTestContext) {
+    field.update_in(cx, |view, window, cx| {
+        view.replace_text_in_range(None, "x", window, cx);
+        view.replace_and_mark_text_in_range(None, "y", None, window, cx);
+        view.unmark_text(window, cx);
+        view.paste(ClipboardItem::new_string("z".to_string()), window, cx);
+        view.set_selected_text_range(0..1, window, cx);
+    });
+    support::draw(cx);
+}
+
+#[gpui::test]
+fn r1_11_input_hooks_do_nothing_in_disabled_and_read_only_modes(cx: &mut TestAppContext) {
+    for mode in [FieldMode::Disabled, FieldMode::ReadOnly] {
+        let model = TextModel::new(TextConfig::single_line().mode(mode)).set_value("keep", 0);
+        let (fixture, cx) = setup(cx, model, TextFieldProps::new("Mode"));
+        drive_mutating_hooks(&fixture.field, cx);
+        assert_eq!(value(&fixture.field, cx), "keep");
+        assert!(!fixture.field.read_with(cx, |view, _| view.is_composing()));
+        assert_eq!(selection(&fixture.field, cx), None);
+    }
+}
+
+#[gpui::test]
+fn r1_11_mode_change_ends_composition_and_blocks_hooks(cx: &mut TestAppContext) {
+    for mode in [FieldMode::Disabled, FieldMode::ReadOnly] {
+        let (fixture, cx) = setup(
+            cx,
+            TextModel::new(TextConfig::single_line()),
+            TextFieldProps::new("Mode"),
+        );
+        fixture.field.update_in(cx, |view, window, cx| {
+            view.replace_and_mark_text_in_range(None, "あ", None, window, cx);
+        });
+        support::draw(cx);
+        assert!(fixture.field.read_with(cx, |view, _| view.is_composing()));
+        fixture
+            .field
+            .update_in(cx, |view, window, cx| view.set_mode(mode, window, cx));
+        support::draw(cx);
+        assert!(!fixture.field.read_with(cx, |view, _| view.is_composing()));
+        assert_eq!(value(&fixture.field, cx), "あ");
+        drive_mutating_hooks(&fixture.field, cx);
+        assert_eq!(value(&fixture.field, cx), "あ");
+        assert!(!fixture.field.read_with(cx, |view, _| view.is_composing()));
+    }
+}
+
 fn hidden_hooks_are_none(field: &Entity<TextFieldView>, cx: &mut VisualTestContext) -> bool {
     field.update_in(cx, |view, window, cx| {
         let mut adjusted = None;

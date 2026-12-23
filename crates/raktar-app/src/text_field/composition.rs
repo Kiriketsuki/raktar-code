@@ -96,6 +96,9 @@ impl TextModel {
     }
 
     pub fn commit_composition(self, text: Option<&str>, now_ms: u64) -> Self {
+        if !self.can_edit() {
+            return self;
+        }
         let Some(composition) = self.composition.clone() else {
             return match text {
                 Some(text) => self.insert_text_at(None, text, EditKind::Typing, now_ms),

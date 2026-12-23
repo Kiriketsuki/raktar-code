@@ -655,6 +655,21 @@ fn r1_11_disabled_and_read_only_models_block_every_edit() {
 }
 
 #[test]
+fn r1_11_mode_change_ends_composition_and_blocks_later_edits() {
+    let composing = TextModel::new(TextConfig::single_line()).compose_text("あ", 1);
+    assert!(composing.is_composing());
+    for mode in [FieldMode::Disabled, FieldMode::ReadOnly] {
+        let model = composing.clone().with_mode(mode);
+        assert!(!model.is_composing());
+        assert_eq!(model.value(), "あ");
+        assert_eq!(model.clone().commit_composition(Some("x"), 2).value(), "あ");
+        assert_eq!(model.clone().paste("x", 2).value(), "あ");
+        assert_eq!(model.clone().type_text("x", 2).value(), "あ");
+        assert_eq!(model.clone().undo(2).value(), "あ");
+    }
+}
+
+#[test]
 fn r1_12_hidden_model_word_moves_do_not_reveal_words() {
     let model = TextModel::new(TextConfig::single_line().hidden()).type_text("secret word", 0);
     assert_eq!(model.cursor(), Position::new(0, 11));

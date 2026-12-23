@@ -1,5 +1,8 @@
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, point, px};
 use raktar_app::message_text_model::{COPY_CONFIRMATION_DURATION, PARSE_MIN_INTERVAL};
 use raktar_app::message_text_view::MessageTextView;
@@ -57,6 +60,49 @@ fn b48_b49_a11y_roles_marks_and_no_image_load(cx: &mut TestAppContext) {
     assert!(tree.contains("Copy code"));
     assert!(tree.contains("alt words"));
     assert!(!tree.contains("example.com"));
+}
+
+#[gpui::test]
+fn b48_a14_picture_with_web_address_starts_no_network_request(cx: &mut TestAppContext) {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let client = gpui::http_client::FakeHttpClient::create(move |_request| {
+        count.fetch_add(1, Ordering::SeqCst);
+        async move { Err(std::io::Error::other("the test blocks the network").into()) }
+    });
+    cx.update(|cx| cx.set_http_client(client));
+    let text = "Look at this answer.\n\n![invented diagram](https://example.com/pic.png)";
+    let (_view, cx) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
+    support::activate(cx);
+    let tree = support::a11y_tree(cx);
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    assert!(tree.contains("invented diagram"));
+    assert!(!tree.contains("example.com"));
+}
+
+#[gpui::test]
+fn b48_task_list_marks_show_open_and_done(cx: &mut TestAppContext) {
+    let text = "- [x] finished task\n- [ ] remaining task";
+    let (_view, cx) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
+    support::activate(cx);
+    let tree = support::a11y_tree(cx);
+    assert!(tree.contains("☑ finished task"));
+    assert!(tree.contains("☐ remaining task"));
+}
+
+#[gpui::test]
+fn b49_b68_b69_a20_code_head_shows_language_or_path(cx: &mut TestAppContext) {
+    let text = "```rust title=src/main.rs\nfn main() {}\n```\n\n```rust lib.rs file=src/main.rs\nfn main() {}\n```\n\n```rust ./src/lib.rs\nfn main() {}\n```\n\n```rust /src/lib.rs\nfn main() {}\n```\n\n```src/main.rs\nfn main() {}\n```\n\n```\nplain\n```";
+    let (_view, cx) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
+    support::activate(cx);
+    let tree = support::a11y_tree(cx);
+    assert!(tree.contains("\"role\": \"Code\""));
+    for label in ["src/main.rs", "./src/lib.rs", "rust", "text"] {
+        assert!(
+            tree.contains(&format!("\"label\": \"{label}\"")),
+            "missing {label}"
+        );
+    }
 }
 
 #[gpui::test]

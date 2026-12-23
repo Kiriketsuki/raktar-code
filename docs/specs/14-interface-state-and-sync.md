@@ -112,8 +112,8 @@ Thread update channel:
 
 Saved local interface state:
 
-- B25. The app saves sidebar view state on the client device: project expansion, project order and thread last visit times. The last visit time of the server comes first, and the saved one counts only while the server gives none.
-- B26. The app saves a local draft on the client device. It holds draft id, environment, project, created time, text, configured provider, model, permission mode and promotion target.
+- B25. The app saves sidebar view state on the client device: project expansion, project order and thread last visit times. The server gives the last visit time of each thread, also when no visit exists, and this value counts. The app uses a saved time only for a server that gives no such field.
+- B26. The app saves a local draft on the client device. It holds draft id, environment, project, created time, text, configured provider, model, permission mode and promotion target. It also saves the agent and the model that the person chose last, for `10-thread-creation-and-composer.md` B88.
 - B27. The app writes sidebar changes after 500 milliseconds and draft changes after 300 milliseconds. It writes pending changes at once when the main window closes and when the app quits.
 - B28. Saved sidebar state and drafts survive a restart of the app. They stay on that device only.
 - B29. The app removes a saved draft on send or clear. After a send it links the draft to the new thread until the server thread shows the message or a run. It then removes the record and moves remaining text. B167 says what the record keeps until then.

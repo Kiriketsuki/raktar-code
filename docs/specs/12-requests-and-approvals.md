@@ -108,7 +108,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 ### Slice 1 clarification: Answer that fails and second send
 
 - B35. An answer can fail, for example because the connection is not ready. The thread then shows an error notice with the reason. The card stays, and both actions work again. The app does not repeat the answer on its own. The call has no time limit, so both actions stay disabled while no reply comes. This is baseline behaviour.
-- B36. While the app declines requests under B24, another press of Send sends nothing and declines nothing. A notice says that the app still sends the message before. This is baseline behaviour.
+- B36. While the app declines requests under B24, another press of Send sends nothing and declines nothing. When the composer holds a text, a notice says that the app still sends the message before. This is baseline behaviour.
 
 ### Slice 1 clarification: Text of a request on the card
 
@@ -220,7 +220,7 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - A16. (B29, B30, B31, B32) Show a command of 50 lines. Check that the box is at most 160 logical pixels high. Check that a hint asks the person to scroll. Show a command of 100,001 code units. Check that the card shows the number of hidden code units. Check that it shows the last 4,000 code units. Show a command with a carriage return, a zero width space and the character U+202E. Check that the card shows the name of each one. Press each default shortcut except the stop shortcut while the card shows. Check that no key answers the request.
 - A17. (B33) Let two requests wait. Show the card of the first one, and keep the update with the second one from reaching the app. Send a message. Check that no request has the decision approve. Check that the agent ran the command of no request.
 - A18. (B34) Show a request whose reason holds the character `U+202E` and a zero width space. Check that the card shows the name of each one in the reason. Check that the words of the reason keep their order.
-- A19. (B6, B24, B35, B36, E10) End the connection while a card shows. Check that both actions are active. Activate Approve. Check the error notice. Check that the card stays with both actions. Let the connection come back and activate Approve. Check that the agent goes on. Let another request wait, and keep the server from a reply. Type a text and press Send two times. Check that the server gets one answer. Check the notice of the second press.
+- A19. (B6, B24, B35, B36, E10) End the connection while a card shows. Check that both actions are active. Activate Approve. Check the error notice. Check that the card stays with both actions. Let the connection come back and activate Approve. Check that the agent goes on. Let another request wait, and keep the server from its reply to the answer. Type a text and press Send two times. Check that the server gets one answer. Check the notice of the second press.
 
 ## Open questions
 

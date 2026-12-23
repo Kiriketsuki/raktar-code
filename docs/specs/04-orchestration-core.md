@@ -91,7 +91,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 
 - B7. A client sends a message with the Send message command and the `state-operate` scope. Content is a thread id, message id, text and a delivery choice of automatic, queue or steer.
 - B8. The server refuses text over 120,000 characters before commit. A refusal changes nothing. The limit counts UTF-16 code units of the message text. The server trims nothing before the count. The baseline counts a citation with its full quoted text. Citations wait for `11-conversation-timeline.md`.
-- B9. The server refuses a send to an unknown or deleted thread. A refusal changes nothing.
+- B9. The server refuses a send to an unknown or deleted thread. A refusal changes nothing. B126 names one more refusal.
 - B10. A thread has one in-flight run at a time. A message on a thread with no in-flight run starts a run in starting. The run uses the thread provider, model, permission mode and work style.
 - B11. A new run has one active attempt in pending state. When the provider turn starts, attempt and run become running under `05-provider-engine.md`.
 - B12. The reply reports commit, not provider completion.
@@ -259,6 +259,10 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 
 - B124. The thread record of `03-durable-state.md` holds four choices: the provider, the model, the permission mode and the work style. Create thread sets them, and each run takes them from there under B10. In Slice 1 only the permission mode can change later. The baseline can change the other three too, and this part waits.
 - B125. A client changes the permission mode with the Set thread permission mode command and the `state-operate` scope. Content is a thread id and a permission mode. A provider turn keeps the mode that the thread had when this turn started. Each turn that starts after the change uses the new mode. This holds for a run that has not started its first turn yet, for a new attempt under B20 and for a queued run. This is baseline behaviour.
+
+### Slice 1 clarification: Used message id
+
+- B126. A message id names one message of the environment. The server refuses Send message and Create thread with a first message when another message has this id already. This holds for each thread, also when that message waits in the queue, joined a run as a steer or belongs to an ended run. The refusal has the tag `conflict`, and it changes nothing. A repeat of the same command id is no such case, and `03-durable-state.md` B17 and B18 hold for it. This is a rule of Raktar Code, not baseline behaviour. In the baseline the second message takes the place of the first one.
 
 ## States and transitions
 
@@ -438,6 +442,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A33. (B34, B120, B121) End the server by force while an agent works, and start it again. Check that the run has the status cancelled. Check that its last row says that the server restarted. Restart the server once more. Check that this row is still there. Stop the server in order while an agent works. Start it again. Check that this run has the status cancelled and such a row.
 - A34. (B122, B123) Send each command of a thread with an unknown thread id. Check that each one gets `not-found` and that nothing changes. Delete a thread that has a queued message. Send Stop thread for it. Check that it succeeds. Send Delete thread for it again. Check that it succeeds and that the deleted time stays. Send Emergency stop for it. Check the outcome released. Rename it, visit it, mark it unread, retire it, set its permission mode and send a message to it. Check that each one gets `not-found`. Edit its queued message and remove it. Check that each one gets `not-found`.
 - A35. (B124, B125) Create a thread with the mode Ask first and let its run end. Set the mode Unrestricted and read the thread snapshot. Check that the thread record holds the new mode. Send a message. Check that its run asks for no approval. Set the mode Ask first while the agent works. Check that the turn in flight asks for no approval. Steer the run. Check that the new attempt asks for an approval. Queue a message, and set the mode Unrestricted before its run starts. Check that this run asks for no approval.
+- A36. (B9, B126) Send a message and let its run end. Send another text with the same message id and a new command id. Check that the command gets `conflict`. Check that the timeline still shows the first text. Repeat the first command with its command id. Check that the reply is the stored one. Create a thread with a first message that has the used message id. Check that the command gets `conflict`. Check that the catalog shows no new thread. Steer a run that works. Send another text with the message id of the steer. Check that the command gets `conflict`.
 
 ## Open questions
 

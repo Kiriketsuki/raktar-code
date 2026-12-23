@@ -13,7 +13,7 @@ use raktar_messages::{
 
 use crate::command_task::CommandHandle;
 use crate::logging::COMPONENT;
-use crate::provider_worker::{ProviderInput, ProviderWorkerHandle};
+use crate::provider_worker::{ProviderInput, ProviderWorkerHandle, TAG_REQUEST_NOT_FOUND};
 use crate::store_task::StoreHandle;
 use crate::turn_start::resolve_turn_start;
 
@@ -99,7 +99,7 @@ impl TurnActionExecutor {
             .await
         {
             RequestAnswerReply::Answered => Ok(()),
-            RequestAnswerReply::Failed { error } if error.tag == "request-not-found" => Ok(()),
+            RequestAnswerReply::Failed { error } if error.tag == TAG_REQUEST_NOT_FOUND => Ok(()),
             RequestAnswerReply::Failed { error } => {
                 Err(format!("{}: {}", error.tag, error.message))
             }

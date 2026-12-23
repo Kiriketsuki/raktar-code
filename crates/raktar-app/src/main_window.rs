@@ -33,13 +33,13 @@ use crate::route_view::{RouteContent, RouteResult, RouteView};
 use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle};
 use crate::sidebar_controller::bind_sidebar_shortcut;
-use crate::sidebar_frame::SidebarFrame;
+use crate::sidebar_frame::{SidebarFrame, SidebarMode};
 use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
 use crate::system_clock::SystemClockFormat;
 use crate::texts;
 use crate::theme::{
     APP_ICON_FONT_SIZE, APP_ICON_SIZE, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y,
-    MAIN_CONTENT_PADDING, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, TRAFFIC_LIGHT_INSET_X,
+    MAIN_CONTENT_PADDING, SIDEBAR_WIDTH, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, TRAFFIC_LIGHT_INSET_X,
     TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
 use crate::timeline_view::TimelineView;
@@ -408,6 +408,10 @@ impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = current_theme(cx);
         self.apply_window_title(window);
+        let area_width = self.timeline_area_width(window);
+        self.timeline.update(cx, |timeline, _cx| {
+            timeline.set_area_width(area_width);
+        });
         let now = runtime_now(&*cx);
         let content = self.state.content(now);
         let retry_click =
@@ -458,6 +462,15 @@ impl MainWindow {
                 self.view.result(),
                 RouteResult::Ready(RouteContent::Thread { .. })
             )
+    }
+
+    fn timeline_area_width(&self, window: &Window) -> f32 {
+        let window_width = window.viewport_size().width.as_f32();
+        if self.frame.view().sidebar == SidebarMode::Docked {
+            (window_width - SIDEBAR_WIDTH).max(0.0)
+        } else {
+            window_width
+        }
     }
 }
 

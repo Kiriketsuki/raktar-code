@@ -12,14 +12,14 @@ pub struct ColumnLayout {
     pub side_margin: f32,
 }
 
-pub fn column_layout(window_width: f32) -> ColumnLayout {
+pub fn column_layout(window_width: f32, area_width: f32) -> ColumnLayout {
     let required = if window_width < TIMELINE_NARROW_WINDOW {
         TIMELINE_NARROW_MARGIN
     } else {
         TIMELINE_SIDE_MARGIN
     };
-    let width = (window_width - required * 2.0).clamp(0.0, TIMELINE_COLUMN_MAX_WIDTH);
-    let side_margin = ((window_width - width) / 2.0).max(required);
+    let width = (area_width - required * 2.0).clamp(0.0, TIMELINE_COLUMN_MAX_WIDTH);
+    let side_margin = ((area_width - width) / 2.0).max(required);
     ColumnLayout { width, side_margin }
 }
 

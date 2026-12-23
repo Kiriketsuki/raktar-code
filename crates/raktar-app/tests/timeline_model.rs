@@ -549,12 +549,18 @@ fn b8_a4_model_replaces_the_early_row_with_the_committed_item() {
 
 #[test]
 fn b46_b47_a13_column_margins_box_and_fold_sizes() {
-    let wide = column_layout(1600.0);
+    let wide = column_layout(1600.0, 1600.0);
     assert_eq!(wide.width, 736.0);
     assert!(wide.side_margin >= 48.0);
-    let narrow = column_layout(639.0);
+    let narrow = column_layout(639.0, 639.0);
     assert_eq!(narrow.side_margin, 12.0);
     assert_eq!(narrow.width, 615.0);
+    let docked = column_layout(1024.0, 768.0);
+    assert_eq!(docked.width, 672.0);
+    assert_eq!(docked.side_margin, 48.0);
+    let narrow_docked = column_layout(700.0, 444.0);
+    assert_eq!(narrow_docked.width, 348.0);
+    assert_eq!(narrow_docked.side_margin, 48.0);
     assert_eq!(user_box_max_width(736.0), 736.0 * 0.8);
     assert!(text_is_foldable(352.0));
     assert!(!text_is_foldable(351.9));

@@ -11,6 +11,7 @@ use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::preferences::{ClockFormat, DevicePreferences};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
+use raktar_app::sidebar_view::SIDEBAR_PANEL_ID;
 use raktar_app::timeline_rows::EarlyMessage;
 use raktar_app::window_placement::{PlacementTracker, default_placement};
 use raktar_client::ThreadPhase;
@@ -226,6 +227,42 @@ fn b47_a13_long_user_message_folds_and_opens(cx: &mut TestAppContext) {
         .debug_bounds("timeline-user-text-u2")
         .expect("open text");
     assert!(open.size.height.as_f32() > 176.0 + 1.0);
+}
+
+#[gpui::test]
+fn z3_column_width_uses_the_area_beside_the_sidebar(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_window(cx);
+    let data = thread_data(
+        1,
+        vec![],
+        vec![message("u1", "user", 1, "completed", "hello", "t", "t")],
+    );
+    open_thread(&mut visual, window, data);
+    visual.simulate_resize(size(px(1024.), px(700.)));
+    draw(&mut visual);
+    let docked = visual.debug_bounds("timeline-row-u1").expect("docked row");
+    assert!((docked.size.width.as_f32() - 672.0).abs() < 1.0);
+    assert!(docked.origin.x.as_f32() - 256.0 >= 47.5);
+    assert!(1024.0 - docked.right().as_f32() >= 47.5);
+    with_main(&mut visual, window, |view, window, cx| {
+        view.toggle_sidebar(window, cx);
+    });
+    draw(&mut visual);
+    let closed = visual.debug_bounds("timeline-row-u1").expect("closed row");
+    assert!((closed.size.width.as_f32() - 736.0).abs() < 1.0);
+    assert!(closed.origin.x.as_f32() >= 47.5);
+    assert!(1024.0 - closed.right().as_f32() >= 47.5);
+    visual.simulate_resize(size(px(700.), px(700.)));
+    draw(&mut visual);
+    with_main(&mut visual, window, |view, window, cx| {
+        view.toggle_sidebar(window, cx);
+    });
+    draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    let overlay = visual.debug_bounds("timeline-row-u1").expect("overlay row");
+    assert!((overlay.size.width.as_f32() - 604.0).abs() < 1.0);
+    assert!(overlay.origin.x.as_f32() >= 47.5);
+    assert!(700.0 - overlay.right().as_f32() >= 47.5);
 }
 
 #[gpui::test]

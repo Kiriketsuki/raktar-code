@@ -58,6 +58,7 @@ pub struct TimelineView {
     note: Option<ThreadNote>,
     started: Instant,
     last_column_width: f32,
+    area_width: f32,
 }
 
 impl TimelineView {
@@ -89,7 +90,12 @@ impl TimelineView {
             note: None,
             started,
             last_column_width: 0.0,
+            area_width: 0.0,
         }
+    }
+
+    pub(crate) fn set_area_width(&mut self, area_width: f32) {
+        self.area_width = area_width.max(0.0);
     }
 
     pub(crate) fn set_thread_route(&mut self, thread_id: Option<String>, cx: &mut Context<Self>) {
@@ -455,7 +461,13 @@ impl Render for TimelineView {
 
 impl TimelineView {
     fn sync_column_width(&mut self, window: &Window) -> f32 {
-        let column = column_layout(window.viewport_size().width.as_f32());
+        let window_width = window.viewport_size().width.as_f32();
+        let area_width = if self.area_width > 0.0 {
+            self.area_width
+        } else {
+            window_width
+        };
+        let column = column_layout(window_width, area_width);
         if (column.width - self.last_column_width).abs() > f32::EPSILON {
             self.last_column_width = column.width;
             if self.entry_count > 0 {

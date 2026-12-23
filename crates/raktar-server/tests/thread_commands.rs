@@ -610,12 +610,23 @@ async fn b26_deleted_thread_history_and_commands_fail() {
     let retire = retire_thread(&handle, "cmd-retire", "thread-1").await;
     assert_eq!(rejected_reply(&retire).0, UNKNOWN_THREAD_TAG);
     let delete_again = delete_thread(&handle, "cmd-delete-2", "thread-1").await;
-    assert_eq!(rejected_reply(&delete_again).0, UNKNOWN_THREAD_TAG);
-    assert_eq!(stored_event_types(&home), events_before);
+    assert!(matches!(
+        delete_again.outcome,
+        CommandOutcome::Accepted { .. }
+    ));
+    let mut expected_types = events_before;
+    expected_types.push(THREAD_DELETED_EVENT.to_string());
+    assert_eq!(stored_event_types(&home), expected_types);
+    let events_after = stored_events(&home);
+    let last = events_after.last().expect("second delete event");
+    let record = ThreadRecord::from_value(last.payload.clone()).expect("delete payload");
+    assert_eq!(record.deleted_at.as_deref(), Some(FIXED_TIME));
+    assert_eq!(record.updated_at, FIXED_TIME);
     assert_eq!(
         thread_rows(&home)[0].1.deleted_at.as_deref(),
         Some(FIXED_TIME)
     );
+    assert_eq!(thread_rows(&home)[0].1.updated_at, FIXED_TIME);
     drop(handle);
     system.shutdown().await;
 }

@@ -73,6 +73,8 @@ fn a1_project_create_returns_active_record_event_and_read_model() {
             kind: PROJECT_RECORD_KIND.to_string(),
             key: "project-1".to_string(),
             record_text: record_text.clone(),
+            thread_id: None,
+            place: None,
         }]
     );
     let next = apply(state, event).expect("apply project event");

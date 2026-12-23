@@ -35,6 +35,8 @@ fn a1_create_thread_returns_idle_record_event_and_read_model() {
             kind: THREAD_RECORD_KIND.to_string(),
             key: THREAD_ID.to_string(),
             record_text: record_text.clone(),
+            thread_id: None,
+            place: None,
         }]
     );
     let next = apply(state, event).expect("apply thread event");

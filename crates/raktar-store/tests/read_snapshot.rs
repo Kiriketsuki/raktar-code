@@ -43,6 +43,8 @@ fn read_model_row_snapshot_reads_one_row_and_projection_position_together() {
                 kind: "thread".to_string(),
                 key: "thread-1".to_string(),
                 record_text: "rkm1 1 \"record\"".to_string(),
+                thread_id: None,
+                place: None,
             }],
             queued_actions: Vec::new(),
         })
@@ -56,6 +58,8 @@ fn read_model_row_snapshot_reads_one_row_and_projection_position_together() {
     assert_eq!(row.kind, "thread");
     assert_eq!(row.key, "thread-1");
     assert_eq!(row.record_text, "rkm1 1 \"record\"");
+    assert_eq!(row.thread_id, None);
+    assert_eq!(row.place, None);
     let other_key = store
         .read_model_row_snapshot("thread", "thread-2")
         .expect("other key snapshot");
@@ -96,6 +100,8 @@ fn commit_row(store: &mut Store, command_id: &str, kind: &str, key: &str, record
                 kind: kind.to_string(),
                 key: key.to_string(),
                 record_text: record_text.to_string(),
+                thread_id: None,
+                place: None,
             }],
             queued_actions: Vec::new(),
         })

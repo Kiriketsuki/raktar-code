@@ -110,6 +110,8 @@ fn sample_batch() -> CommitBatch {
                 kind: "environment_setting".to_string(),
                 key: "display_name".to_string(),
                 record_text: "rkm1 1 {\"display_name\":\"Desk\"}".to_string(),
+                thread_id: None,
+                place: None,
             },
             ReadModelChange::Delete {
                 kind: "environment_setting".to_string(),
@@ -138,6 +140,8 @@ fn read_model_change_round_trips_put_and_delete() {
         kind: "environment_setting".to_string(),
         key: "display_name".to_string(),
         record_text: "rkm1 1 {\"display_name\":\"Desk\"}".to_string(),
+        thread_id: None,
+        place: None,
     };
     let delete = ReadModelChange::Delete {
         kind: "environment_setting".to_string(),
@@ -145,6 +149,44 @@ fn read_model_change_round_trips_put_and_delete() {
     };
     assert_round_trip(&put);
     assert_round_trip(&delete);
+    let located = ReadModelChange::Put {
+        kind: "activity_item".to_string(),
+        key: "item-1".to_string(),
+        record_text: "rkm1 1 \"item\"".to_string(),
+        thread_id: Some("thread-1".to_string()),
+        place: Some(7),
+    };
+    assert_round_trip(&located);
+}
+
+#[test]
+fn read_model_change_put_decodes_without_the_optional_thread_and_place() {
+    let old = Value::Variant {
+        tag: "put".to_string(),
+        value: Box::new(Value::Record(vec![
+            (
+                "kind".to_string(),
+                Value::Text("thread".to_string()),
+            ),
+            ("key".to_string(), Value::Text("t1".to_string())),
+            (
+                "record_text".to_string(),
+                Value::Text("rkm1 1 \"record\"".to_string()),
+            ),
+        ])),
+    };
+    let text = write(&old, VALUE_VERSION).expect("write old put");
+    let decoded: ReadModelChange = from_text(&text).expect("decode old put");
+    assert_eq!(
+        decoded,
+        ReadModelChange::Put {
+            kind: "thread".to_string(),
+            key: "t1".to_string(),
+            record_text: "rkm1 1 \"record\"".to_string(),
+            thread_id: None,
+            place: None,
+        }
+    );
 }
 
 #[test]

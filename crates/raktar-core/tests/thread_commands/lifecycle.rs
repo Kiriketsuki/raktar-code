@@ -27,6 +27,8 @@ fn a8_e14_retire_sets_fields_and_repeat_retire_keeps_time() {
             kind: THREAD_RECORD_KIND.to_string(),
             key: THREAD_ID.to_string(),
             record_text: to_text(&retired).expect("encode record"),
+            thread_id: None,
+            place: None,
         }]
     );
     let state = apply(state, event).expect("apply retired");

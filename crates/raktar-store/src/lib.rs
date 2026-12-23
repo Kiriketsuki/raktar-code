@@ -82,7 +82,7 @@ mod tests {
         }
         {
             let store = Store::open(&path).expect("run pending migration");
-            assert_eq!(store.schema_version(), 4);
+            assert_eq!(store.schema_version(), 5);
             let events = store
                 .read_events(&EventFilter::default())
                 .expect("old events");
@@ -90,7 +90,7 @@ mod tests {
             assert_eq!(events[0].event_id, "old-event");
             assert_eq!(events[0].payload, "old payload");
         }
-        assert_eq!(Store::open(&path).expect("reopen").schema_version(), 4);
+        assert_eq!(Store::open(&path).expect("reopen").schema_version(), 5);
         let raw = Connection::open(&path).expect("raw open");
         let versions: Vec<i64> = {
             let mut statement = raw
@@ -99,7 +99,7 @@ mod tests {
             let rows = statement.query_map([], |row| row.get(0)).expect("query");
             rows.collect::<Result<Vec<_>, _>>().expect("rows")
         };
-        assert_eq!(versions, vec![1, 2, 3, 4]);
+        assert_eq!(versions, vec![1, 2, 3, 4, 5]);
         let _ = fs::remove_dir_all(&folder);
     }
 
@@ -113,7 +113,7 @@ mod tests {
                 first_events.borrow_mut().push(event);
             })
             .expect("first open");
-            assert_eq!(store.schema_version(), 4);
+            assert_eq!(store.schema_version(), 5);
         }
         assert_eq!(
             *first_events.borrow(),
@@ -121,22 +121,27 @@ mod tests {
                 MigrationEvent::Started { new_database: true },
                 MigrationEvent::Step(MigrationStep {
                     step_number: 1,
-                    step_count: 4,
+                    step_count: 5,
                     long_step: false,
                 }),
                 MigrationEvent::Step(MigrationStep {
                     step_number: 2,
-                    step_count: 4,
+                    step_count: 5,
                     long_step: false,
                 }),
                 MigrationEvent::Step(MigrationStep {
                     step_number: 3,
-                    step_count: 4,
+                    step_count: 5,
                     long_step: false,
                 }),
                 MigrationEvent::Step(MigrationStep {
                     step_number: 4,
-                    step_count: 4,
+                    step_count: 5,
+                    long_step: false,
+                }),
+                MigrationEvent::Step(MigrationStep {
+                    step_number: 5,
+                    step_count: 5,
                     long_step: false,
                 }),
                 MigrationEvent::Finished,
@@ -148,9 +153,42 @@ mod tests {
                 reopen_events.borrow_mut().push(event);
             })
             .expect("reopen");
-            assert_eq!(store.schema_version(), 4);
+            assert_eq!(store.schema_version(), 5);
         }
         assert!(reopen_events.borrow().is_empty());
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn migration_adds_thread_place_and_keeps_old_rows() {
+        let folder = temp_folder("schema-four-rows");
+        let path = folder.join("state.db");
+        {
+            let mut raw = Connection::open(&path).expect("raw open");
+            migrations::run_with_events(&mut raw, &migrations::MIGRATIONS[..4], |_| {})
+                .expect("old schema");
+            raw.execute(
+                "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3)",
+                rusqlite::params!["thread", "old", "old-text"],
+            )
+            .expect("old row");
+        }
+        let store = Store::open(&path).expect("run step");
+        assert_eq!(store.schema_version(), 5);
+        let rows = store.read_model_rows("thread").expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, "old");
+        assert_eq!(rows[0].record_text, "old-text");
+        assert_eq!(rows[0].thread_id, None);
+        assert_eq!(rows[0].place, None);
+        let snapshot = store
+            .read_model_row_snapshot("thread", "old")
+            .expect("snapshot");
+        assert_eq!(snapshot.row.expect("row").record_text, "old-text");
+        let ordered = store
+            .read_model_thread_rows_snapshot("thread", "thread-1", None, 10)
+            .expect("ordered empty");
+        assert!(ordered.rows.is_empty());
         let _ = fs::remove_dir_all(&folder);
     }
 

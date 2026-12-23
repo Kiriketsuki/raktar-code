@@ -21,4 +21,12 @@ impl FocusReturn {
             window.focus(&previous, cx);
         }
     }
+
+    /// Restore the remembered focus even when the target renders again after the close.
+    pub(crate) fn restore_or(&mut self, fallback: &FocusHandle, window: &mut Window, cx: &mut App) {
+        match self.previous.take() {
+            Some(previous) => window.focus(&previous, cx),
+            None => window.focus(fallback, cx),
+        }
+    }
 }

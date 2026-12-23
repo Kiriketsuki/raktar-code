@@ -40,7 +40,7 @@ async fn blocked_connection(
     let base_url = format!("http://127.0.0.1:{port}");
     let pass = ConnectionPass::new("pass");
     let mut socket = Socket::open(&base_url, &pass).await.expect("open socket");
-    socket.fill_send_buffer();
+    socket.fill_send_buffer().await;
     let timing = KeepAliveTiming {
         ping_after: TEST_PING_AFTER,
         idle_close: TEST_IDLE_CLOSE,

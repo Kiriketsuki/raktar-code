@@ -181,6 +181,9 @@ The body of a message item holds role, maker, text and created_at.
 `continues_from` is the length of the text before the step, in UTF-16 code units.
 It is present only when the new text continues the old text.
 A text step has no event type of its own.
+Such a step changes only the text, the time of the change, and the status from `running` to `completed`.
+The server sends a text chunk only for an item with status `running` or `completed`.
+For another status it sends the whole item.
 See `docs/specs/02-wire-protocol.md` B32 and `docs/specs/05-provider-engine.md` B140 and B141.
 
 ### Versioning

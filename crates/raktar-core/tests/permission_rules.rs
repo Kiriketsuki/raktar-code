@@ -257,16 +257,71 @@ fn owner_rule_parent_dir_never_passes_the_check_with_linux_forms() {
 }
 
 #[test]
-fn b35_b36_routine_and_unrestricted_need_no_request_unless_policy_denies() {
+fn b35_b36_unrestricted_needs_no_request_unless_policy_denies() {
     let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);
-    for mode in [PermissionMode::RoutineActions, PermissionMode::Unrestricted] {
+    assert_eq!(
+        approval_outcome(
+            PermissionMode::Unrestricted,
+            ToolKind::Execute,
+            &paths,
+            &workspace_folder(),
+            false
+        ),
+        ApprovalOutcome::ApproveWithoutPerson
+    );
+    assert_eq!(
+        approval_outcome(
+            PermissionMode::Unrestricted,
+            ToolKind::Execute,
+            &paths,
+            &workspace_folder(),
+            true
+        ),
+        ApprovalOutcome::DeclineByPolicy
+    );
+}
+
+#[test]
+// Owner rule, 23 December: Routine actions runs as Ask first for the local agent.
+fn owner_routine_actions_runs_as_ask_first() {
+    let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);
+    for kind in [
+        ToolKind::Execute,
+        ToolKind::Fetch,
+        ToolKind::Edit,
+        ToolKind::Other,
+    ] {
         assert_eq!(
-            approval_outcome(mode, ToolKind::Execute, &paths, &workspace_folder(), false),
-            ApprovalOutcome::ApproveWithoutPerson
-        );
-        assert_eq!(
-            approval_outcome(mode, ToolKind::Execute, &paths, &workspace_folder(), true),
-            ApprovalOutcome::DeclineByPolicy
+            approval_outcome(
+                PermissionMode::RoutineActions,
+                kind,
+                &paths,
+                &workspace_folder(),
+                false
+            ),
+            ApprovalOutcome::Request
         );
     }
+    for kind in [ToolKind::Read, ToolKind::Search, ToolKind::Think] {
+        assert_eq!(
+            approval_outcome(
+                PermissionMode::RoutineActions,
+                kind,
+                &paths,
+                &workspace_folder(),
+                false
+            ),
+            ApprovalOutcome::ApproveWithoutPerson
+        );
+    }
+    assert_eq!(
+        approval_outcome(
+            PermissionMode::RoutineActions,
+            ToolKind::Execute,
+            &paths,
+            &workspace_folder(),
+            true
+        ),
+        ApprovalOutcome::DeclineByPolicy
+    );
 }

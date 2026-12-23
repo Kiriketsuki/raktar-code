@@ -265,10 +265,10 @@ async fn a9_b30_b31_b32_b33_b34_b35_b156_approval_rules_under_each_mode() {
             args: vec![],
             mode: PermissionMode::RoutineActions,
             locations: Vec::new(),
-            answer: None,
+            answer: Some(ApprovalDecision::Approve),
             expected: "Permission choice: allow-once",
             expected_kind: RequestKind::Command,
-            expect_pending: false,
+            expect_pending: true,
         },
         PermissionCase {
             args: vec!["--permission-options", "allow-always"],

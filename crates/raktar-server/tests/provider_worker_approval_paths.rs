@@ -471,3 +471,30 @@ async fn b191_unknown_changed_paths_ask_under_accept_edits() {
     }
     stop_rig(rig).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Owner rule, 23 December: Routine actions runs as Ask first for the local agent.
+async fn owner_routine_actions_asks_as_ask_first() {
+    let rig = start_rig("worker-370-routine", fast_config()).await;
+    let inside = rig
+        .workspace
+        .join("inside.txt")
+        .to_string_lossy()
+        .into_owned();
+    let execute = ApprovalCase {
+        args: Vec::new(),
+        mode: PermissionMode::RoutineActions,
+        locations: vec![inside.clone()],
+        tool_kind: ToolKind::Execute,
+        expected_kind: RequestKind::Command,
+        answer: Some(ApprovalDecision::Approve),
+        expected: "Permission choice: allow-once",
+        expected_prompt: None,
+        expect_pending: true,
+    };
+    let mut edit = accept_case(vec![inside], ToolKind::Edit, true);
+    edit.mode = PermissionMode::RoutineActions;
+    run_case(&rig, 0, execute).await;
+    run_case(&rig, 1, edit).await;
+    stop_rig(rig).await;
+}

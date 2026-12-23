@@ -388,19 +388,6 @@ impl CommandHandle {
         reply_rx.await.map_err(|_| CommandError::TaskClosed)?
     }
 
-    pub async fn read_startup_report(&self) -> Result<Option<StartupReportRecord>, CommandError> {
-        let state = self.decision_state().await?;
-        Ok(state.startup_report().cloned())
-    }
-
-    pub async fn read_provider_record(
-        &self,
-        provider_id: &str,
-    ) -> Result<Option<ProviderRecord>, CommandError> {
-        let state = self.decision_state().await?;
-        Ok(state.provider_record(provider_id).cloned())
-    }
-
     pub async fn create_project(
         &self,
         command_id: &str,

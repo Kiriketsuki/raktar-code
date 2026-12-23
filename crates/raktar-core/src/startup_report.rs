@@ -68,9 +68,9 @@ pub(crate) fn apply_startup_report_changed(
     state: DecisionState,
     event: &Event,
 ) -> Result<DecisionState, CoreError> {
-    let report = StartupReportRecord::from_value(event.payload.clone())
+    let _report = StartupReportRecord::from_value(event.payload.clone())
         .map_err(|error| CoreError::Message(MessageError::Value(error)))?;
-    Ok(state.replace_startup_report(report, event.stream_position))
+    Ok(state.with_stream_position(event.stream_position))
 }
 
 /// Read one stored startup report row text.

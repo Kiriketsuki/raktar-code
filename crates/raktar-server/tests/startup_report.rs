@@ -11,7 +11,6 @@ use raktar_core::{
     LOCAL_PROVIDER_ID, ProviderCheckResult, RecordProviderCheck, STARTUP_REPORT_CHANGED_EVENT,
     STARTUP_REPORT_KEY, STARTUP_REPORT_KIND, StartupReportRecord,
 };
-use raktar_messages::ProviderRecord;
 use raktar_server::command_task::{CommandHandle, CommandSystem};
 use raktar_server::environment_parts::{StartupReportView, startup_report};
 use raktar_server::identity::load_or_create_environment_identity;
@@ -155,18 +154,6 @@ fn assert_no_startup_paths(report: &StartupReportRecord, start: &Path) {
     assert_eq!(report.startup_thread_created, None);
 }
 
-async fn assert_command_reads(handle: &CommandHandle, report: &StartupReportRecord) {
-    assert_eq!(
-        handle.read_startup_report().await.expect("read report"),
-        Some(report.clone())
-    );
-    let record: Option<ProviderRecord> = handle
-        .read_provider_record(LOCAL_PROVIDER_ID)
-        .await
-        .expect("read provider");
-    assert!(record.is_some());
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a9_b17_b18_command_line_start_creates_startup_project_and_unused_thread() {
     let (home, mut system, start) = start_system("startup-a9-new");
@@ -178,7 +165,6 @@ async fn a9_b17_b18_command_line_start_creates_startup_project_and_unused_thread
     assert_new_report(&report, &start);
     assert_project_and_thread_records(&system, &handle, &report, &start).await;
     assert_report_storage(&system, &report).await;
-    assert_command_reads(&handle, &report).await;
     system.shutdown().await;
     drop(home);
 }
@@ -256,15 +242,20 @@ async fn b166_startup_report_is_rebuilt_from_the_event_log() {
     let identity = load_or_create_environment_identity(&home.path).expect("identity");
     let store = Store::open(state_home::database_path(&home.path)).expect("reopen store");
     let mut reopened = CommandSystem::start(store, identity).expect("reopen command system");
-    let state = reopened.handle().decision_state().await.expect("state");
-    assert_eq!(state.startup_report(), Some(&report));
-    assert_eq!(
-        reopened
-            .handle()
-            .read_startup_report()
-            .await
-            .expect("read report"),
-        Some(report)
+    let view = startup_report(&reopened.store_handle())
+        .await
+        .expect("read startup report")
+        .expect("startup report view");
+    assert_eq!(view, view_of(&report));
+    let events = reopened
+        .handle()
+        .read_events(EventFilter::default())
+        .await
+        .expect("stored events");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.event_type == STARTUP_REPORT_CHANGED_EVENT)
     );
     reopened.shutdown().await;
 }

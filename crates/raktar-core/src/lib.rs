@@ -211,7 +211,6 @@ pub struct DecisionState {
     environment_stream_position: u64,
     provider_records: Vec<(String, ProviderRecord)>,
     local_agent_settings: Vec<(String, LocalAgentSettings)>,
-    startup_report: Option<StartupReportRecord>,
     projects: Vec<ProjectRecord>,
     threads: BTreeMap<String, ThreadRecord>,
     thread_stream_positions: BTreeMap<String, u64>,
@@ -247,10 +246,6 @@ impl DecisionState {
             .iter()
             .find(|(stored_id, _)| stored_id.as_str() == provider_id)
             .map(|(_, settings)| settings)
-    }
-
-    pub fn startup_report(&self) -> Option<&StartupReportRecord> {
-        self.startup_report.as_ref()
     }
 
     pub fn projects(&self) -> &[ProjectRecord] {
@@ -332,16 +327,6 @@ impl DecisionState {
         self.local_agent_settings
             .sort_by(|left, right| left.0.cmp(&right.0));
         self.environment_stream_position = stream_position;
-    }
-
-    pub(crate) fn replace_startup_report(
-        mut self,
-        report: StartupReportRecord,
-        stream_position: u64,
-    ) -> Self {
-        self.startup_report = Some(report);
-        self.environment_stream_position = stream_position;
-        self
     }
 
     pub(crate) fn replace_project(mut self, record: ProjectRecord) -> Self {

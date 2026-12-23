@@ -173,5 +173,7 @@ test "exit_codes_map_to_code_values" {
         assert c is std.sys.Exit.Code { code: 1u8 }
         let d: std.sys.Exit = exit_status("[Environment]::Exit(300)")?
         assert d is std.sys.Exit.Code { code: 44u8 }
+        let e: std.sys.Exit = exit_status("[Environment]::Exit(-1073741830)")?
+        assert e is std.sys.Exit.Signal { number: 2u8 }
     }
 }

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       compiler_run_id:
-        description: "Run id with the Blood Windows compiler artifact"
+        description: "Run id with the compiler artifact. The artifact stays 7 days. The artifact of run 51334940423 ends on 30 December 2026. After that, run the workflow without this input first."
         required: false
         default: ""
         type: string

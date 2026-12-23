@@ -297,6 +297,9 @@ async fn apply_pending_request(
         run_id: run_id.to_string(),
         request_id: request_id.to_string(),
         kind: "command".to_string(),
+        detail: "Run the tests".to_string(),
+        paths_unknown: false,
+        reason: None,
     };
     let decision = decide_approval_request_pending(&state, &input).expect("pending request");
     let next = apply_all(state, &decision.events);
@@ -326,6 +329,8 @@ async fn end_pending_request(
         thread_id: THREAD_ID.to_string(),
         request_id: request_id.to_string(),
         outcome: ApprovalRequestOutcome::Resolved,
+        reason: None,
+        previous_row: None,
     };
     let decision = decide_approval_request_ended(&state, &input).expect("end request");
     let next = apply_all(state, &decision.events);

@@ -101,7 +101,10 @@ impl ChildTree {
             match self.child.signal(SIGNAL_TERM) {
                 Ok(()) => Ok(true),
                 Err(error) if is_group_gone(&error) => Ok(false),
-                Err(error) => Err(error),
+                Err(error) => {
+                    report_group_signal_error("normal end signal", &error);
+                    Err(error)
+                }
             }
         }
         #[cfg(windows)]
@@ -129,7 +132,11 @@ impl ChildTree {
         match self.child.start_kill() {
             Ok(()) => Ok(()),
             Err(error) if is_group_gone(&error) => Ok(()),
-            Err(error) => Err(error),
+            Err(error) => {
+                #[cfg(unix)]
+                report_group_signal_error("forced end signal", &error);
+                Err(error)
+            }
         }
     }
 
@@ -169,7 +176,10 @@ impl ChildTree {
             match self.child.signal(SIGNAL_CONTINUE) {
                 Ok(()) => Ok(false),
                 Err(error) if is_group_gone(&error) => Ok(true),
-                Err(error) => Err(error),
+                Err(error) => {
+                    report_group_signal_error("tree probe signal", &error);
+                    Err(error)
+                }
             }
         }
         #[cfg(windows)]
@@ -189,6 +199,14 @@ fn is_group_gone(error: &IoError) -> bool {
         let _ = error;
         false
     }
+}
+
+#[cfg(unix)]
+fn report_group_signal_error(operation: &str, error: &IoError) {
+    eprintln!(
+        "{operation}: group signal failed, raw_os_error={:?}",
+        error.raw_os_error()
+    );
 }
 
 fn base_command(request: &StartProcess) -> Command {

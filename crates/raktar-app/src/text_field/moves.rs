@@ -336,11 +336,11 @@ impl TextModel {
     fn horizontal_edge_with_rows(self, extend: bool, rows: &[ShownRow], start_edge: bool) -> Self {
         let model = self.settle_composition();
         let cursor = model.snap_position(model.cursor);
-        if let Some(index) = row_for_cursor(rows, cursor) {
-            if let Some(row) = rows.get(index) {
-                let target = if start_edge { row.start } else { row.end };
-                return model.move_cursor(target, extend);
-            }
+        if let Some(index) = row_for_cursor(rows, cursor)
+            && let Some(row) = rows.get(index)
+        {
+            let target = if start_edge { row.start } else { row.end };
+            return model.move_cursor(target, extend);
         }
         let target = if start_edge {
             Position::new(cursor.line, 0)

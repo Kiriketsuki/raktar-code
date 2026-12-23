@@ -205,8 +205,9 @@ impl DecisionState {
         })
     }
 
-    pub fn threads(&self) -> Vec<&ThreadRecord> {
-        self.threads.values().collect()
+    /// Returns the threads in thread id order.
+    pub fn threads(&self) -> impl Iterator<Item = &ThreadRecord> {
+        self.threads.values()
     }
 
     pub fn thread(&self, thread_id: &str) -> Option<&ThreadRecord> {

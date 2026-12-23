@@ -260,7 +260,7 @@ fn a1_create_thread_returns_idle_record_event_and_read_model() {
     );
     let next = apply(state, event).expect("apply thread event");
     assert_eq!(next.thread(THREAD_ID), Some(&record));
-    assert_eq!(next.threads(), vec![&record]);
+    assert_eq!(next.threads().collect::<Vec<_>>(), vec![&record]);
     assert_eq!(
         read_thread_record(&record_text).expect("read record"),
         record
@@ -312,7 +312,7 @@ fn a1_e2_create_thread_rejects_existing_thread_id() {
     )
     .expect_err("duplicate id");
     assert_eq!(error, CoreError::Thread(ThreadError::ThreadExists));
-    assert_eq!(state.threads().len(), 1);
+    assert_eq!(state.threads().count(), 1);
 }
 
 #[test]
@@ -350,7 +350,7 @@ fn a1_e4_create_thread_rejects_blank_title() {
             })
         );
     }
-    assert!(state.threads().is_empty());
+    assert_eq!(state.threads().count(), 0);
 }
 
 #[test]
@@ -719,7 +719,6 @@ fn many_thread_events_keep_each_thread_in_the_map() {
     let incremental = rename_and_retire_half(state, &mut event_texts);
     let returned_ids: Vec<&str> = incremental
         .threads()
-        .into_iter()
         .map(|record| record.thread_id.as_str())
         .collect();
     let mut expected_ids: Vec<String> = (0..MANY_THREADS)
@@ -730,7 +729,7 @@ fn many_thread_events_keep_each_thread_in_the_map() {
     assert_eq!(returned_ids, expected);
     let rebuilt = rebuild(&event_texts).expect("rebuild state");
     assert_eq!(rebuilt, incremental);
-    assert_eq!(rebuilt.threads().len(), MANY_THREADS);
+    assert_eq!(rebuilt.threads().count(), MANY_THREADS);
     let renamed = rebuilt.thread("thread-000").expect("renamed thread");
     assert_eq!(renamed.title, "Renamed 0");
     assert!(renamed.retired);

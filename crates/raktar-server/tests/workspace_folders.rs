@@ -23,6 +23,12 @@ fn project_folders(home: &TempHome) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     (project, subfolder, start, outside)
 }
 
+fn blocker_path(home: &TempHome) -> PathBuf {
+    let blocker = home.path.join("blocker-file");
+    fs::write(&blocker, "block").expect("write blocker file");
+    blocker
+}
+
 #[test]
 fn a8_b14_b15_b27_e12_file_diff_and_workspace_write_folder_checks() {
     let home = TempHome::new("workspace-a8");
@@ -95,6 +101,66 @@ fn b15_folder_check_uses_the_given_folder_set_as_input() {
     assert!(!folder_in_folder_set(&project, &custom_set).expect("project parent"));
     assert!(!folder_in_folder_set(&start, &custom_set).expect("start folder"));
     assert!(!folder_in_folder_set(&outside, &custom_set).expect("outside folder"));
+}
+
+#[test]
+fn b14_b15_e12_unresolved_project_root_keeps_other_projects() {
+    let home = TempHome::new("workspace-bad-root");
+    let (project, subfolder, start, _outside) = project_folders(&home);
+    let blocker = blocker_path(&home);
+    let bad_root = blocker.join("child");
+    let roots = [bad_root.clone(), project.clone()];
+    let folders =
+        AllowedWorkspaceFolders::local_session(&start, &roots).expect("build local folders");
+    assert!(folders.allows_folder(&project).expect("good project"));
+    assert!(folders.allows_folder(&subfolder).expect("good subfolder"));
+    assert!(!folders.allows_folder(&bad_root).expect("bad root"));
+    assert_eq!(
+        folders
+            .require_folder(&bad_root)
+            .expect_err("bad root must fail")
+            .reason(),
+        "folder-not-allowed"
+    );
+    let bad_subfolder = bad_root.join("folder");
+    assert!(
+        !folders
+            .allows_folder(&bad_subfolder)
+            .expect("bad subfolder")
+    );
+    assert_eq!(
+        folders
+            .require_folder(&bad_subfolder)
+            .expect_err("bad subfolder must fail")
+            .reason(),
+        "folder-not-allowed"
+    );
+}
+
+#[test]
+fn b14_b15_e12_unresolved_start_folder_keeps_project_roots() {
+    let home = TempHome::new("workspace-bad-start");
+    let (project, subfolder, _start, _outside) = project_folders(&home);
+    let blocker = blocker_path(&home);
+    let bad_start = blocker.join("start-child");
+    let folders =
+        AllowedWorkspaceFolders::local_session(&bad_start, std::slice::from_ref(&project))
+            .expect("build local folders");
+    assert!(folders.allows_folder(&project).expect("project"));
+    assert!(folders.allows_folder(&subfolder).expect("subfolder"));
+    let bad_subfolder = bad_start.join("folder");
+    assert!(
+        !folders
+            .allows_folder(&bad_subfolder)
+            .expect("bad start subfolder")
+    );
+    assert_eq!(
+        folders
+            .require_folder(&bad_subfolder)
+            .expect_err("bad start subfolder must fail")
+            .reason(),
+        "folder-not-allowed"
+    );
 }
 
 #[cfg(windows)]

@@ -78,32 +78,35 @@ pub fn resolve_path_links(path: &Path) -> Result<PathBuf, PathResolveError> {
 }
 
 /// Build the allowed workspace folders of the local desktop session.
-pub fn allowed_workspace_folders(
-    start_folder: &Path,
-    project_roots: &[PathBuf],
-) -> Result<Vec<PathBuf>, WorkspaceFolderError> {
+pub fn allowed_workspace_folders(start_folder: &Path, project_roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut folders = Vec::new();
-    push_unique(&mut folders, resolve_path_links(start_folder)?);
+    if let Ok(resolved) = resolve_path_links(start_folder) {
+        push_unique(&mut folders, resolved);
+    }
     for root in project_roots {
-        let resolved = resolve_path_links(root)?;
+        let Ok(resolved) = resolve_path_links(root) else {
+            continue;
+        };
         if is_root_folder(&resolved) {
             continue;
         }
         push_unique(&mut folders, resolved);
     }
-    Ok(folders)
+    folders
 }
 
-fn allowed_project_roots(project_roots: &[PathBuf]) -> Result<Vec<PathBuf>, WorkspaceFolderError> {
+fn allowed_project_roots(project_roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for root in project_roots {
-        let resolved = resolve_path_links(root)?;
+        let Ok(resolved) = resolve_path_links(root) else {
+            continue;
+        };
         if is_root_folder(&resolved) {
             continue;
         }
         push_unique(&mut roots, resolved);
     }
-    Ok(roots)
+    roots
 }
 
 /// Check a folder against a folder set that the caller gives.
@@ -112,20 +115,19 @@ pub fn folder_in_folder_set(
     folders: &[PathBuf],
 ) -> Result<bool, WorkspaceFolderError> {
     let resolved = resolve_path_links(folder)?;
-    folder_in_resolved_set(&resolved, folders)
+    Ok(folder_in_resolved_set(&resolved, folders))
 }
 
-fn folder_in_resolved_set(
-    candidate: &Path,
-    folders: &[PathBuf],
-) -> Result<bool, WorkspaceFolderError> {
+fn folder_in_resolved_set(candidate: &Path, folders: &[PathBuf]) -> bool {
     for entry in folders {
-        let resolved = resolve_path_links(entry)?;
+        let Ok(resolved) = resolve_path_links(entry) else {
+            continue;
+        };
         if path_is_within(candidate, &resolved) {
-            return Ok(true);
+            return true;
         }
     }
-    Ok(false)
+    false
 }
 
 /// Check a workspace write folder against the project workspace roots.
@@ -134,7 +136,7 @@ pub fn folder_in_project_roots(
     project_roots: &[PathBuf],
 ) -> Result<bool, WorkspaceFolderError> {
     let resolved = resolve_path_links(folder)?;
-    let roots = allowed_project_roots(project_roots)?;
+    let roots = allowed_project_roots(project_roots);
     Ok(roots.iter().any(|root| path_is_within(&resolved, root)))
 }
 
@@ -144,7 +146,7 @@ pub fn require_allowed_folder(
     folders: &[PathBuf],
 ) -> Result<PathBuf, WorkspaceFolderError> {
     let resolved = resolve_path_links(folder)?;
-    if folder_in_resolved_set(&resolved, folders)? {
+    if folder_in_resolved_set(&resolved, folders) {
         Ok(resolved)
     } else {
         Err(WorkspaceFolderError::NotAllowed)
@@ -157,7 +159,7 @@ pub fn require_project_root_folder(
     project_roots: &[PathBuf],
 ) -> Result<PathBuf, WorkspaceFolderError> {
     let resolved = resolve_path_links(folder)?;
-    let roots = allowed_project_roots(project_roots)?;
+    let roots = allowed_project_roots(project_roots);
     if roots.iter().any(|root| path_is_within(&resolved, root)) {
         Ok(resolved)
     } else {
@@ -178,8 +180,8 @@ impl AllowedWorkspaceFolders {
         project_roots: &[PathBuf],
     ) -> Result<Self, WorkspaceFolderError> {
         Ok(Self {
-            folders: allowed_workspace_folders(start_folder, project_roots)?,
-            project_roots: allowed_project_roots(project_roots)?,
+            folders: allowed_workspace_folders(start_folder, project_roots),
+            project_roots: allowed_project_roots(project_roots),
         })
     }
 
@@ -192,7 +194,8 @@ impl AllowedWorkspaceFolders {
     }
 
     pub fn allows_folder(&self, folder: &Path) -> Result<bool, WorkspaceFolderError> {
-        folder_in_resolved_set(&resolve_path_links(folder)?, &self.folders)
+        let resolved = resolve_path_links(folder)?;
+        Ok(folder_in_resolved_set(&resolved, &self.folders))
     }
 
     pub fn allows_workspace_write(&self, folder: &Path) -> Result<bool, WorkspaceFolderError> {

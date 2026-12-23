@@ -1,0 +1,85 @@
+use crate::open_parts::{EscapeOutcome, OpenParts};
+use gpui::{App, Entity, KeyDownEvent, Window};
+use std::collections::BTreeMap;
+
+pub(crate) type CloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
+
+/// Shared open parts for one window.
+///
+/// A screen creates one state with `cx.new(|_| OpenPartsState::new())`.
+/// The screen passes the entity to each shared view at creation.
+/// Before a stop shortcut uses Escape, it calls `escape_is_free`.
+#[derive(Default)]
+pub struct OpenPartsState {
+    parts: OpenParts,
+    close_handlers: BTreeMap<String, CloseHandler>,
+}
+
+impl OpenPartsState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn open(&mut self, id: String, close: CloseHandler) {
+        self.close_handlers.insert(id.clone(), close);
+        self.parts = self.parts.clone().open(id);
+    }
+
+    pub(crate) fn close(&mut self, id: &str) {
+        self.close_handlers.remove(id);
+        self.parts = self.parts.clone().remove(id);
+    }
+
+    pub(crate) fn set_busy(&mut self, id: &str, busy: bool) {
+        self.parts = self.parts.clone().set_busy(id, busy);
+    }
+
+    pub fn top(&self) -> Option<&str> {
+        self.parts.top()
+    }
+
+    pub fn len(&self) -> usize {
+        self.parts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    pub fn escape_is_free(&self, is_repeat: bool) -> bool {
+        self.parts.escape_is_free(is_repeat)
+    }
+
+    fn handle_escape(&mut self, is_repeat: bool, window: &mut Window, cx: &mut App) -> bool {
+        let (next, outcome) = self.parts.clone().escape(is_repeat);
+        self.parts = next;
+        match outcome {
+            EscapeOutcome::NotConsumed => false,
+            EscapeOutcome::Consumed => true,
+            EscapeOutcome::ClosedTop(id) => {
+                if let Some(close) = self.close_handlers.remove(&id) {
+                    window.defer(cx, move |window, cx| close(window, cx));
+                }
+                true
+            }
+        }
+    }
+}
+
+pub(crate) fn handle_escape_key(
+    parts: &Entity<OpenPartsState>,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    if event.keystroke.key.as_str() != "escape" || event.keystroke.modifiers.modified() {
+        return false;
+    }
+    parts.update(cx, |state, cx| {
+        state.handle_escape(event.is_held, window, cx)
+    })
+}
+
+pub fn escape_is_free(parts: &Entity<OpenPartsState>, is_repeat: bool, cx: &App) -> bool {
+    parts.read(cx).escape_is_free(is_repeat)
+}

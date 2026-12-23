@@ -131,7 +131,8 @@ impl<M: PanelMode> ListPanelView<M> {
             .aria_label(row.label.clone())
             .aria_selected(selected)
             .debug_selector(move || format!("{prefix}-{index}"))
-            .text_color(color);
+            .text_color(color)
+            .child(row.label.clone());
         if selected {
             element = element.bg(rgb(palette.sidebar)).aria_active_descendant();
         }

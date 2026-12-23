@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, Global,
-    InteractiveElement, IntoElement, ParentElement, Pixels, PlatformDisplay, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window,
-    WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, point, px, rgb, size,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    PlatformDisplay, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
+    div, point, px, rgb, size,
 };
 
 use crate::appearance::{apply_theme, install_appearance_observer};
@@ -499,6 +500,12 @@ impl Render for MainWindow {
             .track_focus(&self.root_focus)
             .bg(rgb(theme.palette.background))
             .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
+                    this.on_overlay_outside_press(window, cx)
+                }),
+            )
             .on_key_down(cx.listener(MainWindow::on_root_key_down))
             .child(top_bar);
         if self.app_shown

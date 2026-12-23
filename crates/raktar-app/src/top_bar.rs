@@ -35,6 +35,7 @@ pub fn render_top_bar(
     focus: &TopBarFocus<'_>,
     leading: impl IntoElement,
     drag_content: impl IntoElement,
+    drag_press: impl Fn(&mut Window) + 'static,
 ) -> Div {
     let bar = div()
         .flex()
@@ -55,7 +56,7 @@ pub fn render_top_bar(
                 .flex_1()
                 .h_full()
                 .window_control_area(WindowControlArea::Drag)
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+                .on_mouse_down(MouseButton::Left, move |_, window, _| drag_press(window))
                 .child(drag_content),
         );
     if show_window_buttons {

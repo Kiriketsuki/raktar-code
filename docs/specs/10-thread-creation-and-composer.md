@@ -12,6 +12,7 @@ In scope for Slice 1:
 - Provider and model chooser for one configured provider.
 - Permission mode control and its Slice 1 default.
 - Plain text entry, send, stop, queue while a run is active and first send.
+- The place of the composer in a draft and in a thread.
 
 In scope for Slice 2:
 
@@ -42,6 +43,7 @@ Waiting after Slice 1:
 - Project pin control and pin shortcut in the picker: `07-projects-workspaces.md` and `09-sidebar-and-threads.md`.
 - Adding a project on another environment from the picker: `07-projects-workspaces.md` and `18-environments-and-access.md`.
 - The setting that keeps the composer strip in active threads: a later part of `15-settings-and-preferences.md`.
+- The setting that shows the move of the composer as a motion: a later part of `15-settings-and-preferences.md`.
 - The choice among several enabled providers: a later part of this area and `06-provider-onboarding.md`.
 - The setting for the project order, with its order by creation time and its manual order: later parts of `15-settings-and-preferences.md` and `09-sidebar-and-threads.md`. This slice has the default order of B40.
 
@@ -126,6 +128,15 @@ It adds these local terms.
 - B30. The app moves to the new thread route. The composer keeps the focus and the text that the person typed after the send. The thread route replaces history under `08-desktop-shell-and-frame.md` B37.
 - B31. First send moves the draft to Promoting. The app removes the saved record when the thread shows the message or a run.
 - B32. On a first send failure before server ownership, the draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
+
+### Slice 1 clarification: Place of the composer
+
+- B70. A draft shows its composer in the middle of the area below the top bar. The upper edge of the composer sits 80 logical pixels above the middle of that area. The draft heading sits directly above the composer. This is baseline behaviour.
+- B71. In a window with a height of 544 logical pixels or less, the composer of a draft sits lower. Its upper edge sits 192 logical pixels above the lower edge of the area. The draft heading stays directly above it. This is baseline behaviour.
+- B72. The composer of a draft grows down with its text. When it has no more room below, it moves up, so that its lower edge stays in the area. This is baseline behaviour.
+- B73. At the first send the composer moves to the bottom of the area, before the app changes the route under B30. The draft heading goes away at the same time. The composer moves at once, with no motion. This is baseline behaviour. The baseline has a setting that shows the move as a motion, and it is off by default. That setting waits for `15-settings-and-preferences.md`.
+- B74. When the first send fails under B32, the composer goes back to its place in the draft. The draft heading shows again. This is baseline behaviour.
+- B75. A thread shows its composer at the bottom of the area. This also holds for a thread with no rows. This is baseline behaviour.
 
 ### Slice 2: Draft project picker
 
@@ -296,6 +307,7 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A14. (B59, B60, B61, B62, B63, E16, E17, E19) Check send destination, connection states, scope, lost reply repeat, failure and stop, queue and steer. Check the away notice, disabled send and thread error.
 - A15. (B64, B67, B68, B69, E21, E22, E24) Check heading, top bar, unavailable project, environment removal and switch off. Check the home return, banner and blocked send.
 - A16. (B65, B66) Open a draft and a started thread on another machine and the local environment. Check the composer mark for the draft and no mark for the started thread. Switch off the environment of the draft. Check that the mark goes.
+- A17. (B70, B71, B72, B73, B74, B75) Open a draft in a window with a height of 545 logical pixels. Check that the upper edge of the composer sits 80 logical pixels above the middle of the area below the top bar. Check that the draft heading sits directly above the composer. Make the window 544 logical pixels high. Check that the upper edge of the composer sits 192 logical pixels above the lower edge of the area. Type lines until the composer has no more room below. Check that its lower edge stays in the area. Let the server hold its reply and send a first message. Check that the composer is at the bottom. Check that the draft heading is gone. Let the server refuse the message. Check that the composer and the draft heading are back in their place. Send again and let the server accept the message. Check that the composer is at the bottom after the route change. Open a thread with no rows. Check that its composer is at the bottom.
 
 ## Open questions
 

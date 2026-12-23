@@ -131,7 +131,8 @@ Expected: error tag `process-wait-timeout`, message `process exit timed out`.
 New case: no Rust test covers the capture-level check that no descendant survives the time limit.
 Blood test: `time_limit_ends_descendants`.
 Input: program `/bin/sh`, working folder `/tmp`, timeout 250 ms.
-The argument script runs `sleep 30 & echo $$ $! > /tmp/raktar-capture-287-timeout.pid; wait`.
+The argument script runs `sleep 30 & echo $$ $! > /tmp/raktar-capture-<pid>-<time>-timeout.pid; wait`.
+The file name holds the test process id and the clock time.
 Expected: error tag `process-wait-timeout`.
 Both recorded pids exit before the 2 second bound.
 
@@ -140,7 +141,8 @@ Both recorded pids exit before the 2 second bound.
 New case: a descendant ignores the normal end signal.
 Blood test: `time_limit_ends_term_ignoring_descendant`.
 Input: program `/bin/sh`, working folder `/tmp`, timeout 250 ms.
-The argument script runs `sh -c "trap '' TERM; exec sleep 30" & echo $$ $! > /tmp/raktar-capture-287-term.pid; wait`.
+The argument script runs `sh -c "trap '' TERM; exec sleep 30" & echo $$ $! > /tmp/raktar-capture-<pid>-<time>-term.pid; wait`.
+The file name holds the test process id and the clock time.
 Expected: error tag `process-wait-timeout`.
 Both recorded pids exit before the 2 second bound.
 

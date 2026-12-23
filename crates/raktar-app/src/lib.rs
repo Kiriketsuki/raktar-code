@@ -12,6 +12,7 @@
 
 pub mod appearance;
 pub mod boot_view;
+pub mod client_ids;
 pub mod dialog;
 pub mod error_notice;
 mod focus_return;
@@ -32,6 +33,7 @@ pub mod picker_list;
 pub mod port_scan;
 pub mod preferences;
 pub mod route_view;
+pub mod saved_text;
 pub mod server_binary;
 mod server_process;
 pub mod shared_texts;

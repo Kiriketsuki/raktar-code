@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 pub const SIDEBAR_WRITE_DELAY_MS: i64 = 500;
 pub const DRAFT_WRITE_DELAY_MS: i64 = 300;
+pub const THREAD_TEXT_WRITE_DELAY_MS: i64 = 300;
 pub const DEFAULT_PROJECT_EXPANDED: bool = true;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -65,6 +67,12 @@ pub struct Draft {
     pub permission_mode: Option<String>,
     #[serde(default)]
     pub promotion_target: Option<PromotionTarget>,
+    #[serde(default)]
+    pub first_message_id: Option<String>,
+    /// Runtime marker for a promoting draft from a send in this app run.
+    /// It counts in a comparison and is not in the file.
+    #[serde(skip)]
+    pub promotion_started_this_run: bool,
 }
 
 impl Draft {
@@ -85,11 +93,88 @@ impl Draft {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ThreadTextKey {
+    pub environment_id: String,
+    pub thread_id: String,
+}
+
+impl ThreadTextKey {
+    pub fn new(environment_id: impl Into<String>, thread_id: impl Into<String>) -> Self {
+        Self {
+            environment_id: environment_id.into(),
+            thread_id: thread_id.into(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadTextEntry {
+    pub text: String,
+    #[serde(default)]
+    pub message_id: Option<String>,
+    /// Runtime marker for a copy offered in a notice in this app run.
+    /// It counts in a comparison and is not in the file.
+    #[serde(skip)]
+    pub notice_offered: bool,
+    /// Runtime marker for a copy saved by a send in this app run.
+    /// It counts in a comparison and is not in the file.
+    #[serde(skip)]
+    pub sent_this_run: bool,
+}
+
+impl fmt::Debug for ThreadTextEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ThreadTextEntry")
+            .field("text_len", &debug_text_len(&self.text))
+            .field("message_id", &self.message_id)
+            .field("notice_offered", &self.notice_offered)
+            .field("sent_this_run", &self.sent_this_run)
+            .finish()
+    }
+}
+
+pub(crate) fn debug_text_len(text: &str) -> usize {
+    text.chars().count()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedThreadTexts {
+    pub environments: BTreeMap<String, BTreeMap<String, Vec<ThreadTextEntry>>>,
+}
+
+impl SavedThreadTexts {
+    pub fn entries(&self, key: &ThreadTextKey) -> &[ThreadTextEntry] {
+        self.environments
+            .get(&key.environment_id)
+            .and_then(|threads| threads.get(&key.thread_id))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn unsent_text(&self, key: &ThreadTextKey) -> Option<&str> {
+        self.entries(key)
+            .iter()
+            .find(|entry| entry.message_id.is_none())
+            .map(|entry| entry.text.as_str())
+    }
+
+    pub fn send_copy(&self, key: &ThreadTextKey, message_id: &str) -> Option<&str> {
+        self.entries(key)
+            .iter()
+            .find(|entry| entry.message_id.as_deref() == Some(message_id))
+            .map(|entry| entry.text.as_str())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LocalState {
     pub sidebar: SidebarState,
     pub drafts: BTreeMap<String, Draft>,
+    pub thread_texts: SavedThreadTexts,
 }
 
 pub fn set_sidebar(state: LocalState, sidebar: SidebarState) -> LocalState {
@@ -112,13 +197,16 @@ pub fn remove_draft(state: LocalState, draft_id: &str) -> LocalState {
     next
 }
 
-pub fn link_draft_to_thread(
+pub fn link_draft_for_send(
     state: LocalState,
     draft_id: &str,
     target: PromotionTarget,
+    message_id: &str,
 ) -> LocalState {
     update_draft(state, draft_id, |draft| {
         draft.promotion_target = Some(target);
+        draft.first_message_id = Some(message_id.to_string());
+        draft.promotion_started_this_run = true;
     })
 }
 
@@ -129,6 +217,8 @@ pub fn complete_draft_promotion(state: LocalState, draft_id: &str) -> LocalState
 pub fn revert_draft_promotion(state: LocalState, draft_id: &str) -> LocalState {
     update_draft(state, draft_id, |draft| {
         draft.promotion_target = None;
+        draft.first_message_id = None;
+        draft.promotion_started_this_run = false;
     })
 }
 
@@ -152,22 +242,32 @@ where
     LocalState {
         sidebar: state.sidebar,
         drafts,
+        thread_texts: state.thread_texts,
     }
 }
 
 pub fn prune_empty_drafts(state: LocalState) -> LocalState {
-    let LocalState { sidebar, drafts } = state;
+    let LocalState {
+        sidebar,
+        drafts,
+        thread_texts,
+    } = state;
     let drafts = drafts
         .into_iter()
         .filter(|(_draft_id, draft)| draft.should_keep())
         .collect();
-    LocalState { sidebar, drafts }
+    LocalState {
+        sidebar,
+        drafts,
+        thread_texts,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WriteSchedule {
     sidebar_due_at_ms: Option<i64>,
     drafts_due_at_ms: Option<i64>,
+    thread_texts_due_at_ms: Option<i64>,
 }
 
 impl WriteSchedule {
@@ -179,8 +279,14 @@ impl WriteSchedule {
         self.drafts_due_at_ms
     }
 
+    pub fn thread_texts_due_at_ms(&self) -> Option<i64> {
+        self.thread_texts_due_at_ms
+    }
+
     pub fn has_pending(&self) -> bool {
-        self.sidebar_due_at_ms.is_some() || self.drafts_due_at_ms.is_some()
+        self.sidebar_due_at_ms.is_some()
+            || self.drafts_due_at_ms.is_some()
+            || self.thread_texts_due_at_ms.is_some()
     }
 }
 
@@ -188,38 +294,49 @@ impl WriteSchedule {
 pub struct DueWrites {
     pub sidebar: bool,
     pub drafts: bool,
+    pub thread_texts: bool,
 }
 
 impl DueWrites {
     pub fn any(self) -> bool {
-        self.sidebar || self.drafts
+        self.sidebar || self.drafts || self.thread_texts
     }
 }
 
 pub fn schedule_sidebar_write(state: WriteSchedule, now_ms: i64) -> WriteSchedule {
     WriteSchedule {
         sidebar_due_at_ms: Some(now_ms.saturating_add(SIDEBAR_WRITE_DELAY_MS)),
-        drafts_due_at_ms: state.drafts_due_at_ms,
+        ..state
     }
 }
 
 pub fn schedule_draft_write(state: WriteSchedule, now_ms: i64) -> WriteSchedule {
     WriteSchedule {
-        sidebar_due_at_ms: state.sidebar_due_at_ms,
         drafts_due_at_ms: Some(now_ms.saturating_add(DRAFT_WRITE_DELAY_MS)),
+        ..state
+    }
+}
+
+pub fn schedule_thread_text_write(state: WriteSchedule, now_ms: i64) -> WriteSchedule {
+    WriteSchedule {
+        thread_texts_due_at_ms: Some(now_ms.saturating_add(THREAD_TEXT_WRITE_DELAY_MS)),
+        ..state
     }
 }
 
 pub fn take_due_writes(state: WriteSchedule, now_ms: i64) -> (WriteSchedule, DueWrites) {
     let sidebar_due = is_due(state.sidebar_due_at_ms, now_ms);
     let drafts_due = is_due(state.drafts_due_at_ms, now_ms);
+    let thread_texts_due = is_due(state.thread_texts_due_at_ms, now_ms);
     let next = WriteSchedule {
         sidebar_due_at_ms: keep_pending(state.sidebar_due_at_ms, sidebar_due),
         drafts_due_at_ms: keep_pending(state.drafts_due_at_ms, drafts_due),
+        thread_texts_due_at_ms: keep_pending(state.thread_texts_due_at_ms, thread_texts_due),
     };
     let due = DueWrites {
         sidebar: sidebar_due,
         drafts: drafts_due,
+        thread_texts: thread_texts_due,
     };
     (next, due)
 }
@@ -228,6 +345,7 @@ pub fn flush_writes(state: WriteSchedule) -> (WriteSchedule, DueWrites) {
     let due = DueWrites {
         sidebar: state.sidebar_due_at_ms.is_some(),
         drafts: state.drafts_due_at_ms.is_some(),
+        thread_texts: state.thread_texts_due_at_ms.is_some(),
     };
     (WriteSchedule::default(), due)
 }

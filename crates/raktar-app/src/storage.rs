@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -8,13 +8,16 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::local_state::{Draft, LocalState, SidebarState, prune_empty_drafts};
+use crate::local_state::{
+    Draft, LocalState, SavedThreadTexts, SidebarState, ThreadTextEntry, prune_empty_drafts,
+};
 use crate::preferences::DevicePreferences;
 use crate::window_placement::Placement;
 
 pub const APP_FOLDER_NAME: &str = "raktar-code";
 pub const SIDEBAR_FILE: &str = "sidebar.json";
 pub const DRAFTS_FILE: &str = "drafts.json";
+pub const THREAD_TEXTS_FILE: &str = "thread-texts.json";
 pub const PREFERENCES_FILE: &str = "device-preferences.json";
 pub const WINDOW_PLACEMENT_FILE: &str = "window-placement.json";
 pub const TEMP_FILE_SUFFIX: &str = ".tmp";
@@ -96,6 +99,7 @@ pub trait LocalStateStore {
     fn load_window_placement(&self) -> Option<Placement>;
     fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError>;
     fn save_drafts(&self, drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError>;
+    fn save_thread_texts(&self, thread_texts: &SavedThreadTexts) -> Result<(), StorageError>;
     fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError>;
     fn save_window_placement(&self, placement: &Placement) -> Result<(), StorageError>;
 }
@@ -133,8 +137,16 @@ impl FileStateStore {
         let state = prune_empty_drafts(LocalState {
             sidebar: SidebarState::default(),
             drafts,
+            thread_texts: SavedThreadTexts::default(),
         });
         state.drafts
+    }
+
+    fn load_thread_texts(&self) -> SavedThreadTexts {
+        match read_document::<SavedThreadTexts>(&self.path(THREAD_TEXTS_FILE)) {
+            Ok(Some(texts)) if thread_texts_are_valid(&texts) => texts,
+            Ok(None) | Ok(Some(_)) | Err(_) => SavedThreadTexts::default(),
+        }
     }
 
     fn write_document<T: Serialize>(&self, file_name: &str, value: &T) -> Result<(), StorageError> {
@@ -159,7 +171,12 @@ impl LocalStateStore for FileStateStore {
     fn load_state(&self) -> LocalState {
         let sidebar = self.load_sidebar();
         let drafts = self.load_drafts();
-        LocalState { sidebar, drafts }
+        let thread_texts = self.load_thread_texts();
+        LocalState {
+            sidebar,
+            drafts,
+            thread_texts,
+        }
     }
 
     fn load_preferences(&self) -> DevicePreferences {
@@ -179,6 +196,10 @@ impl LocalStateStore for FileStateStore {
 
     fn save_drafts(&self, drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError> {
         self.write_document(DRAFTS_FILE, drafts)
+    }
+
+    fn save_thread_texts(&self, thread_texts: &SavedThreadTexts) -> Result<(), StorageError> {
+        self.write_document(THREAD_TEXTS_FILE, thread_texts)
     }
 
     fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError> {
@@ -240,6 +261,40 @@ fn drafts_are_valid(drafts: &BTreeMap<String, Draft>) -> bool {
     for (key, draft) in drafts {
         if !draft.has_required_fields() || key != &draft.draft_id {
             return false;
+        }
+    }
+    true
+}
+
+fn thread_texts_are_valid(texts: &SavedThreadTexts) -> bool {
+    texts.environments.iter().all(|(environment_id, threads)| {
+        !environment_id.is_empty()
+            && !threads.is_empty()
+            && threads.iter().all(|(thread_id, entries)| {
+                !thread_id.is_empty() && !entries.is_empty() && entries_are_valid(entries)
+            })
+    })
+}
+
+fn entries_are_valid(entries: &[ThreadTextEntry]) -> bool {
+    let mut has_unsent = false;
+    let mut message_ids = BTreeSet::new();
+    for entry in entries {
+        if entry.text.is_empty() {
+            return false;
+        }
+        match &entry.message_id {
+            None => {
+                if has_unsent {
+                    return false;
+                }
+                has_unsent = true;
+            }
+            Some(message_id) => {
+                if message_id.is_empty() || !message_ids.insert(message_id.clone()) {
+                    return false;
+                }
+            }
         }
     }
     true

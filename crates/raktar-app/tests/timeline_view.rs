@@ -241,6 +241,10 @@ fn b60_a17_user_and_last_agent_message_copy_controls(cx: &mut TestAppContext) {
     open_thread(&mut visual, window, data);
     let copied = copy_flow(&mut visual, "timeline-row-u1", "timeline-copy-u1");
     assert_eq!(copied.as_deref(), Some("typed\ntext"));
+    let a2_row = visual.debug_bounds("timeline-row-a2");
+    let a2_text = visual.debug_bounds("timeline-assistant-text-a2");
+    let a2_button = visual.debug_bounds("timeline-copy-a2");
+    eprintln!("a2 row={a2_row:?} text={a2_text:?} button={a2_button:?}");
     let copied = copy_flow(&mut visual, "timeline-row-a2", "timeline-copy-a2");
     assert_eq!(copied.as_deref(), Some("**last**"));
     let row = visual

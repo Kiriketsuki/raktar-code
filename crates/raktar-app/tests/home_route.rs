@@ -116,13 +116,6 @@ fn with_main_view<R>(
         .expect("update main window")
 }
 
-fn draw_window(visual: &mut VisualTestContext) {
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    visual.run_until_parked();
-}
-
 fn open_home(cx: &mut TestAppContext, name: &str) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     open_home_prepared(cx, name, |_| {})
 }

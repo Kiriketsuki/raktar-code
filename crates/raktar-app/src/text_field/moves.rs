@@ -107,10 +107,10 @@ fn shortcut_command(key: &str, modifiers: KeyModifiers, platform: Platform) -> O
     let primary = modifiers.primary;
     let alt = modifiers.alt;
     match key {
-        "a" if primary => Some(MoveCommand::SelectAll),
-        "c" if primary => Some(MoveCommand::Copy),
-        "x" if primary => Some(MoveCommand::Cut),
-        "v" if primary => Some(MoveCommand::Paste),
+        "a" if primary && !alt => Some(MoveCommand::SelectAll),
+        "c" if primary && !alt => Some(MoveCommand::Copy),
+        "x" if primary && !alt => Some(MoveCommand::Cut),
+        "v" if primary && !alt => Some(MoveCommand::Paste),
         "z" if primary && !alt => Some(if modifiers.shift {
             MoveCommand::Redo
         } else {

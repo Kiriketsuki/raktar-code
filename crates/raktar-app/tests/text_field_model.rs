@@ -442,6 +442,41 @@ fn r1_3_mac_and_other_system_keys_map_to_commands() {
 }
 
 #[test]
+fn r1_10_shortcuts_do_not_fire_with_alt() {
+    let primary_alt = KeyModifiers {
+        shift: false,
+        alt: true,
+        primary: true,
+    };
+    for key in ["a", "c", "x", "v"] {
+        for platform in [Platform::MacOs, Platform::Other] {
+            assert_eq!(command_for_key(key, primary_alt, platform), None);
+        }
+    }
+    let primary = KeyModifiers {
+        shift: false,
+        alt: false,
+        primary: true,
+    };
+    assert_eq!(
+        command_for_key("a", primary, Platform::Other),
+        Some(MoveCommand::SelectAll)
+    );
+    assert_eq!(
+        command_for_key("c", primary, Platform::Other),
+        Some(MoveCommand::Copy)
+    );
+    assert_eq!(
+        command_for_key("x", primary, Platform::Other),
+        Some(MoveCommand::Cut)
+    );
+    assert_eq!(
+        command_for_key("v", primary, Platform::Other),
+        Some(MoveCommand::Paste)
+    );
+}
+
+#[test]
 fn r1_3_deletes_by_grapheme_word_line_and_ends() {
     let base =
         || TextModel::new(TextConfig::multi_line()).set_value("one two three\nshort\nend", 0);

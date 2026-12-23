@@ -116,7 +116,7 @@ Saved local interface state:
 - B26. The app saves a local draft on the client device. It holds draft id, environment, project, created time, text, configured provider, model, permission mode and promotion target.
 - B27. The app writes sidebar changes after 500 milliseconds and draft changes after 300 milliseconds. It writes pending changes at once when the main window closes and when the app quits.
 - B28. Saved sidebar state and drafts survive a restart of the app. They stay on that device only.
-- B29. The app removes a saved draft on send or clear. After a send it links the draft to the new thread until the server thread shows the message or a run. It then removes the record and moves remaining text.
+- B29. The app removes a saved draft on send or clear. After a send it links the draft to the new thread until the server thread shows the message or a run. It then removes the record and moves remaining text. B167 says what the record keeps until then.
 - B30. The app does not keep a draft with no text and no stored choice.
 
 ### Slice 2: Connection lifecycle and states
@@ -296,8 +296,8 @@ Saved local interface state:
 ### Slice 1 clarification: Unsent text of a started thread
 
 - B166. The app also saves the unsent text of the composer for each started thread on the client device. The text comes back when the person opens the thread again, also after a restart. The delays of B27 hold for it. The app deletes the saved text when the person clears it, discards it under `09-sidebar-and-threads.md` B72 or deletes the thread. This is baseline behaviour.
-- B167. At a send the composer gets empty, but the app keeps a saved copy of the text with the message id. The app deletes this copy after the server accepted the message. It also deletes the copy in two other cases. The text is back in the composer under `10-thread-creation-and-composer.md` B25, or the person closed the notice of that rule. This is a rule of Raktar Code, not baseline behaviour. The baseline deletes the copy at the send, so it loses the text when the app ends before the reply.
-- B168. After a restart the app can find such a copy. It then waits for the live data of the thread. When the thread holds the message with this id, the app deletes the copy. In the other case, an empty composer gets the text back. When the composer holds another text, the notice of `10-thread-creation-and-composer.md` B25 offers the copied text. This is a rule of Raktar Code, not baseline behaviour.
+- B167. At a send in a started thread the composer gets empty, but the app keeps a saved copy of the text with the message id. The app deletes this copy after the server accepted the message. It also deletes the copy in three other cases. The text is back in the composer under `10-thread-creation-and-composer.md` B25, the person closed the notice of that rule, or the person deleted the thread. The saved record of a draft keeps its text in the same way while the draft has the state Promoting. The app chooses the ids of the message and of a new thread itself, and saves them before the send. This is a rule of Raktar Code, not baseline behaviour. The baseline deletes the saved text at the send, so it loses the text when the app ends before the reply.
+- B168. After a restart the app can find such a copy, or a draft in the state Promoting. It then waits for the live data of the environment. When the server holds the message of the copy or the new thread of the draft, the app deletes the copy or the draft. In the other case a draft goes back to Saved with its text. The text of a copy goes back into an empty composer of its thread. The app then deletes the copy, because B166 keeps the text from then on. When the composer holds another text, the notice of `10-thread-creation-and-composer.md` B25 offers the copied text. This is a rule of Raktar Code, not baseline behaviour.
 
 ## States and transitions
 
@@ -414,6 +414,7 @@ Storage rules:
 - Environment id and thread id. Text, required, not shown.
 - Text. Plain text, required, visible in the composer of the thread.
 - Message id. Text, optional, not shown. Only the copy of B167 has it.
+- Number of entries. A thread has at most one entry without a message id, for the text of the composer. Each copy of B167 is an entry of its own.
 
 ### Slice 2: Environment entry
 
@@ -585,7 +586,8 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A51. (B163) Read each card request of the local connection: at the start of the app, in a later attempt and at a new address. Check that none of them carries a session token.
 - A52. (B164, B165, E50) Hold the first readiness report. Check that the app sends nothing to the local server and that the connection shows Connecting. Give the report and check Connected. End the server process, and let another program answer at the same port with the same identity in its card. Check that the connection shows Reconnecting. Check that the app sends nothing there, so no startup token and no session token. Retry from the banner, and check that the app still sends nothing there. End the other program, and let the next three starts of the server fail. Check that the desktop shell reports a startup failure and that the app starts no attempt. Let the next start succeed at this port. Check that the app starts no attempt before the readiness report. Check that the app starts an attempt at once after the report and shows Connected.
 - A53. (B166) Type a text into the composer of a thread and open another thread. Come back. Check the text. Restart the app and open the thread. Check the text again. Send it. Open another thread and come back. Check that the composer is empty.
-- A54. (B167, B168) Keep a message from reaching the server, send it in a started thread and end the app before any reply. Start the app and open the thread. Check that the composer holds the text. Send it again and let the server take it, but end the app before the reply arrives. Start the app and open the thread. Check that the composer is empty and that the thread shows the message one time. Send a text that does not reach the server, type another text and end the app. Start the app and open the thread. Check that the composer holds the second text and that a notice offers the first one.
+- A54. (B167, B168) Keep a message from reaching the server, send it in a started thread and end the app before any reply. Start the app and open the thread. Check that the composer holds the text. Clear it and restart the app. Check that the composer stays empty. Send another message and let the server take it, but end the app before the reply arrives. Start the app and open the thread. Check that the composer is empty and that the thread shows the message one time. Keep the next message from reaching the server and keep its send waiting. Type another text in the meantime and end the app. Start the app and open the thread. Check that the composer holds the second text and that a notice offers the first one.
+- A55. (B29, B167, B168) Keep the first send of a draft from reaching the server and end the app before any reply. Start the app. Check that the sidebar shows the row of the draft with its text. Send it again and let the server take it, but end the app before the reply arrives. Start the app. Check that the new thread shows the message one time and that the sidebar has no row for the draft.
 
 ## Open questions
 

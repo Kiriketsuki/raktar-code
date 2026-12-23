@@ -1,8 +1,8 @@
 use raktar_wire::{
     CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, Envelope, EnvelopeKind, ErrorTag,
     FrameKind, MAX_HTTP_BODY_BYTES, MAX_SOCKET_FRAME_BYTES, THREAD_REPLAY_MAX_BYTES,
-    THREAD_REPLAY_MAX_EVENTS, WireFailure, decode_frame, decode_http, decode_socket, encode_frame,
-    encode_http, encode_socket,
+    THREAD_REPLAY_MAX_EVENTS, WireFailure, decode_frame, decode_http, decode_http_reply,
+    decode_socket, encode_frame, encode_http, encode_http_reply, encode_socket,
 };
 use serde_json::{Value, json};
 
@@ -102,4 +102,21 @@ fn encode_respects_each_frame_limit() {
         encode_frame(&at_socket_limit, FrameKind::Http),
         Err(WireFailure::TooLarge)
     );
+}
+
+#[test]
+fn b5_http_reply_has_no_body_size_limit() {
+    let fill = MAX_HTTP_BODY_BYTES + 1;
+    let reply = Envelope::new(
+        EnvelopeKind::Reply,
+        None,
+        "n",
+        json!({"data": "a".repeat(fill)}),
+    )
+    .expect("valid reply");
+    assert_eq!(encode_http(&reply), Err(WireFailure::TooLarge));
+    let bytes = encode_http_reply(&reply).expect("reply has no body bound");
+    assert!(bytes.len() > MAX_HTTP_BODY_BYTES);
+    assert_eq!(decode_http(&bytes), Err(WireFailure::TooLarge));
+    assert_eq!(decode_http_reply(&bytes).expect("decode reply"), reply);
 }

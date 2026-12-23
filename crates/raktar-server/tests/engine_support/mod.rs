@@ -73,11 +73,7 @@ pub fn rig_session(port: u16) -> String {
         .to_string()
 }
 
-pub async fn record_provider(
-    handle: &CommandHandle,
-    command_id: &str,
-    result: ProviderCheckResult,
-) {
+pub async fn record_provider(handle: CommandHandle, command_id: &str, result: ProviderCheckResult) {
     let input = RecordProviderCheck {
         command_id: command_id.to_string(),
         event_id: format!("evt-{command_id}"),
@@ -93,7 +89,7 @@ pub async fn record_provider(
         .expect("provider check result");
 }
 
-pub async fn seed_provider(handle: &CommandHandle) {
+pub async fn seed_provider(handle: CommandHandle) {
     record_provider(
         handle,
         "cmd-engine-provider",

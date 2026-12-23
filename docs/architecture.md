@@ -18,7 +18,7 @@ The Owner fixed these decisions. The plan keeps them fixed.
 - **D7.** The desktop app targets Windows first. The server and the core stay portable to Linux.
 - **D8.** Each crate name starts with "raktar-".
 - **D9.** The core boundary is message shaped, like the host boundary. The message types and one codec for commands, events, follow-up actions and read model changes live in `raktar-messages`. That crate uses the standard library only and follows every Rattle rule of the core. The store saves core data as the text that this codec writes. After the move to Rattle, the Rust server and the Rattle core both compile this one crate. So no second definition of an event exists. In the first slice the server calls the core in process with typed values. Later the server sends the same messages to a core process.
-- **D10.** The store holds no rule. Decision state is the small state that the core needs to decide a command. It lives in memory in the command task, and startup rebuilds it. Read models are the records that clients read in snapshots and history pages. The core computes each read model change as plain data: a kind, a key, the record text, or a delete. The store applies those changes in the commit transaction and serves ordered reads by kind and key. It holds no read model rule and needs no core type.
+- **D10.** The store holds no rule. Decision state is the small state that the core needs to decide a command. The decision state holds no text of a conversation. It lives in memory in the command task, and startup rebuilds it. Read models are the records that clients read in snapshots and history pages. The core computes each read model change as plain data: a kind, a key, the record text, or a delete. The store applies those changes in the commit transaction and serves ordered reads by kind and key. It holds no read model rule and needs no core type.
 
 ## 1. Workspace layout
 
@@ -38,7 +38,7 @@ The table lists each crate, its purpose, its allowed dependencies and the later 
 | `raktar-server` | One environment server process. It owns tasks, command order, storage, host link and provider workers. | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp`, `tokio`, `axum`, `futures`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` | Rust |
 | `raktar-client` | Client side of the wire protocol for the desktop app and tests. It owns connection, access session, subscriptions and cursor resume. | `raktar-wire`, `serde`, `serde_json`, `tokio`, `futures`, `reqwest`, `tokio-tungstenite` | Rust |
 | `raktar-fake-agent` | Small fake ACP agent binary. Tests use it as one local ACP agent. | `agent-client-protocol` with `stdio`, `tokio` | Rust |
-| `raktar-app` | Native desktop app and desktop shell. The crate exists on main as an empty window. It is a client of one local server. | `raktar-client`, `raktar-wire`, `gpui`, `gpui_platform`, `serde`, `serde_json`, `getrandom` | Rust |
+| `raktar-app` | Native desktop app and desktop shell. The crate exists on main as an empty window. It is a client of one local server. | `raktar-client`, `raktar-wire`, `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom` | Rust |
 
 ### Core and message rules for Rattle
 
@@ -80,7 +80,7 @@ The core depends on no other crate.
 | `raktar-server` | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp` | `tokio`, `axum` with `ws`, `futures` without default features, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` |
 | `raktar-client` | `raktar-wire` | `tokio`, `futures` without default features, `reqwest` without default features, `tokio-tungstenite`, `serde`, `serde_json` |
 | `raktar-fake-agent` | None | `agent-client-protocol` with `stdio`, `tokio` |
-| `raktar-app` | `raktar-client`, `raktar-wire` | `gpui`, `gpui_platform`, `serde`, `serde_json`, `getrandom` |
+| `raktar-app` | `raktar-client`, `raktar-wire` | `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom` |
 
 ```text
 raktar-app -> raktar-client -> raktar-wire
@@ -402,18 +402,32 @@ The bundled SQLite binding also appears because the store enables it.
 | `uuid` | 1.29.3 | Apache-2.0 OR MIT | server | Stable identifiers generated at the server boundary. |
 | `gpui` | 0.3.0 | Apache-2.0 | app | Existing desktop UI framework and window types. |
 | `gpui_platform` | 0.3.0 | Apache-2.0 | app | Existing Win32 and Direct3D 11 backend selector. |
+| `pulldown-cmark` | 0.13.6 | MIT | app | Markdown event parser for message text. |
 
 Every listed license allows use in an MIT project.
+
 `reqwest` disables default features so loopback uses no TLS stack.
+
 `rusqlite` enables the `bundled` feature.
+
 `agent-client-protocol` uses no default feature.
+
+`pulldown-cmark` uses no default feature.
+
 The `process-wrap` crate uses no default feature.
+
 It enables `tokio1`, `process-group`, `job-object` and `kill-on-drop`.
+
 The `process-wrap` license is Apache-2.0 OR MIT and fits this MIT project.
+
 The `agent-client-protocol` license is Apache-2.0 and fits this MIT project.
+
 The stable v1 API of `agent-client-protocol` fits the slice.
+
 `raktar-provider-acp` leaves its `process` feature off because the host owns processes.
+
 It enables only the `unstable_session_fork` feature.
+
 `raktar-fake-agent` enables only `stdio` for its own standard input and output.
 
 ## 9. Build order of the first slice

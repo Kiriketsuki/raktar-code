@@ -47,7 +47,8 @@ Waiting for later parts of this area:
 - Hosted relay settings wait for a later part of this area.
 - Device approval, and the confirmation before a person ends a device that it added, wait for a later part of this area.
 - The map view and the type of the machine with its icon wait for a later part of this area.
-- The environment icon control, version row, update actions, load balancing and pull request routing wait for later parts.
+- The control for the icon of an environment, the version row, update actions, load balancing and pull request routing wait for later parts. This holds for the menu of the local environment too.
+- More parts of the failure details wait. They are the list of the steps of a connection with a mark for each one, the kind of the route and the trace id. The choice of a connection method in the add environment dialog waits with SSH.
 - The disclosure of the permissions of the current connection waits for a later part of this area.
 - The switch that turns the local environment off waits for a later part of `01-environment-runtime.md`, `08-desktop-shell-and-frame.md` and this area.
 - QR codes for invitation links wait for `26-mobile-app.md`.
@@ -165,7 +166,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 ### Slice 2: Settings pages and environment list
 
 - B46. The settings navigation places the Environments page and the Access page in one group, in that order. The place of this group in the navigation of B4 is a build choice.
-- B47. The Environments page shows one section, the environment list.
+- B47. The Environments page shows one section, the environment list. While the app has no environment entry, the list shows a text that says so. This text tells the person to add an environment with the action of B48. This is baseline behaviour.
 - B48. The environment list section has an add environment action. The action opens the add environment dialog of area 18.
 - B49. When pinned entries exist, the list starts with a heading for pinned entries. A second heading marks where the remaining entries begin.
 - B50. A change to a saved environment entry or its connection state updates the environment list at once.
@@ -173,15 +174,15 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B52. The row subtitle holds a route control. With two or more routes it shows their number.
 - B53. A row shows a pin control, a switch and an actions menu on its right side in that order.
 - B54. A switched off environment row dims its icon, display name and subtitle. Its controls keep full contrast.
-- B55. A row with a connection failure shows a failure summary below its subtitle. A details control opens the failure details and the retry action of area 18.
+- B55. A row with a connection failure shows a failure summary below its subtitle. A details control opens the failure details and the retry action of area 18. B223 to B225 say what both hold.
 - B56. The actions menu lists pin or unpin, rename, routes or hide routes, and remove in that order.
 - B57. While a remove action runs, the pin control, switch and actions menu of that row are disabled. The remove action shows a busy label.
 - B58. The rename action opens a rename dialog with a name field, a cancel control and a save control.
 - B59. The rename dialog disables save in three cases. The trimmed name equals the current name, is longer than the limit of B43, or a blocking reason of area 18 applies.
 - B60. While a rename save runs, the name field and the save control are disabled, and save shows a busy label.
 - B61. The route control of B52 and the routes entry of the actions menu both open the route list of the environment entry.
-- B62. The route list shows one row for each route of the environment entry, saved and reported, in the route order of `14-interface-state-and-sync.md`. Each row shows the route fields of area 18. It marks the active route as in use. It marks a route whose credential the server rejected.
-- B63. Each route row has a reorder control. A saved route row has a remove control when another saved route remains. A reported route has no remove control. Removing a route asks for confirmation.
+- B62. The route list shows one row for each route of the environment entry, saved and reported, in the route order of `14-interface-state-and-sync.md`. Each row shows the route fields of area 18. It marks the active route as in use. It marks a route whose credential the server rejected. Below a refused route, a line says that the server refused this device there. It tells the person to add this address again with the add route action. A row shows no other mark for its state. This is baseline behaviour.
+- B63. Each route row has a reorder control. A saved route row has a remove control when another saved route remains. A reported route has no remove control. Removing a route asks for confirmation. The question names the class and the address of the route.
 - B64. The route list ends with an add route action. The action opens the add route dialog of area 18.
 
 ### Slice 2: Access page layout and scope
@@ -192,7 +193,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B68. The Access page selects the environment that the person chose. When the person chose none, or that environment is no longer in the picker, the page selects the local environment.
 - B69. The selected environment section shows the environment header first. The network exposure part comes after the header. The access lists section comes after the network exposure part.
 - B70. The access lists section header opens and closes the list. The list is closed when the page opens. The app does not save this state.
-- B71. The environment header has a menu with pin or unpin and rename controls.
+- B71. The environment header has a menu with pin or unpin and rename controls. The person can pin the local environment too, and `18-environments-and-access.md` B116 says what this does. This is baseline behaviour.
 - B72. The network exposure part appears only when area 18 allows the exposure control for the selected environment.
 - B73. The Access page shows the access lists section only when the session holds sessions-read or sessions-manage.
 - B74. Until the app has read the scopes of its session, the page treats every scope as missing.
@@ -202,7 +203,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 ### Slice 2: Exposure mode control
 
-- B78. The network exposure part has one switch control and a description of the shown exposure mode.
+- B78. The network exposure part has one switch control and a description of the shown exposure mode. `18-environments-and-access.md` B159 says when a warning stands beside them.
 - B79. The switch shows the mode in which the server runs. After the loopback fallback of `01-environment-runtime.md` B40, the switch shows Loopback mode.
 - B80. The switch is checked in Network mode. It is disabled while the exposure state loads, while a change runs, or when the state is unavailable.
 - B81. The description follows the shown exposure mode rules of area 18. While the state loads, the description shows a loading text.
@@ -395,6 +396,19 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B220. The clock format of B17 holds for each time of day in the timeline, such as the time of a message and its hint. The sidebar shows relative times, and the format does not change them. This is baseline behaviour.
 - B221. The settings screen takes the keyboard focus when it opens, and no key reaches the composer behind it. After a close with the keyboard, the focus goes back to the control that opened the screen. When this control is gone, the focus goes to the main area, to the composer when there is one. When a hidden sidebar holds this control by then, the place of the focus is a build choice. A confirm dialog gives the focus back to the element that had it before. This is baseline behaviour.
 - B222. While the settings screen is open, the shortcut of `08-desktop-shell-and-frame.md` B22 still shows and hides the sidebar behind it. The shortcuts for the work panel, a new thread, the close of a tab and Stop do nothing. This is baseline behaviour.
+
+### Slice 2: Failure summary and failure details
+
+- B223. The failure summary gives the reason in words. While the app waits for its next attempt, the summary counts down the whole seconds until then. It gives the number of the attempt too, from the first failed one. The details control stands beside them and opens and closes the details. This is baseline behaviour.
+- B224. The failure details open inside the row. They first say what helps, in the order in which the person tries it. The column What helps of the table Reason for a failure in `14-interface-state-and-sync.md` gives the content. When no server answers, the details also tell the person to check that the server runs on the other machine. Then follow the facts that the app has. These are the cause, the HTTP status, the number of the attempt and the time of the next one. The version of the app, the version of the server and the error text are facts too. A fact that the app does not have does not show. This is baseline behaviour.
+- B225. The failure details have two controls. One starts an attempt at once under `18-environments-and-access.md` B113. The other one copies the name of the environment and the text of the details. `14-interface-state-and-sync.md` B111 holds for this text too, so it holds no session token. When the copy fails, an error notice shows. This is baseline behaviour.
+
+### Slice 2: Add environment and add route dialogs
+
+- B226. While the call of the add environment dialog or of the add route dialog runs, its fields and its action are disabled. The action shows a busy label. This is baseline behaviour.
+- B227. When the call fails, the dialog stays open and keeps the address and the code. An error text in the dialog gives the reason of `18-environments-and-access.md`, and an error notice gives it too. The next try takes the error text away. This is baseline behaviour.
+- B228. After a good call the dialog closes, and a notice names the result. For an environment, the notice says that the app saved it and connects to it at each start. For a route, it names the environment and says that there is one more way to connect. This is baseline behaviour.
+- B229. The person can close the dialog while its call runs. The call then goes on, and the app keeps its result. A good result shows no notice, and a failure shows the notice of B227. This is baseline behaviour.
 
 ## States and transitions
 
@@ -719,6 +733,9 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A68. (B221, B222) Let an agent work and open the work panel with one tab. Open the settings from the sidebar. Type a letter. Check that the composer holds no new text. Press the shortcut of the sidebar. Check that the sidebar behind the screen hides. Press the shortcut of the work panel. Check that the panel does not change. Press the shortcut of a new thread. Check that no draft opens. Press the shortcut that closes a tab. Check that the tab stays. Press the shortcut of the sidebar again. Close the screen with Escape. Check that the run goes on. Check that the settings control has the focus.
 - A69. (B17, B220) Send a message in the afternoon. Check that the thread row in the sidebar shows a relative time. Open the settings screen, select the 24 hour format and close the screen. Check that the time of the message has the 24 hour form. Check that its hint has this form too. Open the settings screen, select the 12 hour format and close the screen. Check that the time of the message has the 12 hour form. Check that the thread row still shows a relative time.
 - A70. (B185, B212, B215, E28) Give the local agent one argument and one environment variable with the sensitive flag off. Open the providers page. Let the server refuse each save of the form. Change the switch. Check that it shows its stored value. Add an environment variable with a name and a value. Check that its row stays. Check that the list of the variables shows the note with the reason. Change the flag of the first variable. Check that the flag stays changed. Change the argument. Check that its row keeps the new text. Check that the list of the arguments shows a note too. Let the server accept each save again. Change the value of the new variable. Check that the server has this variable. Check that the note at the variables is gone. Check that the note at the arguments still shows. Open another page of the settings and come back. Check that the argument has its stored text. Check that no note shows. Let the server refuse each save again. Type a new executable and close the screen with Escape. Check that an error notice shows over the view. Reject the settings file and end the connection. Open the providers page. Check that it shows only the note on the connection.
+- A71. (B47, B48, B62, B63, B71) Open the Environments page with no entry. Check a text that asks for the add environment action. Add an entry with two routes, and end its session on the server. Check that the refused route has a line with the add route action. Remove one route. Check that the question names its class and its address. Pin the local environment on the Access page. Check that the control then offers unpin.
+- A72. (B55, B223, B224, B225) Stop the server of an environment entry. Check a summary with the reason, a countdown in seconds and the number of the attempt. Open the details. Check that they first say what helps. Check that they give the cause, the time of the next attempt and the version of the app. Check that no fact shows without a value. Copy the details. Check that the text has the name of the environment and no session token. Select the control for a new attempt. Check that an attempt starts at once.
+- A73. (B226, B227, B228, B229) Add an environment with an address that does not answer. Check disabled fields and a busy label while the call runs. Check that the dialog then stays open with the address and the code. Check one error text in it and one notice. Correct the address and try again. Check that the error text goes away. Check that the dialog closes and that a notice names the result. Start a second add and close the dialog while the call runs. Check that the new entry stands in the list and that no notice shows.
 
 ## Open questions
 

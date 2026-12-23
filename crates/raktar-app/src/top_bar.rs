@@ -5,9 +5,14 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgb,
 };
 
+use crate::letter_tile::{LetterTile, letter_tile};
+use crate::route_view::TopBarContent;
 use crate::texts;
-use crate::theme::Theme;
-use crate::theme::{TOP_BAR_HEIGHT, WINDOW_CONTROL_FONT_SIZE, WINDOW_CONTROL_WIDTH};
+use crate::theme::{
+    LETTER_TILE_FONT_SIZE, LETTER_TILE_FOREGROUND, LETTER_TILE_RADIUS, LETTER_TILE_SIZE,
+    TOP_BAR_GAP, TOP_BAR_HEIGHT, TOP_BAR_TEXT_SIZE, Theme, WINDOW_CONTROL_FONT_SIZE,
+    WINDOW_CONTROL_WIDTH, letter_tile_color,
+};
 
 #[derive(Clone, Copy)]
 enum WindowControlAction {
@@ -58,6 +63,58 @@ pub fn render_top_bar(
     } else {
         bar
     }
+}
+
+/// Render the project icon, display title, separator and thread title of B20.
+pub fn render_top_bar_content(theme: &Theme, content: &TopBarContent) -> Div {
+    let row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(TOP_BAR_GAP))
+        .h_full();
+    match (
+        content.project_title.as_deref(),
+        content.thread_title.as_deref(),
+    ) {
+        (Some(project_title), Some(thread_title)) => row
+            .child(letter_tile_view(&letter_tile(project_title)))
+            .child(top_bar_text(project_title, theme.palette.foreground))
+            .child(top_bar_text(
+                texts::TOP_BAR_SEPARATOR,
+                theme.palette.muted_foreground,
+            ))
+            .child(top_bar_text(thread_title, theme.palette.foreground)),
+        (Some(project_title), None) => row
+            .child(letter_tile_view(&letter_tile(project_title)))
+            .child(top_bar_text(project_title, theme.palette.foreground)),
+        (None, Some(thread_title)) => {
+            row.child(top_bar_text(thread_title, theme.palette.foreground))
+        }
+        (None, None) => row,
+    }
+}
+
+// The tile adds no screen reader node. The project title stands beside it. Spec 07 B40.
+fn letter_tile_view(tile: &LetterTile) -> Div {
+    let color = letter_tile_color(tile.color_index);
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(LETTER_TILE_SIZE))
+        .rounded(px(LETTER_TILE_RADIUS))
+        .bg(rgb(color))
+        .text_size(px(LETTER_TILE_FONT_SIZE))
+        .text_color(rgb(LETTER_TILE_FOREGROUND))
+        .child(tile.signs.clone())
+}
+
+fn top_bar_text(text: &str, color: u32) -> Div {
+    div()
+        .text_size(px(TOP_BAR_TEXT_SIZE))
+        .text_color(rgb(color))
+        .child(text.to_string())
 }
 
 fn window_buttons(bar: Div, theme: &Theme, focus: &TopBarFocus<'_>) -> Div {

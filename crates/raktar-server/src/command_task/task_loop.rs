@@ -131,6 +131,9 @@ async fn process_message(
         CommandMessage::RecordProviderCheck { input, reply } => {
             handle_record_provider_check(state, context, input, reply).await
         }
+        CommandMessage::RecordStartupReport { report, reply } => {
+            handle_record_startup_report(state, context, report, reply).await
+        }
         CommandMessage::DecisionState { reply } => Ok(handle_decision_state(state, reply)),
     }
 }
@@ -174,6 +177,24 @@ async fn handle_record_provider_check(
             component = COMPONENT,
             event = "provider_record_reply_dropped",
             message = "provider record reply receiver dropped"
+        );
+    }
+    Ok(next_state)
+}
+
+async fn handle_record_startup_report(
+    state: DecisionState,
+    context: &CommandContext,
+    report: raktar_core::StartupReportRecord,
+    reply: oneshot::Sender<Result<raktar_core::StartupReportRecord, CommandError>>,
+) -> Result<DecisionState, CommandTaskError> {
+    let (next_state, result) =
+        super::startup_report::record_startup_report(state, context, report).await?;
+    if reply.send(result).is_err() {
+        tracing::debug!(
+            component = COMPONENT,
+            event = "startup_report_reply_dropped",
+            message = "startup report reply receiver dropped"
         );
     }
     Ok(next_state)

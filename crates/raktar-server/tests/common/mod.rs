@@ -105,7 +105,18 @@ pub struct ServerProcess {
 }
 
 pub fn spawn_server(input: Option<&str>, env: &[(&str, &str)]) -> ServerProcess {
+    spawn_server_in_folder(input, env, None)
+}
+
+pub fn spawn_server_in_folder(
+    input: Option<&str>,
+    env: &[(&str, &str)],
+    folder: Option<&Path>,
+) -> ServerProcess {
     let mut command = Command::new(env!("CARGO_BIN_EXE_raktar-server"));
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
     command.stdin(if input.is_some() {
         Stdio::piped()
     } else {
@@ -181,10 +192,21 @@ pub fn spawn_ready_reports(
     secret: &str,
     token: &str,
 ) -> (ServerProcess, Vec<ServerReport>, String) {
+    spawn_ready_reports_in_folder(home, None, host, port, secret, token)
+}
+
+pub fn spawn_ready_reports_in_folder(
+    home: &Path,
+    folder: Option<&Path>,
+    host: &str,
+    port: u16,
+    secret: &str,
+    token: &str,
+) -> (ServerProcess, Vec<ServerReport>, String) {
     let mut port = port;
     for attempt in 1..=MAX_START_ATTEMPTS {
         let message = launch_line(home, host, port, secret, token);
-        let mut process = spawn_server(Some(&message), &[]);
+        let mut process = spawn_server_in_folder(Some(&message), &[], folder);
         process.port = port;
         match process.wait_reports_result(WAIT_TIMEOUT) {
             Ok((reports, line)) => return (process, reports, line),

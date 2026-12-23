@@ -1,21 +1,33 @@
 //! Wiring from the desktop shell server process to the client connection.
 
+use std::future::Future;
+use std::pin::pin;
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, SystemTime};
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant, SystemTime};
 
 use raktar_client::{
-    ClientError, ConnectionClient, ConnectionConfig, ConnectionUpdate, KeepAliveTiming,
-    StartupTokenSource,
+    CatalogStreamEvent, ClientError, ConnectionClient, ConnectionConfig, ConnectionState,
+    ConnectionUpdate, KeepAliveTiming, StartupTokenSource, Subscription, ThreadStreamEvent,
 };
 use raktar_wire::StartupToken;
 
 use crate::launcher::{LauncherError, LocalServerLauncher, MigrationReport};
 use crate::local_connection::LocalConnectionView;
+use crate::route_view::{CatalogData, ThreadData};
 use crate::startup_secret::{StartupSecret, current_window_number};
+use crate::stream_controller::{StreamAction, StreamController};
 use crate::supervision::SupervisionEffect;
 
 const TOKEN_CLOCK_MESSAGE: &str = "the startup token clock is not valid";
 const TOKEN_DERIVE_MESSAGE: &str = "the startup token could not be derived";
+
+/// One plain update of the catalog or thread stream for the main window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamNotice {
+    Catalog(CatalogData),
+    Thread(Option<ThreadData>),
+}
 
 /// Error from the shell connection wiring.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +72,15 @@ pub struct LocalConnectionShell {
     view: LocalConnectionView,
     forwarded_ready: bool,
     forwarded_address: Option<String>,
+    streams: Option<StreamController>,
+    catalog_subscription: Option<Subscription<CatalogStreamEvent>>,
+    thread_subscription: Option<Subscription<ThreadStreamEvent>>,
+    last_connection: ConnectionState,
+    last_catalog: Option<CatalogData>,
+    last_catalog_revision: Option<u64>,
+    last_thread: Option<ThreadData>,
+    desired_thread_id: Option<String>,
+    stream_notices: Vec<StreamNotice>,
 }
 
 impl LocalConnectionShell {
@@ -71,6 +92,15 @@ impl LocalConnectionShell {
             view: LocalConnectionView::initial(),
             forwarded_ready: false,
             forwarded_address: None,
+            streams: None,
+            catalog_subscription: None,
+            thread_subscription: None,
+            last_connection: ConnectionState::Connecting,
+            last_catalog: None,
+            last_catalog_revision: None,
+            last_thread: None,
+            desired_thread_id: None,
+            stream_notices: Vec::new(),
         }
     }
 
@@ -95,6 +125,7 @@ impl LocalConnectionShell {
         self.view = self.view.clone().apply_effects(&effects);
         self.sync_readiness()?;
         self.poll_updates();
+        self.poll_streams(Instant::now());
         Ok(())
     }
 
@@ -104,6 +135,7 @@ impl LocalConnectionShell {
         self.view = self.view.clone().apply_effects(&effects);
         self.sync_readiness()?;
         self.poll_updates();
+        self.poll_streams(Instant::now());
         Ok(effects)
     }
 
@@ -113,12 +145,21 @@ impl LocalConnectionShell {
             client.retry()?;
         }
         self.poll_updates();
+        self.poll_streams(Instant::now());
         Ok(())
     }
 
     /// Stop the local server process and the client thread.
     pub fn quit(&mut self, now: Duration) -> Result<Vec<SupervisionEffect>, ShellConnectionError> {
         let effects = self.launcher.quit(now)?;
+        self.streams = None;
+        self.catalog_subscription = None;
+        self.thread_subscription = None;
+        self.last_catalog = None;
+        self.last_catalog_revision = None;
+        self.last_thread = None;
+        self.desired_thread_id = None;
+        self.stream_notices.clear();
         if let Some(client) = self.client.take() {
             client.shutdown()?;
         }
@@ -137,6 +178,20 @@ impl LocalConnectionShell {
     /// Take the signal that the server process ended since the previous call.
     pub fn take_process_ended(&mut self) -> bool {
         self.launcher.take_process_ended()
+    }
+
+    /// Open one thread subscription for the route and close the old one.
+    pub fn set_thread(&mut self, thread_id: Option<String>) {
+        self.desired_thread_id = thread_id.clone();
+        if self.streams.is_some() {
+            let now = Instant::now();
+            self.apply_to_controller(|controller| controller.route_changed(thread_id, now));
+        }
+    }
+
+    /// Drain the plain stream updates since the previous call.
+    pub fn take_stream_notices(&mut self) -> Vec<StreamNotice> {
+        std::mem::take(&mut self.stream_notices)
     }
 
     /// Drain the client update channel into the view.
@@ -201,8 +256,240 @@ impl LocalConnectionShell {
         let (client, updates) = ConnectionClient::start(config)?;
         self.client = Some(client);
         self.updates = Some(updates);
+        let now = Instant::now();
+        let mut controller = StreamController::new();
+        let mut actions = controller.start(now);
+        if let Some(thread_id) = self.desired_thread_id.clone() {
+            actions.extend(controller.route_changed(Some(thread_id), now));
+        }
+        self.streams = Some(controller);
+        self.run_stream_actions(actions);
+        self.refresh_stream_notices();
         Ok(())
     }
+
+    fn poll_streams(&mut self, now: Instant) {
+        self.drain_catalog_events(now);
+        self.drain_thread_events(now);
+        let state = self.view.state;
+        if self.last_connection != state {
+            let previous = self.last_connection;
+            self.last_connection = state;
+            if previous == ConnectionState::Connected && state != ConnectionState::Connected {
+                self.close_catalog_subscription();
+                self.close_thread_subscription();
+                self.apply_to_controller(|controller| controller.connection_lost(now));
+            } else if state == ConnectionState::Connected {
+                self.apply_to_controller(|controller| controller.connection_ready(now));
+            }
+        }
+        self.apply_to_controller(|controller| controller.tick(now));
+    }
+
+    fn drain_catalog_events(&mut self, now: Instant) {
+        let mut events = Vec::new();
+        let mut receiver_closed = false;
+        let mut terminal = false;
+        if let Some(subscription) = self.catalog_subscription.as_mut() {
+            loop {
+                match poll_subscription(subscription) {
+                    Polled::Event(event) => {
+                        terminal = is_terminal_catalog(&event);
+                        events.push(event);
+                        if terminal {
+                            break;
+                        }
+                    }
+                    Polled::Closed => {
+                        receiver_closed = true;
+                        break;
+                    }
+                    Polled::Pending => break,
+                }
+            }
+        }
+        if receiver_closed {
+            events.push(CatalogStreamEvent::Closed);
+        }
+        if receiver_closed || terminal {
+            self.catalog_subscription = None;
+        }
+        for event in events {
+            self.apply_to_controller(|controller| controller.catalog_event(event, now));
+        }
+    }
+
+    fn drain_thread_events(&mut self, now: Instant) {
+        let mut events = Vec::new();
+        let mut receiver_closed = false;
+        let mut terminal = false;
+        if let Some(subscription) = self.thread_subscription.as_mut() {
+            loop {
+                match poll_subscription(subscription) {
+                    Polled::Event(event) => {
+                        terminal = is_terminal_thread(&event);
+                        events.push(event);
+                        if terminal {
+                            break;
+                        }
+                    }
+                    Polled::Closed => {
+                        receiver_closed = true;
+                        break;
+                    }
+                    Polled::Pending => break,
+                }
+            }
+        }
+        if receiver_closed {
+            events.push(ThreadStreamEvent::Closed);
+        }
+        if receiver_closed || terminal {
+            self.thread_subscription = None;
+        }
+        for event in events {
+            self.apply_to_controller(|controller| controller.thread_event(event, now));
+        }
+    }
+
+    fn apply_to_controller<F>(&mut self, change: F)
+    where
+        F: FnOnce(&mut StreamController) -> Vec<StreamAction>,
+    {
+        let Some(mut controller) = self.streams.take() else {
+            return;
+        };
+        let actions = change(&mut controller);
+        self.streams = Some(controller);
+        self.run_stream_actions(actions);
+        self.refresh_stream_notices();
+    }
+
+    fn run_stream_actions(&mut self, actions: Vec<StreamAction>) {
+        for action in actions {
+            match action {
+                StreamAction::SubscribeCatalog(cursor) => self.subscribe_catalog(cursor),
+                StreamAction::ReloadCatalog => self.subscribe_catalog(None),
+                StreamAction::CloseCatalog => self.close_catalog_subscription(),
+                StreamAction::SubscribeThread {
+                    thread_id,
+                    cursor,
+                    stream_text,
+                } => self.subscribe_thread(&thread_id, cursor, stream_text),
+                StreamAction::UnsubscribeThread => self.close_thread_subscription(),
+            }
+        }
+    }
+
+    fn subscribe_catalog(&mut self, cursor: Option<u64>) {
+        self.close_catalog_subscription();
+        let result = self
+            .client
+            .as_ref()
+            .map(|client| client.subscribe_catalog(cursor));
+        match result {
+            Some(Ok(subscription)) => self.catalog_subscription = Some(subscription),
+            Some(Err(_)) | None => self.end_catalog_stream(),
+        }
+    }
+
+    fn subscribe_thread(&mut self, thread_id: &str, cursor: Option<u64>, stream_text: bool) {
+        self.close_thread_subscription();
+        let result = self
+            .client
+            .as_ref()
+            .map(|client| client.subscribe_thread(thread_id, cursor, stream_text));
+        match result {
+            Some(Ok(subscription)) => self.thread_subscription = Some(subscription),
+            Some(Err(_)) | None => self.end_thread_stream(),
+        }
+    }
+
+    fn close_catalog_subscription(&mut self) {
+        let Some(subscription) = self.catalog_subscription.take() else {
+            return;
+        };
+        if subscription.unsubscribe().is_err() {
+            self.end_catalog_stream();
+        }
+    }
+
+    fn close_thread_subscription(&mut self) {
+        let Some(subscription) = self.thread_subscription.take() else {
+            return;
+        };
+        if subscription.unsubscribe().is_err() {
+            self.end_thread_stream();
+        }
+    }
+
+    fn end_catalog_stream(&mut self) {
+        let now = Instant::now();
+        self.apply_to_controller(|controller| {
+            controller.catalog_event(CatalogStreamEvent::Closed, now)
+        });
+    }
+
+    fn end_thread_stream(&mut self) {
+        let now = Instant::now();
+        self.apply_to_controller(|controller| {
+            controller.thread_event(ThreadStreamEvent::Closed, now)
+        });
+    }
+
+    fn refresh_stream_notices(&mut self) {
+        let Some(controller) = self.streams.as_ref() else {
+            return;
+        };
+        let revision = controller.catalog_revision();
+        let catalog = if self.last_catalog_revision == Some(revision) {
+            None
+        } else {
+            Some(controller.catalog_data())
+        };
+        let thread = controller.thread_data();
+        if let Some(catalog) = catalog {
+            self.last_catalog_revision = Some(revision);
+            if self.last_catalog.as_ref() != Some(&catalog) {
+                self.last_catalog = Some(catalog.clone());
+                self.stream_notices.push(StreamNotice::Catalog(catalog));
+            }
+        }
+        if self.last_thread != thread {
+            self.last_thread = thread.clone();
+            self.stream_notices.push(StreamNotice::Thread(thread));
+        }
+    }
+}
+
+enum Polled<T> {
+    Pending,
+    Closed,
+    Event(T),
+}
+
+fn poll_subscription<T>(subscription: &mut Subscription<T>) -> Polled<T> {
+    let mut context = Context::from_waker(Waker::noop());
+    let mut future = pin!(subscription.next());
+    match future.as_mut().poll(&mut context) {
+        Poll::Ready(Some(event)) => Polled::Event(event),
+        Poll::Ready(None) => Polled::Closed,
+        Poll::Pending => Polled::Pending,
+    }
+}
+
+fn is_terminal_catalog(event: &CatalogStreamEvent) -> bool {
+    matches!(
+        event,
+        CatalogStreamEvent::Error(_) | CatalogStreamEvent::Closed | CatalogStreamEvent::Failed(_)
+    )
+}
+
+fn is_terminal_thread(event: &ThreadStreamEvent) -> bool {
+    matches!(
+        event,
+        ThreadStreamEvent::Error(_) | ThreadStreamEvent::Closed | ThreadStreamEvent::Failed(_)
+    )
 }
 
 fn token_source(secret: StartupSecret) -> StartupTokenSource {

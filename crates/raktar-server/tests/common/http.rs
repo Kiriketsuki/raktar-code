@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const HEADER_END: &[u8] = b"\r\n\r\n";
+const READ_CHUNK_BYTES: usize = 8 * 1024;
 
 #[derive(Debug)]
 pub struct Response {
@@ -80,9 +81,50 @@ fn send_raw(port: u16, head: &str, body: &[u8]) -> Response {
     if !body.is_empty() {
         stream.write_all(body).expect("write request body");
     }
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).expect("read response");
+    let raw = read_reply(&mut stream);
     parse_response(&raw)
+}
+
+fn read_reply(stream: &mut TcpStream) -> Vec<u8> {
+    let mut raw = Vec::new();
+    let mut chunk = [0_u8; READ_CHUNK_BYTES];
+    loop {
+        if reply_complete(&raw) {
+            return raw;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return raw,
+            Ok(count) => raw.extend_from_slice(&chunk[..count]),
+            Err(error) if error.kind() == ErrorKind::ConnectionReset => return raw,
+            Err(error) => panic!("read response: {error}"),
+        }
+    }
+}
+
+fn reply_complete(raw: &[u8]) -> bool {
+    let Some(split) = raw
+        .windows(HEADER_END.len())
+        .position(|window| window == HEADER_END)
+    else {
+        return false;
+    };
+    let Ok(head) = std::str::from_utf8(&raw[..split]) else {
+        return false;
+    };
+    let Some(length) = content_length(head) else {
+        return false;
+    };
+    raw.len() >= split + HEADER_END.len() + length
+}
+
+fn content_length(head: &str) -> Option<usize> {
+    head.split("\r\n").find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if !name.eq_ignore_ascii_case("content-length") {
+            return None;
+        }
+        value.trim().parse().ok()
+    })
 }
 
 fn parse_response(raw: &[u8]) -> Response {

@@ -229,7 +229,7 @@ fi
 The archive holds `blood` and its `std-store/` folder at the root.
 Keep both in the same folder.
 Do not add the folder to a shell profile.
-The workflow adds `$HOME/.local/blood` to the runner `PATH` path file.
+The workflow adds `$HOME/.local/blood` to the runner `GITHUB_PATH` file.
 In a local shell, set `PATH` for each command:
 
 ```sh
@@ -245,13 +245,15 @@ PATH="$HOME/.local/blood:$PATH" blood lint
 PATH="$HOME/.local/blood:$PATH" blood test
 ```
 
-These commands match the steps of the `Blood` workflow.
+These commands match the check, lint and test steps of the `Blood` workflow.
 
 ### WSL
 
-The WSL steps are not run yet.
-They include a Clang `23.1.5-1` unpack into `~/.local/blood-clang` without root.
-Issue #289 holds the WSL proof and the measurements.
+The WSL steps are not run.
+GitHub proves Linux.
+The planned steps include a Clang `23.1.5-1` unpack into `~/.local/blood-clang` without root.
+The development host had too little free memory.
+The WSL setup and its times have no proof.
 
 ### Linux check
 
@@ -266,9 +268,115 @@ It downloads the `0.0.19` archive and checks the pinned SHA-256 value.
 It runs `blood check`, `blood lint` and `blood test` in `blood/`.
 It runs no cargo command.
 A manual dispatch has a `test_filter` input with an empty default.
-With a value, the job skips the check and lint steps and runs only `blood test -k` with that value.
+With a value, the job skips the check, lint, build and capture steps.
+It runs only `blood test -k` with that value.
 The value enters through an environment variable.
 With no value, the steps match push and pull request runs.
+
+### Build the Windows compiler
+
+The `Blood Windows build` workflow lives in `.github/workflows/blood-windows-build.yml`.
+A manual dispatch with an empty `compiler_run_id` builds the compiler.
+The workflow checks out the Blood source at the pinned tag `v0.0.19`.
+The `ir` job runs on `ubuntu-latest` and writes the Windows IR.
+The `windows` job runs on `windows-2025` and builds the compiler and the std-store.
+A build takes 21 to 30 minutes.
+Peak memory is about 12 GiB on both runners.
+The log lists memory in MiB.
+To load the source on Linux takes 11.9 to 12.2 GiB.
+To build the real compiler on Windows takes 10.2 to 11.8 GiB.
+The workflow uploads the compiler as artifact `blood-windows-x86_64-0.0.19`.
+The artifact stays 7 days.
+
+### Test the Windows host package
+
+The test job is `windows-host` in the `Blood Windows build` workflow.
+It runs when `compiler_run_id` is not empty.
+Start it by manual dispatch with two inputs:
+
+- `compiler_run_id` holds the run id of the compiler artifact.
+- `compiler_digest` holds the SHA-256 digest of that artifact.
+
+The default `compiler_digest` is the digest of run `51334940423`.
+Read the digest of a new run in its artifacts list.
+For example, run `gh api "repos/<owner>/<repo>/actions/runs/<run-id>/artifacts"`.
+The artifact of run `51334940423` ends on 30 December 2026.
+After that date, run the workflow without inputs and read the new digest.
+The test job checks the artifact digest and each SHA-256 value in `SHA256SUMS.txt`.
+It runs `blood check`, `blood lint` and `blood test` on the `windows_host` package.
+It also checks the whole `blood` workspace and builds the `capture` package.
+
+### Windows host steps
+
+On 23 December 2026, the LLVM 21.1.8 download, SHA-256 check and unpack ran on the development host, and `clang --version` gave 21.1.8.
+A later run the same day stopped during the compiler artifact download because free memory was low, and no Blood command ran.
+The LLVM block ran in a script with the same commands.
+The artifact block, the variables and the Blood commands did not run.
+
+Use these placeholders in the steps:
+
+- `<owner>` and `<repo>` name the GitHub owner and repository.
+- `<download-dir>` is a new empty folder for downloaded files.
+- `<llvm-dir>` is a new empty folder for LLVM 21.1.8.
+- `<artifact-dir>` is a new empty folder for the compiler artifact.
+- `<blood-state>` is a folder for the Blood store and caches.
+- `<msvc>` is the MSVC tools folder for version 14.29.30133.
+- `<sdk>` is the Windows SDK folder for version 10.0.22000.0.
+
+Unpack LLVM 21.1.8 as a portable copy:
+
+```powershell
+$downloadDir = '<download-dir>'
+$llvmDir = '<llvm-dir>'
+$archive = 'clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz'
+$url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$archive"
+$sha256 = '749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47'
+curl.exe -fsSL --retry 3 --retry-delay 5 --proto '=https' -o "$downloadDir\$archive" $url
+$got = (Get-FileHash -LiteralPath "$downloadDir\$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($got -ne $sha256) { throw 'LLVM SHA-256 mismatch' }
+tar.exe -xf "$downloadDir\$archive" --strip-components=1 -C $llvmDir
+& "$llvmDir\bin\clang.exe" --version
+```
+
+Run these artifact commands from a clone of this repository:
+Set `GH_TOKEN` to a token that can read Actions in this repository.
+
+```powershell
+$artifactDir = '<artifact-dir>'
+$artifactDigest = 'sha256:df65a15dc419b2b846fd4268484d1d0f8c5cc33dd9d2e4c66c6080231887b09d'
+$got = gh api "repos/<owner>/<repo>/actions/artifacts/17666175819" --jq '.digest'
+if ($got -ne $artifactDigest) { throw 'Artifact digest mismatch' }
+gh run download 51334940423 --name blood-windows-x86_64-0.0.19 --dir $artifactDir
+$lines = Get-Content -LiteralPath "$artifactDir\SHA256SUMS.txt"
+foreach ($line in $lines) {
+    if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { throw "Bad SHA256SUMS line: $line" }
+    $want = $Matches[1]
+    $file = Join-Path $artifactDir ($Matches[2] -replace '/', '\')
+    $got = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($got -ne $want) { throw "SHA-256 mismatch for $($Matches[2])" }
+}
+```
+
+Set these variables for one process:
+
+```powershell
+$env:PATH = "<llvm-dir>\bin;<msvc>\bin\Hostx64\x64;<sdk>\bin\10.0.22000.0\x64;$env:PATH"
+$env:BLOOD_CC = "<llvm-dir>\bin\clang.exe"
+$env:INCLUDE = "<msvc>\include;<msvc>\ATLMFC\include;<sdk>\Include\10.0.22000.0\ucrt;<sdk>\Include\10.0.22000.0\um;<sdk>\Include\10.0.22000.0\shared;<sdk>\Include\10.0.22000.0\winrt;<sdk>\Include\10.0.22000.0\cppwinrt"
+$env:LIB = "<msvc>\lib\x64;<msvc>\ATLMFC\lib\x64;<sdk>\Lib\10.0.22000.0\ucrt\x64;<sdk>\Lib\10.0.22000.0\um\x64"
+$env:BLOOD_DB = "<blood-state>\store"
+$env:BLOOD_OBJ_CACHE = "<blood-state>\objs"
+$env:BLOOD_PKG_CACHE = "<blood-state>\pkgs"
+```
+
+Remove `BLOOD_STD_STORE`, `BLOOD_LLVM_DLL`, `BLOOD_LIBLLVM` and `BLOOD_WIN_DIRECT_LLD` if they are set.
+Run the Blood commands in the same process.
+
+### Known limits on Windows
+
+On Windows, the exit code keeps 8 bits.
+A code of 256 reads as 1 and a code of 300 reads as 44.
+`cmd.exe` needs the raw argument form.
 
 ### Remove the install
 

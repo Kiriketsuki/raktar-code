@@ -22,6 +22,7 @@ In scope for Slice 1:
 In scope for Slice 2:
 
 - The allowed workspace folders of a remote session.
+- The welcome gate over several environments, and the saved mark that the gate is done.
 
 Waiting after Slice 1 in this area:
 
@@ -34,7 +35,6 @@ Waiting after Slice 1 in this area:
 - Approved host commands wait for a later part of `07-projects-workspaces.md`.
 - Approval cards belong to `12-requests-and-approvals.md`.
 - Clone flows, full import, history scan, import selection and outside history import wait for a later part of `07-projects-workspaces.md`.
-- The welcome completion record waits for a later part of `07-projects-workspaces.md`.
 - Saved local interface state belongs to `14-interface-state-and-sync.md`.
 - Project rename, removal, pin and archive wait for a later part of this area and `09-sidebar-and-threads.md`.
 - More parts of the add step wait for a later part of `07-projects-workspaces.md`. They are the question for the environment, the list of sources and the list of folders with its call. A setting for the first folder of the path field waits for a later part of `15-settings-and-preferences.md`.
@@ -156,6 +156,12 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B51. While the local agent is on and not ready, its row in the welcome gate has a control that opens the providers page. The page shows the form of `15-settings-and-preferences.md` B206. When the person closes the settings screen, the gate shows again. B26 then shows the new state of the agent. This is baseline behaviour. What stands behind the settings screen here is a build choice.
 - B52. The parts of the welcome gate stand in one column that scrolls. The headline comes first, then the agent row, then the start actions. The primary start action is the last one. While an agent is ready, the baseline also shows a part for projects and a part for the mobile app before the start actions. Both parts wait. An empty bar at the top holds the window buttons and moves the window, as `08-desktop-shell-and-frame.md` B10 and B11 say for the top bar. This is baseline behaviour. The width and the look of the column are build choices.
 
+### Slice 2: Welcome gate over several environments
+
+- B53. In Slice 2, the workspace of B17 holds the projects and threads of each environment that is on. The gate waits for the first catalog of each of them. An environment that is away after three failed attempts, or that has a blocking failure, does not hold it up. E14 holds for this wait too. The startup project and the startup thread of B18 count for the local environment only. With two or more projects or two or more threads, the gate skips at once and waits for no other data. This is baseline behaviour.
+- B54. The app saves a mark on the device that the welcome gate is done. It does so when the person leaves the gate with one of its start actions. It also does so after the gate skips under B19, once the data of B16 and B53 is there. The startup report is not needed when the workspace holds two or more projects or threads. With this mark the gate never shows again on this device, also when no environment holds a project. The app then waits for its local settings only. This is baseline behaviour.
+- B55. The save of the mark can fail. After a start action the gate then stays, and an error notice asks the person to try again. After a skip no notice shows, and the app opens as normal. The gate decides again at the next start of the app. This is baseline behaviour.
+
 ## States and transitions
 
 Project states in Slice 1:
@@ -176,6 +182,7 @@ Allowed transitions:
 
 - Pending to Welcome when the workspace is first-run.
 - Pending to App when the workspace holds any other project or thread.
+- Pending to App when the device holds the mark of B54.
 - Welcome to App when the person selects start or start without an agent.
 - Pending to Settings Recovery when the local settings read fails.
 - Pending to Connection Recovery after four seconds without startup evidence.
@@ -276,8 +283,10 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - A22. (B52) Open the welcome gate in a window of 400 by 360 logical pixels. Scroll the column. Check that the start actions come last. Check that the primary start action is the last one. Drag the window at the top edge of the gate. Check that the window moves.
 - A23. (E17) Create a project with the id of an active project. Check that the command gets `conflict` and that no project changes. Send this command again with the same command id. Check that it gets the same refusal. Delete a project in the store of the test. Create one with its id. Check that this command gets `conflict` too.
 - A24. (B16, E13, E14) Use a new state home, so that a workspace needs setup. Start with no file of local settings. Check that the welcome gate shows. Write a valid file of local settings and take the right to read it away. Start again. Check the recovery notice with Retry. Give the right back, hold back the live environment data and start again. Check the recovery notice with Reload after four seconds. Let the data arrive. Check that the notice goes away.
+- A25. (B17, B19, B53) Use a local environment with no project and a second environment with one project. Take the mark of B54 away before each start of this check. Start the app. Check that no gate shows. Delete the project there and start again. Check that the gate shows. Stop the server of the second environment and start again. Check the recovery notice of E14 after four seconds. Check that the gate shows after the third failed attempt.
+- A26. (B54, B55) Use a new state home. Start the app and check the gate. Leave it with the start without an agent action. Start the app again. Check that no gate shows. Take the mark away and add a project. Start the app two times. Delete the project between the two starts. Check that no gate shows at the second start. Take the mark away, delete each project and start again. Let the save of the local settings fail and select a start action. Check an error notice. Check that the gate stays. Let the save work and select the action again. Check that the gate goes away.
 
 ## Open questions
 
-- Q1. Does Slice 1 save a welcome completion record? Owner lane: spec, area 07. Blocking requirement: B16. Current default: no record. The gate shows again on a later start of a workspace that needs setup. Status: open.
+- Q1. Does Slice 1 save a welcome completion record? Owner lane: spec, area 07. Blocking requirement: B16. Current default: no record. The gate shows again on a later start of a workspace that needs setup. Status: answered. Answer: not in Slice 1. In Slice 2 the app saves the mark of B54.
 - Q2. What maximum length should a project title have? Owner lane: build, area 07. Blocking requirement: B2. Current default: no fixed limit in Slice 1. Status: answered. Answer: 1,000 characters under B33.

@@ -121,12 +121,12 @@ Saved local interface state:
 
 ### Slice 2: Connection lifecycle and states
 
-- B31. The app opens a connection at its start, when a person adds an environment entry, and when a person switches an environment entry on.
+- B31. At its start, the app opens the local connection and one connection for each environment entry that is on. It also opens a connection when a person adds an environment entry and when a person switches one on.
 - B32. The app keeps a connection until the person switches the entry off, removes the entry or quits the app.
 - B33. A change to the saved routes of an environment entry closes the connection and opens a new one.
 - B34. A failure of one connection changes no other connection, including the local connection.
 - B35. The app shows one state for each connection: Not connected, Connecting, Connected, Reconnecting or Failed.
-- B36. The Not connected state means that the person switched the environment entry off.
+- B36. The Not connected state means that the person switched the environment entry off. The entry stays off after a new start of the app, and the app then opens no connection for it. This is baseline behaviour.
 - B37. The Connecting state is the first attempt for the environment entry.
 - B38. The Connected state means that the session is ready.
 - B39. The Reconnecting state means that a temporary failure stopped the attempt and the app waits to retry.
@@ -181,7 +181,7 @@ Saved local interface state:
 - B82. The app skips a reported address that is a loopback address.
 - B83. The app skips a reported address that already belongs to a stored route.
 - B84. The app skips a reported address when the route would break the credential rule.
-- B85. Each other reported address becomes a reported route that uses the same token entry as the active route.
+- B85. Each other reported address becomes a reported route that uses the same token entry as the active route. The reported route keeps this token entry when another route becomes the active one. An address that the server reports later uses the token entry of the route that is active then. This is baseline behaviour.
 - B86. An empty reported address list clears the reported routes of the environment entry.
 - B87. An omitted reported address list keeps the reported routes of the environment entry.
 - B88. A reported route goes away when its address leaves the reported address list.
@@ -226,7 +226,7 @@ Saved local interface state:
 - B115. When the environment entry store holds damaged content, the app starts with no entries. It keeps a copy of the old content before it replaces the store.
 - B116. Removing one route deletes that stored route, its token entry and every reported route that uses the token entry of that route.
 - B117. Removing the last route removes the environment entry.
-- B118. Removing an environment entry closes its connection and deletes its entry record, routes, token entries, cached views, query data and drafts.
+- B118. Removing an environment entry closes its connection and deletes its entry record, routes, token entries, cached views, query data and drafts. It also deletes the unsent text of the threads of this environment. It keeps the saved sidebar state with the last visits, the state of the work panel and the possession key of the device. This is baseline behaviour.
 
 ### Slice 2: Stream markers
 
@@ -253,6 +253,8 @@ Saved local interface state:
 - B136. A pending approval mark stays before the connection status.
 - B137. Other thread rows keep their work status, time or unread label. Connected environment rows keep work status.
 - B138. The local connection does not depend on the store of environment entries. When the app cannot read the store file, the local connection still opens and the app shows a notice. This is a rule of Raktar Code, not baseline behaviour. In the baseline, no connection opens and the person sees no error.
+- B169. After the action of B131 the app opens the home route in place of the thread. When the person opened another route in the meantime, the app stays there. The action is disabled while the switch off runs. When the switch off fails, an error notice gives the reason, and the thread stays. The 20 seconds start again when the connection becomes ready and when the person opens a thread of another environment. This is baseline behaviour.
+- B170. The local connection can fail with the reason revoked session, as `18-environments-and-access.md` B128 says. Its note then tells the person to start the app again and names no invitation. This is a rule of Raktar Code, not baseline behaviour. The baseline asks for a new invitation there, and this does not help.
 
 ### Slice 1 clarification: Keep-alive and time limits
 
@@ -321,8 +323,8 @@ Remote connection states and transitions:
 
 - Not connected. The person switched the environment entry off.
 - Other states follow Connection states and transitions.
-- Not connected starts Connecting on start, on entry add or on switch on.
-- Any state goes to Not connected on switch off, removal or quit.
+- Not connected starts Connecting on switch on. At the start of the app and on entry add, an entry that is on begins in Connecting. An entry that is off begins in Not connected.
+- Any state goes to Not connected on switch off. A removal and a quit end the connection.
 - The Unsupported state waits for a later part of this area.
 
 Catalog view states:
@@ -422,7 +424,7 @@ Storage rules:
 - Display name. Text, required, visible.
 - Enabled. Boolean, required, visible.
 - Pinned. Boolean, optional, visible.
-- Order. Number, required, visible.
+- Order. Number, required, not shown. It is the order in which the person added the entries.
 - Routes. Ordered route ids, required, visible.
 - Last used route. Text, optional, not shown.
 - Token entries. Map, optional, not shown.
@@ -453,7 +455,7 @@ Storage rules:
 | connection limit | The session has too many open sockets. | Temporary | A note that the session has too many open connections. | The app retries. A place becomes free when an old socket ends. | `too-many-sockets` |
 | no credential | No route has a token entry. | Blocking | A note that the credential is not available. | The person starts a new remote session with a new invitation. | none, the app finds it |
 | expired session | The session expired. | Blocking | A note that the session expired. | The person starts a new remote session with a new invitation. | `expired-session` |
-| revoked session | The server revoked the session. | Blocking | A note that the server revoked the session. | The person starts a new remote session with a new invitation. | `revoked-access` |
+| revoked session | The server revoked the session. | Blocking | A note that the server revoked the session. | The person starts a new remote session with a new invitation. For the local connection, B170 gives the note. | `revoked-access` |
 | rejected credential | The server rejects the session token or the proof token. | Blocking | A note that the credential is invalid. | The person starts a new remote session with a new invitation. | `invalid-session`, `wrong-proof`, `proof-replayed` |
 | clock difference | The device clock and the server clock differ too much. | Blocking | A note that the device clock is off. | The person corrects the clock that is wrong, on the device or on the server, and retries. | `proof-time-window` |
 | missing scope | The session token lacks a required scope. | Blocking | A note that the credential lacks the required access. | The person uses an invitation that grants the scope. | `scope-denied` |
@@ -519,7 +521,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E37. The app cannot read the store file. It starts with no environment entries and does not write over the file. A later save keeps a copy before replacement. The local connection still opens and the app shows a notice. In the baseline, no connection opens and the person sees no error. This is a rule of Raktar Code, not baseline behaviour.
 - E38. The environment entry store holds damaged content. The app starts with no entries and keeps a copy before it replaces the store.
 - E39. Secure storage is unavailable. The app reads and writes no environment entry store.
-- E40. The person removes an environment entry or its last route. The connection closes and the app deletes the record, routes, token entries, cache and drafts.
+- E40. The person removes an environment entry or its last route. The connection closes, and the app deletes and keeps what B118 names. `08-desktop-shell-and-frame.md` B55 says what an open thread of this environment shows.
 - E41. The server refuses a renewal. Further renewals stop and the open socket stays open until the server closes it. The next attempt enters Failed with the same reason.
 - E42. The renewal period ends. Session renewal fails with expired session and the next attempt enters Failed with expired session.
 - E43. The environment of a thread is not Connected. Send is blocked even before the banner. A try to send shows a notice that the message was not sent.
@@ -588,6 +590,8 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A53. (B166) Type a text into the composer of a thread and open another thread. Come back. Check the text. Restart the app and open the thread. Check the text again. Send it. Open another thread and come back. Check that the composer is empty.
 - A54. (B167, B168) Keep a message from reaching the server, send it in a started thread and end the app before any reply. Start the app and open the thread. Check that the composer holds the text. Clear it and restart the app. Check that the composer stays empty. Send another message and let the server take it, but end the app before the reply arrives. Start the app and open the thread. Check that the composer is empty and that the thread shows the message one time. Keep the next message from reaching the server and keep its send waiting. Type another text in the meantime and end the app. Start the app and open the thread. Check that the composer holds the second text and that a notice offers the first one.
 - A55. (B29, B167, B168) Keep the first send of a draft from reaching the server and end the app before any reply. Start the app. Check that the sidebar shows the row of the draft with its text. Send it again and let the server take it, but end the app before the reply arrives. Start the app. Check that the new thread shows the message one time and that the sidebar has no row for the draft.
+- A56. (B31, B36, B85, B118, E40) Switch an environment entry off and start the app again. Check that it is still off. Check that the app opens no connection for it. Switch it on and check a connection at once. Let the active route change and let the server report a new address. Check that the older reported route keeps its token entry. Type a text in a started thread there and visit a second one. Remove the entry. Add it again. Check that the text is gone. Check that the last visits, the state of the work panel and the possession key are as before.
+- A57. (B131, B169, B170) Put the environment of an open thread away and wait 20 seconds. Select the disconnect action. Check that the home route shows and that the entry is off. Do the same again. Open the settings before the switch off ends. Check that the settings stay open. Let the switch off fail. Check an error notice. Check that the thread stays. End the local desktop session from another machine. Check that the note of the local connection asks for a new start of the app and names no invitation. Start the app again and check Connected.
 
 ## Open questions
 

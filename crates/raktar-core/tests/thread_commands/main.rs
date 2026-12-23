@@ -1,6 +1,6 @@
 use raktar_core::{
-    Command, CoreError, CreateProject, CreateThread, DecisionState, DeleteThread,
-    LOCAL_PROVIDER_ID, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST,
+    ACTIVITY_ITEM_CHANGED_EVENT, Command, CoreError, CreateProject, CreateThread, DecisionState,
+    DeleteThread, LOCAL_PROVIDER_ID, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST,
     PERMISSION_MODE_ROUTINE_ACTIONS, PERMISSION_MODE_UNRESTRICTED, PERMISSION_MODES,
     PROJECT_CREATED_EVENT, ProviderCheckResult, RecordProviderCheck, RenameThread, Reply,
     RetireThread, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES,
@@ -157,6 +157,16 @@ fn created_state(command_id: &str) -> (DecisionState, ThreadRecord) {
     };
     let next = apply(state, &decision.events[0]).expect("apply thread");
     (next, record)
+}
+
+fn put_change(kind: &str, key: &str, record_text: String) -> raktar_messages::ReadModelChange {
+    raktar_messages::ReadModelChange::Put {
+        kind: kind.to_string(),
+        key: key.to_string(),
+        record_text,
+        thread_id: None,
+        place: None,
+    }
 }
 
 fn apply_decision(

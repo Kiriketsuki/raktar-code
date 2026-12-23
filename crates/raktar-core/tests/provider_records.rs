@@ -123,6 +123,8 @@ fn a1_b7_e1_not_configured_record_and_default_entry() {
             kind: PROVIDER_RECORD_KIND.to_string(),
             key: PROVIDER_ID.to_string(),
             record_text: to_text(record).expect("encode record"),
+            thread_id: None,
+            place: None,
         }
     );
     let next = apply(state, event).expect("apply event");

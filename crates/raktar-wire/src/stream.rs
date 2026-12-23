@@ -61,6 +61,7 @@ pub struct CatalogSnapshot {
 #[serde(rename_all = "lowercase")]
 pub enum CatalogLocation {
     Active,
+    Retired,
     Archived,
 }
 

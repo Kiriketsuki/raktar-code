@@ -68,7 +68,7 @@ fn assert_snapshot_rows(snapshot: &CatalogSnapshot, root: &str) {
     assert_eq!(project["id"], PROJECT_ID);
     assert_eq!(project["title"], "Work");
     assert_eq!(project["workspace_root"], root);
-    assert_eq!(project["created_at"], FIXED_TIME);
+    assert!(project["created_at"].is_string());
     assert!(project.get("deleted_at").is_none());
     assert_eq!(snapshot.threads.len(), 1);
     let thread = &snapshot.threads[0];

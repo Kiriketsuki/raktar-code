@@ -103,6 +103,48 @@ fn a4_b17_b18_e18_pending_request_mark_is_separate_and_clears_with_last_request(
 }
 
 #[test]
+fn decision_state_drops_request_text_after_one_thousand_ended_requests() {
+    let mut state = running_state();
+    let detail = format!("request detail {}", "x".repeat(10_000));
+    for index in 0..1_000_u64 {
+        let request_id = format!("request-ended-{index}");
+        let pending = decide_approval_request_pending(
+            &state,
+            &ApprovalRequestPending {
+                command_id: format!("cmd-pending-{index}"),
+                event_id: format!("evt-pending-{index}"),
+                occurred_at: TIME_2.to_string(),
+                run_id: RUN_ID.to_string(),
+                request_id: request_id.clone(),
+                kind: "command".to_string(),
+                detail: detail.clone(),
+                paths_unknown: false,
+                reason: None,
+            },
+        )
+        .expect("pending request");
+        state = apply_run(state, &pending);
+        let ended = decide_approval_request_ended(
+            &state,
+            &ApprovalRequestEnded {
+                command_id: format!("cmd-ended-{index}"),
+                event_id: format!("evt-ended-{index}"),
+                occurred_at: TIME_3.to_string(),
+                thread_id: THREAD_ID.to_string(),
+                request_id,
+                outcome: ApprovalRequestOutcome::Cancelled,
+                reason: Some(ApprovalRequestEndReason::AgentExit),
+                previous_row: None,
+            },
+        )
+        .expect("ended request");
+        state = apply_run(state, &ended);
+    }
+    let debug = format!("{state:?}");
+    assert!(!debug.contains("request detail"));
+}
+
+#[test]
 fn a4_b18_e18_stop_clears_pending_mark_and_keeps_running_status() {
     let state = running_state();
     let pending = decide_approval_request_pending(

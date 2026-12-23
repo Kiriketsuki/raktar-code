@@ -195,7 +195,9 @@ fn collect_request_record_changes(
                 request_id,
                 encode_record(&request.record)?,
                 Some(&request.thread_id),
-                request.row.as_ref().map(|row| row.ordinal),
+                request
+                    .place
+                    .or_else(|| request.row.as_ref().map(|row| row.ordinal)),
             ));
         }
     }

@@ -73,6 +73,7 @@ pub(crate) struct ApprovalRequestState {
     pub(crate) thread_id: String,
     pub(crate) run_id: String,
     pub(crate) row: Option<ActivityItemRecord>,
+    pub(crate) place: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -382,12 +383,6 @@ pub(crate) fn end_pending_request(
         return Err(CoreError::Run(RunError::RequestEnded));
     }
     let row = existing.row.clone().or(previous_row);
-    if existing.row.is_none()
-        && row.is_some()
-        && let Some(request) = builder.state.approval_requests.get_mut(request_id)
-    {
-        request.row = row.clone();
-    }
     let payload = ApprovalRequestEnd {
         request_id: request_id.to_string(),
         outcome: reason.outcome(),
@@ -401,10 +396,17 @@ pub(crate) fn end_pending_request(
         payload.to_value(),
     )?;
     if let Some(mut item) = row {
+        let ordinal = item.ordinal;
         item.status = reason.row_status().to_string();
         item.updated_at = builder.occurred_at.clone();
         item.body = complete_row_body(&item.body, &builder.occurred_at);
         emit_request_row(builder, thread_id, &existing.run_id, item)?;
+        if let Some(request) = builder.state.approval_requests.get_mut(request_id) {
+            request.place = Some(ordinal);
+        }
+    }
+    if let Some(request) = builder.state.approval_requests.get_mut(request_id) {
+        request.row = None;
     }
     Ok(())
 }
@@ -447,6 +449,7 @@ pub(crate) fn apply_approval_request_pending(
         thread_id,
         run_id: event.run_id.clone().unwrap_or_default(),
         row: None,
+        place: None,
     };
     state.approval_requests.insert(request_id, request);
     Ok(state)
@@ -470,6 +473,7 @@ pub(crate) fn apply_approval_request_ended(
         request.record.answer_state = APPROVAL_ANSWER_STATE_UNAVAILABLE.to_string();
     }
     request.record.resolved_at = Some(event.occurred_at.clone());
+    request.row = None;
     Ok(state)
 }
 
@@ -481,7 +485,10 @@ pub fn record_request_row(state: &mut DecisionState, item: &ActivityItemRecord) 
         return;
     };
     if let Some(request) = state.approval_requests.get_mut(request_id) {
-        request.row = Some(item.clone());
+        if request.record.state == APPROVAL_REQUEST_STATE_PENDING {
+            request.row = Some(item.clone());
+        }
+        request.place = Some(item.ordinal);
     }
 }
 

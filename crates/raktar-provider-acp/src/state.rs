@@ -14,7 +14,7 @@ use futures::channel::{mpsc, oneshot};
 
 use crate::ModelList;
 use crate::approval::{
-    ApprovalDecision, ApprovalRequest, AutomaticAnswer, changed_paths_for_update, kind_for_tool,
+    ApprovalDecision, ApprovalRequest, AutomaticAnswer, ToolPathTracker, kind_for_tool,
     policy_tool_kind, prompt_for_update, response_for, response_for_automatic,
 };
 use crate::error::AcpError;
@@ -86,6 +86,7 @@ impl EarlyUpdate {
 struct ActiveTurnShared {
     tx: mpsc::UnboundedSender<TurnSignal>,
     pending: HashMap<String, PendingApproval>,
+    changed_paths: ToolPathTracker,
 }
 
 struct PendingApproval {
@@ -280,6 +281,7 @@ impl SharedState {
         inner.active_turn = Some(ActiveTurnShared {
             tx,
             pending: HashMap::new(),
+            changed_paths: ToolPathTracker::default(),
         });
         Ok(())
     }
@@ -373,16 +375,17 @@ impl SharedState {
         };
         inner.next_request = next;
         let request_id = format!("request-{next}");
+        let Some(turn) = inner.active_turn.as_mut() else {
+            drop(inner);
+            return respond_cancelled(responder);
+        };
+        let changed_paths = turn.changed_paths.for_update(&request.tool_call);
         let approval = ApprovalRequest {
             request_id: request_id.clone(),
             kind: kind_for_tool(request.tool_call.fields.kind.unwrap_or_default()),
             tool_kind: policy_tool_kind(request.tool_call.fields.kind.unwrap_or_default()),
             prompt: prompt_for_update(&request.tool_call),
-            changed_paths: changed_paths_for_update(&request.tool_call),
-        };
-        let Some(turn) = inner.active_turn.as_mut() else {
-            drop(inner);
-            return respond_cancelled(responder);
+            changed_paths,
         };
         turn.pending.insert(
             request_id.clone(),
@@ -480,9 +483,10 @@ impl SharedInner {
         if self.phase != SessionPhase::Idle || !self.matches_session(session_id) {
             return;
         }
-        let Some(turn) = self.active_turn.as_ref() else {
+        let Some(turn) = self.active_turn.as_mut() else {
             return;
         };
+        turn.changed_paths.record(&notification.update);
         if turn
             .tx
             .unbounded_send(TurnSignal::Update(Box::new(notification.clone())))

@@ -1,8 +1,12 @@
 //! Approval request data and permission option selection.
 
+use std::collections::HashMap;
+use std::path::Path;
+
 use agent_client_protocol::v1::schema::{
     PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionResponse,
-    SelectedPermissionOutcome, ToolCallUpdate, ToolKind,
+    SelectedPermissionOutcome, SessionUpdate, ToolCall, ToolCallContent, ToolCallLocation,
+    ToolCallUpdate, ToolKind,
 };
 
 /// Spec 05 Data: at most this many changed paths are readable.
@@ -85,21 +89,150 @@ pub(crate) fn policy_tool_kind(tool_kind: ToolKind) -> ApprovalToolKind {
     }
 }
 
-pub(crate) fn changed_paths_for_update(update: &ToolCallUpdate) -> ChangedPaths {
-    let Some(locations) = update.fields.locations.as_ref() else {
-        return ChangedPaths::Unknown;
-    };
-    if locations.is_empty() || locations.len() > MAX_CHANGED_PATHS {
-        return ChangedPaths::Unknown;
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ChangedPathCollector {
+    paths: Vec<String>,
+    unreadable: bool,
+}
+
+impl ChangedPathCollector {
+    fn record_tool_call(&mut self, call: &ToolCall) {
+        self.record_parts(&call.locations, &call.content, call.raw_input.as_ref());
     }
-    let mut paths = Vec::with_capacity(locations.len());
-    for location in locations {
-        let Some(text) = location.path.to_str() else {
-            return ChangedPaths::Unknown;
+
+    fn record_update(&mut self, update: &ToolCallUpdate) {
+        let fields = &update.fields;
+        self.record_parts(
+            fields.locations.as_deref().unwrap_or(&[]),
+            fields.content.as_deref().unwrap_or(&[]),
+            fields.raw_input.as_ref(),
+        );
+    }
+
+    fn record_parts(
+        &mut self,
+        locations: &[ToolCallLocation],
+        content: &[ToolCallContent],
+        raw_input: Option<&serde_json::Value>,
+    ) {
+        for location in locations {
+            self.record_path(&location.path);
+        }
+        for item in content {
+            if let ToolCallContent::Diff(diff) = item {
+                self.record_path(&diff.path);
+            }
+        }
+        if let Some(input) = raw_input {
+            self.record_input_paths(input);
+        }
+    }
+
+    fn record_path(&mut self, path: &Path) {
+        let Some(text) = path.to_str() else {
+            self.unreadable = true;
+            return;
         };
-        paths.push(text.to_owned());
+        self.push(text);
     }
-    ChangedPaths::Known(paths)
+
+    fn push(&mut self, path: &str) {
+        if self.paths.iter().any(|existing| existing == path) {
+            return;
+        }
+        if self.paths.len() >= MAX_CHANGED_PATHS {
+            self.unreadable = true;
+            return;
+        }
+        self.paths.push(path.to_owned());
+    }
+
+    fn record_input_paths(&mut self, value: &serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, child) in map {
+                    if is_path_field(key) {
+                        self.record_field_value(child);
+                    } else {
+                        self.record_input_paths(child);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    self.record_input_paths(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn record_field_value(&mut self, value: &serde_json::Value) {
+        match value {
+            serde_json::Value::String(path) => self.push(path),
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    if let serde_json::Value::String(path) = item {
+                        self.push(path);
+                    } else if !item.is_null() {
+                        self.unreadable = true;
+                    }
+                }
+            }
+            serde_json::Value::Null => {}
+            _ => self.unreadable = true,
+        }
+    }
+
+    fn into_changed_paths(self) -> ChangedPaths {
+        if self.unreadable || self.paths.is_empty() || self.paths.len() > MAX_CHANGED_PATHS {
+            ChangedPaths::Unknown
+        } else {
+            ChangedPaths::Known(self.paths)
+        }
+    }
+}
+
+fn is_path_field(key: &str) -> bool {
+    let normalized: String = key
+        .chars()
+        .filter(|character| *character != '_' && *character != '-')
+        .map(|character| character.to_ascii_lowercase())
+        .collect();
+    normalized == "path"
+        || normalized == "paths"
+        || normalized.ends_with("path")
+        || normalized == "file"
+        || normalized == "files"
+        || normalized == "filename"
+}
+
+#[derive(Default)]
+pub(crate) struct ToolPathTracker {
+    calls: HashMap<String, ChangedPathCollector>,
+}
+
+impl ToolPathTracker {
+    pub(crate) fn record(&mut self, update: &SessionUpdate) {
+        match update {
+            SessionUpdate::ToolCall(call) => {
+                let id = call.tool_call_id.to_string();
+                self.calls.entry(id).or_default().record_tool_call(call);
+            }
+            SessionUpdate::ToolCallUpdate(update) => {
+                let id = update.tool_call_id.to_string();
+                self.calls.entry(id).or_default().record_update(update);
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn for_update(&self, update: &ToolCallUpdate) -> ChangedPaths {
+        let id = update.tool_call_id.to_string();
+        let mut collector = self.calls.get(&id).cloned().unwrap_or_default();
+        collector.record_update(update);
+        collector.into_changed_paths()
+    }
 }
 
 pub(crate) fn prompt_for_update(update: &ToolCallUpdate) -> String {
@@ -164,6 +297,12 @@ mod tests {
         Diff, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallUpdateFields,
     };
     use std::path::PathBuf;
+
+    fn changed_paths_for_update(update: &ToolCallUpdate) -> ChangedPaths {
+        let mut collector = ChangedPathCollector::default();
+        collector.record_update(update);
+        collector.into_changed_paths()
+    }
 
     fn update_with_locations(paths: Vec<String>) -> ToolCallUpdate {
         let locations = paths

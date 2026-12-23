@@ -133,8 +133,8 @@ pub use thread::{
 };
 
 use raktar_messages::{
-    ActionRequest, ActivityItemRecord, AttemptRecord, Event, LocalAgentSettings, MessageError,
-    ProviderRecord, ReadModelChange, RunRecord, from_text,
+    ActionRequest, AttemptRecord, Event, LocalAgentSettings, MessageError, ProviderRecord,
+    ReadModelChange, RunRecord, from_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -464,21 +464,13 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
 }
 
 pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
-    rebuild_with_items(event_texts, &[])
+    rebuild_with_item_places_and_stream_positions(event_texts, &[], &[])
 }
 
-/// Rebuild state from event text and the highest item number of each run from item rows.
-pub fn rebuild_with_items(
+/// Rebuild state from event text, item places and stream positions of left-out events.
+pub fn rebuild_with_item_places_and_stream_positions(
     event_texts: &[String],
-    items: &[ActivityItemRecord],
-) -> Result<DecisionState, CoreError> {
-    rebuild_with_items_and_stream_positions(event_texts, items, &[])
-}
-
-/// Rebuild state from event text, item rows and stream positions of left-out events.
-pub fn rebuild_with_items_and_stream_positions(
-    event_texts: &[String],
-    items: &[ActivityItemRecord],
+    item_places: &[(String, u64)],
     excluded_stream_positions: &[(String, u64)],
 ) -> Result<DecisionState, CoreError> {
     let mut events = Vec::with_capacity(event_texts.len());
@@ -507,8 +499,8 @@ pub fn rebuild_with_items_and_stream_positions(
         }
     }
     let mut seeded = state;
-    for item in items {
-        run_state::record_item_number(&mut seeded, item)?;
+    for (thread_id, place) in item_places {
+        run_state::record_item_place(&mut seeded, thread_id, *place)?;
     }
     for (stream, stream_position) in excluded_stream_positions {
         run_state::seed_thread_stream_position(&mut seeded, stream, *stream_position)?;

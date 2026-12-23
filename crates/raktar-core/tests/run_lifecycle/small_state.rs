@@ -1,7 +1,7 @@
 use super::*;
 use raktar_core::{
     ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_TYPE_MESSAGE, FIRST_ITEM_NUMBER, FIRST_RUN_ORDINAL,
-    RUN_ORDINAL_STRIDE, rebuild_with_items,
+    RUN_ORDINAL_STRIDE, rebuild_with_item_places_and_stream_positions,
 };
 use raktar_messages::{
     ActivityItemChanged, ActivityItemRecord, FromValue, ToValue, Value, from_text,
@@ -62,7 +62,7 @@ fn b116_decision_state_holds_no_item_text_for_one_thousand_items() {
 }
 
 #[test]
-fn a2_4_rebuild_with_item_rows_equals_full_rebuild() {
+fn a2_4_rebuild_with_item_places_equals_full_rebuild() {
     let (mut state, mut texts) = recorded_base_state();
     let create = create_first_message_command("cmd-first", "evt-first", THREAD_ID);
     let decision = decide_create_thread_with_first_message(&state, &create).expect("create");
@@ -85,21 +85,22 @@ fn a2_4_rebuild_with_item_rows_equals_full_rebuild() {
     };
     let decision = decide_turn_started(&state, &started).expect("started");
     state = apply_run_recorded(state, &decision, &mut texts);
-    let mut items = Vec::new();
+    let mut item_places = Vec::new();
     let mut filtered_texts = Vec::new();
     for text in &texts {
         let event: raktar_messages::Event = from_text(text).expect("decode event");
         if event.event_type == ACTIVITY_ITEM_CHANGED_EVENT {
             let payload =
                 ActivityItemChanged::from_value(event.payload).expect("decode item event");
-            items.push(payload.item);
+            item_places.push((payload.item.thread_id, payload.item.ordinal));
         } else {
             filtered_texts.push(text.clone());
         }
     }
-    assert_eq!(items.len(), 1);
+    assert_eq!(item_places.len(), 1);
     let full = rebuild(&texts).expect("full rebuild");
-    let seeded = rebuild_with_items(&filtered_texts, &items).expect("seeded rebuild");
+    let seeded = rebuild_with_item_places_and_stream_positions(&filtered_texts, &item_places, &[])
+        .expect("seeded rebuild");
     assert_eq!(seeded, full);
     assert_eq!(seeded, state);
     assert_eq!(

@@ -522,6 +522,37 @@ pub(crate) fn seed_thread_stream_position(
     Ok(())
 }
 
+pub(crate) fn record_item_place(
+    state: &mut DecisionState,
+    thread_id: &str,
+    place: u64,
+) -> Result<(), CoreError> {
+    let run_ordinal = place
+        .checked_div(RUN_ORDINAL_STRIDE)
+        .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
+    let item_number = place
+        .checked_rem(RUN_ORDINAL_STRIDE)
+        .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
+    if item_number < FIRST_ITEM_NUMBER {
+        return Ok(());
+    }
+    let Some(run) = state
+        .runs
+        .values()
+        .find(|run| run.thread_id == thread_id && run.ordinal == run_ordinal)
+    else {
+        return Ok(());
+    };
+    let highest = state
+        .item_numbers
+        .entry(run.run_id.clone())
+        .or_insert(item_number);
+    if item_number > *highest {
+        *highest = item_number;
+    }
+    Ok(())
+}
+
 fn apply_activity_item_changed(
     mut state: DecisionState,
     event: &raktar_messages::Event,

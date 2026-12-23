@@ -1,8 +1,9 @@
 use raktar_core::binding_rules::{ResetBindingRule, SaveBindingRule};
 use raktar_core::{
-    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, Command as CoreCommand, CreateThread,
-    DecisionState, DeleteThread, RenameThread, ResetServerSettings, RetireThread,
-    SaveServerSettings, decide, read_activity_item_record, rebuild_with_items_and_stream_positions,
+    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, Command as CoreCommand, CoreError,
+    CreateThread, DecisionState, DeleteThread, RUN_ORDINAL_STRIDE, RenameThread,
+    ResetServerSettings, RetireThread, RunError, SaveServerSettings, decide,
+    rebuild_with_item_places_and_stream_positions,
 };
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
@@ -35,15 +36,15 @@ pub(super) fn rebuild_decision_state(store: &Store) -> Result<DecisionState, Com
         .into_iter()
         .map(|entry| (entry.stream, entry.stream_position))
         .collect();
-    let item_rows = store
-        .read_model_rows(ACTIVITY_ITEM_RECORD_KIND)
-        .map_err(CommandSystemError::Store)?;
-    let mut items = Vec::with_capacity(item_rows.len());
-    for row in &item_rows {
-        items
-            .push(read_activity_item_record(&row.record_text).map_err(CommandSystemError::Replay)?);
-    }
-    rebuild_with_items_and_stream_positions(&event_texts, &items, &excluded_positions)
+    let stride = i64::try_from(RUN_ORDINAL_STRIDE)
+        .map_err(|_| CommandSystemError::Replay(CoreError::Run(RunError::OrdinalOverflow)))?;
+    let item_places: Vec<(String, u64)> = store
+        .read_max_places_by_thread(ACTIVITY_ITEM_RECORD_KIND, stride)
+        .map_err(CommandSystemError::Store)?
+        .into_iter()
+        .map(|entry| (entry.thread_id, entry.place))
+        .collect();
+    rebuild_with_item_places_and_stream_positions(&event_texts, &item_places, &excluded_positions)
         .map_err(CommandSystemError::Replay)
 }
 

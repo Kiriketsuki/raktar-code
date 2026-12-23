@@ -92,6 +92,12 @@ pub struct StreamPosition {
     pub stream: String,
     pub stream_position: u64,
 }
+/// One thread and the highest read model place in one run group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadPlace {
+    pub thread_id: String,
+    pub place: u64,
+}
 /// Plain read model change applied in a commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadModelChange {

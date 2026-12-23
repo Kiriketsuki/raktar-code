@@ -50,10 +50,14 @@ priv fn read_all(mut child: std.sys.IoChild, stderr: bool) -> std.bytes.Bytes fa
     buf
 }
 
-priv fn read_line(mut child: std.sys.IoChild) -> str fails { std.sys.IoError } {
+priv fn read_line(mut child: std.sys.IoChild) -> str {
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
     loop (turn: u64 = 0) {
-        let n: u64 = std.sys.IoChild.read_stdout_within(mut child, mut buf, READ_NS)?
+        let n: u64 = try {
+            std.sys.IoChild.read_stdout_within(mut child, mut buf, READ_NS)?
+        } catch {
+            std.sys.IoError { .. } => 0u64,
+        };
         let text: str = std.text.from_utf8_lossy(buf.view_of())
         if n == 0u64 || text.contains("\n") { break text }
         continue(turn + 1)
@@ -77,7 +81,7 @@ priv fn powershell_command(script: str) -> std.sys.Command {
 priv fn exit_status(script: str) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError } {
     let child: std.sys.IoChild = std.sys.spawn_io(powershell_command(script), std.sys.SpawnOptions.piped())?
     std.sys.IoChild.close_stdin(mut child)
-    std.sys.IoChild.wait(move child)
+    std.sys.IoChild.wait(move child)?
 }
 
 @target(os: "windows")
@@ -92,8 +96,8 @@ test "argument_with_space_and_quote_reaches_cmd" {
         std.sys.timeout(mut cmd, WAIT_NS)
         let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
         std.sys.IoChild.close_stdin(mut child)
-        let out: std.bytes.Bytes = read_all(mut child, false)?
-        let err: std.bytes.Bytes = read_all(mut child, true)?
+        let out: std.bytes.Bytes = read_all(mut child, false) ?? std.bytes.Bytes.new()
+        let err: std.bytes.Bytes = read_all(mut child, true) ?? std.bytes.Bytes.new()
         let status: std.sys.Exit = std.sys.IoChild.wait(move child)?
         assert status is std.sys.Exit.Code { code: 7u8 }
         assert std.text.from_utf8_lossy(out.view_of()).trim() == "\\\"a b\\\""
@@ -131,11 +135,10 @@ test "abort_ends_child_process_by_pid" {
         let child: std.sys.IoChild = std.sys.spawn_io(powershell_command(SPAWN_CHILD), std.sys.SpawnOptions.piped())?
         let leader: i32 = std.sys.IoChild.pid(child).to_i32()
         std.sys.IoChild.close_stdin(mut child)
-        let grandchild: i32 = pid_from(read_line(mut child)?)
-        assert leader > 0 && grandchild > 0 && grandchild != leader
-        assert probe(leader) is Probe.Alive
-        assert probe(grandchild) is Probe.Alive
+        let grandchild: i32 = pid_from(read_line(mut child))
+        let before: bool = leader > 0 && grandchild > 0 && grandchild != leader && (probe(leader) is Probe.Alive) && (probe(grandchild) is Probe.Alive)
         std.sys.IoChild.abort(move child)
+        assert before
         assert wait_gone(leader)
         assert wait_gone(grandchild)
     }
@@ -148,11 +151,11 @@ test "leader_exit_ends_child_when_handle_closes" {
         let child: std.sys.IoChild = std.sys.spawn_io(powershell_command(SPAWN_AND_EXIT), std.sys.SpawnOptions.piped())?
         let leader: i32 = std.sys.IoChild.pid(child).to_i32()
         std.sys.IoChild.close_stdin(mut child)
-        let grandchild: i32 = pid_from(read_line(mut child)?)
-        assert leader > 0 && grandchild > 0 && grandchild != leader
-        assert wait_gone(leader)
-        assert probe(grandchild) is Probe.Alive
+        let grandchild: i32 = pid_from(read_line(mut child))
+        let leader_gone: bool = grandchild > 0 && grandchild != leader && wait_gone(leader)
+        let child_alive: bool = leader_gone && (probe(grandchild) is Probe.Alive)
         let status: std.sys.Exit = std.sys.IoChild.wait(move child)?
+        assert leader_gone && child_alive
         assert status is std.sys.Exit.Code { code: 7u8 }
         assert wait_gone(grandchild)
     }

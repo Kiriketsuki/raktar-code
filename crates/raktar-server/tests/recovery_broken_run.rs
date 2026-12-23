@@ -13,7 +13,7 @@ use raktar_core::{
     decide_turn_started, record_provider_check, thread_stream,
 };
 use raktar_messages::{
-    ActivityItemRecord, Event, ReadModelChange as MessageChange, ToValue, VALUE_VERSION, Value,
+    ActivityItemRecord, Event, ReadModelChange as MessageChange, VALUE_VERSION, Value,
     record_field, to_text, write,
 };
 use raktar_server::command_task::CommandSystem;

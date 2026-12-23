@@ -131,6 +131,8 @@ pub struct AllowedWorkspaceFolders {
 
 impl AllowedWorkspaceFolders {
     /// Build from the allowed folder list and the project workspace roots.
+    /// A drive or file system root in `folders` stays allowed for the start folder.
+    /// Spec 07 B29 allows that. A project root of that kind does not count.
     pub fn new(folders: &[PathBuf], project_roots: &[PathBuf]) -> Self {
         let project_roots = allowed_project_roots(project_roots);
         let mut allowed = allowed_workspace_folders(folders);

@@ -109,6 +109,7 @@ fn render_user_row(
         context,
         &row_focus,
         Some(texts::TIMELINE_USER_HEADING),
+        true,
     )
     .flex()
     .justify_end()
@@ -234,7 +235,7 @@ fn render_assistant_row(
         copy_focus.as_ref(),
     );
     let heading = first.then_some(texts::APP_DISPLAY_NAME);
-    row_container(id, &key, context, &row_focus, heading)
+    row_container(id, &key, context, &row_focus, heading, first)
         .flex()
         .flex_col()
         .child(body)
@@ -357,6 +358,7 @@ fn row_container(
     context: &RenderContext,
     row_focus: &FocusHandle,
     heading: Option<&'static str>,
+    focusable: bool,
 ) -> gpui::Stateful<Div> {
     let hovered_id = id.to_string();
     let weak = context.weak.clone();
@@ -364,9 +366,11 @@ fn row_container(
     let row_id = key.to_string();
     let mut container = div()
         .id(format!("timeline-row-{row_id}"))
-        .debug_selector(move || format!("timeline-row-{selector}"))
-        .track_focus(row_focus)
-        .tab_stop(true)
+        .debug_selector(move || format!("timeline-row-{selector}"));
+    if focusable {
+        container = container.track_focus(row_focus).tab_stop(true);
+    }
+    let mut container = container
         .on_hover(move |hovered: &bool, _window: &mut Window, cx: &mut App| {
             let _ = weak.update(cx, |view, cx| {
                 view.set_hovered(&hovered_id, *hovered, cx);

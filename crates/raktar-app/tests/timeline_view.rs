@@ -229,6 +229,71 @@ fn b47_a13_long_user_message_folds_and_opens(cx: &mut TestAppContext) {
     assert!(open.size.height.as_f32() > 176.0 + 1.0);
 }
 
+fn block_answer(blocks: usize) -> String {
+    (1..=blocks)
+        .map(|index| format!("answer block {index}"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn tab_stop_count(visual: &mut VisualTestContext) -> usize {
+    visual.simulate_accessibility_activation();
+    draw(visual);
+    let tree = visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap_or_default();
+    let value: Value = serde_json::from_str(&tree).unwrap_or(Value::Null);
+    value
+        .get("frame")
+        .and_then(|frame| frame.get("tab_stop_count"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize
+}
+
+#[gpui::test]
+fn z8_long_answer_has_one_message_focus_place(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_window(cx);
+    let runs = vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})];
+    let long = thread_data(
+        1,
+        runs.clone(),
+        vec![message(
+            "a1",
+            "assistant",
+            1,
+            "completed",
+            &block_answer(8),
+            "t",
+            "t2",
+        )],
+    );
+    open_thread(&mut visual, window, long);
+    for _ in 0..4 {
+        draw(&mut visual);
+    }
+    let many = tab_stop_count(&mut visual);
+    let short = thread_data(
+        2,
+        runs,
+        vec![message(
+            "a1",
+            "assistant",
+            1,
+            "completed",
+            "one block",
+            "t",
+            "t2",
+        )],
+    );
+    open_thread(&mut visual, window, short);
+    for _ in 0..4 {
+        draw(&mut visual);
+    }
+    let one = tab_stop_count(&mut visual);
+    assert!(many > 0);
+    assert_eq!(many, one);
+}
+
 #[gpui::test]
 fn z3_column_width_uses_the_area_beside_the_sidebar(cx: &mut TestAppContext) {
     let (window, mut visual) = open_window(cx);

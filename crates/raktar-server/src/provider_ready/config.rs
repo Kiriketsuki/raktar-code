@@ -15,6 +15,8 @@ pub const PERIODIC_FAILURE_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 pub const SESSION_DELETE_LIMIT: Duration = Duration::from_secs(5);
 /// Spec 06 B40: agent version bound in UTF-16 code units.
 pub const AGENT_VERSION_MAX_CHARS: usize = 128;
+/// Owner note of PR 237: limit of a blocking connection close.
+pub const CONNECTION_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct ReadyCheckConfig {

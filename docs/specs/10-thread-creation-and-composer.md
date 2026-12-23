@@ -137,7 +137,7 @@ It adds these local terms.
 - B72. The text field of the composer shows at least two lines. It grows with its text up to a height of 208 logical pixels, and longer text scrolls inside it. In a draft the composer grows down. When it has no more room below, it moves up, so that its lower edge stays in the area. In a thread the composer grows up. This is baseline behaviour.
 - B73. At the first send the composer moves to the bottom of the area, before the app changes the route under B30. The draft heading goes away at the same time. The composer moves at once, with no motion. This is baseline behaviour. The baseline has a setting that shows the move as a motion, and it is off by default. That setting waits for `15-settings-and-preferences.md`.
 - B74. When the first send fails under B32, the composer goes back to its place in the draft. The draft heading shows again. This is baseline behaviour.
-- B75. A thread shows its composer at the bottom of the area. This also holds for a thread with no rows. This is baseline behaviour.
+- B75. A thread shows its composer at the bottom of the area. This also holds for a thread with no rows. This is baseline behaviour. `11-conversation-timeline.md` B46 gives the width of the composer, also for a draft.
 
 ### Slice 1 clarification: Focus and connection banner
 

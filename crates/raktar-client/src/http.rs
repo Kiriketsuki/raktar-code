@@ -4,8 +4,8 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use raktar_wire::{
-    CONNECTION_PASS, ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, ErrorPayload,
-    PassReply, SESSION_START, SessionStartReply, SessionStartRequest, SessionToken, StartupToken,
+    CONNECTION_PASS, ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, ErrorPayload, PassReply,
+    SESSION_START, SessionStartReply, SessionStartRequest, SessionToken, StartupToken,
     decode_http_reply, encode_http,
 };
 use reqwest::Url;

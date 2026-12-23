@@ -50,7 +50,10 @@ fn activity_item(item_id: &str, ordinal: u64, text_bytes: usize) -> ActivityItem
             ("role".to_string(), Value::Text("assistant".to_string())),
             ("maker".to_string(), Value::Text("agent".to_string())),
             ("text".to_string(), Value::Text("x".repeat(text_bytes))),
-            ("created_at".to_string(), Value::Text(FIXED_TIME.to_string())),
+            (
+                "created_at".to_string(),
+                Value::Text(FIXED_TIME.to_string()),
+            ),
         ]),
         updated_at: FIXED_TIME.to_string(),
     }
@@ -106,12 +109,7 @@ fn subscribe(client: &mut WebSocketClient, id: &str, name: &str, payload: JsonVa
     client.send_envelope(EnvelopeKind::Subscribe, Some(id), name, payload);
 }
 
-fn history_get(
-    port: u16,
-    session: &str,
-    thread_id: &str,
-    cursor: Option<&str>,
-) -> Response {
+fn history_get(port: u16, session: &str, thread_id: &str, cursor: Option<&str>) -> Response {
     let path = match cursor {
         Some(cursor) => format!("/v1/threads/{thread_id}/history?cursor={cursor}"),
         None => format!("/v1/threads/{thread_id}/history"),
@@ -140,7 +138,10 @@ fn assert_scope_denied_history(response: &Response) {
     assert_eq!(envelope["kind"], "error");
     assert_eq!(envelope["name"], HISTORY_PAGE);
     assert_eq!(envelope["payload"]["tag"], "scope-denied");
-    assert_eq!(envelope["payload"]["details"]["required_scope"], "state-read");
+    assert_eq!(
+        envelope["payload"]["details"]["required_scope"],
+        "state-read"
+    );
     assert!(envelope["payload"].get("items").is_none());
 }
 
@@ -171,7 +172,12 @@ async fn a43_b194_b195_b196_files_read_session_gets_scope_denied_on_streams_and_
     subscribe(&mut client, "sub-catalog", "catalog", json!({}));
     assert_scope_frame(&expect_frame(&mut client), "sub-catalog", "catalog");
     expect_quiet(&mut client);
-    subscribe(&mut client, "sub-thread", "thread", json!({"thread_id": THREAD_ID}));
+    subscribe(
+        &mut client,
+        "sub-thread",
+        "thread",
+        json!({"thread_id": THREAD_ID}),
+    );
     assert_scope_frame(&expect_frame(&mut client), "sub-thread", "thread");
     subscribe(
         &mut client,
@@ -200,7 +206,12 @@ async fn a43_b194_b195_b196_state_read_session_reads_snapshots_and_history_page(
     let catalog = expect_frame(&mut client);
     assert_eq!(catalog.kind, EnvelopeKind::Snapshot);
     assert_eq!(catalog.id.as_deref(), Some("sub-catalog"));
-    subscribe(&mut client, "sub-thread", "thread", json!({"thread_id": THREAD_ID}));
+    subscribe(
+        &mut client,
+        "sub-thread",
+        "thread",
+        json!({"thread_id": THREAD_ID}),
+    );
     let snapshot = expect_frame(&mut client);
     assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
     assert_eq!(snapshot.id.as_deref(), Some("sub-thread"));
@@ -265,7 +276,12 @@ async fn e14_history_page_rejects_a_bad_cursor() {
     rig.state
         .install_test_session("reader", &["state-read"], SESSION_EXPIRY)
         .await;
-    for cursor in [None, Some("not-a-number"), Some(""), Some("18446744073709551616")] {
+    for cursor in [
+        None,
+        Some("not-a-number"),
+        Some(""),
+        Some("18446744073709551616"),
+    ] {
         let response = history_get(rig.port, "reader", THREAD_ID, cursor);
         assert_history_error(&response, 400, "invalid-request", "invalid-cursor");
     }
@@ -286,7 +302,12 @@ async fn a44_b197_b203_b198_older_page_uses_ordered_rows_gapped_ordinals_and_a_s
         .install_test_session("reader-one", &["state-read"], SESSION_EXPIRY)
         .await;
     let mut client = open_with_session(&rig, "reader-one");
-    subscribe(&mut client, "sub-thread", "thread", json!({"thread_id": THREAD_ID}));
+    subscribe(
+        &mut client,
+        "sub-thread",
+        "thread",
+        json!({"thread_id": THREAD_ID}),
+    );
     let snapshot = expect_frame(&mut client);
     let token = snapshot.payload["older_page_token"]
         .as_str()
@@ -304,7 +325,10 @@ async fn a44_b197_b203_b198_older_page_uses_ordered_rows_gapped_ordinals_and_a_s
     assert_eq!(first_json["payload"]["next_cursor"], JsonValue::Null);
     assert_eq!(first_json["payload"]["has_older_items"], false);
     assert_eq!(page_items.first().expect("first")["ordinal"], 7);
-    assert_eq!(page_items.last().expect("last")["ordinal"], 124 * RUN_GAP + 7);
+    assert_eq!(
+        page_items.last().expect("last")["ordinal"],
+        124 * RUN_GAP + 7
+    );
     drop(client);
     rig.state
         .install_test_session("reader-two", &["state-read"], SESSION_EXPIRY)

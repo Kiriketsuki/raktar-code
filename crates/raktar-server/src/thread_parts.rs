@@ -338,7 +338,7 @@ fn fill_older_page(
     items: Vec<ActivityItemRecord>,
     run_starts: &[Option<bool>],
 ) -> Result<HistoryPage, ThreadPartsError> {
-    let has_person_start = run_starts.iter().any(|start| *start == Some(true));
+    let has_person_start = run_starts.contains(&Some(true));
     let item_limit = history_item_limit(has_person_start);
     let mut kept = Vec::new();
     let mut bytes = 0_usize;
@@ -367,7 +367,8 @@ fn fill_older_page(
     }
     let has_older_items = kept.len() < items.len();
     let next_cursor = if has_older_items {
-        kept.last().map(|item| PageToken::from_ordinal(item.ordinal))
+        kept.last()
+            .map(|item| PageToken::from_ordinal(item.ordinal))
     } else {
         None
     };

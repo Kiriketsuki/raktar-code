@@ -253,10 +253,7 @@ fn b205_b206_first_page_does_not_count_a_message_without_maker_as_person() {
             ),
         ]);
         items.push(entry);
-        runs.push(run_record(
-            usize::try_from(index).expect("index fits"),
-            &id,
-        ));
+        runs.push(run_record(usize::try_from(index).expect("index fits"), &id));
     }
     let projection = first_page(items, runs).expect("first page");
     assert_eq!(projection.items.len(), 12);

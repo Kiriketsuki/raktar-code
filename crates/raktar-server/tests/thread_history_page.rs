@@ -175,7 +175,13 @@ fn a44_b197_b198_b199_older_pages_hold_40_person_runs_each() {
         } else {
             assert_eq!(starts, 40);
             assert_eq!(page.items.len(), 160);
-            assert!(page.items.first().expect("first").item_id.starts_with("start-"));
+            assert!(
+                page.items
+                    .first()
+                    .expect("first")
+                    .item_id
+                    .starts_with("start-")
+            );
         }
         for item in &page.items {
             assert!(seen.insert(item.item_id.clone()), "item appears once");

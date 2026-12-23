@@ -45,10 +45,7 @@ pub fn encode_frame(envelope: &Envelope, frame: FrameKind) -> Result<Vec<u8>, Wi
     encode_envelope(envelope, Some(frame))
 }
 
-fn encode_envelope(
-    envelope: &Envelope,
-    frame: Option<FrameKind>,
-) -> Result<Vec<u8>, WireFailure> {
+fn encode_envelope(envelope: &Envelope, frame: Option<FrameKind>) -> Result<Vec<u8>, WireFailure> {
     envelope.validate()?;
     let bytes = serde_json::to_vec(envelope).map_err(|_| WireFailure::InvalidEnvelope)?;
     if let Some(frame) = frame {

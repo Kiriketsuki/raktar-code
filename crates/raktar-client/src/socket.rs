@@ -4,8 +4,7 @@ use futures::{SinkExt, StreamExt};
 use raktar_wire::{
     ConnectionPass, Envelope, EnvelopeKind, EnvironmentSnapshot, ErrorPayload, ErrorTag, Marker,
     SnapshotJoin, SnapshotJoiner, SubscribeRequest, decode_http_reply, decode_socket,
-    encode_socket,
-    snapshot_part_from_payload,
+    encode_socket, snapshot_part_from_payload,
 };
 use reqwest::Url;
 use tokio::net::TcpStream;

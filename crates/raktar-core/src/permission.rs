@@ -82,7 +82,8 @@ pub fn approval_outcome(
         return ApprovalOutcome::ApproveWithoutPerson;
     }
     match mode {
-        PermissionMode::AskFirst => ApprovalOutcome::Request,
+        // Owner rule, 23 December: Routine actions runs as Ask first for the local agent.
+        PermissionMode::AskFirst | PermissionMode::RoutineActions => ApprovalOutcome::Request,
         PermissionMode::AcceptEdits => {
             if kind == RequestKind::FileChange
                 && workspace_change_allowed(changed_paths, workspace_folder)
@@ -92,9 +93,7 @@ pub fn approval_outcome(
                 ApprovalOutcome::Request
             }
         }
-        PermissionMode::RoutineActions | PermissionMode::Unrestricted => {
-            ApprovalOutcome::ApproveWithoutPerson
-        }
+        PermissionMode::Unrestricted => ApprovalOutcome::ApproveWithoutPerson,
     }
 }
 

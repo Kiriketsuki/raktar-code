@@ -1,6 +1,6 @@
 //! Pure policy and error-text rules of the provider worker.
 //!
-//! Rules: spec 05 B31 to B36, B129 to B132, B156, B110 and B111.
+//! Rules: spec 05 B31 to B36, B129 to B132, B156, B188 to B194, B110 and B111.
 
 use raktar_core::{
     ApprovalOutcome, ChangedPaths, RequestKind, ToolKind, approval_outcome, request_kind,
@@ -61,12 +61,65 @@ pub(super) fn outcome_for(
     mode: PermissionMode,
     tool_kind: ApprovalToolKind,
     changed_paths: &DriverChangedPaths,
+    against_paths: &DriverChangedPaths,
     folder: &str,
     policy_denied: bool,
 ) -> ApprovalOutcome {
     let core_kind = map_tool_kind(tool_kind);
-    let core_paths = map_changed_paths(changed_paths);
-    approval_outcome(mode, core_kind, &core_paths, folder, policy_denied)
+    if !needs_path_resolution(mode, core_kind, policy_denied) {
+        return approval_outcome(
+            mode,
+            core_kind,
+            &ChangedPaths::Unknown,
+            folder,
+            policy_denied,
+        );
+    }
+    let (resolved_folder, core_paths) =
+        super::paths::resolved_inputs(changed_paths, against_paths, folder);
+    approval_outcome(
+        mode,
+        core_kind,
+        &core_paths,
+        &resolved_folder,
+        policy_denied,
+    )
+}
+
+pub(super) async fn outcome_for_offloaded(
+    mode: PermissionMode,
+    tool_kind: ApprovalToolKind,
+    changed_paths: &DriverChangedPaths,
+    against_paths: &DriverChangedPaths,
+    folder: &str,
+    policy_denied: bool,
+) -> ApprovalOutcome {
+    let core_kind = map_tool_kind(tool_kind);
+    if !needs_path_resolution(mode, core_kind, policy_denied) {
+        return approval_outcome(
+            mode,
+            core_kind,
+            &ChangedPaths::Unknown,
+            folder,
+            policy_denied,
+        );
+    }
+    let changed = changed_paths.clone();
+    let against = against_paths.clone();
+    let folder = folder.to_owned();
+    tokio::task::spawn_blocking(move || {
+        outcome_for(mode, tool_kind, &changed, &against, &folder, policy_denied)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        approval_outcome(mode, core_kind, &ChangedPaths::Unknown, "", policy_denied)
+    })
+}
+
+fn needs_path_resolution(mode: PermissionMode, core_kind: ToolKind, policy_denied: bool) -> bool {
+    !policy_denied
+        && mode == PermissionMode::AcceptEdits
+        && request_kind(core_kind) == RequestKind::FileChange
 }
 
 pub(super) fn automatic_answer(outcome: ApprovalOutcome) -> Option<AutomaticAnswer> {

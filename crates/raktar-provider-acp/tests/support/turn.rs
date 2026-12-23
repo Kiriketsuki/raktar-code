@@ -1,12 +1,12 @@
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, PermissionOption, PermissionOptionKind, PromptRequest,
+    ContentBlock, ContentChunk, Diff, PermissionOption, PermissionOptionKind, PromptRequest,
     PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionConfigKind,
     SessionConfigOptionCategory, SessionId, SessionModeId, SessionNotification, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
-    SetSessionModeResponse, StopReason, TextContent, ToolCallId, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind,
+    SetSessionModeResponse, StopReason, TextContent, ToolCallContent, ToolCallId, ToolCallLocation,
+    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, Result};
@@ -23,6 +23,8 @@ const PERMISSION_TOOL_CALL_ID: &str = "scripted-tool";
 pub struct PermissionScript {
     pub title: String,
     pub kind: ToolKind,
+    pub locations: Vec<String>,
+    pub diff_paths: Vec<String>,
     pub raw_input: Option<serde_json::Value>,
     pub options: Vec<PermissionOption>,
 }
@@ -142,10 +144,26 @@ fn run_permission(cx: &ConnectionTo<Client>, log: &SharedLog, run: PermissionRun
     let fields = ToolCallUpdateFields::new()
         .title(permission.title.clone())
         .kind(permission.kind);
-    let fields = match &permission.raw_input {
+    let mut fields = match &permission.raw_input {
         Some(value) => fields.raw_input(value.clone()),
         None => fields,
     };
+    if !permission.locations.is_empty() {
+        let locations: Vec<ToolCallLocation> = permission
+            .locations
+            .iter()
+            .map(|path| ToolCallLocation::new(path.as_str()))
+            .collect();
+        fields = fields.locations(locations);
+    }
+    if !permission.diff_paths.is_empty() {
+        let content: Vec<ToolCallContent> = permission
+            .diff_paths
+            .iter()
+            .map(|path| ToolCallContent::Diff(Diff::new(path.as_str(), "scripted diff")))
+            .collect();
+        fields = fields.content(content);
+    }
     let tool_call = ToolCallUpdate::new(ToolCallId::new(PERMISSION_TOOL_CALL_ID), fields);
     let request = RequestPermissionRequest::new(session_id.clone(), tool_call, permission.options);
     log.lock()

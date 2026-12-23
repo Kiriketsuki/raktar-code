@@ -16,8 +16,8 @@ pub(crate) struct PendingApprovalRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RunBuilder {
-    before: DecisionState,
+pub(crate) struct RunBuilder<'a> {
+    before: &'a DecisionState,
     pub(crate) state: DecisionState,
     pub(crate) events: Vec<raktar_messages::Event>,
     pub(crate) queued_actions: Vec<raktar_messages::ActionRequest>,
@@ -28,15 +28,15 @@ pub(crate) struct RunBuilder {
     next_event_index: usize,
 }
 
-impl RunBuilder {
+impl<'a> RunBuilder<'a> {
     pub(crate) fn new(
-        state: &DecisionState,
+        state: &'a DecisionState,
         command_id: &str,
         event_id: &str,
         occurred_at: &str,
     ) -> Self {
         Self {
-            before: state.clone(),
+            before: state,
             state: state.clone(),
             events: Vec::new(),
             queued_actions: Vec::new(),
@@ -73,30 +73,47 @@ impl RunBuilder {
             turn_step_id: None,
             payload,
         };
-        let next = apply(self.state.clone(), &event)?;
+        let previous = std::mem::take(&mut self.state);
+        let next = apply(previous, &event)?;
         self.state = next;
         self.events.push(event);
         Ok(())
     }
 
     pub(crate) fn finish(self, reply: RunReply) -> Result<RunDecision, CoreError> {
-        let read_model_changes = read_model_changes(&self.before, &self.state, &self.events)?;
+        let RunBuilder {
+            before,
+            state,
+            events,
+            queued_actions,
+            cancelled_action_ids,
+            ..
+        } = self;
+        let read_model_changes = read_model_changes(before, &state, &events)?;
         Ok(RunDecision {
-            events: self.events,
+            events,
             read_model_changes,
-            queued_actions: self.queued_actions,
-            cancelled_action_ids: self.cancelled_action_ids,
+            queued_actions,
+            cancelled_action_ids,
             reply,
         })
     }
 
     pub(crate) fn finish_as_decision(self, reply: Reply) -> Result<Decision, CoreError> {
-        let read_model_changes = read_model_changes(&self.before, &self.state, &self.events)?;
+        let RunBuilder {
+            before,
+            state,
+            events,
+            queued_actions,
+            cancelled_action_ids,
+            ..
+        } = self;
+        let read_model_changes = read_model_changes(before, &state, &events)?;
         Ok(Decision {
-            events: self.events,
+            events,
             read_model_changes,
-            queued_actions: self.queued_actions,
-            cancelled_action_ids: self.cancelled_action_ids,
+            queued_actions,
+            cancelled_action_ids,
             reply,
             dropped_rule_count: 0,
         })
@@ -146,22 +163,29 @@ impl DecisionState {
         attempts
     }
 
-    pub fn activity_item(&self, item_id: &str) -> Option<&ActivityItemRecord> {
-        self.activity_items.get(item_id)
+    pub fn highest_item_number(&self, run_id: &str) -> Option<u64> {
+        self.item_numbers.get(run_id).copied()
     }
 
-    pub fn activity_items(&self) -> impl Iterator<Item = &ActivityItemRecord> {
-        self.activity_items.values()
+    pub fn next_item_number(&self, run_id: &str) -> Result<u64, CoreError> {
+        let Some(highest) = self.item_numbers.get(run_id).copied() else {
+            return Ok(FIRST_ITEM_NUMBER);
+        };
+        let next = highest
+            .checked_add(FIRST_ITEM_NUMBER)
+            .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
+        if next >= RUN_ORDINAL_STRIDE {
+            return Err(CoreError::Run(RunError::OrdinalOverflow));
+        }
+        Ok(next)
     }
 
-    pub fn thread_items(&self, thread_id: &str) -> Vec<&ActivityItemRecord> {
-        let mut items: Vec<&ActivityItemRecord> = self
-            .activity_items
-            .values()
-            .filter(|item| item.thread_id == thread_id)
-            .collect();
-        items.sort_by_key(|item| item.ordinal);
-        items
+    pub fn next_item_ordinal(&self, run_id: &str) -> Result<u64, CoreError> {
+        let run = self
+            .run(run_id)
+            .ok_or(CoreError::Run(RunError::RunNotFound))?;
+        let item_number = self.next_item_number(run_id)?;
+        item_ordinal(run.ordinal, item_number)
     }
 
     pub fn pending_request_mark(&self, thread_id: &str) -> Option<&PendingRequestSummary> {
@@ -354,7 +378,7 @@ pub(crate) fn queued_runs(state: &DecisionState, thread_id: &str) -> Vec<RunReco
 }
 
 pub(crate) fn advance_queue(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
 ) -> Result<Option<String>, CoreError> {
     if latest_in_flight(&builder.state, thread_id).is_some() {
@@ -376,11 +400,6 @@ pub(crate) fn advance_queue(
         .attempt(&attempt_id)
         .cloned()
         .ok_or(CoreError::Run(RunError::AttemptNotFound))?;
-    let thread = builder
-        .state
-        .thread(thread_id)
-        .cloned()
-        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
     emit_queued_run_start(builder, thread_id, &mut run)?;
     builder.emit(
         RUN_UPDATED_EVENT,
@@ -388,20 +407,13 @@ pub(crate) fn advance_queue(
         Some(&run.run_id),
         run.to_value(),
     )?;
-    let action = start_turn_action(
-        &builder.state,
-        &builder.command_id,
-        &builder.occurred_at,
-        &thread,
-        &run,
-        &attempt,
-    )?;
+    let action = start_turn_action(&builder.command_id, &builder.occurred_at, &run, &attempt);
     builder.queued_actions.push(action);
     Ok(Some(run.run_id))
 }
 
 fn emit_queued_run_start(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
     run: &mut RunRecord,
 ) -> Result<(), CoreError> {
@@ -448,7 +460,7 @@ fn left_queue_by_start(run: &RunRecord) -> bool {
 }
 
 fn emit_queued_message_item(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
     run_id: &str,
     run_ordinal: u64,
@@ -494,6 +506,43 @@ fn record_stream_position(
     Ok(state)
 }
 
+pub(crate) fn seed_thread_stream_position(
+    state: &mut DecisionState,
+    stream: &str,
+    stream_position: u64,
+) -> Result<(), CoreError> {
+    let thread_id = thread_id_from_stream(stream)?.to_string();
+    let current = state
+        .thread_stream_positions
+        .entry(thread_id)
+        .or_insert(stream_position);
+    if *current < stream_position {
+        *current = stream_position;
+    }
+    Ok(())
+}
+
+pub(crate) fn record_item_place(
+    state: &mut DecisionState,
+    run_id: &str,
+    place: u64,
+) -> Result<(), CoreError> {
+    let item_number = place
+        .checked_rem(RUN_ORDINAL_STRIDE)
+        .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
+    if item_number < FIRST_ITEM_NUMBER {
+        return Ok(());
+    }
+    let highest = state
+        .item_numbers
+        .entry(run_id.to_string())
+        .or_insert(item_number);
+    if item_number > *highest {
+        *highest = item_number;
+    }
+    Ok(())
+}
+
 fn apply_activity_item_changed(
     mut state: DecisionState,
     event: &raktar_messages::Event,
@@ -502,10 +551,32 @@ fn apply_activity_item_changed(
     if event.stream != thread_stream(&payload.item.thread_id) {
         return Err(malformed_event());
     }
-    state
-        .activity_items
-        .insert(payload.item.item_id.clone(), payload.item);
+    record_item_number(&mut state, &payload.item)?;
     Ok(state)
+}
+
+pub(crate) fn record_item_number(
+    state: &mut DecisionState,
+    item: &ActivityItemRecord,
+) -> Result<(), CoreError> {
+    let Some(run_id) = &item.run_id else {
+        return Ok(());
+    };
+    let item_number = item
+        .ordinal
+        .checked_rem(RUN_ORDINAL_STRIDE)
+        .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
+    if item_number < FIRST_ITEM_NUMBER {
+        return Ok(());
+    }
+    let highest = state
+        .item_numbers
+        .entry(run_id.clone())
+        .or_insert(item_number);
+    if item_number > *highest {
+        *highest = item_number;
+    }
+    Ok(())
 }
 
 fn apply_run_changed(

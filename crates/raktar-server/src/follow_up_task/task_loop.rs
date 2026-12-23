@@ -77,19 +77,19 @@ async fn run_follow_up(
             .map_err(FollowUpTaskError::Clock)?
             .unix_millis;
         let wait_ms = next_wait_ms(&queue, now_ms);
-        tokio::select! {
-            result = &mut shutdown => {
+        match wait_next_step(&mut shutdown, &mut done_rx, &mut control, wait_ms).await {
+            LoopStep::Shutdown(result) => {
                 abort_all(&mut inflight);
                 return finish_on_shutdown(result);
             }
-            Some(done) = done_rx.recv() => {
+            LoopStep::Done(done) => {
                 queue = handle_done(queue, done, &store, &command, &config, &mut inflight).await?;
             }
-            message = control.recv() => {
-                let Some(message) = message else {
-                    abort_all(&mut inflight);
-                    return Ok(());
-                };
+            LoopStep::Control(None) => {
+                abort_all(&mut inflight);
+                return Ok(());
+            }
+            LoopStep::Control(Some(message)) => {
                 let current = config
                     .clock
                     .now()
@@ -106,8 +106,29 @@ async fn run_follow_up(
                 )
                 .await?;
             }
-            _ = sleep_ms(wait_ms), if wait_ms.is_some() => {}
+            LoopStep::Sleep => {}
         }
+    }
+}
+
+enum LoopStep {
+    Shutdown(Result<(), oneshot::error::RecvError>),
+    Done(ActionDone),
+    Control(Option<FollowUpControl>),
+    Sleep,
+}
+
+async fn wait_next_step(
+    shutdown: &mut std::pin::Pin<Box<oneshot::Receiver<()>>>,
+    done_rx: &mut mpsc::Receiver<ActionDone>,
+    control: &mut mpsc::UnboundedReceiver<FollowUpControl>,
+    wait_ms: Option<i64>,
+) -> LoopStep {
+    tokio::select! {
+        result = shutdown.as_mut() => LoopStep::Shutdown(result),
+        Some(done) = done_rx.recv() => LoopStep::Done(done),
+        message = control.recv() => LoopStep::Control(message),
+        _ = sleep_ms(wait_ms), if wait_ms.is_some() => LoopStep::Sleep,
     }
 }
 

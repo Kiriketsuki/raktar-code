@@ -30,32 +30,12 @@ pub fn decide_activity_item_changed(
     validate_content(input)?;
     let thread_id = trim_white_space(&input.thread_id).to_string();
     let run_id = trim_white_space(&input.run_id).to_string();
-    let thread = state
-        .thread(&thread_id)
-        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
-    if thread.deleted_at.is_some() {
-        return Err(CoreError::Thread(crate::ThreadError::ThreadNotFound));
-    }
-    let run = state
-        .run(&run_id)
-        .ok_or(CoreError::Run(RunError::RunNotFound))?;
-    if run.thread_id != thread_id {
-        return Err(malformed());
-    }
+    validate_run_thread(state, &thread_id, &run_id)?;
     let (ordinal, record_run_id) = match &input.previous {
         Some(previous) => previous_place(previous, &thread_id, &run_id, &input.item_id)?,
         None => (state.next_item_ordinal(&run_id)?, run_id.clone()),
     };
-    let item = ActivityItemRecord {
-        item_id: input.item_id.clone(),
-        thread_id: thread_id.clone(),
-        run_id: Some(record_run_id),
-        ordinal,
-        item_type: input.item_type.clone(),
-        status: input.status.clone(),
-        body: input.body.clone(),
-        updated_at: input.occurred_at.clone(),
-    };
+    let item = build_item(input, &thread_id, ordinal, record_run_id);
     let continues = continues_from(input.previous.as_ref(), &item);
     let payload = ActivityItemChanged {
         item,
@@ -76,6 +56,44 @@ pub fn decide_activity_item_changed(
     builder.finish(RunReply::ActivityItemChanged {
         item_id: input.item_id.clone(),
     })
+}
+
+fn validate_run_thread(
+    state: &DecisionState,
+    thread_id: &str,
+    run_id: &str,
+) -> Result<(), CoreError> {
+    let thread = state
+        .thread(thread_id)
+        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
+    if thread.deleted_at.is_some() {
+        return Err(CoreError::Thread(crate::ThreadError::ThreadNotFound));
+    }
+    let run = state
+        .run(run_id)
+        .ok_or(CoreError::Run(RunError::RunNotFound))?;
+    if run.thread_id != thread_id {
+        return Err(malformed());
+    }
+    Ok(())
+}
+
+fn build_item(
+    input: &ActivityItemUpdate,
+    thread_id: &str,
+    ordinal: u64,
+    record_run_id: String,
+) -> ActivityItemRecord {
+    ActivityItemRecord {
+        item_id: input.item_id.clone(),
+        thread_id: thread_id.to_string(),
+        run_id: Some(record_run_id),
+        ordinal,
+        item_type: input.item_type.clone(),
+        status: input.status.clone(),
+        body: input.body.clone(),
+        updated_at: input.occurred_at.clone(),
+    }
 }
 
 fn validate_content(input: &ActivityItemUpdate) -> Result<(), CoreError> {

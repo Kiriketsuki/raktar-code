@@ -422,8 +422,11 @@ pub(super) async fn handle_provider_input(
             return Ok(state);
         }
     };
-    let command_id = uuid::Uuid::new_v4().to_string();
-    let event_id = uuid::Uuid::new_v4().to_string();
+    let stamp = ProviderStamp {
+        command_id: uuid::Uuid::new_v4().to_string(),
+        event_id: uuid::Uuid::new_v4().to_string(),
+        time,
+    };
     match input {
         ProviderInput::TurnStarted {
             thread_id: _,
@@ -431,29 +434,13 @@ pub(super) async fn handle_provider_input(
             attempt_id,
             provider_conversation_id,
         } => {
-            let Some(thread_id) = run_thread(&state, &run_id) else {
-                log_provider_skipped(TURN_STARTED_COMMAND_NAME);
-                return Ok(state);
-            };
-            let result = decide_turn_started(
-                &state,
-                &TurnStarted {
-                    command_id: command_id.clone(),
-                    event_id,
-                    occurred_at: time.timestamp.clone(),
-                    run_id,
-                    attempt_id,
-                    provider_conversation_id: Some(provider_conversation_id),
-                },
-            );
-            commit_provider_decision(
+            handle_turn_started(
                 state,
                 context,
-                &command_id,
-                TURN_STARTED_COMMAND_NAME,
-                &thread_id,
-                result,
-                &time,
+                &stamp,
+                run_id,
+                attempt_id,
+                provider_conversation_id,
             )
             .await
         }
@@ -463,105 +450,174 @@ pub(super) async fn handle_provider_input(
             attempt_id: _,
             turn_id,
             item,
-        } => {
-            let item_id = namespaced_item_id(&turn_id, &item.item_id);
-            let previous = match previous_item(context, &item_id).await {
-                Ok(previous) => previous,
-                Err(error) => {
-                    log_provider_store_error(ACTIVITY_ITEM_COMMAND_NAME, error.tag());
-                    return Ok(state);
-                }
-            };
-            let update = activity_update(&ActivityRequest {
-                command_id: &command_id,
-                event_id: &event_id,
-                occurred_at: &time.timestamp,
-                thread_id: &thread_id,
-                run_id: &run_id,
-                turn_id: &turn_id,
-                previous: previous.as_ref(),
-                change: &item,
-            });
-            let result = decide_activity_item_changed(&state, &update);
-            commit_provider_decision(
-                state,
-                context,
-                &command_id,
-                ACTIVITY_ITEM_COMMAND_NAME,
-                &thread_id,
-                result,
-                &time,
-            )
-            .await
-        }
+        } => handle_activity(state, context, &stamp, thread_id, run_id, turn_id, item).await,
         ProviderInput::TurnEnded {
             thread_id: _,
             run_id,
             attempt_id,
             status,
-        } => {
-            let Some(end_state) = turn_end_state(status) else {
-                log_provider_skipped(TURN_ENDED_COMMAND_NAME);
-                return Ok(state);
-            };
-            let Some(thread_id) = run_thread(&state, &run_id) else {
-                log_provider_skipped(TURN_ENDED_COMMAND_NAME);
-                return Ok(state);
-            };
-            let result = decide_turn_ended(
-                &state,
-                &TurnEnded {
-                    command_id: command_id.clone(),
-                    event_id,
-                    occurred_at: time.timestamp.clone(),
-                    run_id,
-                    attempt_id,
-                    state: end_state,
-                },
-            );
-            commit_provider_decision(
-                state,
-                context,
-                &command_id,
-                TURN_ENDED_COMMAND_NAME,
-                &thread_id,
-                result,
-                &time,
-            )
-            .await
-        }
+        } => handle_turn_ended(state, context, &stamp, run_id, attempt_id, status).await,
         ProviderInput::TurnStartFailed {
             run_id,
             attempt_id,
             error,
-        } => {
-            let Some(thread_id) = run_thread(&state, &run_id) else {
-                log_provider_skipped(TURN_START_FAILED_COMMAND_NAME);
-                return Ok(state);
-            };
-            let result = decide_turn_start_failed(
-                &state,
-                &TurnStartFailed {
-                    command_id: command_id.clone(),
-                    event_id,
-                    occurred_at: time.timestamp.clone(),
-                    run_id,
-                    attempt_id,
-                    error,
-                },
-            );
-            commit_provider_decision(
-                state,
-                context,
-                &command_id,
-                TURN_START_FAILED_COMMAND_NAME,
-                &thread_id,
-                result,
-                &time,
-            )
-            .await
-        }
+        } => handle_turn_start_failed(state, context, &stamp, run_id, attempt_id, error).await,
     }
+}
+
+struct ProviderStamp {
+    command_id: String,
+    event_id: String,
+    time: ServerTime,
+}
+
+async fn handle_turn_started(
+    state: DecisionState,
+    context: &CommandContext,
+    stamp: &ProviderStamp,
+    run_id: String,
+    attempt_id: String,
+    provider_conversation_id: String,
+) -> Result<DecisionState, CommandTaskError> {
+    let Some(thread_id) = run_thread(&state, &run_id) else {
+        log_provider_skipped(TURN_STARTED_COMMAND_NAME);
+        return Ok(state);
+    };
+    let result = decide_turn_started(
+        &state,
+        &TurnStarted {
+            command_id: stamp.command_id.clone(),
+            event_id: stamp.event_id.clone(),
+            occurred_at: stamp.time.timestamp.clone(),
+            run_id,
+            attempt_id,
+            provider_conversation_id: Some(provider_conversation_id),
+        },
+    );
+    commit_provider_decision(
+        state,
+        context,
+        &stamp.command_id,
+        TURN_STARTED_COMMAND_NAME,
+        &thread_id,
+        result,
+        &stamp.time,
+    )
+    .await
+}
+
+async fn handle_activity(
+    state: DecisionState,
+    context: &CommandContext,
+    stamp: &ProviderStamp,
+    thread_id: String,
+    run_id: String,
+    turn_id: String,
+    item: crate::provider_worker::ProviderActivityItem,
+) -> Result<DecisionState, CommandTaskError> {
+    let item_id = namespaced_item_id(&turn_id, &item.item_id);
+    let previous = match previous_item(context, &item_id).await {
+        Ok(previous) => previous,
+        Err(error) => {
+            log_provider_store_error(ACTIVITY_ITEM_COMMAND_NAME, error.tag());
+            return Ok(state);
+        }
+    };
+    let update = activity_update(&ActivityRequest {
+        command_id: &stamp.command_id,
+        event_id: &stamp.event_id,
+        occurred_at: &stamp.time.timestamp,
+        thread_id: &thread_id,
+        run_id: &run_id,
+        turn_id: &turn_id,
+        previous: previous.as_ref(),
+        change: &item,
+    });
+    let result = decide_activity_item_changed(&state, &update);
+    commit_provider_decision(
+        state,
+        context,
+        &stamp.command_id,
+        ACTIVITY_ITEM_COMMAND_NAME,
+        &thread_id,
+        result,
+        &stamp.time,
+    )
+    .await
+}
+
+async fn handle_turn_ended(
+    state: DecisionState,
+    context: &CommandContext,
+    stamp: &ProviderStamp,
+    run_id: String,
+    attempt_id: String,
+    status: ProviderTurnStatus,
+) -> Result<DecisionState, CommandTaskError> {
+    let Some(end_state) = turn_end_state(status) else {
+        log_provider_skipped(TURN_ENDED_COMMAND_NAME);
+        return Ok(state);
+    };
+    let Some(thread_id) = run_thread(&state, &run_id) else {
+        log_provider_skipped(TURN_ENDED_COMMAND_NAME);
+        return Ok(state);
+    };
+    let result = decide_turn_ended(
+        &state,
+        &TurnEnded {
+            command_id: stamp.command_id.clone(),
+            event_id: stamp.event_id.clone(),
+            occurred_at: stamp.time.timestamp.clone(),
+            run_id,
+            attempt_id,
+            state: end_state,
+        },
+    );
+    commit_provider_decision(
+        state,
+        context,
+        &stamp.command_id,
+        TURN_ENDED_COMMAND_NAME,
+        &thread_id,
+        result,
+        &stamp.time,
+    )
+    .await
+}
+
+async fn handle_turn_start_failed(
+    state: DecisionState,
+    context: &CommandContext,
+    stamp: &ProviderStamp,
+    run_id: String,
+    attempt_id: String,
+    error: raktar_messages::FailureItem,
+) -> Result<DecisionState, CommandTaskError> {
+    let Some(thread_id) = run_thread(&state, &run_id) else {
+        log_provider_skipped(TURN_START_FAILED_COMMAND_NAME);
+        return Ok(state);
+    };
+    let result = decide_turn_start_failed(
+        &state,
+        &TurnStartFailed {
+            command_id: stamp.command_id.clone(),
+            event_id: stamp.event_id.clone(),
+            occurred_at: stamp.time.timestamp.clone(),
+            run_id,
+            attempt_id,
+            error,
+        },
+    );
+    commit_provider_decision(
+        state,
+        context,
+        &stamp.command_id,
+        TURN_START_FAILED_COMMAND_NAME,
+        &thread_id,
+        result,
+        &stamp.time,
+    )
+    .await
 }
 
 async fn previous_item(

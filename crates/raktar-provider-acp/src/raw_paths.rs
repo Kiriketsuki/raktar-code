@@ -612,4 +612,116 @@ mod tests {
                 .contains(&"/tmp/inside.txt".to_owned())
         );
     }
+
+    #[test]
+    // Spec 05 B191 and the differential run B.
+    fn b_unreadable_update_without_call_marks_only_known_calls() {
+        let mut empty = ToolPathTracker::default();
+        record_update(&mut empty, &json!({"sessionId": "s", "update": {}}));
+        record_update(
+            &mut empty,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "a",
+                    "title": "Edit",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        record_permission(
+            &mut empty,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "a"}}),
+        );
+        let later = empty.approval_request("r".to_owned(), "a");
+        assert_eq!(
+            later.changed_paths,
+            ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
+        );
+        assert!(!later.paths_unknown);
+
+        let mut known = tracker_with_edit_call();
+        record_update(&mut known, &json!({"sessionId": "s", "update": {}}));
+        record_update(
+            &mut known,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "b",
+                    "title": "Edit",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        record_permission(
+            &mut known,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "b"}}),
+        );
+        let newer = known.approval_request("r".to_owned(), "b");
+        assert_eq!(
+            newer.changed_paths,
+            ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
+        );
+        assert!(!newer.paths_unknown);
+    }
+
+    #[test]
+    // Spec 05 B191 and the differential run B.
+    fn b_ended_call_drops_input_and_keeps_paths_and_kind() {
+        let mut tracker = ToolPathTracker::default();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "kind": "edit",
+                    "rawInput": {"path": "/tmp/inside.txt", "secret": "dropped"},
+                },
+            }),
+        );
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "status": "completed",
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "rawInput": {"path": "/tmp/inside.txt", "secret": "kept"},
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
+        assert_eq!(request.prompt, "c");
+        assert_eq!(
+            request.changed_paths,
+            ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
+        );
+        assert!(!request.paths_unknown);
+    }
 }

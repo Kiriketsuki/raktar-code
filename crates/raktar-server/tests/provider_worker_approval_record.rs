@@ -155,13 +155,13 @@ async fn b191_unreadable_message_chunk_keeps_accept_edits() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 // Spec 05 B191.
-async fn b191_unknown_update_with_id_marks_this_call() {
+async fn b191_unknown_update_with_id_marks_nothing() {
     let rig = start_rig("worker-370-unknown-kind-id", fast_config()).await;
     let early = vec![raw_early_update(json!({
         "sessionUpdate": "future_kind",
         "toolCallId": SCRIPTED_TOOL,
     }))];
-    raw_update_case(rig, "unknown-kind-id", early, true).await;
+    raw_update_case(rig, "unknown-kind-id", early, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

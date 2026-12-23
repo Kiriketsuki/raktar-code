@@ -594,3 +594,54 @@ fn respond_cancelled(responder: Responder<RequestPermissionResponse>) -> Result<
         RequestPermissionOutcome::Cancelled,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::approval::ChangedPaths;
+    use serde_json::json;
+
+    #[test]
+    // Spec 05 B200 and the comparison run on 8ec260d.
+    fn comparison_update_without_readable_session_id_marks_named_call() {
+        for session_id in [None, Some(json!(7))] {
+            let state = SharedState::new();
+            {
+                let mut inner = state.lock();
+                inner.session_id = Some("s".to_owned());
+            }
+            state.record_raw(
+                false,
+                &json!({
+                    "sessionId": "s",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "c",
+                        "title": "Edit",
+                        "kind": "edit",
+                        "locations": [{"path": "/tmp/inside.txt"}],
+                    },
+                }),
+            );
+            let mut params = serde_json::Map::new();
+            params.insert(
+                "update".to_owned(),
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "kind": "read",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                }),
+            );
+            if let Some(session_id) = &session_id {
+                params.insert("sessionId".to_owned(), session_id.clone());
+            }
+            state.record_raw(false, &serde_json::Value::Object(params));
+            let inner = state.lock();
+            let request = inner.changed_paths.approval_request("r".to_owned(), "c");
+            assert_eq!(request.tool_kind, crate::approval::ApprovalToolKind::Edit);
+            assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+            assert!(request.paths_unknown);
+        }
+    }
+}

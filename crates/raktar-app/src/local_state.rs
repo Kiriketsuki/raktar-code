@@ -3,12 +3,15 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::client_ids::IdError;
+
 pub const SIDEBAR_WRITE_DELAY_MS: i64 = 500;
 pub const DRAFT_WRITE_DELAY_MS: i64 = 300;
 pub const THREAD_TEXT_WRITE_DELAY_MS: i64 = 300;
 pub const LOCAL_STATE_RETRY_DELAY_MS: i64 = 500;
 pub const DEFAULT_PROJECT_EXPANDED: bool = true;
 pub const DEFAULT_SIDEBAR_OPEN: bool = true;
+pub const EMPTY_DRAFT_PERMISSION_MODE: &str = "unrestricted";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -103,6 +106,38 @@ impl Draft {
 
     pub fn has_required_fields(&self) -> bool {
         !self.draft_id.is_empty() && !self.environment_id.is_empty() && !self.project_id.is_empty()
+    }
+
+    pub fn has_nonblank_text(&self) -> bool {
+        self.text
+            .chars()
+            .any(|character| !character.is_whitespace())
+    }
+
+    pub fn is_empty_for_reuse(&self) -> bool {
+        !self.has_nonblank_text() && !self.is_promoting()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftOpenError {
+    Identity(IdError),
+    MissingEnvironment,
+}
+
+impl DraftOpenError {
+    pub fn tag(&self) -> &'static str {
+        match self {
+            Self::Identity(error) => error.tag(),
+            Self::MissingEnvironment => "draft-environment-missing",
+        }
+    }
+
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::Identity(error) => error.message(),
+            Self::MissingEnvironment => "the environment of the draft is not known",
+        }
     }
 }
 
@@ -202,6 +237,58 @@ pub fn put_draft(state: LocalState, draft: Draft) -> LocalState {
         next.drafts.remove(&draft.draft_id);
     }
     next
+}
+
+pub fn find_empty_project_draft<'a>(
+    state: &'a LocalState,
+    environment_id: &str,
+    project_id: &str,
+) -> Option<&'a Draft> {
+    state.drafts.values().find(|draft| {
+        draft.environment_id == environment_id
+            && draft.project_id == project_id
+            && draft.is_empty_for_reuse()
+    })
+}
+
+pub fn make_empty_project_draft(
+    draft_id: String,
+    environment_id: &str,
+    project_id: &str,
+    created_at_ms: i64,
+) -> Draft {
+    Draft {
+        draft_id,
+        environment_id: environment_id.to_string(),
+        project_id: project_id.to_string(),
+        created_at_ms,
+        text: String::new(),
+        configured_provider: None,
+        model: None,
+        permission_mode: Some(EMPTY_DRAFT_PERMISSION_MODE.to_string()),
+        promotion_target: None,
+        first_message_id: None,
+        promotion_started_this_run: false,
+    }
+}
+
+pub fn open_or_create_project_draft(
+    state: LocalState,
+    environment_id: &str,
+    project_id: &str,
+    created_at_ms: i64,
+    new_draft_id: impl FnOnce() -> Result<String, IdError>,
+) -> Result<(LocalState, Draft), DraftOpenError> {
+    if environment_id.trim().is_empty() {
+        return Err(DraftOpenError::MissingEnvironment);
+    }
+    if let Some(existing) = find_empty_project_draft(&state, environment_id, project_id) {
+        return Ok((state, existing.clone()));
+    }
+    let draft_id = new_draft_id().map_err(DraftOpenError::Identity)?;
+    let draft = make_empty_project_draft(draft_id, environment_id, project_id, created_at_ms);
+    let state = put_draft(state, draft.clone());
+    Ok((state, draft))
 }
 
 pub fn remove_draft(state: LocalState, draft_id: &str) -> LocalState {

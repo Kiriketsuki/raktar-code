@@ -112,8 +112,8 @@ Thread update channel:
 
 Saved local interface state:
 
-- B25. The app saves sidebar view state on the client device: project expansion, project order and thread last visit times.
-- B26. The app saves a local draft on the client device. It holds draft id, environment, project, created time, text, configured provider, model, permission mode and promotion target.
+- B25. The app saves sidebar view state on the client device: project expansion, project order and thread last visit times. The server gives the last visit time of each thread, also when no visit exists, and this value counts. The app uses a saved time only for a server that gives no such field.
+- B26. The app saves a local draft on the client device. It holds draft id, environment, project, created time, text, configured provider, model, permission mode and promotion target. It also saves the agent and the model that the person chose last, for `10-thread-creation-and-composer.md` B88.
 - B27. The app writes sidebar changes after 500 milliseconds and draft changes after 300 milliseconds. It writes pending changes at once when the main window closes and when the app quits.
 - B28. Saved sidebar state and drafts survive a restart of the app. They stay on that device only.
 - B29. The app removes a saved draft on send or clear. After a send it links the draft to the new thread until the server thread shows the message or a run. It then removes the record and moves remaining text. B167 says what the record keeps until then.
@@ -490,7 +490,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E8. The catalog stream ends before its marker. Rows stay and the app resubscribes. The wait starts at 250 milliseconds and caps at 30 seconds. A stream item resets it.
 - E9. A thread subscription fails. Messages stay and the failed note shows. The app retries from 250 milliseconds up to 30 seconds. An authorization failure is not retried.
 - E10. The app opens an absent thread. It marks the thread missing once the catalog is live and returns home.
-- E11. Saved local state is missing, unreadable or corrupt. The app starts from defaults with no drafts.
+- E11. Saved local state is missing, unreadable or corrupt. The app starts from defaults with no drafts. `07-projects-workspaces.md` E13 gives the rule for the local settings of the app, which are other data.
 - E12. A save write fails. The change stays in memory. The saved copy can be older next start.
 - E13. The device reports offline. The local connection does not pause in Slice 1. Offline pause waits for later.
 - E14. One route fails while another answers. The connection uses the answering route and shows no failure.
@@ -525,7 +525,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E43. The environment of a thread is not Connected. Send is blocked even before the banner. A try to send shows a notice that the message was not sent.
 - E44. A thread of an away environment is open. Its held views and drafts stay. The banner names the environment and the row shows its status.
 - E45. The app opens the catalog stream or the thread update channel. It asks for the completion marker with `wait_for_marker` and waits for the marker.
-- E46. A call reaches its limit. The app ends the call. Each try of Send message has a time limit of 60 seconds, and a new try after a break starts a new limit. When a try reaches its limit, the app tells the person that the server did not confirm the message.
+- E46. A call reaches its limit. The app ends the call. Each try of Send message has a time limit of 60 seconds, and a new try after a break starts a new limit. When a try reaches its limit, `10-thread-creation-and-composer.md` B87 holds.
 - E47. The server does not answer a ping. No frame arrives for 15 seconds and the guard of B141 holds. The app closes the connection and reconnects under B3.
 - E48. The server refuses a socket open with `too-many-sockets`. The connection enters Reconnecting with the reason connection limit and retries.
 - E49. The environment card or the first snapshot of the local connection holds another identity than the one of B154. The connection enters Failed with the reason environment mismatch and starts no backoff retry. The app writes no row or cached state. The note of B162 tells the person to restart the app.

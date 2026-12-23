@@ -1,4 +1,4 @@
-use crate::messages::{push_text, required, wrong_kind};
+use crate::messages::{push_optional_text, push_text, required, wrong_kind};
 use crate::value::{FromValue, ToValue, Value, ValueError, record_field};
 
 /// One environment variable of the local agent settings.
@@ -53,6 +53,7 @@ impl FromValue for LocalAgentEnvironmentVariable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalAgentSettings {
     pub enabled: bool,
+    pub display_name: Option<String>,
     pub executable: String,
     pub arguments: Vec<String>,
     pub environment: Vec<LocalAgentEnvironmentVariable>,
@@ -62,6 +63,7 @@ impl Default for LocalAgentSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            display_name: None,
             executable: String::new(),
             arguments: Vec::new(),
             environment: Vec::new(),
@@ -73,6 +75,7 @@ impl ToValue for LocalAgentSettings {
     fn to_value(&self) -> Value {
         let mut fields = Vec::new();
         fields.push(("enabled".to_string(), Value::Bool(self.enabled)));
+        push_optional_text(&mut fields, "display_name", &self.display_name);
         push_text(&mut fields, "executable", &self.executable);
         fields.push((
             "arguments".to_string(),
@@ -90,6 +93,7 @@ impl FromValue for LocalAgentSettings {
     fn from_value(value: Value) -> Result<Self, ValueError> {
         Ok(Self {
             enabled: optional_bool(&value, "enabled")?.unwrap_or(true),
+            display_name: optional_text(&value, "display_name")?,
             executable: optional_text(&value, "executable")?.unwrap_or_default(),
             arguments: optional_list(&value, "arguments")?.unwrap_or_default(),
             environment: optional_list(&value, "environment")?.unwrap_or_default(),

@@ -250,6 +250,7 @@ impl CommandTaskError {
                 CoreError::StreamPositionOverflow => "stream-position-overflow",
                 CoreError::UnknownEventType(_) => "unknown-event-type",
                 CoreError::Message(_) => "message-error",
+                CoreError::Run(_) => "run-error",
             },
         }
     }

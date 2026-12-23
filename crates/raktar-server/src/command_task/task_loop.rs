@@ -1,7 +1,8 @@
 use raktar_core::binding_rules::{ResetBindingRule, SaveBindingRule};
 use raktar_core::{
-    Command as CoreCommand, CreateThread, DecisionState, DeleteThread, RenameThread,
-    ResetServerSettings, RetireThread, SaveServerSettings, decide, rebuild,
+    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, Command as CoreCommand, CreateThread,
+    DecisionState, DeleteThread, RenameThread, ResetServerSettings, RetireThread,
+    SaveServerSettings, decide, read_activity_item_record, rebuild_with_items,
 };
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
@@ -22,13 +23,21 @@ use super::{FOLLOW_UP_FAILED_TAG, FOLLOW_UP_UNREADABLE_TAG};
 
 pub(super) fn rebuild_decision_state(store: &Store) -> Result<DecisionState, CommandSystemError> {
     let stored_events = store
-        .read_events(&EventFilter::default())
+        .read_events_excluding_type(&EventFilter::default(), ACTIVITY_ITEM_CHANGED_EVENT)
         .map_err(CommandSystemError::Store)?;
     let event_texts: Vec<String> = stored_events
         .into_iter()
         .map(|event| event.payload)
         .collect();
-    rebuild(&event_texts).map_err(CommandSystemError::Replay)
+    let item_rows = store
+        .read_model_rows(ACTIVITY_ITEM_RECORD_KIND)
+        .map_err(CommandSystemError::Store)?;
+    let mut items = Vec::with_capacity(item_rows.len());
+    for row in &item_rows {
+        items
+            .push(read_activity_item_record(&row.record_text).map_err(CommandSystemError::Replay)?);
+    }
+    rebuild_with_items(&event_texts, &items).map_err(CommandSystemError::Replay)
 }
 
 pub(super) async fn run_command_task(

@@ -41,7 +41,7 @@ priv fn check_case(script: str, ignores: bool) -> () needs { std.sys.Process, st
     let sent: bool = false
     let late: bool = false
     let alive: bool = false
-    let failure: Option[std.sys.IoError] = try {
+    let failure: Option<std.sys.IoError> = try {
         waited = std.sys.IoChild.wait_within(mut child, WAIT_NS)?.is_some()
         let ready: bool = read_until(mut child, mut out, "ready\n", false)?
         sent = ready && (try { send_group(leader, SIGTERM) } catch { BadGroup { .. } => false })

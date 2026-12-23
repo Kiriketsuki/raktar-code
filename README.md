@@ -14,7 +14,7 @@ This is early work. Nothing is ready to use yet. The first milestone sets up the
 |:---|:---|:---|
 | Desktop app | Rust with GPUI | In progress |
 | Logic | Rust now, Rattle later | Rattle waits for a toolchain that is reliable on our hosts |
-| Process and system parts | Rust now, Blood later | Blood waits for its public compiler |
+| Process and system parts | Rust now, Blood later | A Blood trial runs now. Product code stays Rust until the user decides on the trial result |
 
 ## How the work runs
 

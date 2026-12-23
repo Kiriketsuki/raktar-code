@@ -135,3 +135,80 @@ The `Swatinem/rust-cache` action caches the cargo registry and the `target` dire
 The cache key includes the Rust version, `Cargo.lock` and the workspace `Cargo.toml` files.
 Each job restores the cache before the checks and saves it when the job ends.
 A later run with the same key skips most dependency builds.
+
+## Blood trial
+
+Product code stays Rust during the trial.
+All Blood code lives under `blood/`.
+The trial uses the pinned Blood compiler `0.0.19`.
+
+### Install on Linux
+
+A Linux x86-64 host needs x86-64-v3 and glibc 2.27 or newer.
+Blood needs Clang 16 or later.
+A host with Clang 16 or later on `PATH` sets no `BLOOD_CC` and runs no Clang setup step.
+Blood uses that Clang and its default library paths.
+
+Run these commands as a normal user.
+The download folder must be new and empty.
+
+```sh
+set -eu
+version=0.0.19
+archive=blood-$version-linux-x86_64.tar.gz
+base=https://github.com/anomalyco/blood/releases/download/v$version
+sha256=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+downloads=$(mktemp -d)
+cd "$downloads"
+curl -fsSL "$base/$archive" -o "$archive"
+curl -fsSL "$base/SHA256SUMS.txt" -o SHA256SUMS.txt
+line=$(grep "  $archive\$" SHA256SUMS.txt)
+test "$line" = "$sha256  $archive"
+printf '%s\n' "$line" | sha256sum -c -
+test ! -e "$HOME/.local/blood"
+mkdir -p "$HOME/.local/blood"
+tar -xzf "$archive" -C "$HOME/.local/blood"
+rm -rf "$downloads"
+```
+
+The archive holds `blood` and its `std-store/` folder at the root.
+Keep both in the same folder.
+Do not add the folder to a shell profile.
+Set `PATH` for each command:
+
+```sh
+PATH="$HOME/.local/blood:$PATH" blood --version
+```
+
+From the repository root, run the checks in `blood/`:
+
+```sh
+cd blood
+PATH="$HOME/.local/blood:$PATH" blood check
+PATH="$HOME/.local/blood:$PATH" blood lint
+PATH="$HOME/.local/blood:$PATH" blood test
+```
+
+### Linux check
+
+The `Blood` workflow lives in `.github/workflows/ci-blood.yml`.
+It runs on pull requests to `main` and pushes to `main` that touch `blood/**` or the workflow.
+It also runs by manual dispatch.
+The job uses `ubuntu-latest` with a 30 minute limit and read-only contents.
+It pins each action to a full commit SHA.
+It prints the Clang version and fails below Clang 16.
+It downloads the `0.0.19` archive and checks the pinned SHA-256 value.
+It runs `blood check`, `blood lint` and `blood test` in `blood/`.
+It runs no cargo command.
+
+### Remove the install
+
+Run these commands as a normal user:
+
+```sh
+chmod -R u+rwX "$HOME/.local/blood"
+rm -rf "$HOME/.local/blood"
+rm -rf "$HOME/.cache/blood"
+```
+
+To remove the local store of this repository, run `rm -rf blood/.blood`.

@@ -35,7 +35,7 @@ Waiting after Slice 2, with the owner of each part:
 - The answer to a request by a tool: a later part of `04-orchestration-core.md` and `12-requests-and-approvals.md`.
 - Proposed plans in thread reads: `05-provider-engine.md` and `11-conversation-timeline.md`.
 - Model options, provider refresh, favorite and hidden models, legacy models and full model catalog listing: a later part of this area and `06-provider-onboarding.md`.
-- The list of the supported permission modes in a provider entry: a later part of this area. The refusal of a mode without support waits too.
+- The list of the supported permission modes in a provider entry: a later part of this area. The change of an inherited mode without support to a narrower one waits too.
 - A new ready check of a provider with an error before the reply of `show_models`: `06-provider-onboarding.md` and a later part of this area.
 
 Other areas own these parts:
@@ -133,7 +133,7 @@ It adds these local terms:
 ### Permission limit
 
 - B40. The permission limit of a tool caller is the permission mode and work style of its thread at the check. Area 04 owns the order of permission modes and work styles.
-- B41. `begin_thread` accepts a permission mode and a work style equal to or narrower than the permission limit. An omitted value inherits the value of the thread of the tool caller.
+- B41. `begin_thread` accepts a permission mode and a work style equal to or narrower than the permission limit. An omitted value inherits the value of the thread of the tool caller. A named permission mode that the provider of the new thread does not support fails with `invalid-call` and creates nothing. The message names the supported modes. `05-provider-engine.md` B195 holds for an inherited mode without support.
 - B42. `begin_thread` with a permission mode wider than the permission limit fails with label `permission-above-limit` and creates nothing.
 - B43. `begin_thread` with a work style wider than the permission limit fails with label `work-style-above-limit` and creates nothing.
 - B44. `write_to_thread` and `halt_thread` act on a target thread only when its permission mode and work style are equal to or narrower than the permission limit.
@@ -639,7 +639,7 @@ Internal exchanges:
 - A4. (B19, B20, B21, B22, B23, B24, B25, B26, E4, E10) Check record, digest, secret hiding, binding, idle 24 hours, clock rule and expiry.
 - A5. (B27, B28, B29, B30, E11) Check revoke cases, one credential per thread, restart discard and rejection after end.
 - A6. (B31, B32, B33, B34, B35, B36, B37, B38, B39, E12) Check tool list, hints, levels, read without run, change needs run and missing caller.
-- A7. (B40, B41, B42, B43, B44, B45, B47, B48, B49, E30) Check limit order, defaults, refusals, messages, no approval request and read without limit.
+- A7. (B40, B41, B42, B43, B44, B45, B47, B48, B49, E30) Check limit order, defaults, refusals, messages, no approval request and read without limit. Name the mode Routine actions for a new thread of the local agent. Check the label `invalid-call`. Check that no new thread exists.
 - A8. (B46, E31, E32) Check limit before command and at commit, target raise, refusal and no stored rejection.
 - A9. (B50, B51, B52, B70, E40) Check project page, record fields, deleted exclusion, unknown project and entry fields.
 - A10. (B53, B54, B55, B56, B57, B58, B59, B60, B61, E48) Check providers, labels, short list, pinned model, search, omitted count, own pair, constraints and limit.

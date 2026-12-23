@@ -149,7 +149,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B44. The permission modes from narrow to wide are Ask first, Accept edits, Routine actions and Unrestricted. `05-provider-engine.md` B195 says how a thread runs when its provider does not support its mode.
 - B45. The work styles from narrow to wide are Plan only and Normal work.
 - B46. The permission limit of a tool caller is the permission mode and work style of the thread of the tool caller at the check.
-- B47. Create thread from a tool caller gives the new thread a permission mode and work style equal to or narrower than the permission limit.
+- B47. Create thread from a tool caller gives the new thread a permission mode and work style equal to or narrower than the permission limit. A named permission mode that the provider of the new thread does not support fails the command, and the server creates nothing. This last rule is baseline behaviour.
 - B48. Send message and Stop thread from a tool caller act only on a permitted target thread. The target permission mode and work style must be equal to or narrower than the permission limit.
 - B49. The server refuses a target thread with a wider permission mode or work style and changes nothing. The refusal names the target thread, its modes and the permission limit of the tool caller.
 - B50. A refusal under B49 creates no approval request.

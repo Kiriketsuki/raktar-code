@@ -124,7 +124,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 1 clarification: Start folder of the local server
 
 - B48. The desktop shell of the packaged app starts the local server in the home folder of the person. This folder is the start folder in the startup report of `07-projects-workspaces.md`. A development build of the app can use another folder.
-- B49. When the person set no display name, the server takes the name of its machine. On macOS this is the computer name of the system. On Linux it is the pretty host name, when the system has one. In each other case it is the host name. Without a host name, the server takes the name of its start folder, and at last a fixed name. This is baseline behaviour. The fixed name is a build choice. In the baseline an environment variable can set this name, and this slice leaves it out.
+- B49. When the person set no display name, the server takes the name of its machine. On macOS this is the computer name of the system. On Linux it is the pretty host name of the system. The server reads it from `/etc/machine-info`, or else it asks `hostnamectl`. An answer that takes longer than five seconds counts as no name, on macOS too. In each other case the server takes the host name. In the Windows Subsystem for Linux it adds a mark to the host name, with the name of the distribution when there is one. Without a host name, the server takes the name of its start folder, and at last a fixed name. This is baseline behaviour. The fixed name and the words of the mark are a build choice. In the baseline an environment variable can set this name, and this slice leaves it out.
 
 ## States and transitions
 
@@ -218,7 +218,7 @@ The server writes this record after it binds its listener and removes it on clea
 
 ## Errors and edge cases
 
-- E1. A second server starts on a state home that a live server owns. The new server exits with exit code 10. The desktop shell reads the owner runtime record of the state home, shows an error that names the owner, and quits. The owner stays up.
+- E1. A second server starts on a state home that a live server owns. The new server exits with exit code 10. The desktop shell reads the owner runtime record of the state home, shows an error that names the owner, and quits. When this record names no live process, the error names no owner and says that another server uses the state home. The owner stays up.
 - E2. The owner runtime record points to a dead process or the lock is stale. The new server ignores the stale record, starts normally and replaces the record.
 - E3. The state home has no readable environment identity after first start creation. Startup fails with a clear identity error. The desktop shell reports a startup failure.
 - E4. A delayed first-start writer tries to replace an environment identity that already exists. The existing identity wins and stays in place.
@@ -267,7 +267,7 @@ The server writes this record after it binds its listener and removes it on clea
 - A26. (B46) Run the port scan, readiness check and early crash restart in both modes. Check the same results.
 - A27. (E18) Make the restarted server fail to become ready after a mode change. Check the startup failure rules.
 - A28. (B48) Start the packaged desktop app while another folder is the current folder. Check that the startup report names the home folder of the person as the start folder.
-- A29. (B49, E1) Start a server with no display name. Check that the environment card holds the name of the machine. Set a display name. Check that the card holds this name. Start the desktop app while another server owns the state home. Check that its error names the process and the port of the owner.
+- A29. (B49, E1) Start a server with no display name. Check that the environment card holds the name of the machine. Set a display name. Check that the card holds this name. Start the desktop app while another server owns the state home. Check that its error names the process and the port of the owner. Take the owner runtime record away while this server still runs. Start the desktop app again. Check that its error names no owner.
 
 ## Open questions
 

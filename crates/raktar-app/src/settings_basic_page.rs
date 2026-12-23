@@ -5,7 +5,8 @@ use gpui::{AnyElement, ClickEvent, Context, Role, div, px, rgb};
 
 use crate::preferences::{ClockFormat, DevicePreferences, InterfaceLanguage};
 use crate::settings_controls::{render_page_heading, render_radio_option, render_setting_section};
-use crate::settings_model::{CLOCK_FORMATS, INTERFACE_LANGUAGES, PreferenceChoice, SettingsScreen};
+use crate::settings_model::{CLOCK_FORMATS, INTERFACE_LANGUAGES, PreferenceChoice};
+use crate::settings_screen::SettingsScreen;
 use crate::settings_texts as texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, SETTINGS_CONTENT_PADDING, TEXT_SIZE_BODY,

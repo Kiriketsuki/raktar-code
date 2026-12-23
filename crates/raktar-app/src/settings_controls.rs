@@ -1,7 +1,7 @@
 //! Shared controls of the settings pages.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, FocusHandle, Role, Window, div, px, rgb};
+use gpui::{AnyElement, App, ClickEvent, FocusHandle, Role, Window, div, px, rgb};
 
 use crate::settings_texts as texts;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
@@ -51,6 +51,7 @@ pub(crate) fn render_radio_option(
 
 pub(crate) fn render_page_heading(theme: &Theme, title: &'static str) -> AnyElement {
     div()
+        .id("settings-page-heading")
         .role(Role::Heading)
         .aria_label(title)
         .text_size(px(crate::theme::TEXT_SIZE_HEADING))
@@ -70,6 +71,7 @@ pub(crate) fn render_setting_section(
         .gap(px(CONTENT_GAP))
         .child(
             div()
+                .id(format!("settings-label-{label}"))
                 .role(Role::Label)
                 .aria_label(label)
                 .text_size(px(crate::theme::TEXT_SIZE_HEADING))

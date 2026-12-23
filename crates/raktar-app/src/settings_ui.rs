@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{App, AppContext, Context, Div, Entity, FocusHandle, Window, div, px};
+use gpui::{App, AppContext, Context, Div, Entity, FocusHandle, Stateful, Window, div, px};
 
 use crate::appearance::apply_theme;
 use crate::main_window::{AppRuntime, MainWindow};
@@ -75,20 +75,17 @@ impl SettingsUi {
 
     pub(crate) fn with_layers(
         &mut self,
-        mut root: Div,
+        mut root: Stateful<Div>,
         window: &mut Window,
         cx: &mut Context<MainWindow>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         root = root.child(self.screen.clone());
         let Some(host) = self.notice_host.clone() else {
             return root;
         };
         let pending = std::mem::take(&mut self.pending_notices);
         for notice in pending {
-            let updated = host.update(cx, |host, cx| host.push(notice, window, cx));
-            if updated.is_err() {
-                // The notice host is gone, so the notice has no place to show.
-            }
+            host.update(cx, |host, cx| host.push(notice, window, cx));
         }
         root.child(
             div()
@@ -110,10 +107,7 @@ impl MainWindow {
     ) {
         self.close_overlay_for_navigation(window, cx);
         let screen = self.settings_ui.screen.clone();
-        let updated = screen.update(cx, |screen, cx| screen.open(page, window, cx));
-        if updated.is_err() {
-            // The settings entity is gone, so there is no screen to open.
-        }
+        screen.update(cx, |screen, cx| screen.open(page, window, cx));
         cx.notify();
     }
 

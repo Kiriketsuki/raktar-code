@@ -199,10 +199,7 @@ impl SettingsScreen {
             texts::RESTORE_CONFIRM_LABEL,
         );
         let dialog = self.dialog.clone();
-        let updated = dialog.update(cx, |dialog, cx| dialog.open(model, window, cx));
-        if updated.is_err() {
-            // The dialog entity is gone, so there is no dialog to open.
-        }
+        dialog.update(cx, |dialog, cx| dialog.open(model, window, cx));
     }
 
     fn restore_defaults(&mut self, cx: &mut Context<Self>) {
@@ -266,10 +263,7 @@ impl SettingsScreen {
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = self.dialog.clone();
         if dialog.read_with(cx, |dialog, _| dialog.is_open()) {
-            let updated = dialog.update(cx, |dialog, cx| dialog.close(window, cx));
-            if updated.is_err() {
-                // The dialog entity is gone, so there is no dialog to close.
-            }
+            dialog.update(cx, |dialog, cx| dialog.close(window, cx));
         }
     }
 
@@ -586,6 +580,7 @@ fn nav_item_content(page: SettingsPageDef, narrow: bool) -> AnyElement {
 fn render_group_heading(theme: &Theme, group: SettingsGroup, narrow: bool) -> AnyElement {
     if group.has_visible_heading() && !narrow {
         return div()
+            .id(format!("settings-group-visible-{}", group.title()))
             .role(Role::Heading)
             .aria_label(group.title())
             .px(px(CONTROL_PADDING_X))

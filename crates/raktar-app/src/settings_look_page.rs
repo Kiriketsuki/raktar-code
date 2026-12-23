@@ -5,7 +5,8 @@ use gpui::{AnyElement, ClickEvent, Context, div, px};
 
 use crate::preferences::{AppearanceMode, DevicePreferences};
 use crate::settings_controls::{render_page_heading, render_radio_option, render_setting_section};
-use crate::settings_model::{APPEARANCE_MODES, PreferenceChoice, SettingsScreen};
+use crate::settings_model::{APPEARANCE_MODES, PreferenceChoice};
+use crate::settings_screen::SettingsScreen;
 use crate::settings_texts as texts;
 use crate::theme::{SETTINGS_CONTENT_PADDING, Theme};
 

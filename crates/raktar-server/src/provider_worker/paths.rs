@@ -377,4 +377,24 @@ mod tests {
         assert!(resolve_changed_path(external, folder).is_none());
         assert_eq!(probe::count(), 0);
     }
+
+    #[test]
+    fn probe_counter_is_per_thread() {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let worker_barrier = std::sync::Arc::clone(&barrier);
+        let handle = std::thread::spawn(move || {
+            probe::reset();
+            for _ in 0..7 {
+                probe::note();
+            }
+            worker_barrier.wait();
+            worker_barrier.wait();
+            probe::count()
+        });
+        probe::reset();
+        barrier.wait();
+        probe::reset();
+        barrier.wait();
+        assert_eq!(handle.join().expect("join probe thread"), 7);
+    }
 }

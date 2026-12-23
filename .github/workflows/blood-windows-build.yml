@@ -674,8 +674,23 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Push-Location (Join-Path $env:RUNNER_TEMP 'windows-host-ws')
           try {
-            & $env:BLOOD_EXE test
-            if ($LASTEXITCODE -ne 0) { throw "blood test failed with exit code $LASTEXITCODE" }
+            # Change this number when a test is added to or removed from windows_host.
+            $expectedTests = 6
+            $log = Join-Path $env:RUNNER_TEMP 'blood-test-windows-host.log'
+            & $env:BLOOD_EXE test 2>&1 | Tee-Object -FilePath $log
+            $testCode = $LASTEXITCODE
+            if ($testCode -ne 0) { throw "blood test failed with exit code $testCode" }
+            $resultLines = @(Get-Content -LiteralPath $log | Where-Object { $_ -match '(^|\s)executed=[0-9]+' })
+            if ($resultLines.Count -eq 0) {
+              throw "The Blood output has no result line with an executed count. The expected count is $expectedTests."
+            }
+            $resultLine = [string]$resultLines[-1]
+            $null = $resultLine -match '(^|\s)executed=([0-9]+)'
+            $executed = [int]$Matches[2]
+            if ($executed -lt $expectedTests) {
+              throw "Blood executed $executed tests. The expected count is $expectedTests."
+            }
+            Write-Host "Blood executed $executed tests. The expected minimum is $expectedTests."
           } finally {
             Pop-Location
           }

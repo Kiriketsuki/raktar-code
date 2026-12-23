@@ -267,7 +267,6 @@ These commands match the check, lint and test steps of the `Blood` workflow.
 The WSL steps are not run.
 GitHub proves Linux.
 The planned steps include a Clang `23.1.5-1` unpack into `~/.local/blood-clang` without root.
-The development host had too little free memory.
 The WSL setup and its times have no proof.
 
 ### Linux check
@@ -282,6 +281,8 @@ It prints the Clang version and fails below Clang 16.
 It downloads the `0.0.19` archive and checks the pinned SHA-256 value.
 It runs `blood check`, `blood lint` and `blood test` in `blood/`.
 It runs no cargo command.
+The `Run Blood tests` step fails when fewer than 24 tests execute.
+Change the expected number in `.github/workflows/ci-blood.yml` when the test count changes.
 A manual dispatch has a `test_filter` input with an empty default.
 With a value, the job skips the check, lint, build and capture steps.
 It runs only `blood test -k` with that value.
@@ -320,13 +321,52 @@ After that date, run the workflow without inputs and read the new digest.
 The test job checks the artifact digest and each SHA-256 value in `SHA256SUMS.txt`.
 It runs `blood check`, `blood lint` and `blood test` on the `windows_host` package.
 It also checks the whole `blood` workspace and builds the `capture` package.
+The `Test the host package` step fails when fewer than 6 tests execute.
+Change the expected number in `.github/workflows/blood-windows-build.yml` when the test count changes.
 
 ### Windows host steps
 
-On 23 December 2026, the LLVM 21.1.8 download, SHA-256 check and unpack ran on the development host, and `clang --version` gave 21.1.8.
-A later run the same day stopped during the compiler artifact download because free memory was low, and no Blood command ran.
-The LLVM block ran in a script with the same commands.
-The artifact block, the variables and the Blood commands did not run.
+The steps ran on 24 December 2026 on the development host.
+The host used the Build Tools 2019 and LLVM 21.1.8.
+A script ran the commands with the same variables.
+The script gave each workspace its own store folder.
+It used at most 4 Blood jobs and a priority below normal.
+
+The table gives the measured time and peak memory.
+
+| Step on the host, first time | Time | Peak memory | Result |
+|:---|---:|---:|:---|
+| Build of `capture` | 3.6 s | 334 MiB | passed |
+| Tests of `windows_host` | 14.4 s | 354 MiB | 6 of 6 passed |
+| Test of a new package | 1.6 s | 194 MiB | 1 of 1 passed |
+| Build of a new package | 2.0 s | 231 MiB | passed |
+
+The numbers come from one run.
+The script sampled memory about every 50 ms.
+The Blood store was clean at the start.
+21 of the 22 tests of `capture` need Linux.
+The test of the whole workspace at once has no result.
+It reached 552 MiB, above the 512 MiB limit, so the script stopped it.
+
+Each workspace needs its own `BLOOD_DB` folder.
+With a shared folder, Blood warned on its error output.
+It tested another package from its cache and still ended with code 0.
+The warning names the workspace that owns the store.
+The warning line starts with this text:
+
+```text
+warning: BLOOD_DB '...' belongs to workspace '...'
+```
+
+Compare `picked=` with the number of tests in the package.
+A lower number means that Blood tested something else.
+`cached=` alone is normal for a second run with no change.
+For a proof, use a new store folder, so that `executed=` equals `picked=`.
+For example, `windows_host` has 6 tests, and this false result shows `picked=1`:
+
+```text
+ok listed=0 picked=1 executed=0 passed=1 failed=0 skipped=0 refused=0 cached=1
+```
 
 Use these placeholders in the steps:
 
@@ -334,7 +374,8 @@ Use these placeholders in the steps:
 - `<download-dir>` is a new empty folder for downloaded files.
 - `<llvm-dir>` is a new empty folder for LLVM 21.1.8.
 - `<artifact-dir>` is a new empty folder for the compiler artifact.
-- `<blood-state>` is a folder for the Blood store and caches.
+- `<blood-state>` is a folder for the Blood stores and caches.
+- `<workspace>` is the folder name of the workspace for the Blood command.
 - `<msvc>` is the MSVC tools folder for version 14.29.30133.
 - `<sdk>` is the Windows SDK folder for version 10.0.22000.0.
 
@@ -379,11 +420,14 @@ $env:PATH = "<llvm-dir>\bin;<msvc>\bin\Hostx64\x64;<sdk>\bin\10.0.22000.0\x64;$e
 $env:BLOOD_CC = "<llvm-dir>\bin\clang.exe"
 $env:INCLUDE = "<msvc>\include;<msvc>\ATLMFC\include;<sdk>\Include\10.0.22000.0\ucrt;<sdk>\Include\10.0.22000.0\um;<sdk>\Include\10.0.22000.0\shared;<sdk>\Include\10.0.22000.0\winrt;<sdk>\Include\10.0.22000.0\cppwinrt"
 $env:LIB = "<msvc>\lib\x64;<msvc>\ATLMFC\lib\x64;<sdk>\Lib\10.0.22000.0\ucrt\x64;<sdk>\Lib\10.0.22000.0\um\x64"
-$env:BLOOD_DB = "<blood-state>\store"
+$env:BLOOD_DB = "<blood-state>\store-<workspace>"
 $env:BLOOD_OBJ_CACHE = "<blood-state>\objs"
 $env:BLOOD_PKG_CACHE = "<blood-state>\pkgs"
+$env:BLOOD_JOBS = '4'
+$env:BLOOD_THREADS = '4'
 ```
 
+Set a different `BLOOD_DB` folder for each workspace.
 Remove `BLOOD_STD_STORE`, `BLOOD_LLVM_DLL`, `BLOOD_LIBLLVM` and `BLOOD_WIN_DIRECT_LLD` if they are set.
 Run the Blood commands in the same process.
 

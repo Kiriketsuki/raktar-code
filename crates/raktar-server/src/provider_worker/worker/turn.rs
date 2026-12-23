@@ -3,7 +3,8 @@ use raktar_messages::{
     FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply, TurnStopReply, TurnStopRequest,
 };
 use raktar_provider_acp::{
-    AcpError, ActivityBody, ActivityItemChange, ApprovalRequest, TurnEnd, TurnEvent, TurnStatus,
+    AcpError, ActivityBody, ActivityItemChange, ActivityStatus, ApprovalRequest, TurnEnd,
+    TurnEvent, TurnStatus,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -14,6 +15,7 @@ use super::super::data::{
 use super::super::policy;
 use super::start::acp_failure;
 use super::state::{failure, lock_state, timestamp, update_approval_status, upsert_turn};
+use super::text::StreamingText;
 use super::{
     AgentRuntime, EVENT_APPROVAL_INPUT_REFUSED, EVENT_AUTO_APPROVAL_FAILED,
     EVENT_PENDING_CANCEL_FAILED, EVENT_REFUSED_CANCEL_FAILED, FinishedTurn, MSG_NO_ACTIVE_TURN,
@@ -29,13 +31,22 @@ impl WorkerActor {
         turn: TurnContext,
         inbox: &mut mpsc::Receiver<WorkerCommand>,
     ) -> bool {
+        self.streaming_text = StreamingText::default();
         loop {
             let step = {
                 let next = runtime.connection.next_turn_event();
                 tokio::pin!(next);
+                let quiet = async {
+                    match self.text_quiet_delay() {
+                        Some(delay) => tokio::time::sleep(delay).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                };
+                tokio::pin!(quiet);
                 tokio::select! {
                     result = &mut next => TurnStep::Event(result),
                     command = inbox.recv() => TurnStep::Command(command),
+                    _ = &mut quiet => TurnStep::Quiet,
                 }
             };
             let exit = match step {
@@ -57,6 +68,10 @@ impl WorkerActor {
                     self.finish_cancelled_turn(&turn).await;
                     self.close_runtime_idle(runtime).await;
                     return true;
+                }
+                TurnStep::Quiet => {
+                    self.handle_quiet_tick(&turn).await;
+                    TurnExit::Continue
                 }
             };
             match exit {
@@ -86,7 +101,7 @@ impl WorkerActor {
     ) -> TurnExit {
         match event {
             TurnEvent::Activity(change) => {
-                self.emit_activity(turn, change).await;
+                self.handle_activity_change(turn, change).await;
                 TurnExit::Continue
             }
             TurnEvent::ApprovalRequest(request) => {
@@ -184,8 +199,29 @@ impl WorkerActor {
         turn: &TurnContext,
     ) -> TurnExit {
         loop {
-            match runtime.connection.next_turn_event().await {
-                Ok(TurnEvent::Activity(change)) => self.emit_activity(turn, change).await,
+            let step = {
+                let next = runtime.connection.next_turn_event();
+                tokio::pin!(next);
+                let quiet = async {
+                    match self.text_quiet_delay() {
+                        Some(delay) => tokio::time::sleep(delay).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                };
+                tokio::pin!(quiet);
+                tokio::select! {
+                    result = &mut next => Some(result),
+                    _ = &mut quiet => None,
+                }
+            };
+            let Some(result) = step else {
+                self.handle_quiet_tick(turn).await;
+                continue;
+            };
+            match result {
+                Ok(TurnEvent::Activity(change)) => {
+                    self.handle_activity_change(turn, change).await;
+                }
                 Ok(TurnEvent::ApprovalRequest(request)) => {
                     self.handle_approval(runtime, turn, request).await;
                 }
@@ -338,7 +374,7 @@ impl WorkerActor {
         }
     }
 
-    async fn emit_activity(&self, turn: &TurnContext, change: ActivityItemChange) {
+    pub(super) async fn emit_activity(&self, turn: &TurnContext, change: ActivityItemChange) {
         self.publish(ProviderEvent::Activity {
             thread_id: self.thread_id.clone(),
             conversation_id: self.conversation_id.clone(),
@@ -362,6 +398,9 @@ impl WorkerActor {
             self.log_event(EVENT_PENDING_CANCEL_FAILED, error.tag());
         }
         let status = map_turn_status(end.status);
+        // Flush held text before the error item so the text keeps its place.
+        self.flush_held_text(turn, map_activity_status(end.status))
+            .await;
         let failure_item = match end.error_item {
             Some(change) => {
                 let (change, failure_item) = clean_error_item(change);
@@ -385,6 +424,7 @@ impl WorkerActor {
             ApprovalRequestEndReason::FailedConnection
         };
         self.cancel_pending(reason).await;
+        self.flush_held_text(turn, ActivityStatus::Failed).await;
         let failure_item = FailureItem {
             tag: if error.tag() == TAG_TRANSPORT_CLOSED {
                 TAG_TRANSPORT_CLOSED.to_string()
@@ -411,6 +451,7 @@ impl WorkerActor {
     }
 
     pub(super) async fn finish_cancelled_turn(&mut self, turn: &TurnContext) {
+        self.flush_held_text(turn, ActivityStatus::Cancelled).await;
         self.complete_turn(turn, ProviderTurnStatus::Cancelled, None)
             .await;
     }
@@ -446,6 +487,8 @@ impl WorkerActor {
         status: ProviderTurnStatus,
         error: Option<FailureItem>,
     ) {
+        self.flush_held_text(turn, provider_activity_status(status))
+            .await;
         let completed_at = timestamp(&self.config);
         let record = TurnRecord {
             id: turn.turn_id.clone(),
@@ -500,6 +543,26 @@ fn map_turn_status(status: TurnStatus) -> ProviderTurnStatus {
         TurnStatus::Failed => ProviderTurnStatus::Failed,
         TurnStatus::Interrupted => ProviderTurnStatus::Interrupted,
         TurnStatus::Cancelled => ProviderTurnStatus::Cancelled,
+    }
+}
+
+fn map_activity_status(status: TurnStatus) -> ActivityStatus {
+    match status {
+        TurnStatus::Running => ActivityStatus::Running,
+        TurnStatus::Completed => ActivityStatus::Completed,
+        TurnStatus::Failed => ActivityStatus::Failed,
+        TurnStatus::Interrupted => ActivityStatus::Interrupted,
+        TurnStatus::Cancelled => ActivityStatus::Cancelled,
+    }
+}
+
+fn provider_activity_status(status: ProviderTurnStatus) -> ActivityStatus {
+    match status {
+        ProviderTurnStatus::Running => ActivityStatus::Running,
+        ProviderTurnStatus::Completed => ActivityStatus::Completed,
+        ProviderTurnStatus::Failed => ActivityStatus::Failed,
+        ProviderTurnStatus::Interrupted => ActivityStatus::Interrupted,
+        ProviderTurnStatus::Cancelled => ActivityStatus::Cancelled,
     }
 }
 

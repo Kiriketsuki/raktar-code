@@ -109,7 +109,7 @@ fn open_session_returns_native_id_and_models() {
 }
 
 #[test]
-fn b15_wait_for_model_update_sees_an_update_before_subscription() {
+fn b15_wait_for_model_update_reads_a_config_update() {
     let script = ScriptOptions {
         post_new_session_config: flat_model_options(
             "model-b",

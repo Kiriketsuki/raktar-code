@@ -14,6 +14,7 @@ mod read_path;
 mod session;
 mod state;
 mod timeout;
+mod tool_output;
 mod turn;
 mod turn_control;
 mod turn_setup;
@@ -38,6 +39,10 @@ pub use limits::{
 pub use models::{Model, ModelList};
 pub use session::{
     ConfigChoice, ConfigOption, ConfigOptionKind, SessionMode, SessionModes, SessionStart,
+};
+pub use tool_output::{
+    MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_CODE_UNITS, TOOL_OUTPUT_END_MARKER,
+    TOOL_OUTPUT_TAIL_MARKER,
 };
 pub use turn::{PermissionMode, TurnEnd, TurnEvent, TurnRequest, TurnStatus, WorkStyle};
 

@@ -317,15 +317,14 @@ fn z5_opening_500_messages_batches_parse_updates(cx: &mut TestAppContext) {
     let ids: Vec<String> = view.read_with(cx, |view, _| {
         view.text_sources.keys().take(12).cloned().collect()
     });
+    let batches_before = view.read_with(cx, |view, _| view.flush_batches);
     view.update(cx, |view, cx| {
         for id in &ids {
             view.on_text_source_changed(id, cx);
         }
         view.remeasure_log.borrow_mut().clear();
+        view.flush_dirty_sources(cx);
     });
-    let batches_before = view.read_with(cx, |view, _| view.flush_batches);
-    let _ = cx.refresh();
-    draw(cx);
     let (batches_after, last_batch, remeasured) = view.read_with(cx, |view, _| {
         (
             view.flush_batches,

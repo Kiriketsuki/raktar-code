@@ -8,6 +8,8 @@ use agent_client_protocol::v1::schema::{
 const MODELS_FLAG: &str = "--models";
 const UPDATE_MODELS_FLAG: &str = "--update-models";
 const MODEL_UPDATE_DELAY_FLAG: &str = "--model-update-delay-ms";
+const UPDATE_SESSION_ID_FLAG: &str = "--update-session-id";
+const EARLY_MODEL_UPDATE_FLAG: &str = "--early-model-update";
 const LOAD_SESSION_FLAG: &str = "--load-session";
 const DELETE_SESSION_FLAG: &str = "--delete-session";
 const DELETE_MARKER_FLAG: &str = "--delete-marker";
@@ -68,6 +70,8 @@ pub struct ScriptOptions {
     pub models: Vec<ModelEntry>,
     pub update_models: Vec<ModelEntry>,
     pub model_update_delay: Option<Duration>,
+    pub update_session_id: Option<String>,
+    pub early_model_update: bool,
     pub load_session: bool,
     pub delete_session: bool,
     pub delete_marker: Option<String>,
@@ -92,6 +96,11 @@ impl ScriptOptions {
                 MODEL_UPDATE_DELAY_FLAG => {
                     options.model_update_delay = Some(parse_millis_arg(args.next())?);
                 }
+                UPDATE_SESSION_ID_FLAG => {
+                    options.update_session_id =
+                        Some(parse_text_arg(UPDATE_SESSION_ID_FLAG, args.next())?);
+                }
+                EARLY_MODEL_UPDATE_FLAG => options.early_model_update = true,
                 LOAD_SESSION_FLAG => options.load_session = true,
                 DELETE_SESSION_FLAG => options.delete_session = true,
                 DELETE_MARKER_FLAG => {

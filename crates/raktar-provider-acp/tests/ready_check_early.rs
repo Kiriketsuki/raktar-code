@@ -101,6 +101,31 @@ fn a20_b48_update_with_other_session_id_after_reply_ends_wait() {
 }
 
 #[test]
+// Spec 06 B46, B48. The ready view wins when a reply holds two models and an early other id update holds three.
+fn b46_b48_ready_reply_two_models_and_early_other_update_three_models() {
+    let script = ScriptOptions {
+        config_options: Some(flat("reply-a", &[("reply-a", "A"), ("reply-b", "B")])),
+        pre_new_session_events: vec![(
+            OTHER_SESSION.to_owned(),
+            config_update(flat(
+                "x",
+                &[("x", "X"), ("y", "Y"), ("z", "Z")],
+            )),
+        )],
+        ..ScriptOptions::default()
+    };
+    let outcome = run_ready_script(script);
+    assert_eq!(ids(&outcome.thread_models), ["reply-a", "reply-b"]);
+    assert_eq!(ids(&outcome.ready_models), ["x", "y", "z"]);
+    assert_eq!(outcome.ready_models.current.as_deref(), Some("x"));
+    assert!(
+        outcome.elapsed < Duration::from_millis(500),
+        "ready wait did not return at once: {:?}",
+        outcome.elapsed
+    );
+}
+
+#[test]
 // Spec 06 B46. An early update without a model option replaces the reply model option.
 fn b46_early_update_without_model_option_replaces_reply() {
     let update = vec![mode_config_option("code", &[("code", "Code")])];

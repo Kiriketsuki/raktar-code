@@ -89,7 +89,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 ### Send message
 
 - B7. A client sends a message with the Send message command and the `state-operate` scope. Content is a thread id, message id, text and a delivery choice of automatic, queue or steer.
-- B8. The server refuses text over 120,000 characters before commit. A refusal changes nothing. The limit counts UTF-16 code units of the message text. The server trims nothing before the count. The baseline counts a citation with its full quoted text. Citations wait for `11-conversation-timeline.md`.
+- B8. The server refuses text over 120,000 characters before commit. A refusal changes nothing. The limit counts UTF-16 code units of the message text. The server trims nothing in a message of a person and nothing in the first message of a new thread. B68 trims the text that a tool caller sends to a thread, before the count. The baseline counts a citation with its full quoted text. Citations wait for `11-conversation-timeline.md`.
 - B9. The server refuses a send to an unknown or deleted thread. A refusal changes nothing. B126 names one more refusal.
 - B10. A thread has one in-flight run at a time. A message on a thread with no in-flight run starts a run in starting. The run uses the thread provider, model, permission mode and work style.
 - B11. A new run has one active attempt in pending state. When the provider turn starts, attempt and run become running under `05-provider-engine.md`.
@@ -148,7 +148,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 
 - B44. The permission modes from narrow to wide are Ask first, Accept edits, Routine actions and Unrestricted. `05-provider-engine.md` B195 says how a thread runs when its provider does not support its mode.
 - B45. The work styles from narrow to wide are Plan only and Normal work.
-- B46. The permission limit of a tool caller is the permission mode and work style of the thread of the tool caller at the check.
+- B46. The permission limit of a tool caller is the permission mode and work style of the thread of the tool caller at the check. The provider of this thread can lack support for its permission mode. The thread then runs as Ask first under `05-provider-engine.md` B195, and the limit is Ask first too. This last rule is a rule of Raktar Code, not baseline behaviour. The baseline takes the stored mode.
 - B47. Create thread from a tool caller gives the new thread a permission mode and work style equal to or narrower than the permission limit. A named permission mode that the provider of the new thread does not support fails the command, and the server creates nothing. This last rule is baseline behaviour.
 - B48. Send message and Stop thread from a tool caller act only on a permitted target thread. The target permission mode and work style must be equal to or narrower than the permission limit.
 - B49. The server refuses a target thread with a wider permission mode or work style and changes nothing. The refusal names the target thread, its modes and the permission limit of the tool caller.
@@ -227,7 +227,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B102. A message from a tool caller keeps a mark that an agent sent it through the tool endpoint. It also keeps the id of the thread that sent it.
 - B103. A run points to its user message, which carries the mark. The provider turn receives the message mark, including the id of the thread that sent it.
 - B104. Every client that can read the thread sees the mark of B101 to B103.
-- B105. The agent of the target thread gets a mark line before the message text. The mark line names the sending thread and says an agent sent it, not the user. A blank line separates the mark line and the text.
+- B105. The agent of the target thread gets a mark line before the message text. The mark line names the sending thread and says an agent sent it, not the user. It gives the id of this thread in quotation marks and never its title. A blank line separates the mark line and the text.
 - B106. A command must stay at the start of the text. So the agent gets the text alone, with no mark line, in two cases. In the first case the text starts with a slash. In the second case it starts with a currency sign, such as `$`, and a name follows at once. The name holds letters, digits, colons, hyphens or underscores, and at least one letter. White space before the slash or the sign does not count.
 
 ### Slice 1 clarification: Limits of the inputs
@@ -252,7 +252,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 ### Slice 1 clarification: Commands for an unknown or deleted thread
 
 - B122. A command that names an unknown thread fails and changes nothing. This holds for each command of this area, of `09-sidebar-and-threads.md` and of `13-thread-operations-and-status.md`. This is baseline behaviour. The error has the tag `not-found` and `details.reason` of `unknown-thread`, as a build choice.
-- B123. On a deleted thread, Stop thread succeeds and changes nothing. Delete thread succeeds too. The thread then keeps its deleted time and gets a new updated time. Emergency stop succeeds with the outcome released. Each other command fails as in B122. This is baseline behaviour.
+- B123. On a deleted thread, Stop thread succeeds and changes nothing. The tool `halt_thread` looks for the thread first, so it fails there under `22-tool-gateway-and-secrets.md` E27. Delete thread succeeds too. The thread then keeps its deleted time and gets a new updated time. Emergency stop succeeds with the outcome released. Each other command fails as in B122. This is baseline behaviour.
 
 ### Slice 1 clarification: Choices of a thread
 
@@ -442,6 +442,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A34. (B122, B123) Send each command of a thread with an unknown thread id. Check that each one gets `not-found` and that nothing changes. Delete a thread that has a queued message. Send Stop thread for it. Check that it succeeds. Send Delete thread for it again. Check that it succeeds and that the deleted time stays. Send Emergency stop for it. Check the outcome released. Rename it, visit it, mark it unread, retire it, set its permission mode and send a message to it. Check that each one gets `not-found`. Edit its queued message and remove it. Check that each one gets `not-found`.
 - A35. (B124, B125) Create a thread with the mode Ask first and let its run end. Set the mode Unrestricted and read the thread snapshot. Check that the thread record holds the new mode. Send a message. Check that its run asks for no approval. Set the mode Ask first while the agent works. Check that the turn in flight asks for no approval. Steer the run. Check that the new attempt asks for an approval. Queue a message, and set the mode Unrestricted before its run starts. Check that this run asks for no approval.
 - A36. (B9, B126) Send a message and let its run end. Send another text with the same message id and a new command id. Check that the command gets `conflict`. Check that the timeline still shows the first text. Repeat the first command with its command id. Check that the reply is the stored one. Create a thread with a first message that has the used message id. Check that the command gets `conflict`. Check that the catalog shows no new thread. Steer a run that works. Send another text with the message id of the steer. Check that the command gets `conflict`.
+- A37. (B8, B46, B68, B105) Give the thread of a tool caller the mode Routine actions with the local agent. Let it create a thread with the mode Accept edits. Check the refusal. Let it create one with the mode Ask first. Check that the thread exists. Send a message of a person with white space at both ends. Check that the thread holds it as sent. Send the same text from a tool caller. Check that the thread holds it with no white space at its ends. Check that the line before the text that the agent gets holds the id of the sending thread and not its title.
 
 ## Open questions
 

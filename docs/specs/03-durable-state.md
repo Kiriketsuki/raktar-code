@@ -131,6 +131,10 @@ Queued follow-up actions:
 
 - B46. A repeat of an accepted command with the target kind environment returns its stored reply and changes nothing. A repeated check request starts no second check. This is a rule of Raktar Code, because the baseline keeps no record of such a command.
 
+### Slice 1 clarification: Command id with another command name
+
+- B47. A client can send the id of an accepted command again with another command name. The server then refuses the command with the tag `conflict` and changes nothing. The record of the first command stays as it is. This is a rule of Raktar Code, not baseline behaviour. The baseline returns the stored reply of the first command.
+
 ## States and transitions
 
 - Event log. The latest sequence starts at 0 and grows with each commit. The replay boundary stays 0 in Slice 1, so no event is missing.
@@ -313,6 +317,7 @@ This area uses no outside tool or outside protocol.
 - A20. (B41, B42, B43, B44, E14) Take the write access from the state home. Then take it only from the database file and then only from each file beside it. For this last step, leave the files beside the database from a start that did not close cleanly. Start the server from the command line each time. Check exit code 1, no readiness and the name of the file or folder in the error. Check that the error tells the person to make it writable and never to remove a file. Check that no stored file changed and that no new file stays. Take the write access from the state home and from the database file together. Check that the error names both. Start the desktop app in one of these cases and check the startup failure of `01-environment-runtime.md` E8. Give the write access back and start again. Check that the server reports ready and keeps the stored state. Do all this on Windows, Linux and macOS.
 - A21. (B7, B45) Let the server take a sensitive value out of an old event of a setting. Check that this event has the same id, event sequence, stream position, type and time as before. Check that the number of events is the same. Check that the payload of every other event is the same as before. Check that the stored reply of that save keeps its command id and its outcome sequence.
 - A22. (B19, B46) Save a server setting and repeat the command with its command id. Check that the reply is the same. Check that the event log has no new event. Send a check request and repeat it with its command id. Check that the server starts one check only. Send a Create project command with the command id of the setting. Check the conflict error.
+- A23. (B17, B47) Rename a thread. Send its command id again with the name of the command that retires this thread. Check the tag `conflict`. Check that the thread is still active. Send the first command again with its id. Check that the reply is the same as the first one.
 
 ## Open questions
 

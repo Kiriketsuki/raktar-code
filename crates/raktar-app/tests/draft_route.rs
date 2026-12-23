@@ -459,7 +459,7 @@ fn b71_b72_a17_low_window_grows_down_moves_up_and_caps_at_208(cx: &mut TestAppCo
         low_area - TEXT_FIELD_MAX_HEIGHT
     ));
     let value = composer_text(&mut visual, window).expect("composer text");
-    assert_eq!(value.lines().count(), 13);
+    assert_eq!(value.matches('\n').count(), 12);
     let visible_rows = with_main_view(&mut visual, window, |view, _window, cx| {
         let composer = view.composer_view().expect("composer");
         let field = composer.read_with(cx, |composer, _| composer.field().clone());

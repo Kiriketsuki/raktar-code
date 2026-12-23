@@ -1,6 +1,6 @@
 //! GPUI view for the draft route of spec 10 B1 to B5, B34, B67 and B70 to B72.
 
-use gpui::{Div, Entity, IntoElement, ParentElement, Styled, div, px, rgb};
+use gpui::{Div, Entity, InteractiveElement, ParentElement, Styled, div, px, rgb};
 
 use crate::composer_view::ComposerView;
 use crate::draft_model::{DraftHeading, DraftViewContent, draft_composer_top};
@@ -32,7 +32,7 @@ pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
     let heading_bottom = (input.area_height - top + CONTENT_GAP).max(0.0);
     let view = draft_frame().child(draft_heading(theme, heading_text, heading_bottom));
     match input.composer {
-        Some(composer) => view.child(draft_composer(composer, top)),
+        Some(composer) => view.child(draft_composer(composer, top, input.composer_height)),
         None => view,
     }
 }
@@ -66,12 +66,13 @@ fn draft_heading(theme: &Theme, heading_text: String, heading_bottom: f32) -> Di
         )
 }
 
-fn draft_composer(composer: Entity<ComposerView>, top: f32) -> Div {
+fn draft_composer(composer: Entity<ComposerView>, top: f32, height: f32) -> Div {
     div()
         .id(DRAFT_COMPOSER_ID)
         .debug_selector(|| DRAFT_COMPOSER_ID.to_string())
         .absolute()
         .top(px(top))
+        .h(px(height))
         .left(px(0.0))
         .right(px(0.0))
         .flex()

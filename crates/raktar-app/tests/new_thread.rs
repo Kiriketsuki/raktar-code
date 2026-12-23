@@ -482,6 +482,12 @@ fn open_overlay(visual: &mut VisualTestContext, window: AnyWindowHandle) {
 #[gpui::test]
 fn e8_a16_new_thread_shortcut_does_nothing_on_error_screen(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_window(cx, "shortcut-error");
+    send_event(
+        &mut visual,
+        window,
+        connected_snapshot(ENVIRONMENT_ID),
+        Duration::ZERO,
+    );
     cx.update(|app| {
         open_error_window(
             app,

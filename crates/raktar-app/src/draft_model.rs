@@ -91,8 +91,7 @@ pub fn draft_composer_width(window_width: f32, area_width: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local_state::LocalState;
-    use crate::local_state::put_draft;
+    use crate::local_state::{LocalState, put_draft};
     use raktar_client::CatalogPhase;
     use std::sync::Arc;
 

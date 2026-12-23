@@ -377,7 +377,7 @@ impl TextFieldView {
         self.edit_model(window, cx, |model| model.insert_line_break(now));
     }
 
-    pub fn set_width(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_width(&mut self, width: f32, _window: &mut Window, cx: &mut Context<Self>) {
         self.props.width = width;
         self.sync_layout();
         cx.notify();
@@ -389,7 +389,12 @@ impl TextFieldView {
         cx.notify();
     }
 
-    pub fn set_max_height(&mut self, max_height: f32, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_max_height(
+        &mut self,
+        max_height: f32,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.props.max_height = max_height;
         self.sync_layout();
         cx.notify();

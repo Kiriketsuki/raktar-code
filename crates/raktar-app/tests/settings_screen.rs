@@ -251,7 +251,7 @@ fn a1_a34_b1_b65_settings_opens_from_home_thread_and_draft(cx: &mut TestAppConte
 
 #[gpui::test]
 fn b213_b214_a63_settings_frame_follows_window_and_fills_below_top_bar(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_at(cx, "frame", 1100, 780, |_, _| {});
+    let (_dir, _window, mut visual) = open_at(cx, "frame", 1100, 780, |_, _| {});
     open_settings(&mut visual);
     let normal = SettingsFrame::for_window(1100.0, 780.0);
     assert!((normal.x - 40.0).abs() < 0.01);

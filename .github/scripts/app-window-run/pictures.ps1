@@ -120,7 +120,7 @@ function Save-SettingsScreenshots {
     foreach ($click in $Clicks) {
         $sent = Send-LogicalClick -Handle $Handle -LogicalX $click[0] -LogicalY $click[1]
         if (-not $sent) {
-            Add-SummaryLine "- Settings pictures $Stem: skipped because the runner did not send the click."
+            Add-SummaryLine "- Settings pictures ${Stem}: skipped because the runner did not send the click."
             return
         }
         Start-Sleep -Milliseconds $KeyPressSettleMilliseconds

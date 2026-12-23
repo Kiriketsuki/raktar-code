@@ -82,6 +82,7 @@ pub struct LocalConnectionShell {
     last_catalog: Option<CatalogData>,
     last_catalog_revision: Option<u64>,
     last_thread_revision: Option<u64>,
+    last_thread: Option<ThreadData>,
     desired_thread_id: Option<String>,
     stream_notices: Vec<StreamNotice>,
     environment: Option<EnvironmentLink>,
@@ -103,6 +104,7 @@ impl LocalConnectionShell {
             last_catalog: None,
             last_catalog_revision: None,
             last_thread_revision: None,
+            last_thread: None,
             desired_thread_id: None,
             stream_notices: Vec::new(),
             environment: Some(EnvironmentLink::new()),
@@ -164,6 +166,7 @@ impl LocalConnectionShell {
         self.last_catalog = None;
         self.last_catalog_revision = None;
         self.last_thread_revision = None;
+        self.last_thread = None;
         self.desired_thread_id = None;
         self.stream_notices.clear();
         if let Some(client) = self.client.take() {
@@ -520,6 +523,7 @@ impl LocalConnectionShell {
         if self.last_thread_revision != Some(thread_revision) {
             self.last_thread_revision = Some(thread_revision);
             let thread = controller.thread_data();
+            self.last_thread = thread.clone();
             self.stream_notices.push(StreamNotice::Thread(thread));
         }
     }

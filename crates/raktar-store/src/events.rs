@@ -21,6 +21,7 @@ impl Store {
     ) -> Result<Vec<StoredEvent>, StoreError> {
         read_events_on(&self.connection, filter, Some(excluded_type))
     }
+
     /// Highest stream position in each stream among events of one type.
     pub fn read_max_stream_positions(
         &self,

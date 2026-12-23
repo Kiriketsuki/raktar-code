@@ -13,6 +13,7 @@ $modules = @(
     'run-first.ps1',
     'run-second.ps1',
     'run-third.ps1',
+    'timeline.ps1',
     'main.ps1'
 )
 foreach ($module in $modules) {

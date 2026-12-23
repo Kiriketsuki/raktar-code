@@ -1,12 +1,26 @@
 function New-AppProcess {
-    param([string]$Tag, [string]$LocalAppData, [hashtable]$ExtraEnv, [string]$RepoRootPath)
+    param(
+        [string]$Tag,
+        [string]$LocalAppData,
+        [hashtable]$ExtraEnv,
+        [string]$RepoRootPath,
+        [string]$ExecutablePath = '',
+        [string[]]$Arguments = @()
+    )
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = Join-Path $RepoRootPath $AppRelativePath
+    if ($ExecutablePath) {
+        $psi.FileName = $ExecutablePath
+    } else {
+        $psi.FileName = Join-Path $RepoRootPath $AppRelativePath
+    }
     $psi.WorkingDirectory = $RepoRootPath
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.Environment['LOCALAPPDATA'] = $LocalAppData
+    foreach ($argument in $Arguments) {
+        [void]$psi.ArgumentList.Add($argument)
+    }
     foreach ($key in $ExtraEnv.Keys) {
         $psi.Environment[$key] = [string]$ExtraEnv[$key]
     }
@@ -54,9 +68,11 @@ function Start-AppRun {
         [hashtable]$ExtraEnv,
         [int]$WaitSeconds,
         [string]$RepoRootPath,
-        [string]$LogPath
+        [string]$LogPath,
+        [string]$ExecutablePath = '',
+        [string[]]$Arguments = @()
     )
-    $process = New-AppProcess -Tag $Tag -LocalAppData $LocalAppData -ExtraEnv $ExtraEnv -RepoRootPath $RepoRootPath
+    $process = New-AppProcess -Tag $Tag -LocalAppData $LocalAppData -ExtraEnv $ExtraEnv -RepoRootPath $RepoRootPath -ExecutablePath $ExecutablePath -Arguments $Arguments
     $run = @{
         Tag = $Tag
         Process = $process

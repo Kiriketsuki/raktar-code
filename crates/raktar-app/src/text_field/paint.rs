@@ -1,4 +1,4 @@
-use gpui::{App, Bounds, Hsla, ShapedLine, Window, fill, point, px, size};
+use gpui::{App, Bounds, Hsla, TextAlign, Window, fill, point, px, size};
 
 use super::layout::VisibleRow;
 use super::model::{FieldMode, TextModel};

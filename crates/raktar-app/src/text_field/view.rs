@@ -1,6 +1,5 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
@@ -10,7 +9,8 @@ use gpui::{
 
 use super::layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
 use super::model::{FieldMode, TextConfig, TextModel};
-use super::moves::{KeyModifiers, MoveCommand, Platform, command_for_key};
+use super::mouse::{key_event, platform_for};
+use super::moves::{KeyModifiers, MoveCommand, command_for_key};
 use super::text::Position;
 use super::undo::EditKind;
 use crate::open_parts_state::{OpenPartsState, handle_escape_key};
@@ -300,6 +300,11 @@ impl TextFieldView {
         self.layout.borrow().visible_rows(&model)
     }
 
+    pub fn cursor_visible(&self) -> bool {
+        let model = self.model.borrow();
+        self.layout.borrow().is_cursor_visible(&model)
+    }
+
     pub fn render_stats(&self) -> RenderStats {
         *self.stats.borrow()
     }
@@ -357,14 +362,14 @@ impl TextFieldView {
         (self.clock)(cx)
     }
 
-    fn take_model(&self) -> TextModel {
+    pub(super) fn take_model(&self) -> TextModel {
         std::mem::replace(
             &mut *self.model.borrow_mut(),
             TextModel::new(TextConfig::single_line()),
         )
     }
 
-    pub(super) fn sync_layout(&self, window: &Window) {
+    pub(super) fn sync_layout(&self, _window: &Window) {
         let model = self.model.borrow();
         let config = layout_config(&model, &self.props);
         self.layout
@@ -491,6 +496,12 @@ impl TextFieldView {
                 primary,
                 composition_open,
             )));
+            if shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            cx.stop_propagation();
             return;
         }
         let key_modifiers = KeyModifiers {
@@ -568,30 +579,5 @@ impl TextFieldView {
                 self.edit_model(window, cx, |model| model.apply_command(other, shift, now));
             }
         }
-    }
-}
-
-fn key_event(
-    key: TextKey,
-    event: &KeyDownEvent,
-    primary: bool,
-    composition_open: bool,
-) -> TextKeyEvent {
-    let modifiers = event.keystroke.modifiers;
-    TextKeyEvent {
-        key,
-        shift: modifiers.shift,
-        alt: modifiers.alt,
-        primary,
-        repeat: event.is_held,
-        composition_open,
-    }
-}
-
-fn platform_for(cx: &App) -> Platform {
-    if cx.platform_info().is_mac() {
-        Platform::MacOs
-    } else {
-        Platform::Other
     }
 }

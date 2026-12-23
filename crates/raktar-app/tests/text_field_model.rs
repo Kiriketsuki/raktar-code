@@ -1,0 +1,416 @@
+use raktar_app::text_field::{
+    FieldMode, KeyModifiers, MoveCommand, Platform, Position, TYPING_PAUSE_MS, TextConfig,
+    TextModel, UNDO_LIMIT_BYTES, UNDO_LIMIT_ENTRIES, byte_to_utf16_offset, command_for_key,
+    utf16_to_byte_offset,
+};
+use unicode_segmentation::UnicodeSegmentation;
+
+fn boundary(line: &str, byte: usize) -> bool {
+    if byte > line.len() || !line.is_char_boundary(byte) {
+        return false;
+    }
+    byte == line.len() || line.grapheme_indices(true).any(|(start, _)| start == byte)
+}
+
+fn assert_valid(model: &TextModel) {
+    let value = model.value();
+    let lines: Vec<&str> = value.split('\n').collect();
+    assert_eq!(lines.len(), model.line_count());
+    let cursor = model.cursor();
+    let line = lines.get(cursor.line).expect("cursor line");
+    assert!(boundary(line, cursor.byte), "cursor {:?}", cursor);
+    if let Some((start, end)) = model.selection() {
+        let first = lines.get(start.line).expect("selection start line");
+        let second = lines.get(end.line).expect("selection end line");
+        assert!(boundary(first, start.byte), "selection start {:?}", start);
+        assert!(boundary(second, end.byte), "selection end {:?}", end);
+    }
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+}
+
+#[test]
+fn r1_1_random_edits_keep_cursor_and_selection_on_grapheme_boundaries() {
+    let mut random = Lcg(0x4200_2026);
+    let mut model = TextModel::new(TextConfig::multi_line());
+    let pieces = ["a", "é", "👨‍👩‍👧", "日", "e\u{301}", " ", "\n"];
+    for step in 0..160u64 {
+        let now = step * 50;
+        let text = pieces[(random.next() as usize) % pieces.len()];
+        model = match random.next() % 20 {
+            0 => model.type_text(text, now),
+            1 => model.paste(text, now),
+            2 => model.insert_line_break(now),
+            3 => model.delete_backward(now),
+            4 => model.delete_forward(now),
+            5 => model.delete_word_backward(now),
+            6 => model.delete_word_forward(now),
+            7 => model.move_left(random.next() % 2 == 0),
+            8 => model.move_right(random.next() % 2 == 0),
+            9 => model.move_word_left(random.next() % 2 == 0),
+            10 => model.move_word_right(random.next() % 2 == 0),
+            11 => model.move_up(random.next() % 2 == 0),
+            12 => model.move_down(random.next() % 2 == 0),
+            13 => model.move_home(random.next() % 2 == 0),
+            14 => model.move_end(random.next() % 2 == 0),
+            15 => model.move_doc_start(random.next() % 2 == 0),
+            16 => model.move_doc_end(random.next() % 2 == 0),
+            17 => model.undo(now),
+            18 => model.redo(now),
+            _ => model.compose_text(text, now),
+        };
+        if random.next() % 7 == 0 {
+            model = if random.next() % 2 == 0 {
+                model.commit_composition(None, now)
+            } else {
+                model.cancel_composition()
+            };
+        }
+        assert_valid(&model);
+    }
+}
+
+#[test]
+fn r1_2_utf16_conversions_handle_two_unit_chars_joined_signs_and_mid_char() {
+    let emoji = "😀";
+    assert_eq!(byte_to_utf16_offset(emoji, 0), 0);
+    assert_eq!(byte_to_utf16_offset(emoji, 1), 0);
+    assert_eq!(byte_to_utf16_offset(emoji, 2), 0);
+    assert_eq!(byte_to_utf16_offset(emoji, 3), 0);
+    assert_eq!(byte_to_utf16_offset(emoji, 4), 2);
+    assert_eq!(utf16_to_byte_offset(emoji, 0), 0);
+    assert_eq!(utf16_to_byte_offset(emoji, 1), 0);
+    assert_eq!(utf16_to_byte_offset(emoji, 2), 4);
+    assert_eq!(utf16_to_byte_offset(emoji, 9), 4);
+    let joined = "e\u{301}a";
+    assert_eq!(byte_to_utf16_offset(joined, 1), 0);
+    assert_eq!(byte_to_utf16_offset(joined, 3), 2);
+    assert_eq!(utf16_to_byte_offset(joined, 1), 0);
+    assert_eq!(utf16_to_byte_offset(joined, 2), 3);
+    assert_eq!(utf16_to_byte_offset(joined, 3), 4);
+}
+
+#[test]
+fn r1_2_model_utf16_positions_cover_lines_and_newlines() {
+    let model = TextModel::new(TextConfig::multi_line()).set_value("😀e\u{301}\n日", 0);
+    assert_eq!(model.utf16_len(), 6);
+    assert_eq!(model.position_to_utf16(Position::new(0, 4)), 2);
+    assert_eq!(model.position_to_utf16(Position::new(0, 7)), 4);
+    assert_eq!(model.position_to_utf16(Position::new(1, 0)), 5);
+    assert_eq!(model.position_to_utf16(Position::new(1, 3)), 6);
+    assert_eq!(model.position_from_utf16(1), Position::new(0, 0));
+    assert_eq!(model.position_from_utf16(2), Position::new(0, 4));
+    assert_eq!(model.position_from_utf16(3), Position::new(0, 4));
+    assert_eq!(model.position_from_utf16(4), Position::new(0, 7));
+    assert_eq!(model.position_from_utf16(5), Position::new(1, 0));
+    assert_eq!(model.position_from_utf16(6), Position::new(1, 3));
+    assert_eq!(model.position_from_utf16(99), Position::new(1, 3));
+}
+
+#[test]
+fn r1_3_moves_and_deletes_by_grapheme_word_line_and_both_ends() {
+    let model = TextModel::new(TextConfig::multi_line()).set_value("one two three\nshort\nend", 0);
+    let start = model.move_doc_start(false).move_word_right(false);
+    assert_eq!(start.cursor(), Position::new(0, 3));
+    assert_eq!(start.move_right(false).cursor(), Position::new(0, 4));
+    let selected = start.move_right(true);
+    assert_eq!(
+        selected.selection(),
+        Some((Position::new(0, 3), Position::new(0, 4)))
+    );
+    assert_eq!(selected.move_left(false).cursor(), Position::new(0, 3));
+    assert_eq!(selected.move_right(false).cursor(), Position::new(0, 4));
+    let middle = model.select_to(Position::new(0, 7), false);
+    assert_eq!(middle.move_home(false).cursor(), Position::new(0, 0));
+    assert_eq!(middle.move_end(false).cursor(), Position::new(0, 13));
+    assert_eq!(middle.move_doc_start(false).cursor(), Position::new(0, 0));
+    assert_eq!(middle.move_doc_end(false).cursor(), Position::new(2, 3));
+    assert_eq!(
+        middle.move_home(true).selection(),
+        Some((Position::new(0, 7), Position::new(0, 0)))
+    );
+}
+
+#[test]
+fn r1_3_vertical_move_keeps_column_over_short_line() {
+    let model = TextModel::new(TextConfig::multi_line()).set_value("abcdef\nx\nabcdef", 0);
+    let model = model.select_to(Position::new(0, 4), false);
+    assert_eq!(model.cursor(), Position::new(0, 4));
+    let down = model.move_down(false);
+    assert_eq!(down.cursor(), Position::new(1, 1));
+    let down_again = down.move_down(false);
+    assert_eq!(down_again.cursor(), Position::new(2, 4));
+    let up = down_again.move_up(false);
+    assert_eq!(up.cursor(), Position::new(1, 1));
+    assert_eq!(up.move_up(false).cursor(), Position::new(0, 4));
+}
+
+#[test]
+fn r1_3_mac_and_other_system_keys_map_to_commands() {
+    let primary = KeyModifiers {
+        shift: false,
+        alt: false,
+        primary: true,
+    };
+    let alt = KeyModifiers {
+        shift: false,
+        alt: true,
+        primary: false,
+    };
+    assert_eq!(
+        command_for_key("left", alt, Platform::MacOs),
+        Some(MoveCommand::WordLeft)
+    );
+    assert_eq!(
+        command_for_key("left", primary, Platform::MacOs),
+        Some(MoveCommand::Home)
+    );
+    assert_eq!(
+        command_for_key("backspace", alt, Platform::MacOs),
+        Some(MoveCommand::WordBackspace)
+    );
+    assert_eq!(
+        command_for_key("left", primary, Platform::Other),
+        Some(MoveCommand::WordLeft)
+    );
+    assert_eq!(
+        command_for_key("home", KeyModifiers::default(), Platform::Other),
+        Some(MoveCommand::Home)
+    );
+    assert_eq!(
+        command_for_key("backspace", primary, Platform::Other),
+        Some(MoveCommand::WordBackspace)
+    );
+    let redo = KeyModifiers {
+        shift: true,
+        ..primary
+    };
+    assert_eq!(
+        command_for_key("z", primary, Platform::Other),
+        Some(MoveCommand::Undo)
+    );
+    assert_eq!(
+        command_for_key("z", redo, Platform::MacOs),
+        Some(MoveCommand::Redo)
+    );
+}
+
+#[test]
+fn r1_3_deletes_by_grapheme_word_line_and_ends() {
+    let base =
+        || TextModel::new(TextConfig::multi_line()).set_value("one two three\nshort\nend", 0);
+    let at = |byte: usize| {
+        base()
+            .move_doc_start(false)
+            .select_to(Position::new(0, byte), false)
+    };
+    assert_eq!(
+        at(7).delete_backward(1).value(),
+        "one two three\nshort\nend".replace("one two", "one tw")
+    );
+    assert_eq!(
+        at(7).delete_word_backward(1).value(),
+        "one  three\nshort\nend"
+    );
+    assert_eq!(
+        at(4).delete_word_forward(1).value(),
+        "one  three\nshort\nend"
+    );
+    assert_eq!(at(7).delete_forward(1).value(), "one twothree\nshort\nend");
+    let line_start = base().select_to(Position::new(1, 0), false);
+    assert_eq!(
+        line_start.delete_backward(1).value(),
+        "one two threeshort\nend"
+    );
+}
+
+#[test]
+fn r1_4_composition_start_change_end_is_one_undo_step() {
+    let model = TextModel::new(TextConfig::single_line());
+    let model = model.compose_text("に", 1);
+    assert!(model.is_composing());
+    assert_eq!(
+        model.composition_range(),
+        Some((Position::new(0, 0), Position::new(0, 3)))
+    );
+    let model = model.compose_text("にほ", 2);
+    assert_eq!(model.value(), "にほ");
+    let model = model.commit_composition(Some("日本"), 3);
+    assert!(!model.is_composing());
+    assert_eq!(model.value(), "日本");
+    assert_eq!(model.undo_depth(), 1);
+    assert_eq!(model.undo(4).value(), "");
+    assert_eq!(model.undo(4).redo_depth(), 1);
+}
+
+#[test]
+fn r1_4_composition_cancel_and_owner_value_leave_clean_state() {
+    let model = TextModel::new(TextConfig::single_line());
+    let model = model.compose_text("あ", 1).compose_text("あい", 2);
+    let cancelled = model.cancel_composition();
+    assert!(!cancelled.is_composing());
+    assert_eq!(cancelled.value(), "");
+    assert_eq!(cancelled.undo_depth(), 0);
+    let replaced = model.set_value("new", 3);
+    assert!(!replaced.is_composing());
+    assert_eq!(replaced.value(), "new");
+    let restored = model.restore_value("back", 4);
+    assert!(!restored.is_composing());
+    assert_eq!(restored.value(), "back");
+    assert!(restored.undo_depth() >= 1);
+}
+
+#[test]
+fn r1_5_typing_joins_until_pause_move_paste_or_other_edit() {
+    let mut model = TextModel::new(TextConfig::single_line())
+        .type_text("a", 0)
+        .type_text("b", 100);
+    assert_eq!(model.undo_depth(), 1);
+    model = model.paste("xy", 200);
+    assert_eq!(model.undo_depth(), 2);
+    model = model.move_left(false).type_text("c", 300);
+    assert_eq!(model.undo_depth(), 3);
+    assert_eq!(model.undo(400).value(), "abxy");
+    assert_eq!(model.undo(401).value(), "ab");
+    assert_eq!(model.undo(402).value(), "");
+    assert_eq!(model.redo(403).value(), "ab");
+    let paused = TextModel::new(TextConfig::single_line())
+        .type_text("a", 0)
+        .type_text("b", TYPING_PAUSE_MS + 1);
+    assert_eq!(paused.undo_depth(), 2);
+    let redo_cleared = paused.undo(1).type_text("z", 2);
+    assert_eq!(redo_cleared.redo_depth(), 0);
+}
+
+#[test]
+fn r1_5_undo_history_limits_entries_and_bytes() {
+    let mut model = TextModel::new(TextConfig::single_line());
+    for step in 0..(UNDO_LIMIT_ENTRIES + 20) {
+        model = model.paste("x", step as u64 + 1);
+    }
+    assert!(model.undo_depth() <= UNDO_LIMIT_ENTRIES);
+    assert!(model.undo_bytes() <= UNDO_LIMIT_BYTES);
+    let giant = "y".repeat(UNDO_LIMIT_BYTES + 100);
+    let model = TextModel::new(TextConfig::single_line()).paste(&giant, 1);
+    assert!(model.undo_bytes() <= UNDO_LIMIT_BYTES);
+    assert!(model.undo_depth() <= UNDO_LIMIT_ENTRIES);
+}
+
+#[test]
+fn r1_5_owner_value_set_and_restore_follow_doc_comment() {
+    let model = TextModel::new(TextConfig::single_line()).set_value("old", 0);
+    let typed = model.type_text("x", 1);
+    assert_eq!(typed.value(), "oldx");
+    let set = typed.set_value("new", 2);
+    assert_eq!(set.value(), "new");
+    assert_eq!(set.cursor(), Position::new(0, 3));
+    assert_eq!(set.undo_depth(), 0);
+    assert_eq!(set.redo_depth(), 0);
+    assert_eq!(set.undo(3).value(), "new");
+    let restored = set.type_text("!", 4).restore_value("back", 5);
+    assert_eq!(restored.value(), "back");
+    assert_eq!(restored.cursor(), Position::new(0, 4));
+    assert_eq!(restored.undo_depth(), 2);
+    assert_eq!(restored.undo(6).value(), "new!");
+    assert_eq!(restored.undo(6).undo(7).value(), "new");
+}
+
+#[test]
+fn r1_6_single_line_paste_turns_each_line_break_into_a_space() {
+    let model = TextModel::new(TextConfig::single_line()).paste("a\nb\r\nc\rd", 1);
+    assert_eq!(model.value(), "a b c d");
+    assert_eq!(model.line_count(), 1);
+    assert_eq!(model.cursor(), Position::new(0, 7));
+    let multiline = TextModel::new(TextConfig::multi_line()).paste("a\r\nb\rc\n", 1);
+    assert_eq!(multiline.value(), "a\nb\nc\n");
+    assert_eq!(multiline.line_count(), 4);
+    assert_eq!(multiline.cursor(), Position::new(3, 0));
+}
+
+#[test]
+fn r1_9_model_edit_touches_one_line_in_long_text() {
+    let text = vec!["ab"; 60_000].join("\n");
+    let model = TextModel::new(TextConfig::multi_line()).set_value(&text, 0);
+    let before: Vec<u64> = (0..model.line_count())
+        .map(|line| model.line_revision(line).unwrap_or(0))
+        .collect();
+    let edited = model
+        .select_to(Position::new(30_000, 1), false)
+        .type_text("x", 1);
+    let touched = before
+        .iter()
+        .enumerate()
+        .filter(|(line, revision)| edited.line_revision(*line) != Some(**revision))
+        .count();
+    assert_eq!(touched, 1);
+    assert_eq!(edited.cursor(), Position::new(30_000, 2));
+}
+
+#[test]
+fn r1_9_one_long_line_stays_one_line_after_edit() {
+    let text = "a".repeat(120_000);
+    let model = TextModel::new(TextConfig::single_line()).set_value(&text, 0);
+    let edited = model.type_text("b", 1);
+    assert_eq!(edited.line_count(), 1);
+    assert_eq!(edited.value().len(), 120_001);
+    assert_eq!(edited.cursor(), Position::new(0, 120_001));
+}
+
+#[test]
+fn r1_11_disabled_and_read_only_models_block_every_edit() {
+    let disabled = TextModel::new(TextConfig::single_line())
+        .set_value("secret", 0)
+        .with_mode(FieldMode::Disabled);
+    let edited = disabled
+        .type_text("x", 1)
+        .paste("y", 2)
+        .delete_backward(3)
+        .delete_forward(4)
+        .undo(5)
+        .compose_text("z", 6)
+        .commit_composition(None, 7)
+        .cancel_composition();
+    assert_eq!(edited.value(), "secret");
+    assert_eq!(edited.undo_depth(), 0);
+    assert!(!edited.is_composing());
+    let read_only = TextModel::new(TextConfig::single_line())
+        .set_value("secret", 0)
+        .with_mode(FieldMode::ReadOnly);
+    let edited = read_only
+        .type_text("x", 1)
+        .paste("y", 2)
+        .delete_backward(3)
+        .undo(4);
+    assert_eq!(edited.value(), "secret");
+    assert_eq!(edited.move_left(false).cursor(), Position::new(0, 5));
+}
+
+#[test]
+fn r1_12_hidden_model_word_moves_do_not_reveal_words() {
+    let model = TextModel::new(TextConfig::single_line().hidden()).type_text("secret word", 0);
+    assert_eq!(model.cursor(), Position::new(0, 11));
+    let moved = model.move_word_left(false);
+    assert_eq!(moved.cursor(), Position::new(0, 10));
+    assert_eq!(model.select_word_at(Position::new(0, 0)).selection(), None);
+    let normal = TextModel::new(TextConfig::single_line()).set_value("secret word", 0);
+    assert_ne!(normal.move_word_left(false).cursor(), moved.cursor());
+}
+
+#[test]
+fn r1_13_debug_output_contains_no_text_of_a_person() {
+    let visible = TextModel::new(TextConfig::single_line()).set_value("private words", 0);
+    let hidden = TextModel::new(TextConfig::single_line().hidden()).set_value("private words", 0);
+    assert!(!format!("{visible:?}").contains("private"));
+    assert!(!format!("{hidden:?}").contains("private"));
+    assert_eq!(hidden.value(), "private words");
+}

@@ -10,7 +10,7 @@ use gpui::{
     div, px, rgb,
 };
 
-use super::layout::{FieldLayout, LayoutConfig, VisibleRow};
+use super::layout::{FieldLayout, VisibleRow};
 use super::model::TextModel;
 use super::paint::{
     accessibility_description, paint_row_decorations, paint_row_selection, paint_row_text,

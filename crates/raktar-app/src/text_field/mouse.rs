@@ -1,7 +1,8 @@
-use gpui::{Context, MouseDownEvent, MouseUpEvent, Pixels, Point, Window, px};
+use gpui::{App, Context, KeyDownEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, Window, px};
 
+use super::moves::Platform;
 use super::text::Position;
-use super::view::TextFieldView;
+use super::view::{TextFieldView, TextKey, TextKeyEvent};
 
 impl TextFieldView {
     pub(super) fn on_mouse_down(
@@ -92,5 +93,30 @@ impl TextFieldView {
             row.line,
             model.model_offset(row.line, display_byte),
         ))
+    }
+}
+
+pub(super) fn key_event(
+    key: TextKey,
+    event: &KeyDownEvent,
+    primary: bool,
+    composition_open: bool,
+) -> TextKeyEvent {
+    let modifiers = event.keystroke.modifiers;
+    TextKeyEvent {
+        key,
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+        primary,
+        repeat: event.is_held,
+        composition_open,
+    }
+}
+
+pub(super) fn platform_for(cx: &App) -> Platform {
+    if cx.platform_info().is_mac() {
+        Platform::MacOs
+    } else {
+        Platform::Other
     }
 }

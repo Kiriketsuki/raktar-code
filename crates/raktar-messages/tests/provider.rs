@@ -25,6 +25,7 @@ fn sample_record() -> ProviderRecord {
             sample_model("model-a", "Model A", true),
             sample_model("model-b", "Model B", false),
         ],
+        permission_modes: vec!["ask_first".to_string(), "unrestricted".to_string()],
     }
 }
 
@@ -74,6 +75,11 @@ fn provider_record_round_trips_each_status_and_sign_in_status() {
                     message: optional.then(|| "needs sign-in".to_string()),
                     checked_at: CHECKED_AT.to_string(),
                     models: sample_record().models,
+                    permission_modes: if optional {
+                        vec!["ask_first".to_string()]
+                    } else {
+                        Vec::new()
+                    },
                 };
                 assert_round_trip(&record);
             }
@@ -84,6 +90,14 @@ fn provider_record_round_trips_each_status_and_sign_in_status() {
         record: sample_record(),
     };
     assert_round_trip(&changed);
+}
+
+#[test]
+fn provider_record_accepts_missing_permission_modes() {
+    let record = sample_record();
+    let text = without_field(&record, "permission_modes");
+    let decoded: ProviderRecord = from_text(&text).expect("decode missing modes");
+    assert!(decoded.permission_modes.is_empty());
 }
 
 #[test]

@@ -4,6 +4,7 @@ mod project_create;
 mod provider;
 mod reset;
 mod sensitive_edits;
+mod startup_report;
 mod system;
 mod task_loop;
 mod thread_commands;

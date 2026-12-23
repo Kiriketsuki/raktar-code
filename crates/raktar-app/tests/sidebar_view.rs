@@ -199,6 +199,8 @@ fn b21_b34_b51_b52_b65_a19_a27_wide_sidebar_control_tooltip_and_parts(cx: &mut T
     let header = visual.debug_bounds("sidebar-header").expect("header");
     let list = visual.debug_bounds("sidebar-list").expect("list");
     let footer = visual.debug_bounds("sidebar-footer").expect("footer");
+    assert!((header.size.height.as_f32() - 39.0).abs() < 0.5);
+    assert!((footer.size.height.as_f32() - 39.0).abs() < 0.5);
     assert!((header.origin.y.as_f32() - panel.origin.y.as_f32()).abs() < 1.0);
     assert!(
         (list.origin.y.as_f32() - (header.origin.y.as_f32() + header.size.height.as_f32())).abs()
@@ -219,6 +221,8 @@ fn b21_b34_b51_b52_b65_a19_a27_wide_sidebar_control_tooltip_and_parts(cx: &mut T
     assert!(tree.contains("\"label\": \"Sidebar\""));
     assert!(tree.contains("Threads"));
     assert!(tree.contains("\"role\": \"List\""));
+    assert!(!tree.contains("Sidebar header"));
+    assert!(!tree.contains("Sidebar footer"));
     let view_model = with_main_view(&mut visual, window, |view, _window, _cx| {
         view.sidebar_frame().view()
     });

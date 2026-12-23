@@ -11,8 +11,8 @@ use crate::sidebar_frame::{SidebarFrameView, SidebarMode};
 use crate::texts;
 use crate::theme::{
     CONTROL_PADDING_X, CONTROL_PADDING_Y, MACOS_TRAFFIC_LIGHTS_WIDTH, OVERLAY_DIM_RGBA,
-    SIDEBAR_OVERLAY_RIGHT_GAP, SIDEBAR_PART_PADDING_X, SIDEBAR_PART_PADDING_Y, SIDEBAR_WIDTH,
-    TEXT_SIZE_BODY, Theme, WINDOW_CONTROL_WIDTH, palette_for,
+    SIDEBAR_OVERLAY_RIGHT_GAP, SIDEBAR_PART_HEIGHT, SIDEBAR_PART_PADDING_X, SIDEBAR_PART_PADDING_Y,
+    SIDEBAR_WIDTH, TEXT_SIZE_BODY, Theme, WINDOW_CONTROL_WIDTH, palette_for,
 };
 
 actions!(sidebar, [ToggleSidebar]);
@@ -157,21 +157,18 @@ fn sidebar_body(theme: &Theme) -> impl IntoElement {
         .bg(rgb(theme.palette.sidebar))
         .border_r_1()
         .border_color(rgb(theme.palette.border))
-        .child(header_placeholder(theme))
+        .child(header_part())
         .child(list_placeholder(theme))
-        .child(footer_placeholder(theme))
+        .child(footer_part())
 }
 
-fn header_placeholder(theme: &Theme) -> impl IntoElement {
+fn header_part() -> impl IntoElement {
     div()
         .id("sidebar-header-part")
         .debug_selector(|| SIDEBAR_HEADER_ID.to_string())
         .flex_none()
         .px(px(SIDEBAR_PART_PADDING_X))
-        .py(px(SIDEBAR_PART_PADDING_Y))
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .child(texts::SIDEBAR_HEADER_PLACEHOLDER)
+        .h(px(SIDEBAR_PART_HEIGHT))
 }
 
 fn list_placeholder(theme: &Theme) -> impl IntoElement {
@@ -190,14 +187,11 @@ fn list_placeholder(theme: &Theme) -> impl IntoElement {
         .child(texts::SIDEBAR_LIST_PLACEHOLDER)
 }
 
-fn footer_placeholder(theme: &Theme) -> impl IntoElement {
+fn footer_part() -> impl IntoElement {
     div()
         .id("sidebar-footer-part")
         .debug_selector(|| SIDEBAR_FOOTER_ID.to_string())
         .flex_none()
         .px(px(SIDEBAR_PART_PADDING_X))
-        .py(px(SIDEBAR_PART_PADDING_Y))
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .child(texts::SIDEBAR_FOOTER_PLACEHOLDER)
+        .h(px(SIDEBAR_PART_HEIGHT))
 }

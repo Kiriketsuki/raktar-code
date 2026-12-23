@@ -40,9 +40,7 @@ pub const SIDEBAR_HIDE_LABEL: &str = "Hide sidebar";
 pub const SIDEBAR_TOGGLE_SYMBOL: &str = "☰";
 pub const SIDEBAR_ARIA_LABEL: &str = "Sidebar";
 pub const SIDEBAR_LIST_ARIA_LABEL: &str = "Threads";
-pub const SIDEBAR_HEADER_PLACEHOLDER: &str = "Sidebar header";
 pub const SIDEBAR_LIST_PLACEHOLDER: &str = "No threads";
-pub const SIDEBAR_FOOTER_PLACEHOLDER: &str = "Sidebar footer";
 
 pub fn sidebar_tooltip_text(label: &str, shortcut: &str) -> String {
     format!("{label} ({shortcut})")

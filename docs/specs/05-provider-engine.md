@@ -29,6 +29,7 @@ Waiting for later specs and areas:
 - The tool endpoint over the agent protocol connection itself, for an agent that advertises that transport: a later part of this area.
 - A short first tool list with a search for the other tools: a later part of this area and of `22-tool-gateway-and-secrets.md`. In this slice the agent gets the whole tool list.
 - The list of commands that an agent offers: a later part of this area and `10-thread-creation-and-composer.md`.
+- A notice that an agent sends: a later part of this area and of `11-conversation-timeline.md`.
 - Extra form requests of some agents: a later part of this area and `12-requests-and-approvals.md`.
 - Saved agent mode values and prompt instructions for Plan only: a later part of this area.
 - Subagent state and waiting for background work in session tool credentials: a later part of this area.
@@ -101,7 +102,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B9. A live worker reports Ready. An orderly close reports Stopped. A failed worker connection reports Error with a safe error.
 - B10. One live worker serves one provider conversation. It refuses a second thread.
 - B11. An orderly close ends a worker. After an agent exit, the next turn starts a new agent process under the same worker.
-- B12. An agent exit during a turn fails the turn with a transport error item. Pending requests and their request items become cancelled.
+- B12. An agent exit during a turn fails the turn with a transport error item. Pending requests and their request items become cancelled. An end that the server causes is no such exit. `13-thread-operations-and-status.md` B24, `09-sidebar-and-threads.md` B26 and `04-orchestration-core.md` B121 give the results of Emergency stop, of a deleted thread and of an orderly stop of the server.
 
 ### Provider conversation
 
@@ -120,7 +121,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B22. Messages, reasoning, tool items, plan items and approval requests appear as activity items.
 - B23. Assistant and reasoning text grows in place in the steps of B133 to B141. The streaming flag clears when the item completes.
 - B24. Tool calls become tool items with status and their own fields, and command and generic tool items carry input and output.
-- B25. A plan update with a step list becomes a plan item with ordered steps and each step state. Cancelled steps drop. A markdown or file plan update becomes a proposed plan. A plan removal marks the existing plan superseded.
+- B25. A plan update with a step list becomes a plan item with ordered steps and each step state. Cancelled steps drop. A markdown or file plan update becomes a proposed plan. When the agent takes a plan away, the plan counts as superseded. Its plan item gets the status completed and keeps its last steps.
 - B26. The turn ends Completed on ACP stop reason end_turn.
 - B27. The turn ends Failed with an error item on stop reason error, refusal, max_tokens or max_turn_requests. A prompt error also fails the turn.
 - B28. A stop asks the agent to cancel the turn. An agent that negotiated protocol version 2 gets ACP session/close. Other agents get ACP session/cancel. The turn ends Interrupted after a successful stop. The protocol version 2 part of this rule waits for a later part of this area.
@@ -139,7 +140,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B38. Approve returns the ACP allow-once option to the waiting agent callback. Decline returns reject-once. The turn continues from the agent.
 - B39. When the agent offers no matching option, the engine returns a cancelled outcome to the agent.
 - B40. A stop cancels pending requests and returns cancelled to the agent. A message that replaces the active attempt under `04-orchestration-core.md` B20 does the same for the requests of the old attempt.
-- B41. An orderly close cancels pending approval requests and closes the connection. A failed worker connection or a server restart expires pending approval requests.
+- B41. An orderly close of the provider worker cancels pending approval requests and closes the connection. An orderly stop of the server does the same. A failed worker connection expires pending approval requests. After a stop that was not orderly, the next start of the server expires them. An exit of the agent process is no failed worker connection, and B12 gives its result. This is baseline behaviour.
 
 ### Slice 2: Tool endpoint injection
 
@@ -291,7 +292,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 
 ### Slice 1 clarification: Exit of the agent process
 
-- B142. The agent process can exit by itself with any exit code, or an outside signal can end it. Each such exit is a failed connection.
+- B142. The agent process can exit by itself with any exit code, or an outside signal can end it. Each such exit ends the connection to the agent, and B12 and E4 give the result.
 - B143. On Linux and macOS the engine applies B109 to the rest of the process group at the moment of the exit. The group gets the normal end signal. When a member is still there after the 5 seconds of B108, the group gets the forced end signal.
 - B144. The 5 seconds of B143 start at its normal end signal. The engine stops the wait when the group has no member left.
 - B145. When no child process holds the output of the agent open, the baseline gives the result of B143 on both systems. When one holds it open, the baseline differs. On Linux it ends the systemd scope of B104, and this can take up to 10 seconds. On macOS it waits until the output ends, and this can keep a turn open with no end. For this case B143 is a rule of Raktar Code, not baseline behaviour.
@@ -355,12 +356,13 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 
 ### Slice 1 clarification: Tool calls that need no approval
 
-- B188. Three tool kinds count as read-only under B32: read, search and think. A fetch is not read-only. It needs a request under Ask first and under Accept edits. Each tool kind that this area does not name needs one too. This is baseline behaviour.
+- B188. Three tool kinds count as read-only under B32: read, search and think. A fetch is not read-only. It needs a request under Ask first and under Accept edits. Each tool kind that this area does not name needs one too. This is baseline behaviour. The agent names the kind and the paths of its own tool call, so an approval depends on an agent that tells the truth. This is a known limit, and the baseline has it too.
 - B189. Under Accept edits, a file change passes only when each of its changed paths lies below the folder in which the agent works. In Slice 1 this folder is the workspace root of the project. One path outside makes the whole tool call ask. A tool call with no changed path and one whose changed paths count as unknown ask too. This is baseline behaviour. In the baseline the other tracked folders of the project count as well, and they wait. A change of the folder itself asks. This last rule is a rule of Raktar Code, not baseline behaviour.
-- B190. The changed paths of a tool call are the paths of its locations, the paths of its diffs and the path fields of its input. The server reads the input fields `path`, `filePath` and `file_path`. The paths of each earlier update of the same tool call count too. This is baseline behaviour. A diff has one path in version 1 of the protocol. In version 2 a diff can hold a list of changes, such as a move with an old and a new path. The baseline reads this form too, and it waits.
-- B191. The changed paths count as unknown in each of these cases. A location or a diff has no path. A part of the tool call has a form that the server cannot read. A part of the content has a type that the server does not know. The server could not read an update of this tool call. The tool call names more than 256 paths. A path is blank or holds a NUL character. A relative path starts with `~`, an address scheme or a drive letter. On Linux and macOS, a relative path holds a backslash. This is baseline behaviour.
+- B190. The changed paths of a tool call are the paths of its locations, the paths of its diffs and three path fields of its input. The server reads the fields `path`, `filePath` and `file_path` at the top level of the input. A field with the value null counts as absent. The paths of each earlier update of the same tool call count too. This is baseline behaviour. A diff has one path in version 1 of the protocol. In version 2 a diff can hold a list of changes, such as a move with an old and a new path. The baseline reads this form too, and it waits.
+- B191. The changed paths count as unknown in each of these cases. A location or a diff has no path. One of the three path fields of the input holds something other than a text, such as a list. A part of the tool call has a form that the server cannot read. A part of the content has a type that the server does not know. The server could not read an update of this tool call. The tool call names more than 256 paths. A path is blank or holds a NUL character. A relative path starts with `~`, an address scheme or a drive letter. On Linux and macOS, a relative path holds a backslash. This is baseline behaviour.
 - B192. The server compares resolved paths. A relative path starts at the folder in which the agent works. The server resolves each link in the changed path and in the folder, also a directory junction of Windows. A part of the path can be missing, as for a new file. The server then resolves the nearest folder above it that exists, and adds the missing part as the agent wrote it. A path that the server cannot resolve does not count as inside. Examples are a link that leads nowhere, a ring of links, a folder with no read right and a path that goes through a file. On Windows the compare ignores the letter case and takes a slash and a backslash as equal. On each system the resolved part has the letter case of the disk. This is baseline behaviour. A path with a `..` part never counts as inside. This last rule is a rule of Raktar Code, not baseline behaviour.
 - B193. An approval request of the agent can leave out the title, the kind, the input, the content or the locations of its tool call. The server then takes them from the earlier updates of the same tool call. An input with no field counts as left out. Without a kind there too, B188 holds for a kind that this area does not name. This is baseline behaviour.
+- B194. The server also checks five more fields at the top level of the input: `relativePath`, `filename`, `fileName`, `newPath` and `oldPath`. They give no changed path. Under Accept edits, the tool call asks when one of them names a path that does not lie below the folder of B189. It also asks when one of them has a value that makes the paths unknown under B191. The value null counts as absent. A tool call with paths in these five fields only has no changed path, so it asks too. The fields of each earlier update of the same tool call count too. This is a rule of Raktar Code, not baseline behaviour.
 
 ## States and transitions
 
@@ -498,7 +500,7 @@ Model Context Protocol exchange:
 - E1. An unknown configured provider id fails the turn with an error item and opens no worker.
 - E2. A missing or failed agent program fails the worker and the turn with an error item.
 - E3. The engine fails the start and the turn with an error item when the agent answers no startup call in 90 seconds. The 90 seconds limit applies to each startup call on its own. The startup calls are `initialize`, `session/new`, `session/load` and `session/resume`. A sign-in call has no such limit.
-- E4. An agent exit during a turn fails the turn with a transport error item. Pending requests and their request items become cancelled. The worker stays Ready. The next turn starts a new agent process.
+- E4. An agent exit during a turn fails the turn with a transport error item. Pending requests and their request items become cancelled. The worker stays Ready. The next turn starts a new agent process. B12 says which exits count.
 - E5. An unconfirmed stop after 10 seconds returns a timeout error. The turn stays open.
 - E6. An ACP prompt error fails the turn with an error item. B129 to B132 say what the item holds.
 - E7. A refusal, max_tokens or max_turn_requests stop fails the turn with a named error item. A refusal says the next turn excludes the message and reply.
@@ -589,6 +591,7 @@ Model Context Protocol exchange:
 - A68. (B34, B156, B189, B190, B191) Use Accept edits. Change a file of the project. Check that no request shows. Name one path inside and one outside. Check the request. Name an inside path in the locations and an outside path in the diff. Check the request. Name an outside path in an earlier update of the call and an inside path in the request. Check the request. Send a change with no path, one with a blank path and one with 257 paths. Check a request for each. Name the workspace root itself. Check the request.
 - A69. (B189, B192) Use Accept edits. Put a link to a folder outside into the project. Change a file behind it. Check the request. Create a new file behind this link. Check the request. On Windows, do both with a directory junction. Check a request for each. Put a link to another folder of the project there. Change a file behind it. Check that no request shows. Create a new file in a new folder of the project. Check that no request shows. Put a link that leads nowhere into the project. Change a file behind it. Check the request. On Windows, change a file of the project and name its path in capital letters. Check that no request shows.
 - A70. (B193) Use Accept edits. Send a tool call of the kind edit with a location in the project. Then ask permission with the id of this call only. Check that no request shows. Send a tool call with a title and no kind, and ask permission with its id only. Check the request. Check that its card shows the title.
+- A71. (B190, B191, B194) Use Accept edits. Send a change with an inside path in `path` and an outside path in `newPath`. Check the request. Send a change with an inside path in `fileName` and no other path. Check the request. Send a change with an inside path in `path` and the value null in `newPath`. Check that no request shows. Send a change with a list of inside paths in `path`. Check the request.
 
 ## Open questions
 

@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use raktar_wire::{
-    THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
-    TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate,
+    ACTIVITY_ITEM_CHANGED_EVENT, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, THREAD_RENAMED_EVENT,
+    THREAD_RETIRED_EVENT, TextChunk, ThreadSnapshot, ThreadUpdate,
 };
 use serde_json::Value;
 
@@ -20,14 +20,16 @@ pub const THREAD_TEXT_LIMIT: u8 = 2;
 const EVENT_TYPE_FIELD: &str = "type";
 const EVENT_PAYLOAD_FIELD: &str = "payload";
 const PROJECTION_THREAD_FIELD: &str = "thread";
-// Projection field names for text targets. A build choice of Raktar Code.
-const MESSAGES_FIELD: &str = "messages";
-const MESSAGE_ID_FIELD: &str = "message_id";
-const ACTIVITY_ITEMS_FIELD: &str = "activity_items";
-const ACTIVITY_ITEM_ID_FIELD: &str = "item_id";
-const PLANS_FIELD: &str = "plans";
-const PLAN_ID_FIELD: &str = "plan_id";
+const PAYLOAD_ITEM_FIELD: &str = "item";
+const ITEMS_FIELD: &str = "items";
+const ITEM_ID_FIELD: &str = "item_id";
+const ORDINAL_FIELD: &str = "ordinal";
+const BODY_FIELD: &str = "body";
 const TEXT_FIELD: &str = "text";
+const STATUS_FIELD: &str = "status";
+const UPDATED_AT_FIELD: &str = "updated_at";
+const COMPLETED_STATUS: &str = "completed";
+const MISSING_ORDINAL: u64 = u64::MAX;
 
 /// Predicate that says whether a thread event type is known.
 pub type ThreadEventClassifier = fn(&str) -> bool;
@@ -418,6 +420,11 @@ impl ThreadView {
         if event_type == THREAD_DELETED_EVENT {
             return self.on_deleted(cursor);
         }
+        if event_type == ACTIVITY_ITEM_CHANGED_EVENT {
+            self.apply_activity_item(&event);
+            self.cursor = Some(cursor);
+            return ThreadAction::None;
+        }
         if matches!(event_type, THREAD_RENAMED_EVENT | THREAD_RETIRED_EVENT) {
             self.apply_thread_record(&event);
         }
@@ -445,6 +452,19 @@ impl ThreadView {
             return;
         };
         projection.insert(PROJECTION_THREAD_FIELD.to_string(), payload.clone());
+    }
+
+    fn apply_activity_item(&mut self, event: &Value) {
+        let Some(item) = event
+            .get(EVENT_PAYLOAD_FIELD)
+            .and_then(|payload| payload.get(PAYLOAD_ITEM_FIELD))
+        else {
+            return;
+        };
+        let Some(projection) = self.projection.as_mut() else {
+            return;
+        };
+        apply_item_update(projection, item.clone());
     }
 
     fn on_text_chunk(&mut self, cursor: u64, chunk: TextChunk) -> ThreadAction {
@@ -479,34 +499,87 @@ impl Default for ThreadView {
 }
 
 fn apply_chunk(projection: &mut Value, chunk: &TextChunk) -> bool {
-    let Some(text) = target_text(projection, chunk.target_kind, &chunk.target_id) else {
+    let Some(row) = item_mut(projection, &chunk.target_id) else {
         return false;
     };
-    let length = u64::try_from(text.encode_utf16().count()).unwrap_or(u64::MAX);
-    if length != chunk.offset {
+    if !append_chunk_text(row, chunk.offset, &chunk.chunk) {
         return false;
     }
-    text.push_str(&chunk.chunk);
+    set_item_meta(row, chunk);
     true
 }
 
-fn target_text<'a>(
-    projection: &'a mut Value,
-    kind: TextChunkTargetKind,
-    target_id: &str,
-) -> Option<&'a mut String> {
-    let (collection, id_field) = match kind {
-        TextChunkTargetKind::Message => (MESSAGES_FIELD, MESSAGE_ID_FIELD),
-        TextChunkTargetKind::ActivityItem => (ACTIVITY_ITEMS_FIELD, ACTIVITY_ITEM_ID_FIELD),
-        TextChunkTargetKind::Plan => (PLANS_FIELD, PLAN_ID_FIELD),
+fn append_chunk_text(row: &mut Value, offset: u64, chunk: &str) -> bool {
+    let Some(body) = row.get_mut(BODY_FIELD) else {
+        return false;
     };
-    let rows = projection.get_mut(collection)?.as_array_mut()?;
-    let row = rows
-        .iter_mut()
-        .find(|row| row.get(id_field).and_then(Value::as_str) == Some(target_id))?;
-    let text = row.get_mut(TEXT_FIELD)?;
-    match text {
-        Value::String(value) => Some(value),
-        _ => None,
+    let Some(Value::String(text)) = body.get_mut(TEXT_FIELD) else {
+        return false;
+    };
+    let length = u64::try_from(text.encode_utf16().count()).unwrap_or(u64::MAX);
+    if length != offset {
+        return false;
     }
+    text.push_str(chunk);
+    true
+}
+
+fn set_item_meta(row: &mut Value, chunk: &TextChunk) {
+    let Some(object) = row.as_object_mut() else {
+        return;
+    };
+    if chunk.is_final == Some(true) {
+        object.insert(
+            STATUS_FIELD.to_string(),
+            Value::String(COMPLETED_STATUS.to_string()),
+        );
+    }
+    if let Some(updated_at) = &chunk.updated_at {
+        object.insert(
+            UPDATED_AT_FIELD.to_string(),
+            Value::String(updated_at.as_str().to_string()),
+        );
+    }
+}
+
+fn item_mut<'a>(projection: &'a mut Value, target_id: &str) -> Option<&'a mut Value> {
+    projection
+        .get_mut(ITEMS_FIELD)?
+        .as_array_mut()?
+        .iter_mut()
+        .find(|row| row.get(ITEM_ID_FIELD).and_then(Value::as_str) == Some(target_id))
+}
+
+fn apply_item_update(projection: &mut Value, item: Value) {
+    let Some(item_id) = item
+        .get(ITEM_ID_FIELD)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let Some(rows) = items_mut(projection) else {
+        return;
+    };
+    if let Some(row) = rows
+        .iter_mut()
+        .find(|row| row.get(ITEM_ID_FIELD).and_then(Value::as_str) == Some(item_id.as_str()))
+    {
+        *row = item;
+    } else {
+        rows.push(item);
+    }
+    rows.sort_by_key(|row| {
+        row.get(ORDINAL_FIELD)
+            .and_then(Value::as_u64)
+            .unwrap_or(MISSING_ORDINAL)
+    });
+}
+
+fn items_mut(projection: &mut Value) -> Option<&mut Vec<Value>> {
+    let object = projection.as_object_mut()?;
+    if !matches!(object.get(ITEMS_FIELD), Some(Value::Array(_))) {
+        object.insert(ITEMS_FIELD.to_string(), Value::Array(Vec::new()));
+    }
+    object.get_mut(ITEMS_FIELD)?.as_array_mut()
 }

@@ -145,7 +145,13 @@ fn forward_live_update(
     sequence: u64,
     live: &LiveEvent,
 ) -> LiveStep {
-    let frame = live_envelope(subscription.kind, &subscription.id, sequence, &live.event);
+    let frame = live_envelope(
+        subscription.kind,
+        &subscription.id,
+        sequence,
+        &live.event,
+        subscription.stream_text,
+    );
     push_frame(subscription, sequence, frame)
 }
 
@@ -154,7 +160,13 @@ fn forward_stored_event(
     sequence: u64,
     stored: &StoredEvent,
 ) -> LiveStep {
-    let frame = stored_envelope(subscription.kind, &subscription.id, stored, sequence);
+    let frame = stored_envelope(
+        subscription.kind,
+        &subscription.id,
+        stored,
+        sequence,
+        subscription.stream_text,
+    );
     push_frame(subscription, sequence, frame)
 }
 

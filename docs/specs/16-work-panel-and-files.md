@@ -174,6 +174,11 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B67. When a tab opens or becomes active, the work panel takes the keyboard focus. When the active tab closes, the focus goes to the next tab or to a control of the panel. When the last tab closes while the focus is in the work panel, the focus goes to the conversation, for example to the composer. This is baseline behaviour.
 - B68. The sidebar and the work panel can both lie over the chat. One press of Escape then closes one of them. Which one closes first is a build choice.
 
+### Slice 2: Links to a network path and paths of another system
+
+- B69. The server looks at the target of each link before it follows the link. A target can be a network path that is not inside `folder`. The read then fails under E7, and the server makes no contact with the host of this target. B49 holds for a remote session. This holds for a relative path, an absolute host path and a home marker path. It holds for each link of a chain, for a directory junction of Windows and for a drive letter that stands for a network share. A drive letter that stands in the path of the request itself follows B61. This is a rule of Raktar Code, not baseline behaviour. The baseline follows the link first. Windows can then send the sign-in data of the account of the server to the host.
+- B70. The server reads each path by the rules of its own operating system. B63 names the only other form that it knows. A path with a drive letter has no meaning on Linux and macOS, so it counts as a relative path there. The read then fails when `folder` holds no file with this name. This is baseline behaviour.
+
 ## States and transitions
 
 Work panel states:
@@ -272,7 +277,7 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - E16. The close shortcut fires with terminal focus. The panel tab stays open.
 - E17. No tabs and panel open. It shows empty state. Toggle or last tab close hides it.
 - E18. Empty text hides copy contents. Truncated text waits for large-file copy and save actions.
-- E19. A path longer than 4096 characters fails validation and returns no data.
+- E19. The `file path` of a file content read is longer than 4096 characters. The read fails validation and returns no data. No other path of a read has a bound of its own. The size of one message under `02-wire-protocol.md` B5 is the only bound there.
 - E20. A workspace-relative link resolves to a local host file outside the folder. The read returns the contents with `is read only` true when the read succeeds. No error occurs. In Slice 2, E22 replaces this result for a remote session when the file lies outside every Allowed workspace folder.
 - E21. A remote session names an absolute host path or a home marker path that is outside the Allowed workspace folders as written. It leads to no file inside them. The read fails with `path-outside-folder` and returns no data. The error view shows the reason and no attempted path.
 - E22. A remote session names a path that is inside an Allowed workspace folder as written, but a link in it leads outside all of them. The read fails with `path-resolves-outside-folder` and returns no data. The error view shows the reason and no attempted path.
@@ -305,6 +310,8 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - A22. (B63) On Windows, read a file of the drive C by a path in the form of `/c/notes/a.md`. Check that the read returns the text of this file.
 - A23. (B53, B67, B68) Make the window 950 logical pixels wide and let an agent work. Open a path reference. Check that the work panel has the keyboard focus. Press Escape. Check that the panel is gone. Check that the run goes on. Put the focus into the composer and press Escape. Check that the app sends Stop thread. Open two path references. Close the active tab. Check that the focus is in the panel. Close the last tab. Check that the focus is in the conversation. Make the window 700 logical pixels wide. Open the work panel and then the sidebar. Press Escape. Check that one of the two closes. Press Escape again. Check that the other one closes.
 - A24. (B37, B65, B66, E24) Open the diff of a changed file from its row. Check that the body is open. Open the diff of another file from its row. Check that the same tab shows this file. Change the file again and press its control. Check that the tab shows the new change. Use a project whose workspace root is a link to a repository. Open the diff of a changed file there. Check the diff. Let an agent change a file outside the repository and open its diff. Check that the view shows the reason and no diff. Use a project whose workspace root is a subfolder of a repository. Let an agent name a changed file by a path from its folder. Open its diff. Check the diff.
+- A25. (B60, B61, B69, E7) On Windows, put a link to a file on a host of the network into a local project. Read it by its relative path, by its absolute path and by a home marker path. Check that each read fails with `path-resolves-outside-folder`. Check that the host got no connection from the server. Do the same with a link that leads to a second link with this target. Do the same with a directory junction. Read a file by a path that starts with the letter of a connected drive. Check that this read returns the text.
+- A26. (B63, B70, E19) On Linux, read the file path `C:\notes\a.md`. Check that the read fails and returns no data. Read a file path of 4096 characters. Check that its length is no reason for a failure. Read one of 4097 characters. Check that it fails validation.
 
 ## Open questions
 

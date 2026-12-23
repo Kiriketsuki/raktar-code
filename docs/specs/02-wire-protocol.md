@@ -71,7 +71,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B8. Commands and reads use HTTP. Subscriptions, snapshots and updates use the WebSocket channel.
 - B9. A state-changing command is HTTP POST `/v1/commands` with kind `command`. Its envelope `id` is its command id.
 - B10. A command gets one reply or error with the same `id` and `name`. A reply carries the cursor after commit.
-- B11. Repeat safety follows `03-durable-state.md`. An accepted ordinary thread command repeats its stored reply. A stored rejection repeats its error. Other targets get `conflict`.
+- B11. Repeat safety follows `03-durable-state.md`. An accepted ordinary thread command repeats its stored reply. A stored rejection repeats its error. Other targets get `conflict`. `03-durable-state.md` B47 gives one exception, for an accepted command id with another command name.
 - B12. Domain areas name command operations and payloads.
 
 ### Environment card
@@ -248,7 +248,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B152. The snapshot carries the server settings and keyboard bindings of area 15.
 - B153. The snapshot carries the provider records and the local agent settings of area 06.
 - B154. In Slice 2 the snapshot also carries the reported addresses of area 18.
-- B155. After the snapshot, the server sends an update when one of these parts changes.
+- B155. After the snapshot, the server sends an update when one of these parts changes. The reported addresses are an exception. `18-environments-and-access.md` B29 and B30 say when the server sends them.
 - B156. The update names the part and carries its new value.
 - B157. An update of the provider records carries all provider records of the environment, not only the changed ones.
 - B158. The form of an environment profile update is a build choice of Raktar Code.
@@ -340,7 +340,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 ### Slice 1 clarification: Routes of the reads
 
-- B211. Repository state read, File diff read and File content read are no commands, because they change nothing. Each one has a route of its own, and its operation name follows the rule for `name` in Data. The method, the path and the place of the request fields are a build choice. The reply is an envelope of the kind `reply` or `error`, as on the other routes.
+- B211. Repository state read, File diff read and File content read are no commands, because they change nothing. Each one has a route of its own, and its operation name follows the rule for `name` in Data. The method, the path and the place of the request fields are a build choice. The reply is an envelope of the kind `reply` or `error`, as on the other routes. Each other read message of an area spec that no table of this spec names is such a read too. One is the Provider record read of `06-provider-onboarding.md`. A failed read gets an error envelope. The reason of the area spec stands in `details.reason`. The tag that belongs to a reason is a build choice.
 
 ### Slice 2: Form and use of a proof token
 
@@ -478,7 +478,7 @@ Edges:
 - E8. An oversized HTTP body or socket frame gets `payload-too-large`, status 413 or a closed socket.
 - E9. A version other than 1 gets HTTP 426 or an error frame then closed socket, with tag `version-unsupported`.
 - E10. A cursor ahead of the latest sequence or older than the replay window gets a fresh snapshot and live updates. A malformed cursor gets `invalid-request`.
-- E11. A repeated command id for an accepted ordinary thread command returns its stored reply. A stored rejection returns its error. Other targets get `conflict`.
+- E11. A repeated command id for an accepted ordinary thread command returns its stored reply. A stored rejection returns its error. Other targets get `conflict`. `03-durable-state.md` B47 gives the exception of B11.
 - E12. A rejected domain command returns an error envelope with a basic tag, safe message and `details.reason`. It changes no domain state. It stores a rejection record when the rules record one.
 - E13. A subscription or history page for an unknown thread gets `not-found` with `details.reason` of `unknown-thread`.
 - E14. An invalid older page token gets `invalid-request` with `details.reason` of `invalid-cursor`.
@@ -556,6 +556,7 @@ Edges:
 - A53. (B113, B120, B125, B217) Keep an access stream open. Let an invitation and an access session with no socket reach their end. Check that no update arrives. Subscribe again. Check that the snapshot holds neither of them. Let a session with one open socket reach its end. Check that a removal update arrives. Let two more sessions with no socket expire. Call Access session revoke for one of them. Check that `revoked` is true. Check that a removal update arrives. Call Other access sessions revoke. Check that `ended_count` counts the other one.
 - A54. (B136, B137) Keep an access stream open. Create an invitation. Check that the update holds the whole record. Revoke it. Check that the update holds its id and no record.
 - A55. (B218, B219) Create a new invitation for each start of this check. Start a remote session with white space around its `label` and its `operating_system`. Check that the record holds both with no white space at their ends. Send a blank `label`. Check HTTP 400. Send a blank `operating_system`. Check HTTP 400. Send the device kind `watch`. Check HTTP 400. Send both texts with 256 characters each. Check that the start works. Send a `label` of 257 characters. Check HTTP 400. Send an `operating_system` of 257 characters. Check HTTP 400. Check after each refused call that its invitation is still open.
+- A56. (B155, B211) Subscribe to the environment profile stream and wait for the late update of the addresses. Add a network address to the machine. Check that no update arrives. Read a file outside its folder. Check an error envelope with the reason `path-outside-folder` in `details.reason`.
 
 ## Open questions
 

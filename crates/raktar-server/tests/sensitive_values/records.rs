@@ -2,16 +2,21 @@ use std::fs;
 use std::time::Duration;
 
 use crate::common::TempHome;
-use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID};
+use raktar_core::{
+    DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_AGENT_SETTINGS_KIND,
+    LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID,
+};
 use raktar_messages::{
-    Event, LocalAgentEnvironmentVariable, LocalAgentSettingsSaved, ToValue, VALUE_VERSION, Value,
-    to_text, write,
+    Event, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved, ToValue,
+    VALUE_VERSION, Value, to_text, write,
 };
 use raktar_server::command_task::{CommandSystem, SettingsSaveOutcome};
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::state_home;
 use raktar_server::value_records::{read_value_record, value_record_path};
-use raktar_store::{CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store, TargetKind};
+use raktar_store::{
+    CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store, StoreOptions, TargetKind,
+};
 
 use super::support::{files_containing, lock_log_capture, plain_settings};
 
@@ -124,6 +129,125 @@ fn scrub_marker_count(db_path: &std::path::Path) -> i64 {
             |row| row.get(0),
         )
         .expect("marker count")
+}
+
+fn seed_bad_display_name(home: &TempHome) {
+    let connection =
+        rusqlite::Connection::open(state_home::database_path(&home.path)).expect("raw db");
+    let payload = Value::Record(vec![(
+        DISPLAY_NAME_KEY.to_string(),
+        Value::Text("a".repeat(65)),
+    )]);
+    let text = write(&payload, VALUE_VERSION).expect("encode name");
+    connection
+        .execute(
+            "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3) ON CONFLICT(kind, \"key\") DO UPDATE SET record_text = excluded.record_text",
+            rusqlite::params![ENVIRONMENT_SETTING_KIND, DISPLAY_NAME_KEY, text],
+        )
+        .expect("seed bad display name");
+}
+
+fn reset_settings_with_record() -> LocalAgentSettings {
+    let mut settings = plain_settings("agent", &[]);
+    settings.environment.push(LocalAgentEnvironmentVariable {
+        name: "A55_RESET_VAR".to_string(),
+        value: "reset-secret".to_string(),
+        sensitive: true,
+        redacted: false,
+    });
+    settings
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a55_b198_reset_deletes_value_records() {
+    let home = TempHome::new("a55-reset-delete");
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&home.path)).expect("store");
+    let mut system = CommandSystem::start(store, identity.clone()).expect("start");
+    let handle = system.handle();
+    let outcome = handle
+        .save_local_agent_settings("cmd-a55-reset-save", reset_settings_with_record())
+        .await
+        .expect("save");
+    assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
+    drop(handle);
+    system.shutdown().await;
+    let path = value_record_path(&home.path, LOCAL_PROVIDER_ID, "A55_RESET_VAR");
+    assert!(path.exists());
+    seed_bad_display_name(&home);
+    let store = Store::open(state_home::database_path(&home.path)).expect("store");
+    let mut rejected = CommandSystem::start(store, identity).expect("rejected start");
+    assert!(
+        rejected
+            .handle()
+            .decision_state()
+            .await
+            .expect("state")
+            .settings_file_rejected()
+    );
+    assert!(path.exists());
+    rejected
+        .handle()
+        .reset_server_settings("cmd-a55-reset")
+        .await
+        .expect("reset");
+    assert!(
+        !rejected
+            .handle()
+            .decision_state()
+            .await
+            .expect("state")
+            .settings_file_rejected()
+    );
+    assert!(!path.exists());
+    rejected.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a55_b198_failed_reset_keeps_value_records() {
+    let home = TempHome::new("a55-reset-fail");
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&home.path)).expect("store");
+    let mut system = CommandSystem::start(store, identity.clone()).expect("start");
+    let handle = system.handle();
+    let outcome = handle
+        .save_local_agent_settings("cmd-a55-reset-save", reset_settings_with_record())
+        .await
+        .expect("save");
+    assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
+    drop(handle);
+    system.shutdown().await;
+    let path = value_record_path(&home.path, LOCAL_PROVIDER_ID, "A55_RESET_VAR");
+    seed_bad_display_name(&home);
+    let options = StoreOptions {
+        busy_timeout: Duration::from_millis(100),
+    };
+    let store =
+        Store::open_with_options(state_home::database_path(&home.path), options).expect("store");
+    let mut rejected = CommandSystem::start(store, identity).expect("rejected start");
+    let handle = rejected.handle();
+    let blocker =
+        rusqlite::Connection::open(state_home::database_path(&home.path)).expect("blocker");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("lock write");
+    let error = handle
+        .reset_server_settings("cmd-a55-reset")
+        .await
+        .expect_err("reset must fail");
+    assert_eq!(error.tag(), "busy");
+    assert!(path.exists());
+    assert!(
+        rejected
+            .handle()
+            .decision_state()
+            .await
+            .expect("state")
+            .settings_file_rejected()
+    );
+    blocker.execute_batch("ROLLBACK").expect("unlock");
+    drop(handle);
+    rejected.shutdown().await;
 }
 
 #[test]

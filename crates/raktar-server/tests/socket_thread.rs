@@ -348,8 +348,8 @@ async fn a11_b33_thread_resume_replays_above_cursor_then_marker_has_no_cursor() 
     rig.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a39_b188_thread_lag_fills_gap_in_order_without_snapshot() {
+#[test]
+fn a39_b188_thread_lag_fills_gap_in_order_without_snapshot() {
     let runtime = current_thread_runtime();
     runtime.block_on(async {
         let (rig, created_cursor) = prepare_rig("socket-thread-a39-fill").await;
@@ -387,8 +387,8 @@ async fn a39_b188_thread_lag_fills_gap_in_order_without_snapshot() {
     });
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a39_b188_thread_lag_over_window_ends_subscription_with_window_full() {
+#[test]
+fn a39_b188_thread_lag_over_window_ends_subscription_with_window_full() {
     let runtime = current_thread_runtime();
     runtime.block_on(async {
         let (rig, created_cursor) = prepare_rig("socket-thread-a39-overflow").await;

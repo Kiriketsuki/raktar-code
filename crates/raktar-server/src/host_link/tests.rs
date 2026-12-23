@@ -313,14 +313,6 @@ fn read_ordered_bytes(reader: HostOutputReader) -> Vec<u8> {
 }
 
 #[test]
-fn output_after_exited_is_not_lost() {
-    let (sender, receiver) = mpsc::unbounded_channel();
-    send_exited_then_three_outputs(&sender);
-    let collected = read_ordered_bytes(HostOutputReader::new(receiver));
-    assert_eq!(collected, b"first\nsecond\nthird\n");
-}
-
-#[test]
 fn ready_check_read_keeps_three_output_events_after_exited_in_order() {
     let (sender, receiver) = mpsc::unbounded_channel();
     send_exited_then_three_outputs(&sender);

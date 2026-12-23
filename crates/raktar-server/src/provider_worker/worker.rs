@@ -18,7 +18,7 @@ use super::data::{
     ApprovalRequestRecord, ApprovalStatus, ConversationStatus, ProviderConversationRecord,
     ProviderEvent, ProviderSnapshot, ProviderWorkerRecord, TurnContext, WorkerStatus,
 };
-use super::host_link::{HostLink, HostProcess};
+use crate::host_link::{HostLink, HostProcess};
 
 use self::state::{
     failure, lock_state, timestamp, upsert_approval, upsert_conversation, upsert_worker,

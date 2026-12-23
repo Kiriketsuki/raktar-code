@@ -355,6 +355,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B217. The server sends no update at the moment when an invitation or an access session reaches its end. The next access snapshot leaves out an expired invitation. It leaves out an expired access session too, except while a socket of this session is still open. When the last socket of an expired session closes, the server sends a removal update for this session. When another socket of it stays open, the server sends an update of the type `changed`. The app hides an expired invitation on its own under `18-environments-and-access.md` B68. The row of an expired access session stays until the next snapshot, the removal update or a revoke. This is baseline behaviour.
 - B218. The server trims white space at both ends of `label` and `operating_system`. A blank value, or a `device_kind` that is none of its five values, gets HTTP 400 `invalid-request` and changes nothing. A call can leave out each of the three fields. The desktop app sends the product name as the label, the kind `desktop` and the name of its operating system. This is baseline behaviour. In the baseline the server fills a missing kind and system from the header `User-Agent` of the call. This part waits, and a missing kind counts as `unknown`.
 - B219. A `label` and an `operating_system` have at most 256 characters after the trim, in the count of `04-orchestration-core.md` B112. A longer one gets HTTP 400 `invalid-request` and changes nothing. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for these texts.
+- B220. After the trim, a `label` and an `operating_system` hold none of these characters. The first group is the control characters U+0000 to U+001F and U+007F to U+009F. The second group is the line marks U+2028 and U+2029. The third group is the direction marks U+061C, U+200E and U+200F. The marks U+202A to U+202E and U+2066 to U+2069 belong to it too. A text with one of them gets HTTP 400 `invalid-request` and changes nothing. A joiner such as U+200D stays allowed, because some names and signs need it. B218, B219 and this rule hold for the label of an invitation too. This is a rule of Raktar Code, not baseline behaviour. A person reads these texts to choose the session to end, and such a character can show a false name.
 
 ## States and transitions
 
@@ -413,7 +414,7 @@ All fields below are visible and required unless marked optional.
 - `proof_token`: string, secret. Request proof, never stored or returned.
 - `access_session_id`: string. Access session id.
 - `token_expires_at`: timestamp. Session token end.
-- `label`: string, optional, at most 256 characters under B219. Invitation or client label.
+- `label`: string, optional, at most 256 characters under B219. B220 names the characters that it cannot hold. Invitation or client label.
 - `device_kind`: string, optional. One of `desktop`, `mobile`, `tablet`, `bot` and `unknown`.
 - `operating_system`: string, optional, at most 256 characters under B219. Client operating system.
 - `revoked`: boolean. True when the call ended the record.
@@ -557,6 +558,7 @@ Edges:
 - A54. (B136, B137) Keep an access stream open. Create an invitation. Check that the update holds the whole record. Revoke it. Check that the update holds its id and no record.
 - A55. (B218, B219) Create a new invitation for each start of this check. Start a remote session with white space around its `label` and its `operating_system`. Check that the record holds both with no white space at their ends. Send a blank `label`. Check HTTP 400. Send a blank `operating_system`. Check HTTP 400. Send the device kind `watch`. Check HTTP 400. Send both texts with 256 characters each. Check that the start works. Send a `label` of 257 characters. Check HTTP 400. Send an `operating_system` of 257 characters. Check HTTP 400. Check after each refused call that its invitation is still open.
 - A56. (B155, B211) Use test interfaces and subscribe to the environment profile stream. Add a network address between the snapshot and the later resolution of the addresses. Check one update with the full new list. Add one more address. Check that no update arrives. Read a file outside its folder. Check an error envelope with the reason `path-outside-folder` in `details.reason`.
+- A57. (B220) Create a new invitation for each start of this check. Start a remote session with a line break inside its `label`. Check HTTP 400. Start one with U+202E in its `label`. Check HTTP 400. Start one with U+2066 in its `label`. Check HTTP 400. Start one with U+0085 inside its `operating_system`. Check HTTP 400. Check after each refused call that its invitation is still open. Start one with U+200D between two signs of its `label`. Check that the start works. Create an invitation with U+200F inside its `label`. Check HTTP 400. Check that no new invitation exists.
 
 ## Open questions
 

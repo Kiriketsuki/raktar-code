@@ -133,7 +133,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 
 - B47. A caller with `sessions-manage` creates an access invitation through Access invitation create of `02-wire-protocol.md`. It needs no `sessions-read` scope.
 - B48. The caller may put only scopes it holds into the invitation.
-- B49. The caller may give the invitation an optional label. `02-wire-protocol.md` B218 and B219 give the form and the bound of this label.
+- B49. The caller may give the invitation an optional label. `02-wire-protocol.md` B218 to B220 give the form, the bound and the characters of this label.
 - B50. The standard grant holds `state-read`, `state-operate`, `settings-update`, `providers-configure`, `files-read`, `sessions-read` and `sessions-manage`.
 - B51. When the create call omits `scopes`, the server takes the standard grant as the list. `02-wire-protocol.md` B102 says what a caller gets that lacks one scope of this grant.
 - B52. The app offers two presets for the scopes of a new invitation: read only and standard.

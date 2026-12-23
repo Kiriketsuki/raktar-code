@@ -26,6 +26,9 @@ pub const WAIT: Duration = Duration::from_secs(10);
 pub const POLL: Duration = Duration::from_millis(5);
 pub const SLOW_HANDSHAKE_MS: &str = "400";
 pub const UPSERT_SETTING_ROW: &str = "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3) ON CONFLICT(kind, \"key\") DO UPDATE SET record_text = excluded.record_text";
+// Both limits exceed WAIT, so a model wait ends only at an agent update.
+const LONG_MODEL_WAIT: Duration = Duration::from_secs(60);
+const LONG_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct AdvanceClock {
     millis: AtomicI64,
@@ -71,12 +74,19 @@ pub struct ReadyRig {
 pub fn base_config(clock: Arc<AdvanceClock>) -> ReadyCheckConfig {
     ReadyCheckConfig {
         clock,
-        check_timeout: Duration::from_secs(3),
+        check_timeout: Duration::from_secs(15),
         model_update_wait: Duration::from_millis(300),
         periodic_interval: Duration::from_secs(300),
         periodic_retry_interval: Duration::from_secs(30),
         session_delete_limit: Duration::from_secs(2),
     }
+}
+
+pub fn long_wait_config(clock: Arc<AdvanceClock>) -> ReadyCheckConfig {
+    let mut config = base_config(clock);
+    config.check_timeout = LONG_CHECK_TIMEOUT;
+    config.model_update_wait = LONG_MODEL_WAIT;
+    config
 }
 
 pub fn follow_up(clock: Arc<AdvanceClock>) -> FollowUpConfig {

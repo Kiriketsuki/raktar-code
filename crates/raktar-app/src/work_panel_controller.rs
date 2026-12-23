@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::focus_return::FocusReturn;
-use crate::main_window::MainWindow;
+use crate::main_window::{AppRuntime, MainWindow};
 use crate::open_parts_state::CloseHandler;
 use crate::route_view::{Route, RouteContent, RouteResult};
 use crate::shortcuts::{
@@ -85,7 +85,11 @@ fn dispatch_work_panel_toggle(cx: &mut App) {
     let windows = cx.windows();
     for window in windows {
         if let Some(handle) = window.downcast::<MainWindow>() {
-            let _ = handle.update(cx, |view, window, cx| view.toggle_work_panel(window, cx));
+            let _ = handle.update(cx, |view, window, cx| {
+                if view.work_panel_shortcut_allowed(cx) {
+                    view.toggle_work_panel(window, cx);
+                }
+            });
         }
     }
 }
@@ -95,7 +99,9 @@ fn dispatch_close_panel_tab(cx: &mut App) {
     for window in windows {
         if let Some(handle) = window.downcast::<MainWindow>() {
             let _ = handle.update(cx, |view, window, cx| {
-                view.close_active_work_panel_tab(window, cx);
+                if view.work_panel_shortcut_allowed(cx) {
+                    view.close_active_work_panel_tab(window, cx);
+                }
             });
         }
     }
@@ -166,6 +172,20 @@ impl MainWindow {
         let open = self.work_panel_has_project() && self.current_work_panel_state().is_open();
         let sidebar_docked = self.sidebar_frame().view().sidebar == SidebarMode::Docked;
         WorkPanelFrameView::for_window(open, self.sidebar_frame().width(), sidebar_docked)
+    }
+
+    fn work_panel_shortcut_allowed(&self, cx: &Context<Self>) -> bool {
+        if !self.app_shown {
+            return false;
+        }
+        if self
+            .open_parts
+            .read_with(cx, |state, _| state.modal_is_open())
+        {
+            return false;
+        }
+        !cx.try_global::<AppRuntime>()
+            .is_some_and(|runtime| runtime.fatal_shown)
     }
 
     pub fn work_panel_toggle_focus(&self) -> &FocusHandle {

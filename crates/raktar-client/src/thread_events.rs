@@ -296,3 +296,51 @@ fn array_field<'a>(value: &'a mut Value, field: &str) -> Option<&'a mut Vec<Valu
     }
     object.get_mut(field)?.as_array_mut()
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::THREAD_STATUS_CANCELLED;
+    use super::THREAD_STATUS_IDLE;
+    use super::presented_status;
+
+    const TIME: &str = "2026-12-21T16:00:00Z";
+    const TIME_2: &str = "2026-12-21T17:00:00Z";
+    const TIME_3: &str = "2026-12-21T18:00:00Z";
+
+    fn run(run_id: &str, ordinal: u64, status: &str) -> Value {
+        json!({"run_id": run_id, "ordinal": ordinal, "status": status})
+    }
+
+    fn with_completed_at(mut run: Value, time: &str) -> Value {
+        run["completed_at"] = json!(time);
+        run
+    }
+
+    #[test]
+    fn b14_b2_presented_status_skips_held_queued_run() {
+        let mut held = run("run-3", 3, "queued");
+        held["on_hold"] = json!(true);
+        assert_eq!(presented_status(&[held.clone()]), THREAD_STATUS_IDLE);
+        let earlier = with_completed_at(run("run-1", 1, "completed"), TIME_3);
+        let cancelled = with_completed_at(run("run-2", 2, THREAD_STATUS_CANCELLED), TIME_2);
+        assert_eq!(presented_status(&[earlier, cancelled, held]), "completed");
+    }
+
+    #[test]
+    fn b15_b2_b3_presented_status_skips_outlived_cancelled_run() {
+        let earlier = with_completed_at(run("run-1", 1, "completed"), TIME_3);
+        let cancelled = with_completed_at(run("run-2", 2, THREAD_STATUS_CANCELLED), TIME_2);
+        assert_eq!(presented_status(&[earlier, cancelled]), "completed");
+        let early = with_completed_at(run("run-1", 1, "completed"), TIME);
+        let late_cancel = with_completed_at(run("run-2", 2, THREAD_STATUS_CANCELLED), TIME_2);
+        assert_eq!(
+            presented_status(&[early, late_cancel]),
+            THREAD_STATUS_CANCELLED
+        );
+        let in_flight = run("run-1", 1, "running");
+        let cancelled_later = with_completed_at(run("run-2", 2, THREAD_STATUS_CANCELLED), TIME_2);
+        assert_eq!(presented_status(&[in_flight, cancelled_later]), "running");
+    }
+}

@@ -4,6 +4,7 @@ use raktar_core::{
     AgentModel, AgentModelOptions, AgentModels, ProviderCheckResult, cut_utf16, trim_white_space,
 };
 use raktar_host::{EnvironmentVariable, HostError, HostErrorTag, resolve_executable};
+use raktar_launch::home_folder_from_env;
 use raktar_messages::LocalAgentSettings;
 use raktar_provider_acp::{AcpConnection, AcpError, AcpOptions, ModelList};
 
@@ -81,7 +82,8 @@ async fn resolve_executable_async(
             });
         }
     };
-    let home = home_folder().unwrap_or_else(|| current_folder.clone());
+    let home = home_folder_from_env(|name| std::env::var_os(name))
+        .unwrap_or_else(|_| current_folder.clone());
     let path_value = host_path_value();
     let executable = executable.to_string();
     let resolved_environment = environment.to_vec();
@@ -123,14 +125,6 @@ fn detection_result_from_host(error: &HostError) -> ProviderCheckResult {
             message: error.message().to_string(),
         },
     }
-}
-
-fn home_folder() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let variable = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-    #[cfg(not(windows))]
-    let variable = std::env::var_os("HOME");
-    variable.map(PathBuf::from)
 }
 
 fn host_path_value() -> String {

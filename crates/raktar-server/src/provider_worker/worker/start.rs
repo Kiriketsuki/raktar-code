@@ -1,7 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use raktar_core::trim_white_space;
 use raktar_host::{StartProcess, resolve_executable};
+use raktar_launch::home_folder_from_env;
 use raktar_messages::{
     ConfiguredProviderRecord, FailureItem, RequestAnswerReply, TurnStartReply, TurnStartRequest,
     TurnStopReply,
@@ -414,7 +415,8 @@ async fn resolve_agent_program(
             ));
         }
     };
-    let home = home_folder().unwrap_or_else(|| current.clone());
+    let home =
+        home_folder_from_env(|name| std::env::var_os(name)).unwrap_or_else(|_| current.clone());
     let path_value = host_path_value();
     let environment = environment_variables(&provider.environment);
     let task_current = current.clone();
@@ -430,14 +432,6 @@ async fn resolve_agent_program(
         Ok(path) => Ok(path.to_string_lossy().into_owned()),
         Err(error) => Err(failure(TAG_AGENT_START_FAILED, error.message())),
     }
-}
-
-fn home_folder() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let variable = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-    #[cfg(not(windows))]
-    let variable = std::env::var_os("HOME");
-    variable.map(PathBuf::from)
 }
 
 fn host_path_value() -> String {

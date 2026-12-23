@@ -34,7 +34,6 @@ Waiting after Slice 1, in this area:
 - Retry, provider recovery and provider switch: a later part of this area and `21-conversation-context.md`.
 - Automatic continuation after restart: a later part of this area.
 - Archived threads: `13-thread-operations-and-status.md`.
-- A permission mode that a configured provider does not offer: `05-provider-engine.md` and `10-thread-creation-and-composer.md`.
 - Model options, model aliases, favorite models and hidden models: `06-provider-onboarding.md`.
 - Live questions from a tool caller: `12-requests-and-approvals.md`.
 - The delivery rules for a provider with active steering or without restart steering. Wait with more providers, `05-provider-engine.md` and a later part of this area.
@@ -147,10 +146,10 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 
 ### Slice 2: Permission limit of a tool caller
 
-- B44. The permission modes from narrow to wide are Ask first, Accept edits, Routine actions and Unrestricted.
+- B44. The permission modes from narrow to wide are Ask first, Accept edits, Routine actions and Unrestricted. `05-provider-engine.md` B195 says how a thread runs when its provider does not support its mode.
 - B45. The work styles from narrow to wide are Plan only and Normal work.
 - B46. The permission limit of a tool caller is the permission mode and work style of the thread of the tool caller at the check.
-- B47. Create thread from a tool caller gives the new thread a permission mode and work style equal to or narrower than the permission limit.
+- B47. Create thread from a tool caller gives the new thread a permission mode and work style equal to or narrower than the permission limit. A named permission mode that the provider of the new thread does not support fails the command, and the server creates nothing. This last rule is baseline behaviour.
 - B48. Send message and Stop thread from a tool caller act only on a permitted target thread. The target permission mode and work style must be equal to or narrower than the permission limit.
 - B49. The server refuses a target thread with a wider permission mode or work style and changes nothing. The refusal names the target thread, its modes and the permission limit of the tool caller.
 - B50. A refusal under B49 creates no approval request.

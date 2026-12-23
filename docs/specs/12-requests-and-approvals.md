@@ -64,7 +64,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 
 - B1. A client reads approval requests and request rows from the thread snapshot and thread updates of `02-wire-protocol.md`.
 - B2. The timeline shows one approval card for each pending approval request. The card names the request kind.
-- B3. The request kinds in Slice 1 are command, file change and file read. A file read card comes from a fetch only, as `05-provider-engine.md` B31 and B188 say. It shows the text that the agent sent, such as a web address. A command card shows the command text the agent sent. A file change card shows the changed file paths the agent sent. B29 to B31 say how the card shows this text.
+- B3. The request kinds in Slice 1 are command, file change and file read. A file read card comes from a fetch only, as `05-provider-engine.md` B31 and B188 say. It shows the text that the agent sent, such as a web address. A command card shows the command text the agent sent. A file change card shows each path that the agent named for this call. These are the changed paths of `05-provider-engine.md` B190 and the paths of B194 there. B29 to B31 say how the card shows this text. The changed paths can count as unknown under `05-provider-engine.md` B191. A file change card then also says that the server could not read one or more paths of this change. The paths of earlier updates, the paths deeper in the input and this note are a rule of Raktar Code, not baseline behaviour. The baseline shows the paths of the request only.
 - B4. The card shows the reason the agent sent when a reason is present.
 - B5. A pending request with a live answer path shows an Approve action and a Decline action.
 - B6. The card disables both actions while the client sends an answer. A client without the `state-operate` scope sees both actions disabled.
@@ -156,7 +156,8 @@ All fields below are visible to clients.
 - Run id. Text, required. Run that holds the request.
 - Request id. Text, required. Approval request shown by the row.
 - Kind. Text, required. `command`, `file change` or `file read`.
-- Detail. Text, optional. The command text, the changed file paths or the text of a file read that the agent sent.
+- Detail. Text, optional. The command text, the paths of a file change under B3 or the text of a file read that the agent sent.
+- Paths unknown. Boolean, optional. True for a file change whose changed paths count as unknown under `05-provider-engine.md` B191.
 - Reason. Text, optional. The reason the agent sent.
 - State. Text, required. Activity item state: waiting, completed, cancelled, failed or interrupted.
 - Started at and completed at. Timestamps, optional. Start and end time of the row.
@@ -202,7 +203,7 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 
 ## Acceptance criteria
 
-- A1. (B1, B2, B3, B4) Open a thread with a pending command request and a pending file change request. Check one card each with kind, detail and reason.
+- A1. (B1, B2, B3, B4) Open a thread with a pending command request and a pending file change request. Check one card each with kind, detail and reason. Let an agent ask for a change with an inside path in `path` and an outside path in `newPath`. Check that the card shows both paths. Let an agent ask for a change with one good diff and one diff with no path. Check that the card shows the good path. Check that the card says that the server could not read one or more paths of this change. Let an agent name an outside path in an earlier update of a call and an inside path in the request. Check that the card shows both paths.
 - A2. (B5, B6) Check Approve and Decline on a pending card. Check both actions disable during send and for a client without the scope.
 - A3. (B7, B8, B9, B10, B11, B12) Answer one of two pending requests with approve and the other with decline. Check the decision, resolved state, commit cursor, normal work row with its prompt, one changed request and the continued turn.
 - A4. (B13, B14, B15, B16) Keep a request pending. Check pending state, pending request summary, open run, row order and row after the request ends.

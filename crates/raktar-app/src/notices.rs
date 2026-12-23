@@ -1,6 +1,8 @@
 use std::time::Duration;
+
 pub const NOTICE_DURATION: Duration = Duration::from_secs(5);
 pub const MAX_VISIBLE_NOTICES: usize = 3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeKind {
     Info,
@@ -8,11 +10,13 @@ pub enum NoticeKind {
     Warning,
     Error,
 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeEnd {
     AfterFiveSeconds,
     UntilRemoved,
 }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     pub id: String,
@@ -21,13 +25,16 @@ pub struct Notice {
     pub end: NoticeEnd,
     pub remaining: Duration,
 }
+
 impl Notice {
     pub fn timed(id: impl Into<String>, kind: NoticeKind, text: impl Into<String>) -> Self {
         Self::new(id, kind, text, NoticeEnd::AfterFiveSeconds, NOTICE_DURATION)
     }
+
     pub fn until_removed(id: impl Into<String>, kind: NoticeKind, text: impl Into<String>) -> Self {
         Self::new(id, kind, text, NoticeEnd::UntilRemoved, Duration::ZERO)
     }
+
     fn new(
         id: impl Into<String>,
         kind: NoticeKind,
@@ -43,16 +50,19 @@ impl Notice {
             remaining,
         }
     }
+
     pub const fn is_timed(&self) -> bool {
         matches!(self.end, NoticeEnd::AfterFiveSeconds)
     }
 }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoticePause {
     pub pointer_on: Option<String>,
     pub focus_on: Option<String>,
     pub window_active: bool,
 }
+
 impl NoticePause {
     pub const fn active() -> Self {
         Self {
@@ -61,31 +71,46 @@ impl NoticePause {
             window_active: true,
         }
     }
+
+    pub fn holds(&self, id: &str) -> bool {
+        self.pointer_on.as_deref() == Some(id) || self.focus_on.as_deref() == Some(id)
+    }
+
     pub fn pauses(&self, id: &str) -> bool {
-        !self.window_active
-            || self.pointer_on.as_deref() == Some(id)
-            || self.focus_on.as_deref() == Some(id)
+        !self.window_active || self.holds(id)
     }
 }
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NoticeList {
     notices: Vec<Notice>,
     last_time: Option<Duration>,
 }
+
 impl NoticeList {
     pub fn new() -> Self {
         Self::default()
     }
+
     pub fn notices(&self) -> &[Notice] {
         &self.notices
     }
-    pub fn push(self, notice: Notice, now: Duration, pause: &NoticePause) -> Self {
+
+    pub fn push(mut self, notice: Notice, now: Duration, pause: &NoticePause) -> Self {
         let mut next = self.advance(now, pause);
         next.last_time = Some(now);
+        next.notices.retain(|existing| existing.id != notice.id);
+        let mut notice = notice;
+        if notice.is_timed() {
+            notice.remaining = NOTICE_DURATION;
+        }
         next.notices.insert(0, notice);
-        next.notices.truncate(MAX_VISIBLE_NOTICES);
+        if next.notices.len() > MAX_VISIBLE_NOTICES {
+            next.drop_oldest_for_limit(pause);
+        }
         next
     }
+
     pub fn remove(self, id: &str) -> Self {
         let notices = self
             .notices
@@ -97,6 +122,7 @@ impl NoticeList {
             last_time: self.last_time,
         }
     }
+
     pub fn advance(mut self, now: Duration, pause: &NoticePause) -> Self {
         let elapsed = match self.last_time {
             Some(last) => now.saturating_sub(last),
@@ -115,11 +141,48 @@ impl NoticeList {
             .retain(|notice| !notice.is_timed() || !notice.remaining.is_zero());
         self
     }
-    pub fn next_expiry(&self) -> Option<Duration> {
+
+    pub fn next_expiry(&self, pause: &NoticePause) -> Option<Duration> {
         self.notices
             .iter()
-            .filter(|notice| notice.is_timed())
+            .filter(|notice| notice.is_timed() && !pause.pauses(&notice.id))
             .map(|notice| notice.remaining)
             .min()
+    }
+
+    fn drop_oldest_for_limit(&mut self, pause: &NoticePause) {
+        let Some(victim) = self.victim_index(pause) else {
+            return;
+        };
+        self.notices = self
+            .notices
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != victim)
+            .map(|(_, notice)| notice.clone())
+            .collect();
+    }
+
+    fn victim_index(&self, pause: &NoticePause) -> Option<usize> {
+        let oldest_unheld =
+            self.oldest_index(|notice| notice.is_timed() && !pause.holds(&notice.id));
+        if oldest_unheld.is_some() {
+            return oldest_unheld;
+        }
+        let oldest_timed = self.oldest_index(|notice| notice.is_timed());
+        if oldest_timed.is_some() {
+            return oldest_timed;
+        }
+        self.oldest_index(|_| true)
+    }
+
+    fn oldest_index(&self, keep: impl Fn(&Notice) -> bool) -> Option<usize> {
+        self.notices
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, notice)| keep(notice))
+            .map(|(index, _)| index)
+            .max()
     }
 }

@@ -1,10 +1,13 @@
+use crate::focus_return::FocusReturn;
+use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::shared_texts::{DIALOG_BUSY_LABEL, DIALOG_CANCEL_LABEL, DISABLED_DESCRIPTION};
 use crate::theme::{self, Palette};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, EventEmitter, FocusHandle, KeyDownEvent, Role, Window, div,
-    px, rgb,
+    AnyElement, ClickEvent, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Role, Window,
+    div, px, rgb,
 };
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dialog {
     pub title: String,
@@ -13,7 +16,9 @@ pub struct Dialog {
     pub busy_label: String,
     pub destructive: bool,
     pub busy: bool,
+    confirmed: bool,
 }
+
 impl Dialog {
     pub fn new(
         title: impl Into<String>,
@@ -27,12 +32,29 @@ impl Dialog {
             busy_label: DIALOG_BUSY_LABEL.to_string(),
             destructive: false,
             busy: false,
+            confirmed: false,
         }
     }
+
     pub fn with_busy(mut self, busy: bool) -> Self {
         self.busy = busy;
+        self.confirmed = false;
         self
     }
+
+    pub fn reset_confirm(mut self) -> Self {
+        self.confirmed = false;
+        self
+    }
+
+    pub fn confirm_once(mut self) -> (Self, bool) {
+        if self.busy || self.confirmed {
+            return (self, false);
+        }
+        self.confirmed = true;
+        (self, true)
+    }
+
     pub fn visible_confirm_label(&self) -> &str {
         if self.busy {
             &self.busy_label
@@ -40,81 +62,127 @@ impl Dialog {
             &self.confirm_label
         }
     }
+
     pub const fn escape_closes(&self) -> bool {
         !self.busy
     }
 }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogEvent {
     Confirmed,
     Cancelled,
 }
+
 pub struct DialogView {
     dialog: Option<Dialog>,
     focus_handle: FocusHandle,
     cancel_focus: FocusHandle,
     confirm_focus: FocusHandle,
-    previous_focus: Option<FocusHandle>,
+    focus_return: FocusReturn,
+    open_parts: Entity<OpenPartsState>,
+    part_id: String,
 }
+
 impl EventEmitter<DialogEvent> for DialogView {}
+
 impl DialogView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>, open_parts: Entity<OpenPartsState>) -> Self {
         Self {
             dialog: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             cancel_focus: cx.focus_handle().tab_stop(true),
             confirm_focus: cx.focus_handle().tab_stop(true),
-            previous_focus: None,
+            focus_return: FocusReturn::new(),
+            open_parts,
+            part_id: format!("dialog-{}", cx.entity_id().as_u64()),
         }
     }
+
     pub fn open(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
-        self.previous_focus = window.focused(cx);
-        self.dialog = Some(dialog);
+        self.focus_return.remember(window, cx);
+        let busy = dialog.busy;
+        self.dialog = Some(dialog.reset_confirm());
         window.focus(&self.focus_handle, cx);
+        let weak = cx.entity().downgrade();
+        let handler: CloseHandler = Box::new(move |window, cx| {
+            let updated = weak.update(cx, |view, cx| view.close_from_state(window, cx));
+            if updated.is_err() {
+                // The view is gone, so no part is left to close.
+            }
+        });
+        let part_id = self.part_id.clone();
+        self.open_parts
+            .update(cx, |state, _| state.open(part_id, handler));
+        self.sync_busy(busy, cx);
         cx.notify();
     }
+
     pub fn is_open(&self) -> bool {
         self.dialog.is_some()
     }
+
     pub fn set_busy(&mut self, busy: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.dialog.take() else {
             return;
         };
         self.dialog = Some(dialog.with_busy(busy));
+        self.sync_busy(busy, cx);
         if busy {
             window.focus(&self.focus_handle, cx);
         }
         cx.notify();
     }
+
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.take().is_none() {
+        if self.dialog.is_none() {
             return;
         }
-        if let Some(previous) = self.previous_focus.take()
-            && previous.is_rendered(window)
-        {
-            window.focus(&previous, cx);
+        self.remove_part(cx);
+        self.finish_close(window, cx);
+    }
+
+    fn close_from_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.as_ref().is_some_and(|dialog| !dialog.busy) {
+            cx.emit(DialogEvent::Cancelled);
+            self.finish_close(window, cx);
         }
+    }
+
+    fn sync_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        let part_id = self.part_id.clone();
+        self.open_parts
+            .update(cx, |state, _| state.set_busy(&part_id, busy));
+    }
+
+    fn remove_part(&mut self, cx: &mut Context<Self>) {
+        let part_id = self.part_id.clone();
+        self.open_parts.update(cx, |state, _| state.close(&part_id));
+    }
+
+    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.focus_return.restore(window, cx);
         cx.notify();
     }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.is_none() {
             return;
         }
-        match event.keystroke.key.as_str() {
-            "escape" => {
+        let key = event.keystroke.key.as_str();
+        if key == "escape" {
+            if handle_escape_key(&self.open_parts, event, window, cx) {
                 cx.stop_propagation();
-                if self.dialog.as_ref().is_some_and(Dialog::escape_closes) {
-                    self.on_cancel(window, cx);
-                }
             }
-            "tab" => {
-                cx.stop_propagation();
-                self.cycle_focus(window, cx, event.keystroke.modifiers.shift);
-            }
-            _ => {}
+            return;
+        }
+        if key == "tab" {
+            cx.stop_propagation();
+            self.cycle_focus(window, cx, event.keystroke.modifiers.shift);
         }
     }
+
     fn cycle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>, backwards: bool) {
         let Some(busy) = self.dialog.as_ref().map(|dialog| dialog.busy) else {
             return;
@@ -134,17 +202,26 @@ impl DialogView {
             window.focus(handle, cx);
         }
     }
+
     fn on_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.as_ref().is_some_and(|dialog| !dialog.busy) {
+            self.remove_part(cx);
             cx.emit(DialogEvent::Cancelled);
-            self.close(window, cx);
+            self.finish_close(window, cx);
         }
     }
+
     fn on_confirm(&mut self, cx: &mut Context<Self>) {
-        if self.dialog.as_ref().is_some_and(|dialog| !dialog.busy) {
+        let Some(dialog) = self.dialog.take() else {
+            return;
+        };
+        let (next, emit) = dialog.confirm_once();
+        self.dialog = Some(next);
+        if emit {
             cx.emit(DialogEvent::Confirmed);
         }
     }
+
     fn render_button(&self, confirm: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let Some(dialog) = self.dialog.as_ref() else {
             return div().into_any_element();
@@ -193,6 +270,7 @@ impl DialogView {
         element.into_any_element()
     }
 }
+
 impl Render for DialogView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette_for(cx);

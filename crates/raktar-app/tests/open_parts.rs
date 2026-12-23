@@ -1,7 +1,8 @@
 use raktar_app::open_parts::{EscapeOutcome, OpenParts};
+
 #[test]
 fn b48_escape_closes_the_top_part_only_and_is_consumed() {
-    let parts = OpenParts::new().push("settings").push("menu");
+    let parts = OpenParts::new().open("settings").open("menu");
     let (parts, outcome) = parts.escape(false);
     assert_eq!(outcome, EscapeOutcome::ClosedTop("menu".to_string()));
     let (parts, outcome) = parts.escape(false);
@@ -10,9 +11,10 @@ fn b48_escape_closes_the_top_part_only_and_is_consumed() {
     assert_eq!(outcome, EscapeOutcome::NotConsumed);
     assert!(parts.is_empty());
 }
+
 #[test]
 fn b48_escape_repeat_after_a_close_does_not_close_or_pass_on() {
-    let parts = OpenParts::new().push("settings").push("menu");
+    let parts = OpenParts::new().open("settings").open("menu");
     let (parts, outcome) = parts.escape(false);
     assert_eq!(outcome, EscapeOutcome::ClosedTop("menu".to_string()));
     let (parts, outcome) = parts.escape(true);
@@ -26,4 +28,34 @@ fn b48_escape_repeat_after_a_close_does_not_close_or_pass_on() {
     assert_eq!(outcome, EscapeOutcome::NotConsumed);
     let (_parts, outcome) = parts.escape(true);
     assert_eq!(outcome, EscapeOutcome::NotConsumed);
+}
+
+#[test]
+fn b48_remove_takes_out_a_part_below_the_top() {
+    let parts = OpenParts::new().open("dialog").open("menu");
+    let parts = parts.remove("dialog");
+    assert_eq!((parts.top(), parts.len()), (Some("menu"), 1));
+    let (parts, outcome) = parts.escape(false);
+    assert_eq!(outcome, EscapeOutcome::ClosedTop("menu".to_string()));
+    assert!(parts.is_empty());
+    assert!(parts.escape_is_free(false));
+}
+
+#[test]
+fn b48_busy_top_part_keeps_its_place_and_consumes_escape() {
+    let parts = OpenParts::new().open("dialog").set_busy("dialog", true);
+    let (parts, outcome) = parts.escape(false);
+    assert_eq!(outcome, EscapeOutcome::Consumed);
+    assert_eq!(parts.top(), Some("dialog"));
+    assert!(!parts.escape_is_free(false));
+    let parts = parts.set_busy("dialog", false);
+    let (parts, outcome) = parts.escape(false);
+    assert_eq!(outcome, EscapeOutcome::ClosedTop("dialog".to_string()));
+    assert!(parts.is_empty());
+    assert!(!parts.escape_is_free(true));
+    let (parts, outcome) = parts.escape(false);
+    assert_eq!(
+        (outcome, parts.escape_is_free(false)),
+        (EscapeOutcome::NotConsumed, true)
+    );
 }

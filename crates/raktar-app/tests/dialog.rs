@@ -1,4 +1,5 @@
 mod support;
+
 use gpui::prelude::*;
 use gpui::{
     Context, Entity, FocusHandle, KeyDownEvent, Modifiers, TestAppContext, VisualTestContext,
@@ -8,11 +9,13 @@ use raktar_app::dialog::{Dialog, DialogEvent, DialogView};
 use raktar_app::shared_texts::DIALOG_BUSY_LABEL;
 use std::cell::Cell;
 use std::rc::Rc;
+
 struct Harness {
     dialog: Entity<DialogView>,
     background: FocusHandle,
     escapes: Rc<Cell<usize>>,
 }
+
 impl Render for Harness {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let escapes = self.escapes.clone();
@@ -24,9 +27,12 @@ impl Render for Harness {
             .child(self.dialog.clone())
     }
 }
+
 type Fixture = (Entity<DialogView>, FocusHandle, Rc<Cell<usize>>);
+
 fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
-    let dialog = cx.update(|cx| cx.new(DialogView::new));
+    let parts = support::open_parts(cx);
+    let dialog = cx.update(move |cx| cx.new(move |cx| DialogView::new(cx, parts)));
     let background = cx.update(|cx| cx.focus_handle());
     let escapes = Rc::new(Cell::new(0));
     let (_, window) = cx.add_window_view(|_window, _cx| Harness {
@@ -37,12 +43,14 @@ fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     window.update(|window, cx| window.focus(&background, cx));
     ((dialog, background, escapes), window)
 }
+
 fn open_dialog(dialog: &Entity<DialogView>, cx: &mut VisualTestContext) {
     let mut model = Dialog::new("Delete thread", "This clears history.", "Delete");
     model.destructive = true;
     dialog.update_in(cx, |dialog, window, cx| dialog.open(model, window, cx));
     support::draw(cx);
 }
+
 #[test]
 fn dialog_model_busy_marks_and_escape_rules() {
     let mut dialog = Dialog::new("Delete thread", "This clears history.", "Delete");
@@ -54,6 +62,22 @@ fn dialog_model_busy_marks_and_escape_rules() {
     assert_eq!(busy.visible_confirm_label(), DIALOG_BUSY_LABEL);
     assert!(busy.with_busy(false).escape_closes());
 }
+
+#[test]
+fn b187_dialog_model_confirm_emits_once_until_reset() {
+    let dialog = Dialog::new("Delete thread", "This clears history.", "Delete");
+    let (dialog, first) = dialog.confirm_once();
+    assert!(first);
+    let (dialog, second) = dialog.confirm_once();
+    assert!(!second);
+    let (dialog, busy) = dialog.with_busy(true).confirm_once();
+    assert!(!busy);
+    let (dialog, after_busy) = dialog.with_busy(false).confirm_once();
+    assert!(after_busy);
+    let (_dialog, reopened) = dialog.reset_confirm().confirm_once();
+    assert!(reopened);
+}
+
 #[gpui::test]
 fn a25_dialog_escape_cancels_closes_and_restores_focus(cx: &mut TestAppContext) {
     let ((dialog, background, escapes), cx) = setup(cx);
@@ -70,6 +94,41 @@ fn a25_dialog_escape_cancels_closes_and_restores_focus(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("escape");
     assert_eq!(escapes.get(), 1);
 }
+
+#[gpui::test]
+fn a25_dialog_shift_escape_stays_open_and_goes_on(cx: &mut TestAppContext) {
+    let ((dialog, _background, escapes), cx) = setup(cx);
+    support::activate(cx);
+    let mut events = cx.events::<DialogEvent, DialogView>(&dialog);
+    open_dialog(&dialog, cx);
+    cx.simulate_keystrokes("shift-escape");
+    assert!(dialog.read_with(cx, |dialog, _| dialog.is_open()));
+    assert!(events.try_recv().is_err());
+    assert_eq!(escapes.get(), 1);
+}
+
+#[gpui::test]
+fn b187_confirm_emits_once_until_owner_resets_or_reopens(cx: &mut TestAppContext) {
+    let ((dialog, _background, _escapes), cx) = setup(cx);
+    support::activate(cx);
+    let mut events = cx.events::<DialogEvent, DialogView>(&dialog);
+    open_dialog(&dialog, cx);
+    let confirm = cx.debug_bounds("dialog-confirm").expect("confirm");
+    cx.simulate_click(confirm.center(), Modifiers::none());
+    assert_eq!(events.try_recv().ok(), Some(DialogEvent::Confirmed));
+    cx.simulate_click(confirm.center(), Modifiers::none());
+    assert!(events.try_recv().is_err());
+    dialog.update_in(cx, |dialog, window, cx| dialog.set_busy(false, window, cx));
+    support::draw(cx);
+    cx.simulate_click(confirm.center(), Modifiers::none());
+    assert_eq!(events.try_recv().ok(), Some(DialogEvent::Confirmed));
+    dialog.update_in(cx, |dialog, window, cx| dialog.close(window, cx));
+    open_dialog(&dialog, cx);
+    let confirm = cx.debug_bounds("dialog-confirm").expect("confirm");
+    cx.simulate_click(confirm.center(), Modifiers::none());
+    assert_eq!(events.try_recv().ok(), Some(DialogEvent::Confirmed));
+}
+
 #[gpui::test]
 fn b187_a25_busy_dialog_disables_controls_keeps_open_and_traps_focus(cx: &mut TestAppContext) {
     let ((dialog, background, escapes), cx) = setup(cx);

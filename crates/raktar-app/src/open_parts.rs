@@ -1,49 +1,109 @@
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OpenPart {
+    id: String,
+    busy: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OpenParts {
-    stack: Vec<String>,
+    stack: Vec<OpenPart>,
     repeat_blocked: bool,
 }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EscapeOutcome {
     NotConsumed,
     Consumed,
     ClosedTop(String),
 }
+
 impl OpenParts {
     pub fn new() -> Self {
         Self::default()
     }
-    pub fn push(self, part: impl Into<String>) -> Self {
-        let mut next = self;
-        next.stack.push(part.into());
+
+    pub fn open(self, part: impl Into<String>) -> Self {
+        let id = part.into();
+        let mut next = self.remove(&id);
+        next.stack.push(OpenPart { id, busy: false });
         next
     }
-    pub fn top(&self) -> Option<&str> {
-        self.stack.last().map(String::as_str)
+
+    pub fn remove(self, part: &str) -> Self {
+        let stack = self
+            .stack
+            .into_iter()
+            .filter(|entry| entry.id != part)
+            .collect();
+        Self {
+            stack,
+            repeat_blocked: self.repeat_blocked,
+        }
     }
+
+    pub fn set_busy(self, part: &str, busy: bool) -> Self {
+        let stack = self
+            .stack
+            .into_iter()
+            .map(|entry| {
+                if entry.id == part {
+                    OpenPart { busy, ..entry }
+                } else {
+                    entry
+                }
+            })
+            .collect();
+        Self {
+            stack,
+            repeat_blocked: self.repeat_blocked,
+        }
+    }
+
+    pub fn top(&self) -> Option<&str> {
+        self.stack.last().map(|entry| entry.id.as_str())
+    }
+
     pub fn len(&self) -> usize {
         self.stack.len()
     }
+
     pub fn is_empty(&self) -> bool {
         self.stack.is_empty()
     }
+
+    pub fn escape_is_free(&self, is_repeat: bool) -> bool {
+        self.stack.is_empty() && !(is_repeat && self.repeat_blocked)
+    }
+
     pub fn escape(self, is_repeat: bool) -> (Self, EscapeOutcome) {
         if is_repeat {
-            let outcome = if self.repeat_blocked || !self.stack.is_empty() {
-                EscapeOutcome::Consumed
-            } else {
-                EscapeOutcome::NotConsumed
-            };
-            return (self, outcome);
+            return self.repeat_escape();
         }
         self.fresh_escape()
     }
+
+    fn repeat_escape(self) -> (Self, EscapeOutcome) {
+        let outcome = if self.repeat_blocked || !self.stack.is_empty() {
+            EscapeOutcome::Consumed
+        } else {
+            EscapeOutcome::NotConsumed
+        };
+        (self, outcome)
+    }
+
     fn fresh_escape(mut self) -> (Self, EscapeOutcome) {
         self.repeat_blocked = false;
-        if let Some(part) = self.stack.pop() {
-            self.repeat_blocked = true;
-            return (self, EscapeOutcome::ClosedTop(part));
+        if self.stack.is_empty() {
+            return (self, EscapeOutcome::NotConsumed);
         }
-        (self, EscapeOutcome::NotConsumed)
+        let busy = self.stack.last().is_some_and(|entry| entry.busy);
+        self.repeat_blocked = true;
+        if busy {
+            return (self, EscapeOutcome::Consumed);
+        }
+        if let Some(entry) = self.stack.pop() {
+            return (self, EscapeOutcome::ClosedTop(entry.id));
+        }
+        (self, EscapeOutcome::Consumed)
     }
 }

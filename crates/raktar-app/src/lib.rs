@@ -12,6 +12,7 @@
 
 pub mod appearance;
 pub mod dialog;
+pub mod focus_return;
 pub mod launcher;
 pub mod list_panel;
 pub mod local_connection;
@@ -20,6 +21,8 @@ pub mod menu;
 pub mod notice_view;
 pub mod notices;
 pub mod open_parts;
+pub mod open_parts_state;
+pub mod panel_model;
 pub mod picker_list;
 pub mod port_scan;
 pub mod preferences;

@@ -1,4 +1,5 @@
 //! User-facing text of the shared app parts.
+
 pub const CLOSE_NOTICE_TEXT: &str = "Close";
 pub const CLOSE_NOTICE_LABEL: &str = "Close notice";
 pub const MENU_LABEL: &str = "Menu";

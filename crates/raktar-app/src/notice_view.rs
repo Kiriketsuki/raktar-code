@@ -7,13 +7,16 @@ use gpui::{
     Role, Stateful, Subscription, Window, div, px, rgb,
 };
 use std::time::Duration;
+
 type ElapsedClock = Box<dyn Fn(&BackgroundExecutor) -> Duration>;
+
 struct NoticeItem {
     id: String,
     close_focus: FocusHandle,
     _focus_in: Subscription,
     _focus_out: Subscription,
 }
+
 pub struct NoticeHost {
     list: NoticeList,
     items: Vec<NoticeItem>,
@@ -22,6 +25,7 @@ pub struct NoticeHost {
     clock: ElapsedClock,
     _activation: Subscription,
 }
+
 impl NoticeHost {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let start = cx.background_executor().now();
@@ -41,9 +45,11 @@ impl NoticeHost {
             _activation: activation,
         }
     }
+
     pub fn notices(&self) -> &[Notice] {
         self.list.notices()
     }
+
     pub fn push(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.now(cx);
         let pause = self.pause.clone();
@@ -56,27 +62,32 @@ impl NoticeHost {
         self.schedule_timer(cx);
         cx.notify();
     }
+
     pub fn dismiss(&mut self, id: &str, cx: &mut Context<Self>) {
         self.list = self.list.clone().remove(id);
         self.prune_items();
         self.schedule_timer(cx);
         cx.notify();
     }
+
     fn now(&self, cx: &App) -> Duration {
         (self.clock)(cx.background_executor())
     }
+
     fn advance_to_now(&mut self, cx: &mut Context<Self>) {
         let now = self.now(cx);
         let pause = self.pause.clone();
         self.list = self.list.clone().advance(now, &pause);
         self.prune_items();
     }
+
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.advance_to_now(cx);
         self.pause.window_active = window.is_window_active();
         self.schedule_timer(cx);
         cx.notify();
     }
+
     fn set_pause(&mut self, id: String, active: bool, focus: bool, cx: &mut Context<Self>) {
         self.advance_to_now(cx);
         let slot = if focus {
@@ -92,24 +103,29 @@ impl NoticeHost {
         self.schedule_timer(cx);
         cx.notify();
     }
+
     fn schedule_timer(&mut self, cx: &mut Context<Self>) {
         self.timer_generation = self.timer_generation.wrapping_add(1);
-        let Some(delay) = self.list.next_expiry() else {
+        let Some(delay) = self.list.next_expiry(&self.pause) else {
             return;
         };
         let generation = self.timer_generation;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |this, cx| {
+            let updated = this.update(cx, |this, cx| {
                 if this.timer_generation == generation {
                     this.advance_to_now(cx);
                     this.schedule_timer(cx);
                     cx.notify();
                 }
             });
+            if updated.is_err() {
+                // The view is gone, so the timer stops.
+            }
         })
         .detach();
     }
+
     fn prune_items(&mut self) {
         let ids: Vec<String> = self
             .list
@@ -125,8 +141,11 @@ impl NoticeHost {
             }
         }
     }
+
     fn ensure_item(&mut self, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) {
-        if self.items.iter().any(|item| item.id == notice.id) {
+        if let Some(index) = self.items.iter().position(|item| item.id == notice.id) {
+            let item = self.items.remove(index);
+            self.items.insert(0, item);
             return;
         }
         let close_focus = cx.focus_handle().tab_stop(true);
@@ -148,6 +167,7 @@ impl NoticeHost {
             },
         );
     }
+
     fn render_close(index: usize, item: &NoticeItem, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = item.id.clone();
         div()
@@ -161,6 +181,7 @@ impl NoticeHost {
             }))
             .child(CLOSE_NOTICE_TEXT)
     }
+
     fn render_notice(
         index: usize,
         notice: &Notice,
@@ -186,6 +207,7 @@ impl NoticeHost {
             .child(Self::render_close(index, item, cx))
     }
 }
+
 impl Render for NoticeHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette_for(cx);
@@ -217,10 +239,12 @@ impl Render for NoticeHost {
             .into_any_element()
     }
 }
+
 pub struct StandingNoticeView {
     kind: NoticeKind,
     text: String,
 }
+
 impl StandingNoticeView {
     pub fn new(kind: NoticeKind, text: impl Into<String>) -> Self {
         Self {
@@ -229,6 +253,7 @@ impl StandingNoticeView {
         }
     }
 }
+
 impl Render for StandingNoticeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette_for(cx);
@@ -240,6 +265,7 @@ impl Render for StandingNoticeView {
             .child(self.text.clone())
     }
 }
+
 fn notice_role(kind: NoticeKind) -> Role {
     match kind {
         NoticeKind::Info | NoticeKind::Success => Role::Status,

@@ -289,8 +289,7 @@ impl AsyncRead for HostOutputReader {
                 }
                 Poll::Ready(Some(HostEvent::Output { stream, bytes, .. })) => {
                     if stream == OutputStream::StandardOutput {
-                        self.current = bytes;
-                        self.offset = 0;
+                        self.current.extend_from_slice(&bytes);
                     }
                 }
                 Poll::Ready(Some(HostEvent::Exited { .. })) => {
@@ -321,8 +320,7 @@ impl HostOutputReader {
             ..
         } = event
         {
-            self.current = bytes;
-            self.offset = 0;
+            self.current.extend_from_slice(&bytes);
         }
     }
 }
@@ -361,7 +359,17 @@ mod tests {
             HostEvent::Output {
                 process_id: ProcessId(1),
                 stream: OutputStream::StandardOutput,
-                bytes: b"line\n".to_vec(),
+                bytes: b"first\n".to_vec(),
+            },
+            HostEvent::Output {
+                process_id: ProcessId(1),
+                stream: OutputStream::StandardOutput,
+                bytes: b"second\n".to_vec(),
+            },
+            HostEvent::Output {
+                process_id: ProcessId(1),
+                stream: OutputStream::StandardOutput,
+                bytes: b"third\n".to_vec(),
             },
         ] {
             if sender.send(event).is_err() {
@@ -369,12 +377,16 @@ mod tests {
             }
         }
         let mut reader = HostOutputReader::new(receiver);
-        let mut buf = [0u8; 16];
+        let mut buf = [0u8; 4];
         let mut cx = Context::from_waker(Waker::noop());
-        let poll = Pin::new(&mut reader).poll_read(&mut cx, &mut buf);
-        match poll {
-            Poll::Ready(Ok(count)) => assert_eq!(&buf[..count], b"line\n"),
-            other => panic!("unexpected poll: {other:?}"),
+        let mut collected = Vec::new();
+        loop {
+            match Pin::new(&mut reader).poll_read(&mut cx, &mut buf) {
+                Poll::Ready(Ok(0)) => break,
+                Poll::Ready(Ok(count)) => collected.extend_from_slice(&buf[..count]),
+                other => panic!("unexpected poll: {other:?}"),
+            }
         }
+        assert_eq!(collected, b"first\nsecond\nthird\n");
     }
 }

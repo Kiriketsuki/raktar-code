@@ -348,6 +348,12 @@ function Get-WindowMetrics {
     $logicalHeight = [int][Math]::Round(($clientHeight * 96.0) / $dpi)
     $logicalX = [int][Math]::Round(($origin.X * 96.0) / $dpi)
     $logicalY = [int][Math]::Round(($origin.Y * 96.0) / $dpi)
+    $widthOffset = $outerWidth - $clientWidth
+    $heightOffset = $outerHeight - $clientHeight
+    $boundsX = [int]([int]$rect.Left + [int][Math]::Floor($widthOffset / 2.0))
+    $boundsY = [int]([int]$rect.Top + [int][Math]::Floor($heightOffset / 2.0))
+    $boundsLogicalX = [int][Math]::Round(($boundsX * 96.0) / $dpi)
+    $boundsLogicalY = [int][Math]::Round(($boundsY * 96.0) / $dpi)
     return [pscustomobject]@{
         Left = [int]$rect.Left
         Top = [int]$rect.Top
@@ -359,6 +365,8 @@ function Get-WindowMetrics {
         ClientHeight = $clientHeight
         ClientX = $logicalX
         ClientY = $logicalY
+        BoundsX = $boundsLogicalX
+        BoundsY = $boundsLogicalY
         Dpi = [int]$dpi
         LogicalWidth = $logicalWidth
         LogicalHeight = $logicalHeight
@@ -637,11 +645,11 @@ function Invoke-SecondRun {
     $metrics = $null
     try {
         $metrics = Get-WindowMetrics -Handle $run.Handle
-        $positionMatches = (Test-IntegerNear $metrics.ClientX $RestorePlacement.X) -and (Test-IntegerNear $metrics.ClientY $RestorePlacement.Y)
+        $positionMatches = (Test-IntegerNear $metrics.BoundsX $RestorePlacement.X) -and (Test-IntegerNear $metrics.BoundsY $RestorePlacement.Y)
         $sizeMatches = (Test-IntegerNear $metrics.LogicalWidth $RestorePlacement.Width) -and (Test-IntegerNear $metrics.LogicalHeight $RestorePlacement.Height)
-        Add-SummaryLine "- Second window client: position ($($metrics.ClientX), $($metrics.ClientY)) logical pixels, size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (client physical $($metrics.ClientWidth) x $($metrics.ClientHeight), outer physical $($metrics.OuterWidth) x $($metrics.OuterHeight), dpi $($metrics.Dpi)). Expected: position ($($RestorePlacement.X), $($RestorePlacement.Y)), size $($RestorePlacement.Width) x $($RestorePlacement.Height). Position matches: $positionMatches. Size matches: $sizeMatches."
+        Add-SummaryLine "- Second window client: position ($($metrics.BoundsX), $($metrics.BoundsY)) logical pixels (GPUI window bounds), Win32 client origin ($($metrics.ClientX), $($metrics.ClientY)), size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (client physical $($metrics.ClientWidth) x $($metrics.ClientHeight), outer physical $($metrics.OuterWidth) x $($metrics.OuterHeight), outer origin ($($metrics.Left), $($metrics.Top)), dpi $($metrics.Dpi)). Expected: position ($($RestorePlacement.X), $($RestorePlacement.Y)), size $($RestorePlacement.Width) x $($RestorePlacement.Height). Position matches: $positionMatches. Size matches: $sizeMatches."
         if (-not $positionMatches) {
-            Add-Failure "Second start: window position ($($metrics.ClientX), $($metrics.ClientY)) does not match the placement ($($RestorePlacement.X), $($RestorePlacement.Y))."
+            Add-Failure "Second start: window position ($($metrics.BoundsX), $($metrics.BoundsY)) does not match the placement ($($RestorePlacement.X), $($RestorePlacement.Y))."
         }
         if (-not $sizeMatches) {
             Add-Failure "Second start: window size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) does not match the placement $($RestorePlacement.Width) x $($RestorePlacement.Height)."

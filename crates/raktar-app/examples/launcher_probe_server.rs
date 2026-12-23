@@ -1,6 +1,8 @@
 //! Small controllable server used by the launcher integration tests.
 
+use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -15,6 +17,8 @@ const PROTOCOL_VERSION: u32 = 1;
 const NO_READINESS_MARKER: &str = "probe-no-readiness";
 const IGNORE_STOP_MARKER: &str = "probe-ignore-stop";
 const PROGRESS_MARKER: &str = "probe-progress";
+const WORKING_FOLDER_MARKER: &str = "probe-working-folder";
+const WORKING_FOLDER_FILE: &str = "probe-working-folder.txt";
 const IDLE_SLEEP: Duration = Duration::from_secs(1);
 const PROBE_STEP_NUMBER: u32 = 1;
 const PROBE_STEP_COUNT: u32 = 1;
@@ -32,6 +36,9 @@ fn main() -> ExitCode {
     }
     if home.contains(NO_READINESS_MARKER) {
         return wait_for_stop_line();
+    }
+    if home.contains(WORKING_FOLDER_MARKER) && record_working_folder(&message.home_path).is_err() {
+        return ExitCode::from(1);
     }
     let report = ReadinessReport::ready(PROTOCOL_VERSION);
     if write_readiness_report(std::io::stdout().lock(), &report).is_err() {
@@ -59,6 +66,12 @@ fn write_migration_reports() -> Result<(), MigrationReportError> {
     write_migration_step_report(&mut output, &step)?;
     write_migration_finish_report(&mut output, &finish)?;
     Ok(())
+}
+
+fn record_working_folder(home_path: &Path) -> Result<(), std::io::Error> {
+    let folder = std::env::current_dir()?;
+    let record = folder.to_string_lossy();
+    fs::write(home_path.join(WORKING_FOLDER_FILE), record.as_bytes())
 }
 
 fn wait_for_stop_line() -> ExitCode {

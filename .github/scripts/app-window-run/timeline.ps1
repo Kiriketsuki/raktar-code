@@ -20,13 +20,15 @@ function Invoke-PictureRun {
     }
     $localAppData = Join-Path $RunRoot "timeline-$Palette\localappdata"
     New-Item -ItemType Directory -Force -Path $localAppData | Out-Null
-    $run = Start-AppRun -Tag $Tag -LocalAppData $localAppData -ExtraEnv @{} -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir -ExecutablePath $exe -Arguments @($data, $Palette)
+    $picture = Get-Content -LiteralPath $data -Raw | ConvertFrom-Json
+    $windowTitle = "$($picture.project.title) / $($picture.thread.title)"
+    $run = Start-AppRun -Tag $Tag -LocalAppData $localAppData -ExtraEnv @{} -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir -ExecutablePath $exe -Arguments @($data, $Palette) -WindowTitle $windowTitle
     if (-not $run.Visible) {
         Add-SummaryLine "- Timeline picture ($Palette): no visible window within $WindowWaitSeconds seconds."
         Stop-AppRun -Run $run -Reason "Timeline picture $Palette"
         $output = Complete-AppOutput -Run $run
         Add-OutputToSummary $output.Combined
-        Add-Failure "Timeline picture ($Palette): no visible window with title '$ExpectedTitle' within $WindowWaitSeconds seconds."
+        Add-Failure "Timeline picture ($Palette): no visible window with title '$windowTitle' within $WindowWaitSeconds seconds."
         return
     }
     Add-SummaryLine "- Timeline picture ($Palette): visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds."

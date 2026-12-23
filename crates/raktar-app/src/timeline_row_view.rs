@@ -272,6 +272,8 @@ fn assistant_body(
         };
         let text_body = div()
             .debug_selector(move || format!("timeline-assistant-text-{key}"))
+            .flex()
+            .flex_col()
             .w_full();
         let blocks = blocks_for(context, id);
         let text_body = match block_index.and_then(|index| blocks.get(index)) {

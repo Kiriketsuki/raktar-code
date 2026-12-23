@@ -148,6 +148,13 @@ fn copy_flow(
     let row = visual.debug_bounds(row_selector)?;
     hover_at(visual, center(row));
     let button = visual.debug_bounds(button_selector)?;
+    visual.simulate_mouse_move(
+        center(button),
+        None::<gpui::MouseButton>,
+        Modifiers::default(),
+    );
+    draw(visual);
+    let button = visual.debug_bounds(button_selector)?;
     visual.simulate_click(center(button), Modifiers::default());
     draw(visual);
     visual.read_from_clipboard().and_then(|item| item.text())

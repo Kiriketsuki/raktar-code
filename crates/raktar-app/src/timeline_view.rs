@@ -7,8 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement, ListAlignment,
-    ListOffset, ListScrollEvent, ListState, ParentElement, Render, Styled, Subscription, Window,
-    div, list, px,
+    ListOffset, ListState, ParentElement, Render, Styled, Subscription, Window, div, list, px,
 };
 use raktar_client::ThreadNote;
 
@@ -68,9 +67,12 @@ impl TimelineView {
             .with_uniform_item_height(px(TIMELINE_ROW_HEIGHT_HINT));
         let weak = cx.weak_entity();
         let state = list.clone();
-        list.set_scroll_handler(move |event, _window, cx| {
+        list.set_scroll_handler(move |_event, window, cx| {
             let state = state.clone();
-            let _ = weak.update(cx, |view, cx| view.on_list_scrolled(&state, event, cx));
+            let weak = weak.clone();
+            window.defer(cx, move |_window, cx| {
+                let _ = weak.update(cx, |view, cx| view.on_list_scrolled(&state, cx));
+            });
         });
         Self {
             model: TimelineModel::new(),
@@ -199,12 +201,7 @@ impl TimelineView {
         cx.notify();
     }
 
-    fn on_list_scrolled(
-        &mut self,
-        list: &ListState,
-        _event: &ListScrollEvent,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_list_scrolled(&mut self, list: &ListState, cx: &mut Context<Self>) {
         let distance = distance_from_end(list, self.entry_count);
         self.model.person_scrolled(distance);
         cx.notify();

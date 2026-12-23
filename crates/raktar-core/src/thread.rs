@@ -1,12 +1,12 @@
 //! Pure rules for threads and their lifecycle commands.
 
 use crate::local_agent_settings::is_valid_provider_id;
-use crate::run_actions::{release_worker_action, stop_turn_action, turn_start_action_id};
-use crate::run_state::{RunBuilder, latest_in_flight, retire_blocker};
+use crate::run_actions::{release_worker_action, stop_turn_action_id, turn_start_action_id};
+use crate::run_state::{RunBuilder, is_in_flight_status, retire_blocker};
 use crate::run_types::{
     APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT,
     ATTEMPT_UPDATED_EVENT, RUN_CREATED_EVENT, RUN_UPDATED_EVENT, THREAD_REACTIVATED_EVENT,
-    THREAD_STATUS_CANCELLED, THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING,
+    THREAD_STATUS_CANCELLED, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING,
 };
 use crate::text::{id_within_limit, trim_white_space, utf16_length};
 use crate::{CoreError, Decision, DecisionState, Reply};
@@ -209,7 +209,7 @@ pub(crate) fn decide_delete_thread(
     validate_common_ids(&command.command_id, &command.thread_id)?;
     let current = require_thread(state, &command.thread_id)?.clone();
     let thread_id = current.thread_id.clone();
-    let in_flight = latest_in_flight(state, &thread_id);
+    let runs: Vec<RunRecord> = state.thread_runs(&thread_id).into_iter().cloned().collect();
     let pending = state.pending_requests_for(&thread_id);
     let mut builder = RunBuilder::new(
         state,
@@ -217,9 +217,37 @@ pub(crate) fn decide_delete_thread(
         &command.event_id,
         &command.occurred_at,
     );
-    if let Some(run) = &in_flight {
-        cancel_active_run(&mut builder, &thread_id, run)?;
+    cancel_runs_for_delete(&mut builder, &thread_id, &runs)?;
+    cancel_pending_requests_for_delete(&mut builder, &thread_id, pending)?;
+    builder.queued_actions.push(release_worker_action(
+        &command.command_id,
+        &command.occurred_at,
+        &current,
+    ));
+    emit_thread_deleted(&mut builder, &thread_id, command)?;
+    builder.finish_as_decision(Reply::ThreadDeleted)
+}
+
+fn cancel_runs_for_delete(
+    builder: &mut RunBuilder,
+    thread_id: &str,
+    runs: &[RunRecord],
+) -> Result<(), CoreError> {
+    for run in runs {
+        if is_in_flight_status(&run.status) {
+            cancel_run_and_attempt(builder, thread_id, run, false)?;
+        } else if run.status == THREAD_STATUS_QUEUED {
+            cancel_run_and_attempt(builder, thread_id, run, true)?;
+        }
     }
+    Ok(())
+}
+
+fn cancel_pending_requests_for_delete(
+    builder: &mut RunBuilder,
+    thread_id: &str,
+    pending: Vec<(String, String)>,
+) -> Result<(), CoreError> {
     for (request_id, run_id) in pending {
         let run_ref = (!run_id.is_empty()).then_some(run_id.as_str());
         let payload = ApprovalRequestEnd {
@@ -233,9 +261,17 @@ pub(crate) fn decide_delete_thread(
             payload.to_value(),
         )?;
     }
+    Ok(())
+}
+
+fn emit_thread_deleted(
+    builder: &mut RunBuilder,
+    thread_id: &str,
+    command: &DeleteThread,
+) -> Result<(), CoreError> {
     let current_thread = builder
         .state
-        .thread(&thread_id)
+        .thread(thread_id)
         .cloned()
         .ok_or(CoreError::Thread(ThreadError::ThreadNotFound))?;
     let deleted = ThreadRecord {
@@ -243,18 +279,21 @@ pub(crate) fn decide_delete_thread(
         updated_at: command.occurred_at.clone(),
         ..current_thread
     };
-    builder.emit(THREAD_DELETED_EVENT, &thread_id, None, deleted.to_value())?;
-    builder.finish_as_decision(Reply::ThreadDeleted)
+    builder.emit(THREAD_DELETED_EVENT, thread_id, None, deleted.to_value())
 }
 
-fn cancel_active_run(
+fn cancel_run_and_attempt(
     builder: &mut RunBuilder,
     thread_id: &str,
     run: &RunRecord,
+    clear_queued_message: bool,
 ) -> Result<(), CoreError> {
     let mut updated_run = run.clone();
     updated_run.status = THREAD_STATUS_CANCELLED.to_string();
     updated_run.completed_at = Some(builder.occurred_at.clone());
+    if clear_queued_message {
+        updated_run.queued_message = None;
+    }
     builder.emit(
         RUN_UPDATED_EVENT,
         thread_id,
@@ -283,14 +322,10 @@ fn cancel_active_run(
             .cancelled_action_ids
             .push(turn_start_action_id(&attempt_id));
     }
-    if run.status == THREAD_STATUS_RUNNING {
-        builder.queued_actions.push(stop_turn_action(
-            &builder.command_id,
-            &builder.occurred_at,
-            thread_id,
-            &run.run_id,
-            &attempt_id,
-        ));
+    if run.status == THREAD_STATUS_RUNNING && run.stop_requested_at.is_some() {
+        builder
+            .cancelled_action_ids
+            .push(stop_turn_action_id(&attempt_id));
     }
     Ok(())
 }

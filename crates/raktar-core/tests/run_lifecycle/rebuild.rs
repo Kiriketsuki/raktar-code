@@ -1,6 +1,6 @@
 use super::*;
 use raktar_core::{
-    ATTEMPT_STATUS_CANCELLED, DeleteThread, STOP_ACTION_KIND, THREAD_DELETED_EVENT,
+    ATTEMPT_STATUS_CANCELLED, DeleteThread, RELEASE_WORKER_ACTION_KIND, THREAD_DELETED_EVENT,
     THREAD_EVENT_TYPES, THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED,
     decide_approval_request_pending, read_attempt_record,
 };
@@ -161,7 +161,7 @@ fn a2_spec09_b26_delete_cancels_active_run_attempt_turn_and_requests() {
     let decision = decide(&state, &command).expect("delete running thread");
     assert_eq!(decision.reply, raktar_core::Reply::ThreadDeleted);
     assert_eq!(decision.queued_actions.len(), 1);
-    assert_eq!(decision.queued_actions[0].kind, STOP_ACTION_KIND);
+    assert_eq!(decision.queued_actions[0].kind, RELEASE_WORKER_ACTION_KIND);
     let next = apply_decision(state, &decision);
     let run = next.run(RUN_ID).expect("run still readable");
     assert_eq!(run.status, THREAD_STATUS_CANCELLED);
@@ -216,6 +216,67 @@ fn a7_e9_delete_starting_run_cancels_turn_start_action() {
         THREAD_STATUS_CANCELLED
     );
     assert_eq!(thread_status(&next), THREAD_STATUS_CANCELLED);
+}
+
+#[test]
+fn a2_b18_spec09_b26_delete_cancels_all_runs_attempts_requests_and_waiting_actions() {
+    let state = running_state();
+    let (state, _) = send_message_state(state, "cmd-q1", "run-2", DeliveryChoice::Queue);
+    let (state, _) = send_message_state(state, "cmd-q2", "run-3", DeliveryChoice::Queue);
+    let stop = stop_command("cmd-stop", TIME_2);
+    let stopped = decide_stop_thread(&state, &stop).expect("stop running");
+    let state = apply_run(state, &stopped);
+    let pending_input = pending_command("cmd-pending", RUN_ID, "request-1", TIME_2);
+    let pending = decide_approval_request_pending(&state, &pending_input).expect("pending");
+    let state = apply_run(state, &pending);
+    assert_eq!(state.pending_request_count(THREAD_ID), 1);
+    assert!(state.run("run-2").expect("run 2").on_hold);
+    assert!(state.run("run-3").expect("run 3").on_hold);
+    let command = Command::DeleteThread(DeleteThread {
+        command_id: "cmd-delete".to_string(),
+        event_id: "evt-delete".to_string(),
+        occurred_at: TIME_3.to_string(),
+        thread_id: THREAD_ID.to_string(),
+    });
+    let decision = decide(&state, &command).expect("delete thread");
+    assert_eq!(decision.reply, raktar_core::Reply::ThreadDeleted);
+    assert_eq!(
+        decision.cancelled_action_ids,
+        vec![format!("turn-stop:{ATTEMPT_ID}")]
+    );
+    assert_eq!(decision.queued_actions.len(), 1);
+    assert_eq!(decision.queued_actions[0].kind, RELEASE_WORKER_ACTION_KIND);
+    let next = apply_decision(state, &decision);
+    for (run_id, attempt_id) in [
+        (RUN_ID, ATTEMPT_ID),
+        ("run-2", "attempt-run-2"),
+        ("run-3", "attempt-run-3"),
+    ] {
+        let run = next.run(run_id).expect("run still readable");
+        assert_eq!(run.status, THREAD_STATUS_CANCELLED);
+        assert_eq!(run.completed_at.as_deref(), Some(TIME_3));
+        assert!(run.queued_message.is_none());
+        let attempt = next.attempt(attempt_id).expect("attempt still readable");
+        assert_eq!(attempt.status, ATTEMPT_STATUS_CANCELLED);
+        assert_eq!(attempt.completed_at.as_deref(), Some(TIME_3));
+    }
+    assert!(next.pending_request_mark(THREAD_ID).is_none());
+    assert_eq!(next.pending_request_count(THREAD_ID), 0);
+    assert_eq!(thread_status(&next), THREAD_STATUS_CANCELLED);
+    let thread = next.thread(THREAD_ID).expect("thread");
+    assert_eq!(thread.deleted_at.as_deref(), Some(TIME_3));
+    assert!(
+        decision
+            .events
+            .iter()
+            .any(|event| event.event_type == THREAD_DELETED_EVENT)
+    );
+    assert!(
+        decision
+            .events
+            .iter()
+            .any(|event| event.event_type == raktar_core::APPROVAL_REQUEST_ENDED_EVENT)
+    );
 }
 
 fn apply_decision(state: DecisionState, decision: &raktar_core::Decision) -> DecisionState {

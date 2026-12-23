@@ -358,8 +358,8 @@ fn b9_b11_a4_a6_look_page_offers_modes_and_applies_theme(cx: &mut TestAppContext
     assert!(tree.contains(texts::APPEARANCE_LIGHT));
     assert!(tree.contains(texts::APPEARANCE_DARK));
     assert!(tree.contains("\"role\": \"RadioGroup\""));
-    assert!(tree.contains("\"toggled\": \"On\""));
-    assert!(tree.contains("\"toggled\": \"Off\""));
+    assert!(tree.contains("\"toggled\": \"True\""));
+    assert!(tree.contains("\"toggled\": \"False\""));
     assert_eq!(
         preferences(&mut visual).appearance_mode,
         AppearanceMode::System

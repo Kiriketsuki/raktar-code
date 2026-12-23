@@ -32,7 +32,11 @@ pub(crate) fn render_radio_option(
         .tab_stop(true)
         .role(Role::RadioButton)
         .aria_label(label.clone())
-        .aria_toggled(if selected { Toggled::On } else { Toggled::Off })
+        .aria_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
         .flex()
         .items_center()
         .gap(px(CONTENT_GAP))

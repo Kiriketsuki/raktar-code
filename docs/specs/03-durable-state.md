@@ -125,7 +125,7 @@ Queued follow-up actions:
 
 ### Slice 1 clarification: Sensitive values in the event log
 
-- B45. The server changes a stored event only to take a sensitive value out of an event of a setting, as `15-settings-and-preferences.md` B197 and B199 say. It changes a stored reply of a command record for the same reason only. The event keeps its id, event sequence, stream position, type and time. A value record of `15-settings-and-preferences.md` B189 can be outside the database file of B1. This is a rule of Raktar Code, not baseline behaviour.
+- B45. The server changes a stored event only to keep a sensitive value out of the event log, as `15-settings-and-preferences.md` B197, B199 and B201 say. It changes a stored reply of a command record for the same reason only. The event keeps its id, event sequence, stream position, type and time. A value record of `15-settings-and-preferences.md` B189 can be outside the database file of B1. This is a rule of Raktar Code, not baseline behaviour.
 
 ## States and transitions
 
@@ -301,7 +301,7 @@ This area uses no outside tool or outside protocol.
 - A18. (B35) Commit one project change and one thread change. Confirm only the thread change advances the stored projection position.
 - A19. (B38, B39, B40) Store a long text field in a record of this area. Check that the server reads it as stored.
 - A20. (B41, B42, B43, B44, E14) Take the write access from the state home. Then take it only from the database file and then only from each file beside it. For this last step, leave the files beside the database from a start that did not close cleanly. Start the server from the command line each time. Check exit code 1, no readiness and the name of the file or folder in the error. Check that the error tells the person to make it writable and never to remove a file. Check that no stored file changed and that no new file stays. Take the write access from the state home and from the database file together. Check that the error names both. Start the desktop app in one of these cases and check the startup failure of `01-environment-runtime.md` E8. Give the write access back and start again. Check that the server reports ready and keeps the stored state. Do all this on Windows, Linux and macOS.
-- A21. (B7, B45) Let the server take a sensitive value out of an old event of a setting. Check that this event has the same id, event sequence, stream position, type and time as before. Check that the number of events is the same. Check that the payload of every other event is the same as before.
+- A21. (B7, B45) Let the server take a sensitive value out of an old event of a setting. Check that this event has the same id, event sequence, stream position, type and time as before. Check that the number of events is the same. Check that the payload of every other event is the same as before. Check that the stored reply of that save keeps its command id and its outcome sequence.
 
 ## Open questions
 

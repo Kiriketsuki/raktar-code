@@ -381,7 +381,7 @@ fn b193_null_title_in_update_clears_the_title() {
         &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
     );
     let request = tracker.approval_request("r".to_owned(), "c");
-    assert_eq!(request.prompt, "c");
+    assert_eq!(request.prompt, crate::approval::NO_CARD_TEXT);
     assert_eq!(
         request.changed_paths,
         ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])

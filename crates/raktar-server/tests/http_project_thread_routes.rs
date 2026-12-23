@@ -482,10 +482,10 @@ async fn a3_create_thread_with_first_message_and_overlong_creates_no_thread() {
         payload.clone(),
     );
     assert_eq!(created["thread_id"], "thread-first");
-    assert_eq!(created["projection"]["thread"]["status"], "preparing");
+    assert_eq!(created["projection"]["thread"]["status"], "starting");
     let runs = created["projection"]["runs"].as_array().expect("runs");
     assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0]["status"], "preparing");
+    assert_eq!(runs[0]["status"], "starting");
     let items = created["projection"]["items"].as_array().expect("items");
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["item_id"], "first-message");

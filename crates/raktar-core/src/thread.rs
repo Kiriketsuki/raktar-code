@@ -1,12 +1,12 @@
 //! Pure rules for threads and their lifecycle commands.
 
 use crate::local_agent_settings::is_valid_provider_id;
-use crate::run_actions::{release_worker_action, stop_turn_action_id, turn_start_action_id};
+use crate::run_actions::{release_worker_action, turn_start_action_id};
 use crate::run_state::{RunBuilder, is_in_flight_status, retire_blocker};
 use crate::run_types::{
     APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT,
     ATTEMPT_UPDATED_EVENT, RUN_CREATED_EVENT, RUN_UPDATED_EVENT, THREAD_REACTIVATED_EVENT,
-    THREAD_STATUS_CANCELLED, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING,
+    THREAD_STATUS_CANCELLED, THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING,
 };
 use crate::text::{id_within_limit, trim_white_space, utf16_length};
 use crate::{CoreError, Decision, DecisionState, Reply};
@@ -343,11 +343,6 @@ fn cancel_run_and_attempt(
         builder
             .cancelled_action_ids
             .push(turn_start_action_id(&attempt_id));
-    }
-    if run.status == THREAD_STATUS_RUNNING && run.stop_requested_at.is_some() {
-        builder
-            .cancelled_action_ids
-            .push(stop_turn_action_id(&attempt_id));
     }
     Ok(())
 }

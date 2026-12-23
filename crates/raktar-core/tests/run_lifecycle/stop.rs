@@ -220,3 +220,30 @@ fn b23_b27_spec09_b26_stop_unknown_fails_and_deleted_thread_changes_nothing() {
     let after = apply_run(deleted.clone(), &decision);
     assert_eq!(after, deleted);
 }
+
+#[test]
+fn b20_b24_second_stop_after_ten_seconds_sends_new_action_and_stop_time() {
+    let state = running_state();
+    let first = stop_command("cmd-stop-1", TIME_3);
+    let first_decision = decide_stop_thread(&state, &first).expect("first stop");
+    assert_eq!(first_decision.queued_actions.len(), 1);
+    let state = apply_run(state, &first_decision);
+    assert_eq!(
+        state.run(RUN_ID).expect("run").stop_requested_at.as_deref(),
+        Some(TIME_3)
+    );
+    let later = "2026-12-21T18:00:10Z";
+    let second = stop_command("cmd-stop-2", later);
+    let second_decision = decide_stop_thread(&state, &second).expect("second stop");
+    assert_eq!(second_decision.queued_actions.len(), 1);
+    let first_action = &first_decision.queued_actions[0];
+    let second_action = &second_decision.queued_actions[0];
+    assert_ne!(first_action.action_id, second_action.action_id);
+    assert!(first_action.action_id.contains("cmd-stop-1"));
+    assert!(second_action.action_id.contains("cmd-stop-2"));
+    let next = apply_run(state, &second_decision);
+    assert_eq!(
+        next.run(RUN_ID).expect("run").stop_requested_at.as_deref(),
+        Some(later)
+    );
+}

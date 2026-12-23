@@ -383,16 +383,14 @@ fn stop_running_turn(
     thread_id: &str,
     run: &raktar_messages::RunRecord,
 ) -> Result<(), CoreError> {
-    if run.stop_requested_at.is_none() {
-        let mut updated = run.clone();
-        updated.stop_requested_at = Some(builder.occurred_at.clone());
-        builder.emit(
-            RUN_UPDATED_EVENT,
-            thread_id,
-            Some(&run.run_id),
-            updated.to_value(),
-        )?;
-    }
+    let mut updated = run.clone();
+    updated.stop_requested_at = Some(builder.occurred_at.clone());
+    builder.emit(
+        RUN_UPDATED_EVENT,
+        thread_id,
+        Some(&run.run_id),
+        updated.to_value(),
+    )?;
     let attempt_id = run
         .current_attempt
         .clone()

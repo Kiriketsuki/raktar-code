@@ -17,8 +17,8 @@ pub(crate) fn turn_start_action_id(attempt_id: &str) -> String {
     format!("{TURN_START_ACTION_PREFIX}{attempt_id}")
 }
 
-pub(crate) fn stop_turn_action_id(attempt_id: &str) -> String {
-    format!("{TURN_STOP_ACTION_PREFIX}{attempt_id}")
+pub(crate) fn stop_turn_action_id(command_id: &str, attempt_id: &str) -> String {
+    format!("{TURN_STOP_ACTION_PREFIX}{attempt_id}:{command_id}")
 }
 
 pub(crate) fn start_turn_action(
@@ -76,7 +76,7 @@ pub(crate) fn stop_turn_action(
         occurred_at,
         thread_id,
         crate::STOP_ACTION_KIND,
-        stop_turn_action_id(attempt_id),
+        stop_turn_action_id(command_id, attempt_id),
         body,
     )
 }

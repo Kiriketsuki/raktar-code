@@ -240,10 +240,7 @@ fn a2_b18_spec09_b26_delete_cancels_all_runs_attempts_requests_and_waiting_actio
     });
     let decision = decide(&state, &command).expect("delete thread");
     assert_eq!(decision.reply, raktar_core::Reply::ThreadDeleted);
-    assert_eq!(
-        decision.cancelled_action_ids,
-        vec![format!("turn-stop:{ATTEMPT_ID}")]
-    );
+    assert!(decision.cancelled_action_ids.is_empty());
     assert_eq!(decision.queued_actions.len(), 1);
     assert_eq!(decision.queued_actions[0].kind, RELEASE_WORKER_ACTION_KIND);
     let next = apply_decision(state, &decision);

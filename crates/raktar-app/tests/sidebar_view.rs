@@ -466,12 +466,16 @@ fn b53_a28_top_bar_and_window_button_presses_close_the_overlay(cx: &mut TestAppC
     assert!(propagate);
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
     for id in ["window-minimize", "window-maximize", "window-close"] {
-        press_toggle(&mut visual);
-        let button = visual.debug_bounds(id).expect("window button");
-        let propagate = press_with_result(&mut visual, window, button.center());
-        support::draw(&mut visual);
-        assert!(propagate, "{id} keeps its window action");
-        assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none(), "{id}");
+        if cfg!(not(target_os = "macos")) {
+            press_toggle(&mut visual);
+            let button = visual.debug_bounds(id).expect("window button");
+            let propagate = press_with_result(&mut visual, window, button.center());
+            support::draw(&mut visual);
+            assert!(propagate, "{id} keeps its window action");
+            assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none(), "{id}");
+        } else {
+            assert!(visual.debug_bounds(id).is_none(), "{id} is absent on macOS");
+        }
     }
 }
 

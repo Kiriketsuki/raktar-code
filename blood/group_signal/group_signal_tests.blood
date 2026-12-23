@@ -43,7 +43,6 @@ priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.P
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     let waited: bool = false
     let sent: bool = false
-    let late: bool = false
     let alive: bool = false
     let failure: Option<std.sys.IoError> = try {
         waited = std.sys.IoChild.wait_within(mut child, WAIT_NS)?.is_some()
@@ -52,7 +51,7 @@ priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.P
         if ignores {
             alive = try { send_group(leader, 0, way)? } catch { BadGroup { .. } => false }
         } else {
-            late = read_until(mut child, mut out, "late\n", true)?
+            let _ = read_until(mut child, mut out, "late\n", true)?
         };
         Option.None
     } catch {

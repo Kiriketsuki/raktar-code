@@ -275,7 +275,7 @@ fn build_accepted_commit(
             .read_model_changes
             .iter()
             .map(convert_read_model_change)
-            .collect(),
+            .collect::<Result<Vec<_>, _>>()?,
         queued_actions: Vec::new(),
     })
 }
@@ -328,21 +328,33 @@ pub(super) fn encode_event(event: &Event, occurred_at: i64) -> Result<NewEvent, 
     })
 }
 
-pub(super) fn convert_read_model_change(change: &MessageReadModelChange) -> StoreReadModelChange {
+pub(super) fn convert_read_model_change(
+    change: &MessageReadModelChange,
+) -> Result<StoreReadModelChange, CommandError> {
     match change {
         MessageReadModelChange::Put {
             kind,
             key,
             record_text,
-        } => StoreReadModelChange::Put {
+            thread_id,
+            place,
+        } => {
+            let place = (*place)
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| CommandError::NumberRange)?;
+            Ok(StoreReadModelChange::Put {
+                kind: kind.clone(),
+                key: key.clone(),
+                record_text: record_text.clone(),
+                thread_id: thread_id.clone(),
+                place,
+            })
+        }
+        MessageReadModelChange::Delete { kind, key } => Ok(StoreReadModelChange::Delete {
             kind: kind.clone(),
             key: key.clone(),
-            record_text: record_text.clone(),
-        },
-        MessageReadModelChange::Delete { kind, key } => StoreReadModelChange::Delete {
-            kind: kind.clone(),
-            key: key.clone(),
-        },
+        }),
     }
 }
 

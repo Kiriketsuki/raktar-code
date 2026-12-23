@@ -3,8 +3,10 @@
 use std::collections::HashMap;
 
 use raktar_core::{THREAD_RECORD_KIND, ThreadRecord, read_thread_record};
-use serde::ser::SerializeStruct;
+use raktar_messages::{ActivityItemRecord, ToValue, Value as CoreValue, record_field};
+use serde::ser::{Error as SerdeError, SerializeStruct};
 use serde::{Deserialize, Serialize, Serializer};
+use serde_json::{Map, Number, Value as JsonValue};
 
 use crate::store_task::{StoreHandle, StoreTaskError};
 
@@ -119,27 +121,12 @@ pub struct RequestProjection {
     pub resolved_at: Option<String>,
 }
 
-/// Plain record of one timeline activity item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActivityItemProjection {
-    pub item_id: String,
-    pub thread_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<String>,
-    pub ordinal: u64,
-    #[serde(rename = "type")]
-    pub item_type: String,
-    pub status: String,
-    pub body: serde_json::Value,
-    pub updated_at: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadProjection {
     pub thread: ThreadRecord,
     pub runs: Vec<RunProjection>,
     pub pending_requests: Vec<RequestProjection>,
-    pub items: Vec<ActivityItemProjection>,
+    pub items: Vec<ActivityItemRecord>,
     pub has_older_items: bool,
     pub older_page_token: Option<PageToken>,
     pub position: u64,
@@ -150,11 +137,15 @@ impl Serialize for ThreadProjection {
     where
         S: Serializer,
     {
+        let thread = thread_record_json(&self.thread)
+            .map_err(|_| <S::Error as SerdeError>::custom("thread record encode failed"))?;
+        let items = items_json(&self.items)
+            .map_err(|_| <S::Error as SerdeError>::custom("thread items encode failed"))?;
         let mut state = serializer.serialize_struct("ThreadProjection", 7)?;
-        state.serialize_field("thread", &thread_record_json(&self.thread))?;
+        state.serialize_field("thread", &thread)?;
         state.serialize_field("runs", &self.runs)?;
         state.serialize_field("pending_requests", &self.pending_requests)?;
-        state.serialize_field("items", &self.items)?;
+        state.serialize_field("items", &items)?;
         state.serialize_field("has_older_items", &self.has_older_items)?;
         state.serialize_field("older_page_token", &self.older_page_token)?;
         state.serialize_field("position", &self.position)?;
@@ -162,54 +153,75 @@ impl Serialize for ThreadProjection {
     }
 }
 
-fn thread_record_json(record: &ThreadRecord) -> serde_json::Value {
-    let mut fields = serde_json::Map::new();
-    let text_fields = [
-        ("thread_id", record.thread_id.as_str()),
-        ("project_id", record.project_id.as_str()),
-        ("title", record.title.as_str()),
-        ("status", record.status.as_str()),
-        ("provider", record.provider.as_str()),
-        ("model", record.model.as_str()),
-        ("permission_mode", record.permission_mode.as_str()),
-        ("work_style", record.work_style.as_str()),
-        ("created_at", record.created_at.as_str()),
-        ("updated_at", record.updated_at.as_str()),
-    ];
-    for (name, value) in text_fields {
-        fields.insert(
-            name.to_string(),
-            serde_json::Value::String(value.to_string()),
-        );
-    }
-    fields.insert(
-        "retired".to_string(),
-        serde_json::Value::Bool(record.retired),
-    );
-    insert_optional_text(&mut fields, "retired_at", record.retired_at.as_deref());
-    insert_optional_text(&mut fields, "deleted_at", record.deleted_at.as_deref());
-    serde_json::Value::Object(fields)
+fn thread_record_json(record: &ThreadRecord) -> Result<JsonValue, ThreadPartsError> {
+    core_value_json(&record.to_value())
 }
 
-fn insert_optional_text(
-    fields: &mut serde_json::Map<String, serde_json::Value>,
-    name: &str,
-    value: Option<&str>,
-) {
-    if let Some(value) = value {
-        fields.insert(
-            name.to_string(),
-            serde_json::Value::String(value.to_string()),
-        );
+fn items_json(items: &[ActivityItemRecord]) -> Result<Vec<JsonValue>, ThreadPartsError> {
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        values.push(activity_item_json(item)?);
+    }
+    Ok(values)
+}
+
+/// JSON of one activity item record. Snapshots and event payloads share this form.
+pub fn activity_item_json(item: &ActivityItemRecord) -> Result<JsonValue, ThreadPartsError> {
+    core_value_json(&item.to_value())
+}
+
+/// JSON of one core value for snapshot records and event payloads.
+pub fn core_value_json(value: &CoreValue) -> Result<JsonValue, ThreadPartsError> {
+    match value {
+        CoreValue::Bool(inner) => Ok(JsonValue::Bool(*inner)),
+        CoreValue::I64(inner) => Ok(JsonValue::Number(Number::from(*inner))),
+        CoreValue::U64(inner) => Ok(JsonValue::Number(Number::from(*inner))),
+        CoreValue::Text(inner) => Ok(JsonValue::String(inner.clone())),
+        CoreValue::List(items) => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(core_value_json(item)?);
+            }
+            Ok(JsonValue::Array(values))
+        }
+        CoreValue::Record(fields) => {
+            let mut object = Map::new();
+            for (name, field) in fields {
+                object.insert(name.clone(), core_value_json(field)?);
+            }
+            Ok(JsonValue::Object(object))
+        }
+        CoreValue::Variant { tag, value } => {
+            let mut object = Map::new();
+            object.insert("tag".to_string(), JsonValue::String(tag.clone()));
+            object.insert("value".to_string(), core_value_json(value)?);
+            Ok(JsonValue::Object(object))
+        }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryPage {
-    pub items: Vec<ActivityItemProjection>,
+    pub items: Vec<ActivityItemRecord>,
     pub has_older_items: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub older_page_token: Option<PageToken>,
+}
+
+impl Serialize for HistoryPage {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let items = items_json(&self.items)
+            .map_err(|_| <S::Error as SerdeError>::custom("history items encode failed"))?;
+        let mut state = serializer.serialize_struct("HistoryPage", 3)?;
+        state.serialize_field("items", &items)?;
+        state.serialize_field("has_older_items", &self.has_older_items)?;
+        if self.older_page_token.is_some() {
+            state.serialize_field("older_page_token", &self.older_page_token)?;
+        }
+        state.end()
+    }
 }
 
 const FIRST_PAGE_MAX_BYTES: usize = 512 * 1024;
@@ -284,16 +296,17 @@ fn run_start_people(projection: &ThreadProjection) -> HashMap<String, bool> {
     starts
 }
 
-fn is_person_message(item: &ActivityItemProjection) -> bool {
-    let maker = item
-        .body
-        .get(MAKER_FIELD)
-        .and_then(serde_json::Value::as_str);
+fn is_person_message(item: &ActivityItemRecord) -> bool {
+    let maker = match record_field(&item.body, MAKER_FIELD) {
+        Ok(CoreValue::Text(text)) => Some(text.as_str()),
+        _ => None,
+    };
     !matches!(maker, Some(MAKER_AGENT | MAKER_SYSTEM))
 }
 
-fn serialized_size(item: &ActivityItemProjection) -> Result<usize, ThreadPartsError> {
-    serde_json::to_vec(item)
+fn serialized_size(item: &ActivityItemRecord) -> Result<usize, ThreadPartsError> {
+    let value = activity_item_json(item)?;
+    serde_json::to_vec(&value)
         .map(|bytes| bytes.len())
         .map_err(|_| ThreadPartsError::Encode)
 }

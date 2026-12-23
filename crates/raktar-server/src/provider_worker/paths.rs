@@ -101,6 +101,10 @@ fn resolve_changed_path(raw: &str, folder: &Path) -> Option<PathBuf> {
         }
         folder.join(raw_path)
     };
+    #[cfg(windows)]
+    if has_different_prefix(&candidate, folder) {
+        return None;
+    }
     resolve_existing_or_new(&candidate)
 }
 
@@ -144,6 +148,66 @@ fn has_address_scheme(raw: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(windows)]
+fn prefix_kind(path: &Path) -> Option<std::path::Prefix<'_>> {
+    match path.components().next()? {
+        Component::Prefix(prefix) => Some(prefix.kind()),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn is_network_or_device_prefix(prefix: &std::path::Prefix<'_>) -> bool {
+    matches!(
+        prefix,
+        std::path::Prefix::UNC(_, _)
+            | std::path::Prefix::VerbatimUNC(_, _)
+            | std::path::Prefix::DeviceNS(_)
+            | std::path::Prefix::Verbatim(_)
+    )
+}
+
+#[cfg(windows)]
+fn same_windows_prefix(left: &std::path::Prefix<'_>, right: &std::path::Prefix<'_>) -> bool {
+    use std::path::Prefix;
+    match (left, right) {
+        (Prefix::UNC(a, b), Prefix::UNC(c, d))
+        | (Prefix::UNC(a, b), Prefix::VerbatimUNC(c, d))
+        | (Prefix::VerbatimUNC(a, b), Prefix::UNC(c, d))
+        | (Prefix::VerbatimUNC(a, b), Prefix::VerbatimUNC(c, d)) => {
+            same_os_text(a, c) && same_os_text(b, d)
+        }
+        (Prefix::DeviceNS(a), Prefix::DeviceNS(b)) | (Prefix::Verbatim(a), Prefix::Verbatim(b)) => {
+            same_os_text(a, b)
+        }
+        (Prefix::Disk(a), Prefix::Disk(b))
+        | (Prefix::Disk(a), Prefix::VerbatimDisk(b))
+        | (Prefix::VerbatimDisk(a), Prefix::Disk(b))
+        | (Prefix::VerbatimDisk(a), Prefix::VerbatimDisk(b)) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn same_os_text(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
+    left.to_string_lossy()
+        .eq_ignore_ascii_case(&right.to_string_lossy())
+}
+
+#[cfg(windows)]
+fn has_different_prefix(path: &Path, folder: &Path) -> bool {
+    let Some(path_prefix) = prefix_kind(path) else {
+        return false;
+    };
+    let Some(folder_prefix) = prefix_kind(folder) else {
+        return false;
+    };
+    if !is_network_or_device_prefix(&path_prefix) {
+        return false;
+    }
+    !same_windows_prefix(&path_prefix, &folder_prefix)
 }
 
 fn resolve_existing_or_new(candidate: &Path) -> Option<PathBuf> {

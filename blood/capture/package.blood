@@ -1,4 +1,7 @@
 Package {
     name: "capture"
     version: "0.1.0"
+    entry: "capture.main"
+    caps: [.Stdio, .Env, .Process]
+    test_caps: [.Fs, .Clock, .Stdio, .Env, .Process]
 }

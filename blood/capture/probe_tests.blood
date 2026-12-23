@@ -36,10 +36,8 @@ priv fn probe_gone(pid: i32) -> bool needs { std.sys.Process, std.sys.Clock } {
     }
 }
 
+@target(os: "linux")
 test "probe_abort_ends_process_group" {
-    if std.os.target_os() == 2u8 {
-        return
-    };
     let leader: i32 = 0
     let grandchild: i32 = 0
     provide { std.sys.SystemProcess, std.sys.Clock.Live } {
@@ -83,10 +81,8 @@ test "probe_abort_ends_process_group" {
     };
 }
 
+@target(os: "linux")
 test "probe_raw_output_bytes_kept" {
-    if std.os.target_os() == 2u8 {
-        return
-    };
     provide { std.sys.SystemProcess } {
         let cmd: std.sys.Command = std.sys.command("/bin/sh")
         std.sys.arg(mut cmd, "-c")

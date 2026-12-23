@@ -158,8 +158,8 @@ impl ChangedPathCollector {
 
     fn insert_path(&mut self, path: String, role: PathRole) {
         let known = match role {
-            PathRole::Changed => self.paths.iter().any(|existing| *existing == path),
-            PathRole::Against => self.against.iter().any(|existing| *existing == path),
+            PathRole::Changed => self.paths.contains(&path),
+            PathRole::Against => self.against.contains(&path),
         };
         if known {
             return;

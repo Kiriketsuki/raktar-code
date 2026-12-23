@@ -138,12 +138,11 @@ fn parse_call_fields(
         }
         None => {}
     }
-    if let Some(status) = fields.get("status") {
-        match status {
-            Value::Null => {}
-            Value::String(_) => {}
-            _ => damaged = true,
-        }
+    if let Some(status) = fields.get("status")
+        && !status.is_null()
+        && !status.is_string()
+    {
+        damaged = true;
     }
     if let Some(name) = fields.get("name")
         && !name.is_null()

@@ -234,7 +234,7 @@ These reads send no command and write no event.
 
 ## Open questions
 
-- Q1. Should Slice 1 include the ignore white space request field? Owner lane: spec, area 16. Blocking requirements: B10 and B15. Current default: include the optional field with default false. Status: open.
-- Q2. Does area 16 need to tell a pure rename from a rename with edits? Owner lane: spec, area 16. Blocking requirements: B12 and B13. Current default: one renamed kind with line counts. Status: open.
+- Q1. Should Slice 1 include the ignore white space request field? Owner lane: spec, area 16. Blocking requirements: B10 and B15. Current default: include the optional field with default false. Status: answered.
+- Q2. Does area 16 need to tell a pure rename from a rename with edits? Owner lane: spec, area 16. Blocking requirements: B12 and B13. Current default: one renamed kind with line counts. Status: answered. Answer: no. B12 and B13 give one kind with line counts.
 - Q3. Which folders count as workspace folders for a read? Owner lane: spec, area 07. Blocking requirement: B1. Current default: the allowed workspace folders of projects and worktrees. Status: answered. Answer: the baseline makes no check of the folder for repository state. The local desktop session keeps the baseline, with no check of the folder. A remote session follows B44. E2 holds for File diff.
 - Q4. Should Slice 1 cap the changed file list size? Owner lane: build, area 19. Blocking requirement: B6. Current default: return the full list in Slice 1. Status: answered. Answer: Slice 1 has no limit on the number of files. B18 and B19 bound the output.

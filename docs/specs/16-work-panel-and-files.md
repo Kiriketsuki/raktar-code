@@ -11,6 +11,7 @@ In scope for Slice 1:
 - The panel toggle and default shortcut.
 - Per-thread panel state: open state, tabs, active tab.
 - A preview tab from a path reference with optional Line target, read-only and up to 1 MiB.
+- The new read of a file that a preview shows already.
 - File content read request, result and errors.
 - The protected server files and the network paths that the File content read refuses.
 - Rendering one File diff record from 19 in a read-only one-file diff.
@@ -183,6 +184,10 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 
 - B71. In a session with no scope `files-read`, the file preview and the diff view show a note in place of the content. It says that this connection cannot read files there. The app sends no read, and the controls for a new read are off. The list of changed files and the state of the repository still show, because they need `state-read` only. A path reference and the control of a changed file still open their view, with this note in it. This is baseline behaviour.
 
+### Slice 1 clarification: New read of an open file
+
+- B72. The app reads the file of a preview again each time its tab comes to the front. The last text stays until the new reply arrives. When the file is gone in the meantime, the error view of B23 shows and not the last text. This is baseline behaviour. A path reference for the tab that already shows reads the file again too. When the new text arrives, the view keeps its place and its Line target. A reference with another Line target moves the view to that line, as B19 says. These last three sentences are rules of Raktar Code, not baseline behaviour.
+
 ## States and transitions
 
 Work panel states:
@@ -318,10 +323,11 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - A26. (B63, B70, E19) On Linux outside WSL, read the file path `C:\notes\a.md`. Check that the read fails and returns no data. Read a file path of 4096 characters. Check that the read fails under E1 and not in the validation. Read one of 4097 characters. Check that it fails validation. On Windows, start the server from a folder on another drive than the project. Read a file of the project by its path with no drive letter, so from the first backslash on. Check that the read returns its text.
 - A27. (B32) Open a file diff of a thread on a Windows machine from an app on Linux or macOS. Copy the path. Check that it holds backslashes only. Do the same from Windows with a thread on a Linux machine. Check that it holds slashes only.
 - A28. (B71) Use a session with the scopes `state-read` and `state-operate` only. Open a path reference. Check a note in place of the text. Open the diff of a changed file from its row. Check a note in place of the diff. Check that the server got no file content read and no file diff read. Check that the row still lists the changed files.
+- A29. (B16, B19, B23, B72) Open a long file from a path reference and scroll down. Let an agent change this file. Select the reference again. Check that the new text shows and that the view keeps its place. Open another file, change the first file again and go back to its tab. Check that the last text shows until the new one arrives. Select a reference with a line for this file. Check that the view marks this line of the new text. Delete the file and select the reference again. Check that the error view shows and no old text.
 
 ## Open questions
 
 - Q1. Should the File content read reject a folder outside the Allowed workspace folders? Owner lane: spec, areas 16 and 07. Blocking requirement: B26. Current default: no extra check. Status: answered. Answer: yes for a remote session, under B43 to B50. The local desktop session has no extra check, as in the baseline.
 - Q2. Which control opens a one-file diff tab in Slice 1? Owner lane: spec, areas 16 and 11. Blocking requirement: B30. Current default: a client action names one file path. Status: answered. Answer: the control for each changed file of `11-conversation-timeline.md` B65.
-- Q3. Should Slice 1 show the first 1 MiB with a limited notice for a truncated file? Owner lane: spec, area 16. Blocking requirement: B20. Current default: yes. Status: open.
+- Q3. Should Slice 1 show the first 1 MiB with a limited notice for a truncated file? Owner lane: spec, area 16. Blocking requirement: B20. Current default: yes. Status: answered. Answer: yes, as B20 says.
 - Q4. Should Slice 1 keep diff files collapsed by default? Owner lane: spec, area 16. Blocking requirement: B37. Current default: collapsed, as baseline. Status: answered. Answer: no, the body is open, as B37 says.

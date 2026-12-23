@@ -245,7 +245,7 @@ This area names provider record, check request and settings fields. The check re
 
 ## Open questions
 
-- Q1. How long may the test session take before the ready check fails? Owner lane: build. Blocking requirements: B16 and E5. Current default: 60 seconds. Status: open.
-- Q2. What maximum size should the model list have? Owner lane: build. Blocking requirements: B27 and E6. Current default: 256 models. Status: open.
-- Q3. How long should the check cache keep a successful result? Owner lane: build. Blocking requirement: B33. Current default: 15 minutes, or 30 seconds doubling to five minutes for zero or one model. Status: open.
-- Q4. What periodic interval should run the ready check? Owner lane: build. Blocking requirement: B32. Current default: five minutes. Status: open.
+- Q1. How long may the test session take before the ready check fails? Owner lane: build. Blocking requirements: B16 and E5. Current default: 60 seconds. Status: answered.
+- Q2. What maximum size should the model list have? Owner lane: build. Blocking requirements: B27 and E6. Current default: 256 models. Status: answered.
+- Q3. How long should the check cache keep a successful result? Owner lane: build. Blocking requirement: B33. Current default: 15 minutes, or 30 seconds doubling to five minutes for zero or one model. Status: answered.
+- Q4. What periodic interval should run the ready check? Owner lane: build. Blocking requirement: B32. Current default: five minutes. Status: answered.

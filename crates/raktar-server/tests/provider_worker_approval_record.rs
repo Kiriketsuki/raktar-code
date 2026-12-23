@@ -49,7 +49,7 @@ async fn record_for_raw_case(
         WorkStyle::Normal,
     );
     let mut events = rig.workers.subscribe();
-    let (turn_id, _) = start_accepted(rig, &mut events, request).await;
+    let (turn_id, _) = start_accepted(&rig, &mut events, request).await;
     let event = next_event(&mut events, |event| {
         matches!(event, ProviderEvent::ApprovalRequested(_))
     })
@@ -83,16 +83,16 @@ fn raw_update_args(early: Vec<Value>, tool_call: Value) -> Vec<String> {
     full_args
 }
 
-async fn raw_update_case(rig: &WorkerRig, name: &str, early: Vec<Value>, expect_pending: bool) {
+async fn raw_update_case(rig: WorkerRig, name: &str, early: Vec<Value>, expect_pending: bool) {
     let tool_call = json!({
         "toolCallId": SCRIPTED_TOOL,
         "title": "Edit",
         "kind": "edit",
-        "locations": [{"path": inside_path(rig, "inside.txt")}],
+        "locations": [{"path": inside_path(&rig, "inside.txt")}],
     });
     let full_args = raw_update_args(early, tool_call);
     save_agent(
-        rig,
+        &rig,
         &format!("cmd-{name}"),
         agent_settings(&fake_agent_path(), &full_args),
     )
@@ -139,7 +139,7 @@ async fn raw_update_case(rig: &WorkerRig, name: &str, early: Vec<Value>, expect_
 async fn b191_unknown_update_without_id_keeps_accept_edits() {
     let rig = start_rig("worker-370-unknown-kind", fast_config()).await;
     let early = vec![raw_early_update(json!({ "sessionUpdate": "future_kind" }))];
-    raw_update_case(&rig, "unknown-kind", early, false).await;
+    raw_update_case(rig, "unknown-kind", early, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -150,7 +150,7 @@ async fn b191_unreadable_message_chunk_keeps_accept_edits() {
         "sessionUpdate": "agent_message_chunk",
         "content": {"type": "future_block"},
     }))];
-    raw_update_case(&rig, "unknown-chunk", early, false).await;
+    raw_update_case(rig, "unknown-chunk", early, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -161,7 +161,7 @@ async fn b191_unknown_update_with_id_marks_this_call() {
         "sessionUpdate": "future_kind",
         "toolCallId": SCRIPTED_TOOL,
     }))];
-    raw_update_case(&rig, "unknown-kind-id", early, true).await;
+    raw_update_case(rig, "unknown-kind-id", early, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -169,7 +169,7 @@ async fn b191_unknown_update_with_id_marks_this_call() {
 async fn b191_update_without_session_update_asks() {
     let rig = start_rig("worker-370-no-session-update", fast_config()).await;
     let early = vec![raw_early_update(json!({}))];
-    raw_update_case(&rig, "no-session-update", early, true).await;
+    raw_update_case(rig, "no-session-update", early, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

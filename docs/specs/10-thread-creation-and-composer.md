@@ -59,6 +59,7 @@ Outside this area:
 - Wire encoding, scopes and error tags: `02-wire-protocol.md`.
 - Window title, route history and shortcuts: `08-desktop-shell-and-frame.md`.
 - Projects, workspace roots and worktrees: `07-projects-workspaces.md`.
+- Place, time and close of a notice: `08-desktop-shell-and-frame.md` B49 and B50.
 
 ## Actors
 
@@ -114,7 +115,7 @@ It adds these local terms.
 - B22. While a thread has an in-flight run, send uses the steer choice through area 04. Area 04 B16 and B22 own the steer and queue fallback rules.
 - B23. Queued messages show above the composer with the queued count. Area 13 owns edit and remove of a queued message.
 - B24. Text over 120,000 characters shows a notice with the excess count and sends nothing. The app trims outer white space first and then counts UTF-16 code units. The excess count uses the same unit. The baseline counts the larger of two lengths. They are the trimmed text, and the trimmed text with each citation written out in full. Citations wait for `11-conversation-timeline.md`.
-- B25. When a send fails before server acceptance, an empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
+- B25. When a send fails before server acceptance, an empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action. This notice stays until the person closes it.
 
 ### Stop
 
@@ -127,7 +128,7 @@ It adds these local terms.
 - B29. The thread title comes from the first message text. The app collapses white space and cuts longer text to up to 50 characters and three dots. The app trims outer white space first. It writes the title in the composed Unicode form NFC. This limit counts Unicode code points, not UTF-16 code units. E15 uses the same count. The cut never splits an extended grapheme cluster of Unicode Standard Annex 29. White space at the end of the cut text goes away before the dots. Docs: https://www.unicode.org/reports/tr29/.
 - B30. The app moves to the new thread route. The composer keeps the focus and the text that the person typed after the send. The thread route replaces history under `08-desktop-shell-and-frame.md` B37.
 - B31. First send moves the draft to Promoting. The app removes the saved record when the thread shows the message or a run.
-- B32. On a first send failure before server ownership, the draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
+- B32. On a first send failure before server ownership, the draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action. This notice stays until the person closes it.
 
 ### Slice 1 clarification: Place of the composer
 
@@ -137,6 +138,11 @@ It adds these local terms.
 - B73. At the first send the composer moves to the bottom of the area, before the app changes the route under B30. The draft heading goes away at the same time. The composer moves at once, with no motion. This is baseline behaviour. The baseline has a setting that shows the move as a motion, and it is off by default. That setting waits for `15-settings-and-preferences.md`.
 - B74. When the first send fails under B32, the composer goes back to its place in the draft. The draft heading shows again. This is baseline behaviour.
 - B75. A thread shows its composer at the bottom of the area. This also holds for a thread with no rows. This is baseline behaviour.
+
+### Slice 1 clarification: Focus and connection banner
+
+- B76. The text field of the composer gets the keyboard focus when a draft or a thread opens. An open rename field of the sidebar and the control of the draft project picker keep their focus. This is baseline behaviour.
+- B77. The connection banner of `14-interface-state-and-sync.md` B9 shows directly above the composer in a thread. In a draft it shows directly below the composer, and the composer keeps its place. In a low window of B71 the banner counts as a part of the composer for B72. This is baseline behaviour.
 
 ### Slice 2: Draft project picker
 
@@ -308,6 +314,8 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A15. (B64, B67, B68, B69, E21, E22, E24) Check heading, top bar, unavailable project, environment removal and switch off. Check the home return, banner and blocked send.
 - A16. (B65, B66) Open a draft and a started thread on another machine and the local environment. Check the composer mark for the draft and no mark for the started thread. Switch off the environment of the draft. Check that the mark goes.
 - A17. (B70, B71, B72, B73, B74, B75) Open a draft in a window with a height of 545 logical pixels. Check that the upper edge of the composer sits 80 logical pixels above the middle of the area below the top bar. Check that the draft heading sits directly above the composer. Check that the empty text field has room for two lines. Make the window 544 logical pixels high. Check that the upper edge of the composer sits 192 logical pixels above the lower edge of the area. Type lines until the composer has no more room below. Check that its lower edge stays in the area. Type 20 more lines. Check that the text field is 208 logical pixels high. Check that its text scrolls inside it. Let the server hold its reply and send a first message. Check that the composer is at the bottom. Check that the draft heading is gone. Let the server refuse the message. Check that the composer and the draft heading are back in their place. Send again and let the server accept the message. Check that the composer is at the bottom after the route change. Open a thread with no rows. Check that its composer is at the bottom.
+- A18. (B76) Open a draft. Check that typed text goes into the composer. Open a thread. Check that typed text goes into the composer. Double click the row of another thread in the sidebar. Check that the rename field has the focus.
+- A19. (B77) Open a thread and end the connection. Check that the banner shows directly above the composer. Open a draft and end the connection. Check that the banner shows directly below the composer. Check that the composer keeps its place.
 
 ## Open questions
 

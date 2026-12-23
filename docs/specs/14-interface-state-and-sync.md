@@ -45,6 +45,7 @@ Out of scope for this area:
 - Draft lifecycle and composer input: `10-thread-creation-and-composer.md`. This spec covers the saved copy.
 - Settings values and storage: `15-settings-and-preferences.md`.
 - Agent Client Protocol: `05-provider-engine.md` and `06-provider-onboarding.md`.
+- Place, time and close of a notice: `08-desktop-shell-and-frame.md` B49 and B50.
 
 ## Actors
 
@@ -86,7 +87,7 @@ Connection:
 - B6. A blocking failure puts the connection in Failed with its reason. The app starts no backoff retry.
 - B7. The person can retry from the connection banner while the connection reconnects or fails.
 - B8. While the connection is not ready, both views stay on screen. B126 replaces this rule in Slice 2.
-- B9. The composer shows the banner after two seconds without a ready connection. A failure shows it at once. B127 and B130 replace this rule in Slice 2.
+- B9. The composer shows the banner after two seconds without a ready connection. A failure shows it at once. `10-thread-creation-and-composer.md` B77 gives the place of the banner. B127 and B130 replace this rule in Slice 2.
 - B10. An active thread row shows the connection status instead of work status. B133 replaces this rule in Slice 2.
 
 Catalog stream:

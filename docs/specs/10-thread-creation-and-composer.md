@@ -105,7 +105,7 @@ It adds these local terms.
 - B12. The permission mode control offers four values in order of increasing freedom: Ask first, Accept edits, Routine actions and Unrestricted.
 - B13. In Slice 1, the app starts each draft in the Unrestricted permission mode.
 - B14. Ask first asks before commands and file changes. Accept edits allows workspace file changes and asks before other actions. Under Routine actions, supported providers approve routine actions and other providers still ask. Unrestricted allows commands and edits without prompts unless an ask rule or provider check asks.
-- B15. A change in a draft stores the draft permission mode. A change in a thread applies to the next send through area 04.
+- B15. A change in a draft stores the draft permission mode. In a started thread, the app keeps the change in the composer. Directly before the next message it sends the command of `04-orchestration-core.md` B125. When this command fails, the app sends no message and keeps the text. This is baseline behaviour.
 
 ### Plain text entry and send
 
@@ -334,5 +334,5 @@ This area adds no server message and no wire field. The desktop app uses these c
 ## Open questions
 
 - Q1. Does Slice 1 include the default permission mode setting? Owner lane: spec, areas 10 and 15. Blocking requirement: B13. Current default: Unrestricted, the baseline default. Status: answered. Answer: no. The default permission mode setting waits, as the waiting list of this spec says.
-- Q2. Which area owns the command that sets a thread permission mode? Owner lane: spec, area 04. Blocking requirement: B15. Current default: the new mode applies on the next send. Status: open.
+- Q2. Which area owns the command that sets a thread permission mode? Owner lane: spec, area 04. Blocking requirement: B15. Current default: the new mode applies on the next send. Status: answered. Answer: `04-orchestration-core.md` B125 has the command.
 - Q3. Should Slice 1 keep the baseline steer intent during a run? Owner lane: spec, areas 10 and 04. Blocking requirement: B22. Current default: steer. Status: open.

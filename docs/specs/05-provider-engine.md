@@ -120,7 +120,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B22. Messages, reasoning, tool items, plan items and approval requests appear as activity items.
 - B23. Assistant and reasoning text grows in place in the steps of B133 to B141. The streaming flag clears when the item completes.
 - B24. Tool calls become tool items with status and their own fields, and command and generic tool items carry input and output.
-- B25. A plan update with a step list becomes a plan item with ordered steps and each step state. Cancelled steps drop. A markdown or file plan update becomes a proposed plan. A plan removal marks the existing plan superseded.
+- B25. A plan update with a step list becomes a plan item with ordered steps and each step state. Cancelled steps drop. A markdown or file plan update becomes a proposed plan. When the agent takes a plan away, the plan item gets the status completed and keeps its last steps.
 - B26. The turn ends Completed on ACP stop reason end_turn.
 - B27. The turn ends Failed with an error item on stop reason error, refusal, max_tokens or max_turn_requests. A prompt error also fails the turn.
 - B28. A stop asks the agent to cancel the turn. An agent that negotiated protocol version 2 gets ACP session/close. Other agents get ACP session/cancel. The turn ends Interrupted after a successful stop. The protocol version 2 part of this rule waits for a later part of this area.
@@ -139,7 +139,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B38. Approve returns the ACP allow-once option to the waiting agent callback. Decline returns reject-once. The turn continues from the agent.
 - B39. When the agent offers no matching option, the engine returns a cancelled outcome to the agent.
 - B40. A stop cancels pending requests and returns cancelled to the agent. A message that replaces the active attempt under `04-orchestration-core.md` B20 does the same for the requests of the old attempt.
-- B41. An orderly close cancels pending approval requests and closes the connection. A failed worker connection or a server restart expires pending approval requests.
+- B41. An orderly close of the provider worker cancels pending approval requests and closes the connection. An orderly stop of the server does the same. A failed worker connection expires pending approval requests. After a stop that was not orderly, the next start of the server expires them. An exit of the agent process is no failed worker connection, and B12 gives its result. This is baseline behaviour.
 
 ### Slice 2: Tool endpoint injection
 
@@ -291,7 +291,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 
 ### Slice 1 clarification: Exit of the agent process
 
-- B142. The agent process can exit by itself with any exit code, or an outside signal can end it. Each such exit is a failed connection.
+- B142. The agent process can exit by itself with any exit code, or an outside signal can end it. Each such exit ends the connection to the agent, and B12 and E4 give the result.
 - B143. On Linux and macOS the engine applies B109 to the rest of the process group at the moment of the exit. The group gets the normal end signal. When a member is still there after the 5 seconds of B108, the group gets the forced end signal.
 - B144. The 5 seconds of B143 start at its normal end signal. The engine stops the wait when the group has no member left.
 - B145. When no child process holds the output of the agent open, the baseline gives the result of B143 on both systems. When one holds it open, the baseline differs. On Linux it ends the systemd scope of B104, and this can take up to 10 seconds. On macOS it waits until the output ends, and this can keep a turn open with no end. For this case B143 is a rule of Raktar Code, not baseline behaviour.

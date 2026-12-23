@@ -115,7 +115,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 
 - B23. A client stops a thread with the Stop thread command and the `state-operate` scope. Content is a thread id. The reply reports commit.
 - B24. Stop targets the latest in-flight run. When its provider turn runs, the server asks the provider engine to stop it under `05-provider-engine.md` B28. Run and attempt end interrupted with it.
-- B25. Stop cancels pending approval requests under `05-provider-engine.md` B40. Area 12 shows the stale card notice.
+- B25. Stop cancels pending approval requests under `05-provider-engine.md` B40. `12-requests-and-approvals.md` B18 says what the timeline shows then.
 - B26. Before the provider turn starts, Stop ends run and attempt interrupted at once and cancels the turn start action.
 - B27. Stop keeps queued messages and holds them under B18. Stop with no in-flight run succeeds and changes no run status.
 
@@ -244,6 +244,21 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 - B118. A run that goes back to the queue under B35 keeps the item of its message. The timeline leaves this item out while the run waits. The item shows again when the run starts, and B116 gives its place then. After a removal under `13-thread-operations-and-status.md` B32 it stays out of the timeline. This is baseline behaviour.
 - B119. A steer under B20 gets its item in the same commit as the new attempt. The item belongs to the run that goes on. It comes after each item that the run has then, so an answer that the agent had begun stays above it. The items of the new attempt come after it. A message that waits under B21 gets its item when it joins the run. This is baseline behaviour.
 
+### Slice 1 clarification: Restart notice
+
+- B120. The restart notice of B34 is a timeline item of the kind notice. It is the last item of the cancelled run. Its text says that the server restarted before the work was done. `11-conversation-timeline.md` B67 gives its row. A queued run gets no such item, and a run that goes back to the queue under B35 gets none. This is baseline behaviour. The words are a build choice.
+- B121. After an orderly stop of the server, the person finds the same result. The server cancels each run in flight and gives it this notice. The text can say that the server stopped. This is baseline behaviour. The server can write this at the stop or at the next start, as a build choice.
+
+### Slice 1 clarification: Commands for an unknown or deleted thread
+
+- B122. A command that names an unknown thread fails and changes nothing. This holds for each command of this area, of `09-sidebar-and-threads.md` and of `13-thread-operations-and-status.md`. This is baseline behaviour. The error has the tag `not-found` and `details.reason` of `unknown-thread`, as a build choice.
+- B123. On a deleted thread, Stop thread and Delete thread succeed and change nothing. Emergency stop succeeds with the outcome released. Each other command fails as in B122. This is baseline behaviour.
+
+### Slice 1 clarification: Choices of a thread
+
+- B124. The thread record of `03-durable-state.md` holds four choices: the provider, the model, the permission mode and the work style. Create thread sets them, and each run takes them from there under B10. In Slice 1 only the permission mode can change later. The baseline can change the other three too, and this part waits.
+- B125. A client changes the permission mode with the Set thread permission mode command and the `state-operate` scope. Content is a thread id and a permission mode. A run in flight keeps its mode until its provider turn ends. A new attempt under B20 uses the new mode. A queued run uses the mode that the thread has when it starts. This is baseline behaviour.
+
 ## States and transitions
 
 Thread states:
@@ -329,12 +344,13 @@ These fields are visible to clients. A tool caller sets the maker to agent.
 
 | Input | From | Bound | Outside the bound |
 |:---|:---|:---|:---|
-| Create thread, Send message, Stop thread and Retire thread: each thread id, project id and message id | Client | 1 to 256 characters after the trim, as `02-wire-protocol.md` B189 states. | Fails with `invalid-request`. |
+| Create thread, Send message, Stop thread, Retire thread and Set thread permission mode: each thread id, project id and message id | Client | 1 to 256 characters after the trim, as `02-wire-protocol.md` B189 states. | Fails with `invalid-request`. |
 | Create thread: title | Client | 1 to 1,000 characters after the trim. The server does not cut the title. | Blank text fails under E4. A longer title fails with `invalid-request`. |
 | Create thread: configured provider | Client | After the trim, 1 to 64 characters. The first character is a letter. Others are letters, digits, underscores or hyphens. | Fails validation with `invalid-request` under `02-wire-protocol.md` E6. |
 | Create thread: model | Client | 1 to 128 characters after the trim. | Fails with `invalid-request`. |
 | Create thread: text of the first message. Send message: text | Client | At most 120,000 characters in the count of B8. A blank text passes, as in the baseline. The app sends none under `10-thread-creation-and-composer.md` B17 and E1. | Fails with `invalid-request` under E6. |
 | Number of queued messages of one thread and number of threads of one project | Client | None | No refusal. |
+| Set thread permission mode: permission mode | Client | One of the modes of B44. | Fails with `invalid-request`. |
 
 ## Messages and protocols
 
@@ -344,6 +360,7 @@ Wire encoding, scopes and error tags belong to `02-wire-protocol.md`. Field name
 - Send message: client to server. Content: fields from B7. Reply: commit cursor.
 - Stop thread: client to server. Content: thread id. Reply: commit cursor.
 - Retire thread: client to server. Content: thread id. Reply: commit cursor.
+- Set thread permission mode: client to server. Content: thread id and permission mode. Reply: commit cursor.
 - Turn start, turn stop and request answer: orchestration core to provider engine. Follow `05-provider-engine.md`.
 - Queued follow-up action: orchestration core to durable state. Follow `03-durable-state.md`.
 
@@ -426,6 +443,9 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A30. (B21, B116, B117, B119) Let an agent write two items in a run and send a message with the queue choice. Read the thread snapshot. Check that no item holds the text of this message. Check that its user message record holds the text. Let the agent write one more item and end the run. Check that the item of the message comes after this last one. Let the agent begin an answer in the second run and steer it. Check that the item of the steer comes after this answer. Let the agent write more text into an older item. Check that this item keeps its place. Let the new attempt write. Check that its items come after the steer.
 - A31. (B18, B21, B116, B117, B119) Queue a message and stop the run. Wait until the run has ended. Send another message. Check that its run starts at once. Let an item of the stopped run arrive now. Check that it stands before the new message. Let the new run end. Check that the queued run starts then. Check that its message comes after all items of the newer run. Send a message, and steer before its provider turn starts. Let the turn start. Check that the item of the steer stands in this run. Check that the queued run of the steer has the status cancelled.
 - A32. (B35, B118) Send a message and end the server by force before the provider turn starts. Start the server again. Check that the timeline shows no row for the message and that the list of the queue shows it. Send a second message and let both runs end. Check that the first message comes after all items of the second run. Do the first three steps again and remove the message from the queue. Check that the timeline shows no row for it.
+- A33. (B34, B120, B121) End the server by force while an agent works, and start it again. Check that the run has the status cancelled. Check that its last row says that the server restarted. Restart the server once more. Check that this row is still there. Stop the server in order while an agent works. Start it again. Check that this run has the status cancelled and such a row.
+- A34. (B122, B123) Send each command of a thread with an unknown thread id. Check that each one gets `not-found` and that nothing changes. Delete a thread. Send Stop thread and Delete thread for it. Check that both succeed. Send Emergency stop for it. Check the outcome released. Rename it, visit it, mark it unread, retire it and send a message to it. Check that each one gets `not-found`.
+- A35. (B124, B125) Create a thread with the mode Ask first and let its run end. Set the mode Unrestricted and read the thread snapshot. Check that the thread record holds the new mode. Send a message. Check that its run asks for no approval. Set the mode Ask first while the agent works. Check that the turn in flight asks for no approval. Steer the run. Check that the new attempt asks for an approval. Queue a message, and set the mode Unrestricted before its run starts. Check that this run asks for no approval.
 
 ## Open questions
 

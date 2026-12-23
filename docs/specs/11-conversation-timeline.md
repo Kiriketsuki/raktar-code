@@ -163,6 +163,10 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 - B65. The open row of a file change has one control for each changed file. The control opens the one-file diff tab of `16-work-panel-and-files.md` B30 for this file. Its words say that the diff shows the changes of this file since the last commit. They never say that it shows the changes of this step. This is a rule of Raktar Code, not baseline behaviour. In the baseline, one control of the row opens the change of this tool call. That view waits for `16-work-panel-and-files.md`.
 - B66. The command text of a tool row shows an ASCII control character by its control picture of Unicode, such as `U+241B` for an escape character. Tab, line feed and carriage return stay white space. Each other character stays as it is, also when a screen does not draw it. This is baseline behaviour. Only a card shows such a character by its name, under `12-requests-and-approvals.md` B31. Docs: https://www.unicode.org/charts/PDF/U2400.pdf.
 
+### Slice 1 clarification: Notice row
+
+- B67. A timeline item of the kind notice shows as a row of its own with a warning mark and its text. B18 and B19 do not fold it. It has no control, and it stays in the history. This is baseline behaviour. The look of the row is a build choice.
+
 ## States and transitions
 
 Follow state holds Following or Released. Released keeps an at end flag. An open at the live end starts Following. Navigation away moves Following to Released at the end. Leaving the end band moves Released at the end to Released away from it. Reaching the live end from Released away moves to Following. Released at the end stays Released until it leaves the end band and returns. The scroll to end control moves Released to Following. Content growth keeps Following.
@@ -189,7 +193,7 @@ All fields are visible.
 
 ### Activity item
 
-Record fields belong to `03-durable-state.md`. Slice 1 kinds: messages, reasoning, file change, command, search, web search, other tool call, plan and error.
+Record fields belong to `03-durable-state.md`. Slice 1 kinds: messages, reasoning, file change, command, search, web search, other tool call, plan, notice and error.
 
 - Status. Text, required. Pending, running, waiting, completed, failed, interrupted or cancelled.
 - Label. Text, required. From title, command, path, search or tool name. Shown on the tool row.
@@ -256,6 +260,7 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 - A16. (B53, B54, B55, B56, B57, B58, B59) Use a project with a file `src/main.rs` of 20 lines. Let the agent send inline code with `src/main.rs:12`, `./notes`, `Makefile:3`, `example.com:8080`, `1.2.3` and `$HOME/a.txt`. Check that the first three are path references and that the others are not. Press the first one. Check that the preview opens at line 12. Let the agent send a Markdown link to `docs/guide.md` with other words. Check that the reference shows these words and that its hint shows the full path. Let the agent send two references with the same file name in two folders. Check that each one shows a part of its folder. Press a reference to a missing file. Check that the preview shows the error view. Let the agent write `/tmp/report.md` in a plain sentence. Check that it is a path reference. Let the agent send a path in a code block. Check that it is no reference.
 - A17. (B60, E19) Start a run with two messages of the agent. Check that no message of the agent has a copy control while the run works. Let the run end. Check that only the last message has the control. Copy it. Check that the clipboard holds the Markdown source. Copy a message of the person. Check that the clipboard holds the typed text. Let the system refuse a copy. Check the error notice.
 - A18. (B63, B64, B65, B66) Let the agent send a plan with four steps and then an update with one done and one running step. Check one row with the numbers 1 and 4 and the text of the running step. Open it and check the state of each step. Let all steps be done. Check that the row shows the two numbers only. Stop a run. Check the row with the stop mark at the end of this run. Start another run. Check that this row stays. Let the agent change two files in one tool call. Open its row. Check two controls. Check that their words name the last commit. Press the second one. Check that the diff tab shows the second file. Let the agent run a command whose text holds an escape character. Check that the row shows the control picture of this character.
+- A19. (B18, B19, B67) End the server by force while an agent works with tools, and start it again. Check that the notice row stands alone at the end of the run. Send a new message. Check that the notice row still shows.
 
 ## Open questions
 

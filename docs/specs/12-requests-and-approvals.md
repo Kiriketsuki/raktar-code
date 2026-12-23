@@ -84,7 +84,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 
 ### Stale notice
 
-- B17. When a pending request has no live answer path, the card hides the Approve and Decline actions. It shows a stale notice that the agent connection is gone and the run must stop or restart before the person can answer.
+- B17. When a pending request has no live answer path, the card hides the Approve and Decline actions. It shows a stale notice that the agent connection is gone and the run must stop or restart before the person can answer. The server of Slice 1 leaves no request in this state, because `05-provider-engine.md` B41 ends each request with its connection.
 - B18. When a request ends as cancelled or expired before an answer, the pending card goes away. The request row stays in the timeline as a normal activity row with its prompt.
 
 ### Slice 1 clarification: Limits of the inputs
@@ -189,10 +189,10 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - E5. Answer approval request comes from a client without the `state-operate` scope. It fails with `scope-denied` under area 02 and changes nothing.
 - E6. A client repeats an answer command id. The stored reply returns under area 02 and the request resolves at most once.
 - E7. A run stops while an approval request is pending. Area 05 cancels the request. The pending card goes away and the request row stays as a normal activity row with its prompt.
-- E8. The agent exits during a turn or the provider worker closes in order. Area 05 cancels pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt.
-- E9. The provider worker connection fails or the server restarts. Area 05 expires pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt.
+- E8. The agent exits during a turn or the provider worker closes in order. Area 05 cancels pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt. An orderly stop of the server closes the worker in order too.
+- E9. The provider worker connection fails, or the server starts after a stop that was not orderly. Area 05 expires pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt.
 - E10. Offline: no case. Area 14 owns a missing local connection.
-- E11. Answer approval request omits the approval decision. The server resolves the request with no decision and marks its row completed. The provider engine cannot deliver the answer. The timeline adds an error row that reports the answer delivery was not confirmed.
+- E11. Answer approval request omits the approval decision. The server refuses it with `invalid-request` and changes nothing. The card stays with both actions. This is a rule of Raktar Code, not baseline behaviour. The baseline takes such an answer. The card then goes away, and the agent waits with no answer.
 - E12. An answer of B24 fails, for example because another client answered the request. The app sends no message and shows the reason. The text stays in the draft.
 
 ## Acceptance criteria
@@ -205,7 +205,7 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - A6. (B18, E7, E8, E9) Stop a run, end the agent, close the worker, fail the worker connection and restart the server. Check that the pending card goes away. Check that the work row remains with its prompt and the end state follows area 05.
 - A7. (E1, E2, E3, E4, E5) Send answers with an unknown id, an ended request, no live path, a bad decision and no scope. Check each error and no change.
 - A8. (E6) Repeat one answer command id. Check the stored reply and a single resolution.
-- A9. (E11) Send an answer with no decision. Check the resolved request, completed row and error row for unconfirmed delivery.
+- A9. (E11) Send an answer with no decision. Check that it gets `invalid-request`. Check that the card stays with both actions. Approve the request. Check that the agent goes on.
 - A10. (B19, B21) Send approval card detail and reason from the agent up to the line bound of `05-provider-engine.md` B112. Check that the server takes them.
 - A11. (B20, B22) Leave the approval request unanswered and let no stop, agent exit or orderly close occur. Check that the wait has no time limit of its own and the run stays open. Then answer, stop, let the agent exit or close in order. Check each ends the wait.
 - A12. (B23, B24, B25) Let two requests wait and show both cards. Check that the composer says what a message does. Send a message. Check that the server gets one decline for each request and then the message. Check that both requests have the state resolved and the decision decline.

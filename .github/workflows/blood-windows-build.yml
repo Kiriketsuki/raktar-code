@@ -2,6 +2,9 @@ name: Blood Windows build
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - task/286-task-build-the-blood-compiler-from-source-on-windows
 
 permissions:
   contents: read
@@ -108,7 +111,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: anomalyco/blood
-          ref: 2d107f137191b2c89b36998034017627a48fbf34
+          ref: ${{ env.BLOOD_COMMIT_SHA }}
           path: blood-src
           persist-credentials: false
 
@@ -116,7 +119,7 @@ jobs:
         run: |
           set -euo pipefail
           head=$(git -C blood-src rev-parse HEAD)
-          if [ "$head" != "2d107f137191b2c89b36998034017627a48fbf34" ]; then
+          if [ "$head" != "$BLOOD_COMMIT_SHA" ]; then
             echo "Blood checkout is at $head" >&2
             exit 1
           fi
@@ -305,7 +308,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: anomalyco/blood
-          ref: 2d107f137191b2c89b36998034017627a48fbf34
+          ref: ${{ env.BLOOD_COMMIT_SHA }}
           path: blood-src
           persist-credentials: false
 
@@ -313,7 +316,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $head = (& git -C blood-src rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or $head -ne '2d107f137191b2c89b36998034017627a48fbf34') {
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:BLOOD_COMMIT_SHA) {
             throw "Blood checkout is at $head"
           }
           Write-Host "Blood commit $head"
@@ -378,9 +381,6 @@ jobs:
               throw "Unexpected Clang version output: $versionText"
             }
             $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            "BLOOD_LLVM_DLL=$(Join-Path $bin 'LLVM-C.dll')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            "BLOOD_LIBLLVM=$(Join-Path $bin 'LLVM-C.dll')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            'BLOOD_WIN_DIRECT_LLD=1' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
             "CC=$clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
             "BLOOD_CC=$clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
             Write-Host ($versionText -split "`n" | Select-Object -First 1)
@@ -534,6 +534,53 @@ jobs:
           $sums = (($lines -join "`n") + "`n")
           [System.IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), $sums, [System.Text.UTF8Encoding]::new($false))
           Write-Host $sums
+          $bloodBytes = (Get-Item -LiteralPath (Join-Path $dist 'blood.exe')).Length
+          $storeFiles = @(Get-ChildItem -LiteralPath (Join-Path $dist 'std-store') -Recurse -File)
+          $storeBytes = [int64](($storeFiles | Measure-Object -Property Length -Sum).Sum)
+          $artifactFiles = @(Get-ChildItem -LiteralPath $dist -Recurse -File)
+          $artifactBytes = [int64](($artifactFiles | Measure-Object -Property Length -Sum).Sum)
+          Write-Host ("size blood.exe={0} bytes" -f $bloodBytes)
+          Write-Host ("size std-store={0} bytes files={1}" -f $storeBytes, $storeFiles.Count)
+          Write-Host ("size artifact input={0} bytes files={1}" -f $artifactBytes, $artifactFiles.Count)
+
+      - name: Run the artifact form smoke test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . "$env:RUNNER_TEMP\measure.ps1"
+          Measure-Step -Name 'Run the artifact form smoke test' -Action {
+            $dist = Join-Path $env:RUNNER_TEMP 'dist'
+            $form = Join-Path $env:RUNNER_TEMP 'artifact-form'
+            if (Test-Path -LiteralPath $form) { Remove-Item -LiteralPath $form -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $form | Out-Null
+            Copy-Item -LiteralPath (Join-Path $dist 'blood.exe') -Destination (Join-Path $form 'blood.exe')
+            Copy-Item -LiteralPath (Join-Path $dist 'std-store') -Destination (Join-Path $form 'std-store') -Recurse
+            Remove-Item Env:BLOOD_STD_STORE -ErrorAction SilentlyContinue
+            $blood = Join-Path $form 'blood.exe'
+            $smoke = Join-Path $env:RUNNER_TEMP 'artifact-smoke'
+            if (Test-Path -LiteralPath $smoke) { Remove-Item -LiteralPath $smoke -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $smoke | Out-Null
+            Push-Location $smoke
+            try {
+              & $blood new hello
+              if ($LASTEXITCODE -ne 0) { throw "artifact blood new hello failed with exit code $LASTEXITCODE" }
+              Push-Location (Join-Path $smoke 'hello')
+              try {
+                & $blood test
+                if ($LASTEXITCODE -ne 0) { throw "artifact blood test failed with exit code $LASTEXITCODE" }
+                & $blood build hello.main -o hello.exe
+                if ($LASTEXITCODE -ne 0) { throw "artifact blood build failed with exit code $LASTEXITCODE" }
+                $exe = Join-Path (Get-Location) 'hello.exe'
+                $output = & $exe
+                $rc = $LASTEXITCODE
+                Write-Host "artifact hello.exe output: $output"
+                if ($rc -ne 0) { throw "artifact hello.exe exited with code $rc" }
+              } finally {
+                Pop-Location
+              }
+            } finally {
+              Pop-Location
+            }
+          }
 
       - name: Upload the Windows compiler artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

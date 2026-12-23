@@ -91,18 +91,10 @@ fn b15_folder_check_uses_the_given_folder_set_as_input() {
     let home = TempHome::new("workspace-set");
     let (project, subfolder, start, outside) = project_folders(&home);
     let custom_set = vec![subfolder.clone()];
-    assert!(
-        folder_in_folder_set(&subfolder, &custom_set).expect("custom subfolder")
-    );
-    assert!(
-        !folder_in_folder_set(&project, &custom_set).expect("project parent")
-    );
-    assert!(
-        !folder_in_folder_set(&start, &custom_set).expect("start folder")
-    );
-    assert!(
-        !folder_in_folder_set(&outside, &custom_set).expect("outside folder")
-    );
+    assert!(folder_in_folder_set(&subfolder, &custom_set).expect("custom subfolder"));
+    assert!(!folder_in_folder_set(&project, &custom_set).expect("project parent"));
+    assert!(!folder_in_folder_set(&start, &custom_set).expect("start folder"));
+    assert!(!folder_in_folder_set(&outside, &custom_set).expect("outside folder"));
 }
 
 #[cfg(windows)]
@@ -138,8 +130,8 @@ fn a13_b14_b15_e12_link_or_junction_to_outside_folder_fails() {
     if !create_folder_link(&outside, &link) {
         return;
     }
-    let folders = AllowedWorkspaceFolders::local_session(&start, &[project])
-        .expect("build folders");
+    let folders =
+        AllowedWorkspaceFolders::local_session(&start, &[project]).expect("build folders");
     assert!(!folders.allows_folder(&link).expect("linked folder"));
     let refusal = folders
         .require_folder(&link)

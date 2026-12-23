@@ -143,7 +143,10 @@ fn assert_new_report(report: &StartupReportRecord, start: &Path) {
 }
 
 async fn assert_command_reads(handle: &CommandHandle, report: &StartupReportRecord) {
-    assert_eq!(handle.read_startup_report().await.expect("read report"), Some(report.clone()));
+    assert_eq!(
+        handle.read_startup_report().await.expect("read report"),
+        Some(report.clone())
+    );
     let record: Option<ProviderRecord> = handle
         .read_provider_record(LOCAL_PROVIDER_ID)
         .await
@@ -174,10 +177,19 @@ async fn a9_b17_b18_command_line_start_with_existing_project_creates_no_new_path
     seed_provider(&handle, ready_result()).await;
     let start_text = start.to_string_lossy().into_owned();
     let reply = handle
-        .create_project("cmd-existing", "project-existing", "Existing", &start_text, false)
+        .create_project(
+            "cmd-existing",
+            "project-existing",
+            "Existing",
+            &start_text,
+            false,
+        )
         .await
         .expect("create existing project");
-    assert!(matches!(reply.outcome, raktar_server::command_task::CommandOutcome::Accepted { .. }));
+    assert!(matches!(
+        reply.outcome,
+        raktar_server::command_task::CommandOutcome::Accepted { .. }
+    ));
     let report = record_startup_paths(&handle, &start, true)
         .await
         .expect("record startup paths");
@@ -252,14 +264,8 @@ fn a12_b28_desktop_start_records_report_with_no_startup_project_or_thread() {
     let port = free_loopback_port("127.0.0.1");
     let secret = unique_secret("startup-a12");
     let token = derive_token(&secret);
-    let (process, _, _) = spawn_ready_reports_in_folder(
-        &home.path,
-        Some(&start),
-        "127.0.0.1",
-        port,
-        &secret,
-        &token,
-    );
+    let (process, _, _) =
+        spawn_ready_reports_in_folder(&home.path, Some(&start), "127.0.0.1", port, &secret, &token);
     let _ = process.finish();
     let report = stored_report(&home);
     assert_eq!(
@@ -293,7 +299,10 @@ fn stored_catalog_row_count(home: &TempHome) -> i64 {
     connection
         .query_row(
             "SELECT COUNT(*) FROM read_models WHERE kind IN (?1, ?2)",
-            rusqlite::params![raktar_core::PROJECT_RECORD_KIND, raktar_core::THREAD_RECORD_KIND],
+            rusqlite::params![
+                raktar_core::PROJECT_RECORD_KIND,
+                raktar_core::THREAD_RECORD_KIND
+            ],
             |row| row.get(0),
         )
         .expect("catalog row count")

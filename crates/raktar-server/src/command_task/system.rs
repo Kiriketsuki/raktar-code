@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use raktar_core::binding_rules::BindingRule;
 use raktar_core::{
-    DecisionState, LOCAL_PROVIDER_ID, RecordProviderCheck, Reply, THREAD_ID_NAMESPACE,
-    reject_settings_file, trim_white_space,
+    DecisionState, LOCAL_PROVIDER_ID, RecordProviderCheck, Reply, StartupReportRecord,
+    THREAD_ID_NAMESPACE, reject_settings_file, trim_white_space,
 };
 use raktar_messages::{LocalAgentSettings, ProviderRecord};
 #[cfg(feature = "test-support")]
@@ -67,6 +67,10 @@ pub(super) enum CommandMessage {
     RecordProviderCheck {
         input: RecordProviderCheck,
         reply: oneshot::Sender<Result<ProviderRecord, CommandError>>,
+    },
+    RecordStartupReport {
+        report: StartupReportRecord,
+        reply: oneshot::Sender<Result<StartupReportRecord, CommandError>>,
     },
     #[cfg(feature = "test-support")]
     CommitTestActions {
@@ -370,6 +374,31 @@ impl CommandHandle {
             .await
             .map_err(|_| CommandError::TaskClosed)?;
         reply_rx.await.map_err(|_| CommandError::TaskClosed)?
+    }
+
+    pub async fn record_startup_report(
+        &self,
+        report: StartupReportRecord,
+    ) -> Result<StartupReportRecord, CommandError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::RecordStartupReport { report, reply })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
+    }
+
+    pub async fn read_startup_report(&self) -> Result<Option<StartupReportRecord>, CommandError> {
+        let state = self.decision_state().await?;
+        Ok(state.startup_report().cloned())
+    }
+
+    pub async fn read_provider_record(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<ProviderRecord>, CommandError> {
+        let state = self.decision_state().await?;
+        Ok(state.provider_record(provider_id).cloned())
     }
 
     pub async fn create_project(

@@ -6,6 +6,7 @@ mod state_open;
 mod stop;
 mod write_access;
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,12 +39,14 @@ pub fn run() -> ExitCode {
     if logging::init().is_err() {
         return ExitCode::from(EXIT_STARTUP_FAILURE);
     }
-    let input = match read_launch_message(std::io::stdin().lock()) {
-        Ok(input) => input,
-        Err(error) => return fail_startup(UNKNOWN_IDENTITY, error.tag(), error.message()),
+    let (config, runtime_state) = match load_config() {
+        Ok(pair) => pair,
+        Err(code) => return code,
     };
-    let (config, runtime_state) = ServerConfig::from_input(input);
-    config::log_launch_input(&config);
+    let start_folder = match server_start_folder() {
+        Ok(folder) => folder,
+        Err(code) => return code,
+    };
     if let Err(error) = write_access::check_state_write_access(&config.home_path) {
         return fail_startup(UNKNOWN_IDENTITY, error.tag(), &error.message());
     }
@@ -61,25 +64,48 @@ pub fn run() -> ExitCode {
         "state_home_locked",
         "state home lock acquired and identity loaded",
     );
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
+    let runtime = match build_server_runtime(&identity) {
         Ok(runtime) => runtime,
-        Err(_) => {
-            return fail_startup(
-                &identity,
-                "runtime-start-failed",
-                "could not start the server runtime",
-            );
-        }
+        Err(code) => return code,
     };
     runtime.block_on(run_ready_server(
         config,
         state_lock,
         identity,
         runtime_state,
+        start_folder,
     ))
+}
+
+fn load_config() -> Result<(ServerConfig, RuntimeState), ExitCode> {
+    let input = read_launch_message(std::io::stdin().lock())
+        .map_err(|error| fail_startup(UNKNOWN_IDENTITY, error.tag(), error.message()))?;
+    let (config, runtime_state) = ServerConfig::from_input(input);
+    config::log_launch_input(&config);
+    Ok((config, runtime_state))
+}
+
+fn server_start_folder() -> Result<PathBuf, ExitCode> {
+    std::env::current_dir().map_err(|_| {
+        fail_startup(
+            UNKNOWN_IDENTITY,
+            "start-folder-unavailable",
+            "the server start folder is not available",
+        )
+    })
+}
+
+fn build_server_runtime(identity: &str) -> Result<tokio::runtime::Runtime, ExitCode> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| {
+            fail_startup(
+                identity,
+                "runtime-start-failed",
+                "could not start the server runtime",
+            )
+        })
 }
 
 async fn run_ready_server(
@@ -87,36 +113,86 @@ async fn run_ready_server(
     state_lock: StateHomeLock,
     identity: String,
     runtime_state: RuntimeState,
+    start_folder: PathBuf,
 ) -> ExitCode {
-    let (listener, bound_port) = match bind_listener(&config, &identity).await {
-        Ok(pair) => pair,
-        Err(code) => return code,
-    };
-    if let Err(code) = write_runtime_record(&config.home_path, &identity, bound_port) {
-        return code;
-    }
-    let (http_state, mut http_server) = spawn_http(&config, &identity, runtime_state, listener);
-    let (mut command_system, migration_head) =
-        match open_state(&config.home_path, &identity, config.emit_readiness).await {
-            Ok(pair) => pair,
-            Err(code) => {
-                http_server.shutdown().await;
-                return code;
-            }
+    let (http_state, mut http_server, bound_port) =
+        match bind_and_spawn_http(&config, &identity, runtime_state).await {
+            Ok(triple) => triple,
+            Err(code) => return code,
         };
-    http_state.mark_ready(command_system.handle());
-    let fresh_home = !has_stored_provider_rows(&command_system).await;
-    let ready_handle =
-        command_system.start_ready_check(crate::provider_ready::ReadyCheckConfig::default());
-    if fresh_home {
-        wait_for_first_check(&ready_handle).await;
-    }
-    if let Err(code) = send_readiness(&config, &identity) {
-        http_server.shutdown().await;
-        command_system.shutdown().await;
-        cleanup_owner_record(&config.home_path, &identity);
+    let (mut command_system, migration_head) =
+        match open_ready_state(&config, &identity, &mut http_server).await {
+            Ok(pair) => pair,
+            Err(code) => return code,
+        };
+    let startup = run_startup_steps(
+        &config,
+        &identity,
+        &start_folder,
+        &mut command_system,
+        &http_state,
+        &mut http_server,
+    )
+    .await;
+    if let Err(code) = startup {
         return code;
     }
+    finish_ready_server(
+        config,
+        state_lock,
+        identity,
+        command_system,
+        http_server,
+        bound_port,
+        migration_head,
+    )
+    .await
+}
+
+async fn open_ready_state(
+    config: &ServerConfig,
+    identity: &str,
+    http_server: &mut HttpServer,
+) -> Result<(CommandSystem, i64), ExitCode> {
+    match open_state(&config.home_path, identity, config.emit_readiness).await {
+        Ok(pair) => Ok(pair),
+        Err(code) => {
+            http_server.shutdown().await;
+            Err(code)
+        }
+    }
+}
+
+async fn run_startup_steps(
+    config: &ServerConfig,
+    identity: &str,
+    start_folder: &Path,
+    command_system: &mut CommandSystem,
+    http_state: &HttpState,
+    http_server: &mut HttpServer,
+) -> Result<(), ExitCode> {
+    if let Err(code) =
+        prepare_startup(config, identity, start_folder, command_system, http_state).await
+    {
+        stop_failed_start(command_system, http_server, &config.home_path, identity).await;
+        return Err(code);
+    }
+    if let Err(code) = send_readiness(config, identity) {
+        stop_failed_start(command_system, http_server, &config.home_path, identity).await;
+        return Err(code);
+    }
+    Ok(())
+}
+
+async fn finish_ready_server(
+    config: ServerConfig,
+    state_lock: StateHomeLock,
+    identity: String,
+    command_system: CommandSystem,
+    http_server: HttpServer,
+    bound_port: u16,
+    migration_head: i64,
+) -> ExitCode {
     tracing::info!(
         component = COMPONENT,
         event = "server_ready",
@@ -134,6 +210,65 @@ async fn run_ready_server(
         http_server,
     )
     .await
+}
+
+async fn bind_and_spawn_http(
+    config: &ServerConfig,
+    identity: &str,
+    runtime_state: RuntimeState,
+) -> Result<(HttpState, HttpServer, u16), ExitCode> {
+    let (listener, bound_port) = bind_listener(config, identity).await?;
+    write_runtime_record(&config.home_path, identity, bound_port)?;
+    let (http_state, http_server) = spawn_http(config, identity, runtime_state, listener);
+    Ok((http_state, http_server, bound_port))
+}
+
+async fn prepare_startup(
+    config: &ServerConfig,
+    identity: &str,
+    start_folder: &Path,
+    command_system: &mut CommandSystem,
+    http_state: &HttpState,
+) -> Result<(), ExitCode> {
+    if !config.command_line {
+        record_paths(config, identity, start_folder, command_system.handle()).await?;
+    }
+    http_state.mark_ready(command_system.handle());
+    let fresh_home = !has_stored_provider_rows(command_system).await;
+    let ready_handle =
+        command_system.start_ready_check(crate::provider_ready::ReadyCheckConfig::default());
+    if fresh_home {
+        wait_for_first_check(&ready_handle).await;
+    }
+    if config.command_line {
+        record_paths(config, identity, start_folder, command_system.handle()).await?;
+    }
+    Ok(())
+}
+
+async fn record_paths(
+    config: &ServerConfig,
+    identity: &str,
+    start_folder: &Path,
+    handle: crate::command_task::CommandHandle,
+) -> Result<(), ExitCode> {
+    match crate::startup_paths::record_startup_paths(&handle, start_folder, config.command_line)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) => Err(fail_startup(identity, error.tag(), error.message())),
+    }
+}
+
+async fn stop_failed_start(
+    command_system: &mut CommandSystem,
+    http_server: &mut HttpServer,
+    home_path: &Path,
+    identity: &str,
+) {
+    http_server.shutdown().await;
+    command_system.shutdown().await;
+    cleanup_owner_record(home_path, identity);
 }
 
 async fn has_stored_provider_rows(command_system: &CommandSystem) -> bool {

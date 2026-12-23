@@ -9,10 +9,9 @@ use raktar_provider_acp::{AcpOptions, ModelList};
 use support::scripted::{
     ScriptOptions, flat_model_options, mode_config_option, run_scripted_scenario,
 };
+use support::timeout::WAIT_PAST_TEST_TIMEOUT;
 
 const OTHER_SESSION: &str = "other-session";
-const UPDATE_DELAY: Duration = Duration::from_millis(120);
-const WAIT_LIMIT: Duration = Duration::from_secs(2);
 
 fn flat(current: &str, models: &[(&str, &str)]) -> Vec<SessionConfigOption> {
     flat_model_options(current, models).expect("flat model options")
@@ -33,7 +32,6 @@ fn ids(models: &ModelList) -> Vec<&str> {
 struct ReadyOutcome {
     thread_models: ModelList,
     ready_models: ModelList,
-    elapsed: Duration,
 }
 
 fn run_ready_script(script: ScriptOptions) -> ReadyOutcome {
@@ -46,14 +44,13 @@ fn run_ready_script(script: ScriptOptions) -> ReadyOutcome {
                 .open_session(&folder)
                 .await
                 .expect("open session");
-            let started = Instant::now();
-            let ready_models = connection.wait_for_model_update(WAIT_LIMIT).await;
-            let elapsed = started.elapsed();
+            let ready_models = connection
+                .wait_for_model_update(WAIT_PAST_TEST_TIMEOUT)
+                .await;
             connection.close().expect("close");
             ReadyOutcome {
                 thread_models: session.models,
                 ready_models,
-                elapsed,
             }
         });
     outcome
@@ -74,7 +71,6 @@ fn a20_b46_b48_early_update_with_other_session_id_counts_for_ready() {
     assert_eq!(ids(&outcome.thread_models), ["a"]);
     assert_eq!(ids(&outcome.ready_models), ["a", "b"]);
     assert_eq!(outcome.ready_models.current.as_deref(), Some("b"));
-    assert!(outcome.elapsed < Duration::from_millis(500));
 }
 
 #[test]
@@ -83,7 +79,7 @@ fn a20_b48_update_with_other_session_id_after_reply_ends_wait() {
     let script = ScriptOptions {
         config_options: Some(flat("a", &[("a", "Alpha")])),
         post_new_session_events: vec![(
-            UPDATE_DELAY,
+            Duration::ZERO,
             OTHER_SESSION.to_owned(),
             config_update(flat("b", &[("a", "Alpha"), ("b", "Beta")])),
         )],
@@ -93,11 +89,6 @@ fn a20_b48_update_with_other_session_id_after_reply_ends_wait() {
     assert_eq!(ids(&outcome.thread_models), ["a"]);
     assert_eq!(ids(&outcome.ready_models), ["a", "b"]);
     assert_eq!(outcome.ready_models.current.as_deref(), Some("b"));
-    assert!(
-        outcome.elapsed < Duration::from_secs(1),
-        "ready wait did not end at the update: {:?}",
-        outcome.elapsed
-    );
 }
 
 #[test]
@@ -115,11 +106,6 @@ fn b46_b48_ready_reply_two_models_and_early_other_update_three_models() {
     assert_eq!(ids(&outcome.thread_models), ["reply-a", "reply-b"]);
     assert_eq!(ids(&outcome.ready_models), ["x", "y", "z"]);
     assert_eq!(outcome.ready_models.current.as_deref(), Some("x"));
-    assert!(
-        outcome.elapsed < Duration::from_millis(500),
-        "ready wait did not return at once: {:?}",
-        outcome.elapsed
-    );
 }
 
 #[test]
@@ -161,7 +147,6 @@ fn b46_no_update_uses_reply_model_option() {
     let outcome = run_ready_script(script);
     assert_eq!(ids(&outcome.ready_models), ["a", "b"]);
     assert_eq!(outcome.ready_models.current.as_deref(), Some("b"));
-    assert!(outcome.elapsed < Duration::from_millis(500));
 }
 
 #[test]
@@ -169,29 +154,22 @@ fn b46_no_update_uses_reply_model_option() {
 fn b46_one_model_update_after_reply_keeps_wait() {
     let script = ScriptOptions {
         config_options: Some(flat("a", &[("a", "Alpha")])),
-        post_new_session_events: vec![(
-            UPDATE_DELAY,
-            OTHER_SESSION.to_owned(),
-            config_update(flat("c", &[("c", "Gamma")])),
-        )],
+        post_new_session_events: vec![
+            (
+                Duration::ZERO,
+                OTHER_SESSION.to_owned(),
+                config_update(flat("c", &[("c", "Gamma")])),
+            ),
+            (
+                Duration::ZERO,
+                OTHER_SESSION.to_owned(),
+                config_update(flat("c", &[("c", "Gamma"), ("d", "Delta")])),
+            ),
+        ],
         ..ScriptOptions::default()
     };
-    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let limit = Duration::from_millis(220);
-    let ((models, elapsed), _log) =
-        run_scripted_scenario(script, AcpOptions::default(), async move |connection| {
-            let mut connection = connection.expect("connection");
-            let _initialize = connection.initialize().await.expect("initialize");
-            let _session = connection
-                .open_session(&folder)
-                .await
-                .expect("open session");
-            let started = Instant::now();
-            let models = connection.wait_for_model_update(limit).await;
-            let elapsed = started.elapsed();
-            connection.close().expect("close");
-            (models, elapsed)
-        });
-    assert_eq!(ids(&models), ["c"]);
-    assert!(elapsed >= limit.saturating_sub(Duration::from_millis(30)));
+    let outcome = run_ready_script(script);
+    assert_eq!(ids(&outcome.thread_models), ["a"]);
+    assert_eq!(ids(&outcome.ready_models), ["c", "d"]);
+    assert_eq!(outcome.ready_models.current.as_deref(), Some("c"));
 }

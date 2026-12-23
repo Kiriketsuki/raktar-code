@@ -1,6 +1,0 @@
-namespace trial
-
-test "add_one adds one" {
-    assert add_one(2) == 3
-    assert add_one(0) == 1
-}

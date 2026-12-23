@@ -165,12 +165,10 @@ impl StateWriteRunner {
         self.drain_outcomes(now_ms);
         let (schedule, due) = flush_writes(self.schedule);
         self.schedule = schedule;
-        if due.any() && !self.memory_only {
-            if self.inline_store.is_none() {
-                let task = self.task_for(due);
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                self.flush_through_worker(task, due, now_ms, remaining);
-            }
+        if due.any() && !self.memory_only && self.inline_store.is_none() {
+            let task = self.task_for(due);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            self.flush_through_worker(task, due, now_ms, remaining);
         }
         self.stop_worker();
         let remaining = deadline.saturating_duration_since(Instant::now());

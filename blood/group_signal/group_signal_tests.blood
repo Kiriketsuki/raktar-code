@@ -1,0 +1,100 @@
+namespace group_signal
+const SIGTERM: i32 = 15
+const WAIT_NS: u64 = 2_000_000_000u64
+const QUIET_NS: u64 = 200_000_000u64
+const POLL_NS: i64 = 10_000_000i64
+const CASE_TRAP: str = r"( trap 'echo late; exit 0' TERM; echo ready; while :; do :; done ) &"
+const CASE_IGNORE: str = r"( trap '' TERM; echo ready; while :; do :; done ) &"
+@derive(Copy)
+priv enum Way { ProcSys, Kill }
+@derive(Copy)
+priv enum GroupResult { Sent, Gone, Guard, Failed { code: i32 } }
+@target(os = "linux", os = "macos")
+priv extern service GroupKill {
+    fn send(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
+}
+priv fn send_group(id: i32, sig: i32, way: Way) -> GroupResult needs { std.sys.ProcSys, GroupKill } {
+    if id <= 1i32 { return GroupResult.Guard };
+    try {
+        let _ = if way is .ProcSys {
+            std.sys.ProcSys.send_signal(-id, sig)?
+        } else {
+            GroupKill.send(-id, sig)?
+        };
+        GroupResult.Sent
+    } catch {
+        std.os.Errno { code } => if code == std.os.ESRCH { GroupResult.Gone } else { GroupResult.Failed { code } },
+    }
+}
+priv fn read_until(mut child: std.sys.IoChild, mut out: std.bytes.Bytes, needle: str, eof: bool) -> bool fails { std.sys.IoError } {
+    loop {
+        let n: u64 = std.sys.IoChild.read_stdout_within(mut child, mut out, WAIT_NS)?
+        let found: bool = std.text.from_utf8_lossy(out.view_of()).contains(needle)
+        if n == 0u64 { break found }
+        if found && !eof { break true }
+    }
+}
+priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.Process, std.sys.Clock, std.sys.ProcSys, GroupKill } fails { std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, script)
+    let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let leader: i32 = std.sys.IoChild.pid(child).to_i32()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let waited: bool = false
+    let sent: bool = false
+    let alive: bool = false
+    let failure: Option<std.sys.IoError> = try {
+        waited = std.sys.IoChild.wait_within(mut child, WAIT_NS)?.is_some()
+        let ready: bool = read_until(mut child, mut out, "ready\n", false)?
+        sent = ready && (send_group(leader, SIGTERM, way) is GroupResult.Sent)
+        if ignores {
+            alive = (try {
+                let _ = std.sys.IoChild.read_stdout_within(mut child, mut out, QUIET_NS)?
+                false
+            } catch {
+                e => if e.kind is std.sys.IoKind.TimedOut { true } else { fail e },
+            }) && (send_group(leader, 0, way) is GroupResult.Sent)
+        } else {
+            let _ = read_until(mut child, mut out, "late\n", true)?
+        };
+        Option.None
+    } catch {
+        e => Option.Some(e),
+    };
+    std.sys.IoChild.abort(move child)
+    if failure is Option.Some(value) { fail value };
+    let gone: bool = loop (turn: u64 = 0) {
+        let state: GroupResult = send_group(leader, 0, way)
+        if state is GroupResult.Failed { code } { fail std.sys.io_of(code, "kill") }
+        if state is GroupResult.Guard { fail std.sys.io(std.sys.IoKind.Invalid, "group_signal") }
+        if state is GroupResult.Gone { break true }
+        if turn >= 200u64 { break false }
+        std.sys.Clock.sleep(std.time.Duration { ns: POLL_NS });
+        continue(turn + 1)
+    }
+    assert leader > 1
+    assert waited && sent && gone
+    if ignores { assert alive } else { assert std.text.from_utf8_lossy(out.view_of()) == "ready\nlate\n" }
+}
+priv fn check_guard(way: Way) -> () needs { std.sys.ProcSys, GroupKill } {
+    for id in [1i32, 0i32, -1i32] {
+        assert send_group(id, 0, way) is GroupResult.Guard
+    }
+}
+@target(os: "linux")
+test "proc_sys_group_signal" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.ProcSys, GroupKill } {
+        check_guard(Way.ProcSys)
+        check_case(Way.ProcSys, CASE_TRAP, false)?
+        check_case(Way.ProcSys, CASE_IGNORE, true)?
+    }
+}
+@target(os: "linux")
+test "own_kill_group_signal" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.ProcSys, GroupKill } {
+        check_guard(Way.Kill)
+        check_case(Way.Kill, CASE_TRAP, false)?
+        check_case(Way.Kill, CASE_IGNORE, true)?
+    }
+}

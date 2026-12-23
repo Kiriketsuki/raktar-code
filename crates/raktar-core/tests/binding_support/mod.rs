@@ -191,6 +191,7 @@ impl RowTable {
                     kind,
                     key,
                     record_text,
+                    ..
                 } => {
                     assert_eq!(kind, BINDING_RULE_KIND);
                     self.rows.insert(key.clone(), record_text.clone());

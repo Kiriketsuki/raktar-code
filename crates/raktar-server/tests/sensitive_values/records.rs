@@ -483,6 +483,8 @@ async fn f1_b195_stop_between_commit_and_apply_reconcile_at_start() {
             kind: LOCAL_AGENT_SETTINGS_KIND.to_string(),
             key: LOCAL_PROVIDER_ID.to_string(),
             record_text: to_text(&empty).expect("settings"),
+            thread_id: None,
+            place: None,
         }],
         queued_actions: Vec::new(),
     };

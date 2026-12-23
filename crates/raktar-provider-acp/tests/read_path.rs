@@ -8,7 +8,8 @@ use raktar_provider_acp::{
 };
 
 use support::read_path::{
-    initialize_reply, raw_initialize_peer, raw_oversize_update_peer, version_one_reply_of_length,
+    SessionCallFailure, initialize_reply, raw_failing_session_call_peer, raw_initialize_peer,
+    raw_oversize_update_peer, version_one_reply_of_length,
 };
 use support::transport::run_raw_scenario;
 
@@ -290,6 +291,104 @@ fn non_json_line_is_skipped_and_caller_limit_ends_the_wait() {
             let error = connection.initialize().await.expect_err("non json line");
             assert_eq!(error, AcpError::InitializeTimeout);
             assert_eq!(error.tag(), "initialize-timeout");
+            connection.close().expect("close");
+        },
+    );
+}
+
+#[test]
+// Spec 05 B112, B113, E18. An over-bound line for session/new reports a closed transport.
+fn b112_b113_e18_line_over_bound_on_session_new_reports_transport_closed() {
+    let folder = folder();
+    run_raw_scenario(
+        |peer| {
+            raw_failing_session_call_peer(
+                peer,
+                false,
+                SessionCallFailure::Line("a".repeat(MAX_AGENT_LINE_BYTES + 1)),
+            )
+        },
+        AcpOptions::default(),
+        async move |connection| {
+            let mut connection = connection.expect("connection");
+            let _outcome = connection.initialize().await.expect("initialize");
+            let error = connection
+                .open_session(&folder)
+                .await
+                .expect_err("over bound session new reply");
+            assert_eq!(error, AcpError::TransportClosed);
+            assert_eq!(error.tag(), "transport-closed");
+            let close_error = connection.close().expect_err("close");
+            assert_eq!(close_error.tag(), "transport-closed");
+        },
+    );
+}
+
+#[test]
+// Spec 05 B112, B113, E18. An over-bound line for session/load reports a closed transport.
+fn b112_b113_e18_line_over_bound_on_session_load_reports_transport_closed() {
+    let folder = folder();
+    run_raw_scenario(
+        |peer| {
+            raw_failing_session_call_peer(
+                peer,
+                true,
+                SessionCallFailure::Line("a".repeat(MAX_AGENT_LINE_BYTES + 1)),
+            )
+        },
+        AcpOptions::default(),
+        async move |connection| {
+            let mut connection = connection.expect("connection");
+            let _outcome = connection.initialize().await.expect("initialize");
+            let error = connection
+                .reactivate_session("native-load", &folder, false)
+                .await
+                .expect_err("over bound session load reply");
+            assert_eq!(error, AcpError::TransportClosed);
+            assert_eq!(error.tag(), "transport-closed");
+            let close_error = connection.close().expect_err("close");
+            assert_eq!(close_error.tag(), "transport-closed");
+        },
+    );
+}
+
+#[test]
+// Spec 05 E4, E18. Agent output close during session/new reports a closed transport.
+fn e4_e18_output_close_during_session_new_reports_transport_closed() {
+    let folder = folder();
+    run_raw_scenario(
+        |peer| raw_failing_session_call_peer(peer, false, SessionCallFailure::Close),
+        AcpOptions::default(),
+        async move |connection| {
+            let mut connection = connection.expect("connection");
+            let _outcome = connection.initialize().await.expect("initialize");
+            let error = connection
+                .open_session(&folder)
+                .await
+                .expect_err("output close during session new");
+            assert_eq!(error, AcpError::TransportClosed);
+            assert_eq!(error.tag(), "transport-closed");
+            connection.close().expect("close");
+        },
+    );
+}
+
+#[test]
+// Spec 05 E4, E18. Agent output close during session/load reports a closed transport.
+fn e4_e18_output_close_during_session_load_reports_transport_closed() {
+    let folder = folder();
+    run_raw_scenario(
+        |peer| raw_failing_session_call_peer(peer, true, SessionCallFailure::Close),
+        AcpOptions::default(),
+        async move |connection| {
+            let mut connection = connection.expect("connection");
+            let _outcome = connection.initialize().await.expect("initialize");
+            let error = connection
+                .reactivate_session("native-load", &folder, false)
+                .await
+                .expect_err("output close during session load");
+            assert_eq!(error, AcpError::TransportClosed);
+            assert_eq!(error.tag(), "transport-closed");
             connection.close().expect("close");
         },
     );

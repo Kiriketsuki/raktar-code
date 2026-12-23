@@ -21,7 +21,6 @@ use serde_json::{Map, Value as JsonValue};
 
 use super::catalog::{
     CatalogEventKind, catalog_change, catalog_event_kind, catalog_update_envelope,
-    cursor_only_update_envelope,
 };
 use super::replay::{Replay, ReplayError, read_events_for_replay, replay_limits};
 use crate::command_task::{CatalogRowRef, CommandHandle};

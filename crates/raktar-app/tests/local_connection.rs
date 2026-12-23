@@ -78,6 +78,7 @@ fn draft() -> Draft {
         model: None,
         permission_mode: None,
         promotion_target: None,
+        first_message_id: None,
     }
 }
 

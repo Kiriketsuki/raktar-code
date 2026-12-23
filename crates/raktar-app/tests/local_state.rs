@@ -1,7 +1,8 @@
 use raktar_app::local_state::{
-    Draft, LocalState, PromotionTarget, SidebarState, WriteSchedule, complete_draft_promotion,
-    flush_writes, link_draft_to_thread, put_draft, remove_draft, revert_draft_promotion,
-    schedule_draft_write, schedule_sidebar_write, set_sidebar, take_due_writes,
+    Draft, LocalState, PromotionTarget, SidebarState, THREAD_TEXT_WRITE_DELAY_MS, WriteSchedule,
+    complete_draft_promotion, flush_writes, link_draft_to_thread, put_draft, remove_draft,
+    revert_draft_promotion, schedule_draft_write, schedule_sidebar_write,
+    schedule_thread_text_write, set_sidebar, take_due_writes,
 };
 
 const ENVIRONMENT_ID: &str = "env-1";
@@ -27,6 +28,7 @@ fn empty_draft(id: &str) -> Draft {
         model: None,
         permission_mode: None,
         promotion_target: None,
+        first_message_id: None,
     }
 }
 
@@ -217,7 +219,30 @@ fn flush_returns_each_pending_write_and_clears_the_schedule() {
     let (schedule, due) = flush_writes(schedule);
     assert!(due.sidebar);
     assert!(due.drafts);
+    assert!(!due.thread_texts);
     assert!(!schedule.has_pending());
     let (_schedule, due) = flush_writes(schedule);
     assert!(!due.any());
+}
+
+#[test]
+fn b27_b166_thread_text_writes_wait_300ms_and_flush_with_all_changes() {
+    let schedule = schedule_thread_text_write(WriteSchedule::default(), START_MS);
+    assert_eq!(
+        schedule.thread_texts_due_at_ms(),
+        Some(START_MS + THREAD_TEXT_WRITE_DELAY_MS)
+    );
+    let (schedule, due) = take_due_writes(schedule, START_MS + THREAD_TEXT_WRITE_DELAY_MS - 1);
+    assert!(!due.any());
+    let (schedule, due) = take_due_writes(schedule, START_MS + THREAD_TEXT_WRITE_DELAY_MS);
+    assert!(due.thread_texts);
+    assert!(!due.sidebar);
+    assert!(!due.drafts);
+    assert!(!schedule.has_pending());
+    let schedule = schedule_sidebar_write(WriteSchedule::default(), START_MS);
+    let schedule = schedule_draft_write(schedule, START_MS);
+    let schedule = schedule_thread_text_write(schedule, START_MS);
+    let (schedule, due) = flush_writes(schedule);
+    assert!(due.sidebar && due.drafts && due.thread_texts);
+    assert!(!schedule.has_pending());
 }

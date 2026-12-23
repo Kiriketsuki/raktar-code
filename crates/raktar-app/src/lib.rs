@@ -11,11 +11,13 @@
 //! Desktop shell modules for the local server launch and saved local state.
 
 pub mod appearance;
+pub mod client_ids;
 pub mod launcher;
 pub mod local_connection;
 pub mod local_state;
 pub mod port_scan;
 pub mod preferences;
+pub mod saved_text;
 pub mod server_binary;
 mod server_process;
 pub mod shell_connection;

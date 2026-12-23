@@ -1,9 +1,9 @@
 //! Orderly shutdown cancellation of pending approval requests.
 
 use raktar_core::{
-    ApprovalRequestEndReason, ApprovalRequestEnded, ApprovalRequestOutcome, DecisionState,
-    decide_approval_request_ended,
+    ApprovalRequestEndReason, ApprovalRequestEnded, DecisionState, decide_approval_request_ended,
 };
+use raktar_messages::ApprovalRequestOutcome;
 
 use super::commit::apply_events;
 use super::run_commands::build_run_commit;

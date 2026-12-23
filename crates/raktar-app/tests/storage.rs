@@ -438,8 +438,8 @@ fn b168_a55_reloaded_promoting_draft_resolves_from_live_data() {
     )
     .expect("draft send saved");
     let reloaded = FileStateStore::new(dir.path()).load_state();
-    let (saved, saved_effects) =
-        resolve_saved_text_on_start(reloaded.clone(), &LiveDataFacts::live("env-1"));
+    let unknown = LiveDataFacts::live("env-1").with_unknown_threads(vec!["thread-new".to_string()]);
+    let (saved, saved_effects) = resolve_saved_text_on_start(reloaded.clone(), &unknown);
     let draft = saved.drafts.get("draft-1").expect("draft returns to Saved");
     assert_eq!(draft.text, "hello");
     assert!(draft.promotion_target.is_none());

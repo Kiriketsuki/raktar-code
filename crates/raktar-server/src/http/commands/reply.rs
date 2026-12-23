@@ -6,7 +6,10 @@ use raktar_core::{Reply, RunReply};
 use raktar_messages::{LocalAgentSettings, ToValue};
 use raktar_wire::{
     ErrorPayload, ErrorTag, PAYLOAD_FIELD_ACTION, PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION,
-    SETTINGS_FILE_NOT_REJECTED, SETTINGS_FILE_REJECTED,
+    PAYLOAD_FIELD_CURSOR, PAYLOAD_FIELD_PROJECT, PAYLOAD_FIELD_PROJECTION,
+    PAYLOAD_FIELD_PROVIDER_RECORDS, PAYLOAD_FIELD_REASON, PAYLOAD_FIELD_REPEAT,
+    PAYLOAD_FIELD_SETTINGS, PAYLOAD_FIELD_THREAD_ID, SETTINGS_FILE_NOT_REJECTED,
+    SETTINGS_FILE_REJECTED,
 };
 use serde_json::{Map, Value, json};
 
@@ -18,14 +21,6 @@ use crate::command_task::{
 use crate::environment_parts;
 use crate::thread_parts::{ThreadProjection, core_value_json};
 
-const FIELD_CURSOR: &str = "cursor";
-const FIELD_PROJECT: &str = "project";
-const FIELD_THREAD_ID: &str = "thread_id";
-const FIELD_PROJECTION: &str = "projection";
-const FIELD_REPEAT: &str = "repeat";
-const FIELD_SETTINGS: &str = "settings";
-const FIELD_PROVIDER_RECORDS: &str = "provider_records";
-const REASON_FIELD: &str = "reason";
 const CONFLICT_TAG: &str = "conflict";
 const THREAD_EXISTS_TAG: &str = "thread-exists";
 const PROJECT_EXISTS_TAG: &str = "project-exists";
@@ -35,6 +30,9 @@ const UNKNOWN_THREAD_TAG: &str = "unknown-thread";
 const NOT_FOUND_TAG: &str = "not-found";
 const UNKNOWN_PROJECT_TAG: &str = "unknown-project";
 const UNKNOWN_PROVIDER_TAG: &str = "unknown-provider";
+const UNKNOWN_REQUEST_TAG: &str = "unknown-request";
+const REQUEST_ENDED_TAG: &str = "request-ended";
+const REQUEST_UNAVAILABLE_TAG: &str = "request-unavailable";
 
 const CONFLICT_REASONS: &[&str] = &[
     CONFLICT_TAG,
@@ -42,12 +40,15 @@ const CONFLICT_REASONS: &[&str] = &[
     PROJECT_EXISTS_TAG,
     WORKSPACE_ROOT_TAKEN_TAG,
     PROVIDER_DISABLED_TAG,
+    REQUEST_ENDED_TAG,
+    REQUEST_UNAVAILABLE_TAG,
 ];
 const NOT_FOUND_REASONS: &[&str] = &[
     UNKNOWN_THREAD_TAG,
     NOT_FOUND_TAG,
     UNKNOWN_PROJECT_TAG,
     UNKNOWN_PROVIDER_TAG,
+    UNKNOWN_REQUEST_TAG,
 ];
 
 /// Build the reply or rejection response for one command outcome.
@@ -67,7 +68,10 @@ fn accepted_response(id: Option<String>, name: &str, reply: Reply, cursor: i64) 
         Reply::ServerSettingsSaved { display_name } => respond::reply_response(
             id,
             name,
-            json!({FIELD_CURSOR: cursor, FIELD_SETTINGS: { "display_name": display_name }}),
+            json!({
+                PAYLOAD_FIELD_CURSOR: cursor,
+                PAYLOAD_FIELD_SETTINGS: { "display_name": display_name },
+            }),
         ),
         Reply::BindingRuleSaved {
             effective,
@@ -78,7 +82,7 @@ fn accepted_response(id: Option<String>, name: &str, reply: Reply, cursor: i64) 
             problems,
         } => {
             let payload = json!({
-                FIELD_CURSOR: cursor,
+                PAYLOAD_FIELD_CURSOR: cursor,
                 "effective": effective.iter().map(rule_json).collect::<Vec<_>>(),
                 "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),
             });
@@ -94,10 +98,10 @@ fn accepted_response(id: Option<String>, name: &str, reply: Reply, cursor: i64) 
                 return respond::internal_error_response(id, name);
             };
             let payload = json!({
-                FIELD_CURSOR: cursor,
-                FIELD_THREAD_ID: projection.thread.thread_id.clone(),
-                FIELD_PROJECTION: projection_json,
-                FIELD_REPEAT: false,
+                PAYLOAD_FIELD_CURSOR: cursor,
+                PAYLOAD_FIELD_THREAD_ID: projection.thread.thread_id.clone(),
+                PAYLOAD_FIELD_PROJECTION: projection_json,
+                PAYLOAD_FIELD_REPEAT: false,
             });
             respond::reply_response(id, name, payload)
         }
@@ -136,7 +140,10 @@ fn project_created_response(
     respond::reply_response(
         id,
         name,
-        json!({FIELD_CURSOR: cursor, FIELD_PROJECT: project_json}),
+        json!({
+            PAYLOAD_FIELD_CURSOR: cursor,
+            PAYLOAD_FIELD_PROJECT: project_json,
+        }),
     )
 }
 
@@ -164,10 +171,10 @@ pub(crate) fn thread_create_response(
                 id,
                 name,
                 json!({
-                    FIELD_CURSOR: cursor,
-                    FIELD_THREAD_ID: thread_id,
-                    FIELD_PROJECTION: projection,
-                    FIELD_REPEAT: repeat,
+                    PAYLOAD_FIELD_CURSOR: cursor,
+                    PAYLOAD_FIELD_THREAD_ID: thread_id,
+                    PAYLOAD_FIELD_PROJECTION: projection,
+                    PAYLOAD_FIELD_REPEAT: repeat,
                 }),
             )
         }
@@ -182,8 +189,10 @@ pub(crate) fn run_command_response(
 ) -> Response {
     match outcome {
         RunCommandOutcome::Accepted { reply, cursor } => match reply {
-            RunReply::MessageSent { .. } | RunReply::ThreadStopped { .. } => {
-                respond::reply_response(id, name, json!({FIELD_CURSOR: cursor}))
+            RunReply::MessageSent { .. }
+            | RunReply::ThreadStopped { .. }
+            | RunReply::ApprovalRequestAnswered { .. } => {
+                respond::reply_response(id, name, json!({ PAYLOAD_FIELD_CURSOR: cursor }))
             }
             _ => respond::internal_error_response(id, name),
         },
@@ -221,7 +230,10 @@ fn settings_saved_response(
     respond::reply_response(
         id,
         name,
-        json!({FIELD_CURSOR: cursor, FIELD_SETTINGS: view_json}),
+        json!({
+            PAYLOAD_FIELD_CURSOR: cursor,
+            PAYLOAD_FIELD_SETTINGS: view_json,
+        }),
     )
 }
 
@@ -234,7 +246,10 @@ pub(crate) fn check_request_records_response(
     respond::reply_response(
         id,
         name,
-        json!({FIELD_CURSOR: cursor, FIELD_PROVIDER_RECORDS: records}),
+        json!({
+            PAYLOAD_FIELD_CURSOR: cursor,
+            PAYLOAD_FIELD_PROVIDER_RECORDS: records,
+        }),
     )
 }
 
@@ -272,7 +287,7 @@ pub(crate) fn rejected_response(id: Option<String>, name: &str, rejection: Rejec
 fn invalid_rejection_response(id: Option<String>, name: &str, rejection: &Rejection) -> Response {
     let mut details = Map::new();
     details.insert(
-        REASON_FIELD.to_string(),
+        PAYLOAD_FIELD_REASON.to_string(),
         Value::String(rejection.tag.clone()),
     );
     let payload = ErrorPayload::new(ErrorTag::InvalidRequest, rejection.message.clone())

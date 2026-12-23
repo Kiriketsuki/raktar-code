@@ -11,8 +11,8 @@ use crate::run_types::{
 use crate::text::{id_within_limit, trim_white_space, utf16_length};
 use crate::{CoreError, Decision, DecisionState, Reply};
 use raktar_messages::{
-    ApprovalRequestEnd, ApprovalRequestOutcome, Event, FromValue, MessageError, ProviderStatus,
-    ReadModelChange, RunRecord, ThreadRecord, ToValue, from_text, to_text,
+    Event, FromValue, MessageError, ProviderStatus, ReadModelChange, RunRecord, ThreadRecord,
+    ToValue, from_text, to_text,
 };
 
 pub use crate::run_types::THREAD_STATUS_IDLE;
@@ -224,7 +224,6 @@ pub(crate) fn decide_delete_thread(
     }
     let thread_id = current.thread_id.clone();
     let runs: Vec<RunRecord> = state.thread_runs(&thread_id).into_iter().cloned().collect();
-    let pending = state.pending_requests_for(&thread_id);
     let mut builder = RunBuilder::new(
         state,
         &command.command_id,
@@ -232,7 +231,11 @@ pub(crate) fn decide_delete_thread(
         &command.occurred_at,
     );
     cancel_runs_for_delete(&mut builder, &thread_id, &runs)?;
-    cancel_pending_requests_for_delete(&mut builder, &thread_id, pending)?;
+    crate::approval::cancel_pending_requests(
+        &mut builder,
+        &thread_id,
+        crate::ApprovalRequestEndReason::OrderlyClose,
+    )?;
     builder.queued_actions.push(release_worker_action(
         &command.command_id,
         &command.occurred_at,
@@ -253,27 +256,6 @@ fn cancel_runs_for_delete(
         } else if run.status == THREAD_STATUS_QUEUED {
             cancel_run_and_attempt(builder, thread_id, run, true)?;
         }
-    }
-    Ok(())
-}
-
-fn cancel_pending_requests_for_delete(
-    builder: &mut RunBuilder<'_>,
-    thread_id: &str,
-    pending: Vec<(String, String)>,
-) -> Result<(), CoreError> {
-    for (request_id, run_id) in pending {
-        let run_ref = (!run_id.is_empty()).then_some(run_id.as_str());
-        let payload = ApprovalRequestEnd {
-            request_id,
-            outcome: ApprovalRequestOutcome::Cancelled,
-        };
-        builder.emit(
-            APPROVAL_REQUEST_ENDED_EVENT,
-            thread_id,
-            run_ref,
-            payload.to_value(),
-        )?;
     }
     Ok(())
 }

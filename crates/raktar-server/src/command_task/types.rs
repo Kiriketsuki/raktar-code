@@ -181,6 +181,7 @@ pub enum CommandError {
     UnknownStoredReply,
     Store(StoreTaskError),
     ValueRecord(ValueRecordError),
+    WorkspaceReady(CoreError),
     NumberRange,
     TaskClosed,
 }
@@ -196,6 +197,7 @@ impl CommandError {
             Self::UnknownStoredReply => "unknown-stored-reply",
             Self::Store(error) => error.tag(),
             Self::ValueRecord(error) => error.tag(),
+            Self::WorkspaceReady(_) => "workspace-ready-failed",
             Self::NumberRange => "value-out-of-range",
             Self::TaskClosed => "command-task-closed",
         }
@@ -211,6 +213,7 @@ impl CommandError {
             Self::UnknownStoredReply => "stored command reply is not a known variant",
             Self::Store(error) => error.message(),
             Self::ValueRecord(error) => error.message(),
+            Self::WorkspaceReady(_) => "the workspace ready step could not be applied",
             Self::NumberRange => "a numeric value is out of range",
             Self::TaskClosed => "command task is closed",
         }

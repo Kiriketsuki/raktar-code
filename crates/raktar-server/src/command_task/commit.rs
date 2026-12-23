@@ -62,7 +62,7 @@ pub(super) async fn commit_decision(
     finish_new_commit(state, context, request, decision, result)
 }
 
-fn map_store_error(error: StoreTaskError) -> CommandError {
+pub(super) fn map_store_error(error: StoreTaskError) -> CommandError {
     match error {
         StoreTaskError::Store(store_error) if store_error.kind() == StoreErrorKind::Conflict => {
             CommandError::Conflict
@@ -88,12 +88,10 @@ fn finish_repeat(result: &CommitResult) -> Result<CommandReply, CommandError> {
             })
         }
         StoreCommandStatus::Rejected => {
-            let tag = result
-                .command_record
-                .error
-                .as_deref()
-                .unwrap_or(DEFAULT_REJECTION_TAG);
-            let rejection = rejection_from_stored(tag);
+            let record = &result.command_record;
+            let tag = record.error.as_deref().unwrap_or(DEFAULT_REJECTION_TAG);
+            let rejection =
+                rejection_from_stored(&record.command_name, tag, record.reply_text.as_deref());
             Ok(CommandReply {
                 outcome: CommandOutcome::Rejected { rejection, cursor },
                 repeat: true,
@@ -303,7 +301,7 @@ fn build_rejected_commit(
         accepted_at: occurred_at,
         status: StoreCommandStatus::Rejected,
         error: Some(rejection.tag.clone()),
-        reply_text: None,
+        reply_text: Some(rejection.message.clone()),
         events: Vec::new(),
         read_model_changes: Vec::new(),
         queued_actions: Vec::new(),
@@ -649,16 +647,30 @@ fn binding_rejection(error: &BindingRuleError) -> (&'static str, &'static str) {
     }
 }
 
-pub(super) fn rejection_from_stored(tag: &str) -> Rejection {
-    if let Some(rejection) = super::run_commands::rejection_from_tag(tag) {
-        return rejection;
+pub(super) fn rejection_from_stored(
+    command_name: &str,
+    tag: &str,
+    stored_message: Option<&str>,
+) -> Rejection {
+    if let Some(message) = stored_message {
+        return Rejection::new(tag, message);
     }
-    if let Some(rejection) = super::project_create::rejection_from_tag(tag) {
-        return rejection;
-    }
-    if let Some(rejection) = super::thread_commands::rejection_from_tag(tag) {
-        return rejection;
-    }
+    let command_rejection = match command_name {
+        raktar_wire::PROJECT_CREATE => super::project_create::rejection_from_tag(tag),
+        raktar_wire::CREATE_THREAD
+        | raktar_wire::RENAME_THREAD
+        | raktar_wire::DELETE_THREAD
+        | raktar_wire::RETIRE_THREAD => super::thread_commands::rejection_from_tag(tag),
+        raktar_wire::SEND_MESSAGE | raktar_wire::STOP_THREAD => {
+            super::run_commands::rejection_from_tag(tag)
+                .or_else(|| super::thread_commands::rejection_from_tag(tag))
+        }
+        _ => None,
+    };
+    command_rejection.unwrap_or_else(|| generic_rejection_from_tag(tag))
+}
+
+fn generic_rejection_from_tag(tag: &str) -> Rejection {
     match tag {
         DISPLAY_NAME_TOO_LONG_TAG => Rejection::new(tag, DISPLAY_NAME_TOO_LONG_MESSAGE),
         SETTINGS_FILE_REJECTED_TAG => Rejection::new(tag, SETTINGS_FILE_REJECTED_MESSAGE),

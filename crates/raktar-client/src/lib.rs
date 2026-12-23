@@ -25,6 +25,7 @@ mod streams;
 mod supervisor;
 mod thread_events;
 mod thread_view;
+mod typed_commands;
 
 pub use catalog_view::{
     CATALOG_CLOSE_DELAY, CatalogAction, CatalogEvent, CatalogPhase, CatalogView,
@@ -35,7 +36,7 @@ pub use connection::{
     ATTEMPT_TIME_LIMIT, ConnectionClient, ConnectionConfig, FIRST_LIVE_TIME_LIMIT,
     SESSION_START_RETRY_DELAY, StartupTokenSource,
 };
-pub use error::{ClientError, ClientErrorKind};
+pub use error::{ClientError, ClientErrorKind, CommandRefusal};
 pub use failure::FailureReason;
 pub use file_content::FileContentResult;
 pub use file_diff::{FileChange, FileChangeKind, FileDiffResult};
@@ -51,4 +52,12 @@ pub use supervisor::{
 pub use thread_view::{
     NOTE_DELAY, NOTE_STAY, THREAD_KEEP_DELAY, THREAD_TEXT_LIMIT, ThreadAction, ThreadEvent,
     ThreadEventClassifier, ThreadNote, ThreadPhase, ThreadView, default_event_classifier,
+};
+pub use typed_commands::{
+    AnswerApprovalRequestInput, AnswerApprovalRequestReply, ApprovalDecision, CheckRequestInput,
+    CheckRequestReply, CreateProjectInput, CreateProjectReply, CreateThreadInput,
+    CreateThreadMessage, CreateThreadReply, LocalAgentSettingsReply, LocalAgentSettingsUpdate,
+    LocalAgentSettingsView, LocalAgentVariable, LocalAgentVariableView, MessageDelivery,
+    PermissionMode, ProjectRecord, ProviderModel, ProviderRecord, ProviderStatus, SendMessageInput,
+    SendMessageReply, SignInStatus, StopThreadInput, StopThreadReply, WorkStyle,
 };

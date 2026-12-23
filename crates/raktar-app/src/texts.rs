@@ -168,7 +168,7 @@ mod tests {
         let control = sidebar_tooltip_text(
             SIDEBAR_SHOW_LABEL,
             &crate::shortcuts::shortcut_label(
-                &crate::shortcuts::effective_sidebar_toggle_chord(),
+                &crate::shortcuts::effective_sidebar_toggle_chord(None),
                 crate::shortcuts::Platform::Other,
             ),
         );
@@ -176,7 +176,7 @@ mod tests {
         let mac = sidebar_tooltip_text(
             SIDEBAR_HIDE_LABEL,
             &crate::shortcuts::shortcut_label(
-                &crate::shortcuts::effective_sidebar_toggle_chord(),
+                &crate::shortcuts::effective_sidebar_toggle_chord(None),
                 crate::shortcuts::Platform::MacOs,
             ),
         );

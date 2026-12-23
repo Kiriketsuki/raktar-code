@@ -267,9 +267,10 @@ fn spawn_stderr_drain(stderr: ChildStderr) -> Result<(), LauncherError> {
         .spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines() {
-                let Ok(_line) = line else {
+                let Ok(line) = line else {
                     break;
                 };
+                crate::app_log_writer::log_server_line(&line);
             }
         })
         .map_err(|error| LauncherError::ThreadFailed(error.kind()))?;

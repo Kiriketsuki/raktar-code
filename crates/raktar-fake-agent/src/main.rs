@@ -1,5 +1,6 @@
 mod options;
 mod permissions;
+mod prompt_error;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -43,11 +44,12 @@ const FULL_FINAL_CHUNK: &str = "Done.";
 const PERMISSION_MESSAGE_ID: &str = "permission-choice";
 const FINAL_MESSAGE_ID: &str = "final";
 const EXIT_DELAY: Duration = Duration::from_millis(50);
-const PROMPT_ERROR_MESSAGE: &str = "The scripted prompt failed.";
 const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
 const ENV_MISMATCH_MESSAGE: &str = "scripted environment mismatch";
 const WAIT_CANCEL_CHUNK: &str = "Working.";
 const EXIT_PERMISSION_CHUNK: &str = "Working before exit.";
+const ASK_THEN_END_CHUNK: &str = "Asking before the end.";
+const ASK_THEN_END_DELAY: Duration = Duration::from_millis(200);
 const ANSWER_THEN_EXIT_CHUNK: &str = "Done before exit.";
 const STREAM_FIRST_BLOCK: &str = "Start.\n\n";
 
@@ -419,6 +421,7 @@ async fn handle_prompt(
             StopReason::EndTurn,
         ),
         TurnScript::AnswerThenExit => handle_answer_then_exit(responder, cx, options),
+        TurnScript::AskThenEnd => handle_ask_then_end(responder, cx, options),
         TurnScript::WaitCancel => handle_wait_cancel(responder, cx, options),
         TurnScript::MaxTokens => handle_stop_prompt(responder, cx, StopReason::MaxTokens),
         TurnScript::MaxTurnRequests => {
@@ -426,8 +429,7 @@ async fn handle_prompt(
         }
         TurnScript::Refusal => handle_stop_prompt(responder, cx, StopReason::Refusal),
         TurnScript::Cancelled => handle_stop_prompt(responder, cx, StopReason::Cancelled),
-        TurnScript::PromptError => responder
-            .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, PROMPT_ERROR_MESSAGE)),
+        TurnScript::PromptError => prompt_error::respond_prompt_error(responder, options),
         TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
     }
 }
@@ -727,6 +729,24 @@ fn handle_answer_then_exit(
         &[message_chunk(ANSWER_THEN_EXIT_CHUNK)],
         StopReason::EndTurn,
     )
+}
+
+fn handle_ask_then_end(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    send_updates(&cx, &[message_chunk(ASK_THEN_END_CHUNK)])?;
+    let request = permission_request_for(options, ToolKind::Execute, FULL_TOOL_TITLE);
+    let request_cx = cx.clone();
+    cx.clone().spawn(async move {
+        let _result = request_permission_result(request, request_cx).await;
+        Ok(())
+    })?;
+    cx.spawn(async move {
+        tokio::time::sleep(ASK_THEN_END_DELAY).await;
+        responder.respond(PromptResponse::new(StopReason::EndTurn))
+    })
 }
 
 fn handle_wait_cancel(

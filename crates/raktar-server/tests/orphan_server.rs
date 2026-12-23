@@ -18,13 +18,17 @@ use common::{
 };
 use provider_worker_support::{agent_settings, args, fake_agent_path};
 use raktar_core::{
-    Command as CoreCommand, CreateProject, CreateThread, DecisionState, DeliveryChoice,
-    LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, RecordProviderCheck,
-    SaveLocalAgentSettings, SendMessage, WORK_STYLE_NORMAL, apply, decide,
-    decide_save_local_agent_settings, decide_send_message, record_provider_check, thread_stream,
+    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_NOTICE, Command as CoreCommand, CreateProject,
+    CreateThread, DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED,
+    ProviderCheckResult, RESTART_NOTICE_TEXT, RUN_RECORD_KIND, RecordProviderCheck,
+    SaveLocalAgentSettings, SendMessage, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED,
+    THREAD_STATUS_RUNNING, WORK_STYLE_NORMAL, apply, decide, decide_save_local_agent_settings,
+    decide_send_message, read_activity_item_record, read_run_record, record_provider_check,
+    thread_stream,
 };
 use raktar_messages::{
-    Event, LocalAgentSettings, ReadModelChange as MessageChange, VALUE_VERSION, to_text, write,
+    ActivityItemRecord, Event, LocalAgentSettings, ReadModelChange as MessageChange, VALUE_VERSION,
+    Value as MessageValue, record_field, to_text, write,
 };
 use raktar_server::error::EXIT_STARTUP_FAILURE;
 use raktar_server::identity::load_or_create_environment_identity;
@@ -46,6 +50,7 @@ const REQUEST_LOG_NAME: &str = "requests-orphan.txt";
 const LAUNCH_FILE_NAME: &str = "launch-message.json";
 const STDERR_LOG_NAME: &str = "server-stderr.log";
 const STOP_WAIT: Duration = Duration::from_secs(12);
+const FORCED_STOP_WAIT: Duration = Duration::from_secs(8);
 const AGENT_WAIT: Duration = Duration::from_secs(10);
 const LOG_POLL: Duration = Duration::from_millis(20);
 const AGENT_MODELS: &[&str] = &["--models", "a=Alpha,b=Beta"];
@@ -392,14 +397,6 @@ fn seed_pending_turn(
     seed_pending_send(&mut store, state);
 }
 
-fn seed_slow_ready_check(home: &TempHome, identity: &str, settings: LocalAgentSettings) {
-    let path = state_home::database_path(&home.path);
-    let mut store = Store::open(&path).expect("open seed store");
-    let state = DecisionState::default();
-    let state = seed_provider_record(&mut store, state, identity);
-    seed_agent_settings(&mut store, state, identity, settings);
-}
-
 fn turn_agent_settings(request_log: &str) -> LocalAgentSettings {
     let mut arguments = vec!["--turn-script", "wait-cancel"];
     arguments.extend_from_slice(AGENT_MODELS);
@@ -407,10 +404,16 @@ fn turn_agent_settings(request_log: &str) -> LocalAgentSettings {
     agent_settings(&fake_agent_path(), &args(&arguments))
 }
 
-fn slow_agent_settings(request_log: &str) -> LocalAgentSettings {
-    let mut arguments = Vec::from(AGENT_MODELS);
-    arguments.extend_from_slice(&["--slow-handshake-ms", "30000"]);
-    arguments.extend_from_slice(&["--request-log", request_log]);
+fn idle_close_agent_settings(request_log: &str) -> LocalAgentSettings {
+    let mut arguments = vec!["--turn-script", "end-turn"];
+    arguments.extend_from_slice(AGENT_MODELS);
+    arguments.extend_from_slice(&[
+        "--close-session",
+        "--close-session-delay-ms",
+        "30000",
+        "--request-log",
+        request_log,
+    ]);
     agent_settings(&fake_agent_path(), &args(&arguments))
 }
 
@@ -419,6 +422,52 @@ fn assert_second_start_works(home: &TempHome) {
     let mut process = spawn_ready(&home.path, "127.0.0.1", port);
     assert!(process.is_running());
     let _ = process.finish();
+}
+
+fn run_status_is(home: &TempHome, status: &str) -> bool {
+    let Ok(store) = Store::open(&state_home::database_path(&home.path)) else {
+        return false;
+    };
+    let Ok(Some(text)) = store.read_model_row(RUN_RECORD_KIND, RUN_ID) else {
+        return false;
+    };
+    read_run_record(&text).is_ok_and(|run| run.status == status)
+}
+
+fn wait_run_status(home: &TempHome, status: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if run_status_is(home, status) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(LOG_POLL);
+    }
+}
+
+fn restart_notice_text(item: &ActivityItemRecord) -> Option<String> {
+    match record_field(&item.body, "text") {
+        Ok(MessageValue::Text(text)) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn restart_notice_exists(home: &TempHome) -> bool {
+    let Ok(store) = Store::open(&state_home::database_path(&home.path)) else {
+        return false;
+    };
+    let Ok(rows) = store.read_model_rows(ACTIVITY_ITEM_RECORD_KIND) else {
+        return false;
+    };
+    rows.into_iter().any(|row| {
+        read_activity_item_record(&row.record_text).is_ok_and(|item| {
+            item.run_id.as_deref() == Some(RUN_ID)
+                && item.item_type == ACTIVITY_ITEM_TYPE_NOTICE
+                && restart_notice_text(&item).as_deref() == Some(RESTART_NOTICE_TEXT)
+        })
+    })
 }
 
 #[test]
@@ -451,6 +500,10 @@ fn a31_app_end_with_agent_in_turn_ends_agent_and_server() {
         "the agent did not enter a turn"
     );
     assert!(
+        wait_run_status(&home, THREAD_STATUS_RUNNING, AGENT_WAIT),
+        "the run did not start"
+    );
+    assert!(
         !processes_with_marker(&request_log_text).is_empty(),
         "no agent process was running in the turn"
     );
@@ -463,8 +516,20 @@ fn a31_app_end_with_agent_in_turn_ends_agent_and_server() {
         wait_no_processes_with_marker(&request_log_text, STOP_WAIT),
         "the agent process stayed alive"
     );
+    assert!(
+        run_status_is(&home, THREAD_STATUS_RUNNING),
+        "the in-flight run changed during the orderly stop"
+    );
     assert!(!owner_record_path(&home).exists(), "owner record stayed");
     let (second_parent, second_pid) = spawn_desktop_parent(&home);
+    assert!(
+        run_status_is(&home, THREAD_STATUS_CANCELLED),
+        "the next start did not cancel the in-flight run"
+    );
+    assert!(
+        restart_notice_exists(&home),
+        "the next start did not add the restart notice"
+    );
     kill_desktop_parent(second_parent);
     assert!(
         wait_process_gone(second_pid, STOP_WAIT),
@@ -477,17 +542,20 @@ fn a31_app_end_with_agent_in_turn_ends_agent_and_server() {
 }
 
 #[test]
-fn a31_slow_agent_force_ends_server_and_agent_after_the_limit() {
+fn a31_delayed_close_force_ends_server_and_agent_after_the_limit() {
     let home = TempHome::new("orphan-force");
+    let workspace = home.path.join(WORKSPACE_FOLDER);
+    fs::create_dir_all(&workspace).expect("create workspace");
     let identity = load_or_create_environment_identity(&home.path).expect("identity");
     let request_log = home.path.join(REQUEST_LOG_NAME);
     let request_log_text = request_log.to_string_lossy().into_owned();
-    let settings = slow_agent_settings(&request_log_text);
-    seed_slow_ready_check(&home, &identity, settings);
+    let settings = idle_close_agent_settings(&request_log_text);
+    let workspace_text = workspace.to_string_lossy().into_owned();
+    seed_pending_turn(&home, &identity, &workspace_text, settings);
     let (parent, server_pid) = spawn_desktop_parent(&home);
     assert!(
-        wait_log_line(&request_log, "initialize", AGENT_WAIT),
-        "the slow ready check agent did not start"
+        wait_run_status(&home, THREAD_STATUS_COMPLETED, AGENT_WAIT),
+        "the agent did not finish its turn"
     );
     assert!(
         !processes_with_marker(&request_log_text).is_empty(),
@@ -495,7 +563,7 @@ fn a31_slow_agent_force_ends_server_and_agent_after_the_limit() {
     );
     kill_desktop_parent(parent);
     assert!(
-        wait_process_gone(server_pid, STOP_WAIT),
+        wait_process_gone(server_pid, FORCED_STOP_WAIT),
         "server stayed alive past its stop limit"
     );
     assert!(

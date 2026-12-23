@@ -331,8 +331,9 @@ fn b167_save_before_send_writes_the_thread_copy_to_disk() {
         },
     )
     .expect("thread send saved");
+    let copy = next.thread_texts.entries(&key).first().expect("saved copy");
+    assert!(copy.sent_this_run);
     let reloaded = FileStateStore::new(dir.path()).load_state();
-    assert_eq!(reloaded.thread_texts, next.thread_texts);
     assert_eq!(reloaded.thread_texts.unsent_text(&key), None);
     assert_eq!(
         reloaded.thread_texts.send_copy(&key, "message-1"),

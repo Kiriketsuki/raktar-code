@@ -5,12 +5,12 @@ use std::fmt;
 
 use crate::local_state::{
     Draft, LocalState, PromotionTarget, SavedThreadTexts, ThreadTextEntry, ThreadTextKey,
-    link_draft_for_send,
+    debug_text_len, link_draft_for_send,
 };
 use crate::storage::{LocalStateStore, StorageError};
 
 /// A result of the saved text rule for the composer or a notice.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum SavedTextEffect {
     PutInComposer {
         key: ThreadTextKey,
@@ -23,17 +23,41 @@ pub enum SavedTextEffect {
     },
 }
 
+impl fmt::Debug for SavedTextEffect {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PutInComposer { key, text } => formatter
+                .debug_struct("SavedTextEffect::PutInComposer")
+                .field("key", key)
+                .field("text_len", &debug_text_len(text))
+                .finish(),
+            Self::OfferInNotice {
+                key,
+                message_id,
+                text,
+            } => formatter
+                .debug_struct("SavedTextEffect::OfferInNotice")
+                .field("key", key)
+                .field("message_id", message_id)
+                .field("text_len", &debug_text_len(text))
+                .finish(),
+        }
+    }
+}
+
 /// Facts of the live data for one environment.
 ///
 /// `message_ids` holds one entry for each loaded thread.
 /// A message in the queue of a run counts as held.
 /// A thread absent from the catalog is not the same as a deleted thread.
+/// `unknown_thread_ids` holds threads for which the server said it does not know them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LiveDataFacts {
     pub environment_id: String,
     pub is_live: bool,
     pub held_thread_ids: BTreeSet<String>,
     pub deleted_thread_ids: BTreeSet<String>,
+    pub unknown_thread_ids: BTreeSet<String>,
     pub message_ids: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -64,6 +88,11 @@ impl LiveDataFacts {
         self
     }
 
+    pub fn with_unknown_threads(mut self, thread_ids: impl IntoIterator<Item = String>) -> Self {
+        self.unknown_thread_ids = thread_ids.into_iter().collect();
+        self
+    }
+
     /// Add a loaded thread and the message ids it holds. A queued message counts as held.
     pub fn with_thread_messages(
         mut self,
@@ -77,7 +106,7 @@ impl LiveDataFacts {
 }
 
 /// One save before a send command goes out. Spec 14 B167.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum SendSave {
     Thread {
         key: ThreadTextKey,
@@ -89,6 +118,33 @@ pub enum SendSave {
         target: PromotionTarget,
         message_id: String,
     },
+}
+
+impl fmt::Debug for SendSave {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Thread {
+                key,
+                message_id,
+                text,
+            } => formatter
+                .debug_struct("SendSave::Thread")
+                .field("key", key)
+                .field("message_id", message_id)
+                .field("text_len", &debug_text_len(text))
+                .finish(),
+            Self::Draft {
+                draft_id,
+                target,
+                message_id,
+            } => formatter
+                .debug_struct("SendSave::Draft")
+                .field("draft_id", draft_id)
+                .field("target", target)
+                .field("message_id", message_id)
+                .finish(),
+        }
+    }
 }
 
 /// Error from the save before a send command.
@@ -170,6 +226,7 @@ pub fn set_thread_text(state: LocalState, key: &ThreadTextKey, text: &str) -> Lo
             text: text.to_string(),
             message_id: None,
             notice_offered: false,
+            sent_this_run: false,
         });
     }
     store_entries(&mut next.thread_texts, key, entries);
@@ -206,6 +263,15 @@ pub fn dismiss_send_copy(state: LocalState, key: &ThreadTextKey, message_id: &st
 pub fn delete_thread_texts(state: LocalState, key: &ThreadTextKey) -> LocalState {
     let mut next = state;
     remove_key(&mut next.thread_texts, key);
+    next
+}
+
+/// Delete the saved drafts and thread texts of one environment. Spec 14 B118 and B161.
+pub fn delete_environment_saved_data(state: LocalState, environment_id: &str) -> LocalState {
+    let mut next = state;
+    next.drafts
+        .retain(|_draft_id, draft| draft.environment_id != environment_id);
+    next.thread_texts.environments.remove(environment_id);
     next
 }
 
@@ -248,8 +314,11 @@ pub fn fail_send(
 /// The message map has one entry for each loaded thread.
 /// A queued message of a run counts in that thread set.
 /// A copy waits while its thread is not deleted and its messages are not loaded.
+/// An unknown thread from the server restores its draft or copy under B168.
 /// A deleted thread drops its saved texts.
 /// The rule changes only records of the environment in the facts.
+/// The rule touches only copies and drafts loaded from disk at the start of the app.
+/// The runtime marks keep sends of this run unchanged.
 /// A copy offered in a notice gets `notice_offered` true and no second offer in this run.
 /// The caller reads each result once, in order.
 pub fn resolve_saved_text_on_start(
@@ -271,7 +340,7 @@ pub fn resolve_saved_text_on_start(
 fn restore_promoting_drafts(drafts: &mut BTreeMap<String, Draft>, facts: &LiveDataFacts) {
     let mut remove_ids = Vec::new();
     for (draft_id, draft) in drafts.iter_mut() {
-        if draft.environment_id != facts.environment_id {
+        if draft.environment_id != facts.environment_id || draft.promotion_started_this_run {
             continue;
         }
         let Some(thread_id) = draft
@@ -285,7 +354,7 @@ fn restore_promoting_drafts(drafts: &mut BTreeMap<String, Draft>, facts: &LiveDa
             || facts.deleted_thread_ids.contains(&thread_id)
         {
             remove_ids.push(draft_id.clone());
-        } else {
+        } else if facts.unknown_thread_ids.contains(&thread_id) {
             draft.promotion_target = None;
             draft.first_message_id = None;
             if !draft.should_keep() {
@@ -304,16 +373,21 @@ fn resolve_thread(
     facts: &LiveDataFacts,
     effects: &mut Vec<SavedTextEffect>,
 ) {
-    if facts.deleted_thread_ids.contains(&key.thread_id) {
-        remove_key(texts, key);
-        return;
-    }
+    let deleted = facts.deleted_thread_ids.contains(&key.thread_id);
     let original = entries_for(texts, key);
     let loaded = facts.message_ids.get(&key.thread_id);
-    let mut has_unsent = original.iter().any(|entry| entry.message_id.is_none());
+    let unknown = facts.unknown_thread_ids.contains(&key.thread_id);
+    let mut has_unsent = !deleted && original.iter().any(|entry| entry.message_id.is_none());
     let mut rebuilt = Vec::with_capacity(original.len());
     for entry in original {
-        if let Some(entry) = resolve_copy(entry, key, loaded, has_unsent, effects) {
+        if entry.sent_this_run {
+            rebuilt.push(entry);
+            continue;
+        }
+        if deleted {
+            continue;
+        }
+        if let Some(entry) = resolve_copy(entry, key, loaded, unknown, has_unsent, effects) {
             has_unsent = has_unsent || entry.message_id.is_none();
             rebuilt.push(entry);
         }
@@ -325,6 +399,7 @@ fn resolve_copy(
     entry: ThreadTextEntry,
     key: &ThreadTextKey,
     loaded: Option<&BTreeSet<String>>,
+    thread_unknown: bool,
     has_unsent: bool,
     effects: &mut Vec<SavedTextEffect>,
 ) -> Option<ThreadTextEntry> {
@@ -332,15 +407,18 @@ fn resolve_copy(
         text,
         message_id,
         notice_offered,
+        ..
     } = entry;
     let Some(message_id) = message_id else {
         return Some(unsent_entry(text));
     };
-    let Some(loaded_ids) = loaded else {
-        return Some(copy_entry(text, message_id, notice_offered));
-    };
-    if loaded_ids.contains(&message_id) {
-        return None;
+    if !thread_unknown {
+        let Some(loaded_ids) = loaded else {
+            return Some(copy_entry(text, message_id, notice_offered));
+        };
+        if loaded_ids.contains(&message_id) {
+            return None;
+        }
     }
     if notice_offered {
         return Some(copy_entry(text, message_id, true));
@@ -377,6 +455,7 @@ fn copy_entry(text: String, message_id: String, notice_offered: bool) -> ThreadT
         text,
         message_id: Some(message_id),
         notice_offered,
+        sent_this_run: false,
     }
 }
 
@@ -385,6 +464,7 @@ fn unsent_entry(text: String) -> ThreadTextEntry {
         text,
         message_id: None,
         notice_offered: false,
+        sent_this_run: false,
     }
 }
 
@@ -429,12 +509,14 @@ fn upsert_send_copy(entries: &mut Vec<ThreadTextEntry>, message_id: &str, text: 
     if let Some(entry) = existing.and_then(|index| entries.get_mut(index)) {
         entry.text = text.to_string();
         entry.notice_offered = false;
+        entry.sent_this_run = true;
         return;
     }
     entries.push(ThreadTextEntry {
         text: text.to_string(),
         message_id: Some(message_id.to_string()),
         notice_offered: false,
+        sent_this_run: true,
     });
 }
 

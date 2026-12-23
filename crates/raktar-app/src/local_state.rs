@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +69,10 @@ pub struct Draft {
     pub promotion_target: Option<PromotionTarget>,
     #[serde(default)]
     pub first_message_id: Option<String>,
+    /// Runtime marker for a promoting draft from a send in this app run.
+    /// It counts in a comparison and is not in the file.
+    #[serde(skip)]
+    pub promotion_started_this_run: bool,
 }
 
 impl Draft {
@@ -103,14 +108,35 @@ impl ThreadTextKey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadTextEntry {
     pub text: String,
     #[serde(default)]
     pub message_id: Option<String>,
-    /// Runtime marker for a copy offered in a notice in this app run. It is not saved.
+    /// Runtime marker for a copy offered in a notice in this app run.
+    /// It counts in a comparison and is not in the file.
     #[serde(skip)]
     pub notice_offered: bool,
+    /// Runtime marker for a copy saved by a send in this app run.
+    /// It counts in a comparison and is not in the file.
+    #[serde(skip)]
+    pub sent_this_run: bool,
+}
+
+impl fmt::Debug for ThreadTextEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ThreadTextEntry")
+            .field("text_len", &debug_text_len(&self.text))
+            .field("message_id", &self.message_id)
+            .field("notice_offered", &self.notice_offered)
+            .field("sent_this_run", &self.sent_this_run)
+            .finish()
+    }
+}
+
+pub(crate) fn debug_text_len(text: &str) -> usize {
+    text.chars().count()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -180,6 +206,7 @@ pub fn link_draft_for_send(
     update_draft(state, draft_id, |draft| {
         draft.promotion_target = Some(target);
         draft.first_message_id = Some(message_id.to_string());
+        draft.promotion_started_this_run = true;
     })
 }
 
@@ -191,6 +218,7 @@ pub fn revert_draft_promotion(state: LocalState, draft_id: &str) -> LocalState {
     update_draft(state, draft_id, |draft| {
         draft.promotion_target = None;
         draft.first_message_id = None;
+        draft.promotion_started_this_run = false;
     })
 }
 

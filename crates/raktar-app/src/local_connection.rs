@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use raktar_client::{ConnectionState, ConnectionUpdate, FailureReason};
 
-use crate::local_state::{Draft, SavedThreadTexts};
+use crate::local_state::Draft;
 use crate::supervision::{RefusalKind, StartupFailureKind, SupervisionEffect};
 
 /// Note shown for a local connection environment mismatch. Spec 14 B162.
@@ -27,13 +27,12 @@ impl StartupNotice {
     }
 }
 
-/// Cached views, query data, drafts and saved texts that belong to one environment identity.
+/// Cached views, query data and drafts that belong to one environment identity.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct IdentityCache {
     pub cached_views: BTreeMap<String, String>,
     pub query_data: BTreeMap<String, String>,
     pub drafts: BTreeMap<String, Draft>,
-    pub thread_texts: SavedThreadTexts,
 }
 
 /// State that the GPUI view shows for the local connection.

@@ -113,6 +113,10 @@ fn saved_copy(state: LocalState, key: &ThreadTextKey, message_id: &str, text: &s
     next
 }
 
+fn loaded_copy(state: LocalState, message_id: &str, text: &str) -> LocalState {
+    loaded_copy(state, message_id, text)
+}
+
 #[test]
 fn b166_a53_saved_unsent_text_stays_per_thread_and_returns_after_reopen() {
     let state = set_thread_text(LocalState::default(), &key(THREAD_ID), FIRST_TEXT);
@@ -171,7 +175,7 @@ fn b167_order_reply_arrives_before_or_after_app_end_keeps_one_text() {
     let (reloaded_typed, effects) = resolve_saved_text_on_start(typed.clone(), &loaded);
     assert_unsent(&reloaded_typed, THREAD_ID, Some(FIRST_TEXT));
     assert!(effects.is_empty());
-    let sent = saved_copy(typed, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
+    let sent = loaded_copy(typed, MESSAGE_1, FIRST_TEXT);
     let accepted = accept_send_copy(sent.clone(), &key(THREAD_ID), MESSAGE_1);
     assert_no_entries(&accepted, THREAD_ID);
     let held = facts_live(
@@ -191,7 +195,7 @@ fn b167_order_reply_arrives_before_or_after_app_end_keeps_one_text() {
 #[test]
 fn b167_order_send_fails_with_empty_composer_before_or_after_app_end() {
     let typed = set_thread_text(LocalState::default(), &key(THREAD_ID), FIRST_TEXT);
-    let sent = saved_copy(typed, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
+    let sent = loaded_copy(typed, MESSAGE_1, FIRST_TEXT);
     let loaded = loaded_thread();
     let (after_fail, effect) = fail_send(sent.clone(), &key(THREAD_ID), MESSAGE_1);
     assert_unsent(&after_fail, THREAD_ID, Some(FIRST_TEXT));
@@ -209,7 +213,7 @@ fn b167_order_send_fails_with_empty_composer_before_or_after_app_end() {
 #[test]
 fn b167_o5_order_send_fails_with_filled_composer_keeps_both_texts_once() {
     let typed = set_thread_text(LocalState::default(), &key(THREAD_ID), FIRST_TEXT);
-    let sent = saved_copy(typed, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
+    let sent = loaded_copy(typed, MESSAGE_1, FIRST_TEXT);
     let filled = set_thread_text(sent.clone(), &key(THREAD_ID), SECOND_TEXT);
     let (after_fail, effect) = fail_send(filled.clone(), &key(THREAD_ID), MESSAGE_1);
     assert_eq!(
@@ -230,12 +234,7 @@ fn b167_o5_order_send_fails_with_filled_composer_keeps_both_texts_once() {
 
 #[test]
 fn b167_order_person_closes_notice_removes_the_copy_and_keeps_composer_text() {
-    let state = saved_copy(
-        LocalState::default(),
-        &key(THREAD_ID),
-        MESSAGE_1,
-        FIRST_TEXT,
-    );
+    let state = loaded_copy(LocalState::default(), MESSAGE_1, FIRST_TEXT);
     let state = set_thread_text(state, &key(THREAD_ID), SECOND_TEXT);
     let closed = dismiss_send_copy(state, &key(THREAD_ID), MESSAGE_1);
     assert_unsent(&closed, THREAD_ID, Some(SECOND_TEXT));
@@ -247,12 +246,7 @@ fn b167_order_person_closes_notice_removes_the_copy_and_keeps_composer_text() {
 
 #[test]
 fn b167_order_person_deletes_thread_removes_waiting_copy_and_notice() {
-    let state = saved_copy(
-        LocalState::default(),
-        &key(THREAD_ID),
-        MESSAGE_1,
-        FIRST_TEXT,
-    );
+    let state = loaded_copy(LocalState::default(), MESSAGE_1, FIRST_TEXT);
     let state = set_thread_text(state, &key(THREAD_ID), SECOND_TEXT);
     let deleted = delete_thread_texts(state, &key(THREAD_ID));
     let (restarted, effects) = resolve_saved_text_on_start(deleted, &loaded_thread());
@@ -262,13 +256,8 @@ fn b167_order_person_deletes_thread_removes_waiting_copy_and_notice() {
 
 #[test]
 fn b167_b168_waiting_copies_keep_order_after_restart() {
-    let state = saved_copy(
-        LocalState::default(),
-        &key(THREAD_ID),
-        MESSAGE_1,
-        FIRST_TEXT,
-    );
-    let state = saved_copy(state, &key(THREAD_ID), MESSAGE_2, SECOND_TEXT);
+    let state = loaded_copy(LocalState::default(), MESSAGE_1, FIRST_TEXT);
+    let state = loaded_copy(state, MESSAGE_2, SECOND_TEXT);
     let (restarted, effects) = resolve_saved_text_on_start(state, &loaded_thread());
     assert_unsent(&restarted, THREAD_ID, Some(FIRST_TEXT));
     assert_copy(&restarted, THREAD_ID, MESSAGE_1, None);
@@ -284,12 +273,7 @@ fn b167_b168_waiting_copies_keep_order_after_restart() {
 
 #[test]
 fn b168_a54_clear_after_recovery_keeps_composer_empty_after_next_restart() {
-    let sent = saved_copy(
-        LocalState::default(),
-        &key(THREAD_ID),
-        MESSAGE_1,
-        FIRST_TEXT,
-    );
+    let sent = loaded_copy(LocalState::default(), MESSAGE_1, FIRST_TEXT);
     let (recovered, _) = resolve_saved_text_on_start(sent, &loaded_thread());
     let cleared = clear_thread_text(recovered, &key(THREAD_ID));
     let (restarted, effects) = resolve_saved_text_on_start(cleared, &loaded_thread());
@@ -300,12 +284,7 @@ fn b168_a54_clear_after_recovery_keeps_composer_empty_after_next_restart() {
 
 #[test]
 fn b168_o1_o3_a_copy_waits_until_its_thread_messages_are_loaded() {
-    let sent = saved_copy(
-        LocalState::default(),
-        &key(THREAD_ID),
-        MESSAGE_1,
-        FIRST_TEXT,
-    );
+    let sent = loaded_copy(LocalState::default(), MESSAGE_1, FIRST_TEXT);
     let absent = facts_live(ENVIRONMENT_ID, &[], &[], &[]);
     let (waited, effects) = resolve_saved_text_on_start(sent.clone(), &absent);
     assert_eq!(waited, sent);
@@ -334,7 +313,7 @@ fn b168_o1_o3_a_copy_waits_until_its_thread_messages_are_loaded() {
 fn b168_o2_live_data_changes_only_its_environment() {
     let other_key = ThreadTextKey::new(OTHER_ENVIRONMENT_ID, THREAD_ID);
     let mut state = LocalState::default();
-    state = saved_copy(state, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
+    state = loaded_copy(state, MESSAGE_1, FIRST_TEXT);
     state = set_thread_text(state, &key(THREAD_ID), SECOND_TEXT);
     state = saved_copy(state, &other_key, MESSAGE_2, FIRST_TEXT);
     state = set_thread_text(state, &other_key, SECOND_TEXT);
@@ -356,12 +335,7 @@ fn b168_o2_live_data_changes_only_its_environment() {
 
 #[test]
 fn b168_o6_deleted_thread_drops_its_texts_without_effect() {
-    let state = saved_copy(
-        LocalState::default(),
-        &key(THREAD_ID),
-        MESSAGE_1,
-        FIRST_TEXT,
-    );
+    let state = loaded_copy(LocalState::default(), MESSAGE_1, FIRST_TEXT);
     let state = set_thread_text(state, &key(THREAD_ID), SECOND_TEXT);
     let state = set_thread_text(state, &key(OTHER_THREAD_ID), SECOND_TEXT);
     let deleted = facts_live(ENVIRONMENT_ID, &[], &[THREAD_ID], &[(THREAD_ID, &[])]);
@@ -373,12 +347,7 @@ fn b168_o6_deleted_thread_drops_its_texts_without_effect() {
 
 #[test]
 fn b168_a_copy_gets_one_notice_offer_in_one_run() {
-    let state = saved_copy(
-        LocalState::default(),
-        &key(THREAD_ID),
-        MESSAGE_1,
-        FIRST_TEXT,
-    );
+    let state = loaded_copy(LocalState::default(), MESSAGE_1, FIRST_TEXT);
     let state = set_thread_text(state, &key(THREAD_ID), SECOND_TEXT);
     let loaded = loaded_thread();
     let (first, effects) = resolve_saved_text_on_start(state, &loaded);
@@ -448,12 +417,7 @@ fn b168_f1_promoting_draft_waits_while_catalog_does_not_show_the_thread() {
 
 #[test]
 fn b168_f1_a_copy_in_an_unknown_thread_goes_back_to_b168() {
-    let sent = saved_copy(
-        LocalState::default(),
-        &key(THREAD_ID),
-        MESSAGE_1,
-        FIRST_TEXT,
-    );
+    let sent = loaded_copy(LocalState::default(), MESSAGE_1, FIRST_TEXT);
     let unknown = facts_live(ENVIRONMENT_ID, &[], &[], &[]).with_unknown_threads(set(&[THREAD_ID]));
     let (restored, effects) = resolve_saved_text_on_start(sent.clone(), &unknown);
     assert_unsent(&restored, THREAD_ID, Some(FIRST_TEXT));
@@ -501,12 +465,7 @@ fn b168_p1_sends_of_this_run_stay_unchanged_while_the_rule_runs() {
 
 #[test]
 fn f2_debug_of_text_records_shows_length_and_hides_text() {
-    let state = saved_copy(
-        LocalState::default(),
-        &key(THREAD_ID),
-        MESSAGE_1,
-        FIRST_TEXT,
-    );
+    let state = loaded_copy(LocalState::default(), MESSAGE_1, FIRST_TEXT);
     let entry = state
         .thread_texts
         .entries(&key(THREAD_ID))

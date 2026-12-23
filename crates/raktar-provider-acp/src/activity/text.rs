@@ -26,24 +26,8 @@ impl ActivityMapper {
         source: TextSource,
         chunk: &ContentChunk,
     ) -> Vec<ActivityItemChange> {
-        let text = match source {
-            TextSource::AgentMessage => {
-                let rendered = render_content_block(&chunk.content);
-                let cut = cut_utf16(&rendered, MAX_MESSAGE_CHUNK_CODE_UNITS);
-                if cut.is_empty() {
-                    return Vec::new();
-                }
-                cut.to_owned()
-            }
-            TextSource::Reasoning | TextSource::UserMessage => {
-                let Some(text) = text_content(&chunk.content) else {
-                    return Vec::new();
-                };
-                if source == TextSource::Reasoning && text.is_empty() {
-                    return Vec::new();
-                }
-                text.to_owned()
-            }
+        let Some(text) = chunk_text(source, chunk) else {
+            return Vec::new();
         };
         let mut out = self.close_other_texts(source);
         let message_id = chunk.message_id.as_ref().map(|id| id.to_string());
@@ -93,6 +77,26 @@ impl ActivityMapper {
             .iter()
             .map(|open| text_end_change(open, status))
             .collect()
+    }
+}
+
+fn chunk_text(source: TextSource, chunk: &ContentChunk) -> Option<String> {
+    match source {
+        TextSource::AgentMessage => {
+            let rendered = render_content_block(&chunk.content);
+            let cut = cut_utf16(&rendered, MAX_MESSAGE_CHUNK_CODE_UNITS);
+            if cut.is_empty() {
+                return None;
+            }
+            Some(cut.to_owned())
+        }
+        TextSource::Reasoning | TextSource::UserMessage => {
+            let text = text_content(&chunk.content)?;
+            if source == TextSource::Reasoning && text.is_empty() {
+                return None;
+            }
+            Some(text.to_owned())
+        }
     }
 }
 

@@ -294,19 +294,30 @@ fn parse_diff(call: &mut ToolCallData, object: &serde_json::Map<String, Value>) 
     {
         damaged = true;
     }
+    let changes_list = parse_diff_changes(call, object);
     match object.get("path") {
         Some(Value::String(path)) => call.record_changed_path(path),
-        _ => damaged = true,
+        _ if !changes_list => damaged = true,
+        _ => {}
     }
-    if !object.get("newText").is_some_and(Value::is_string) {
+    if !changes_list && !object.get("newText").is_some_and(Value::is_string) {
         damaged = true;
     }
-    if let Some(changes) = object.get("changes")
-        && !changes.is_null()
-    {
-        call.mark_unreadable();
-    }
     damaged
+}
+
+fn parse_diff_changes(call: &mut ToolCallData, object: &serde_json::Map<String, Value>) -> bool {
+    match object.get("changes") {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(_)) => {
+            call.mark_unreadable();
+            true
+        }
+        Some(_) => {
+            call.mark_unreadable();
+            false
+        }
+    }
 }
 
 fn content_entry_damaged(object: &serde_json::Map<String, Value>) -> bool {

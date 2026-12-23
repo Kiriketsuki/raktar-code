@@ -687,11 +687,8 @@ async fn b26_b127_close_during_a_slow_agent_start_ends_the_start_with_no_prompt(
     .await;
     let handle = rig.workers.clone();
     let worker = worker_id.clone();
-    let first_start = tokio::spawn(async move {
-        handle
-            .start_turn_on_worker_for_test(&worker, request)
-            .await
-    });
+    let first_start =
+        tokio::spawn(async move { handle.start_turn_on_worker_for_test(&worker, request).await });
     wait_log_line(&request_log, "initialize").await;
     let started = Instant::now();
     assert!(rig.workers.close_worker(&worker_id).await);

@@ -7,18 +7,16 @@ use raktar_client::{
     CatalogAction, CatalogEvent, CatalogStreamEvent, CatalogView, ClientError, ClientErrorKind,
     ThreadAction, ThreadEvent, ThreadPhase, ThreadStreamEvent, ThreadView,
 };
-use raktar_wire::{CATALOG_ROW_ID_FIELD, ErrorPayload, ErrorTag};
+use raktar_wire::{ErrorPayload, ErrorTag};
 use serde_json::Value;
 
-use crate::route_view::{CatalogData, ProjectRow, ThreadData, ThreadFailure, ThreadRow};
+use crate::catalog_adapter::{ID_FIELD, TITLE_FIELD, project_row, thread_row};
+use crate::route_view::{CatalogData, ThreadData, ThreadFailure};
 
 // The local server binary keeps its version and migration head for one app run.
 // raktar-client does not expose the environment profile here, so one stamp is enough.
 const CATALOG_SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CATALOG_MIGRATION_HEAD: Option<i64> = None;
-const ID_FIELD: &str = CATALOG_ROW_ID_FIELD;
-const TITLE_FIELD: &str = "title";
-const PROJECT_ID_FIELD: &str = "project_id";
 const PROJECTION_THREAD_FIELD: &str = "thread";
 const DETAILS_REASON_FIELD: &str = "reason";
 const UNKNOWN_THREAD_REASON: &str = "unknown-thread";
@@ -541,35 +539,6 @@ fn failure_from_client(error: &ClientError) -> ThreadFailure {
     ThreadFailure { cause }
 }
 
-fn project_row(value: &Value) -> Option<ProjectRow> {
-    let project_id = value.get(ID_FIELD)?.as_str()?.to_string();
-    let title = value
-        .get(TITLE_FIELD)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    Some(ProjectRow { project_id, title })
-}
-
-fn thread_row(value: &Value) -> Option<ThreadRow> {
-    let thread_id = value.get(ID_FIELD)?.as_str()?.to_string();
-    let project_id = value
-        .get(PROJECT_ID_FIELD)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let title = value
-        .get(TITLE_FIELD)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    Some(ThreadRow {
-        thread_id,
-        project_id,
-        title,
-    })
-}
-
 fn thread_title(projection: Option<&Value>) -> Option<String> {
     projection
         .and_then(|value| value.get(PROJECTION_THREAD_FIELD))
@@ -729,18 +698,6 @@ mod tests {
         };
         let _ = controller.catalog_event(CatalogStreamEvent::Update(removed), now);
         assert!(controller.catalog_data().thread("t1").is_none());
-    }
-
-    #[test]
-    fn b16_catalog_rows_and_projection_title_are_plain_data() {
-        let value = json!({"id": "t9", "project_id": "p9", "title": "Nine"});
-        let row = thread_row(&value).expect("thread row");
-        assert_eq!(row.thread_id, "t9");
-        assert_eq!(row.project_id, "p9");
-        assert_eq!(row.title, "Nine");
-        assert!(thread_row(&json!({"title": "No id"})).is_none());
-        let title = thread_title(Some(&json!({"thread": {"title": "Renamed"}})));
-        assert_eq!(title.as_deref(), Some("Renamed"));
     }
 
     #[test]

@@ -264,7 +264,7 @@ fn last_block_end(full_text: &str) -> Option<usize> {
 }
 
 fn fence_open(line: &str) -> Option<Fence> {
-    let trimmed = line.trim_start_matches(|character| character == ' ' || character == '\t');
+    let trimmed = line.trim_start_matches([' ', '\t']);
     let marker = trimmed.chars().next()?;
     if marker != '`' && marker != '~' {
         return None;
@@ -280,7 +280,7 @@ fn fence_open(line: &str) -> Option<Fence> {
 }
 
 fn fence_closes(line: &str, open_fence: Fence) -> bool {
-    let trimmed = line.trim_start_matches(|character| character == ' ' || character == '\t');
+    let trimmed = line.trim_start_matches([' ', '\t']);
     let length = trimmed
         .chars()
         .take_while(|character| *character == open_fence.marker)
@@ -309,9 +309,9 @@ fn is_heading_first_column(line: &str) -> bool {
 }
 
 fn is_bold_only(line: &str) -> bool {
-    let trimmed = line.trim_matches(|character| character == ' ' || character == '\t');
+    let trimmed = line.trim_matches([' ', '\t']);
     let body = match trimmed.strip_suffix(':') {
-        Some(rest) => rest.trim_end_matches(|character| character == ' ' || character == '\t'),
+        Some(rest) => rest.trim_end_matches([' ', '\t']),
         None => trimmed,
     };
     is_bold_span(body, BOLD_MARKER) || is_bold_span(body, BOLD_ALTERNATE_MARKER)
@@ -328,7 +328,7 @@ fn is_bold_span(text: &str, marker: &str) -> bool {
 }
 
 fn is_list_item(line: &str) -> bool {
-    let trimmed = line.trim_start_matches(|character| character == ' ' || character == '\t');
+    let trimmed = line.trim_start_matches([' ', '\t']);
     let mut characters = trimmed.chars().peekable();
     match characters.next() {
         Some('-' | '*' | '+') => matches!(characters.next(), None | Some(' ' | '\t')),

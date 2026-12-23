@@ -13,6 +13,12 @@ pub(super) struct StreamingText {
     active: Option<ActiveText>,
 }
 
+struct ActiveText {
+    item_id: String,
+    kind: ActivityKind,
+    stream: TextStream,
+}
+
 impl StreamingText {
     pub(super) fn on_change(
         &mut self,

@@ -26,7 +26,7 @@ impl Render for Harness {
 }
 type Fixture = (Entity<DialogView>, FocusHandle, Rc<Cell<usize>>);
 fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
-    let dialog = cx.update(|cx| cx.new(|cx| DialogView::new(cx)));
+    let dialog = cx.update(|cx| cx.new(DialogView::new));
     let background = cx.update(|cx| cx.focus_handle());
     let escapes = Rc::new(Cell::new(0));
     let (_, window) = cx.add_window_view(|_window, _cx| Harness {

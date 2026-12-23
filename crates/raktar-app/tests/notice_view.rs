@@ -16,7 +16,7 @@ fn advance(cx: &mut VisualTestContext, seconds: u64) {
 }
 #[gpui::test]
 fn b49_notice_view_places_three_newest_and_close_control_closes(cx: &mut TestAppContext) {
-    let (host, cx) = cx.add_window_view(|window, cx| NoticeHost::new(window, cx));
+    let (host, cx) = cx.add_window_view(NoticeHost::new);
     support::activate(cx);
     for (id, text) in [
         ("n1", "one"),
@@ -43,7 +43,7 @@ fn b49_notice_view_places_three_newest_and_close_control_closes(cx: &mut TestApp
 }
 #[gpui::test]
 fn b50_notice_view_pauses_under_pointer_focus_and_inactive_window(cx: &mut TestAppContext) {
-    let (host, cx) = cx.add_window_view(|window, cx| NoticeHost::new(window, cx));
+    let (host, cx) = cx.add_window_view(NoticeHost::new);
     support::activate(cx);
     push(&host, cx, Notice::timed("n1", NoticeKind::Info, "first"));
     support::draw(cx);

@@ -18,6 +18,7 @@ env:
   LLVM_WINDOWS_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
   LLVM_WINDOWS_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
 
+# The jobs stage the compiler bootstrap closure from tools/bootstrap-members.txt, not the full checkout, to stay under the seed package limit.
 jobs:
   ir:
     name: Write the Windows IR

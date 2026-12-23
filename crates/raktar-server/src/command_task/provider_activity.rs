@@ -1,6 +1,6 @@
 use raktar_core::{
     ACTIVITY_ITEM_TYPE_ERROR, ACTIVITY_ITEM_TYPE_MESSAGE, ACTIVITY_ITEM_TYPE_REASONING,
-    ActivityItemUpdate, MESSAGE_MAKER_AGENT, MESSAGE_ROLE_ASSISTANT,
+    ActivityItemUpdate, MESSAGE_MAKER_AGENT, MESSAGE_ROLE_ASSISTANT, stored_activity_item_id,
 };
 use raktar_messages::{ActivityItemRecord, Value, record_field};
 
@@ -70,7 +70,7 @@ pub(super) fn activity_update(request: &ActivityRequest<'_>) -> ActivityItemUpda
 }
 
 pub(super) fn namespaced_item_id(turn_id: &str, item_id: &str) -> String {
-    format!("{turn_id}:{item_id}")
+    stored_activity_item_id(&format!("{turn_id}:{item_id}"))
 }
 
 fn kind_type(kind: ActivityKind) -> &'static str {
@@ -231,5 +231,22 @@ fn previous_field(previous: Option<&ActivityItemRecord>, name: &str) -> Option<S
     match previous.map(|item| record_field(&item.body, name)) {
         Some(Ok(Value::Text(text))) => Some(text.clone()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use raktar_core::{ID_MAX_LENGTH, utf16_length};
+
+    #[test]
+    fn b152_long_agent_item_id_gets_a_stable_short_namespaced_id() {
+        let agent_id = "d".repeat(2_000);
+        let first = namespaced_item_id("turn-1", &agent_id);
+        assert!(utf16_length(&first) <= ID_MAX_LENGTH);
+        assert_eq!(namespaced_item_id("turn-1", &agent_id), first);
+        let other = namespaced_item_id("turn-1", &format!("{agent_id}e"));
+        assert_ne!(other, first);
+        assert!(utf16_length(&other) <= ID_MAX_LENGTH);
     }
 }

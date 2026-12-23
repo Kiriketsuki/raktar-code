@@ -1,11 +1,16 @@
 use crate::run_state::{RunBuilder, require_ids};
 use crate::run_types::*;
-use crate::text::{trim_white_space, utf16_length};
+use crate::text::{ID_MAX_LENGTH, cut_utf16, trim_white_space, utf16_length};
 use crate::thread::ACTIVITY_ITEM_CHANGED_EVENT;
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
     ActivityItemChanged, ActivityItemRecord, FailureItem, ToValue, Value, record_field,
 };
+
+const STORED_ITEM_ID_PREFIX_LENGTH: usize = 160;
+const STORED_ITEM_ID_HASH_LENGTH: usize = 32;
+const FNV_OFFSET_BASIS_128: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+const FNV_PRIME_128: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
 
 /// One provider activity item change that the server sends to the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,11 +36,12 @@ pub fn decide_activity_item_changed(
     let thread_id = trim_white_space(&input.thread_id).to_string();
     let run_id = trim_white_space(&input.run_id).to_string();
     validate_run_thread(state, &thread_id, &run_id)?;
+    let item_id = stored_activity_item_id(&input.item_id);
     let (ordinal, record_run_id) = match &input.previous {
-        Some(previous) => previous_place(previous, &thread_id, &run_id, &input.item_id)?,
+        Some(previous) => previous_place(previous, &thread_id, &run_id, &item_id)?,
         None => (state.next_item_ordinal(&run_id)?, run_id.clone()),
     };
-    let item = build_item(input, &thread_id, ordinal, record_run_id);
+    let item = build_item(input, &item_id, &thread_id, ordinal, record_run_id);
     let continues = continues_from(input.previous.as_ref(), &item);
     let payload = ActivityItemChanged {
         item,
@@ -53,9 +59,7 @@ pub fn decide_activity_item_changed(
         Some(&run_id),
         payload.to_value(),
     )?;
-    builder.finish(RunReply::ActivityItemChanged {
-        item_id: input.item_id.clone(),
-    })
+    builder.finish(RunReply::ActivityItemChanged { item_id })
 }
 
 fn validate_run_thread(
@@ -80,12 +84,13 @@ fn validate_run_thread(
 
 fn build_item(
     input: &ActivityItemUpdate,
+    item_id: &str,
     thread_id: &str,
     ordinal: u64,
     record_run_id: String,
 ) -> ActivityItemRecord {
     ActivityItemRecord {
-        item_id: input.item_id.clone(),
+        item_id: item_id.to_string(),
         thread_id: thread_id.to_string(),
         run_id: Some(record_run_id),
         ordinal,
@@ -98,7 +103,7 @@ fn build_item(
 
 fn validate_content(input: &ActivityItemUpdate) -> Result<(), CoreError> {
     let item_id = trim_white_space(&input.item_id);
-    if !crate::text::id_within_limit(item_id) {
+    if item_id.is_empty() {
         return Err(malformed());
     }
     if trim_white_space(&input.item_type).is_empty() || trim_white_space(&input.status).is_empty() {
@@ -231,4 +236,22 @@ pub(crate) fn failed_start_item(
 
 fn malformed() -> CoreError {
     CoreError::Run(RunError::MalformedStartAction)
+}
+
+pub fn stored_activity_item_id(item_id: &str) -> String {
+    if utf16_length(item_id) <= ID_MAX_LENGTH {
+        return item_id.to_string();
+    }
+    let prefix = cut_utf16(item_id, STORED_ITEM_ID_PREFIX_LENGTH);
+    let hash = item_id_hash(item_id);
+    format!("{prefix}:{hash}")
+}
+
+fn item_id_hash(item_id: &str) -> String {
+    let mut hash = FNV_OFFSET_BASIS_128;
+    for byte in item_id.as_bytes() {
+        hash ^= u128::from(*byte);
+        hash = hash.wrapping_mul(FNV_PRIME_128);
+    }
+    format!("{hash:0width$x}", width = STORED_ITEM_ID_HASH_LENGTH)
 }

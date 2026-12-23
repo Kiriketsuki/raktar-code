@@ -1,8 +1,8 @@
 use super::*;
 use raktar_core::{
     ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED,
-    ACTIVITY_ITEM_TYPE_MESSAGE, ActivityItemUpdate, MESSAGE_MAKER_AGENT, MESSAGE_ROLE_ASSISTANT,
-    utf16_length,
+    ACTIVITY_ITEM_TYPE_MESSAGE, ActivityItemUpdate, ID_MAX_LENGTH, MESSAGE_MAKER_AGENT,
+    MESSAGE_ROLE_ASSISTANT, stored_activity_item_id, utf16_length,
 };
 use raktar_messages::{ActivityItemRecord, FromValue, Value, record_field};
 
@@ -281,4 +281,114 @@ fn b116_b140_stream_5000_parts_keeps_decision_state_small() {
     assert!(state_text.len() < initial_state_size + 32);
     assert!(!state_text.contains("aaaaaaaa"));
     assert_eq!(state.highest_item_number(RUN_ID), Some(2));
+}
+
+#[test]
+fn b152_long_provider_item_id_is_stored_and_shown() {
+    let state = running_state();
+    let long_id = format!("turn-1:{}", "a".repeat(2_000));
+    let stored = stored_activity_item_id(&long_id);
+    assert_ne!(stored, long_id);
+    assert!(utf16_length(&stored) <= ID_MAX_LENGTH);
+    let decision = decide_activity_item_changed(
+        &state,
+        &update(
+            &long_id,
+            "running",
+            message_body("Long item", TIME_2),
+            TIME_2,
+            None,
+        ),
+    )
+    .expect("long item");
+    assert_eq!(
+        decision.reply,
+        RunReply::ActivityItemChanged {
+            item_id: stored.clone()
+        }
+    );
+    let payload = item_payload(&decision);
+    assert_eq!(payload.item.item_id, stored);
+    assert_eq!(body_text(&payload.item), "Long item");
+    assert_eq!(item_row(&decision, &stored), payload.item);
+}
+
+#[test]
+fn b152_long_provider_item_ids_that_differ_at_the_end_are_separate_items() {
+    let state = running_state();
+    let prefix = "b".repeat(2_000);
+    let first_id = format!("turn-1:{prefix}a");
+    let second_id = format!("turn-1:{prefix}b");
+    assert_ne!(
+        stored_activity_item_id(&first_id),
+        stored_activity_item_id(&second_id)
+    );
+    let first = decide_activity_item_changed(
+        &state,
+        &update(
+            &first_id,
+            "running",
+            message_body("First", TIME_2),
+            TIME_2,
+            None,
+        ),
+    )
+    .expect("first long item");
+    let first_item = item_payload(&first).item;
+    let state = apply_run(state, &first);
+    let second = decide_activity_item_changed(
+        &state,
+        &update(
+            &second_id,
+            "running",
+            message_body("Second", TIME_2),
+            TIME_2,
+            None,
+        ),
+    )
+    .expect("second long item");
+    let second_item = item_payload(&second).item;
+    assert_ne!(first_item.item_id, second_item.item_id);
+    assert_ne!(first_item.ordinal, second_item.ordinal);
+    assert!(
+        first
+            .read_model_changes
+            .iter()
+            .all(|change| !matches!(change, raktar_messages::ReadModelChange::Put { key, .. } if key == &second_item.item_id))
+    );
+}
+
+#[test]
+fn b152_later_update_with_same_long_provider_item_id_reaches_same_item() {
+    let mut state = running_state();
+    let long_id = format!("turn-1:{}", "c".repeat(2_000));
+    let first = decide_activity_item_changed(
+        &state,
+        &update(
+            &long_id,
+            "running",
+            message_body("Hel", TIME_2),
+            TIME_2,
+            None,
+        ),
+    )
+    .expect("first long item");
+    let first_item = item_payload(&first).item;
+    state = apply_run(state, &first);
+    let second = decide_activity_item_changed(
+        &state,
+        &update(
+            &long_id,
+            "running",
+            message_body("Hello", TIME_2),
+            TIME_2,
+            Some(first_item.clone()),
+        ),
+    )
+    .expect("later long item update");
+    let payload = item_payload(&second);
+    assert_eq!(payload.item.item_id, first_item.item_id);
+    assert_eq!(payload.item.ordinal, first_item.ordinal);
+    assert_eq!(payload.continues_from, Some(3));
+    assert_eq!(body_text(&item_row(&second, &first_item.item_id)), "Hello");
 }

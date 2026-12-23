@@ -81,7 +81,7 @@ pub use provider::{
     check_cache_lifetime_ms, decode_stored_provider_record, record_provider_check,
 };
 pub use raktar_messages::{ProjectRecord, StartupReportRecord, ThreadRecord};
-pub use run_activity::{ActivityItemUpdate, decide_activity_item_changed};
+pub use run_activity::{ActivityItemUpdate, decide_activity_item_changed, stored_activity_item_id};
 pub use run_commands::{
     ApprovalRequestEnded, ApprovalRequestPending, SendMessage, StopThread,
     decide_approval_request_ended, decide_approval_request_pending, decide_send_message,

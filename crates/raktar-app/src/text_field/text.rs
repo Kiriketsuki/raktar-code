@@ -163,76 +163,144 @@ fn class_of(ch: char) -> u8 {
     }
 }
 
-fn class_at(text: &str, byte: usize) -> Option<u8> {
-    text.get(byte..)?.chars().next().map(class_of)
+fn grapheme_class(grapheme: &str) -> Option<u8> {
+    grapheme.chars().next().map(class_of)
 }
 
-pub(crate) fn word_left_boundary(text: &str, byte_offset: usize) -> usize {
-    if text.is_empty() {
-        return 0;
-    }
-    let mut cursor = floor_grapheme_boundary(text, byte_offset.min(text.len()));
-    if cursor == text.len() {
-        cursor = prev_grapheme_boundary(text, cursor);
-    }
-    if cursor > 0 && class_at(text, cursor) != Some(WORD_CLASS) {
-        while cursor > 0 && class_at(text, cursor) != Some(WORD_CLASS) {
-            let previous = prev_grapheme_boundary(text, cursor);
-            cursor = previous;
-        }
-    }
-    while cursor > 0 {
-        let previous = prev_grapheme_boundary(text, cursor);
-        if class_at(text, previous) == Some(WORD_CLASS) {
-            cursor = previous;
-        } else {
-            break;
-        }
-    }
-    cursor
-}
-
-pub(crate) fn word_right_boundary(text: &str, byte_offset: usize) -> usize {
-    if text.is_empty() {
-        return 0;
-    }
-    let mut cursor = floor_grapheme_boundary(text, byte_offset.min(text.len()));
-    while cursor < text.len() && class_at(text, cursor) != Some(WORD_CLASS) {
-        cursor = next_grapheme_boundary(text, cursor);
-    }
-    while cursor < text.len() && class_at(text, cursor) == Some(WORD_CLASS) {
-        cursor = next_grapheme_boundary(text, cursor);
-    }
-    cursor
-}
-
-pub(crate) fn word_bounds_at(text: &str, byte_offset: usize) -> (usize, usize) {
+fn word_left_with_steps(text: &str, byte_offset: usize) -> (usize, usize) {
     if text.is_empty() {
         return (0, 0);
     }
-    let byte = floor_grapheme_boundary(text, byte_offset.min(text.len()));
-    let probe = if byte < text.len() {
-        byte
-    } else {
-        prev_grapheme_boundary(text, byte)
-    };
-    let Some(class) = class_at(text, probe) else {
-        return (text.len(), text.len());
-    };
-    let mut start = probe;
-    while start > 0 {
-        let previous = prev_grapheme_boundary(text, start);
-        if class_at(text, previous) == Some(class) {
-            start = previous;
-        } else {
+    let limit = byte_offset.min(text.len());
+    let mut boundary = 0usize;
+    let mut steps = 0usize;
+    let mut run_start = 0usize;
+    let mut last_word = false;
+    let mut last_word_start = None;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let end = start.saturating_add(grapheme.len());
+        if end > limit {
             break;
         }
+        steps = steps.saturating_add(1);
+        let word = grapheme_class(grapheme) == Some(WORD_CLASS);
+        if word != last_word {
+            last_word = word;
+            run_start = start;
+        }
+        if word {
+            last_word_start = Some(run_start);
+        }
+        boundary = end;
     }
-    let mut end = start;
-    while end < text.len() && class_at(text, end) == Some(class) {
-        end = next_grapheme_boundary(text, end);
+    if boundary == 0 {
+        return (0, steps);
     }
-    (start, end)
+    let target = if last_word {
+        run_start
+    } else {
+        last_word_start.unwrap_or(0)
+    };
+    (target, steps)
+}
+
+pub(crate) fn word_left_boundary(text: &str, byte_offset: usize) -> usize {
+    word_left_with_steps(text, byte_offset).0
+}
+
+pub fn word_left_scan_steps(text: &str, byte_offset: usize) -> usize {
+    word_left_with_steps(text, byte_offset).1
+}
+
+fn word_right_with_steps(text: &str, byte_offset: usize) -> (usize, usize) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+    let limit = byte_offset.min(text.len());
+    let mut cursor = 0usize;
+    let mut steps = 0usize;
+    let mut found_word = false;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        steps = steps.saturating_add(1);
+        let end = start.saturating_add(grapheme.len());
+        if end <= limit {
+            cursor = end;
+            continue;
+        }
+        let word = grapheme_class(grapheme) == Some(WORD_CLASS);
+        if word {
+            found_word = true;
+            cursor = end;
+        } else if found_word {
+            break;
+        } else {
+            cursor = end;
+        }
+    }
+    (cursor, steps)
+}
+
+pub(crate) fn word_right_boundary(text: &str, byte_offset: usize) -> usize {
+    word_right_with_steps(text, byte_offset).0
+}
+
+pub fn word_right_scan_steps(text: &str, byte_offset: usize) -> usize {
+    word_right_with_steps(text, byte_offset).1
+}
+
+fn word_bounds_with_steps(text: &str, byte_offset: usize) -> ((usize, usize), usize) {
+    if text.is_empty() {
+        return ((0, 0), 0);
+    }
+    let limit = byte_offset.min(text.len());
+    let mut steps = 0usize;
+    let mut run_start = 0usize;
+    let mut run_class = None;
+    let mut probe_start = 0usize;
+    let mut probe_class = OTHER_CLASS;
+    let mut found = false;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        steps = steps.saturating_add(1);
+        let end = start.saturating_add(grapheme.len());
+        let class = grapheme_class(grapheme).unwrap_or(OTHER_CLASS);
+        if Some(class) != run_class {
+            run_class = Some(class);
+            run_start = start;
+        }
+        if limit < text.len() && start <= limit && limit < end {
+            probe_start = start;
+            probe_class = class;
+            found = true;
+            break;
+        }
+        if limit == text.len() {
+            probe_start = start;
+            probe_class = class;
+            found = true;
+        }
+    }
+    let mut end = probe_start;
+    if found {
+        for (offset, grapheme) in text[probe_start..].grapheme_indices(true) {
+            steps = steps.saturating_add(1);
+            let class = grapheme_class(grapheme).unwrap_or(OTHER_CLASS);
+            if class != probe_class {
+                break;
+            }
+            end = probe_start
+                .saturating_add(offset)
+                .saturating_add(grapheme.len());
+        }
+    }
+    ((run_start, end), steps)
+}
+
+pub(crate) fn word_bounds_at(text: &str, byte_offset: usize) -> (usize, usize) {
+    word_bounds_with_steps(text, byte_offset).0
+}
+
+pub fn word_bounds_scan_steps(text: &str, byte_offset: usize) -> usize {
+    word_bounds_with_steps(text, byte_offset).1
 }
 
 pub(crate) fn normalize_inserted(text: &str, multiline: bool) -> String {

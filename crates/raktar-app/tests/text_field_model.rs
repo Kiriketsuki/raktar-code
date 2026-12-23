@@ -1,3 +1,6 @@
+use raktar_app::text_field::text::{
+    word_bounds_scan_steps, word_left_scan_steps, word_right_scan_steps,
+};
 use raktar_app::text_field::{
     FieldMode, KeyModifiers, MoveCommand, Platform, Position, TYPING_PAUSE_MS, TextConfig,
     TextModel, UNDO_LIMIT_BYTES, UNDO_LIMIT_ENTRIES, byte_to_utf16_offset, command_for_key,
@@ -287,6 +290,105 @@ fn r1_3_vertical_move_keeps_column_over_short_line() {
     let up = down_again.move_up(false);
     assert_eq!(up.cursor(), Position::new(1, 1));
     assert_eq!(up.move_up(false).cursor(), Position::new(0, 4));
+}
+
+fn check_word_position(sample: &str, left: &[usize], right: &[usize], byte: usize) {
+    let base = || TextModel::new(TextConfig::single_line()).set_value(sample, 0);
+    let at = base()
+        .move_doc_start(false)
+        .select_to(Position::new(0, byte), false);
+    assert_eq!(
+        at.clone().move_word_left(false).cursor().byte,
+        left[byte],
+        "left {byte}"
+    );
+    assert_eq!(
+        at.clone().move_word_right(false).cursor().byte,
+        right[byte],
+        "right {byte}"
+    );
+    if byte > 0 {
+        let deleted = at.clone().delete_word_backward(1).value();
+        assert_eq!(
+            deleted,
+            format!("{}{}", &sample[..left[byte]], &sample[byte..])
+        );
+    }
+    if right[byte] > byte {
+        let deleted = at.clone().delete_word_forward(1).value();
+        assert_eq!(
+            deleted,
+            format!("{}{}", &sample[..byte], &sample[right[byte]..])
+        );
+    }
+}
+
+#[test]
+fn r1_3_word_moves_and_deletes_work_at_every_position() {
+    let sample = "foo bar-baz  qux!";
+    let left = [
+        0usize, 0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 8, 13, 13, 13, 13,
+    ];
+    let right = [
+        3usize, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 16, 16, 16, 16, 16, 17, 17,
+    ];
+    let base = || TextModel::new(TextConfig::single_line()).set_value(sample, 0);
+    for byte in 0..=sample.len() {
+        check_word_position(sample, &left, &right, byte);
+    }
+    let mut forward = base().move_doc_start(false);
+    for _ in 0..20 {
+        let next = forward.clone().move_word_right(false);
+        if next.cursor() == forward.cursor() {
+            break;
+        }
+        forward = next;
+    }
+    assert_eq!(forward.cursor().byte, sample.len());
+    let mut backward = base().move_doc_end(false);
+    for _ in 0..20 {
+        let next = backward.clone().move_word_left(false);
+        if next.cursor() == backward.cursor() {
+            break;
+        }
+        backward = next;
+    }
+    assert_eq!(backward.cursor().byte, 0);
+}
+
+#[test]
+fn r1_4_word_scans_take_linear_steps_on_long_lines() {
+    let words = "a".repeat(120_000);
+    let spaces = " ".repeat(120_000);
+    assert!(word_left_scan_steps(&words, words.len()) <= 120_002);
+    assert!(word_right_scan_steps(&words, 0) <= 120_002);
+    assert!(word_bounds_scan_steps(&words, 60_000) <= 240_004);
+    assert!(word_left_scan_steps(&spaces, spaces.len()) <= 120_002);
+    assert!(word_right_scan_steps(&spaces, 0) <= 120_002);
+    assert!(word_bounds_scan_steps(&spaces, 60_000) <= 240_004);
+    let model = TextModel::new(TextConfig::single_line()).set_value(&words, 0);
+    assert_eq!(
+        model
+            .clone()
+            .move_doc_end(false)
+            .move_word_left(false)
+            .cursor()
+            .byte,
+        0
+    );
+    assert_eq!(
+        model
+            .clone()
+            .move_doc_start(false)
+            .move_word_right(false)
+            .cursor()
+            .byte,
+        words.len()
+    );
+    assert_eq!(
+        model.select_word_at(Position::new(0, 60_000)).selection(),
+        Some((Position::new(0, 0), Position::new(0, words.len())))
+    );
 }
 
 #[test]

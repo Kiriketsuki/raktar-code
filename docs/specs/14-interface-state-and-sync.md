@@ -490,7 +490,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E8. The catalog stream ends before its marker. Rows stay and the app resubscribes. The wait starts at 250 milliseconds and caps at 30 seconds. A stream item resets it.
 - E9. A thread subscription fails. Messages stay and the failed note shows. The app retries from 250 milliseconds up to 30 seconds. An authorization failure is not retried.
 - E10. The app opens an absent thread. It marks the thread missing once the catalog is live and returns home.
-- E11. Saved local state is missing, unreadable or corrupt. The app starts from defaults with no drafts.
+- E11. Saved local state is missing, unreadable or corrupt. The app starts from defaults with no drafts. `07-projects-workspaces.md` E13 gives the rule for the local settings of the app, which are other data.
 - E12. A save write fails. The change stays in memory. The saved copy can be older next start.
 - E13. The device reports offline. The local connection does not pause in Slice 1. Offline pause waits for later.
 - E14. One route fails while another answers. The connection uses the answering route and shows no failure.

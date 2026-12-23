@@ -324,6 +324,7 @@ fn z5_opening_500_messages_batches_parse_updates(cx: &mut TestAppContext) {
         view.remeasure_log.borrow_mut().clear();
     });
     let batches_before = view.read_with(cx, |view, _| view.flush_batches);
+    let _ = cx.refresh();
     draw(cx);
     let (batches_after, last_batch, remeasured) = view.read_with(cx, |view, _| {
         (

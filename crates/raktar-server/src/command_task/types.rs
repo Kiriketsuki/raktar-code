@@ -150,6 +150,12 @@ pub struct FollowUpResult {
     pub outcome: FollowUpOutcome,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderInputReply {
+    Accepted,
+    Refused,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandError {
     Conflict,

@@ -103,6 +103,7 @@ impl TurnActionExecutor {
                     },
                 })
                 .await
+                .map(|_reply| ())
                 .map_err(|error| error.message().to_string()),
         }
     }

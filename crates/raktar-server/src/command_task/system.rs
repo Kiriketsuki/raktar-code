@@ -23,8 +23,8 @@ use super::startup_clear::clear_begun_starts;
 use super::task_loop::{rebuild_decision_state, run_command_task};
 use super::types::{
     CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, CreateThreadInput, FollowUpResult, LiveEvent, RunCommandReply,
-    SettingsSaveOutcome, ThreadCreateOutcome, ThreadCreateReply,
+    CommandTaskError, CreateThreadInput, FollowUpResult, LiveEvent, ProviderInputReply,
+    RunCommandReply, SettingsSaveOutcome, ThreadCreateOutcome, ThreadCreateReply,
 };
 use super::{COMMAND_INBOX_CAPACITY, ENVIRONMENT_TARGET_KIND, LIVE_SUBSCRIBER_CAPACITY};
 use crate::follow_up_task::{
@@ -92,7 +92,7 @@ pub(super) enum CommandMessage {
     },
     ProviderInput {
         input: ProviderInput,
-        reply: oneshot::Sender<()>,
+        reply: oneshot::Sender<ProviderInputReply>,
     },
 }
 
@@ -610,7 +610,7 @@ impl CommandHandle {
     pub(crate) async fn submit_provider_input(
         &self,
         input: ProviderInput,
-    ) -> Result<(), CommandError> {
+    ) -> Result<ProviderInputReply, CommandError> {
         let (reply, reply_rx) = oneshot::channel();
         self.inbox
             .send(CommandMessage::ProviderInput { input, reply })

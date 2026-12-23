@@ -11,7 +11,7 @@ use super::super::timestamp::ServerTime;
 use super::provider_activity::{ActivityRequest, activity_update, namespaced_item_id};
 use super::run_commands::{build_run_commit, finish_new_run_commit};
 use super::system::CommandContext;
-use super::types::CommandTaskError;
+use super::types::{CommandTaskError, ProviderInputReply};
 
 const TURN_STARTED_COMMAND_NAME: &str = "turn.started";
 const ACTIVITY_ITEM_COMMAND_NAME: &str = "activity.item.changed";
@@ -22,7 +22,7 @@ pub(super) async fn handle_provider_input(
     state: DecisionState,
     context: &CommandContext,
     input: ProviderInput,
-) -> Result<DecisionState, CommandTaskError> {
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     match input {
         ProviderInput::TurnStarted {
             thread_id,
@@ -88,17 +88,17 @@ async fn handle_turn_started(
     run_id: String,
     attempt_id: String,
     provider_conversation_id: String,
-) -> Result<DecisionState, CommandTaskError> {
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
-        return Ok(state);
+        return Ok((state, ProviderInputReply::Refused));
     };
     let Some(run_thread_id) = run_thread(&state, &run_id) else {
         log_provider_skipped(TURN_STARTED_COMMAND_NAME);
-        return Ok(state);
+        return Ok((state, ProviderInputReply::Accepted));
     };
     if run_thread_id != thread_id {
         log_provider_thread_mismatch(TURN_STARTED_COMMAND_NAME);
-        return Ok(state);
+        return Ok((state, ProviderInputReply::Refused));
     }
     let result = decide_turn_started(
         &state,
@@ -130,16 +130,16 @@ async fn handle_activity(
     run_id: String,
     turn_id: String,
     item: crate::provider_worker::ProviderActivityItem,
-) -> Result<DecisionState, CommandTaskError> {
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
-        return Ok(state);
+        return Ok((state, ProviderInputReply::Refused));
     };
     let item_id = namespaced_item_id(&turn_id, &item.item_id);
     let previous = match previous_item(context, &item_id).await {
         Ok(previous) => previous,
         Err(error) => {
             log_provider_store_error(ACTIVITY_ITEM_COMMAND_NAME, error.tag());
-            return Ok(state);
+            return Ok((state, ProviderInputReply::Refused));
         }
     };
     let update = activity_update(&ActivityRequest {
@@ -172,21 +172,21 @@ async fn handle_turn_ended(
     run_id: String,
     attempt_id: String,
     status: ProviderTurnStatus,
-) -> Result<DecisionState, CommandTaskError> {
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
-        return Ok(state);
+        return Ok((state, ProviderInputReply::Refused));
     };
     let Some(end_state) = turn_end_state(status) else {
         log_provider_skipped(TURN_ENDED_COMMAND_NAME);
-        return Ok(state);
+        return Ok((state, ProviderInputReply::Accepted));
     };
     let Some(run_thread_id) = run_thread(&state, &run_id) else {
         log_provider_skipped(TURN_ENDED_COMMAND_NAME);
-        return Ok(state);
+        return Ok((state, ProviderInputReply::Accepted));
     };
     if run_thread_id != thread_id {
         log_provider_thread_mismatch(TURN_ENDED_COMMAND_NAME);
-        return Ok(state);
+        return Ok((state, ProviderInputReply::Refused));
     }
     let result = decide_turn_ended(
         &state,
@@ -217,13 +217,13 @@ async fn handle_turn_start_failed(
     run_id: String,
     attempt_id: String,
     error: raktar_messages::FailureItem,
-) -> Result<DecisionState, CommandTaskError> {
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
-        return Ok(state);
+        return Ok((state, ProviderInputReply::Refused));
     };
     let Some(thread_id) = run_thread(&state, &run_id) else {
         log_provider_skipped(TURN_START_FAILED_COMMAND_NAME);
-        return Ok(state);
+        return Ok((state, ProviderInputReply::Accepted));
     };
     let result = decide_turn_start_failed(
         &state,
@@ -280,36 +280,36 @@ async fn commit_provider_decision(
     thread_id: &str,
     decision: Result<RunDecision, CoreError>,
     time: &ServerTime,
-) -> Result<DecisionState, CommandTaskError> {
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Ok(decision) = decision else {
         log_provider_skipped(command_name);
-        return Ok(state);
+        return Ok((state, ProviderInputReply::Refused));
     };
     let commit = match build_run_commit(command_id, command_name, thread_id, &decision, time, false)
     {
         Ok(commit) => commit,
         Err(error) => {
             log_provider_commit_error(command_name, error.tag());
-            return Ok(state);
+            return Ok((state, ProviderInputReply::Refused));
         }
     };
     let result = match context.store.commit(commit).await {
         Ok(result) => result,
         Err(error) => {
             log_provider_commit_error(command_name, error.tag());
-            return Ok(state);
+            return Ok((state, ProviderInputReply::Refused));
         }
     };
     if result.repeat {
         log_provider_skipped(command_name);
-        return Ok(state);
+        return Ok((state, ProviderInputReply::Accepted));
     }
     let (next, broadcast_error) =
         finish_new_run_commit(state, context, command_id, &decision, &result)?;
     if let Some(error) = broadcast_error {
         log_provider_commit_error(command_name, error.tag());
     }
-    Ok(next)
+    Ok((next, ProviderInputReply::Accepted))
 }
 
 fn turn_end_state(status: ProviderTurnStatus) -> Option<TurnEndState> {

@@ -23,6 +23,7 @@ use super::{
     TAG_INVALID_FOLDER, TAG_REQUEST_NOT_FOUND, TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE,
     TAG_WORKER_CLOSED, WorkerActor, WorkerCommand,
 };
+use crate::command_task::ProviderInputReply;
 use crate::host_link::{HostProcess, environment_variables};
 
 impl WorkerActor {
@@ -49,6 +50,14 @@ impl WorkerActor {
                 let _ = reply.send(TurnStartReply::Failed {
                     error: failure_item,
                 });
+                false
+            }
+            StartPrepared::Refused(boxed) => {
+                let (runtime, turn) = *boxed;
+                let _ = reply.send(TurnStartReply::Failed {
+                    error: failure(TAG_INTERRUPTED, MSG_INTERRUPTED),
+                });
+                self.cancel_refused_turn(runtime, &turn).await;
                 false
             }
             StartPrepared::Closed(close_reply) => {
@@ -143,13 +152,17 @@ impl WorkerActor {
         self.publish_conversation();
         self.publish_worker();
         self.active_turn = Some(turn.clone());
-        self.send_provider_input(ProviderInput::TurnStarted {
-            thread_id: request.thread_id.clone(),
-            run_id: request.run_id.clone(),
-            attempt_id: request.attempt_id.clone(),
-            provider_conversation_id: self.conversation_id.clone(),
-        })
-        .await;
+        let reply = self
+            .send_provider_input(ProviderInput::TurnStarted {
+                thread_id: request.thread_id.clone(),
+                run_id: request.run_id.clone(),
+                attempt_id: request.attempt_id.clone(),
+                provider_conversation_id: self.conversation_id.clone(),
+            })
+            .await;
+        if reply == ProviderInputReply::Refused {
+            return StartPrepared::Refused(Box::new((runtime, turn)));
+        }
         StartPrepared::Started(Box::new((runtime, turn)))
     }
 

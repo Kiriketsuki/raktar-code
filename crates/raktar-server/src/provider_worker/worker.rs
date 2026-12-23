@@ -19,7 +19,7 @@ use super::data::{
     ProviderEvent, ProviderInput, ProviderSnapshot, ProviderWorkerRecord, TurnContext,
     WorkerStatus,
 };
-use crate::command_task::CommandHandle;
+use crate::command_task::{CommandHandle, ProviderInputReply};
 use crate::host_link::{HostLink, HostProcess};
 
 use self::state::{
@@ -33,6 +33,7 @@ const EVENT_CLOSE_SESSION_FAILED: &str = "provider_worker_close_session_failed";
 const EVENT_CLOSE_TASK_FAILED: &str = "provider_worker_close_task_failed";
 const EVENT_CLOSE_TIMEOUT: &str = "provider_worker_close_timeout";
 const EVENT_PENDING_CANCEL_FAILED: &str = "provider_worker_pending_cancel_failed";
+const EVENT_REFUSED_CANCEL_FAILED: &str = "provider_worker_refused_cancel_failed";
 const TAG_AGENT_START_FAILED: &str = "agent-start-failed";
 const TAG_INVALID_FOLDER: &str = "invalid-folder";
 const TAG_INTERRUPTED: &str = "interrupted";
@@ -120,6 +121,7 @@ struct WorkerActor {
 
 enum StartPrepared {
     Started(Box<(AgentRuntime, TurnContext)>),
+    Refused(Box<(AgentRuntime, TurnContext)>),
     Failed(FailureItem),
     Closed(oneshot::Sender<()>),
 }
@@ -221,18 +223,22 @@ impl WorkerActor {
         }
     }
 
-    pub(super) async fn send_provider_input(&self, input: ProviderInput) {
+    pub(super) async fn send_provider_input(&self, input: ProviderInput) -> ProviderInputReply {
         let Some(commands) = &self.commands else {
-            return;
+            return ProviderInputReply::Accepted;
         };
-        if let Err(error) = commands.submit_provider_input(input).await {
-            tracing::debug!(
-                component = crate::logging::COMPONENT,
-                event = "provider_input_dropped",
-                error_tag = error.tag(),
-                worker_id = self.worker_id.as_str(),
-                message = "provider input was not accepted"
-            );
+        match commands.submit_provider_input(input).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                tracing::debug!(
+                    component = crate::logging::COMPONENT,
+                    event = "provider_input_dropped",
+                    error_tag = error.tag(),
+                    worker_id = self.worker_id.as_str(),
+                    message = "provider input was not accepted"
+                );
+                ProviderInputReply::Refused
+            }
         }
     }
 

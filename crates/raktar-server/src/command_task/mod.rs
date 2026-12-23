@@ -19,9 +19,9 @@ mod value_lifecycle;
 pub use system::{CommandHandle, CommandSystem};
 pub use types::{
     CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, CreateThreadInput, FollowUpOutcome, FollowUpResult, LiveEvent, Rejection,
-    RunCommandOutcome, RunCommandReply, SettingsSaveOutcome, ThreadCreateOutcome,
-    ThreadCreateReply,
+    CommandTaskError, CreateThreadInput, FollowUpOutcome, FollowUpResult, LiveEvent,
+    ProviderInputReply, Rejection, RunCommandOutcome, RunCommandReply, SettingsSaveOutcome,
+    ThreadCreateOutcome, ThreadCreateReply,
 };
 
 pub const COMMAND_INBOX_CAPACITY: usize = 64;

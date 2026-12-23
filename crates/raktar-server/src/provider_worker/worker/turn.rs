@@ -14,10 +14,11 @@ use super::super::policy;
 use super::start::acp_failure;
 use super::state::{failure, lock_state, timestamp, update_approval_status, upsert_turn};
 use super::{
-    AgentRuntime, EVENT_AUTO_APPROVAL_FAILED, EVENT_PENDING_CANCEL_FAILED, FinishedTurn,
-    MSG_NO_ACTIVE_TURN, MSG_REQUEST_NOT_FOUND, MSG_TURN_ALREADY_ACTIVE, PendingEntry,
-    TAG_NO_ACTIVE_TURN, TAG_PROMPT_ERROR, TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT,
-    TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE, TurnExit, TurnStep, WorkerActor, WorkerCommand,
+    AgentRuntime, EVENT_AUTO_APPROVAL_FAILED, EVENT_PENDING_CANCEL_FAILED,
+    EVENT_REFUSED_CANCEL_FAILED, FinishedTurn, MSG_NO_ACTIVE_TURN, MSG_REQUEST_NOT_FOUND,
+    MSG_TURN_ALREADY_ACTIVE, PendingEntry, TAG_NO_ACTIVE_TURN, TAG_PROMPT_ERROR,
+    TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT, TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE,
+    TurnExit, TurnStep, WorkerActor, WorkerCommand,
 };
 
 impl WorkerActor {
@@ -373,6 +374,30 @@ impl WorkerActor {
             .await;
     }
 
+    pub(super) async fn cancel_refused_turn(
+        &mut self,
+        mut runtime: AgentRuntime,
+        turn: &TurnContext,
+    ) {
+        self.cancel_pending(ApprovalStatus::Cancelled);
+        match runtime.connection.stop_turn().await {
+            Ok(()) => {
+                let status = match discard_until_end(&mut runtime).await {
+                    Some(end) => map_turn_status(end.status),
+                    None => ProviderTurnStatus::Interrupted,
+                };
+                self.complete_turn(turn, status, None).await;
+                self.agent = Some(runtime);
+            }
+            Err(error) => {
+                self.log_warning(EVENT_REFUSED_CANCEL_FAILED, error.tag());
+                self.close_runtime(runtime).await;
+                self.complete_turn(turn, ProviderTurnStatus::Interrupted, None)
+                    .await;
+            }
+        }
+    }
+
     async fn complete_turn(
         &mut self,
         turn: &TurnContext,
@@ -433,6 +458,16 @@ fn map_turn_status(status: TurnStatus) -> ProviderTurnStatus {
         TurnStatus::Failed => ProviderTurnStatus::Failed,
         TurnStatus::Interrupted => ProviderTurnStatus::Interrupted,
         TurnStatus::Cancelled => ProviderTurnStatus::Cancelled,
+    }
+}
+
+async fn discard_until_end(runtime: &mut AgentRuntime) -> Option<TurnEnd> {
+    loop {
+        match runtime.connection.next_turn_event().await {
+            Ok(TurnEvent::End(end)) => return Some(end),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
     }
 }
 

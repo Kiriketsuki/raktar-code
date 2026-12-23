@@ -170,6 +170,8 @@ async fn handle_control_message(
                 cancel_queued_action(queue, &action_id, &reason, now_ms, store, command).await?;
             if cancelled && let Some(entry) = inflight.remove(&action_id) {
                 entry.handle.abort();
+                // An aborted task gives a join error. That is the expected value here.
+                let _ = entry.handle.await;
                 config.executor.cancel(&entry.action).await;
             }
             Ok(next)

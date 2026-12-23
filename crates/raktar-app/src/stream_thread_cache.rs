@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::route_view::{ItemOverride, ThreadData};
+use crate::route_view::{ItemOverride, ItemOverrides, ThreadData};
 
 const ITEMS_FIELD: &str = "items";
 const ITEM_ID_FIELD: &str = "item_id";
@@ -19,8 +19,8 @@ pub(crate) fn item_from_projection(projection: Option<&Value>, target_id: &str) 
 }
 
 pub(crate) fn same_override(
-    left: Option<&Arc<ItemOverride>>,
-    right: Option<&Arc<ItemOverride>>,
+    left: Option<&Arc<ItemOverrides>>,
+    right: Option<&Arc<ItemOverrides>>,
 ) -> bool {
     match (left, right) {
         (None, None) => true,
@@ -29,17 +29,24 @@ pub(crate) fn same_override(
     }
 }
 
-pub(crate) fn next_item_override(
+pub(crate) fn next_item_overrides(
     previous: Option<&ThreadData>,
     content_changed: bool,
     text_item: Option<Arc<ItemOverride>>,
-) -> Option<Arc<ItemOverride>> {
+) -> Option<Arc<ItemOverrides>> {
     if content_changed {
-        None
-    } else if text_item.is_some() {
-        text_item
-    } else {
-        previous.and_then(|cached| cached.item_override.clone())
+        return None;
+    }
+    match text_item {
+        Some(item) => {
+            let mut next = previous
+                .and_then(|cached| cached.item_overrides.as_ref())
+                .map(|overrides| (**overrides).clone())
+                .unwrap_or_default();
+            next.insert(item);
+            Some(Arc::new(next))
+        }
+        None => previous.and_then(|cached| cached.item_overrides.clone()),
     }
 }
 

@@ -123,7 +123,7 @@ impl PictureData {
             title: Some(file.thread.title),
             note: None,
             projection: Some(Arc::new(projection)),
-            item_override: None,
+            item_overrides: None,
         };
         Ok(Self {
             route,

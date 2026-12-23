@@ -252,11 +252,10 @@ fn b23_text_part_keeps_the_shared_thread_and_bumps_the_revision() {
             .zip(after.projection.as_ref())
             .is_some_and(|(left, right)| Arc::ptr_eq(left, right))
     );
-    let overlay = after.item_override.as_ref().expect("text override");
-    assert_eq!(overlay.item_id, "m1");
+    let overrides = after.item_overrides.as_ref().expect("text overrides");
+    let overlay = overrides.get("m1").expect("m1 text override");
     assert_eq!(
         overlay
-            .item
             .get("body")
             .and_then(|body| body.get("text"))
             .and_then(Value::as_str),
@@ -265,6 +264,119 @@ fn b23_text_part_keeps_the_shared_thread_and_bumps_the_revision() {
     let _ = controller.tick(now + Duration::from_millis(50));
     assert_eq!(controller.thread_revision(), after.revision);
     assert_eq!(controller.thread_copies(), copies);
+}
+
+fn two_streamed_items_snapshot() -> ThreadSnapshot {
+    ThreadSnapshot {
+        cursor: 4,
+        projection: json!({
+            "thread": {"thread_id": "t1", "title": "Alpha"},
+            "runs": [{"run_id": "r1", "thread_id": "t1", "ordinal": 1, "status": "running"}],
+            "pending_requests": [],
+            "items": [
+                {
+                    "item_id": "m1",
+                    "thread_id": "t1",
+                    "run_id": "r1",
+                    "ordinal": 1,
+                    "type": "message",
+                    "status": "running",
+                    "body": {"role": "assistant", "maker": "agent", "text": "", "created_at": "2026-12-21T16:00:00Z"},
+                    "updated_at": "2026-12-21T16:00:00Z"
+                },
+                {
+                    "item_id": "m2",
+                    "thread_id": "t1",
+                    "run_id": "r1",
+                    "ordinal": 2,
+                    "type": "message",
+                    "status": "running",
+                    "body": {"role": "assistant", "maker": "agent", "text": "", "created_at": "2026-12-21T16:00:01Z"},
+                    "updated_at": "2026-12-21T16:00:01Z"
+                }
+            ]
+        }),
+        older_page_token: None,
+        has_older_items: None,
+    }
+}
+
+fn streamed_text_update(
+    target: &str,
+    offset: u64,
+    chunk: &str,
+    cursor: u64,
+) -> raktar_wire::ThreadUpdate {
+    let stamp = Timestamp::new("2026-12-21T16:00:02Z").expect("timestamp");
+    raktar_wire::ThreadUpdate {
+        cursor,
+        event: None,
+        text_chunk: Some(TextChunk {
+            target_kind: TextChunkTargetKind::Message,
+            target_id: target.to_string(),
+            offset,
+            chunk: chunk.to_string(),
+            recorded_at: stamp,
+            is_final: Some(false),
+            updated_at: None,
+            pair_updated_at: None,
+        }),
+    }
+}
+
+fn override_text<'a>(data: &'a ThreadData, item_id: &str) -> Option<&'a str> {
+    data.item_overrides
+        .as_ref()?
+        .get(item_id)?
+        .get("body")?
+        .get("text")?
+        .as_str()
+}
+
+#[test]
+fn z4_item_overrides_keep_the_newer_text_of_each_item() {
+    let now = Instant::now();
+    let mut controller = StreamController::new();
+    open_live_thread(&mut controller, now);
+    let _ = controller.thread_event(
+        ThreadStreamEvent::Snapshot(two_streamed_items_snapshot()),
+        now,
+    );
+    let before = controller.thread_data().expect("thread data");
+    let copies = controller.thread_copies();
+    let content = before.projection.clone().expect("shared projection");
+    let mut first_a = String::new();
+    let mut first_b = String::new();
+    let steps = [
+        ("m1", 0u64, "a", 5u64),
+        ("m2", 0, "b", 6),
+        ("m1", 1, "a", 7),
+        ("m2", 1, "b", 8),
+    ];
+    for (target, offset, chunk, cursor) in steps {
+        let update = streamed_text_update(target, offset, chunk, cursor);
+        let _ = controller.thread_event(ThreadStreamEvent::Update(update), now);
+        if target == "m1" {
+            first_a.push_str(chunk);
+        } else {
+            first_b.push_str(chunk);
+        }
+        let after = controller.thread_data().expect("text thread data");
+        assert_eq!(override_text(&after, "m1"), Some(first_a.as_str()));
+        assert_eq!(override_text(&after, "m2"), Some(first_b.as_str()));
+        assert!(
+            before
+                .projection
+                .as_ref()
+                .zip(after.projection.as_ref())
+                .is_some_and(|(left, right)| Arc::ptr_eq(left, right))
+        );
+        assert_eq!(controller.thread_copies(), copies);
+        assert!(Arc::ptr_eq(
+            &content,
+            after.projection.as_ref().expect("shared projection")
+        ));
+    }
 }
 
 #[test]

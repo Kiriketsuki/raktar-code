@@ -1,8 +1,11 @@
 //! Pure timeline rows of spec 11 B7 to B13, B36 and B60.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde_json::Value;
+
+use crate::route_view::{ItemOverride, ItemOverrides};
 
 pub const RUN_STATUS_QUEUED: &str = "queued";
 pub const RUN_STATUS_PREPARING: &str = "preparing";
@@ -120,15 +123,41 @@ pub fn timeline_rows_with_override(
     early: Option<&EarlyMessage>,
     item_override: Option<(&str, &Value)>,
 ) -> Vec<TimelineRow> {
+    let overrides = item_override.map(|(item_id, item)| {
+        let mut overrides = ItemOverrides::new();
+        overrides.insert(Arc::new(ItemOverride {
+            item_id: item_id.to_string(),
+            item: item.clone(),
+        }));
+        overrides
+    });
+    timeline_rows_with_overrides(
+        _thread,
+        runs,
+        _pending_requests,
+        items,
+        early,
+        overrides.as_ref(),
+    )
+}
+
+/// Build visible rows with streamed items that replace their base items. Spec 11 B23.
+pub fn timeline_rows_with_overrides(
+    _thread: &Value,
+    runs: &[Value],
+    _pending_requests: &[Value],
+    items: &[Value],
+    early: Option<&EarlyMessage>,
+    item_overrides: Option<&ItemOverrides>,
+) -> Vec<TimelineRow> {
     let queued_runs = queued_run_ids(runs);
     let ended_runs = ended_run_ids(runs);
     let mut ordered: Vec<(u64, &Value)> = items
         .iter()
         .filter_map(|item| {
-            let chosen = match item_override {
-                Some((id, value)) if text_field(item, ITEM_ID_FIELD) == Some(id) => value,
-                _ => item,
-            };
+            let chosen = text_field(item, ITEM_ID_FIELD)
+                .and_then(|id| item_overrides.and_then(|overrides| overrides.get(id)))
+                .unwrap_or(item);
             ordinal_of(chosen).map(|ordinal| (ordinal, chosen))
         })
         .collect();

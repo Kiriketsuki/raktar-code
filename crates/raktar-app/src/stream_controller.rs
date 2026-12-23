@@ -15,7 +15,7 @@ use crate::route_view::{
     CatalogData, ItemOverride, ProjectRow, ThreadData, ThreadFailure, ThreadRow,
 };
 use crate::stream_thread_cache::{
-    item_from_projection, next_item_override, next_projection, same_override,
+    item_from_projection, next_item_overrides, next_projection, same_override,
 };
 
 // The local server binary keeps its version and migration head for one app run.
@@ -419,10 +419,10 @@ impl StreamController {
         let view = &stream.view;
         let has_projection = view.projection().is_some();
         let previous = thread_cache.as_ref();
-        let item_override = next_item_override(previous, content_changed, text_item);
+        let item_overrides = next_item_overrides(previous, content_changed, text_item);
         let override_changed = !same_override(
-            previous.and_then(|cached| cached.item_override.as_ref()),
-            item_override.as_ref(),
+            previous.and_then(|cached| cached.item_overrides.as_ref()),
+            item_overrides.as_ref(),
         );
         if !content_changed
             && !override_changed
@@ -443,7 +443,7 @@ impl StreamController {
             title: stream.title.clone(),
             note: view.note(),
             projection,
-            item_override,
+            item_overrides,
         });
     }
 

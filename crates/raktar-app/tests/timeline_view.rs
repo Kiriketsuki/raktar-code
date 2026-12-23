@@ -119,7 +119,7 @@ fn thread_data(revision: u64, runs: Vec<Value>, items: Vec<Value>) -> ThreadData
         title: Some("Alpha".to_string()),
         note: None,
         projection: Some(Arc::new(projection)),
-        item_override: None,
+        item_overrides: None,
     }
 }
 

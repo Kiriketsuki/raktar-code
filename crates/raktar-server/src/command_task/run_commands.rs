@@ -186,7 +186,7 @@ async fn submit_run_rejection(
         accepted_at: time.unix_seconds,
         status: StoreCommandStatus::Rejected,
         error: Some(rejection.tag.clone()),
-        reply_text: None,
+        reply_text: Some(rejection.message.clone()),
         events: Vec::new(),
         read_model_changes: Vec::new(),
         queued_actions: Vec::new(),
@@ -323,6 +323,8 @@ pub(super) fn run_rejection(error: &CoreError) -> Rejection {
 pub(super) fn rejection_from_tag(tag: &str) -> Option<Rejection> {
     match tag {
         CONFLICT_TAG => Some(Rejection::new(CONFLICT_TAG, MESSAGE_ID_CONFLICT_MESSAGE)),
+        INVALID_REQUEST_TAG => Some(Rejection::new(INVALID_REQUEST_TAG, INVALID_REQUEST_MESSAGE)),
+        NOT_FOUND_TAG => Some(Rejection::new(NOT_FOUND_TAG, RUN_NOT_FOUND_MESSAGE)),
         UNKNOWN_REQUEST_TAG => Some(Rejection::new(UNKNOWN_REQUEST_TAG, UNKNOWN_REQUEST_MESSAGE)),
         REQUEST_ENDED_TAG => Some(Rejection::new(REQUEST_ENDED_TAG, REQUEST_ENDED_MESSAGE)),
         REQUEST_UNAVAILABLE_TAG => Some(Rejection::new(
@@ -360,14 +362,18 @@ fn repeat_run_reply(result: &CommitResult) -> Result<RunCommandReply, CommandErr
             })
         }
         StoreCommandStatus::Rejected => {
-            let tag = result
-                .command_record
+            let record = &result.command_record;
+            let tag = record
                 .error
                 .as_deref()
                 .unwrap_or(super::DEFAULT_REJECTION_TAG);
             Ok(RunCommandReply {
                 outcome: RunCommandOutcome::Rejected {
-                    rejection: rejection_from_stored(tag),
+                    rejection: rejection_from_stored(
+                        &record.command_name,
+                        tag,
+                        record.reply_text.as_deref(),
+                    ),
                     cursor,
                 },
                 repeat: true,

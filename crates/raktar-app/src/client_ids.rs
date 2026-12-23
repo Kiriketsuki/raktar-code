@@ -11,6 +11,7 @@ const HEX_LOW_MASK: u8 = 0x0f;
 const MESSAGE_ID_PREFIX: &str = "message-";
 const THREAD_ID_PREFIX: &str = "thread-";
 const COMMAND_ID_PREFIX: &str = "command-";
+const DRAFT_ID_PREFIX: &str = "draft-";
 
 /// Error from making one app chosen id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +61,10 @@ pub fn new_thread_id(source: impl FnMut() -> Result<String, IdError>) -> Result<
 
 pub fn new_command_id(source: impl FnMut() -> Result<String, IdError>) -> Result<String, IdError> {
     build_id(COMMAND_ID_PREFIX, source)
+}
+
+pub fn new_draft_id(source: impl FnMut() -> Result<String, IdError>) -> Result<String, IdError> {
+    build_id(DRAFT_ID_PREFIX, source)
 }
 
 fn build_id(

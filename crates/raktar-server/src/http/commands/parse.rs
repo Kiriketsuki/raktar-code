@@ -4,12 +4,19 @@ use raktar_core::binding_rules::BindingRule;
 use raktar_core::{DeliveryChoice, is_valid_provider_id, trim_white_space};
 use raktar_messages::{ApprovalDecision, LocalAgentEnvironmentVariable, LocalAgentSettings};
 use raktar_wire::{
-    ANSWER_APPROVAL_REQUEST, CHECK_REQUEST, CREATE_THREAD, KEYBOARD_BINDING_RESET,
-    KEYBOARD_BINDING_SAVE, LOCAL_AGENT_SETTINGS_UPDATE, PAYLOAD_FIELD_ACTION,
-    PAYLOAD_FIELD_APPROVAL_DECISION, PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD,
-    PAYLOAD_FIELD_CONDITION, PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_DISPLAY_NAME,
-    PAYLOAD_FIELD_REPLACED_BINDING, PROJECT_CREATE, SEND_MESSAGE, SERVER_SETTINGS_RESET,
-    SERVER_SETTINGS_SAVE, STOP_THREAD,
+    ANSWER_APPROVAL_REQUEST, CHECK_REQUEST, CREATE_THREAD, DELIVERY_AUTOMATIC, DELIVERY_QUEUE,
+    DELIVERY_STEER, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, LOCAL_AGENT_SETTINGS_UPDATE,
+    PAYLOAD_FIELD_ACTION, PAYLOAD_FIELD_APPROVAL_DECISION, PAYLOAD_FIELD_ARGUMENTS,
+    PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION,
+    PAYLOAD_FIELD_CREATE_FOLDER, PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_DELIVERY,
+    PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_ENABLED, PAYLOAD_FIELD_ENVIRONMENT_VARIABLES,
+    PAYLOAD_FIELD_EXECUTABLE, PAYLOAD_FIELD_FIRST_MESSAGE, PAYLOAD_FIELD_MESSAGE_ID,
+    PAYLOAD_FIELD_MODEL, PAYLOAD_FIELD_NAME, PAYLOAD_FIELD_PERMISSION_MODE,
+    PAYLOAD_FIELD_PROJECT_ID, PAYLOAD_FIELD_PROVIDER_ID, PAYLOAD_FIELD_REDACTED,
+    PAYLOAD_FIELD_REPLACED_BINDING, PAYLOAD_FIELD_REQUEST_ID, PAYLOAD_FIELD_SENSITIVE,
+    PAYLOAD_FIELD_TEXT, PAYLOAD_FIELD_THREAD_ID, PAYLOAD_FIELD_TITLE, PAYLOAD_FIELD_VALUE,
+    PAYLOAD_FIELD_WORK_STYLE, PAYLOAD_FIELD_WORKSPACE_ROOT, PROJECT_CREATE, SEND_MESSAGE,
+    SERVER_SETTINGS_RESET, SERVER_SETTINGS_SAVE, STOP_THREAD,
 };
 use serde_json::{Map, Value};
 
@@ -23,35 +30,8 @@ const STATE_OPERATE_SCOPES: &[&str] = &[SCOPE_STATE_OPERATE];
 const PROVIDERS_CONFIGURE_SCOPES: &[&str] = &[SCOPE_PROVIDERS_CONFIGURE];
 const CHECK_REQUEST_SCOPES: &[&str] = &[SCOPE_STATE_READ, SCOPE_STATE_OPERATE];
 
-const FIELD_PROJECT_ID: &str = "project_id";
-const FIELD_WORKSPACE_ROOT: &str = "workspace_root";
-const FIELD_CREATE_FOLDER: &str = "create_folder";
-const FIELD_THREAD_ID: &str = "thread_id";
-const FIELD_REQUEST_ID: &str = "request_id";
 const DECISION_APPROVE: &str = "approve";
 const DECISION_DECLINE: &str = "decline";
-const FIELD_TITLE: &str = "title";
-const FIELD_PROVIDER_ID: &str = "provider_id";
-const FIELD_MODEL: &str = "model";
-const FIELD_PERMISSION_MODE: &str = "permission_mode";
-const FIELD_WORK_STYLE: &str = "work_style";
-const FIELD_FIRST_MESSAGE: &str = "first_message";
-const FIELD_MESSAGE_ID: &str = "message_id";
-const FIELD_TEXT: &str = "text";
-const FIELD_DELIVERY: &str = "delivery";
-const DELIVERY_AUTOMATIC: &str = "automatic";
-const DELIVERY_QUEUE: &str = "queue";
-const DELIVERY_STEER: &str = "steer";
-const FIELD_ENABLED: &str = "enabled";
-const FIELD_EXECUTABLE: &str = "executable";
-const FIELD_ARGUMENTS: &str = "arguments";
-const FIELD_ENVIRONMENT_VARIABLES: &str = "environment_variables";
-const FIELD_ENVIRONMENT: &str = "environment";
-const FIELD_NAME: &str = "name";
-const FIELD_VALUE: &str = "value";
-const FIELD_SENSITIVE: &str = "sensitive";
-const FIELD_REDACTED: &str = "redacted";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommandOperation {
     SaveServerSettings {
@@ -202,27 +182,27 @@ fn parse_keyboard_binding_reset(payload: &Value) -> Result<CommandOperation, Com
 fn parse_project_create(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
     Ok(CommandOperation::CreateProject {
-        project_id: required_string(object, FIELD_PROJECT_ID)?,
-        title: required_string(object, FIELD_TITLE)?,
-        workspace_root: required_string(object, FIELD_WORKSPACE_ROOT)?,
-        create_folder: optional_bool(object, FIELD_CREATE_FOLDER)?.unwrap_or(false),
+        project_id: required_string(object, PAYLOAD_FIELD_PROJECT_ID)?,
+        title: required_string(object, PAYLOAD_FIELD_TITLE)?,
+        workspace_root: required_string(object, PAYLOAD_FIELD_WORKSPACE_ROOT)?,
+        create_folder: optional_bool(object, PAYLOAD_FIELD_CREATE_FOLDER)?.unwrap_or(false),
     })
 }
 
 fn parse_create_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    let first_message = match object.get(FIELD_FIRST_MESSAGE) {
+    let first_message = match object.get(PAYLOAD_FIELD_FIRST_MESSAGE) {
         None | Some(Value::Null) => None,
         Some(value) => Some(parse_create_thread_message(value)?),
     };
     Ok(CommandOperation::CreateThread(CreateThreadOperation {
-        thread_id: optional_string(object, FIELD_THREAD_ID)?,
-        project_id: required_string(object, FIELD_PROJECT_ID)?,
-        title: required_string(object, FIELD_TITLE)?,
-        provider_id: required_string(object, FIELD_PROVIDER_ID)?,
-        model: required_string(object, FIELD_MODEL)?,
-        permission_mode: required_string(object, FIELD_PERMISSION_MODE)?,
-        work_style: required_string(object, FIELD_WORK_STYLE)?,
+        thread_id: optional_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+        project_id: required_string(object, PAYLOAD_FIELD_PROJECT_ID)?,
+        title: required_string(object, PAYLOAD_FIELD_TITLE)?,
+        provider_id: required_string(object, PAYLOAD_FIELD_PROVIDER_ID)?,
+        model: required_string(object, PAYLOAD_FIELD_MODEL)?,
+        permission_mode: required_string(object, PAYLOAD_FIELD_PERMISSION_MODE)?,
+        work_style: required_string(object, PAYLOAD_FIELD_WORK_STYLE)?,
         first_message,
     }))
 }
@@ -230,18 +210,18 @@ fn parse_create_thread(payload: &Value) -> Result<CommandOperation, CommandParse
 fn parse_create_thread_message(value: &Value) -> Result<CreateThreadMessage, CommandParseError> {
     let object = payload_object(value)?;
     Ok(CreateThreadMessage {
-        message_id: optional_string(object, FIELD_MESSAGE_ID)?,
-        text: required_string(object, FIELD_TEXT)?,
+        message_id: optional_string(object, PAYLOAD_FIELD_MESSAGE_ID)?,
+        text: required_string(object, PAYLOAD_FIELD_TEXT)?,
     })
 }
 
 fn parse_send_message(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    let delivery = parse_delivery(&required_string(object, FIELD_DELIVERY)?)?;
+    let delivery = parse_delivery(&required_string(object, PAYLOAD_FIELD_DELIVERY)?)?;
     Ok(CommandOperation::SendMessage(SendMessageOperation {
-        thread_id: required_string(object, FIELD_THREAD_ID)?,
-        message_id: required_string(object, FIELD_MESSAGE_ID)?,
-        text: required_string(object, FIELD_TEXT)?,
+        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+        message_id: required_string(object, PAYLOAD_FIELD_MESSAGE_ID)?,
+        text: required_string(object, PAYLOAD_FIELD_TEXT)?,
         delivery,
     }))
 }
@@ -258,7 +238,7 @@ fn parse_delivery(text: &str) -> Result<DeliveryChoice, CommandParseError> {
 fn parse_stop_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
     Ok(CommandOperation::StopThread {
-        thread_id: required_string(object, FIELD_THREAD_ID)?,
+        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
     })
 }
 
@@ -269,8 +249,8 @@ fn parse_answer_approval_request(payload: &Value) -> Result<CommandOperation, Co
         _ => return Err(CommandParseError::InvalidPayload),
     };
     Ok(CommandOperation::AnswerApprovalRequest {
-        thread_id: required_string(object, FIELD_THREAD_ID)?,
-        request_id: required_string(object, FIELD_REQUEST_ID)?,
+        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+        request_id: required_string(object, PAYLOAD_FIELD_REQUEST_ID)?,
         decision,
     })
 }
@@ -287,10 +267,10 @@ fn parse_local_agent_settings_update(
     payload: &Value,
 ) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    let enabled = optional_bool(object, FIELD_ENABLED)?.unwrap_or(true);
+    let enabled = optional_bool(object, PAYLOAD_FIELD_ENABLED)?.unwrap_or(true);
     let display_name = optional_text(object, PAYLOAD_FIELD_DISPLAY_NAME)?;
-    let executable = optional_text(object, FIELD_EXECUTABLE)?.unwrap_or_default();
-    let arguments = optional_string_list(object, FIELD_ARGUMENTS)?;
+    let executable = optional_text(object, PAYLOAD_FIELD_EXECUTABLE)?.unwrap_or_default();
+    let arguments = optional_string_list(object, PAYLOAD_FIELD_ARGUMENTS)?;
     let environment = parse_environment_list(object)?;
     Ok(CommandOperation::UpdateLocalAgentSettings(
         LocalAgentSettings {
@@ -306,9 +286,7 @@ fn parse_local_agent_settings_update(
 fn parse_environment_list(
     object: &Map<String, Value>,
 ) -> Result<Vec<LocalAgentEnvironmentVariable>, CommandParseError> {
-    let value = object
-        .get(FIELD_ENVIRONMENT_VARIABLES)
-        .or_else(|| object.get(FIELD_ENVIRONMENT));
+    let value = object.get(PAYLOAD_FIELD_ENVIRONMENT_VARIABLES);
     let Some(value) = value else {
         return Ok(Vec::new());
     };
@@ -323,16 +301,16 @@ fn parse_environment_variable(
 ) -> Result<LocalAgentEnvironmentVariable, CommandParseError> {
     let object = payload_object(value)?;
     Ok(LocalAgentEnvironmentVariable {
-        name: required_string(object, FIELD_NAME)?,
-        value: optional_text(object, FIELD_VALUE)?.unwrap_or_default(),
-        sensitive: optional_bool(object, FIELD_SENSITIVE)?.unwrap_or(false),
-        redacted: optional_bool(object, FIELD_REDACTED)?.unwrap_or(false),
+        name: required_string(object, PAYLOAD_FIELD_NAME)?,
+        value: optional_text(object, PAYLOAD_FIELD_VALUE)?.unwrap_or_default(),
+        sensitive: optional_bool(object, PAYLOAD_FIELD_SENSITIVE)?.unwrap_or(false),
+        redacted: optional_bool(object, PAYLOAD_FIELD_REDACTED)?.unwrap_or(false),
     })
 }
 
 fn parse_check_request(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    let provider_id = match optional_text(object, FIELD_PROVIDER_ID)? {
+    let provider_id = match optional_text(object, PAYLOAD_FIELD_PROVIDER_ID)? {
         None => None,
         Some(text) => {
             let trimmed = trim_white_space(&text).to_string();

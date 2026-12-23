@@ -4397,6 +4397,7 @@ dependencies = [
  "getrandom 0.4.4",
  "gpui",
  "gpui_platform",
+ "jiff 0.2.46",
  "pulldown-cmark",
  "raktar-client",
  "raktar-launch",
@@ -4436,6 +4437,7 @@ dependencies = [
  "agent-client-protocol",
  "futures",
  "raktar-provider-acp",
+ "serde_json",
  "tokio",
 ]
 

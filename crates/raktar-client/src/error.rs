@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use raktar_wire::{ErrorPayload, ErrorTag, WireFailure};
+use raktar_wire::{ErrorPayload, ErrorReason, ErrorTag, Scope, WireFailure};
 
 use crate::failure::FailureReason;
 
@@ -14,6 +14,14 @@ pub enum ClientErrorKind {
     Server(Box<ErrorPayload>),
     Input,
     Runtime,
+}
+
+/// Typed values of one server refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandRefusal {
+    pub tag: ErrorTag,
+    pub reason: Option<ErrorReason>,
+    pub required_scope: Option<Scope>,
 }
 
 /// Error value with safe text and no stored secret.
@@ -60,6 +68,21 @@ impl ClientError {
                 !matches!(payload.tag, ErrorTag::Unavailable | ErrorTag::InternalError)
             }
             ClientErrorKind::Protocol | ClientErrorKind::Input | ClientErrorKind::Runtime => true,
+        }
+    }
+
+    /// Typed tag, reason and required scope of a server refusal.
+    pub fn refusal(&self) -> Option<CommandRefusal> {
+        match &self.kind {
+            ClientErrorKind::Server(payload) => Some(CommandRefusal {
+                tag: payload.tag,
+                reason: payload.reason(),
+                required_scope: payload.required_scope(),
+            }),
+            ClientErrorKind::Transport
+            | ClientErrorKind::Protocol
+            | ClientErrorKind::Input
+            | ClientErrorKind::Runtime => None,
         }
     }
 
@@ -122,10 +145,14 @@ impl std::error::Error for ClientError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use raktar_wire::ErrorTag;
+    use serde_json::{Map, Value, json};
 
     fn server_error(tag: ErrorTag) -> ClientError {
         ClientError::server(ErrorPayload::new(tag, "server error"))
+    }
+
+    fn refusal_error(tag: ErrorTag, details: Map<String, Value>) -> ClientError {
+        ClientError::server(ErrorPayload::new(tag, "refused").with_details(details))
     }
 
     #[test]
@@ -174,5 +201,56 @@ mod tests {
         )
         .expect("rejected payload");
         assert!(ClientError::server(rejected).is_blocking());
+    }
+
+    #[test]
+    fn refusal_values_distinguish_domain_cases_and_missing_scope() {
+        let conflict = server_error(ErrorTag::Conflict)
+            .refusal()
+            .expect("conflict refusal");
+        assert_eq!(conflict.tag, ErrorTag::Conflict);
+        assert_eq!(conflict.reason, None);
+
+        let mut unknown_project = Map::new();
+        unknown_project.insert("reason".into(), json!("unknown-project"));
+        let unknown_project = refusal_error(ErrorTag::NotFound, unknown_project)
+            .refusal()
+            .expect("unknown project refusal");
+        assert_eq!(unknown_project.tag, ErrorTag::NotFound);
+        assert_eq!(unknown_project.reason, Some(ErrorReason::UnknownProject));
+
+        let mut unknown_thread = Map::new();
+        unknown_thread.insert("reason".into(), json!("unknown-thread"));
+        let unknown_thread = refusal_error(ErrorTag::NotFound, unknown_thread)
+            .refusal()
+            .expect("unknown thread refusal");
+        assert_eq!(unknown_thread.tag, ErrorTag::NotFound);
+        assert_eq!(unknown_thread.reason, Some(ErrorReason::UnknownThread));
+        assert_ne!(unknown_project.reason, unknown_thread.reason);
+
+        let mut disabled = Map::new();
+        disabled.insert("reason".into(), json!("provider-disabled"));
+        let disabled = refusal_error(ErrorTag::Conflict, disabled)
+            .refusal()
+            .expect("disabled provider refusal");
+        assert_eq!(disabled.tag, ErrorTag::Conflict);
+        assert_eq!(disabled.reason, Some(ErrorReason::ProviderDisabled));
+
+        let mut text_limit = Map::new();
+        text_limit.insert("reason".into(), json!("invalid-request"));
+        let text_limit = refusal_error(ErrorTag::InvalidRequest, text_limit)
+            .refusal()
+            .expect("text limit refusal");
+        assert_eq!(text_limit.tag, ErrorTag::InvalidRequest);
+        assert_eq!(text_limit.reason, Some(ErrorReason::InvalidRequest));
+
+        let mut scope = Map::new();
+        scope.insert("required_scope".into(), json!("state-operate"));
+        let scope = refusal_error(ErrorTag::ScopeDenied, scope)
+            .refusal()
+            .expect("scope refusal");
+        assert_eq!(scope.tag, ErrorTag::ScopeDenied);
+        assert_eq!(scope.required_scope, Some(Scope::StateOperate));
+        assert_eq!(scope.reason, None);
     }
 }

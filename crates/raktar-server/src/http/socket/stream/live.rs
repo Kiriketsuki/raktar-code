@@ -1,17 +1,15 @@
 //! Live event fan out, lag fill and subscription error frames.
 
 use raktar_store::{EventFilter, StoredEvent};
-use raktar_wire::{ErrorPayload, ErrorTag};
+use raktar_wire::{Envelope, ErrorPayload, ErrorTag};
 
 use super::super::super::respond::{REASON_WINDOW_FULL, reason_payload};
 use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
-use super::catalog::{
-    catalog_change_envelope, cursor_only_update_envelope, is_catalog_event, latest_sequence,
-};
+use super::catalog::{ReplayError, latest_sequence, live_update_envelope, stored_update_envelope};
 use super::environment::{self, parts_for_event, read_part_value, update_envelope};
 use super::{
-    CatalogSubscription, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ, ERROR_UPDATE_ENCODE,
-    StreamState, SubscriptionKind, queue_error,
+    CatalogSubscription, ERROR_EVENT_DECODE, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ,
+    ERROR_UPDATE_ENCODE, StreamState, SubscriptionKind, queue_error,
 };
 use crate::command_task::{CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
@@ -131,27 +129,32 @@ fn forward_live_update(
     sequence: u64,
     live: &LiveEvent,
 ) -> LiveStep {
-    forward_live_parts(
-        subscription,
-        sequence,
-        &live.event.stream,
-        &live.event.event_type,
-    )
+    let frame = live_update_envelope(&subscription.id, sequence, &live.event);
+    push_catalog_frame(subscription, sequence, frame)
 }
 
-fn forward_live_parts(
+fn forward_stored_event(
+    subscription: CatalogSubscription,
+    sequence: u64,
+    stored: &StoredEvent,
+) -> LiveStep {
+    let frame = stored_update_envelope(&subscription.id, stored, sequence);
+    push_catalog_frame(subscription, sequence, frame)
+}
+
+fn push_catalog_frame(
     mut subscription: CatalogSubscription,
     sequence: u64,
-    stream: &str,
-    event_type: &str,
+    frame: Result<Envelope, ReplayError>,
 ) -> LiveStep {
-    let frame_result = if is_catalog_event(stream) {
-        catalog_change_envelope(&subscription.id, sequence, event_type.to_string())
-    } else {
-        cursor_only_update_envelope(&subscription.id, sequence)
-    };
-    let Ok(frame) = frame_result else {
-        return fail_subscription(subscription, internal_error(ERROR_UPDATE_ENCODE));
+    let frame = match frame {
+        Ok(frame) => frame,
+        Err(ReplayError::Parse) => {
+            return fail_subscription(subscription, internal_error(ERROR_EVENT_DECODE));
+        }
+        Err(ReplayError::SnapshotFallback | ReplayError::Internal) => {
+            return fail_subscription(subscription, internal_error(ERROR_UPDATE_ENCODE));
+        }
     };
     match subscription.window.push(frame) {
         WindowPush::Queued | WindowPush::StaleRow => {
@@ -320,7 +323,7 @@ fn fill_from_events(mut subscription: CatalogSubscription, events: &[StoredEvent
         if sequence <= subscription.cursor {
             continue;
         }
-        match forward_live_parts(subscription, sequence, &stored.stream, &stored.event_type) {
+        match forward_stored_event(subscription, sequence, stored) {
             LiveStep::Sent(next) => subscription = next,
             LiveStep::Failed { id, name, payload } => {
                 return FillOutcome::Failed { id, name, payload };

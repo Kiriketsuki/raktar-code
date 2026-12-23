@@ -80,6 +80,7 @@ Outside this area:
 - The saved environment entries, routes, connection states and credential rule belong to `14-interface-state-and-sync.md`.
 - The wire calls, scopes, proof tokens and session lifetimes belong to `02-wire-protocol.md`.
 - The bind hosts, restart after an exposure change and startup flow belong to `01-environment-runtime.md` and `08-desktop-shell-and-frame.md`.
+- Place, time and close of a notice belong to `08-desktop-shell-and-frame.md` B49 and B50.
 
 ## Actors
 
@@ -127,10 +128,10 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B13. The desktop window chrome follows the resolved appearance.
 - B14. The basic preferences page offers interface language values System default and each supported language.
 - B15. The default interface language is English.
-- B16. System default interface language follows the operating system or browser language.
+- B16. System default interface language follows the language of the operating system.
 - B17. The basic preferences page offers clock format values System default, 12 hour and 24 hour.
 - B18. The default clock format is System default.
-- B19. System default clock format follows the operating system or browser clock preference.
+- B19. System default clock format follows the clock preference of the operating system.
 - B20. The composer preferences page offers these send shortcut values: Enter, primary modifier plus Enter for multiline prompts and primary modifier plus Enter always.
 - B21. The default send shortcut is Enter.
 - B22. With the Enter value, Enter sends a prompt.
@@ -260,7 +261,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 ### Slice 2: Live access lists and loading states
 
-- B125. The access lists follow the access stream for the selected environment when the session holds sessions-read. An invitation or session change from another client updates the lists without a reload.
+- B125. The access lists follow the access stream for the selected environment when the session holds sessions-read. An invitation or session change from another client updates the lists at once.
 - B126. The access lists section header shows the count of rows for access sessions. It adds the count of invitation rows when at least one exists. Before the snapshot arrives, the count shows zero.
 - B127. While the access stream loads, the expanded list shows no rows and no empty message.
 - B128. When the person expands a snapshot with no invitations and no sessions, the list shows an empty message.
@@ -317,7 +318,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B161. The server keeps a rejected settings file unchanged and writes a warning to its log. A later save of a setting of this file fails under E24 and changes nothing, so the old content stays. The app shows a save error. Only the reset of B175 ends this while the server runs.
 - B162. The form of the settings file is a build choice. A store with one record for each setting follows B160 too. One unreadable value then sends all settings of the file back to their default values.
 - B163. While the server holds a rejected settings file, it reports one settings file problem. The server settings part of the environment profile stream carries it, in the snapshot and in each update of this part. The problem ends when a later start of the server can read the file, or when the server accepts a reset under B177. This is a rule of Raktar Code, not baseline behaviour. The baseline reports the problem only in its log, in a failed save and in the server diagnostic check command.
-- B164. When a snapshot or an update of the local environment carries a settings file problem, the app shows a warning notice. The notice says that the server rejected the stored settings and that default settings apply. The app shows it one time while the problem stays, and again at each start of the app. A reconnect shows no second notice, also when the server started again. A snapshot or an update without the problem takes the notice away. After that, a later problem shows the notice again. This is a rule of Raktar Code, not baseline behaviour. The baseline shows no notice at the start.
+- B164. When a snapshot or an update of the local environment carries a settings file problem, the app shows a warning notice. The notice says that the server rejected the stored settings and that default settings apply. The app shows it one time while the problem stays, and again at each start of the app. A reconnect shows no second notice, also when the server started again. A snapshot or an update without the problem takes the notice away. The notice stays until then, or until the person closes it. After that, a later problem shows the notice again. This is a rule of Raktar Code, not baseline behaviour. The baseline shows no notice at the start.
 - B165. In this slice the server reads the settings file only at its start. The baseline also reads a changed file while the server runs. That waits for a later part of this area.
 - B166. A stored text outside its bound counts as a value that the server cannot read. The server does not cut it and does not use it. For the display name, the server applies the trim of B42 first and then the bound of B43. For the id, the driver, the display name and the accent color of a configured provider record, `05-provider-engine.md` B159 holds. For the name of an environment variable of the local agent, `06-provider-onboarding.md` E11 holds.
 - B167. A value of another kind counts too, such as a number in place of a text. The same holds for a configured provider record with no driver and for an environment variable with no name. The server also rejects a settings file that is empty, is cut off or has another form. In a store with one record for each setting, this holds for each record.
@@ -376,7 +377,7 @@ Settings screen:
 
 Allowed transitions:
 
-- Closed to Open when the person opens settings.
+- Closed to Open when the person uses the settings control of `09-sidebar-and-threads.md` B65, or a control that opens one of its pages.
 - Open to Closed when the person uses the close control.
 - Open to Searching when the person types a query.
 - Searching to Open when the person clears the query or presses Escape.
@@ -589,7 +590,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 ## Errors and edge cases
 
 - E1. The device write for appearance mode fails. The app shows an error notice that the theme selection was not saved and keeps the previous mode.
-- E2. The device write for language, clock format or send shortcut fails. The open window keeps the new value and shows no notice. Reload restores the saved value.
+- E2. The device write for language, clock format or send shortcut fails. The open window keeps the new value and shows no notice. The next start of the app shows the saved value again.
 - E3. A keyboard binding save fails on the server. The app shows an error notice with the cause or a not saved message.
 - E4. A shortcut chord matches another active binding with the same condition or an always active condition. The row shows the conflict warning and still allows Save.
 - E5. The connection lacks settings write permission. The keyboard bindings controls are read only and a notice states the connection cannot change them.
@@ -633,7 +634,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A13. (B33, B34, B35, B36) Edit one new thread binding and select Save. Check the chord, the kept default and reset.
 - A14. (B37, B38, E4) Enter a chord used by another active action. Check the warning names it and Save remains allowed.
 - A15. (E1) Make the appearance mode device write fail. Check the error notice and the unchanged mode.
-- A16. (E2) Make the language device write fail. Check the window value, no notice and the old value after reload.
+- A16. (E2) Make the language device write fail. Check the window value, no notice and the old value after a restart of the app.
 - A17. (E3) Make a keyboard binding save fail. Check the error notice and the previous binding.
 - A18. (E5, E6) Open server setting pages without write permission and with no environment. Check the notices and no save.
 - A19. (E8) Clear the binding chord. Check that Save is disabled and the client sends no request.

@@ -114,6 +114,25 @@ async fn process_message(
             handle_test_action_commit(context, command_id, thread_id, actions, reply).await;
             Ok(state)
         }
+        #[cfg(feature = "test-support")]
+        CommandMessage::SeedTestTurn {
+            thread_id,
+            run_id,
+            attempt_id,
+            reply,
+        } => {
+            let previous = state.clone();
+            match super::test_turn::seed_test_turn(state, &thread_id, &run_id, &attempt_id) {
+                Ok(next) => {
+                    let _ = reply.send(Ok(()));
+                    Ok(next)
+                }
+                Err(_) => {
+                    let _ = reply.send(Err(CommandError::TaskClosed));
+                    Ok(previous)
+                }
+            }
+        }
         CommandMessage::SaveLocalAgentSettings {
             command_id,
             provider_id,
@@ -187,7 +206,7 @@ async fn handle_local_agent_settings_save(
     command_id: String,
     provider_id: String,
     settings: raktar_messages::LocalAgentSettings,
-    reply: oneshot::Sender<Result<super::types::SettingsSaveOutcome, CommandError>>,
+    reply: oneshot::Sender<Result<(super::types::SettingsSaveOutcome, Option<i64>), CommandError>>,
 ) -> Result<DecisionState, CommandTaskError> {
     let (next_state, result) = super::provider::save_local_agent_settings(
         state,
@@ -322,6 +341,21 @@ async fn handle_submit(
         Ok(time) => time,
         Err(error) => return Ok((state, Err(CommandError::Clock(error)))),
     };
+    if let CommandPayload::CreateThread {
+        first_message: Some(first_message),
+        ..
+    } = &request.payload
+    {
+        let first_message = first_message.clone();
+        return super::thread_first_message::handle_create_thread_with_first_message(
+            state,
+            context,
+            request,
+            &first_message,
+            &time,
+        )
+        .await;
+    }
     let command = match build_core_command(&state, &request, &time) {
         Ok(command) => command,
         Err(rejection) => {
@@ -454,6 +488,7 @@ impl CoreCommandIds {
             model,
             permission_mode,
             work_style,
+            first_message: _,
         } = &request.payload
         else {
             return Err(Rejection::new(

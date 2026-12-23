@@ -349,7 +349,8 @@ fn sign_in_status_text(status: SignInStatus) -> &'static str {
     }
 }
 
-fn local_agent_settings_view(
+/// Engine issue #441 reply view of one local agent settings record.
+pub fn local_agent_settings_view(
     settings: raktar_messages::LocalAgentSettings,
 ) -> LocalAgentSettingsView {
     LocalAgentSettingsView {

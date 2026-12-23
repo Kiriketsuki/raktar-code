@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 
 use crate::command_task::CommandHandle;
 use crate::logging::COMPONENT;
+use crate::provider_ready::ReadyCheckHandle;
 use crate::runtime::RuntimeState;
 use crate::timestamp::Clock;
 
@@ -27,6 +28,7 @@ pub struct HttpState {
     pub(super) ready: Arc<AtomicBool>,
     pub(super) sessions: Arc<SessionHandle>,
     pub(super) commands: Arc<StdMutex<Option<CommandHandle>>>,
+    pub(super) ready_check: Arc<StdMutex<Option<ReadyCheckHandle>>>,
     host: Arc<StdMutex<Option<HostRuntime>>>,
     pub(super) socket_timing: SocketTiming,
 }
@@ -51,6 +53,7 @@ impl HttpState {
             ready: Arc::new(AtomicBool::new(false)),
             sessions: Arc::new(SessionHandle::new(SessionRegistry::default())),
             commands: Arc::new(StdMutex::new(None)),
+            ready_check: Arc::new(StdMutex::new(None)),
             host: Arc::new(StdMutex::new(None)),
             socket_timing: SocketTiming::default(),
         }
@@ -140,8 +143,23 @@ impl HttpState {
         self.ready.load(Ordering::Acquire)
     }
 
+    pub fn set_ready_check(&self, handle: ReadyCheckHandle) {
+        match self.ready_check.lock() {
+            Ok(mut guard) => *guard = Some(handle),
+            Err(_) => self.log_error(
+                "http_state_lock_failed",
+                "state-lock-poisoned",
+                "ready check handle lock is poisoned",
+            ),
+        }
+    }
+
     pub(super) fn command_handle(&self) -> Option<CommandHandle> {
         self.commands.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    pub(super) fn ready_check_handle(&self) -> Option<ReadyCheckHandle> {
+        self.ready_check.lock().ok().and_then(|guard| guard.clone())
     }
 
     fn log_error(&self, event: &'static str, error_tag: &'static str, message: &str) {

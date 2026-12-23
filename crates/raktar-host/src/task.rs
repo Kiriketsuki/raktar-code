@@ -491,6 +491,7 @@ fn handle_force_end_all(state: &mut HostState, reply: oneshot::Sender<HostReply>
         .processes
         .values()
         .map(|entry| {
+            // The waiter may have ended and dropped its receiver, so force is best effort.
             let _ = entry.force.send(true);
             entry.exit.clone()
         })

@@ -6,6 +6,7 @@ use raktar_store::{StoreError, TargetKind};
 use super::super::store_task::StoreTaskError;
 use super::super::timestamp::ClockError;
 use crate::follow_up_task::FollowUpTaskError;
+use crate::thread_parts::ThreadProjection;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandPayload {
@@ -25,6 +26,31 @@ pub enum CommandPayload {
         workspace_root: String,
         create_folder: bool,
     },
+    CreateThread {
+        project_id: String,
+        title: String,
+        provider: String,
+        model: String,
+        permission_mode: String,
+        work_style: String,
+    },
+    RenameThread {
+        title: String,
+    },
+    DeleteThread,
+    RetireThread,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateThreadInput<'a> {
+    pub command_id: &'a str,
+    pub thread_id: Option<&'a str>,
+    pub project_id: &'a str,
+    pub title: &'a str,
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub permission_mode: &'a str,
+    pub work_style: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,13 +79,32 @@ impl Rejection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandOutcome {
-    Accepted { reply: Reply, cursor: i64 },
+    Accepted { reply: Box<Reply>, cursor: i64 },
     Rejected { rejection: Rejection, cursor: i64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandReply {
     pub outcome: CommandOutcome,
+    pub repeat: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadCreateOutcome {
+    Accepted {
+        thread_id: String,
+        projection: Box<ThreadProjection>,
+        cursor: i64,
+    },
+    Rejected {
+        rejection: Rejection,
+        cursor: i64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadCreateReply {
+    pub outcome: ThreadCreateOutcome,
     pub repeat: bool,
 }
 
@@ -195,6 +240,7 @@ impl CommandTaskError {
                 CoreError::InvalidProviderId => "invalid-provider-id",
                 CoreError::BindingRule(error) => binding_rule_error_kind(error),
                 CoreError::Project(_) => "project-error",
+                CoreError::Thread(_) => "thread-error",
                 CoreError::StreamPositionOverflow => "stream-position-overflow",
                 CoreError::UnknownEventType(_) => "unknown-event-type",
                 CoreError::Message(_) => "message-error",

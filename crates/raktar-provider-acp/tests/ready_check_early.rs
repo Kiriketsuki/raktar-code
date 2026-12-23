@@ -3,9 +3,7 @@ mod support;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use agent_client_protocol::v1::schema::{
-    ConfigOptionUpdate, SessionConfigOption, SessionUpdate,
-};
+use agent_client_protocol::v1::schema::{ConfigOptionUpdate, SessionConfigOption, SessionUpdate};
 use raktar_provider_acp::{AcpOptions, ModelList};
 
 use support::scripted::{
@@ -44,7 +42,10 @@ fn run_ready_script(script: ScriptOptions) -> ReadyOutcome {
         run_scripted_scenario(script, AcpOptions::default(), async move |connection| {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
-            let session = connection.open_session(&folder).await.expect("open session");
+            let session = connection
+                .open_session(&folder)
+                .await
+                .expect("open session");
             let started = Instant::now();
             let ready_models = connection.wait_for_model_update(WAIT_LIMIT).await;
             let elapsed = started.elapsed();
@@ -105,10 +106,7 @@ fn b46_early_update_without_model_option_replaces_reply() {
     let update = vec![mode_config_option("code", &[("code", "Code")])];
     let script = ScriptOptions {
         config_options: Some(flat("a", &[("a", "Alpha")])),
-        pre_new_session_events: vec![(
-            OTHER_SESSION.to_owned(),
-            config_update(update),
-        )],
+        pre_new_session_events: vec![(OTHER_SESSION.to_owned(), config_update(update))],
         ..ScriptOptions::default()
     };
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -117,7 +115,10 @@ fn b46_early_update_without_model_option_replaces_reply() {
         run_scripted_scenario(script, AcpOptions::default(), async move |connection| {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
-            let _session = connection.open_session(&folder).await.expect("open session");
+            let _session = connection
+                .open_session(&folder)
+                .await
+                .expect("open session");
             let started = Instant::now();
             let models = connection.wait_for_model_update(limit).await;
             let elapsed = started.elapsed();
@@ -159,7 +160,10 @@ fn b46_one_model_update_after_reply_keeps_wait() {
         run_scripted_scenario(script, AcpOptions::default(), async move |connection| {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
-            let _session = connection.open_session(&folder).await.expect("open session");
+            let _session = connection
+                .open_session(&folder)
+                .await
+                .expect("open session");
             let started = Instant::now();
             let models = connection.wait_for_model_update(limit).await;
             let elapsed = started.elapsed();

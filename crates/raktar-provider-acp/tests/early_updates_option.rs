@@ -58,7 +58,10 @@ where
     run_scripted_scenario(script, AcpOptions::default(), async move |connection| {
         let mut connection = connection.expect("connection");
         let _initialize = connection.initialize().await.expect("initialize");
-        let session = connection.open_session(&folder).await.expect("open session");
+        let session = connection
+            .open_session(&folder)
+            .await
+            .expect("open session");
         let result = body(&mut connection, session).await;
         connection.close().expect("close");
         result
@@ -112,10 +115,7 @@ fn a66_b187_config_update_before_answer_wins() {
     let script = ScriptOptions {
         config_options: Some(two_model_options()),
         config_reply_options: Some(answer_options()),
-        pre_set_config_events: vec![(
-            SESSION.to_owned(),
-            config_update(update_options()),
-        )],
+        pre_set_config_events: vec![(SESSION.to_owned(), config_update(update_options()))],
         ..ScriptOptions::default()
     };
     let (ends, log) = run_open(script, async |connection, _| {
@@ -140,10 +140,7 @@ fn a66_b187_config_update_after_answer_wins() {
     let script = ScriptOptions {
         config_options: Some(two_model_options()),
         config_reply_options: Some(answer_options()),
-        post_set_config_events: vec![(
-            SESSION.to_owned(),
-            config_update(update_options()),
-        )],
+        post_set_config_events: vec![(SESSION.to_owned(), config_update(update_options()))],
         ..ScriptOptions::default()
     };
     let (ends, log) = run_open(script, async |connection, _| {

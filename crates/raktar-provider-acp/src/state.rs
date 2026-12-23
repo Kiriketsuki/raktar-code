@@ -362,19 +362,13 @@ impl SharedState {
                             inner.setup.apply_mode_update(&mode_id);
                         }
                     }
-                    _ => hold_early_update(
-                        &mut inner,
-                        session_id,
-                        EarlyUpdateKind::Mode(mode_id),
-                    ),
+                    _ => hold_early_update(&mut inner, session_id, EarlyUpdateKind::Mode(mode_id)),
                 }
             }
             SessionUpdate::ConfigOptionUpdate(update) => {
                 let options = update.config_options.clone();
-                let update_ready = !matches!(
-                    inner.phase,
-                    SessionPhase::OpeningNew { reopen: true }
-                );
+                let update_ready =
+                    !matches!(inner.phase, SessionPhase::OpeningNew { reopen: true });
                 if update_ready {
                     apply_ready_config_options(&mut inner, &options);
                     if matches!(inner.phase, SessionPhase::OpeningNew { .. }) {
@@ -390,11 +384,9 @@ impl SharedState {
                                 .wrapping_add(CONFIG_UPDATE_VERSION_STEP);
                         }
                     }
-                    _ => hold_early_update(
-                        &mut inner,
-                        session_id,
-                        EarlyUpdateKind::Config(options),
-                    ),
+                    _ => {
+                        hold_early_update(&mut inner, session_id, EarlyUpdateKind::Config(options))
+                    }
                 }
             }
             _ => {
@@ -451,7 +443,9 @@ fn hold_early_update(inner: &mut SharedInner, session_id: String, kind: EarlyUpd
     if inner.early_updates.len() >= MAX_EARLY_UPDATES {
         inner.early_updates.pop_front();
     }
-    inner.early_updates.push_back(EarlyUpdate { session_id, kind });
+    inner
+        .early_updates
+        .push_back(EarlyUpdate { session_id, kind });
 }
 
 fn apply_reply_setup(

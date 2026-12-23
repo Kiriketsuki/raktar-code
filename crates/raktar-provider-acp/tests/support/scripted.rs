@@ -248,10 +248,7 @@ fn script_new_session(
         if session_id == &options.new_session_id {
             record_config_update(log, update);
         }
-        cx.send_notification(SessionNotification::new(
-            session_id.clone(),
-            update.clone(),
-        ))?;
+        cx.send_notification(SessionNotification::new(session_id.clone(), update.clone()))?;
     }
     responder.respond(
         NewSessionResponse::new(options.new_session_id.clone())
@@ -306,9 +303,8 @@ fn schedule_post_new_session_updates(
 
 fn record_config_update(log: &SharedLog, update: &SessionUpdate) {
     if let SessionUpdate::ConfigOptionUpdate(update) = update {
-        log.lock()
-            .expect("script log lock")
-            .agent_config_options = Some(update.config_options.clone());
+        log.lock().expect("script log lock").agent_config_options =
+            Some(update.config_options.clone());
     }
 }
 
@@ -375,10 +371,7 @@ fn script_resume(
         return responder.respond_with_error(Error::auth_required());
     }
     for (session_id, update) in &options.pre_resume_events {
-        cx.send_notification(SessionNotification::new(
-            session_id.clone(),
-            update.clone(),
-        ))?;
+        cx.send_notification(SessionNotification::new(session_id.clone(), update.clone()))?;
     }
     responder.respond(
         ResumeSessionResponse::new()

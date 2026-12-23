@@ -46,7 +46,12 @@ fn modes() -> agent_client_protocol::v1::schema::SessionModeState {
     mode_state("ask", &[("ask", "Ask"), ("code", "Code"), ("plan", "Plan")])
 }
 
-fn run_reactivate<F, T>(script: ScriptOptions, native: &'static str, opens: bool, body: F) -> (T, SharedLog)
+fn run_reactivate<F, T>(
+    script: ScriptOptions,
+    native: &'static str,
+    opens: bool,
+    body: F,
+) -> (T, SharedLog)
 where
     F: AsyncFnOnce(&mut AcpConnection) -> T,
 {
@@ -81,7 +86,10 @@ fn a60_b181_resume_new_worker_applies_early_config_update() {
         let reply = try_run_turn(connection, plain_request("reply", WorkStyle::Normal)).await;
         (update, reply)
     });
-    assert_eq!(result.0.expect("update model starts").status, TurnStatus::Completed);
+    assert_eq!(
+        result.0.expect("update model starts").status,
+        TurnStatus::Completed
+    );
     assert!(matches!(result.1, Err(AcpError::ModelNotAdvertised { .. })));
 }
 
@@ -136,10 +144,7 @@ fn a64_b185_later_resume_empty_reply_drops_config_update() {
         config_options: None,
         pre_resume_events: vec![(
             NATIVE_RESUME.to_owned(),
-            config_update(flat(
-                "update-a",
-                &[("update-a", "A"), ("update-b", "B")],
-            )),
+            config_update(flat("update-a", &[("update-a", "A"), ("update-b", "B")])),
         )],
         ..ScriptOptions::default()
     };
@@ -169,7 +174,10 @@ fn a65_b186_load_new_worker_applies_early_config_update() {
         let reply = try_run_turn(connection, plain_request("reply", WorkStyle::Normal)).await;
         (update, reply)
     });
-    assert_eq!(result.0.expect("update model starts").status, TurnStatus::Completed);
+    assert_eq!(
+        result.0.expect("update model starts").status,
+        TurnStatus::Completed
+    );
     assert!(matches!(result.1, Err(AcpError::ModelNotAdvertised { .. })));
 }
 
@@ -190,7 +198,10 @@ fn a65_b186_later_load_keeps_reply_models() {
         let update = try_run_turn(connection, plain_request("update", WorkStyle::Normal)).await;
         (reply, update)
     });
-    assert_eq!(result.0.expect("reply model starts").status, TurnStatus::Completed);
+    assert_eq!(
+        result.0.expect("reply model starts").status,
+        TurnStatus::Completed
+    );
     assert!(matches!(result.1, Err(AcpError::ModelNotAdvertised { .. })));
 }
 
@@ -221,11 +232,16 @@ fn a65_b186_e19_retry_after_failed_load_keeps_reply_models() {
                 .reactivate_session(NATIVE_LOAD, &folder, false)
                 .await
                 .expect("retry load");
-            let reply = try_run_turn(&mut connection, plain_request("reply", WorkStyle::Normal)).await;
-            let update = try_run_turn(&mut connection, plain_request("update", WorkStyle::Normal)).await;
+            let reply =
+                try_run_turn(&mut connection, plain_request("reply", WorkStyle::Normal)).await;
+            let update =
+                try_run_turn(&mut connection, plain_request("update", WorkStyle::Normal)).await;
             connection.close().expect("close");
             (reply, update)
         });
-    assert_eq!(result.0.expect("reply model starts").status, TurnStatus::Completed);
+    assert_eq!(
+        result.0.expect("reply model starts").status,
+        TurnStatus::Completed
+    );
     assert!(matches!(result.1, Err(AcpError::ModelNotAdvertised { .. })));
 }

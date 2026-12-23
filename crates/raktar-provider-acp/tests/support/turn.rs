@@ -225,15 +225,9 @@ pub(super) fn script_set_mode(
     responder.respond(SetSessionModeResponse::new())
 }
 
-fn send_script_events(
-    cx: &ConnectionTo<Client>,
-    events: &[(String, SessionUpdate)],
-) -> Result<()> {
+fn send_script_events(cx: &ConnectionTo<Client>, events: &[(String, SessionUpdate)]) -> Result<()> {
     for (session_id, update) in events {
-        cx.send_notification(SessionNotification::new(
-            session_id.clone(),
-            update.clone(),
-        ))?;
+        cx.send_notification(SessionNotification::new(session_id.clone(), update.clone()))?;
     }
     Ok(())
 }
@@ -352,9 +346,9 @@ pub async fn try_run_turn(
 ) -> Result<TurnEnd, AcpError> {
     connection.start_turn(request).await?;
     loop {
-        match connection.next_turn_event().await.expect("turn event") {
-            TurnEvent::End(end) => return Ok(end),
-            _ => {}
+        let event = connection.next_turn_event().await.expect("turn event");
+        if let TurnEvent::End(end) = event {
+            return Ok(end);
         }
     }
 }

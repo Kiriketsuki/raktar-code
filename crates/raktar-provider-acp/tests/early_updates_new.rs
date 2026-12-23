@@ -6,7 +6,7 @@ use agent_client_protocol::v1::schema::{
     ConfigOptionUpdate, CurrentModeUpdate, SessionConfigOption, SessionUpdate,
 };
 use raktar_provider_acp::{
-    AcpConnection, AcpError, AcpOptions, PermissionMode, SessionStart, TurnStatus, TurnRequest,
+    AcpConnection, AcpError, AcpOptions, PermissionMode, SessionStart, TurnRequest, TurnStatus,
     WorkStyle,
 };
 
@@ -47,7 +47,10 @@ where
     run_scripted_scenario(script, AcpOptions::default(), async move |connection| {
         let mut connection = connection.expect("connection");
         let _initialize = connection.initialize().await.expect("initialize");
-        let session = connection.open_session(&folder).await.expect("open session");
+        let session = connection
+            .open_session(&folder)
+            .await
+            .expect("open session");
         let result = body(&mut connection, session).await;
         connection.close().expect("close");
         result
@@ -77,7 +80,10 @@ fn a60_b181_early_config_update_replaces_reply_models() {
         let second = try_run_turn(connection, request("reply", WorkStyle::Normal)).await;
         (first, second)
     });
-    assert_eq!(result.0.expect("update model starts").status, TurnStatus::Completed);
+    assert_eq!(
+        result.0.expect("update model starts").status,
+        TurnStatus::Completed
+    );
     assert_eq!(
         result.1.expect_err("reply model is gone"),
         AcpError::ModelNotAdvertised {
@@ -105,7 +111,10 @@ fn a60_b181_last_early_config_update_wins() {
         let first = try_run_turn(connection, request("first", WorkStyle::Normal)).await;
         (second, first)
     });
-    assert_eq!(result.0.expect("second model starts").status, TurnStatus::Completed);
+    assert_eq!(
+        result.0.expect("second model starts").status,
+        TurnStatus::Completed
+    );
     assert!(matches!(result.1, Err(AcpError::ModelNotAdvertised { .. })));
 }
 
@@ -292,7 +301,10 @@ fn run_new_bound(other_count: usize) -> bool {
 // Spec 05 B183, A62. A session/new holds 32 early updates and drops the first on 33.
 fn a62_b183_session_new_bound_at_32_and_33() {
     assert!(run_new_bound(31), "32 updates should keep the first update");
-    assert!(!run_new_bound(32), "33 updates should drop the first update");
+    assert!(
+        !run_new_bound(32),
+        "33 updates should drop the first update"
+    );
 }
 
 fn run_load_bound(other_count: usize) -> bool {
@@ -322,8 +334,14 @@ fn run_load_bound(other_count: usize) -> bool {
 #[test]
 // Spec 05 B183, A62. A session/load of a new worker has the same 32 update bound.
 fn a62_b183_session_load_bound_at_32_and_33() {
-    assert!(run_load_bound(31), "32 updates should keep the first update");
-    assert!(!run_load_bound(32), "33 updates should drop the first update");
+    assert!(
+        run_load_bound(31),
+        "32 updates should keep the first update"
+    );
+    assert!(
+        !run_load_bound(32),
+        "33 updates should drop the first update"
+    );
 }
 
 #[test]

@@ -17,6 +17,8 @@ function Invoke-FirstRun {
     try {
         Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen.png' -WindowName 'window.png'
         Add-SummaryLine '- Pictures: screen.png and window.png.'
+        Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-home-empty.png' -WindowName 'home-empty.png'
+        Add-SummaryLine '- Empty home pictures: home-empty.png and screen-home-empty.png.'
     } catch {
         Add-Failure "Pictures failed: $($_.Exception.Message)"
         Add-SummaryLine "- Pictures: not saved. $($_.Exception.Message)"

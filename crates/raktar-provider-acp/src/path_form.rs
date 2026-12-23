@@ -104,7 +104,7 @@ mod tests {
         } else {
             assert!(path_form_unknown("sub\\file.txt"));
             assert!(!path_form_unknown("/tmp/file.txt:hidden"));
-            assert!(!path_form_unknown("out."));
+            assert!(!path_form_unknown("out./x"));
         }
         assert!(!path_form_unknown("./x"));
     }

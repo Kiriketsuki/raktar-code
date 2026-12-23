@@ -1,0 +1,52 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::timestamp::{Clock, SystemClock};
+
+/// Spec 05 B81 and E3: limit of each startup call.
+pub const STARTUP_CALL_TIMEOUT: Duration = Duration::from_secs(90);
+/// Spec 05 E5: limit of a stop confirmation.
+pub const STOP_CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(10);
+/// Spec 05 B105: limit of ACP session/close on an orderly close.
+pub const ORDERLY_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Spec 05 B103 and B108: host stop grace before force.
+pub const STOP_GRACE_MS: u64 = 5_000;
+/// Owner note of PR 218 and spec 06 B16: limit of executable resolve.
+pub const EXECUTABLE_RESOLVE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Spec 05 B132: limit of the error message of a prompt error.
+pub const PROMPT_ERROR_MESSAGE_MAX_CHARS: usize = 4_096;
+/// Spec 05 B132: limit of the error code of a prompt error.
+pub const PROMPT_ERROR_CODE_MAX_CHARS: usize = 128;
+/// Spec 05 B132: fixed message for an empty prompt error message.
+pub const PROMPT_ERROR_EMPTY_MESSAGE: &str = "The turn failed.";
+/// Spec 05 B130 and B131: mark in place of a removed secret or unreadable URL.
+pub const SECRET_MARK: &str = "[redacted]";
+/// Spec 05 B130: mark for a web address that cannot be read.
+pub const UNREADABLE_URL_MARK: &str = "[unreadable-url]";
+
+#[derive(Clone)]
+pub struct ProviderWorkerConfig {
+    pub clock: Arc<dyn Clock>,
+    pub startup_timeout: Duration,
+    pub stop_confirmation_timeout: Duration,
+    pub close_session_timeout: Duration,
+    pub stop_grace_ms: u64,
+    pub resolve_timeout: Duration,
+    #[cfg(feature = "test-support")]
+    pub deny_all_operations: bool,
+}
+
+impl Default for ProviderWorkerConfig {
+    fn default() -> Self {
+        Self {
+            clock: Arc::new(SystemClock),
+            startup_timeout: STARTUP_CALL_TIMEOUT,
+            stop_confirmation_timeout: STOP_CONFIRMATION_TIMEOUT,
+            close_session_timeout: ORDERLY_CLOSE_TIMEOUT,
+            stop_grace_ms: STOP_GRACE_MS,
+            resolve_timeout: EXECUTABLE_RESOLVE_TIMEOUT,
+            #[cfg(feature = "test-support")]
+            deny_all_operations: false,
+        }
+    }
+}

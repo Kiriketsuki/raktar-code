@@ -318,6 +318,7 @@ fn r1_9_rows_around_builds_only_three_rows() {
     assert!(!rows.is_empty() && rows.len() <= 3);
     let many = (0..60_000).map(|_| "ab").collect::<Vec<_>>().join("\n");
     let model = TextModel::new(TextConfig::multi_line()).set_value(&many, 0);
+    let mut layout = FieldLayout::new(config);
     layout.update(&model, config, &metrics);
     let rows = layout.rows_around(&model, Position::new(30_000, 1), 1);
     assert!(!rows.is_empty() && rows.len() <= 3);

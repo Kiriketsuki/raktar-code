@@ -143,7 +143,7 @@ pub(super) fn outcome_response(
     outcome: CommandOutcome,
 ) -> Response {
     match outcome {
-        CommandOutcome::Accepted { reply, cursor } => accepted_response(id, name, reply, cursor),
+        CommandOutcome::Accepted { reply, cursor } => accepted_response(id, name, *reply, cursor),
         CommandOutcome::Rejected { rejection, .. } => rejected_response(id, name, rejection),
     }
 }

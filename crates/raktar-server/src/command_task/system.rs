@@ -537,35 +537,38 @@ impl CommandHandle {
 }
 
 fn thread_create_reply(reply: CommandReply) -> Result<ThreadCreateReply, CommandError> {
+    let repeat = reply.repeat;
     match reply.outcome {
         CommandOutcome::Accepted {
-            reply: Reply::ThreadCreated { thread },
+            reply: accepted_reply,
             cursor,
-        } => {
-            let position = u64::try_from(cursor).map_err(|_| CommandError::NumberRange)?;
-            let thread_id = thread.thread_id.clone();
-            let projection = ThreadProjection {
-                thread,
-                runs: Vec::new(),
-                pending_requests: Vec::new(),
-                items: Vec::new(),
-                has_older_items: false,
-                older_page_token: None,
-                position,
-            };
-            Ok(ThreadCreateReply {
-                outcome: ThreadCreateOutcome::Accepted {
-                    thread_id,
-                    projection,
-                    cursor,
-                },
-                repeat: reply.repeat,
-            })
-        }
-        CommandOutcome::Accepted { .. } => Err(CommandError::UnknownStoredReply),
+        } => match *accepted_reply {
+            Reply::ThreadCreated { thread } => {
+                let position = u64::try_from(cursor).map_err(|_| CommandError::NumberRange)?;
+                let thread_id = thread.thread_id.clone();
+                let projection = ThreadProjection {
+                    thread,
+                    runs: Vec::new(),
+                    pending_requests: Vec::new(),
+                    items: Vec::new(),
+                    has_older_items: false,
+                    older_page_token: None,
+                    position,
+                };
+                Ok(ThreadCreateReply {
+                    outcome: ThreadCreateOutcome::Accepted {
+                        thread_id,
+                        projection: Box::new(projection),
+                        cursor,
+                    },
+                    repeat,
+                })
+            }
+            _ => Err(CommandError::UnknownStoredReply),
+        },
         CommandOutcome::Rejected { rejection, cursor } => Ok(ThreadCreateReply {
             outcome: ThreadCreateOutcome::Rejected { rejection, cursor },
-            repeat: reply.repeat,
+            repeat,
         }),
     }
 }

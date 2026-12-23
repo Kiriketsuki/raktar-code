@@ -73,7 +73,10 @@ fn finish_repeat(result: &CommitResult) -> Result<CommandReply, CommandError> {
             };
             let reply = decode_reply(text)?;
             Ok(CommandReply {
-                outcome: CommandOutcome::Accepted { reply, cursor },
+                outcome: CommandOutcome::Accepted {
+                    reply: Box::new(reply),
+                    cursor,
+                },
                 repeat: true,
             })
         }
@@ -132,7 +135,7 @@ fn finish_new_commit(
     }
     let reply = CommandReply {
         outcome: CommandOutcome::Accepted {
-            reply: decision.reply,
+            reply: Box::new(decision.reply),
             cursor: result.outcome_sequence,
         },
         repeat: false,

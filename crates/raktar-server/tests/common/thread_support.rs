@@ -131,7 +131,7 @@ pub fn accepted_create(reply: &ThreadCreateReply) -> (&str, &ThreadProjection, i
             thread_id,
             projection,
             cursor,
-        } => (thread_id, projection, *cursor),
+        } => (thread_id, projection.as_ref(), *cursor),
         other => panic!("expected accepted create, got {other:?}"),
     }
 }

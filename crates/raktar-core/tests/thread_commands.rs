@@ -1,6 +1,6 @@
 use raktar_core::{
-    Command, CoreError, CreateProject, CreateThread, DEFAULT_THREAD_PAGE_SIZE, DecisionState,
-    DeleteThread, LOCAL_PROVIDER_ID, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST,
+    Command, CoreError, CreateProject, CreateThread, DecisionState, DeleteThread,
+    LOCAL_PROVIDER_ID, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST,
     PERMISSION_MODE_ROUTINE_ACTIONS, PERMISSION_MODE_UNRESTRICTED, PERMISSION_MODES,
     PROJECT_CREATED_EVENT, ProviderCheckResult, RecordProviderCheck, RenameThread, Reply,
     RetireThread, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES,
@@ -172,7 +172,6 @@ fn thread_event_types_and_stream_helpers_match_the_interface() {
     assert!(THREAD_EVENT_TYPES.contains(&THREAD_RENAMED_EVENT));
     assert!(THREAD_EVENT_TYPES.contains(&THREAD_RETIRED_EVENT));
     assert!(THREAD_EVENT_TYPES.contains(&THREAD_DELETED_EVENT));
-    assert!(DEFAULT_THREAD_PAGE_SIZE > 0);
     assert_eq!(THREAD_TITLE_MAX_CHARS, 1_000);
     assert_eq!(THREAD_MODEL_MAX_CHARS, 128);
     assert_eq!(PERMISSION_MODES.len(), 4);

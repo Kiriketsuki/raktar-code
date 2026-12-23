@@ -79,7 +79,7 @@ impl Rejection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandOutcome {
-    Accepted { reply: Reply, cursor: i64 },
+    Accepted { reply: Box<Reply>, cursor: i64 },
     Rejected { rejection: Rejection, cursor: i64 },
 }
 
@@ -93,7 +93,7 @@ pub struct CommandReply {
 pub enum ThreadCreateOutcome {
     Accepted {
         thread_id: String,
-        projection: ThreadProjection,
+        projection: Box<ThreadProjection>,
         cursor: i64,
     },
     Rejected {

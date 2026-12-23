@@ -4,7 +4,7 @@ const WAIT_NS: u64 = 2_000_000_000u64
 const QUIET_NS: u64 = 200_000_000u64
 const POLL_NS: i64 = 10_000_000i64
 const CASE_TRAP: str = r"( trap 'echo late; exit 0' TERM; echo ready; while :; do :; done ) &"
-const CASE_IGNORE: str = r"( echo ready; while :; do :; done ) &"
+const CASE_IGNORE: str = r"( trap '' TERM; echo ready; while :; do :; done ) &"
 @derive(Copy)
 priv enum Way { ProcSys, Kill }
 @derive(Copy)

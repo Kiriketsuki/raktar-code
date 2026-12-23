@@ -1,4 +1,4 @@
 Workspace {
-    members: ["capture"]
+    members: ["capture", "group_signal"]
     toolchain: "0.0.19"
 }

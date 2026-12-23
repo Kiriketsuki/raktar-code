@@ -90,21 +90,42 @@ impl SessionSetupData {
         }
     }
 
-    pub(crate) fn update_mode(&mut self, mode_id: &str) {
+    /// Apply one mode update from the agent (spec 05 B182).
+    pub(crate) fn apply_mode_update(&mut self, mode_id: &str) {
         let trimmed = trim_white_space(mode_id);
-        if trimmed.is_empty() {
-            self.modes = SessionModes::default();
+        if trimmed.is_empty() || !self.offers_mode(trimmed) {
             return;
         }
-        self.modes.current = Some(trimmed.to_owned());
+        self.set_current_mode(trimmed);
+    }
+
+    /// Set the current mode to a mode the engine selected.
+    pub(crate) fn set_current_mode(&mut self, mode_id: &str) {
+        self.modes.current = Some(mode_id.to_owned());
         for option in &mut self.config_options {
             if option.category.as_deref() != Some(MODE_CATEGORY) {
                 continue;
             }
             if let ConfigOptionKind::Select { current, .. } = &mut option.kind {
-                *current = trimmed.to_owned();
+                *current = mode_id.to_owned();
             }
         }
+    }
+
+    fn offers_mode(&self, mode_id: &str) -> bool {
+        if self.modes.available.iter().any(|mode| mode.id == mode_id) {
+            return true;
+        }
+        let Some(option) = self.config_options.iter().find(|option| {
+            option.category.as_deref() == Some(MODE_CATEGORY)
+                && matches!(option.kind, ConfigOptionKind::Select { .. })
+        }) else {
+            return false;
+        };
+        let ConfigOptionKind::Select { choices, .. } = &option.kind else {
+            return false;
+        };
+        choices.iter().any(|choice| choice.value == mode_id)
     }
 }
 

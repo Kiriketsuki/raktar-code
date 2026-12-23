@@ -244,7 +244,7 @@ fn b83_reactivate_prefers_session_load_and_updates_worker_report() {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
             let session = connection
-                .reactivate_session("native-7", &folder)
+                .reactivate_session("native-7", &folder, true)
                 .await
                 .expect("reactivate");
             connection.close().expect("close");
@@ -280,7 +280,7 @@ fn b83_reactivate_uses_session_resume_when_load_is_absent() {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
             let session = connection
-                .reactivate_session("native-8", &folder)
+                .reactivate_session("native-8", &folder, true)
                 .await
                 .expect("reactivate");
             connection.close().expect("close");
@@ -311,7 +311,7 @@ fn b83_reactivate_fails_when_agent_offers_neither_load_nor_resume() {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
             let error = connection
-                .reactivate_session("native-9", &folder)
+                .reactivate_session("native-9", &folder, true)
                 .await
                 .expect_err("missing reactivation");
             connection.close().expect("close");

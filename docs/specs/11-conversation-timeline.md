@@ -28,7 +28,7 @@ Waiting after Slice 1:
 - Citations, overview strip, find, command output panels and rewind: later parts of this area, `08-desktop-shell-and-frame.md`, `10-thread-creation-and-composer.md`, `19-git-and-checkpoints.md`, `21-conversation-context.md`.
 - The card of a proposed plan and context cards: `05-provider-engine.md`, `10-thread-creation-and-composer.md`, `21-conversation-context.md` and a later part of this area.
 - Child approvals: `12-requests-and-approvals.md`, `13-thread-operations-and-status.md` and a later part of this area.
-- Other activity items: request rows `12-requests-and-approvals.md`, subagent rows `13-thread-operations-and-status.md` and `04-orchestration-core.md`, notices `13-thread-operations-and-status.md`, MCP app cards `22-tool-gateway-and-secrets.md`.
+- Other activity items: request rows `12-requests-and-approvals.md`, subagent rows `13-thread-operations-and-status.md` and `04-orchestration-core.md`, the stop notice `13-thread-operations-and-status.md`, a notice that an agent sends `05-provider-engine.md`. MCP app cards: `22-tool-gateway-and-secrets.md`.
 - File read excerpts, diff views and tool panel actions: `16-work-panel-and-files.md`.
 - History gaps and new turn anchoring: a later part of this area, `02-wire-protocol.md` and `14-interface-state-and-sync.md`.
 - More controls in the timeline wait for a later part of this area. They are the mark on a message that steered a run and the retry control of an interrupted run. They are also the menu of a link or path reference, the copy forms of a table and the run control of a code block.
@@ -165,7 +165,7 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 
 ### Slice 1 clarification: Notice row
 
-- B67. A timeline item of the kind notice shows as a row of its own with a warning mark and its text. B18 and B19 do not fold it. It has no control, and it stays in the history. This is baseline behaviour. The look of the row is a build choice.
+- B67. A timeline item of the kind notice shows as a row of its own with a mark and its text. The restart notice of `04-orchestration-core.md` B120 has a warning mark. B18 and B19 do not fold the row. It has no control, and it stays in the history. This is baseline behaviour. The look of the row is a build choice. A notice that an agent sends can have another mark, and it waits.
 
 ## States and transitions
 

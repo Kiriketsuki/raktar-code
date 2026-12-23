@@ -96,7 +96,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B22. When the provider does not confirm Stop within ten seconds, the server marks the stop request unanswered under `05-provider-engine.md` E5. The desktop app shows a notice that the agent did not answer Stop and offers Emergency stop. B46 gives the place of this notice.
 - B23. Emergency stop sends the thread id and the run id from the unanswered stop notice. The server stops the agent process that belongs to the thread.
 - B24. Emergency stop ends the presented in-flight run, its active attempt and its provider turn interrupted. It cancels each pending approval request of the run. The timeline gets no error row, because `05-provider-engine.md` B12 does not hold for this end of the agent process. Held queued runs stay held. This is baseline behaviour.
-- B25. Emergency stop reports an outcome and a list of other threads that share the agent process. Slice 1 has one worker per thread, so the list is empty and the shared outcome does not occur. The outcome takes one of killed, released or releasing.
+- B25. Emergency stop reports an outcome and a list of other threads that share the agent process. Slice 1 has one worker per thread, so the list is empty and the shared outcome does not occur. In Slice 1 the outcome has the value released or releasing. The value killed belongs to the systemd scope of `05-provider-engine.md` B104, and it waits with this scope.
 - B26. A releasing outcome tells the person that the turn stopped and that the agent process is still shutting down.
 - B27. If the run in the notice is not the current target, Emergency stop fails with reason superseded and changes nothing.
 
@@ -125,7 +125,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B42. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
 - B43. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. The server takes every length that `02-wire-protocol.md` B5 allows for an HTTP body.
 - B44. An accepted edit stores the text as sent. When the queued run starts, the server applies the text limit of `04-orchestration-core.md` B8. Text over this limit fails the run with an error item and sends no prompt.
-- B45. On Emergency stop the server waits at most 10 seconds for the provider worker of the thread to end. Past that limit the reply has the outcome releasing, or killed when the server killed the agent process. The rest ends in the background.
+- B45. On Emergency stop the server waits at most 10 seconds for the provider worker of the thread to end. Past that limit the reply has the outcome releasing. The rest ends in the background.
 
 ### Slice 1 clarification: Stop line, failed run and edit in the composer
 
@@ -137,8 +137,8 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 
 ### Slice 1 clarification: Target and outcome of Emergency stop
 
-- B51. When Emergency stop names no run id, the server takes the run in flight. Without one, it takes the newest run that has started. It never takes a queued run. This is baseline behaviour.
-- B52. The outcome of B25 has the value killed when the server ended the agent process by force. In the other cases the value releasing says that the wait of B45 ended first. The value released stands for the rest. This is baseline behaviour.
+- B51. When Emergency stop names no run id, the server takes the run in flight. Without one, it takes the newest run that is not queued. A run with the status cancelled that never started counts too. This is baseline behaviour.
+- B52. The outcome of B25 has the value releasing when the wait of B45 ended before the provider worker of the thread. In each other case it has the value released. This includes a forced end of the agent process and a thread with no worker. This is baseline behaviour.
 
 ## States and transitions
 
@@ -274,7 +274,7 @@ Scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Rak
 - A15. (B47) Let a run fail. Check the notice under the top bar with the reason, and the error row in the timeline. Close the notice. Open another thread and come back. Check that the notice stays away. Let the next run fail too. Check that a new notice shows. Send a message to an agent that works. Check that the notice goes away when the run starts.
 - A16. (B28, B48, B49, B50, E19) Hold the start of a run and send two more messages. Check that both wait in the queue. Type a text in the composer. Edit the first message. Check its text and the focus in the composer, and the cancel control in its row. Change the text and press the send shortcut. Check that the queue holds the new text and that the composer shows the typed text again. Edit the second message and cancel. Check that it has its old text. Let the server refuse the next update. Edit the second message, change its text and update it. Check the notice that the update failed and the open edit. Remove this message in a second client. Check that the edit ends and that a notice says that the app dropped the changed text. Clear the composer. Edit the first message and change its text. Remove this message in the second client. Check that the changed text is in the composer and that a notice says so.
 - A17. (B20, B22, B46) Stop an agent that does not answer and wait ten seconds. Activate Stop again. Check that the line shows the pending stop state with a new time and no Emergency stop. Wait ten seconds. Check that Emergency stop is back.
-- A18. (B24, B51, B52) Let an agent work that does not answer Stop, and queue a message behind the run. Send Stop thread. Send Emergency stop with no run id. Check the outcome killed. Check that the run in flight has the status interrupted. Check that the queued run stays held. Check that the timeline shows no error row.
+- A18. (B24, B25, B45, B51, B52) Use an agent that does not answer Stop and that advertises no session close. Let it work, and queue a message behind the run. Send Stop thread. Send Emergency stop with no run id. Check the outcome released. Check that the run in flight has the status interrupted. Check that the queued run stays held. Check that the timeline shows no error row. Repeat this with an agent that advertises a session close and never answers it. Check the outcome releasing.
 
 ## Open questions
 

@@ -29,6 +29,7 @@ Waiting after Slice 1, in this area:
 - Subagents and companion threads: `13-thread-operations-and-status.md` and a later part of this area.
 - Automatic retirement rules: later part of this area, `09-sidebar-and-threads.md` and `20-pull-requests-and-issues.md`.
 - Queue reorder: a later part of this area. Queue edit and remove: `13-thread-operations-and-status.md`.
+- The two commands for messages on hold, one for the whole queue and one for one queued message: a later part of this area.
 - Complex follow-up actions: later part of this area. Checkpoints: `19-git-and-checkpoints.md`. Pull request refresh: `20-pull-requests-and-issues.md`. Title refresh: `13-thread-operations-and-status.md`. Short text task: later `05-provider-engine.md`.
 - Retry, provider recovery and provider switch: a later part of this area and `21-conversation-context.md`.
 - Automatic continuation after restart: a later part of this area.
@@ -252,12 +253,12 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 ### Slice 1 clarification: Commands for an unknown or deleted thread
 
 - B122. A command that names an unknown thread fails and changes nothing. This holds for each command of this area, of `09-sidebar-and-threads.md` and of `13-thread-operations-and-status.md`. This is baseline behaviour. The error has the tag `not-found` and `details.reason` of `unknown-thread`, as a build choice.
-- B123. On a deleted thread, Stop thread and Delete thread succeed and change nothing. Emergency stop succeeds with the outcome released. Each other command fails as in B122. This is baseline behaviour.
+- B123. On a deleted thread, Stop thread succeeds and changes nothing. Delete thread succeeds too. The thread then keeps its deleted time and gets a new updated time. Emergency stop succeeds with the outcome released. Each other command fails as in B122. This is baseline behaviour.
 
 ### Slice 1 clarification: Choices of a thread
 
 - B124. The thread record of `03-durable-state.md` holds four choices: the provider, the model, the permission mode and the work style. Create thread sets them, and each run takes them from there under B10. In Slice 1 only the permission mode can change later. The baseline can change the other three too, and this part waits.
-- B125. A client changes the permission mode with the Set thread permission mode command and the `state-operate` scope. Content is a thread id and a permission mode. A run in flight keeps its mode until its provider turn ends. A new attempt under B20 uses the new mode. A queued run uses the mode that the thread has when it starts. This is baseline behaviour.
+- B125. A client changes the permission mode with the Set thread permission mode command and the `state-operate` scope. Content is a thread id and a permission mode. A provider turn keeps the mode that the thread had when this turn started. Each turn that starts after the change uses the new mode. This holds for a run that has not started its first turn yet, for a new attempt under B20 and for a queued run. This is baseline behaviour.
 
 ## States and transitions
 
@@ -435,7 +436,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A31. (B18, B21, B116, B117, B119) Queue a message and stop the run. Wait until the run has ended. Send another message. Check that its run starts at once. Let an item of the stopped run arrive now. Check that it stands before the new message. Let the new run end. Check that the queued run starts then. Check that its ordinal is now higher than the one of the newer run. Check that its message comes after all items of the newer run. Send a message, and steer before its provider turn starts. Let the turn start. Check that the item of the steer stands in this run. Check that the queued run of the steer has the status cancelled.
 - A32. (B35, B118) Send a message and end the server by force before the provider turn starts. Start the server again. Check that the timeline shows no row for the message and that the list of the queue shows it. Edit the message in the queue. Send a second message and let both runs end. Check that the first message comes after all items of the second run. Check that it has the edited text. Do the first three steps again and remove the message from the queue. Check that the timeline shows no row for it.
 - A33. (B34, B120, B121) End the server by force while an agent works, and start it again. Check that the run has the status cancelled. Check that its last row says that the server restarted. Restart the server once more. Check that this row is still there. Stop the server in order while an agent works. Start it again. Check that this run has the status cancelled and such a row.
-- A34. (B122, B123) Send each command of a thread with an unknown thread id. Check that each one gets `not-found` and that nothing changes. Delete a thread. Send Stop thread and Delete thread for it. Check that both succeed. Send Emergency stop for it. Check the outcome released. Rename it, visit it, mark it unread, retire it and send a message to it. Check that each one gets `not-found`.
+- A34. (B122, B123) Send each command of a thread with an unknown thread id. Check that each one gets `not-found` and that nothing changes. Delete a thread that has a queued message. Send Stop thread for it. Check that it succeeds. Send Delete thread for it again. Check that it succeeds and that the deleted time stays. Send Emergency stop for it. Check the outcome released. Rename it, visit it, mark it unread, retire it, set its permission mode and send a message to it. Check that each one gets `not-found`. Edit its queued message and remove it. Check that each one gets `not-found`.
 - A35. (B124, B125) Create a thread with the mode Ask first and let its run end. Set the mode Unrestricted and read the thread snapshot. Check that the thread record holds the new mode. Send a message. Check that its run asks for no approval. Set the mode Ask first while the agent works. Check that the turn in flight asks for no approval. Steer the run. Check that the new attempt asks for an approval. Queue a message, and set the mode Unrestricted before its run starts. Check that this run asks for no approval.
 
 ## Open questions

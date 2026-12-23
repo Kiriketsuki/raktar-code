@@ -90,7 +90,7 @@ Repeat-safe commands:
 - B17. A repeat of an accepted ordinary thread command returns its recorded outcome sequence and events. It writes nothing.
 - B18. A repeat of a stored rejection returns the same rejection and error text. It writes no state change.
 - B19. A command id that belongs to another thread or project fails with a conflict error and changes nothing.
-- B32. Two commands that start a message on hold wait for a later part of `04-orchestration-core.md`. The rule for their repeat comes with them.
+- B32. Two commands for messages on hold wait for a later part of `04-orchestration-core.md`. One starts the queue again, and one starts one queued message. The rule for their repeat comes with them.
 - B33. A repeat of a project command returns its command record and outcome sequence with no stored events.
 - B37. Mode limits, policy limits and steers blocked by a pending question record no rejection.
 
@@ -301,7 +301,7 @@ This area uses no outside tool or outside protocol.
 - A13. (B29, B30, E9) Queue one pending process-bound action. End the server process with a repeatable action and a process-bound action running. Restart and confirm all three.
 - A14. (B31, E10) Store an unknown action kind. Confirm it becomes failed and the next action runs.
 - A15. (E12) Store an event with an unknown type. Confirm a client read skips it and an internal read fails.
-- A16. (B32, B33) Repeat a project command and confirm no stored events.
+- A16. (B32, B33) Repeat a project command. Check that it stores no events. Check that the server knows no command that starts the queue again and none that starts one queued message.
 - A17. (B34) Start the server on an older schema. Confirm migrations run once before the server accepts commands. Confirm old stored events remain readable.
 - A18. (B35) Commit one project change and one thread change. Confirm only the thread change advances the stored projection position.
 - A19. (B38, B39, B40) Store a long text field in a record of this area. Check that the server reads it as stored.

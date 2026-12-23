@@ -74,7 +74,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 ## Behaviour
 
 - B1. The sidebar list shows the active threads of the one project in the connected environment. In Slice 2 the list shows the active threads of every project of every switched-on environment.
-- B2. The sidebar reads rows from the catalog view of area 14. Snapshots replace rows. Updates add, change or remove rows without a reload.
+- B2. The sidebar reads rows from the catalog view of area 14. Snapshots replace rows. Updates add, change or remove rows at once, with no action of the person.
 - B3. Rows sort newest first by the later of thread creation time and revival time.
 - B4. A row shows the thread title.
 - B5. A row shows the thread status from area 13. It is the presented run status or idle. Values are idle and the area 04 run state names.
@@ -99,7 +99,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B24. A row menu offers Delete as a destructive action. Delete needs the `state-operate` scope. Without it the menu entry disables.
 - B25. The delete confirm setting has default on. When on, Delete opens a confirm dialog. It names the thread title and warns that delete clears conversation history. Cancel closes the dialog and sends no command. When off, the app sends the command at once.
 - B26. On confirm, the app sends the Delete thread command with thread id. The server marks the thread deleted and cancels its active run, attempt, turn and pending approval requests. The thread leaves the catalog and list. The reply carries the commit cursor.
-- B27. When the deleted thread is open, the app opens the newest remaining thread of the project, or home. A navigation failure shows an error notice. In Slice 2 only a remaining thread of the environment and project of the deleted thread counts.
+- B27. When the deleted thread is open, the app opens the newest remaining thread of the project, or home. This route replaces history under `08-desktop-shell-and-frame.md` B37. A navigation failure shows an error notice. In Slice 2 only a remaining thread of the environment and project of the deleted thread counts.
 - B28. On a failed delete, the app shows an error notice and keeps the row.
 - B29. When another client deletes a thread, its row leaves on the catalog update. If open, area 08 returns the app home.
 - B30. Delete is permanent. The deleted thread cannot open and its history is unreadable.
@@ -122,7 +122,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B41. Every row shows the environment mark. This includes the local environment and a single environment.
 - B42. The environment mark shows an environment icon and the display name of the environment.
 - B43. The environment mark adds no screen reader text. The screen reader text of the row does not name the environment.
-- B44. A change of the display name updates the environment mark on every row without a reload.
+- B44. A change of the display name updates the environment mark on every row at once.
 
 ### Slice 2: Row actions across environments
 

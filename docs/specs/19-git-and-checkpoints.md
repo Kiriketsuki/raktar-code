@@ -195,7 +195,7 @@ These reads send no command and write no event.
 
 ## Errors and edge cases
 
-- E1. The folder is not inside a Git repository. Repository state returns is repository false, branch name null, has working tree changes false, empty changed files and zero totals. File diff returns file change null, an empty patch and the truncation flag false. No error occurs.
+- E1. The folder is not inside a Git repository. A folder that does not exist gets the same replies. Repository state returns is repository false, branch name null, has working tree changes false, empty changed files and zero totals. File diff returns file change null, an empty patch and the truncation flag false. No error occurs.
 - E2. File diff names a folder outside the allowed workspace folders. The request fails with reason `folder-not-allowed` and returns no data. Area 07 owns the allowed workspace folders.
 - E3. The file has no uncommitted change or the path is absent. File diff returns file change null, an empty patch and the truncation flag false. No error occurs.
 - E4. The file is binary. Added lines and removed lines are zero. The patch gives a binary-file notice with no hunks.

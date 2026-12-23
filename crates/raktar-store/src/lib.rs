@@ -33,8 +33,8 @@ pub use migrations::{MigrationEvent, MigrationStep};
 pub use types::{
     CommandRecord, CommandStatus, CommitRequest, CommitResult, EventFilter, NewEvent,
     ReadModelChange, ReadModelRow, ReadModelRowSnapshot, ReadModelRowsSnapshot,
-    ReadModelThreadRowsSnapshot, StoreOptions, StoredEdit, StoredEvent, StreamPosition, TargetKind,
-    ThreadPlace,
+    ReadModelThreadRowsSnapshot, ReadModelThreadSnapshot, StoreOptions, StoredEdit, StoredEvent,
+    StreamPosition, TargetKind, ThreadPlace,
 };
 
 /// One open connection to the state database.

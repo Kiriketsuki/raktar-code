@@ -581,6 +581,7 @@ fn thread_create_reply(reply: CommandReply) -> Result<ThreadCreateReply, Command
                 let projection = ThreadProjection {
                     thread,
                     runs: Vec::new(),
+                    attempts: Vec::new(),
                     pending_requests: Vec::new(),
                     items: Vec::new(),
                     has_older_items: false,

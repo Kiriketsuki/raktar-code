@@ -1,5 +1,8 @@
 use raktar_core::ThreadRecord;
-use raktar_messages::{ActivityItemChanged, ActivityItemRecord, ToValue, Value};
+use raktar_messages::{
+    ActivityItemChanged, ActivityItemRecord, AttemptRecord, PendingRequestSummary, RunRecord,
+    ToValue, Value,
+};
 use raktar_server::thread_parts::{ThreadProjection, activity_item_json, core_value_json};
 use serde_json::json;
 
@@ -85,6 +88,7 @@ fn snapshot_projection_items_use_the_same_item_json() {
     let projection = ThreadProjection {
         thread: thread_record(),
         runs: Vec::new(),
+        attempts: Vec::new(),
         pending_requests: Vec::new(),
         items: vec![item()],
         has_older_items: false,
@@ -93,4 +97,69 @@ fn snapshot_projection_items_use_the_same_item_json() {
     };
     let projection_json = serde_json::to_value(&projection).expect("projection json");
     assert_eq!(projection_json["items"][0], expected_item_json());
+}
+
+fn run_record() -> RunRecord {
+    RunRecord {
+        run_id: "run-1".to_string(),
+        thread_id: "thread-1".to_string(),
+        ordinal: 1,
+        user_message_id: "message-1".to_string(),
+        status: "running".to_string(),
+        current_attempt: Some("attempt-1".to_string()),
+        provider: "local-acp".to_string(),
+        model: "default".to_string(),
+        requested_at: FIXED_TIME.to_string(),
+        started_at: None,
+        completed_at: None,
+        on_hold: false,
+        stop_requested_at: None,
+        queued_message: None,
+    }
+}
+
+fn attempt_record() -> AttemptRecord {
+    AttemptRecord {
+        attempt_id: "attempt-1".to_string(),
+        run_id: "run-1".to_string(),
+        ordinal: 1,
+        status: "running".to_string(),
+        reason: "initial".to_string(),
+        provider_conversation_id: "conversation-1".to_string(),
+        started_at: None,
+        completed_at: None,
+    }
+}
+
+fn pending_request() -> PendingRequestSummary {
+    PendingRequestSummary {
+        request_id: "request-1".to_string(),
+        kind: "command".to_string(),
+        created_at: FIXED_TIME.to_string(),
+    }
+}
+
+#[test]
+fn snapshot_run_attempt_and_request_json_match_their_event_payload_json() {
+    let run = run_record();
+    let attempt = attempt_record();
+    let request = pending_request();
+    let projection = ThreadProjection {
+        thread: thread_record(),
+        runs: vec![run.clone()],
+        attempts: vec![attempt.clone()],
+        pending_requests: vec![request.clone()],
+        items: vec![item()],
+        has_older_items: false,
+        older_page_token: None,
+        position: 7,
+    };
+    let projection_json = serde_json::to_value(&projection).expect("projection json");
+    let run_json = core_value_json(&run.to_value()).expect("run json");
+    let attempt_json = core_value_json(&attempt.to_value()).expect("attempt json");
+    let request_json = core_value_json(&request.to_value()).expect("request json");
+    let mut expected_run = run_json;
+    expected_run["attempts"] = json!([attempt_json]);
+    assert_eq!(projection_json["runs"][0], expected_run);
+    assert_eq!(projection_json["pending_requests"][0], request_json);
 }

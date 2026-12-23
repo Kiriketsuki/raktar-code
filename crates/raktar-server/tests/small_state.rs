@@ -31,6 +31,7 @@ const TIME: &str = "2026-12-21T16:00:00Z";
 const FIRST_RUN_ORDINAL: u64 = 1;
 const ITEM_COUNT: u64 = 3;
 const LAST_ITEM_POSITION: u64 = 101;
+const FIRST_ITEM_EVENT_POSITION: i64 = 100;
 
 fn item_record(number: u64) -> ActivityItemRecord {
     ActivityItemRecord {
@@ -49,8 +50,9 @@ fn item_record(number: u64) -> ActivityItemRecord {
 }
 
 fn seed_item_log(path: &std::path::Path) {
-    let mut events = Vec::new();
-    let mut changes = Vec::new();
+    let seeded = build_turn_events();
+    let mut events: Vec<NewEvent> = seeded.events.iter().map(new_event).collect();
+    let mut changes: Vec<ReadModelChange> = seeded.changes.iter().map(convert_change).collect();
     for number in 1..=ITEM_COUNT {
         let item = item_record(number);
         let ordinal = item.ordinal;
@@ -65,7 +67,7 @@ fn seed_item_log(path: &std::path::Path) {
         events.push(NewEvent {
             event_id: format!("evt-item-{number}"),
             stream: format!("thread:{THREAD_ID}"),
-            stream_position: i64::try_from(number).expect("position"),
+            stream_position: FIRST_ITEM_EVENT_POSITION + i64::try_from(number).expect("position"),
             event_type: ACTIVITY_ITEM_CHANGED_EVENT.to_string(),
             occurred_at: 1,
             run_id: Some(RUN_ID.to_string()),

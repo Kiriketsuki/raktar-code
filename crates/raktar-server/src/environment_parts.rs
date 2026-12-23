@@ -6,7 +6,8 @@ use raktar_core::binding_rules::{
 };
 use raktar_core::{
     DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID,
-    PROVIDER_RECORD_KIND, decode_local_agent_settings, decode_stored_provider_record,
+    PROVIDER_RECORD_KIND, STARTUP_REPORT_KEY, STARTUP_REPORT_KIND, decode_local_agent_settings,
+    decode_stored_provider_record, read_startup_report_record,
 };
 use raktar_messages::{ProviderRecord, ProviderStatus, SignInStatus};
 use raktar_wire::SETTINGS_FILE_REJECTED;
@@ -72,6 +73,8 @@ pub struct ProviderRecordView {
     pub message: Option<String>,
     pub checked_at: String,
     pub models: Vec<ProviderModelView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permission_modes: Vec<String>,
 }
 
 /// Engine issue #94 view of one local agent environment variable.
@@ -280,11 +283,31 @@ pub async fn local_agent_settings(
     Ok(vec![local_agent_settings_view(settings)])
 }
 
-/// Engine issue #94 agrees the stub. Engine issue #104 replaces this stub body.
+/// Spec 02 B166 and spec 07 Data: read the current startup report row.
 pub async fn startup_report(
-    _store: &StoreHandle,
+    store: &StoreHandle,
 ) -> Result<Option<StartupReportView>, EnvironmentPartsError> {
-    Ok(None)
+    let row = store
+        .read_model_row(STARTUP_REPORT_KIND, STARTUP_REPORT_KEY)
+        .await
+        .map_err(EnvironmentPartsError::Store)?;
+    let Some(record_text) = row else {
+        return Ok(None);
+    };
+    let record =
+        read_startup_report_record(&record_text).map_err(|_| EnvironmentPartsError::Decode)?;
+    Ok(Some(startup_report_view(record)))
+}
+
+fn startup_report_view(record: raktar_core::StartupReportRecord) -> StartupReportView {
+    StartupReportView {
+        start_folder: record.start_folder,
+        start_folder_name: record.start_folder_name,
+        startup_project: record.startup_project,
+        startup_project_created: record.startup_project_created,
+        startup_thread: record.startup_thread,
+        startup_thread_created: record.startup_thread_created,
+    }
 }
 
 fn provider_record_view(provider_id: String, record: ProviderRecord) -> ProviderRecordView {
@@ -305,6 +328,7 @@ fn provider_record_view(provider_id: String, record: ProviderRecord) -> Provider
                 default_flag: Some(entry.default_flag),
             })
             .collect(),
+        permission_modes: record.permission_modes,
     }
 }
 

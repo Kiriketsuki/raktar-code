@@ -296,13 +296,13 @@ fn a43_stream_steps_match_the_spec() {
     let (_, release) = snapshot(stream, "One.\n\nTwo is long.\n\nThree", 1_800);
     assert_release(release, Some("One.\n\nTwo is long.\n\n"));
 
-    let mut stream = TextStream::default();
+    let stream = TextStream::default();
     let (next, release) = snapshot(stream, "One.\n\nTwo", 0);
     assert_release(release, Some("One.\n\n"));
     let (_, release) = end(next, " is done", 100);
     assert_release(release, Some("One.\n\nTwo is done"));
 
-    let mut stream = TextStream::default();
+    let stream = TextStream::default();
     let (next, release) = snapshot(stream, "First answer.\n\nMore", 0);
     assert_release(release, Some("First answer.\n\n"));
     let (_, release) = snapshot(next, "Second answer.\n\nMore", 500);

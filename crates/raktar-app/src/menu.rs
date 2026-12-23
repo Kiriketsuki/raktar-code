@@ -151,7 +151,8 @@ impl PanelHost for MenuView {
 
 impl MenuView {
     pub fn new(cx: &mut Context<Self>, open_parts: Entity<OpenPartsState>) -> Self {
-        let (panel, release) = ListPanelState::new(cx, open_parts, <Self as PanelHost>::PREFIX);
+        let (panel, release): (ListPanelState<Menu>, Subscription) =
+            ListPanelState::new(cx, open_parts, <Self as PanelHost>::PREFIX);
         Self {
             panel,
             _release: release,

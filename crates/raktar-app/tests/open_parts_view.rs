@@ -119,6 +119,10 @@ fn stack_len(state: &Entity<OpenPartsState>, cx: &VisualTestContext) -> usize {
     state.read_with(cx, |state, _| state.len())
 }
 
+fn escape_free(state: &Entity<OpenPartsState>, cx: &mut VisualTestContext) -> bool {
+    cx.update(|_, app| escape_is_free(state, false, app))
+}
+
 #[gpui::test]
 fn a25_menu_over_dialog_escape_closes_top_and_repeat_stays(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(cx);
@@ -236,12 +240,12 @@ fn a25_dropped_menu_view_leaves_state_and_frees_escape(cx: &mut TestAppContext) 
         menu.open(vec![MenuEntry::new("Rename")], window, cx)
     });
     assert_eq!(stack_len(&state, cx), 1);
-    assert!(!escape_is_free(&state, false, cx));
+    assert!(!escape_free(&state, cx));
     drop(view);
     cx.update(|_, _| {});
     cx.run_until_parked();
     assert!(state.read_with(cx, |state, _| state.is_empty()));
-    assert!(escape_is_free(&state, false, cx));
+    assert!(escape_free(&state, cx));
 }
 
 struct DropHarness {
@@ -324,7 +328,7 @@ fn a25_dropped_busy_dialog_leaves_state_and_lower_closes_first(cx: &mut TestAppC
     });
     support::draw(cx);
     assert_eq!(stack_len(&state, cx), 2);
-    assert!(!escape_is_free(&state, false, cx));
+    assert!(!escape_free(&state, cx));
     root.update_in(cx, |harness, _window, _cx| {
         harness.top = None;
     });
@@ -340,5 +344,5 @@ fn a25_dropped_busy_dialog_leaves_state_and_lower_closes_first(cx: &mut TestAppC
     assert!(!lower.read_with(cx, |dialog, _| dialog.is_open()));
     assert!(state.read_with(cx, |state, _| state.is_empty()));
     assert!(cx.update(|window, _| background.is_focused(window)));
-    assert!(escape_is_free(&state, false, cx));
+    assert!(escape_free(&state, cx));
 }

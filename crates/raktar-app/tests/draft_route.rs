@@ -12,7 +12,9 @@ use gpui::{
 use raktar_app::catalog_data::{CatalogData, ProjectRow};
 use raktar_app::draft_view::{DRAFT_COMPOSER_ID, DRAFT_HEADING_ID, DRAFT_VIEW_ID};
 use raktar_app::local_connection::LocalConnectionView;
-use raktar_app::local_state::{Draft, LocalState, SavedThreadTexts, ThreadTextEntry};
+use raktar_app::local_state::{
+    Draft, LocalState, SavedThreadTexts, ThreadTextEntry, set_draft_text,
+};
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::route_view::Route;
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
@@ -648,4 +650,26 @@ fn f2_draft_debug_shows_text_length_and_hides_text() {
     assert!(!debug.contains("hello"));
     assert!(debug.contains("text_len"));
     assert!(debug.contains(&TEXT.chars().count().to_string()));
+}
+
+#[test]
+fn b27_draft_text_change_does_not_copy_the_120000_char_text() {
+    let mut state = LocalState::default();
+    state.drafts.insert(
+        DRAFT_ID.to_string(),
+        draft(DRAFT_ID, ENVIRONMENT_ID, PROJECT_ID, ""),
+    );
+    let big = "a".repeat(120_000);
+    let big_pointer = big.as_ptr();
+    let state = set_draft_text(state, DRAFT_ID, big);
+    let stored = &state.drafts.get(DRAFT_ID).expect("draft").text;
+    assert_eq!(stored.len(), 120_000);
+    assert_eq!(stored.as_ptr(), big_pointer);
+    let mut runner = StateWriteRunner::memory_only(state);
+    let next = "b".repeat(120_000);
+    let next_pointer = next.as_ptr();
+    runner.set_draft_text(DRAFT_ID, next, 1_000);
+    let stored = &runner.state().drafts.get(DRAFT_ID).expect("draft").text;
+    assert_eq!(stored.len(), 120_000);
+    assert_eq!(stored.as_ptr(), next_pointer);
 }

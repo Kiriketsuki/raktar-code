@@ -53,7 +53,7 @@ fn draft_frame(theme: &Theme, heading_text: String, heading_bottom: f32) -> Stat
         .child(draft_heading(theme, heading_text, heading_bottom))
 }
 
-fn draft_heading(theme: &Theme, heading_text: String, heading_bottom: f32) -> Stateful<Div> {
+fn draft_heading(theme: &Theme, heading_text: String, heading_bottom: f32) -> Div {
     div()
         .absolute()
         .left(px(0.0))

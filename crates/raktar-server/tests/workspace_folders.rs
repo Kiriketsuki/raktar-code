@@ -4,9 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::TempHome;
-use raktar_server::workspace_folders::{
-    AllowedWorkspaceFolders, FOLDER_NOT_ALLOWED_REASON, folder_in_folder_set,
-};
+use raktar_server::workspace_folders::{AllowedWorkspaceFolders, FOLDER_NOT_ALLOWED_REASON};
 
 fn create_folders(paths: &[&Path]) {
     for path in paths {
@@ -33,27 +31,19 @@ fn blocker_path(home: &TempHome) -> PathBuf {
 fn a8_b14_b15_b27_e12_file_diff_and_workspace_write_folder_checks() {
     let home = TempHome::new("workspace-a8");
     let (project, subfolder, start, outside) = project_folders(&home);
-    let folders = AllowedWorkspaceFolders::local_session(&start, std::slice::from_ref(&project))
-        .expect("build local folders");
-    assert!(folders.allows_folder(&project).expect("project root"));
-    assert!(folders.allows_folder(&subfolder).expect("subfolder"));
-    assert!(folders.allows_folder(&start).expect("start folder"));
-    assert!(!folders.allows_folder(&outside).expect("outside folder"));
+    let folders =
+        AllowedWorkspaceFolders::new(std::slice::from_ref(&start), std::slice::from_ref(&project));
+    assert!(folders.allows_folder(&project));
+    assert!(folders.allows_folder(&subfolder));
+    assert!(folders.allows_folder(&start));
+    assert!(!folders.allows_folder(&outside));
     let refusal = folders
         .require_folder(&outside)
         .expect_err("outside folder must fail");
     assert_eq!(refusal.reason(), "folder-not-allowed");
     assert_eq!(FOLDER_NOT_ALLOWED_REASON, "folder-not-allowed");
-    assert!(
-        folders
-            .allows_workspace_write(&subfolder)
-            .expect("write inside project")
-    );
-    assert!(
-        !folders
-            .allows_workspace_write(&start)
-            .expect("write in start folder")
-    );
+    assert!(folders.allows_workspace_write(&subfolder));
+    assert!(!folders.allows_workspace_write(&start));
     let write_refusal = folders
         .require_workspace_write(&outside)
         .expect_err("write outside project must fail");
@@ -76,10 +66,10 @@ fn a13_b14_b15_b29_roots_are_not_allowed_but_local_start_root_is() {
         root
     };
     let inside = root.join("raktar-root-inside");
-    let folders = AllowedWorkspaceFolders::local_session(&start, &[root.clone(), project])
-        .expect("build folders");
-    assert!(!folders.allows_folder(&root).expect("root project folder"));
-    assert!(!folders.allows_folder(&inside).expect("folder inside root"));
+    let roots = [root.clone(), project];
+    let folders = AllowedWorkspaceFolders::new(std::slice::from_ref(&start), &roots);
+    assert!(!folders.allows_folder(&root));
+    assert!(!folders.allows_folder(&inside));
     assert_eq!(
         folders
             .require_folder(&inside)
@@ -87,20 +77,19 @@ fn a13_b14_b15_b29_roots_are_not_allowed_but_local_start_root_is() {
             .reason(),
         "folder-not-allowed"
     );
-    let local_root =
-        AllowedWorkspaceFolders::local_session(&root, &[]).expect("local session at root");
-    assert!(local_root.allows_folder(&root).expect("start folder root"));
+    let local_root = AllowedWorkspaceFolders::new(std::slice::from_ref(&root), &[]);
+    assert!(local_root.allows_folder(&root));
 }
 
 #[test]
 fn b15_folder_check_uses_the_given_folder_set_as_input() {
     let home = TempHome::new("workspace-set");
     let (project, subfolder, start, outside) = project_folders(&home);
-    let custom_set = vec![subfolder.clone()];
-    assert!(folder_in_folder_set(&subfolder, &custom_set).expect("custom subfolder"));
-    assert!(!folder_in_folder_set(&project, &custom_set).expect("project parent"));
-    assert!(!folder_in_folder_set(&start, &custom_set).expect("start folder"));
-    assert!(!folder_in_folder_set(&outside, &custom_set).expect("outside folder"));
+    let folders = AllowedWorkspaceFolders::new(std::slice::from_ref(&subfolder), &[]);
+    assert!(folders.allows_folder(&subfolder));
+    assert!(!folders.allows_folder(&project));
+    assert!(!folders.allows_folder(&start));
+    assert!(!folders.allows_folder(&outside));
 }
 
 #[test]
@@ -110,11 +99,10 @@ fn b14_b15_e12_unresolved_project_root_keeps_other_projects() {
     let blocker = blocker_path(&home);
     let bad_root = blocker.join("child");
     let roots = [bad_root.clone(), project.clone()];
-    let folders =
-        AllowedWorkspaceFolders::local_session(&start, &roots).expect("build local folders");
-    assert!(folders.allows_folder(&project).expect("good project"));
-    assert!(folders.allows_folder(&subfolder).expect("good subfolder"));
-    assert!(!folders.allows_folder(&bad_root).expect("bad root"));
+    let folders = AllowedWorkspaceFolders::new(std::slice::from_ref(&start), &roots);
+    assert!(folders.allows_folder(&project));
+    assert!(folders.allows_folder(&subfolder));
+    assert!(!folders.allows_folder(&bad_root));
     assert_eq!(
         folders
             .require_folder(&bad_root)
@@ -123,11 +111,7 @@ fn b14_b15_e12_unresolved_project_root_keeps_other_projects() {
         "folder-not-allowed"
     );
     let bad_subfolder = bad_root.join("folder");
-    assert!(
-        !folders
-            .allows_folder(&bad_subfolder)
-            .expect("bad subfolder")
-    );
+    assert!(!folders.allows_folder(&bad_subfolder));
     assert_eq!(
         folders
             .require_folder(&bad_subfolder)
@@ -143,17 +127,14 @@ fn b14_b15_e12_unresolved_start_folder_keeps_project_roots() {
     let (project, subfolder, _start, _outside) = project_folders(&home);
     let blocker = blocker_path(&home);
     let bad_start = blocker.join("start-child");
-    let folders =
-        AllowedWorkspaceFolders::local_session(&bad_start, std::slice::from_ref(&project))
-            .expect("build local folders");
-    assert!(folders.allows_folder(&project).expect("project"));
-    assert!(folders.allows_folder(&subfolder).expect("subfolder"));
-    let bad_subfolder = bad_start.join("folder");
-    assert!(
-        !folders
-            .allows_folder(&bad_subfolder)
-            .expect("bad start subfolder")
+    let folders = AllowedWorkspaceFolders::new(
+        std::slice::from_ref(&bad_start),
+        std::slice::from_ref(&project),
     );
+    assert!(folders.allows_folder(&project));
+    assert!(folders.allows_folder(&subfolder));
+    let bad_subfolder = bad_start.join("folder");
+    assert!(!folders.allows_folder(&bad_subfolder));
     assert_eq!(
         folders
             .require_folder(&bad_subfolder)
@@ -201,10 +182,10 @@ fn create_broken_folder_link(home: &TempHome, project: &Path) -> PathBuf {
 fn b14_e12_link_that_leads_nowhere_is_not_inside() {
     let home = TempHome::new("workspace-broken-link");
     let (project, _, start, _) = project_folders(&home);
-    let folders = AllowedWorkspaceFolders::local_session(&start, std::slice::from_ref(&project))
-        .expect("build folders");
+    let folders =
+        AllowedWorkspaceFolders::new(std::slice::from_ref(&start), std::slice::from_ref(&project));
     let link = create_broken_folder_link(&home, &project);
-    assert!(!folders.allows_folder(&link).expect("broken link"));
+    assert!(!folders.allows_folder(&link));
     assert_eq!(
         folders
             .require_folder(&link)
@@ -219,12 +200,12 @@ fn b14_e12_link_that_leads_nowhere_is_not_inside() {
 fn b14_e12_path_through_a_file_is_not_inside() {
     let home = TempHome::new("workspace-through-file");
     let (project, _, start, _) = project_folders(&home);
-    let folders = AllowedWorkspaceFolders::local_session(&start, std::slice::from_ref(&project))
-        .expect("build folders");
+    let folders =
+        AllowedWorkspaceFolders::new(std::slice::from_ref(&start), std::slice::from_ref(&project));
     let blocker = project.join("file-blocker");
     fs::write(&blocker, "block").expect("write blocker file");
     let through = blocker.join("inside");
-    assert!(!folders.allows_folder(&through).expect("through file"));
+    assert!(!folders.allows_folder(&through));
     assert_eq!(
         folders
             .require_folder(&through)
@@ -243,8 +224,8 @@ fn a13_b14_b15_e12_link_or_junction_to_outside_folder_fails() {
         return;
     }
     let folders =
-        AllowedWorkspaceFolders::local_session(&start, &[project]).expect("build folders");
-    assert!(!folders.allows_folder(&link).expect("linked folder"));
+        AllowedWorkspaceFolders::new(std::slice::from_ref(&start), std::slice::from_ref(&project));
+    assert!(!folders.allows_folder(&link));
     let refusal = folders
         .require_folder(&link)
         .expect_err("linked folder must fail");

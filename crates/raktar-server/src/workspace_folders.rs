@@ -38,7 +38,6 @@ pub enum WorkspaceFolderError {
     Store(StoreTaskError),
     Decode,
     Blocking,
-    Resolve(PathResolveError),
     NotAllowed,
 }
 
@@ -48,7 +47,6 @@ impl WorkspaceFolderError {
             Self::Store(error) => error.tag(),
             Self::Decode => "workspace-folder-decode-failed",
             Self::Blocking => "workspace-folder-task-failed",
-            Self::Resolve(error) => error.tag(),
             Self::NotAllowed => FOLDER_NOT_ALLOWED_REASON,
         }
     }
@@ -58,15 +56,8 @@ impl WorkspaceFolderError {
             Self::Store(error) => error.message(),
             Self::Decode => "stored project record could not be decoded",
             Self::Blocking => "the workspace folder task ended without a result",
-            Self::Resolve(error) => error.message(),
             Self::NotAllowed => FOLDER_NOT_ALLOWED_MESSAGE,
         }
-    }
-}
-
-impl From<PathResolveError> for WorkspaceFolderError {
-    fn from(error: PathResolveError) -> Self {
-        Self::Resolve(error)
     }
 }
 
@@ -100,19 +91,12 @@ pub fn resolve_path_links(path: &Path) -> Result<PathBuf, PathResolveError> {
     Err(PathResolveError::NotFound)
 }
 
-/// Build the allowed workspace folders of the local desktop session.
-pub fn allowed_workspace_folders(start_folder: &Path, project_roots: &[PathBuf]) -> Vec<PathBuf> {
+fn allowed_workspace_folders(input: &[PathBuf]) -> Vec<PathBuf> {
     let mut folders = Vec::new();
-    if let Ok(resolved) = resolve_path_links(start_folder) {
-        push_unique(&mut folders, resolved);
-    }
-    for root in project_roots {
-        let Ok(resolved) = resolve_path_links(root) else {
+    for folder in input {
+        let Ok(resolved) = resolve_path_links(folder) else {
             continue;
         };
-        if is_root_folder(&resolved) {
-            continue;
-        }
         push_unique(&mut folders, resolved);
     }
     folders
@@ -132,72 +116,6 @@ fn allowed_project_roots(project_roots: &[PathBuf]) -> Vec<PathBuf> {
     roots
 }
 
-/// Check a folder against a folder set that the caller gives.
-pub fn folder_in_folder_set(
-    folder: &Path,
-    folders: &[PathBuf],
-) -> Result<bool, WorkspaceFolderError> {
-    let Ok(resolved) = resolve_path_links(folder) else {
-        return Ok(false);
-    };
-    Ok(folder_in_resolved_set(&resolved, folders))
-}
-
-fn folder_in_resolved_set(candidate: &Path, folders: &[PathBuf]) -> bool {
-    for entry in folders {
-        let Ok(resolved) = resolve_path_links(entry) else {
-            continue;
-        };
-        if path_is_within(candidate, &resolved) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Check a workspace write folder against the project workspace roots.
-pub fn folder_in_project_roots(
-    folder: &Path,
-    project_roots: &[PathBuf],
-) -> Result<bool, WorkspaceFolderError> {
-    let Ok(resolved) = resolve_path_links(folder) else {
-        return Ok(false);
-    };
-    let roots = allowed_project_roots(project_roots);
-    Ok(roots.iter().any(|root| path_is_within(&resolved, root)))
-}
-
-/// Return the resolved folder or the folder-not-allowed error value.
-pub fn require_allowed_folder(
-    folder: &Path,
-    folders: &[PathBuf],
-) -> Result<PathBuf, WorkspaceFolderError> {
-    let Ok(resolved) = resolve_path_links(folder) else {
-        return Err(WorkspaceFolderError::NotAllowed);
-    };
-    if folder_in_resolved_set(&resolved, folders) {
-        Ok(resolved)
-    } else {
-        Err(WorkspaceFolderError::NotAllowed)
-    }
-}
-
-/// Return the resolved folder or refuse a workspace write outside project roots.
-pub fn require_project_root_folder(
-    folder: &Path,
-    project_roots: &[PathBuf],
-) -> Result<PathBuf, WorkspaceFolderError> {
-    let Ok(resolved) = resolve_path_links(folder) else {
-        return Err(WorkspaceFolderError::NotAllowed);
-    };
-    let roots = allowed_project_roots(project_roots);
-    if roots.iter().any(|root| path_is_within(&resolved, root)) {
-        Ok(resolved)
-    } else {
-        Err(WorkspaceFolderError::NotAllowed)
-    }
-}
-
 /// The allowed workspace folders and project roots of one local session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllowedWorkspaceFolders {
@@ -206,14 +124,17 @@ pub struct AllowedWorkspaceFolders {
 }
 
 impl AllowedWorkspaceFolders {
-    pub fn local_session(
-        start_folder: &Path,
-        project_roots: &[PathBuf],
-    ) -> Result<Self, WorkspaceFolderError> {
-        Ok(Self {
-            folders: allowed_workspace_folders(start_folder, project_roots),
-            project_roots: allowed_project_roots(project_roots),
-        })
+    /// Build from the allowed folder list and the project workspace roots.
+    pub fn new(folders: &[PathBuf], project_roots: &[PathBuf]) -> Self {
+        let project_roots = allowed_project_roots(project_roots);
+        let mut allowed = allowed_workspace_folders(folders);
+        for root in &project_roots {
+            push_unique(&mut allowed, root.clone());
+        }
+        Self {
+            folders: allowed,
+            project_roots,
+        }
     }
 
     pub fn folders(&self) -> &[PathBuf] {
@@ -224,40 +145,29 @@ impl AllowedWorkspaceFolders {
         &self.project_roots
     }
 
-    pub fn allows_folder(&self, folder: &Path) -> Result<bool, WorkspaceFolderError> {
-        let Ok(resolved) = resolve_path_links(folder) else {
-            return Ok(false);
-        };
-        Ok(folder_in_resolved_set(&resolved, &self.folders))
+    pub fn allows_folder(&self, folder: &Path) -> bool {
+        resolve_in_set(folder, &self.folders).is_ok()
     }
 
-    pub fn allows_workspace_write(&self, folder: &Path) -> Result<bool, WorkspaceFolderError> {
-        let Ok(resolved) = resolve_path_links(folder) else {
-            return Ok(false);
-        };
-        Ok(self
-            .project_roots
-            .iter()
-            .any(|root| path_is_within(&resolved, root)))
+    pub fn allows_workspace_write(&self, folder: &Path) -> bool {
+        resolve_in_set(folder, &self.project_roots).is_ok()
     }
 
     pub fn require_folder(&self, folder: &Path) -> Result<PathBuf, WorkspaceFolderError> {
-        require_allowed_folder(folder, &self.folders)
+        resolve_in_set(folder, &self.folders)
     }
 
     pub fn require_workspace_write(&self, folder: &Path) -> Result<PathBuf, WorkspaceFolderError> {
-        let Ok(resolved) = resolve_path_links(folder) else {
-            return Err(WorkspaceFolderError::NotAllowed);
-        };
-        if self
-            .project_roots
-            .iter()
-            .any(|root| path_is_within(&resolved, root))
-        {
-            Ok(resolved)
-        } else {
-            Err(WorkspaceFolderError::NotAllowed)
-        }
+        resolve_in_set(folder, &self.project_roots)
+    }
+}
+
+fn resolve_in_set(folder: &Path, set: &[PathBuf]) -> Result<PathBuf, WorkspaceFolderError> {
+    let resolved = resolve_path_links(folder).map_err(|_| WorkspaceFolderError::NotAllowed)?;
+    if set.iter().any(|entry| path_is_within(&resolved, entry)) {
+        Ok(resolved)
+    } else {
+        Err(WorkspaceFolderError::NotAllowed)
     }
 }
 
@@ -285,9 +195,12 @@ pub async fn load_local_session_folders(
 ) -> Result<AllowedWorkspaceFolders, WorkspaceFolderError> {
     let roots = load_project_roots(store).await?;
     let start = start_folder.to_path_buf();
-    tokio::task::spawn_blocking(move || AllowedWorkspaceFolders::local_session(&start, &roots))
-        .await
-        .map_err(|_| WorkspaceFolderError::Blocking)?
+    tokio::task::spawn_blocking(move || {
+        let folders = [start];
+        AllowedWorkspaceFolders::new(&folders, &roots)
+    })
+    .await
+    .map_err(|_| WorkspaceFolderError::Blocking)
 }
 
 fn absolute_path(path: &Path) -> Result<PathBuf, PathResolveError> {

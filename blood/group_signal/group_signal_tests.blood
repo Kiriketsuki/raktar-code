@@ -71,14 +71,8 @@ priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.P
         continue(turn + 1)
     }
     assert leader > 1
-    assert waited
-    assert sent
-    assert gone
-    if ignores {
-        assert alive
-    } else {
-        assert std.text.from_utf8_lossy(out.view_of()) == "ready\nlate\n"
-    }
+    assert waited && sent && gone
+    if ignores { assert alive } else { assert std.text.from_utf8_lossy(out.view_of()) == "ready\nlate\n" }
 }
 priv fn check_guard(way: Way) -> () needs { std.sys.ProcSys, GroupKill } {
     for id in [1i32, 0i32, -1i32] {

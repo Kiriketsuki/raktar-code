@@ -162,10 +162,13 @@ It reports the server process id and path before each close.
 
 Before the second start, the script writes a placement file that fits the display.
 It writes `device-preferences.json` with the dark appearance.
-It checks that the second window opens with the written position and size.
+It checks that the second window size equals the written size.
+It checks that the Win32 client origin is within 8 pixels of the written position on each axis.
+It deletes the placement file after the window shows.
+
 It checks that the window buttons are light on the dark palette.
 It saves `screen-dark.png` and `window-dark.png`.
-It checks that the placement file still holds the written values after the close.
+After the close, it checks that the app wrote the file with the same position and size.
 
 Before the third start, the script writes a placement file outside every display.
 It checks that the third window opens with the default size and closes it.

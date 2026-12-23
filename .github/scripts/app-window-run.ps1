@@ -7,7 +7,8 @@ $CloseWaitSeconds = 15
 $PollMilliseconds = 250
 $ClosePollMilliseconds = 200
 $KillWaitMilliseconds = 5000
-$SizeToleranceLogicalPixels = 2
+# GPUI splits the Windows invisible window border symmetrically, so the Win32 client origin can differ by 4 pixels on the vertical axis. Allow 8 pixels on each axis.
+$PlacementOriginToleranceLogicalPixels = 8
 $ServerName = 'raktar-server.exe'
 $AppRelativePath = 'target\debug\raktar.exe'
 $ServerRelativePath = 'target\debug\raktar-server.exe'
@@ -89,9 +90,9 @@ function Get-ExitCode {
     return 'unknown'
 }
 
-function Test-IntegerNear {
-    param([int]$Actual, [int]$Expected)
-    return [Math]::Abs($Actual - $Expected) -le $SizeToleranceLogicalPixels
+function Test-WithinTolerance {
+    param([int]$Actual, [int]$Expected, [int]$Tolerance)
+    return [Math]::Abs($Actual - $Expected) -le $Tolerance
 }
 
 function Add-OutputToSummary {
@@ -640,19 +641,28 @@ function Invoke-SecondRun {
         return $false
     }
     Add-SummaryLine "- Second start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
+    $deletedPlacement = $false
+    if (Test-Path -LiteralPath $placementPath) {
+        Remove-Item -LiteralPath $placementPath -Force
+        $deletedPlacement = $true
+    }
+    Add-SummaryLine "- Deleted the placement file after the window showed: $deletedPlacement."
+    if (-not $deletedPlacement) {
+        Add-Failure 'Second start: the placement file was missing after the window showed, so the delete proof failed.'
+    }
     Start-Sleep -Seconds $SettleSeconds
     Add-SummaryLine "- Waited $SettleSeconds seconds after the visible window."
     $metrics = $null
     try {
         $metrics = Get-WindowMetrics -Handle $run.Handle
-        $positionMatches = (Test-IntegerNear $metrics.BoundsX $RestorePlacement.X) -and (Test-IntegerNear $metrics.BoundsY $RestorePlacement.Y)
-        $sizeMatches = (Test-IntegerNear $metrics.LogicalWidth $RestorePlacement.Width) -and (Test-IntegerNear $metrics.LogicalHeight $RestorePlacement.Height)
-        Add-SummaryLine "- Second window client: position ($($metrics.BoundsX), $($metrics.BoundsY)) logical pixels (GPUI window bounds), Win32 client origin ($($metrics.ClientX), $($metrics.ClientY)), size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (client physical $($metrics.ClientWidth) x $($metrics.ClientHeight), outer physical $($metrics.OuterWidth) x $($metrics.OuterHeight), outer origin ($($metrics.Left), $($metrics.Top)), dpi $($metrics.Dpi)). Expected: position ($($RestorePlacement.X), $($RestorePlacement.Y)), size $($RestorePlacement.Width) x $($RestorePlacement.Height). Position matches: $positionMatches. Size matches: $sizeMatches."
-        if (-not $positionMatches) {
-            Add-Failure "Second start: window position ($($metrics.BoundsX), $($metrics.BoundsY)) does not match the placement ($($RestorePlacement.X), $($RestorePlacement.Y))."
+        $originMatches = (Test-WithinTolerance $metrics.ClientX $RestorePlacement.X $PlacementOriginToleranceLogicalPixels) -and (Test-WithinTolerance $metrics.ClientY $RestorePlacement.Y $PlacementOriginToleranceLogicalPixels)
+        $sizeMatches = ($metrics.LogicalWidth -eq $RestorePlacement.Width) -and ($metrics.LogicalHeight -eq $RestorePlacement.Height)
+        Add-SummaryLine "- Second window client: size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (client physical $($metrics.ClientWidth) x $($metrics.ClientHeight), outer physical $($metrics.OuterWidth) x $($metrics.OuterHeight), outer origin ($($metrics.Left), $($metrics.Top)), dpi $($metrics.Dpi)). Expected size: $($RestorePlacement.Width) x $($RestorePlacement.Height). Size matches exactly: $sizeMatches. GPUI window bounds origin ($($metrics.BoundsX), $($metrics.BoundsY)). Win32 client origin ($($metrics.ClientX), $($metrics.ClientY)). Expected position ($($RestorePlacement.X), $($RestorePlacement.Y)). Origin within $PlacementOriginToleranceLogicalPixels pixels on each axis: $originMatches."
+        if (-not $originMatches) {
+            Add-Failure "Second start: Win32 client origin ($($metrics.ClientX), $($metrics.ClientY)) is more than $PlacementOriginToleranceLogicalPixels pixels from the placement ($($RestorePlacement.X), $($RestorePlacement.Y))."
         }
         if (-not $sizeMatches) {
-            Add-Failure "Second start: window size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) does not match the placement $($RestorePlacement.Width) x $($RestorePlacement.Height)."
+            Add-Failure "Second start: window client size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) does not equal the placement $($RestorePlacement.Width) x $($RestorePlacement.Height)."
         }
     } catch {
         Add-Failure "Second start: could not measure the window: $($_.Exception.Message)"
@@ -687,10 +697,11 @@ function Invoke-SecondRun {
     $close = Invoke-CloseAndReport -Run $run -Label 'Second close'
     $placement = Save-RunPlacement -PlacementPath $placementPath -ArtifactRoot $ArtifactRoot -ArtifactName 'window-placement-after-second-run.json' -Heading 'Placement file after second close'
     if ($null -ne $placement) {
-        $fileMatches = (Test-IntegerNear $placement.X $RestorePlacement.X) -and (Test-IntegerNear $placement.Y $RestorePlacement.Y) -and (Test-IntegerNear $placement.Width $RestorePlacement.Width) -and (Test-IntegerNear $placement.Height $RestorePlacement.Height) -and ($placement.Maximized -eq [bool]$RestorePlacement.Maximized)
-        Add-SummaryLine "- Placement file holds the restore placement: $fileMatches."
+        Add-SummaryLine '- The app wrote the placement file on close: True.'
+        $fileMatches = ($placement.X -eq $RestorePlacement.X) -and ($placement.Y -eq $RestorePlacement.Y) -and ($placement.Width -eq $RestorePlacement.Width) -and ($placement.Height -eq $RestorePlacement.Height) -and ($placement.Maximized -eq [bool]$RestorePlacement.Maximized)
+        Add-SummaryLine "- Placement file after close holds the same position and size as before the start: $fileMatches."
         if (-not $fileMatches) {
-            Add-Failure 'Second close: the placement file does not hold the restore placement.'
+            Add-Failure 'Second close: the placement file does not hold the same position and size as before the start.'
         }
     }
     return ($close.AppEnded -and $close.ServersEnded)
@@ -713,7 +724,7 @@ function Invoke-ThirdRun {
     Add-SummaryLine "- Third start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
     try {
         $metrics = Get-WindowMetrics -Handle $run.Handle
-        $defaultMatches = (Test-IntegerNear $metrics.LogicalWidth $FirstResult.DefaultWidth) -and (Test-IntegerNear $metrics.LogicalHeight $FirstResult.DefaultHeight)
+        $defaultMatches = ($metrics.LogicalWidth -eq $FirstResult.DefaultWidth) -and ($metrics.LogicalHeight -eq $FirstResult.DefaultHeight)
         Add-SummaryLine "- Third window size: $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (client physical $($metrics.ClientWidth) x $($metrics.ClientHeight), outer physical $($metrics.OuterWidth) x $($metrics.OuterHeight), dpi $($metrics.Dpi)). Default size from first start: $($FirstResult.DefaultWidth) x $($FirstResult.DefaultHeight). Matches: $defaultMatches."
         if (-not $defaultMatches) {
             Add-Failure "Third start: window size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) does not match the default size $($FirstResult.DefaultWidth) x $($FirstResult.DefaultHeight)."

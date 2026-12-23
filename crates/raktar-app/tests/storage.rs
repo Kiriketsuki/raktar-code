@@ -274,7 +274,7 @@ fn e11_missing_and_corrupt_thread_text_files_load_defaults() {
         FileStateStore::new(dir.path()).load_state().thread_texts,
         Default::default()
     );
-    let two_unsent = r#"{"env-1":{"thread-1":[{"text":"one"},{"text":"two"}]}}"#;
+    let two_unsent = r#"{"environments":{"env-1":{"thread-1":[{"text":"one"},{"text":"two"}]}}}"#;
     fs::write(&path, two_unsent).expect("write invalid thread texts");
     assert_eq!(
         FileStateStore::new(dir.path()).load_state().thread_texts,

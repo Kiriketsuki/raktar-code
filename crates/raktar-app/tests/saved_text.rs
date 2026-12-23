@@ -217,8 +217,13 @@ fn b167_order_send_fails_with_filled_composer_keeps_both_texts_once() {
 
 #[test]
 fn b167_order_person_closes_notice_removes_the_copy_and_keeps_composer_text() {
-    let state = set_thread_text(LocalState::default(), &key(THREAD_ID), SECOND_TEXT);
-    let state = record_send_copy(state, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
+    let state = record_send_copy(
+        LocalState::default(),
+        &key(THREAD_ID),
+        MESSAGE_1,
+        FIRST_TEXT,
+    );
+    let state = set_thread_text(state, &key(THREAD_ID), SECOND_TEXT);
     let closed = dismiss_send_copy(state, &key(THREAD_ID), MESSAGE_1);
     assert_eq!(
         closed.thread_texts.unsent_text(&key(THREAD_ID)),
@@ -238,8 +243,13 @@ fn b167_order_person_closes_notice_removes_the_copy_and_keeps_composer_text() {
 
 #[test]
 fn b167_order_person_deletes_thread_removes_waiting_copy_and_notice() {
-    let state = set_thread_text(LocalState::default(), &key(THREAD_ID), SECOND_TEXT);
-    let state = record_send_copy(state, &key(THREAD_ID), MESSAGE_1, FIRST_TEXT);
+    let state = record_send_copy(
+        LocalState::default(),
+        &key(THREAD_ID),
+        MESSAGE_1,
+        FIRST_TEXT,
+    );
+    let state = set_thread_text(state, &key(THREAD_ID), SECOND_TEXT);
     let deleted = delete_thread_texts(state, &key(THREAD_ID));
     let (restarted, effects) = resolve_saved_text_on_start(deleted, &live(&[THREAD_ID], &[]));
     assert!(restarted.thread_texts.entries(&key(THREAD_ID)).is_empty());

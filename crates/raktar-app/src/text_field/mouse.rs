@@ -1,9 +1,7 @@
 use gpui::{
-    App, Context, KeyDownEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window,
-    px,
+    Context, KeyDownEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window, px,
 };
 
-use super::moves::Platform;
 use super::text::Position;
 use super::view::{TextFieldView, TextKey, TextKeyEvent};
 use crate::theme;
@@ -143,13 +141,5 @@ pub(super) fn key_event(
         primary,
         repeat: event.is_held,
         composition_open,
-    }
-}
-
-pub(super) fn platform_for(cx: &App) -> Platform {
-    if cx.platform_info().is_mac() {
-        Platform::MacOs
-    } else {
-        Platform::Other
     }
 }

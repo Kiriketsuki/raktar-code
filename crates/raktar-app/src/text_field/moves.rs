@@ -5,11 +5,7 @@ use super::text::{
 };
 use super::undo::EditKind;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Platform {
-    MacOs,
-    Other,
-}
+pub use crate::shortcuts::Platform;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyModifiers {

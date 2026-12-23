@@ -9,7 +9,7 @@ use gpui::{
 
 use super::layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
 use super::model::{FieldMode, ShownRow, TextConfig, TextModel};
-use super::mouse::{key_event, platform_for};
+use super::mouse::key_event;
 use super::moves::{KeyModifiers, MoveCommand, command_for_key};
 use super::text::Position;
 use super::undo::EditKind;
@@ -526,7 +526,7 @@ impl TextFieldView {
             alt,
             primary,
         };
-        let platform = platform_for(cx);
+        let platform = crate::shortcuts::Platform::current();
         let Some(command) = command_for_key(key, key_modifiers, platform) else {
             return;
         };

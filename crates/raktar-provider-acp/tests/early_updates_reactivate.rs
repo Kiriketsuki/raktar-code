@@ -178,10 +178,7 @@ fn a61_b182_load_new_worker_ignores_config_update_with_other_session_id() {
         result.0.expect("reply model starts").status,
         TurnStatus::Completed
     );
-    assert!(matches!(
-        result.1,
-        Err(AcpError::ModelNotAdvertised { .. })
-    ));
+    assert!(matches!(result.1, Err(AcpError::ModelNotAdvertised { .. })));
 }
 
 #[test]
@@ -211,10 +208,7 @@ fn b87_later_load_without_reply_config_keeps_last_early_config_update() {
         result.0.expect("last model starts").status,
         TurnStatus::Completed
     );
-    assert!(matches!(
-        result.1,
-        Err(AcpError::ModelNotAdvertised { .. })
-    ));
+    assert!(matches!(result.1, Err(AcpError::ModelNotAdvertised { .. })));
 }
 
 #[test]

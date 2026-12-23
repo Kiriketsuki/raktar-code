@@ -112,10 +112,10 @@ fn permission_request(
             "newPath": new_path,
         }));
     }
-    if let Some(input) = &options.permission_input_json {
-        if let Ok(value) = from_str::<Value>(input) {
-            fields = fields.raw_input(value);
-        }
+    if let Some(input) = &options.permission_input_json
+        && let Ok(value) = from_str::<Value>(input)
+    {
+        fields = fields.raw_input(value);
     }
     if options.permission_unknown_content {
         fields = fields.content(vec![ToolCallContent::Terminal(Terminal::new(

@@ -9,6 +9,7 @@ use raktar_core::{
 use raktar_messages::{FailureItem, TurnStartReply, TurnStopReply, Value, record_field};
 
 use crate::command_task::CommandHandle;
+use crate::logging::COMPONENT;
 use crate::provider_worker::{ProviderInput, ProviderWorkerHandle};
 use crate::store_task::StoreHandle;
 use crate::turn_start::resolve_turn_start;
@@ -120,20 +121,26 @@ impl TurnActionExecutor {
     }
 
     async fn execute_release(&self, action: &QueuedAction) -> Result<(), String> {
+        // The full release rule is issue #427 and the emergency stop command is issue #368.
         let thread_id = action_text(action, "thread_id")?;
         let Some(provider) = self.provider.handle() else {
             return Ok(());
         };
-        let _ = provider.close_worker_for_thread(&thread_id).await;
+        if !provider.close_worker_for_thread(&thread_id).await {
+            log_worker_close_unconfirmed(RELEASE_WORKER_ACTION_KIND);
+        }
         Ok(())
     }
 
     async fn execute_emergency_stop(&self, action: &QueuedAction) -> Result<(), String> {
+        // The full release rule is issue #427 and the emergency stop command is issue #368.
         let thread_id = action_text(action, "thread_id")?;
         let Some(provider) = self.provider.handle() else {
             return Ok(());
         };
-        let _ = provider.close_worker_for_thread(&thread_id).await;
+        if !provider.close_worker_for_thread(&thread_id).await {
+            log_worker_close_unconfirmed(EMERGENCY_STOP_ACTION_KIND);
+        }
         Ok(())
     }
 
@@ -235,4 +242,13 @@ fn action_text(action: &QueuedAction, name: &str) -> Result<String, String> {
         Ok(Value::Text(text)) => Ok(text.clone()),
         _ => Err(format!("missing action field: {name}")),
     }
+}
+
+fn log_worker_close_unconfirmed(action_kind: &str) {
+    tracing::warn!(
+        component = COMPONENT,
+        event = "worker_close_unconfirmed",
+        action_kind = action_kind,
+        message = "the provider worker did not close for the action"
+    );
 }

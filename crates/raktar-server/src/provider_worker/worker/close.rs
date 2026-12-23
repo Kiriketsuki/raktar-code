@@ -12,7 +12,7 @@ impl WorkerActor {
     pub(super) async fn close_worker(&mut self) {
         self.cancel_pending(ApprovalStatus::Cancelled);
         if let Some(turn) = self.active_turn.take() {
-            self.finish_cancelled_turn(&turn);
+            self.finish_cancelled_turn(&turn).await;
         }
         if let Some(runtime) = self.agent.take() {
             self.close_runtime_idle(runtime).await;

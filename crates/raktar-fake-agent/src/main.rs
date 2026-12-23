@@ -93,11 +93,13 @@ macro_rules! on_request {
 }
 
 fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
+    let cancel_options = options.clone();
     let agent = Agent
         .v1()
         .name("raktar-fake-agent")
         .on_receive_notification(
             async move |_notification: CancelNotification, _cx| {
+                log_request(&cancel_options, "session/cancel");
                 CANCEL_RECEIVED.store(true, Ordering::SeqCst);
                 Ok(())
             },

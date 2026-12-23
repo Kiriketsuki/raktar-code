@@ -1,9 +1,14 @@
+mod action_records;
 mod commit;
 mod live;
 mod project_create;
 mod provider;
+mod provider_activity;
+mod provider_inputs;
 mod reset;
+mod run_commands;
 mod sensitive_edits;
+mod startup_clear;
 mod startup_report;
 mod system;
 mod task_loop;
@@ -14,8 +19,9 @@ mod value_lifecycle;
 pub use system::{CommandHandle, CommandSystem};
 pub use types::{
     CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, CreateThreadInput, FollowUpOutcome, FollowUpResult, LiveEvent, Rejection,
-    SettingsSaveOutcome, ThreadCreateOutcome, ThreadCreateReply,
+    CommandTaskError, CreateThreadInput, FollowUpOutcome, FollowUpResult, LiveEvent,
+    ProviderInputReply, Rejection, RunCommandOutcome, RunCommandReply, SettingsSaveOutcome,
+    ThreadCreateOutcome, ThreadCreateReply,
 };
 
 pub const COMMAND_INBOX_CAPACITY: usize = 64;

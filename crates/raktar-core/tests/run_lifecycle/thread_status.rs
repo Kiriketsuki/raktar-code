@@ -72,6 +72,11 @@ fn a2_b9_b10_b11_b12_b13_thread_status_running_completed_interrupted_failed_canc
         occurred_at: TIME_3.to_string(),
         run_id: RUN_ID.to_string(),
         attempt_id: ATTEMPT_ID.to_string(),
+        error: raktar_messages::FailureItem {
+            tag: "agent-start-failed".to_string(),
+            code: None,
+            message: "The agent start failed.".to_string(),
+        },
     };
     let failed_decision = decide_turn_start_failed(&starting_fail, &input).expect("failed start");
     let failed = apply_run(starting_fail, &failed_decision);

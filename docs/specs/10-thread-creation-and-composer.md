@@ -104,7 +104,7 @@ It adds these local terms.
 
 - B12. The permission mode control offers four values in order of increasing freedom: Ask first, Accept edits, Routine actions and Unrestricted.
 - B13. In Slice 1, the app starts each draft in the Unrestricted permission mode.
-- B14. Ask first asks before commands and file changes. Accept edits allows workspace file changes and asks before other actions. Under Routine actions, supported providers approve routine actions and other providers still ask. Unrestricted allows commands and edits without prompts unless an ask rule or provider check asks.
+- B14. Ask first asks before commands, file changes and fetches. Accept edits allows workspace file changes and asks before other actions. Under Routine actions, supported providers approve routine actions and other providers still ask. Unrestricted allows commands and edits without prompts unless an ask rule or provider check asks.
 - B15. A change in a draft stores the draft permission mode. In a started thread, the app keeps the change in the composer. Directly before the next message it sends the command of `04-orchestration-core.md` B125. When this command fails, the app sends no message and keeps the text. This is baseline behaviour.
 
 ### Plain text entry and send

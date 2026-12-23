@@ -208,13 +208,14 @@ Area 09 derives latest activity time from run and activity item records.
 - thread id: text, required, visible, owning thread.
 - ordinal: integer, required, visible, position in the thread.
 - user message id: text, required, visible, starting user message.
+- queued message: object, optional, visible, message id, maker, text and created time of the message while the run waits.
 - status: text, required, visible, run status from area 04.
 - current attempt: text, optional, visible, attempt from area 04.
 - configured provider: text, required, visible, configured provider.
 - model: text, required, visible, chosen model.
 - requested, started and completed at: timestamps, visible, required except started and completed.
 
-Area 04 owns the attempt record and its fields.
+Area 04 owns the attempt record and its fields. Only a run with the status queued has a queued message. The field goes away when the run starts or ends. The way in which the server keeps it is a build choice. The baseline keeps a record for each message instead. `04-orchestration-core.md` B117 says when the ordinal of a run changes.
 
 **Activity item record**
 

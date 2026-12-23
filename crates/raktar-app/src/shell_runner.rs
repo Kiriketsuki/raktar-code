@@ -206,7 +206,6 @@ fn emit_step_outcome(
         match notice {
             StreamNotice::Catalog(data) => emit(events, ShellEvent::Catalog(data)),
             StreamNotice::Thread(data) => emit(events, ShellEvent::Thread(data)),
-            StreamNotice::Error(error) => emit(events, ShellEvent::Error(error)),
         }
     }
     let next = snapshot(shell);

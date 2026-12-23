@@ -21,14 +21,12 @@ use crate::supervision::SupervisionEffect;
 
 const TOKEN_CLOCK_MESSAGE: &str = "the startup token clock is not valid";
 const TOKEN_DERIVE_MESSAGE: &str = "the startup token could not be derived";
-const CLIENT_NOT_RUNNING_MESSAGE: &str = "the local client is not running";
 
 /// One plain update of the catalog or thread stream for the main window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamNotice {
     Catalog(CatalogData),
     Thread(Option<ThreadData>),
-    Error(ShellConnectionError),
 }
 
 /// Error from the shell connection wiring.
@@ -79,6 +77,7 @@ pub struct LocalConnectionShell {
     thread_subscription: Option<Subscription<ThreadStreamEvent>>,
     last_connection: ConnectionState,
     last_catalog: Option<CatalogData>,
+    last_catalog_revision: Option<u64>,
     last_thread: Option<ThreadData>,
     desired_thread_id: Option<String>,
     stream_notices: Vec<StreamNotice>,
@@ -98,6 +97,7 @@ impl LocalConnectionShell {
             thread_subscription: None,
             last_connection: ConnectionState::Connecting,
             last_catalog: None,
+            last_catalog_revision: None,
             last_thread: None,
             desired_thread_id: None,
             stream_notices: Vec::new(),
@@ -156,6 +156,7 @@ impl LocalConnectionShell {
         self.catalog_subscription = None;
         self.thread_subscription = None;
         self.last_catalog = None;
+        self.last_catalog_revision = None;
         self.last_thread = None;
         self.desired_thread_id = None;
         self.stream_notices.clear();
@@ -271,18 +272,18 @@ impl LocalConnectionShell {
         self.drain_catalog_events(now);
         self.drain_thread_events(now);
         let state = self.view.state;
-        if self.last_connection == state {
-            return;
+        if self.last_connection != state {
+            let previous = self.last_connection;
+            self.last_connection = state;
+            if previous == ConnectionState::Connected && state != ConnectionState::Connected {
+                self.close_catalog_subscription();
+                self.close_thread_subscription();
+                self.apply_to_controller(|controller| controller.connection_lost(now));
+            } else if state == ConnectionState::Connected {
+                self.apply_to_controller(|controller| controller.connection_ready(now));
+            }
         }
-        let previous = self.last_connection;
-        self.last_connection = state;
-        if previous == ConnectionState::Connected && state != ConnectionState::Connected {
-            self.close_catalog_subscription();
-            self.close_thread_subscription();
-            self.apply_to_controller(|controller| controller.connection_lost(now));
-        } else if state == ConnectionState::Connected {
-            self.apply_to_controller(|controller| controller.connection_ready(now));
-        }
+        self.apply_to_controller(|controller| controller.tick(now));
     }
 
     fn drain_catalog_events(&mut self, now: Instant) {
@@ -376,68 +377,83 @@ impl LocalConnectionShell {
                     stream_text,
                 } => self.subscribe_thread(&thread_id, cursor, stream_text),
                 StreamAction::UnsubscribeThread => self.close_thread_subscription(),
-                StreamAction::ReportError(error) => {
-                    self.stream_notices
-                        .push(StreamNotice::Error(ShellConnectionError::Client(error)));
-                }
             }
         }
     }
 
     fn subscribe_catalog(&mut self, cursor: Option<u64>) {
         self.close_catalog_subscription();
-        let result = match self.client.as_ref() {
-            Some(client) => client.subscribe_catalog(cursor),
-            None => {
-                self.push_client_error(ClientError::runtime(CLIENT_NOT_RUNNING_MESSAGE));
-                return;
-            }
-        };
+        let result = self
+            .client
+            .as_ref()
+            .map(|client| client.subscribe_catalog(cursor));
         match result {
-            Ok(subscription) => self.catalog_subscription = Some(subscription),
-            Err(error) => self.push_client_error(error),
+            Some(Ok(subscription)) => self.catalog_subscription = Some(subscription),
+            Some(Err(_)) | None => self.end_catalog_stream(),
         }
     }
 
     fn subscribe_thread(&mut self, thread_id: &str, cursor: Option<u64>, stream_text: bool) {
         self.close_thread_subscription();
-        let result = match self.client.as_ref() {
-            Some(client) => client.subscribe_thread(thread_id, cursor, stream_text),
-            None => {
-                self.push_client_error(ClientError::runtime(CLIENT_NOT_RUNNING_MESSAGE));
-                return;
-            }
-        };
+        let result = self
+            .client
+            .as_ref()
+            .map(|client| client.subscribe_thread(thread_id, cursor, stream_text));
         match result {
-            Ok(subscription) => self.thread_subscription = Some(subscription),
-            Err(error) => self.push_client_error(error),
+            Some(Ok(subscription)) => self.thread_subscription = Some(subscription),
+            Some(Err(_)) | None => self.end_thread_stream(),
         }
     }
 
     fn close_catalog_subscription(&mut self) {
-        let taken = self.catalog_subscription.take();
-        close_subscription(taken, &mut self.stream_notices);
+        let Some(subscription) = self.catalog_subscription.take() else {
+            return;
+        };
+        if subscription.unsubscribe().is_err() {
+            self.end_catalog_stream();
+        }
     }
 
     fn close_thread_subscription(&mut self) {
-        let taken = self.thread_subscription.take();
-        close_subscription(taken, &mut self.stream_notices);
+        let Some(subscription) = self.thread_subscription.take() else {
+            return;
+        };
+        if subscription.unsubscribe().is_err() {
+            self.end_thread_stream();
+        }
     }
 
-    fn push_client_error(&mut self, error: ClientError) {
-        self.stream_notices
-            .push(StreamNotice::Error(ShellConnectionError::Client(error)));
+    fn end_catalog_stream(&mut self) {
+        let now = Instant::now();
+        self.apply_to_controller(|controller| {
+            controller.catalog_event(CatalogStreamEvent::Closed, now)
+        });
+    }
+
+    fn end_thread_stream(&mut self) {
+        let now = Instant::now();
+        self.apply_to_controller(|controller| {
+            controller.thread_event(ThreadStreamEvent::Closed, now)
+        });
     }
 
     fn refresh_stream_notices(&mut self) {
         let Some(controller) = self.streams.as_ref() else {
             return;
         };
-        let catalog = controller.catalog_data();
+        let revision = controller.catalog_revision();
+        let catalog = if self.last_catalog_revision == Some(revision) {
+            None
+        } else {
+            Some(controller.catalog_data())
+        };
         let thread = controller.thread_data();
-        if self.last_catalog.as_ref() != Some(&catalog) {
-            self.last_catalog = Some(catalog.clone());
-            self.stream_notices.push(StreamNotice::Catalog(catalog));
+        if let Some(catalog) = catalog {
+            self.last_catalog_revision = Some(revision);
+            if self.last_catalog.as_ref() != Some(&catalog) {
+                self.last_catalog = Some(catalog.clone());
+                self.stream_notices.push(StreamNotice::Catalog(catalog));
+            }
         }
         if self.last_thread != thread {
             self.last_thread = thread.clone();
@@ -459,15 +475,6 @@ fn poll_subscription<T>(subscription: &mut Subscription<T>) -> Polled<T> {
         Poll::Ready(Some(event)) => Polled::Event(event),
         Poll::Ready(None) => Polled::Closed,
         Poll::Pending => Polled::Pending,
-    }
-}
-
-fn close_subscription<T>(subscription: Option<Subscription<T>>, notices: &mut Vec<StreamNotice>) {
-    let Some(subscription) = subscription else {
-        return;
-    };
-    if let Err(error) = subscription.unsubscribe() {
-        notices.push(StreamNotice::Error(ShellConnectionError::Client(error)));
     }
 }
 

@@ -1,13 +1,13 @@
 //! Pure bridge from raktar-client catalog and thread views to app stream data.
 //! Spec 14 B11 to B24 and spec 08 B15 to B20.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use raktar_client::{
-    CatalogAction, CatalogEvent, CatalogStreamEvent, CatalogView, ClientError, ThreadAction,
-    ThreadEvent, ThreadPhase, ThreadStreamEvent, ThreadView,
+    CatalogAction, CatalogEvent, CatalogStreamEvent, CatalogView, ClientError, ClientErrorKind,
+    ThreadAction, ThreadEvent, ThreadPhase, ThreadStreamEvent, ThreadView,
 };
-use raktar_wire::{CATALOG_ROW_ID_FIELD, ErrorPayload};
+use raktar_wire::{CATALOG_ROW_ID_FIELD, ErrorPayload, ErrorTag};
 use serde_json::Value;
 
 use crate::route_view::{CatalogData, ProjectRow, ThreadData, ThreadFailure, ThreadRow};
@@ -20,6 +20,11 @@ const ID_FIELD: &str = CATALOG_ROW_ID_FIELD;
 const TITLE_FIELD: &str = "title";
 const PROJECT_ID_FIELD: &str = "project_id";
 const PROJECTION_THREAD_FIELD: &str = "thread";
+const DETAILS_REASON_FIELD: &str = "reason";
+const UNKNOWN_THREAD_REASON: &str = "unknown-thread";
+
+pub const STREAM_RETRY_FIRST: Duration = Duration::from_millis(250);
+pub const STREAM_RETRY_MAX: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamAction {
@@ -32,7 +37,48 @@ pub enum StreamAction {
         stream_text: bool,
     },
     UnsubscribeThread,
-    ReportError(ClientError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RetryState {
+    retry_at: Option<Instant>,
+    delay: Duration,
+}
+
+impl RetryState {
+    fn new() -> Self {
+        Self {
+            retry_at: None,
+            delay: STREAM_RETRY_FIRST,
+        }
+    }
+
+    fn schedule(&mut self, now: Instant) {
+        self.retry_at = now.checked_add(self.delay);
+        self.delay = self.delay.saturating_mul(2).min(STREAM_RETRY_MAX);
+    }
+
+    fn reset_item(&mut self) {
+        self.clear();
+    }
+
+    fn clear(&mut self) {
+        self.retry_at = None;
+        self.delay = STREAM_RETRY_FIRST;
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.retry_at.is_some_and(|at| now >= at)
+    }
+
+    fn take_due(&mut self, now: Instant) -> bool {
+        if self.due(now) {
+            self.retry_at = None;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -40,14 +86,18 @@ struct ThreadStream {
     thread_id: String,
     view: ThreadView,
     failure: Option<ThreadFailure>,
+    absent: bool,
     subscription_open: bool,
+    retry: RetryState,
     title: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct StreamController {
     catalog: CatalogView,
+    catalog_revision: u64,
     catalog_subscription_open: bool,
+    catalog_retry: RetryState,
     thread: Option<ThreadStream>,
 }
 
@@ -61,7 +111,9 @@ impl StreamController {
     pub fn new() -> Self {
         Self {
             catalog: CatalogView::new(),
+            catalog_revision: 0,
             catalog_subscription_open: false,
+            catalog_retry: RetryState::new(),
             thread: None,
         }
     }
@@ -69,10 +121,7 @@ impl StreamController {
     /// Open the catalog view once for the main window. Spec 14 B11.
     pub fn start(&mut self, now: Instant) -> Vec<StreamAction> {
         let mut actions = Vec::new();
-        let catalog = std::mem::take(&mut self.catalog);
-        let (catalog, action) = catalog.apply(CatalogEvent::ViewOpened, now);
-        self.catalog = catalog;
-        map_catalog_action(&mut self.catalog_subscription_open, action, &mut actions);
+        self.apply_catalog(CatalogEvent::ViewOpened, now, true, &mut actions);
         actions
     }
 
@@ -95,50 +144,28 @@ impl StreamController {
                 thread_id,
                 view: ThreadView::new(),
                 failure: None,
+                absent: false,
                 subscription_open: false,
+                retry: RetryState::new(),
                 title: None,
             };
-            let view = std::mem::take(&mut stream.view);
-            let (view, action) = view.apply(ThreadEvent::ViewOpened, now);
-            stream.view = view;
-            map_thread_action(&mut stream, action, &mut actions);
+            apply_thread_view(&mut stream, ThreadEvent::ViewOpened, now, &mut actions);
             self.thread = Some(stream);
         }
         actions
     }
 
     pub fn catalog_event(&mut self, event: CatalogStreamEvent, now: Instant) -> Vec<StreamAction> {
-        let (event, closes, error) = match event {
-            CatalogStreamEvent::Snapshot(snapshot) => (
-                CatalogEvent::Snapshot {
-                    snapshot,
-                    server_version: CATALOG_SERVER_VERSION.to_string(),
-                    migration_head: CATALOG_MIGRATION_HEAD,
-                },
-                false,
-                None,
-            ),
-            CatalogStreamEvent::Update(update) => (CatalogEvent::Update(update), false, None),
-            CatalogStreamEvent::Marker(cursor) => (CatalogEvent::Marker(cursor), false, None),
-            CatalogStreamEvent::Error(payload) => (
-                CatalogEvent::StreamClosed,
-                true,
-                Some(ClientError::server(payload)),
-            ),
-            CatalogStreamEvent::Closed => (CatalogEvent::StreamClosed, true, None),
-            CatalogStreamEvent::Failed(error) => (CatalogEvent::StreamClosed, true, Some(error)),
-        };
+        let (event, closes, item) = map_catalog_stream_event(event);
         if closes {
             self.catalog_subscription_open = false;
+            self.catalog_retry.schedule(now);
+        }
+        if item {
+            self.catalog_retry.reset_item();
         }
         let mut actions = Vec::new();
-        let catalog = std::mem::take(&mut self.catalog);
-        let (catalog, action) = catalog.apply(event, now);
-        self.catalog = catalog;
-        map_catalog_action(&mut self.catalog_subscription_open, action, &mut actions);
-        if let Some(error) = error {
-            actions.push(StreamAction::ReportError(error));
-        }
+        self.apply_catalog(event, now, true, &mut actions);
         actions
     }
 
@@ -147,42 +174,62 @@ impl StreamController {
         let Some(stream) = self.thread.as_mut() else {
             return actions;
         };
-        let (event, closes, failure) = map_thread_stream_event(event);
-        if closes {
-            stream.subscription_open = false;
+        match event {
+            ThreadStreamEvent::Snapshot(snapshot) => {
+                stream.retry.reset_item();
+                stream.absent = false;
+                stream.failure = None;
+                apply_thread_view(stream, ThreadEvent::Snapshot(snapshot), now, &mut actions);
+            }
+            ThreadStreamEvent::Update(update) => {
+                stream.retry.reset_item();
+                apply_thread_view(stream, ThreadEvent::Update(update), now, &mut actions);
+            }
+            ThreadStreamEvent::Marker => {
+                stream.retry.reset_item();
+                stream.absent = false;
+                stream.failure = None;
+                apply_thread_view(stream, ThreadEvent::Marker, now, &mut actions);
+            }
+            ThreadStreamEvent::Error(payload) => {
+                let absent = is_unknown_thread_payload(&payload);
+                let failure = if absent {
+                    None
+                } else {
+                    Some(failure_from_payload(&payload))
+                };
+                let retry = !absent && !is_authorization_payload(&payload);
+                apply_thread_failure(stream, absent, failure, retry, now, &mut actions);
+            }
+            ThreadStreamEvent::Failed(error) => {
+                let absent = is_unknown_thread_client(&error);
+                let failure = if absent {
+                    None
+                } else {
+                    Some(failure_from_client(&error))
+                };
+                let retry = !absent && !is_authorization_client(&error);
+                apply_thread_failure(stream, absent, failure, retry, now, &mut actions);
+            }
+            ThreadStreamEvent::Closed => {
+                stream.subscription_open = false;
+                stream.retry.schedule(now);
+                apply_thread_view(stream, ThreadEvent::StreamClosed, now, &mut actions);
+            }
         }
-        let clear_failure = matches!(
-            &event,
-            ThreadEvent::Snapshot(_) | ThreadEvent::Marker | ThreadEvent::Reconnect
-        );
-        if let Some(failure) = failure {
-            stream.failure = Some(failure);
-        }
-        if clear_failure {
-            stream.failure = None;
-        }
-        let view = std::mem::take(&mut stream.view);
-        let (view, action) = view.apply(event, now);
-        stream.view = view;
-        stream.title = thread_title(stream.view.projection());
-        map_thread_action(stream, action, &mut actions);
         actions
     }
 
     /// The connection dropped. Keep the content and mark both views held. Spec 14 B8.
     pub fn connection_lost(&mut self, now: Instant) -> Vec<StreamAction> {
         self.catalog_subscription_open = false;
+        self.catalog_retry.clear();
         let mut actions = Vec::new();
-        let catalog = std::mem::take(&mut self.catalog);
-        let (catalog, action) = catalog.apply(CatalogEvent::StreamClosed, now);
-        self.catalog = catalog;
-        map_catalog_action(&mut self.catalog_subscription_open, action, &mut actions);
+        self.apply_catalog(CatalogEvent::StreamClosed, now, true, &mut actions);
         if let Some(stream) = self.thread.as_mut() {
             stream.subscription_open = false;
-            let view = std::mem::take(&mut stream.view);
-            let (view, action) = view.apply(ThreadEvent::StreamClosed, now);
-            stream.view = view;
-            map_thread_action(stream, action, &mut actions);
+            stream.retry.clear();
+            apply_thread_view(stream, ThreadEvent::StreamClosed, now, &mut actions);
         }
         actions
     }
@@ -191,27 +238,71 @@ impl StreamController {
     pub fn connection_ready(&mut self, now: Instant) -> Vec<StreamAction> {
         let mut actions = Vec::new();
         if !self.catalog_subscription_open {
-            let catalog = std::mem::take(&mut self.catalog);
-            let (catalog, action) = catalog.apply(
+            self.catalog_retry.clear();
+            self.apply_catalog(
                 CatalogEvent::Reconnect {
                     server_version: CATALOG_SERVER_VERSION.to_string(),
                     migration_head: CATALOG_MIGRATION_HEAD,
                 },
                 now,
+                true,
+                &mut actions,
             );
-            self.catalog = catalog;
-            map_catalog_action(&mut self.catalog_subscription_open, action, &mut actions);
         }
         let needs_thread = self.thread.as_ref().is_some_and(|stream| {
             !stream.subscription_open && stream.view.phase() != ThreadPhase::Deleted
         });
         if needs_thread && let Some(stream) = self.thread.as_mut() {
+            stream.retry.clear();
+            apply_thread_view(stream, ThreadEvent::Reconnect, now, &mut actions);
+        }
+        actions
+    }
+
+    /// Feed the clock into both views and start a due stream retry. Spec 14 E8, E9.
+    pub fn tick(&mut self, now: Instant) -> Vec<StreamAction> {
+        let mut actions = Vec::new();
+        self.apply_catalog(CatalogEvent::Tick, now, false, &mut actions);
+        if let Some(stream) = self.thread.as_mut() {
             let view = std::mem::take(&mut stream.view);
-            let (view, action) = view.apply(ThreadEvent::Reconnect, now);
+            let (view, action) = view.apply(ThreadEvent::Tick, now);
             stream.view = view;
             map_thread_action(stream, action, &mut actions);
         }
+        self.retry_catalog(now, &mut actions);
+        self.retry_thread(now, &mut actions);
         actions
+    }
+
+    fn retry_catalog(&mut self, now: Instant, actions: &mut Vec<StreamAction>) {
+        if !self.catalog_retry.take_due(now) || self.catalog_subscription_open {
+            return;
+        }
+        self.apply_catalog(
+            CatalogEvent::Reconnect {
+                server_version: CATALOG_SERVER_VERSION.to_string(),
+                migration_head: CATALOG_MIGRATION_HEAD,
+            },
+            now,
+            true,
+            actions,
+        );
+    }
+
+    fn retry_thread(&mut self, now: Instant, actions: &mut Vec<StreamAction>) {
+        let due = self.thread.as_ref().is_some_and(|stream| {
+            !stream.subscription_open
+                && stream.retry.due(now)
+                && stream.view.phase() != ThreadPhase::Deleted
+        });
+        if due && let Some(stream) = self.thread.as_mut() {
+            stream.retry.take_due(now);
+            apply_thread_view(stream, ThreadEvent::Reconnect, now, actions);
+        }
+    }
+
+    pub fn catalog_revision(&self) -> u64 {
+        self.catalog_revision
     }
 
     pub fn catalog_data(&self) -> CatalogData {
@@ -239,8 +330,25 @@ impl StreamController {
             phase: stream.view.phase(),
             has_projection: stream.view.projection().is_some(),
             failure: stream.failure.clone(),
+            absent: stream.absent,
             title: stream.title.clone(),
         })
+    }
+
+    fn apply_catalog(
+        &mut self,
+        event: CatalogEvent,
+        now: Instant,
+        bump: bool,
+        actions: &mut Vec<StreamAction>,
+    ) {
+        let catalog = std::mem::take(&mut self.catalog);
+        let (catalog, action) = catalog.apply(event, now);
+        self.catalog = catalog;
+        if bump || action != CatalogAction::None {
+            self.catalog_revision = self.catalog_revision.wrapping_add(1);
+        }
+        map_catalog_action(&mut self.catalog_subscription_open, action, actions);
     }
 }
 
@@ -262,23 +370,57 @@ fn map_catalog_action(open: &mut bool, action: CatalogAction, actions: &mut Vec<
     }
 }
 
-fn map_thread_stream_event(event: ThreadStreamEvent) -> (ThreadEvent, bool, Option<ThreadFailure>) {
+fn map_catalog_stream_event(event: CatalogStreamEvent) -> (CatalogEvent, bool, bool) {
     match event {
-        ThreadStreamEvent::Snapshot(snapshot) => (ThreadEvent::Snapshot(snapshot), false, None),
-        ThreadStreamEvent::Update(update) => (ThreadEvent::Update(update), false, None),
-        ThreadStreamEvent::Marker => (ThreadEvent::Marker, false, None),
-        ThreadStreamEvent::Error(payload) => (
-            ThreadEvent::SubscriptionFailed,
+        CatalogStreamEvent::Snapshot(snapshot) => (
+            CatalogEvent::Snapshot {
+                snapshot,
+                server_version: CATALOG_SERVER_VERSION.to_string(),
+                migration_head: CATALOG_MIGRATION_HEAD,
+            },
+            false,
             true,
-            Some(failure_from_payload(&payload)),
         ),
-        ThreadStreamEvent::Closed => (ThreadEvent::StreamClosed, true, None),
-        ThreadStreamEvent::Failed(error) => (
-            ThreadEvent::SubscriptionFailed,
-            true,
-            Some(failure_from_client(&error)),
-        ),
+        CatalogStreamEvent::Update(update) => (CatalogEvent::Update(update), false, true),
+        CatalogStreamEvent::Marker(cursor) => (CatalogEvent::Marker(cursor), false, true),
+        // A stream error keeps the rows and starts the retry wait of E8.
+        CatalogStreamEvent::Error(_payload) | CatalogStreamEvent::Failed(_error) => {
+            (CatalogEvent::StreamClosed, true, false)
+        }
+        CatalogStreamEvent::Closed => (CatalogEvent::StreamClosed, true, false),
     }
+}
+
+fn apply_thread_view(
+    stream: &mut ThreadStream,
+    event: ThreadEvent,
+    now: Instant,
+    actions: &mut Vec<StreamAction>,
+) {
+    let view = std::mem::take(&mut stream.view);
+    let (view, action) = view.apply(event, now);
+    stream.view = view;
+    stream.title = thread_title(stream.view.projection());
+    map_thread_action(stream, action, actions);
+}
+
+fn apply_thread_failure(
+    stream: &mut ThreadStream,
+    absent: bool,
+    failure: Option<ThreadFailure>,
+    retry: bool,
+    now: Instant,
+    actions: &mut Vec<StreamAction>,
+) {
+    stream.subscription_open = false;
+    stream.absent = absent;
+    stream.failure = failure;
+    if retry {
+        stream.retry.schedule(now);
+    } else {
+        stream.retry.clear();
+    }
+    apply_thread_view(stream, ThreadEvent::SubscriptionFailed, now, actions);
 }
 
 fn map_thread_action(
@@ -310,8 +452,46 @@ fn map_thread_action(
         }
         ThreadAction::Unsubscribe => {
             stream.subscription_open = false;
+            stream.retry.clear();
             actions.push(StreamAction::UnsubscribeThread);
         }
+    }
+}
+
+fn is_unknown_thread_payload(payload: &ErrorPayload) -> bool {
+    payload.tag == ErrorTag::NotFound
+        && payload
+            .details
+            .as_ref()
+            .and_then(|details| details.get(DETAILS_REASON_FIELD))
+            .and_then(Value::as_str)
+            == Some(UNKNOWN_THREAD_REASON)
+}
+
+fn is_authorization_payload(payload: &ErrorPayload) -> bool {
+    matches!(
+        payload.tag,
+        ErrorTag::ScopeDenied | ErrorTag::Unauthenticated
+    )
+}
+
+fn is_unknown_thread_client(error: &ClientError) -> bool {
+    match error.kind() {
+        ClientErrorKind::Server(payload) => is_unknown_thread_payload(payload.as_ref()),
+        ClientErrorKind::Transport
+        | ClientErrorKind::Protocol
+        | ClientErrorKind::Input
+        | ClientErrorKind::Runtime => false,
+    }
+}
+
+fn is_authorization_client(error: &ClientError) -> bool {
+    match error.kind() {
+        ClientErrorKind::Server(payload) => is_authorization_payload(payload.as_ref()),
+        ClientErrorKind::Transport
+        | ClientErrorKind::Protocol
+        | ClientErrorKind::Input
+        | ClientErrorKind::Runtime => false,
     }
 }
 
@@ -403,7 +583,6 @@ mod tests {
                 StreamAction::UnsubscribeThread => {
                     assert!(open_thread.take().is_some(), "thread closed twice");
                 }
-                StreamAction::ReportError(_) => {}
             }
         }
     }
@@ -537,19 +716,21 @@ mod tests {
     }
 
     #[test]
-    fn b19_r1_3_report_catalog_stream_error_as_a_value() {
+    fn e8_b150_r1_3_catalog_stream_error_keeps_rows_and_retries() {
         let now = Instant::now();
         let mut controller = StreamController::new();
         let _ = controller.start(now);
         let actions = controller.catalog_event(
-            CatalogStreamEvent::Failed(ClientError::protocol("bad catalog")),
+            CatalogStreamEvent::Failed(ClientError::protocol("bad")),
             now,
         );
-        assert!(
-            actions
-                .iter()
-                .any(|action| matches!(action, StreamAction::ReportError(_)))
-        );
+        assert!(actions.is_empty());
         assert_eq!(controller.catalog_data().phase, CatalogPhase::Empty);
+        let retry = controller.tick(now + STREAM_RETRY_FIRST);
+        assert!(
+            retry
+                .iter()
+                .any(|action| matches!(action, StreamAction::SubscribeCatalog(None)))
+        );
     }
 }

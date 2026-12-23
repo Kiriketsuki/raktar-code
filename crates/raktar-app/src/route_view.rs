@@ -143,6 +143,7 @@ pub struct ThreadData {
     pub phase: ThreadPhase,
     pub has_projection: bool,
     pub failure: Option<ThreadFailure>,
+    pub absent: bool,
     pub title: Option<String>,
 }
 
@@ -194,19 +195,19 @@ fn resolve_thread(
 ) -> RouteResult {
     let matching = thread.filter(|data| data.thread_id == thread_id);
     let phase = matching.map_or(ThreadPhase::Empty, |data| data.phase);
-    if phase == ThreadPhase::Deleted {
-        return RouteResult::ReturnHome;
-    }
+    let loaded = matching.is_some_and(|data| data.has_projection);
     let row = catalog.thread(thread_id);
-    if catalog.phase == CatalogPhase::Live && row.is_none() {
+    let catalog_excludes = catalog.phase == CatalogPhase::Live && row.is_none();
+    let detail_absent = matching.is_some_and(|data| data.absent) || phase == ThreadPhase::Deleted;
+    if catalog_excludes && detail_absent && !loaded {
         return RouteResult::ReturnHome;
     }
-    if let Some(failure) = matching.and_then(|data| data.failure.as_ref()) {
+    if let Some(failure) = matching.and_then(|data| data.failure.as_ref())
+        && !loaded
+    {
         return RouteResult::Failed(failure.clone());
     }
-    let ready = row.is_some()
-        || matching.is_some_and(|data| data.has_projection)
-        || matches!(phase, ThreadPhase::Held | ThreadPhase::Live);
+    let ready = row.is_some() || loaded || matches!(phase, ThreadPhase::Held | ThreadPhase::Live);
     if ready {
         RouteResult::Ready(RouteContent::Thread {
             environment_id: environment_id.to_string(),
@@ -386,6 +387,7 @@ mod tests {
             phase,
             has_projection: true,
             failure: None,
+            absent: false,
             title: None,
         }
     }
@@ -456,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn b17_e5_a9_r1_2_missing_thread_returns_home_only_when_catalog_is_live() {
+    fn b17_e5_a9_r1_2_missing_thread_waits_for_live_catalog_and_detail() {
         let route = thread_route("missing");
         assert_eq!(
             resolve_route(&route, &CatalogData::default(), None),
@@ -468,11 +470,24 @@ mod tests {
         };
         assert_eq!(resolve_route(&route, &held, None), RouteResult::Loading);
         let live = catalog(CatalogPhase::Live);
-        assert_eq!(resolve_route(&route, &live, None), RouteResult::ReturnHome);
+        assert_eq!(resolve_route(&route, &live, None), RouteResult::Loading);
+        let unknown = ThreadData {
+            thread_id: "missing".to_string(),
+            phase: ThreadPhase::Synchronizing,
+            has_projection: false,
+            failure: None,
+            absent: true,
+            title: None,
+        };
+        assert_eq!(
+            resolve_route(&route, &live, Some(&unknown)),
+            RouteResult::ReturnHome
+        );
         let view = RouteView::new()
             .open(thread_route("t1"))
             .open(route)
-            .apply_catalog(live);
+            .apply_catalog(live)
+            .apply_thread(Some(unknown));
         assert_eq!(view.route(), &Route::Home);
         assert_eq!(view.history().entries().len(), 3);
         assert!(
@@ -489,24 +504,31 @@ mod tests {
             projects: vec![project("p1", "Work")],
             threads: Vec::new(),
         });
-        assert_eq!(removed.route(), &Route::Home);
-        assert_eq!(removed.history().entries().len(), 2);
+        assert_eq!(removed.route(), &thread_route("t1"));
+        assert_eq!(removed.result(), RouteResult::Loading);
     }
 
     #[test]
-    fn b17_e5_r1_3_deleted_thread_returns_home_and_replaces_history() {
+    fn b17_e5_r1_3_deleted_thread_returns_home_after_catalog_removal() {
         let route = thread_route("t1");
         let view = RouteView::new()
             .open(route.clone())
             .apply_catalog(catalog(CatalogPhase::Live))
             .apply_thread(Some(thread_data("t1", ThreadPhase::Live)));
         assert!(matches!(view.result(), RouteResult::Ready(_)));
-        let deleted = view.apply_thread(Some(thread_data("t1", ThreadPhase::Deleted)));
-        assert_eq!(deleted.route(), &Route::Home);
-        assert_eq!(deleted.history().entries().len(), 2);
+        let mut deleted_data = thread_data("t1", ThreadPhase::Deleted);
+        deleted_data.has_projection = false;
+        let deleted = view.apply_thread(Some(deleted_data));
+        assert_eq!(deleted.route(), &route);
+        let gone = deleted.apply_catalog(CatalogData {
+            phase: CatalogPhase::Live,
+            projects: vec![project("p1", "Work")],
+            threads: Vec::new(),
+        });
+        assert_eq!(gone.route(), &Route::Home);
+        assert_eq!(gone.history().entries().len(), 2);
         assert!(
-            deleted
-                .history()
+            gone.history()
                 .entries()
                 .iter()
                 .all(|route| **route == Route::Home)
@@ -532,6 +554,7 @@ mod tests {
             failure: Some(ThreadFailure {
                 cause: "server error".to_string(),
             }),
+            has_projection: false,
             ..thread_data("t1", ThreadPhase::Synchronizing)
         };
         let failed = ready.apply_thread(Some(failed_data));
@@ -567,6 +590,7 @@ mod tests {
             phase: ThreadPhase::Live,
             has_projection: true,
             failure: None,
+            absent: false,
             title: Some("Alpha".to_string()),
         }));
         assert!(matches!(
@@ -640,11 +664,92 @@ mod tests {
                 phase: ThreadPhase::Live,
                 has_projection: true,
                 failure: None,
+                absent: false,
                 title: Some("Projection title".to_string()),
             }));
         assert_eq!(
             view.top_bar().thread_title.as_deref(),
             Some("Projection title")
         );
+    }
+
+    #[test]
+    fn b17_e10_r1_2_missing_needs_live_catalog_and_detail_absence() {
+        let route = thread_route("t9");
+        let live = CatalogData {
+            phase: CatalogPhase::Live,
+            projects: vec![project("p1", "Work")],
+            threads: Vec::new(),
+        };
+        let loading = ThreadData {
+            thread_id: "t9".to_string(),
+            phase: ThreadPhase::Synchronizing,
+            has_projection: false,
+            failure: None,
+            absent: false,
+            title: None,
+        };
+        assert_eq!(
+            resolve_route(&route, &live, Some(&loading)),
+            RouteResult::Loading
+        );
+        let unknown = ThreadData {
+            absent: true,
+            ..loading.clone()
+        };
+        assert_eq!(
+            resolve_route(&route, &live, Some(&unknown)),
+            RouteResult::ReturnHome
+        );
+        let loaded = ThreadData {
+            has_projection: true,
+            phase: ThreadPhase::Live,
+            ..loading.clone()
+        };
+        assert!(matches!(
+            resolve_route(&route, &live, Some(&loaded)),
+            RouteResult::Ready(RouteContent::Thread { .. })
+        ));
+        let listed = CatalogData {
+            phase: CatalogPhase::Live,
+            projects: vec![project("p1", "Work")],
+            threads: vec![thread_row("t9", "p1", "Nine")],
+        };
+        let result = resolve_route(&route, &listed, Some(&unknown));
+        assert!(matches!(
+            result,
+            RouteResult::Ready(RouteContent::Thread { .. })
+        ));
+        assert!(!matches!(result, RouteResult::Failed(_)));
+    }
+
+    #[test]
+    fn b18_e9_r1_4_failure_view_only_for_a_thread_that_never_loaded() {
+        let route = thread_route("t1");
+        let live = catalog(CatalogPhase::Live);
+        let failure = ThreadFailure {
+            cause: "server error".to_string(),
+        };
+        let never = ThreadData {
+            thread_id: "t1".to_string(),
+            phase: ThreadPhase::Synchronizing,
+            has_projection: false,
+            failure: Some(failure.clone()),
+            absent: false,
+            title: None,
+        };
+        assert_eq!(
+            resolve_route(&route, &live, Some(&never)),
+            RouteResult::Failed(failure.clone())
+        );
+        let loaded = ThreadData {
+            has_projection: true,
+            failure: Some(failure),
+            ..never
+        };
+        assert!(matches!(
+            resolve_route(&route, &live, Some(&loaded)),
+            RouteResult::Ready(RouteContent::Thread { .. })
+        ));
     }
 }

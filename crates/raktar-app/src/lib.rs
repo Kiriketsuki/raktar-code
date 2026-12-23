@@ -13,8 +13,10 @@
 pub mod appearance;
 pub mod boot_view;
 pub mod client_ids;
+pub mod connection_notice;
 pub mod dialog;
 pub mod error_notice;
+pub mod error_window;
 mod focus_return;
 pub mod launcher;
 pub mod letter_tile;

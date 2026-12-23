@@ -1,12 +1,15 @@
 //! Route screen rendering and main window route wiring of spec 08 B15 to B20.
 
+use std::time::Duration;
+
 use gpui::{
-    App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    App, AppContext, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
 use crate::error_notice::ErrorOrigin;
 use crate::main_window::{AppRuntime, MainWindow, body_text, heading_text, open_error_window};
+use crate::notice_view::StandingNoticeView;
 use crate::route_view::{
     CatalogData, Route, RouteContent, RouteHistory, RouteResult, RouteView, ThreadData,
 };
@@ -64,6 +67,36 @@ impl MainWindow {
         self.replace_route(Route::Home, cx);
     }
 
+    pub(crate) fn refresh_connection_notice(&mut self, now: Duration, cx: &mut Context<Self>) {
+        let (model, notice) = self.notice_model.observe(&self.state.connection, now);
+        self.notice_model = model;
+        if self.current_notice == notice {
+            return;
+        }
+        let next = notice
+            .as_ref()
+            .map(|item| (item.kind, item.label(), item.retry_visible));
+        self.current_notice = notice;
+        self.notice_view = match next {
+            Some((kind, label, retry_visible)) => {
+                let retry_focus = cx.focus_handle();
+                let view = StandingNoticeView::new(kind, label);
+                let view = if retry_visible {
+                    view.with_retry(
+                        retry_focus,
+                        texts::RETRY_LABEL,
+                        texts::RETRY_ARIA_LABEL,
+                        retry_click,
+                    )
+                } else {
+                    view
+                };
+                Some(cx.new(move |_cx: &mut Context<StandingNoticeView>| view))
+            }
+            None => None,
+        };
+    }
+
     fn current_thread_id(&self) -> Option<String> {
         self.view.route().thread_id().map(str::to_string)
     }
@@ -83,6 +116,19 @@ impl MainWindow {
         if let Err(error) = result {
             open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
         }
+    }
+}
+
+fn retry_click(_event: &ClickEvent, _window: &mut Window, cx: &mut App) {
+    let result = match cx.try_global::<AppRuntime>() {
+        Some(runtime) => match runtime.shell.as_ref() {
+            Some(shell) => shell.request_retry(),
+            None => return,
+        },
+        None => return,
+    };
+    if let Err(error) = result {
+        open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
     }
 }
 
@@ -115,6 +161,7 @@ pub(crate) fn render_route_content(
             .child(heading_text(theme, texts::PAGE_NOT_FOUND_HEADING))
             .child(body_text(theme, texts::PAGE_NOT_FOUND_TEXT))
             .child(home_button(theme, home_focus, home_click)),
+        // RouteView settle replaces ReturnHome with Route::Home before render.
         RouteResult::ReturnHome => div(),
     }
 }

@@ -1,20 +1,22 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyWindowHandle, AppContext, Bounds, Context, KeyDownEvent, KeyUpEvent, Keystroke,
     TestAppContext, VisualTestContext, Window, WindowBounds, point, px, size,
 };
 use raktar_app::error_notice::ErrorOrigin;
+use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{
     AppRuntime, MainWindow, install_quit_observer, open_error_window, open_main_window,
 };
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadRow};
-use raktar_app::shell_runner::ShellHandle;
+use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::window_placement::{Placement, PlacementTracker, default_placement};
+use raktar_client::{ClientError, ConnectionState, ConnectionUpdate, FailureReason};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -85,6 +87,42 @@ fn draw_window(visual: &mut VisualTestContext) {
     });
 }
 
+fn send_shell_event(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    event: ShellEvent,
+    now: Duration,
+) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_shell_event(event, now, cx);
+        view.poll_at(now, cx);
+    });
+}
+
+fn poll_main(visual: &mut VisualTestContext, window: AnyWindowHandle, now: Duration) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.poll_at(now, cx);
+    });
+}
+
+fn open_main_window_visual(
+    cx: &mut TestAppContext,
+    name: &str,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    let dir = TempDir::new(name);
+    install_runtime(
+        cx,
+        default_placement(None),
+        Some(FileStateStore::new(dir.path())),
+        false,
+    );
+    cx.update(open_main_window);
+    cx.run_until_parked();
+    let window = cx.windows()[0];
+    let visual = VisualTestContext::from_window(window, cx);
+    (dir, window, visual)
+}
+
 fn catalog_with_thread_title(title: &str) -> CatalogData {
     catalog_with_project_title("Work", title)
 }
@@ -109,6 +147,20 @@ fn thread_route() -> Route {
         environment_id: "env-1".to_string(),
         thread_id: "t1".to_string(),
     }
+}
+
+fn shell_snapshot(state: ConnectionState, failure: Option<ClientError>) -> ShellEvent {
+    let view = LocalConnectionView::initial().apply_update(ConnectionUpdate {
+        state,
+        failure,
+        retry_delay: None,
+        identity: Some("env-a".to_string()),
+    });
+    ShellEvent::Snapshot(ShellSnapshot {
+        view,
+        server_ready: true,
+        readiness_seen: true,
+    })
 }
 
 #[gpui::test]
@@ -304,4 +356,78 @@ fn b34_b40_a17_r1_6_letter_tile_adds_no_screen_reader_text(cx: &mut TestAppConte
     let signs = raktar_app::letter_tile::letter_tile("Harbor").signs;
     assert_eq!(signs, "HR");
     assert!(!tree.contains(&signs));
+}
+
+#[gpui::test]
+fn o1_r1_3_standing_notice_follows_connection_state_after_first_connect(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_main_window_visual(cx, "connection-notice");
+    send_shell_event(
+        &mut visual,
+        window,
+        shell_snapshot(ConnectionState::Connected, None),
+        Duration::from_secs(0),
+    );
+    draw_window(&mut visual);
+    assert!(visual.debug_bounds("standing-notice").is_none());
+    let break_error = ClientError::transport(FailureReason::ConnectionBreak, "connection break");
+    send_shell_event(
+        &mut visual,
+        window,
+        shell_snapshot(ConnectionState::Reconnecting, Some(break_error)),
+        Duration::from_secs(1),
+    );
+    poll_main(&mut visual, window, Duration::from_secs(2));
+    draw_window(&mut visual);
+    assert!(visual.debug_bounds("standing-notice").is_none());
+    poll_main(&mut visual, window, Duration::from_secs(3));
+    draw_window(&mut visual);
+    assert!(visual.debug_bounds("standing-notice").is_some());
+    assert!(visual.debug_bounds("standing-notice-retry").is_some());
+    visual.simulate_accessibility_activation();
+    draw_window(&mut visual);
+    let tree = visual
+        .update(|window, _cx| window.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(tree.contains("Reconnecting"));
+    assert!(tree.contains("connection break"));
+    assert!(tree.contains("Retry local connection"));
+    send_shell_event(
+        &mut visual,
+        window,
+        shell_snapshot(ConnectionState::Connected, None),
+        Duration::from_secs(4),
+    );
+    draw_window(&mut visual);
+    assert!(visual.debug_bounds("standing-notice").is_none());
+}
+
+#[gpui::test]
+fn o1_b7_b162_failed_mismatch_shows_note_and_retry_at_once(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_main_window_visual(cx, "connection-failed");
+    send_shell_event(
+        &mut visual,
+        window,
+        shell_snapshot(ConnectionState::Connected, None),
+        Duration::from_secs(0),
+    );
+    let mismatch =
+        ClientError::protocol_with(FailureReason::EnvironmentMismatch, "environment mismatch");
+    send_shell_event(
+        &mut visual,
+        window,
+        shell_snapshot(ConnectionState::Failed, Some(mismatch)),
+        Duration::from_secs(1),
+    );
+    draw_window(&mut visual);
+    assert!(visual.debug_bounds("standing-notice").is_some());
+    assert!(visual.debug_bounds("standing-notice-retry").is_some());
+    visual.simulate_accessibility_activation();
+    draw_window(&mut visual);
+    let tree = visual
+        .update(|window, _cx| window.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(tree.contains("Failed"));
+    assert!(tree.contains("environment mismatch"));
+    assert!(tree.contains("Another environment answers at the local address"));
+    assert!(tree.contains("Retry local connection"));
 }

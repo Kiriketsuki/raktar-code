@@ -56,7 +56,7 @@ fn run_load(script: ScriptOptions, native_id: &str) -> raktar_provider_acp::Sess
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
             let session = connection
-                .reactivate_session(&native_id, &folder)
+                .reactivate_session(&native_id, &folder, true)
                 .await
                 .expect("reactivate");
             connection.close().expect("close");
@@ -117,7 +117,7 @@ fn b81_e3_session_load_timeout_reports_its_own_tag() {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
             let error = connection
-                .reactivate_session("native-load", &folder)
+                .reactivate_session("native-load", &folder, true)
                 .await
                 .expect_err("session load timeout");
             assert_eq!(error, AcpError::SessionLoadTimeout);
@@ -140,7 +140,7 @@ fn b81_e3_session_resume_timeout_reports_its_own_tag() {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
             let error = connection
-                .reactivate_session("native-resume", &folder)
+                .reactivate_session("native-resume", &folder, true)
                 .await
                 .expect_err("session resume timeout");
             assert_eq!(error, AcpError::SessionResumeTimeout);

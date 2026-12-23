@@ -133,7 +133,7 @@ Queued follow-up actions:
 
 ### Slice 1 clarification: Command id with another command name
 
-- B47. A client can send the id of an accepted command again with another command name. The server then refuses the command with the tag `conflict` and changes nothing. The record of the first command stays as it is. This is a rule of Raktar Code, not baseline behaviour. The baseline returns the stored reply of the first command.
+- B47. A client can send the id of an accepted command again for the same target, but with another command name. The server then refuses the command with the tag `conflict` and changes nothing. The record of the first command stays as it is. This is an exception to `02-wire-protocol.md` B11 and E11. It is a rule of Raktar Code, not baseline behaviour. The baseline returns the stored reply of the first command.
 
 ## States and transitions
 

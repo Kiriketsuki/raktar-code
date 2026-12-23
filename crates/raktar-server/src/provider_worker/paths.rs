@@ -86,7 +86,10 @@ fn has_parent_dir(path: &Path) -> bool {
 
 fn has_drive_letter(raw: &str) -> bool {
     let bytes = raw.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes.get(1) == Some(&b':')
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    first.is_ascii_alphabetic() && bytes.get(1) == Some(&b':')
 }
 
 fn has_address_scheme(raw: &str) -> bool {

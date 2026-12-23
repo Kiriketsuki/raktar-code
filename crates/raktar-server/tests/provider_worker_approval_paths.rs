@@ -301,6 +301,11 @@ async fn b34_accept_edits_checks_relative_and_unresolved_paths() {
     let mut cases = vec![
         accept_case(vec![inside.clone()], ToolKind::Edit, false),
         accept_case(
+            vec![rig.workspace.to_string_lossy().into_owned()],
+            ToolKind::Edit,
+            true,
+        ),
+        accept_case(
             vec![
                 rig.workspace
                     .join("new-file.txt")

@@ -60,10 +60,10 @@ fn prepare_blocks(blocks: &[Block], next: &mut usize, leaves: &mut BTreeMap<usiz
             Block::CodeBlock(code) => {
                 leaves.insert(id, code_leaf(code));
             }
-            Block::Quote(inner) => prepare_blocks(inner, next, leaves, palette),
+            Block::Quote(inner) => prepare_blocks(inner, next, leaves),
             Block::List(list) => {
                 for item in &list.items {
-                    prepare_blocks(&item.blocks, next, leaves, palette);
+                    prepare_blocks(&item.blocks, next, leaves);
                 }
             }
             Block::Table(table) => {

@@ -9,6 +9,13 @@ use raktar_messages::{ProviderRecord, ProviderStatus, SignInStatus};
 use ready_check_support::*;
 
 const MODEL_UPDATE_WAIT_LIMIT: Duration = Duration::from_secs(3);
+const B47_DELETE_DELAY: Duration = Duration::from_secs(4);
+const B47_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+const B47_SESSION_DELETE_LIMIT: Duration = Duration::from_secs(6);
+const SHORT_MODEL_UPDATE_WAIT: Duration = Duration::from_millis(25);
+const MODEL_WAIT_LOAD_MARGIN: Duration = Duration::from_secs(3);
+const SLOW_MODEL_UPDATE_DELAY: Duration = Duration::from_secs(5);
+const SLOW_MODEL_UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a4_ready_check_uses_stdio_arguments_no_tool_server_and_no_capabilities() {
@@ -67,24 +74,35 @@ async fn a5_b15_slow_model_update_is_read_within_the_wait_limit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a5_b15_model_update_wait_stops_at_its_limit() {
     let clock = AdvanceClock::new();
+    let wait_limit = SHORT_MODEL_UPDATE_WAIT;
     let mut config = base_config(clock.clone());
-    config.model_update_wait = Duration::from_millis(25);
+    config.model_update_wait = wait_limit;
+    config.check_timeout = SLOW_MODEL_UPDATE_CHECK_TIMEOUT;
     let rig = start_rig("ready-a5-wait", clock, config).await;
     wait_initial_record(&rig).await;
     let binary = fake_agent_path();
+    let delay_text = SLOW_MODEL_UPDATE_DELAY.as_millis().to_string();
     let settings = agent_settings(
         &binary,
         &[
             "--update-models",
             "a=Alpha,b=Beta",
             "--model-update-delay-ms",
-            "1000",
+            &delay_text,
         ],
     );
     let started = Instant::now();
     save_agent(&rig, "cmd-a5-wait", settings).await;
     let record = wait_ready(&rig).await;
-    assert!(started.elapsed() < Duration::from_millis(600));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= wait_limit,
+        "model update wait ended before its limit: {elapsed:?}"
+    );
+    assert!(
+        elapsed < wait_limit + MODEL_WAIT_LOAD_MARGIN,
+        "model update wait went past its limit and margin: {elapsed:?}"
+    );
     assert_eq!(record.models.len(), 1);
     assert_eq!(record.models[0].id, "default");
     assert!(record.models[0].default_flag);
@@ -140,6 +158,41 @@ async fn a5_b17_session_delete_runs_when_the_agent_advertises_it() {
         assert!(Instant::now() < deadline, "test session was not deleted");
         tokio::time::sleep(POLL).await;
     }
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b47_delete_time_is_outside_the_check_timeout() {
+    let clock = AdvanceClock::new();
+    let mut config = base_config(clock.clone());
+    config.check_timeout = B47_CHECK_TIMEOUT;
+    config.session_delete_limit = B47_SESSION_DELETE_LIMIT;
+    let rig = start_rig("ready-b47-delete", clock, config).await;
+    wait_initial_record(&rig).await;
+    let binary = fake_agent_path();
+    let marker = rig.home.path.join("b47-delete-marker.txt");
+    let marker_text = marker.to_string_lossy().into_owned();
+    let delay_text = B47_DELETE_DELAY.as_millis().to_string();
+    let settings = agent_settings(
+        &binary,
+        &[
+            "--models",
+            "a=Alpha,b=Beta",
+            "--delete-session",
+            "--delete-marker",
+            &marker_text,
+            "--delete-delay-ms",
+            &delay_text,
+        ],
+    );
+    save_agent(&rig, "cmd-b47-delete", settings).await;
+    let record = wait_ready(&rig).await;
+    assert_eq!(record.status, ProviderStatus::Ready);
+    assert_eq!(
+        fs::read_to_string(&marker).ok().as_deref(),
+        Some("deleted"),
+        "test session delete did not finish"
+    );
     stop_rig(rig).await;
 }
 

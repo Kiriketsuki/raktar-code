@@ -28,7 +28,7 @@ Waiting after Slice 1:
 - Citations, overview strip, find, command output panels and rewind: later parts of this area, `08-desktop-shell-and-frame.md`, `10-thread-creation-and-composer.md`, `19-git-and-checkpoints.md`, `21-conversation-context.md`.
 - The card of a proposed plan and context cards: `05-provider-engine.md`, `10-thread-creation-and-composer.md`, `21-conversation-context.md` and a later part of this area.
 - Child approvals: `12-requests-and-approvals.md`, `13-thread-operations-and-status.md` and a later part of this area.
-- Other activity items: request rows `12-requests-and-approvals.md`, subagent rows `13-thread-operations-and-status.md` and `04-orchestration-core.md`, notices `13-thread-operations-and-status.md`, MCP app cards `22-tool-gateway-and-secrets.md`.
+- Other activity items: request rows `12-requests-and-approvals.md`, subagent rows `13-thread-operations-and-status.md` and `04-orchestration-core.md`, the stop notice `13-thread-operations-and-status.md`, a notice that an agent sends `05-provider-engine.md`. MCP app cards: `22-tool-gateway-and-secrets.md`.
 - File read excerpts, diff views and tool panel actions: `16-work-panel-and-files.md`.
 - History gaps and new turn anchoring: a later part of this area, `02-wire-protocol.md` and `14-interface-state-and-sync.md`.
 - More controls in the timeline wait for a later part of this area. They are the mark on a message that steered a run and the retry control of an interrupted run. They are also the menu of a link or path reference, the copy forms of a table and the run control of a code block.
@@ -78,8 +78,8 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 
 ### Timeline rows
 
-- B7. Rows follow committed item order from the server. Each row is one message, tool row or folded row.
-- B8. Sending adds a user row at the live end. The commit replaces it in place.
+- B7. Rows follow committed item order from the server. `04-orchestration-core.md` B116 to B119 give this order. Each row is one message, tool row or folded row.
+- B8. Sending adds a user row at the live end. The commit replaces it in place. When the server puts the message into the queue, the row goes away and the list of `10-thread-creation-and-composer.md` B23 shows the message.
 - B9. A user row shows its text with line breaks, and its time on hover or focus. The heading of the row is You. Only a screen reader gets this heading, and the screen shows no name. B37 replaces the name in Slice 2 for a message from an agent thread.
 - B10. A user row shows its status mark on failure, cancellation or interruption.
 - B11. An assistant row shows Markdown text. The heading of the row is the name of the app. Only a screen reader gets this heading, and the screen shows no name. Basic Markdown covers paragraphs, headings, lists and code blocks. B48 and B49 give the other marks.
@@ -151,7 +151,7 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 - B56. The address of a Markdown link is a path in the cases of B54. A file name alone and each relative path with a separator are a path too. Such an address can hold white space. This is baseline behaviour.
 - B57. A path can end with a line. The forms are `:12`, `:12:3`, `:12-20`, `#L12` and `#L12-L20`. A form with `#` can also hold columns, such as `#L12C5` or `#L12C5-L14C2`. The first line of the form is the Line target of `16-work-panel-and-files.md` B14. This is baseline behaviour.
 - B58. A path reference shows the file name and the line. When references of one message name different files with the same file name, each one also shows a part of its folder. A Markdown link whose words are no path shows its words. A hint shows the full path under the conditions of B51. This is baseline behaviour. The look of a path reference is a build choice.
-- B59. A press on a path reference opens the file preview under `16-work-panel-and-files.md` B15. A relative path starts at the folder of the thread. `16-work-panel-and-files.md` B26, B27 and B43 to B51 say which files the server reads. For a refused path, the preview shows the error view of `16-work-panel-and-files.md` B23 and no content. This is baseline behaviour. A reference to a folder waits, as `16-work-panel-and-files.md` E2 says. In the baseline, the app also searches the other project folders and the folders of the agent for a file that is not there. A press with the primary modifier opens the file in an editor there. Both parts wait.
+- B59. A press on a path reference opens the file preview under `16-work-panel-and-files.md` B15. A relative path starts at the folder of the thread. `16-work-panel-and-files.md` B26, B27 and B43 to B51 say which files the server reads. For a refused path, the preview shows the error view of `16-work-panel-and-files.md` B23 and no content. This is baseline behaviour. `16-work-panel-and-files.md` E2 says what a reference to a folder shows. In the baseline, the app also searches the other project folders and the folders of the agent for a file that is not there. A press with the primary modifier opens the file in an editor there. Both parts wait.
 
 ### Slice 1 clarification: Copy, plan, interrupted run and file diff
 
@@ -162,6 +162,10 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 - B64. When a run ends with the status interrupted, the timeline shows a row at the end of this run. The row has a stop mark and names the interruption. B19 does not fold it. This is baseline behaviour. In the baseline the row also gives the reason. The run record of `03-durable-state.md` holds no reason yet, so this part waits.
 - B65. The open row of a file change has one control for each changed file. The control opens the one-file diff tab of `16-work-panel-and-files.md` B30 for this file. Its words say that the diff shows the changes of this file since the last commit. They never say that it shows the changes of this step. This is a rule of Raktar Code, not baseline behaviour. In the baseline, one control of the row opens the change of this tool call. That view waits for `16-work-panel-and-files.md`.
 - B66. The command text of a tool row shows an ASCII control character by its control picture of Unicode, such as `U+241B` for an escape character. Tab, line feed and carriage return stay white space. Each other character stays as it is, also when a screen does not draw it. This is baseline behaviour. Only a card shows such a character by its name, under `12-requests-and-approvals.md` B31. Docs: https://www.unicode.org/charts/PDF/U2400.pdf.
+
+### Slice 1 clarification: Notice row
+
+- B67. A timeline item of the kind notice shows as a row of its own with a mark and its text. The restart notice of `04-orchestration-core.md` B120 has a warning mark. B18 and B19 do not fold the row. It has no control, and it stays in the history. This is baseline behaviour. The look of the row is a build choice. A notice that an agent sends can have another mark, and it waits.
 
 ## States and transitions
 
@@ -189,7 +193,7 @@ All fields are visible.
 
 ### Activity item
 
-Record fields belong to `03-durable-state.md`. Slice 1 kinds: messages, reasoning, file change, command, search, web search, other tool call, plan and error.
+Record fields belong to `03-durable-state.md`. Slice 1 kinds: messages, reasoning, file change, command, search, web search, other tool call, plan, notice and error.
 
 - Status. Text, required. Pending, running, waiting, completed, failed, interrupted or cancelled.
 - Label. Text, required. From title, command, path, search or tool name. Shown on the tool row.
@@ -256,6 +260,7 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 - A16. (B53, B54, B55, B56, B57, B58, B59) Use a project with a file `src/main.rs` of 20 lines. Let the agent send inline code with `src/main.rs:12`, `./notes`, `Makefile:3`, `example.com:8080`, `1.2.3` and `$HOME/a.txt`. Check that the first three are path references and that the others are not. Press the first one. Check that the preview opens at line 12. Let the agent send a Markdown link to `docs/guide.md` with other words. Check that the reference shows these words and that its hint shows the full path. Let the agent send two references with the same file name in two folders. Check that each one shows a part of its folder. Press a reference to a missing file. Check that the preview shows the error view. Let the agent write `/tmp/report.md` in a plain sentence. Check that it is a path reference. Let the agent send a path in a code block. Check that it is no reference.
 - A17. (B60, E19) Start a run with two messages of the agent. Check that no message of the agent has a copy control while the run works. Let the run end. Check that only the last message has the control. Copy it. Check that the clipboard holds the Markdown source. Copy a message of the person. Check that the clipboard holds the typed text. Let the system refuse a copy. Check the error notice.
 - A18. (B63, B64, B65, B66) Let the agent send a plan with four steps and then an update with one done and one running step. Check one row with the numbers 1 and 4 and the text of the running step. Open it and check the state of each step. Let all steps be done. Check that the row shows the two numbers only. Stop a run. Check the row with the stop mark at the end of this run. Start another run. Check that this row stays. Let the agent change two files in one tool call. Open its row. Check two controls. Check that their words name the last commit. Press the second one. Check that the diff tab shows the second file. Let the agent run a command whose text holds an escape character. Check that the row shows the control picture of this character.
+- A19. (B18, B19, B67) End the server by force while an agent works with tools, and start it again. Check that the notice row stands alone at the end of the run. Send a new message. Check that the notice row still shows.
 
 ## Open questions
 

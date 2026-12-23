@@ -13,7 +13,7 @@ fn a1_commit_survives_close_and_reopen() {
     let path = folder.db_path();
     {
         let mut store = Store::open(&path).expect("open");
-        assert_eq!(store.schema_version(), 4);
+        assert_eq!(store.schema_version(), 5);
         let mut request = cmd("cmd-1", TargetKind::Thread, "t1");
         request.events = vec![
             ev("e1", "t1", 1, "created", "one"),

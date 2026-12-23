@@ -104,8 +104,8 @@ It adds these local terms.
 
 - B12. The permission mode control offers four values in order of increasing freedom: Ask first, Accept edits, Routine actions and Unrestricted.
 - B13. In Slice 1, the app starts each draft in the Unrestricted permission mode.
-- B14. Ask first asks before commands and file changes. Accept edits allows workspace file changes and asks before other actions. Under Routine actions, supported providers approve routine actions and other providers still ask. Unrestricted allows commands and edits without prompts unless an ask rule or provider check asks.
-- B15. A change in a draft stores the draft permission mode. A change in a thread applies to the next send through area 04.
+- B14. Ask first asks before commands, file changes and fetches. Accept edits allows workspace file changes and asks before other actions. Under Routine actions, supported providers approve routine actions and other providers still ask. Unrestricted allows commands and edits without prompts unless an ask rule or provider check asks.
+- B15. A change in a draft stores the draft permission mode. In a started thread, the app keeps the change in the composer. Directly before the next message it sends the command of `04-orchestration-core.md` B125. When this command fails, the app sends no message and keeps the text. This is baseline behaviour.
 
 ### Plain text entry and send
 
@@ -116,7 +116,7 @@ It adds these local terms.
 - B20. Send needs an enabled provider and a ready local connection. A draft send also needs an available project. B60 gives the connection rule for the environment of the draft or thread in Slice 2.
 - B21. The app clears the composer text after a send starts. `14-interface-state-and-sync.md` B167 says how long the app keeps a copy of this text.
 - B22. While a thread has an in-flight run, send uses the steer choice through area 04. Area 04 B16 and B22 own the steer and queue fallback rules. While an approval request waits, `12-requests-and-approvals.md` B24 to B28 say what the send does first.
-- B23. Queued messages show above the composer with the queued count. Area 13 owns edit and remove of a queued message. The form and the fold of this list are a build choice.
+- B23. Queued messages show in a list with the queued count. The list stands at the end of the timeline, after the last row and after the line of `13-thread-operations-and-status.md` B46. It scrolls with the timeline. `04-orchestration-core.md` B117 says when a queued message gets a row of its own. Area 13 owns edit and remove of a queued message. The place of the list is baseline behaviour. The form and the fold of the list are a build choice.
 - B24. Text over 120,000 characters shows a notice with the excess count and sends nothing. The app trims outer white space first and then counts UTF-16 code units. The excess count uses the same unit. The baseline counts the larger of two lengths. They are the trimmed text, and the trimmed text with each citation written out in full. Citations wait for `11-conversation-timeline.md`.
 - B25. When a send fails before server acceptance, an empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action. This notice stays until the person closes it.
 
@@ -334,5 +334,5 @@ This area adds no server message and no wire field. The desktop app uses these c
 ## Open questions
 
 - Q1. Does Slice 1 include the default permission mode setting? Owner lane: spec, areas 10 and 15. Blocking requirement: B13. Current default: Unrestricted, the baseline default. Status: answered. Answer: no. The default permission mode setting waits, as the waiting list of this spec says.
-- Q2. Which area owns the command that sets a thread permission mode? Owner lane: spec, area 04. Blocking requirement: B15. Current default: the new mode applies on the next send. Status: open.
+- Q2. Which area owns the command that sets a thread permission mode? Owner lane: spec, area 04. Blocking requirement: B15. Current default: the new mode applies on the next send. Status: answered. Answer: `04-orchestration-core.md` B125 has the command.
 - Q3. Should Slice 1 keep the baseline steer intent during a run? Owner lane: spec, areas 10 and 04. Blocking requirement: B22. Current default: steer. Status: open.

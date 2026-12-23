@@ -190,6 +190,8 @@ pub(crate) fn binding_read_model_changes(
                 kind: BINDING_RULE_KIND.to_string(),
                 key: new_key.clone(),
                 record_text: new_text.clone(),
+                thread_id: None,
+                place: None,
             });
         }
     }

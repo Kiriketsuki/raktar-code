@@ -59,7 +59,14 @@ async fn main() -> Result<()> {
     if let Some(path) = &options.run_counter {
         append_run_counter(path).map_err(|_| Error::invalid_params().data("run counter failed"))?;
     }
+    if let Some(path) = &options.pid_file {
+        write_pid_file(path).map_err(|_| Error::invalid_params().data("pid file failed"))?;
+    }
     build_agent(options).connect_to(Stdio::new()).await
+}
+
+fn write_pid_file(path: &str) -> Result<(), std::io::Error> {
+    std::fs::write(path, std::process::id().to_string())
 }
 
 fn append_run_counter(path: &str) -> Result<(), std::io::Error> {
@@ -348,6 +355,9 @@ async fn handle_delete_session(
     log_request(options, "session/delete");
     if !options.delete_session {
         return responder.respond_with_error(Error::method_not_found());
+    }
+    if let Some(delay) = options.delete_delay {
+        tokio::time::sleep(delay).await;
     }
     if let Some(path) = &options.delete_marker
         && std::fs::write(path, b"deleted").is_err()

@@ -167,6 +167,8 @@ fn project_read_model_change(record: &ProjectRecord) -> Result<ReadModelChange, 
         kind: PROJECT_RECORD_KIND.to_string(),
         key: record.project_id.clone(),
         record_text,
+        thread_id: None,
+        place: None,
     })
 }
 

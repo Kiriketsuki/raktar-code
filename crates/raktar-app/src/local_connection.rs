@@ -95,6 +95,26 @@ impl LocalConnectionView {
         }
     }
 
+    /// A ready server clears the startup notice of B165.
+    pub fn apply_readiness(self, ready: bool) -> Self {
+        if ready && self.startup_notice.is_some() {
+            Self {
+                startup_notice: None,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
+    /// The person can retry while the connection reconnects or fails. Spec 14 B7.
+    pub fn retry_available(&self) -> bool {
+        matches!(
+            self.state,
+            ConnectionState::Reconnecting | ConnectionState::Failed
+        )
+    }
+
     /// Note for the person. It comes from the typed reason, never from message text.
     pub fn note(&self) -> Option<&'static str> {
         if self.reason == Some(FailureReason::EnvironmentMismatch) {

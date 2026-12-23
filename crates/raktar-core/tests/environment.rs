@@ -86,6 +86,8 @@ fn a21_set_display_name_trims_spaces_and_stores_trimmed_value() {
             kind: ENVIRONMENT_SETTING_KIND.to_string(),
             key: DISPLAY_NAME_KEY.to_string(),
             record_text: expected_record,
+            thread_id: None,
+            place: None,
         }
     );
 }
@@ -111,6 +113,8 @@ fn a21_empty_and_space_only_names_are_accepted_as_empty() {
                 kind: ENVIRONMENT_SETTING_KIND.to_string(),
                 key: DISPLAY_NAME_KEY.to_string(),
                 record_text: expected_record,
+                thread_id: None,
+                place: None,
             }
         );
     }

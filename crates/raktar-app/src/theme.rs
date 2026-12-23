@@ -18,6 +18,27 @@ const DARK_FOREGROUND: u32 = 0xE6E8EB;
 const DARK_MUTED_FOREGROUND: u32 = 0x9AA0AA;
 const DARK_ACCENT: u32 = 0x6E9BFF;
 
+pub const WINDOW_DEFAULT_WIDTH: i32 = 1100;
+pub const WINDOW_DEFAULT_HEIGHT: i32 = 780;
+pub const WINDOW_MIN_WIDTH: i32 = 400;
+pub const WINDOW_MIN_HEIGHT: i32 = 360;
+pub const TOP_BAR_HEIGHT: f32 = 36.0;
+pub const WINDOW_CONTROL_WIDTH: f32 = 46.0;
+pub const WINDOW_CONTROL_FONT_SIZE: f32 = 14.0;
+pub const TRAFFIC_LIGHT_INSET_X: f32 = 12.0;
+pub const TRAFFIC_LIGHT_INSET_Y: f32 = 12.0;
+pub const APP_ICON_SIZE: f32 = 56.0;
+pub const APP_ICON_FONT_SIZE: f32 = 28.0;
+pub const TEXT_SIZE_BODY: f32 = 14.0;
+pub const TEXT_SIZE_HEADING: f32 = 18.0;
+pub const MAIN_CONTENT_PADDING: f32 = 24.0;
+pub const CONTENT_GAP: f32 = 8.0;
+pub const CONTROL_PADDING_X: f32 = 12.0;
+pub const CONTROL_PADDING_Y: f32 = 6.0;
+pub const ERROR_DIALOG_WIDTH: f32 = 420.0;
+pub const ERROR_DIALOG_HEIGHT: f32 = 180.0;
+pub const ERROR_DIALOG_PADDING: f32 = 20.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SystemAppearance {
     #[default]

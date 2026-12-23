@@ -3,17 +3,18 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, ClipboardItem, Context, FocusHandle, IntoElement, ListAlignment, ListOffset,
+    App, ClipboardItem, Context, FocusHandle, IntoElement, ListAlignment, ListOffset,
     ListScrollEvent, ListState, ParentElement, Render, Styled, Window, div, list, px,
 };
-use raktar_client::{ThreadData, ThreadNote};
+use raktar_client::ThreadNote;
 
 use crate::local_time::{ClockStyle, PresentTime};
 use crate::main_window::current_theme;
 use crate::preferences::DevicePreferences;
+use crate::route_view::ThreadData;
 use crate::system_clock::SystemClockFormat;
 use crate::texts;
 use crate::theme::{CONTENT_GAP, TEXT_SIZE_BODY, TIMELINE_END_BAND, TIMELINE_SCROLL_INSET, Theme};
@@ -25,8 +26,10 @@ use crate::timeline_row_view::{
     scroll_to_end_button,
 };
 use crate::timeline_rows::{
-    TimelineRow, TimelineRow::Assistant, TimelineRow::Tool, TimelineRow::User,
+    EarlyMessage, TimelineRow, TimelineRow::Assistant, TimelineRow::Tool, TimelineRow::User,
 };
+
+pub(crate) type FocusMap = Rc<RefCell<HashMap<String, FocusHandle>>>;
 
 pub struct TimelineView {
     model: TimelineModel,
@@ -35,10 +38,10 @@ pub struct TimelineView {
     expanded: Rc<BTreeSet<String>>,
     entry_count: usize,
     pending_place: Option<KeptPlace>,
-    focus: Rc<RefCell<HashMap<String, FocusHandle>>>,
+    focus: FocusMap,
     hovered: Option<String>,
     note: Option<ThreadNote>,
-    started: Duration,
+    started: Instant,
     last_column_width: f32,
 }
 
@@ -88,9 +91,14 @@ impl TimelineView {
 
     pub(crate) fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.sync_clock(cx);
-        self.note = data.as_ref().and_then(|value| value.note);
-        if self.model.apply_thread_data(data.as_ref()) {
+        let next_note = data.as_ref().and_then(|value| value.note);
+        let note_changed = self.note != next_note;
+        self.note = next_note;
+        let rows_changed = self.model.apply_thread_data(data.as_ref());
+        if rows_changed {
             self.sync_entries();
+        }
+        if rows_changed || note_changed {
             cx.notify();
         }
     }
@@ -98,6 +106,13 @@ impl TimelineView {
     pub(crate) fn refresh_clock(&mut self, cx: &mut Context<Self>) {
         self.sync_clock(cx);
         cx.notify();
+    }
+
+    pub fn set_early(&mut self, early: Option<EarlyMessage>, cx: &mut Context<Self>) {
+        if self.model.set_early(early) {
+            self.sync_entries();
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_hovered(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
@@ -180,7 +195,9 @@ impl TimelineView {
     }
 
     fn now(&self, cx: &Context<Self>) -> Duration {
-        cx.background_executor().now().saturating_sub(self.started)
+        cx.background_executor()
+            .now()
+            .saturating_duration_since(self.started)
     }
 
     fn save_place(&mut self) {
@@ -206,16 +223,11 @@ impl TimelineView {
         let next_expanded = Rc::new(self.model.expanded_rows().clone());
         let old = self.entry_count;
         let new = next_entries.len();
-        if new == 0 {
-            self.list.reset(0);
-        } else if old != new {
-            if old == 0 {
-                self.list.reset(new);
-            } else {
-                self.list.splice(0..old, new);
-            }
-        } else {
-            self.list.remeasure_items(0..new);
+        match (old, new) {
+            (_, 0) => self.list.reset(0),
+            (0, _) => self.list.reset(new),
+            (old, new) if old != new => self.list.splice(0..old, new),
+            (_, new) => self.list.remeasure_items(0..new),
         }
         self.entries = next_entries;
         self.expanded = next_expanded;
@@ -310,7 +322,7 @@ impl TimelineView {
 
     fn ensure_controls(
         &self,
-        focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+        focus: &FocusMap,
         cx: &mut Context<Self>,
         notice: bool,
         show_scroll: bool,
@@ -327,7 +339,7 @@ impl TimelineView {
         &self,
         theme: &Theme,
         column_width: f32,
-        focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+        focus: &FocusMap,
         weak: &gpui::WeakEntity<Self>,
         cx: &Context<Self>,
     ) -> RenderContext {
@@ -358,7 +370,7 @@ impl TimelineView {
         mut root: gpui::Div,
         theme: &Theme,
         notice: Option<String>,
-        focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+        focus: &FocusMap,
         weak: &gpui::WeakEntity<Self>,
     ) -> gpui::Div {
         if let Some(reason) = notice {
@@ -395,19 +407,17 @@ impl TimelineView {
         mut root: gpui::Div,
         theme: &Theme,
         show_scroll: bool,
-        focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+        focus: &FocusMap,
         weak: &gpui::WeakEntity<Self>,
     ) -> gpui::Div {
-        if show_scroll {
-            if let Some(handle) = focus_handle(focus, "scroll-end") {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .bottom(px(TIMELINE_SCROLL_INSET))
-                        .right(px(TIMELINE_SCROLL_INSET))
-                        .child(scroll_to_end_button(theme, &handle, weak)),
-                );
-            }
+        if show_scroll && let Some(handle) = focus_handle(focus, "scroll-end") {
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom(px(TIMELINE_SCROLL_INSET))
+                    .right(px(TIMELINE_SCROLL_INSET))
+                    .child(scroll_to_end_button(theme, &handle, weak)),
+            );
         }
         root
     }
@@ -467,7 +477,7 @@ fn distance_from_end(list: &ListState, count: usize) -> f32 {
 }
 
 fn ensure_focus(
-    focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+    focus: &FocusMap,
     cx: &mut Context<TimelineView>,
     key: &str,
 ) -> Option<FocusHandle> {
@@ -479,10 +489,7 @@ fn ensure_focus(
     Some(handle)
 }
 
-fn focus_handle(
-    focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
-    key: &str,
-) -> Option<FocusHandle> {
+fn focus_handle(focus: &FocusMap, key: &str) -> Option<FocusHandle> {
     focus.borrow().get(key).cloned()
 }
 

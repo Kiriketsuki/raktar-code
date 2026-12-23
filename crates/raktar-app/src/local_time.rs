@@ -7,6 +7,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 use crate::preferences::ClockFormat;
+use crate::texts::{TIMELINE_TODAY, TIMELINE_YESTERDAY, timeline_time_hint};
 
 /// How the shown time writes its hour. Spec 15 B17 to B19.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +44,7 @@ impl LocalZone {
         TimeZone::get(name).ok().map(Self)
     }
 
-    fn as_jiff(&self) -> TimeZone {
+    fn zone_value(&self) -> TimeZone {
         self.0.clone()
     }
 }
@@ -81,13 +82,15 @@ pub fn format_server_time(
     style: ClockStyle,
 ) -> Option<TimeDisplay> {
     let timestamp = value.parse::<Timestamp>().ok()?;
-    let local = timestamp.to_zoned(zone.as_jiff());
-    let present = Timestamp::from_second(now.0).ok()?.to_zoned(zone.as_jiff());
+    let local = timestamp.to_zoned(zone.zone_value());
+    let present = Timestamp::from_second(now.0)
+        .ok()?
+        .to_zoned(zone.zone_value());
     let clock = clock_text(local.time().hour(), local.time().minute(), style);
     let day = day_text(local.date(), present.date());
     Some(TimeDisplay {
         time: clock.clone(),
-        hint: format!("{day} at {clock}"),
+        hint: timeline_time_hint(&day, &clock),
     })
 }
 
@@ -137,9 +140,9 @@ fn clock_text(hour: i8, minute: i8, style: ClockStyle) -> String {
 
 fn day_text(date: Date, today: Date) -> String {
     if date == today {
-        "Today".to_string()
+        TIMELINE_TODAY.to_string()
     } else if today.yesterday().ok() == Some(date) {
-        "Yesterday".to_string()
+        TIMELINE_YESTERDAY.to_string()
     } else {
         format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day())
     }

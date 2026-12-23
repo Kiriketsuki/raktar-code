@@ -1,0 +1,344 @@
+use std::sync::Arc;
+use std::time::Instant;
+
+use gpui::{
+    AnyWindowHandle, AppContext, Bounds, Context, Modifiers, TestAppContext, VisualTestContext,
+    Window, point, px, size,
+};
+use gpui::{ScrollDelta, ScrollEvent};
+use raktar_app::local_time::{ClockStyle, LocalZone, PresentTime, format_server_time};
+use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
+use raktar_app::preferences::{ClockFormat, DevicePreferences};
+use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
+use raktar_app::shell_runner::ShellHandle;
+use raktar_app::timeline_rows::EarlyMessage;
+use raktar_app::window_placement::{PlacementTracker, default_placement};
+use raktar_client::ThreadPhase;
+use serde_json::{Value, json};
+
+fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, VisualTestContext) {
+    cx.update(|app| {
+        app.set_global(AppRuntime::new(
+            None::<ShellHandle>,
+            PlacementTracker::new(default_placement(None)),
+            None,
+            Instant::now(),
+        ));
+        open_main_window(app);
+    });
+    cx.run_until_parked();
+    let window = cx.windows()[0];
+    let visual = VisualTestContext::from_window(window, cx);
+    (window, visual)
+}
+
+fn draw(visual: &mut VisualTestContext) {
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+}
+
+fn with_main(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    change: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>),
+) {
+    visual.update_window(window, |root, window, cx| {
+        let view = root
+            .downcast::<MainWindow>()
+            .map_err(|_| ())
+            .expect("main window");
+        view.update(cx, |view, cx| change(view, window, cx));
+    });
+}
+
+fn thread_route() -> Route {
+    Route::Thread {
+        environment_id: "env-1".to_string(),
+        thread_id: "t1".to_string(),
+    }
+}
+
+fn catalog() -> CatalogData {
+    CatalogData {
+        phase: raktar_client::CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: "p1".to_string(),
+            title: "Work".to_string(),
+        }],
+        threads: vec![ThreadRow {
+            thread_id: "t1".to_string(),
+            project_id: "p1".to_string(),
+            title: "Alpha".to_string(),
+        }],
+    }
+}
+
+fn message(
+    id: &str,
+    role: &str,
+    ordinal: u64,
+    status: &str,
+    text: &str,
+    created: &str,
+    updated: &str,
+) -> Value {
+    json!({
+        "item_id": id,
+        "thread_id": "t1",
+        "run_id": "r1",
+        "ordinal": ordinal,
+        "type": "message",
+        "status": status,
+        "body": {"role": role, "maker": "user", "text": text, "created_at": created},
+        "updated_at": updated
+    })
+}
+
+fn thread_data(revision: u64, runs: Vec<Value>, items: Vec<Value>) -> ThreadData {
+    let projection = json!({
+        "thread": {"thread_id": "t1", "title": "Alpha"},
+        "runs": runs,
+        "pending_requests": [],
+        "items": items
+    });
+    ThreadData {
+        thread_id: "t1".to_string(),
+        revision,
+        phase: ThreadPhase::Live,
+        has_projection: true,
+        failure: None,
+        absent: false,
+        title: Some("Alpha".to_string()),
+        note: None,
+        projection: Some(Arc::new(projection)),
+    }
+}
+
+fn open_thread(visual: &mut VisualTestContext, window: AnyWindowHandle, data: ThreadData) {
+    with_main(visual, window, |view, _window, cx| {
+        view.open_route(thread_route(), cx);
+        view.apply_catalog_data(catalog(), cx);
+        view.apply_thread_data(Some(data), cx);
+    });
+    draw(visual);
+}
+
+fn center(bounds: Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
+    bounds.center()
+}
+
+fn hover_at(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    at: gpui::Point<gpui::Pixels>,
+) {
+    visual.simulate_mouse_move(window, at, None, Modifiers::default());
+    draw(visual);
+}
+
+fn copy_flow(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    row_selector: &'static str,
+    button_selector: &'static str,
+) -> Option<String> {
+    let row = visual.debug_bounds(row_selector)?;
+    hover_at(visual, window, center(row));
+    let button = visual.debug_bounds(button_selector)?;
+    visual.simulate_click(window, center(button), Modifiers::default());
+    draw(visual);
+    visual.read_from_clipboard().and_then(|item| item.text())
+}
+
+fn long_text(lines: usize) -> String {
+    (1..=lines)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn a13_data() -> ThreadData {
+    thread_data(
+        1,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+        vec![
+            message("u1", "user", 1, "completed", "hello", "t", "x"),
+            message("a1", "assistant", 2, "completed", "answer", "t", "t2"),
+            message("u2", "user", 3, "completed", &long_text(60), "t", "x"),
+        ],
+    )
+}
+
+#[gpui::test]
+fn b9_b11_b46_b47_a13_rows_headings_column_and_box(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_window(cx);
+    open_thread(&mut visual, window, a13_data());
+    visual.simulate_resize(size(px(1600.), px(900.)));
+    draw(&mut visual);
+    let row = visual.debug_bounds("timeline-row-u1").expect("user row");
+    assert!((row.size.width.as_f32() - 736.0).abs() < 1.0);
+    let box_bounds = visual
+        .debug_bounds("timeline-user-box-u1")
+        .expect("user box");
+    assert!(box_bounds.size.width.as_f32() <= 736.0 * 0.8 + 1.0);
+    visual.simulate_resize(size(px(639.), px(700.)));
+    draw(&mut visual);
+    let narrow = visual.debug_bounds("timeline-row-u1").expect("narrow row");
+    assert!((narrow.origin.x.as_f32() - 12.0).abs() < 1.0);
+    assert!((narrow.size.width.as_f32() - 615.0).abs() < 1.0);
+    visual.simulate_accessibility_activation();
+    draw(&mut visual);
+    let tree = visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(tree.contains("You"));
+    assert!(tree.contains("Raktar Code"));
+}
+
+#[gpui::test]
+fn b47_a13_long_user_message_folds_and_opens(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_window(cx);
+    open_thread(&mut visual, window, a13_data());
+    visual.simulate_resize(size(px(1000.), px(900.)));
+    draw(&mut visual);
+    let folded = visual
+        .debug_bounds("timeline-user-text-u2")
+        .expect("folded text");
+    assert!(folded.size.height.as_f32() <= 176.0 + 1.0);
+    let fold = visual
+        .debug_bounds("timeline-fold-u2")
+        .expect("fold control");
+    visual.simulate_click(window, center(fold), Modifiers::default());
+    draw(&mut visual);
+    let open = visual
+        .debug_bounds("timeline-user-text-u2")
+        .expect("open text");
+    assert!(open.size.height.as_f32() > 176.0 + 1.0);
+}
+
+#[gpui::test]
+fn b60_a17_user_and_last_agent_message_copy_controls(cx: &mut TestAppContext) {
+    let data = thread_data(
+        1,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+        vec![
+            message("u1", "user", 1, "completed", "typed\ntext", "t", "x"),
+            message("a1", "assistant", 2, "completed", "first", "t", "t1"),
+            message("a2", "assistant", 3, "completed", "**last**", "t", "t2"),
+        ],
+    );
+    let (window, mut visual) = open_window(cx);
+    open_thread(&mut visual, window, data);
+    let copied = copy_flow(&mut visual, window, "timeline-row-u1", "timeline-copy-u1");
+    assert_eq!(copied.as_deref(), Some("typed\ntext"));
+    let copied = copy_flow(&mut visual, window, "timeline-row-a2", "timeline-copy-a2");
+    assert_eq!(copied.as_deref(), Some("**last**"));
+    let row = visual
+        .debug_bounds("timeline-row-a1")
+        .expect("first agent row");
+    hover_at(&mut visual, window, center(row));
+    assert!(visual.debug_bounds("timeline-copy-a1").is_none());
+}
+
+#[gpui::test]
+fn b8_a4_early_send_row_shows_at_live_end(cx: &mut TestAppContext) {
+    let data = thread_data(
+        1,
+        vec![],
+        vec![message("u1", "user", 1, "completed", "old", "x", "x")],
+    );
+    let (window, mut visual) = open_window(cx);
+    open_thread(&mut visual, window, data);
+    with_main(&mut visual, window, |view, _window, cx| {
+        view.set_early_message(
+            Some(EarlyMessage {
+                message_id: "u2".to_string(),
+                text: "new".to_string(),
+                created_at: None,
+            }),
+            cx,
+        );
+    });
+    draw(&mut visual);
+    assert!(visual.debug_bounds("timeline-row-u2").is_some());
+}
+
+#[gpui::test]
+fn b36_e1_a10_empty_thread_shows_the_empty_note(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_window(cx);
+    let data = thread_data(1, vec![], vec![]);
+    open_thread(&mut visual, window, data);
+    assert!(visual.debug_bounds("timeline-empty").is_some());
+    assert!(visual.debug_bounds("timeline-row-u1").is_none());
+}
+
+#[gpui::test]
+fn b27_b28_b29_a8_scroll_up_shows_the_scroll_to_end_control(cx: &mut TestAppContext) {
+    let items = (1..=30)
+        .map(|n| message(&format!("u{n}"), "user", n, "completed", "row", "t", "t"))
+        .collect();
+    let data = thread_data(1, vec![], items);
+    let (window, mut visual) = open_window(cx);
+    open_thread(&mut visual, window, data);
+    visual.simulate_resize(size(px(800.), px(500.)));
+    draw(&mut visual);
+    assert!(visual.debug_bounds("timeline-scroll-to-end").is_none());
+    visual.simulate_event(
+        window,
+        ScrollEvent {
+            position: point(px(400.), px(250.)),
+            delta: ScrollDelta::Lines(point(0., 20.)),
+            ..Default::default()
+        },
+    );
+    draw(&mut visual);
+    let control = visual
+        .debug_bounds("timeline-scroll-to-end")
+        .expect("scroll control");
+    visual.simulate_click(window, center(control), Modifiers::default());
+    draw(&mut visual);
+    assert!(visual.debug_bounds("timeline-scroll-to-end").is_none());
+}
+
+#[gpui::test]
+fn b17_b19_b220_a69_time_text_follows_clock_preference(cx: &mut TestAppContext) {
+    let timestamp = "2026-01-15T17:00:00Z";
+    let now = PresentTime::now().unwrap_or(PresentTime::from_unix_seconds(0));
+    let zone = LocalZone::system();
+    let expected24 =
+        format_server_time(timestamp, &zone, now, ClockStyle::TwentyFourHour).expect("24 hour");
+    let expected12 =
+        format_server_time(timestamp, &zone, now, ClockStyle::TwelveHour).expect("12 hour");
+    cx.update(|app| {
+        app.set_global(
+            DevicePreferences::defaults().with_clock_format(ClockFormat::TwentyFourHour),
+        );
+    });
+    let data = thread_data(
+        1,
+        vec![],
+        vec![message("u1", "user", 1, "completed", "hi", timestamp, "x")],
+    );
+    let (window, mut visual) = open_window(cx);
+    open_thread(&mut visual, window, data);
+    let row = visual.debug_bounds("timeline-row-u1").expect("row");
+    hover_at(&mut visual, window, center(row));
+    visual.simulate_accessibility_activation();
+    draw(&mut visual);
+    let tree = visual
+        .update(|w, _| w.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(tree.contains(&expected24.time));
+    assert!(tree.contains(&expected24.hint));
+    cx.update(|app| {
+        app.set_global(DevicePreferences::defaults().with_clock_format(ClockFormat::TwelveHour));
+    });
+    draw(&mut visual);
+    let tree = visual
+        .update(|w, _| w.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(tree.contains(&expected12.time));
+    assert!(tree.contains(&expected12.hint));
+}

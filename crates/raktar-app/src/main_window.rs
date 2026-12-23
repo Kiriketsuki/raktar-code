@@ -520,7 +520,7 @@ impl Render for MainWindow {
             root = root.child(notice);
         }
         if self.app_shown && thread_ready {
-            root.child(div().flex().flex_col().flex_1().w_full().child(main_area))
+            root.child(main_area)
         } else {
             root.child(main_content_area(main_area))
         }

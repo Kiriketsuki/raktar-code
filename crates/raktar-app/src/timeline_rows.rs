@@ -218,6 +218,7 @@ fn item_row(
     let status = text_field(item, STATUS_FIELD)
         .unwrap_or_default()
         .to_string();
+    let item_id = item_id.to_string();
     let run_id = run_id.map(str::to_string);
     Some(match role {
         MessageRole::User => TimelineRow::User(user_row(item, body, item_id, text, status, run_id)),

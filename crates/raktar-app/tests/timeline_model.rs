@@ -487,6 +487,40 @@ fn b60_e19_a17_copy_uses_source_and_reports_a_refusal_with_a_notice() {
 }
 
 #[test]
+fn b8_a4_model_replaces_the_early_row_with_the_committed_item() {
+    let mut model = model_with(thread_data(1, vec![], vec![]));
+    assert!(model.shows_empty_note());
+    let early = EarlyMessage {
+        message_id: "m1".to_string(),
+        text: "hi".to_string(),
+        created_at: None,
+    };
+    assert!(model.set_early(Some(early.clone())));
+    assert_eq!(messages(model.rows())[0].status, "pending");
+    let next = thread_data(
+        2,
+        vec![run("r1", "completed")],
+        vec![message("m1", "user", 1, "completed", "hi", "t", "t")],
+    );
+    assert!(model.apply_thread_data(Some(&next)));
+    assert_eq!(messages(model.rows()).len(), 1);
+    assert_eq!(messages(model.rows())[0].status, "completed");
+    let queued = thread_data(
+        3,
+        vec![json!({"run_id": "r2", "status": "queued",
+            "queued_message": {"message_id": "m2"}})],
+        vec![],
+    );
+    let _ = model.set_early(Some(EarlyMessage {
+        message_id: "m2".to_string(),
+        text: "q".to_string(),
+        created_at: None,
+    }));
+    let _ = model.apply_thread_data(Some(&queued));
+    assert!(messages(model.rows()).is_empty());
+}
+
+#[test]
 fn b46_b47_a13_column_margins_box_and_fold_sizes() {
     let wide = column_layout(1600.0);
     assert_eq!(wide.width, 736.0);

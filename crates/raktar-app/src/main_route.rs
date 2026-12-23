@@ -15,6 +15,7 @@ use crate::route_view::{
 };
 use crate::texts;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
+use crate::timeline_rows::EarlyMessage;
 use crate::timeline_view::TimelineView;
 
 impl MainWindow {
@@ -70,6 +71,11 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_thread(data);
         self.sync_thread(before, cx);
+    }
+
+    pub fn set_early_message(&mut self, early: Option<EarlyMessage>, cx: &mut Context<Self>) {
+        let timeline = self.timeline.clone();
+        timeline.update(cx, |timeline, cx| timeline.set_early(early, cx));
     }
 
     pub(crate) fn go_home(&mut self, cx: &mut Context<Self>) {
@@ -158,9 +164,12 @@ pub(crate) fn render_route_content(
         RouteResult::Ready(RouteContent::Home) => {
             plain_route_view(theme, texts::HOME_PLACEHOLDER_TEXT)
         }
-        RouteResult::Ready(RouteContent::Thread { .. }) => {
-            div().size_full().child(timeline.clone())
-        }
+        RouteResult::Ready(RouteContent::Thread { .. }) => div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .child(timeline.clone()),
         RouteResult::Failed(failure) => div()
             .flex()
             .flex_col()

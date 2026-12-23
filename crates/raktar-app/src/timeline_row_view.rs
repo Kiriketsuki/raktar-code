@@ -1,7 +1,6 @@
 //! GPUI row rendering of the conversation timeline of spec 11.
 
-use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
@@ -24,7 +23,7 @@ use crate::timeline_rows::{
     MessageRow, StatusMark, TimelineRow, TimelineRow::Assistant, TimelineRow::Tool,
     TimelineRow::User,
 };
-use crate::timeline_view::TimelineView;
+use crate::timeline_view::{FocusMap, TimelineView};
 
 #[derive(Clone)]
 pub(crate) struct RenderContext {
@@ -32,7 +31,7 @@ pub(crate) struct RenderContext {
     pub column_width: f32,
     pub clock: Rc<ClockConfig>,
     pub expanded: Rc<BTreeSet<String>>,
-    pub focus: Rc<RefCell<HashMap<String, FocusHandle>>>,
+    pub focus: FocusMap,
     pub hovered: Option<String>,
     pub copied: Option<String>,
     pub weak: WeakEntity<TimelineView>,
@@ -102,7 +101,9 @@ fn user_box(message: &MessageRow, context: &RenderContext, foldable: bool, activ
     let expanded = context.expanded.contains(id);
     let text_box = user_text_box(message, context, foldable && !expanded);
     let footer = user_footer(message, context, active, foldable, expanded);
+    let selector = id.to_string();
     div()
+        .debug_selector(move || format!("timeline-user-box-{selector}"))
         .flex()
         .flex_col()
         .gap(px(CONTENT_GAP / 2.0))
@@ -146,37 +147,34 @@ fn user_footer(
     if let Some(mark) = message.status_mark {
         footer = footer.child(status_mark(&context.theme, mark));
     }
-    if active {
-        if let Some(time) = message
-            .time
-            .as_deref()
-            .and_then(|value| context.clock.display(value))
-        {
-            footer = footer.child(time_element(&context.theme, id, time));
-        }
-        if message.copy_source.is_some() {
-            if let Some(handle) = copy_focus {
-                let copied = context.copied.as_deref() == Some(id);
-                footer = footer.child(copy_button(
-                    &context.theme,
-                    id,
-                    copied,
-                    handle,
-                    &context.weak,
-                ));
-            }
-        }
+    let time = message
+        .time
+        .as_deref()
+        .and_then(|value| context.clock.display(value));
+    if active && let Some(time) = time {
+        footer = footer.child(time_element(&context.theme, id, time));
     }
-    if foldable {
-        if let Some(handle) = fold_focus.as_ref() {
-            footer = footer.child(fold_button(
-                &context.theme,
-                id,
-                expanded,
-                handle,
-                &context.weak,
-            ));
-        }
+    if active
+        && message.copy_source.is_some()
+        && let Some(handle) = copy_focus.as_ref()
+    {
+        let copied = context.copied.as_deref() == Some(id);
+        footer = footer.child(copy_button(
+            &context.theme,
+            id,
+            copied,
+            handle,
+            &context.weak,
+        ));
+    }
+    if foldable && let Some(handle) = fold_focus.as_ref() {
+        footer = footer.child(fold_button(
+            &context.theme,
+            id,
+            expanded,
+            handle,
+            &context.weak,
+        ));
     }
     footer
 }
@@ -242,26 +240,26 @@ fn assistant_footer(
     let mut footer = div().flex().items_center().gap(px(CONTENT_GAP));
     if let Some(mark) = message.status_mark {
         footer = footer.child(status_mark(&context.theme, mark));
-    } else if !message.streaming {
-        if let Some(time) = message
+    } else if !message.streaming
+        && let Some(time) = message
             .time
             .as_deref()
             .and_then(|value| context.clock.display(value))
-        {
-            footer = footer.child(time_element(&context.theme, id, time));
-        }
+    {
+        footer = footer.child(time_element(&context.theme, id, time));
     }
-    if active && message.copy_source.is_some() {
-        if let Some(handle) = copy_focus.as_ref() {
-            let copied = context.copied.as_deref() == Some(id);
-            footer = footer.child(copy_button(
-                &context.theme,
-                id,
-                copied,
-                handle,
-                &context.weak,
-            ));
-        }
+    if active
+        && message.copy_source.is_some()
+        && let Some(handle) = copy_focus.as_ref()
+    {
+        let copied = context.copied.as_deref() == Some(id);
+        footer = footer.child(copy_button(
+            &context.theme,
+            id,
+            copied,
+            handle,
+            &context.weak,
+        ));
     }
     footer
 }

@@ -1,8 +1,8 @@
 use super::*;
 use raktar_core::{
     ATTEMPT_CREATED_EVENT, ATTEMPT_STATUS_PENDING, MESSAGE_SENT_EVENT, RUN_CREATED_EVENT,
-    START_TURN_ACTION_KIND, THREAD_CREATED_EVENT, THREAD_STATUS_PREPARING,
-    THREAD_STATUS_STARTING, read_attempt_record,
+    START_TURN_ACTION_KIND, THREAD_CREATED_EVENT, THREAD_STATUS_PREPARING, THREAD_STATUS_STARTING,
+    read_attempt_record,
 };
 use raktar_messages::{Value, record_field};
 
@@ -17,7 +17,8 @@ fn action_body_field<'a>(action: &'a raktar_messages::ActionRequest, name: &str)
 fn a2_b4_create_thread_with_first_message_commits_preparing_state() {
     let state = ready_state();
     let command = create_first_message_command("cmd-first", "evt-first", THREAD_ID);
-    let decision = decide_create_thread_with_first_message(&state, &command).expect("first message");
+    let decision =
+        decide_create_thread_with_first_message(&state, &command).expect("first message");
     let RunReply::ThreadCreatedWithFirstMessage {
         thread,
         run,
@@ -105,7 +106,10 @@ fn a2_b4_workspace_ready_moves_preparing_to_starting_and_queues_start_turn() {
     assert_eq!(action_body_field(action, "folder"), "/work/project");
     let next = apply_run(state, &decision);
     assert_eq!(thread_status(&next), THREAD_STATUS_STARTING);
-    assert_eq!(next.run(RUN_ID).expect("run").status, THREAD_STATUS_STARTING);
+    assert_eq!(
+        next.run(RUN_ID).expect("run").status,
+        THREAD_STATUS_STARTING
+    );
     let recorded_run = run_from_changes(&decision.read_model_changes, RUN_ID).expect("run record");
     assert_eq!(recorded_run.status, THREAD_STATUS_STARTING);
     let recorded_thread = thread_from_changes(&decision.read_model_changes).expect("thread record");
@@ -116,7 +120,8 @@ fn a2_b4_workspace_ready_moves_preparing_to_starting_and_queues_start_turn() {
 fn a2_b6_create_with_first_message_reply_reports_no_provider_completion() {
     let state = ready_state();
     let command = create_first_message_command("cmd-first", "evt-first", THREAD_ID);
-    let decision = decide_create_thread_with_first_message(&state, &command).expect("first message");
+    let decision =
+        decide_create_thread_with_first_message(&state, &command).expect("first message");
     let RunReply::ThreadCreatedWithFirstMessage { run, .. } = &decision.reply else {
         panic!("expected first message reply");
     };

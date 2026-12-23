@@ -1,8 +1,8 @@
 use super::*;
 use raktar_core::{
     ATTEMPT_STATUS_CANCELLED, DeleteThread, STOP_ACTION_KIND, THREAD_DELETED_EVENT,
-    THREAD_EVENT_TYPES, THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED,
-    THREAD_STATUS_COMPLETED, decide_approval_request_pending, read_attempt_record,
+    THREAD_EVENT_TYPES, THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED,
+    decide_approval_request_pending, read_attempt_record,
 };
 
 #[test]
@@ -33,7 +33,12 @@ fn a2_a4_a5_a7_rebuild_from_event_text_equals_incremental_state() {
     let pending_input = pending_command("cmd-pending", RUN_ID, "request-1", TIME_2);
     let decision = decide_approval_request_pending(&state, &pending_input).expect("pending");
     state = apply_run_recorded(state, &decision, &mut texts);
-    let queued = send_command("cmd-queued", "run-2", "attempt-run-2", DeliveryChoice::Queue);
+    let queued = send_command(
+        "cmd-queued",
+        "run-2",
+        "attempt-run-2",
+        DeliveryChoice::Queue,
+    );
     let decision = decide_send_message(&state, &queued).expect("queued");
     state = apply_run_recorded(state, &decision, &mut texts);
     let stop = stop_command("cmd-stop", TIME_3);
@@ -182,16 +187,18 @@ fn a2_spec09_b26_delete_cancels_active_run_attempt_turn_and_requests() {
             .status,
         ATTEMPT_STATUS_CANCELLED
     );
-    assert!(decision.events.iter().any(|event| {
-        event.event_type == THREAD_DELETED_EVENT
-    }));
+    assert!(
+        decision
+            .events
+            .iter()
+            .any(|event| { event.event_type == THREAD_DELETED_EVENT })
+    );
 }
 
 #[test]
 fn a7_e9_delete_starting_run_cancels_turn_start_action() {
     let state = idle_thread_state();
-    let (state, _) =
-        send_message_state(state, "cmd-send", RUN_ID, DeliveryChoice::Automatic);
+    let (state, _) = send_message_state(state, "cmd-send", RUN_ID, DeliveryChoice::Automatic);
     let command = Command::DeleteThread(DeleteThread {
         command_id: "cmd-delete".to_string(),
         event_id: "evt-delete".to_string(),
@@ -204,7 +211,10 @@ fn a7_e9_delete_starting_run_cancels_turn_start_action() {
         vec![format!("turn-start:{ATTEMPT_ID}")]
     );
     let next = apply_decision(state, &decision);
-    assert_eq!(next.run(RUN_ID).expect("run").status, THREAD_STATUS_CANCELLED);
+    assert_eq!(
+        next.run(RUN_ID).expect("run").status,
+        THREAD_STATUS_CANCELLED
+    );
     assert_eq!(thread_status(&next), THREAD_STATUS_CANCELLED);
 }
 

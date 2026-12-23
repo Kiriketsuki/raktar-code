@@ -24,8 +24,14 @@ fn a4_b17_b18_e18_pending_request_mark_is_separate_and_clears_with_last_request(
     let state = apply_run(state, &first);
     let mark = state.pending_request_mark(THREAD_ID).expect("mark present");
     assert_eq!(mark.request_id, "request-1");
-    assert_eq!(state.thread(THREAD_ID).expect("thread").status, THREAD_STATUS_RUNNING);
-    assert_eq!(state.run(RUN_ID).expect("run").status, THREAD_STATUS_RUNNING);
+    assert_eq!(
+        state.thread(THREAD_ID).expect("thread").status,
+        THREAD_STATUS_RUNNING
+    );
+    assert_eq!(
+        state.run(RUN_ID).expect("run").status,
+        THREAD_STATUS_RUNNING
+    );
     let second = decide_approval_request_pending(
         &state,
         &pending_command("cmd-pending-2", RUN_ID, "request-2", TIME_3),
@@ -35,7 +41,10 @@ fn a4_b17_b18_e18_pending_request_mark_is_separate_and_clears_with_last_request(
     let mark = state.pending_request_mark(THREAD_ID).expect("newest mark");
     assert_eq!(mark.request_id, "request-2");
     assert_eq!(state.pending_request_count(THREAD_ID), 2);
-    assert_eq!(state.thread(THREAD_ID).expect("thread").status, THREAD_STATUS_RUNNING);
+    assert_eq!(
+        state.thread(THREAD_ID).expect("thread").status,
+        THREAD_STATUS_RUNNING
+    );
     let end_first = decide_approval_request_ended(
         &state,
         &ended_command("cmd-end-1", "request-1", ApprovalRequestOutcome::Resolved),
@@ -43,10 +52,16 @@ fn a4_b17_b18_e18_pending_request_mark_is_separate_and_clears_with_last_request(
     .expect("end first");
     let state = apply_run(state, &end_first);
     assert_eq!(
-        state.pending_request_mark(THREAD_ID).expect("mark stays").request_id,
+        state
+            .pending_request_mark(THREAD_ID)
+            .expect("mark stays")
+            .request_id,
         "request-2"
     );
-    assert_eq!(state.thread(THREAD_ID).expect("thread").status, THREAD_STATUS_RUNNING);
+    assert_eq!(
+        state.thread(THREAD_ID).expect("thread").status,
+        THREAD_STATUS_RUNNING
+    );
     let end_second = decide_approval_request_ended(
         &state,
         &ended_command("cmd-end-2", "request-2", ApprovalRequestOutcome::Resolved),
@@ -60,8 +75,14 @@ fn a4_b17_b18_e18_pending_request_mark_is_separate_and_clears_with_last_request(
     let state = apply_run(state, &end_second);
     assert!(state.pending_request_mark(THREAD_ID).is_none());
     assert_eq!(state.pending_request_count(THREAD_ID), 0);
-    assert_eq!(state.thread(THREAD_ID).expect("thread").status, THREAD_STATUS_RUNNING);
-    assert_eq!(state.run(RUN_ID).expect("run").status, THREAD_STATUS_RUNNING);
+    assert_eq!(
+        state.thread(THREAD_ID).expect("thread").status,
+        THREAD_STATUS_RUNNING
+    );
+    assert_eq!(
+        state.run(RUN_ID).expect("run").status,
+        THREAD_STATUS_RUNNING
+    );
 }
 
 #[test]
@@ -78,7 +99,10 @@ fn a4_b18_e18_stop_clears_pending_mark_and_keeps_running_status() {
     let decision = decide_stop_thread(&state, &stop).expect("stop");
     let next = apply_run(state, &decision);
     assert!(next.pending_request_mark(THREAD_ID).is_none());
-    assert_eq!(next.thread(THREAD_ID).expect("thread").status, THREAD_STATUS_RUNNING);
+    assert_eq!(
+        next.thread(THREAD_ID).expect("thread").status,
+        THREAD_STATUS_RUNNING
+    );
     assert!(decision.read_model_changes.iter().any(|change| matches!(
         change,
         ReadModelChange::Delete { kind, key }

@@ -1,7 +1,7 @@
 use super::*;
 use raktar_core::{
-    THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED,
-    THREAD_STATUS_IDLE, THREAD_STATUS_INTERRUPTED, THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED,
+    THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED, THREAD_STATUS_IDLE,
+    THREAD_STATUS_INTERRUPTED, THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED,
     THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING, presented_run, thread_status_from_runs,
 };
 use raktar_messages::RunRecord;
@@ -32,8 +32,7 @@ fn a1_b1_b5_b6_b7_b8_thread_status_shows_queued_preparing_starting_and_idle() {
     assert_eq!(thread_status(&preparing), THREAD_STATUS_PREPARING);
     let (starting, _) = workspace_ready(preparing, "cmd-ready", RUN_ID);
     assert_eq!(thread_status(&starting), THREAD_STATUS_STARTING);
-    let (queued, _) =
-        send_message_state(starting, "cmd-send", "run-2", DeliveryChoice::Queue);
+    let (queued, _) = send_message_state(starting, "cmd-send", "run-2", DeliveryChoice::Queue);
     assert_eq!(thread_status(&queued), THREAD_STATUS_QUEUED);
     assert_eq!(
         queued.thread(THREAD_ID).expect("thread").status,
@@ -54,8 +53,12 @@ fn a2_b9_b10_b11_b12_b13_thread_status_running_completed_interrupted_failed_canc
     );
     assert_eq!(thread_status(&completed), THREAD_STATUS_COMPLETED);
     let starting = idle_thread_state();
-    let (starting, _) =
-        send_message_state(starting, "cmd-send-start", RUN_ID, DeliveryChoice::Automatic);
+    let (starting, _) = send_message_state(
+        starting,
+        "cmd-send-start",
+        RUN_ID,
+        DeliveryChoice::Automatic,
+    );
     let stop = stop_command("cmd-stop", TIME_3);
     let stopped = decide_stop_thread(&starting, &stop).expect("stop starting");
     let interrupted = apply_run(starting, &stopped);

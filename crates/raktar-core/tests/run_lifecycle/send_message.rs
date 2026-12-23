@@ -94,8 +94,8 @@ fn a3_b8_e6_text_limit_counts_utf16_code_units_without_trim() {
     );
     let spaced = format!("{}x", " ".repeat(119_999));
     assert!(send_with_text(&state, spaced).is_ok());
-    let error = send_with_text(&state, format!("{}x", " ".repeat(120_000)))
-        .expect_err("spaces count");
+    let error =
+        send_with_text(&state, format!("{}x", " ".repeat(120_000))).expect_err("spaces count");
     assert_eq!(
         error,
         CoreError::Run(RunError::MessageTooLong {
@@ -126,12 +126,10 @@ fn a3_b9_e5_send_message_refuses_unknown_and_deleted_thread() {
     for event in &decision.events {
         deleted = apply(deleted, event).expect("apply delete");
     }
-    let error = decide_send_message(&deleted, &send_command(
-        "cmd-send",
-        RUN_ID,
-        ATTEMPT_ID,
-        DeliveryChoice::Automatic,
-    ))
+    let error = decide_send_message(
+        &deleted,
+        &send_command("cmd-send", RUN_ID, ATTEMPT_ID, DeliveryChoice::Automatic),
+    )
     .expect_err("deleted thread");
     assert_eq!(
         error,
@@ -148,7 +146,8 @@ fn a3_b7_b10_b22_every_delivery_choice_starts_a_run_on_an_idle_thread() {
         DeliveryChoice::Steer,
     ]
     .into_iter()
-    .enumerate() {
+    .enumerate()
+    {
         let state = idle_thread_state();
         let run_id = format!("run-choice-{index}");
         let attempt_id = format!("attempt-choice-{index}");

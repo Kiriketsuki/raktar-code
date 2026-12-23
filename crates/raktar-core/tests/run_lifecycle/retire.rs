@@ -24,10 +24,7 @@ fn a8_b29_e11_e12_e13_retire_refuses_each_blocker_and_stays_active() {
             blocker: RetireBlocker::InFlightRun,
         })
     );
-    assert_eq!(
-        running.thread(THREAD_ID).expect("thread").retired,
-        false
-    );
+    assert_eq!(running.thread(THREAD_ID).expect("thread").retired, false);
     let state = idle_thread_state();
     let (state, _) = send_message_state(state, "cmd-1", RUN_ID, DeliveryChoice::Automatic);
     let (state, _) = send_message_state(state, "cmd-2", "run-2", DeliveryChoice::Automatic);
@@ -53,7 +50,13 @@ fn a8_b29_e11_e12_e13_retire_refuses_each_blocker_and_stays_active() {
     )
     .expect("pending request");
     let state = apply_run(state, &pending);
-    let (state, _) = turn_ended(state, "cmd-end", RUN_ID, ATTEMPT_ID, TurnEndState::Completed);
+    let (state, _) = turn_ended(
+        state,
+        "cmd-end",
+        RUN_ID,
+        ATTEMPT_ID,
+        TurnEndState::Completed,
+    );
     assert!(state.pending_request_mark(THREAD_ID).is_some());
     let error = decide(&state, &retire_command("cmd-retire-request", TIME_3))
         .expect_err("pending request blocks retire");
@@ -70,13 +73,22 @@ fn a8_b29_e11_e12_e13_retire_refuses_each_blocker_and_stays_active() {
 #[test]
 fn a8_b28_b30_b31_b32_e14_retire_sets_fields_releases_worker_and_keeps_time() {
     let state = running_state();
-    let (state, _) = turn_ended(state, "cmd-end", RUN_ID, ATTEMPT_ID, TurnEndState::Completed);
+    let (state, _) = turn_ended(
+        state,
+        "cmd-end",
+        RUN_ID,
+        ATTEMPT_ID,
+        TurnEndState::Completed,
+    );
     assert_eq!(thread_status(&state), THREAD_STATUS_COMPLETED);
     let decision = decide(&state, &retire_command("cmd-retire", TIME_3)).expect("retire");
     assert_eq!(decision.reply, raktar_core::Reply::ThreadRetired);
-    assert!(decision.events.iter().any(|event| {
-        event.event_type == raktar_core::THREAD_RETIRED_EVENT
-    }));
+    assert!(
+        decision
+            .events
+            .iter()
+            .any(|event| { event.event_type == raktar_core::THREAD_RETIRED_EVENT })
+    );
     assert_eq!(decision.queued_actions.len(), 1);
     let action = &decision.queued_actions[0];
     assert_eq!(action.kind, RELEASE_WORKER_ACTION_KIND);
@@ -86,8 +98,7 @@ fn a8_b28_b30_b31_b32_e14_retire_sets_fields_releases_worker_and_keeps_time() {
     assert!(thread.retired);
     assert_eq!(thread.retired_at.as_deref(), Some(TIME_3));
     assert_eq!(thread.status, THREAD_STATUS_COMPLETED);
-    let recorded_thread =
-        thread_from_changes(&decision.read_model_changes).expect("thread record");
+    let recorded_thread = thread_from_changes(&decision.read_model_changes).expect("thread record");
     assert!(recorded_thread.retired);
     let repeat = decide(&next, &retire_command("cmd-retire-2", TIME_3)).expect("repeat retire");
     assert_eq!(repeat.reply, raktar_core::Reply::ThreadRetired);
@@ -95,7 +106,10 @@ fn a8_b28_b30_b31_b32_e14_retire_sets_fields_releases_worker_and_keeps_time() {
     assert!(repeat.read_model_changes.is_empty());
     assert!(repeat.queued_actions.is_empty());
     assert_eq!(
-        next.thread(THREAD_ID).expect("thread").retired_at.as_deref(),
+        next.thread(THREAD_ID)
+            .expect("thread")
+            .retired_at
+            .as_deref(),
         Some(TIME_3)
     );
 }
@@ -103,11 +117,15 @@ fn a8_b28_b30_b31_b32_e14_retire_sets_fields_releases_worker_and_keeps_time() {
 #[test]
 fn a8_b33_e15_send_reactivates_retired_thread_before_run_starts() {
     let state = running_state();
-    let (state, _) = turn_ended(state, "cmd-end", RUN_ID, ATTEMPT_ID, TurnEndState::Completed);
-    let retired = apply_decision(
+    let (state, _) = turn_ended(
         state,
-        &decide(&state, &retire_command("cmd-retire", TIME_3)).expect("retire"),
+        "cmd-end",
+        RUN_ID,
+        ATTEMPT_ID,
+        TurnEndState::Completed,
     );
+    let retire = decide(&state, &retire_command("cmd-retire", TIME_3)).expect("retire");
+    let retired = apply_decision(state, &retire);
     assert!(retired.thread(THREAD_ID).expect("thread").retired);
     let command = SendMessage {
         command_id: "cmd-reactivate".to_string(),
@@ -121,16 +139,16 @@ fn a8_b33_e15_send_reactivates_retired_thread_before_run_starts() {
         attempt_id: "attempt-run-2".to_string(),
     };
     let decision = decide_send_message(&retired, &command).expect("reactivate send");
-    assert_eq!(
-        decision.events[0].event_type,
-        THREAD_REACTIVATED_EVENT
-    );
+    assert_eq!(decision.events[0].event_type, THREAD_REACTIVATED_EVENT);
     let next = apply_run(retired, &decision);
     let thread = next.thread(THREAD_ID).expect("thread");
     assert!(!thread.retired);
     assert_eq!(thread.retired_at, None);
     assert_eq!(thread.status, raktar_core::THREAD_STATUS_STARTING);
-    assert_eq!(next.run("run-2").expect("run").status, raktar_core::THREAD_STATUS_STARTING);
+    assert_eq!(
+        next.run("run-2").expect("run").status,
+        raktar_core::THREAD_STATUS_STARTING
+    );
     assert_eq!(decision.queued_actions.len(), 1);
     assert_eq!(
         decision.queued_actions[0].kind,

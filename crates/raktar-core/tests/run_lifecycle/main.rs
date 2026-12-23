@@ -1,15 +1,14 @@
 use raktar_core::{
-    ApprovalRequestEnded, ApprovalRequestOutcome, ApprovalRequestPending, Command, CoreError,
-    CreateProject, CreateThread, CreateThreadWithFirstMessage, DecisionState, DeliveryChoice,
-    LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, RecordProviderCheck,
-    RunDecision, RunError, RunReply, SendMessage, StopThread, TurnEndState, TurnEnded,
-    TurnStarted, TurnStartFailed, WORK_STYLE_NORMAL, WorkspaceReady,
-    apply, decide, decide_approval_request_ended, decide_approval_request_pending,
-    decide_create_thread_with_first_message, decide_send_message, decide_stop_thread,
-    decide_turn_ended, decide_turn_started, decide_turn_start_failed, decide_workspace_ready,
-    read_run_record, rebuild, record_provider_check,
+    ApprovalRequestEnded, ApprovalRequestPending, Command, CoreError, CreateProject, CreateThread,
+    CreateThreadWithFirstMessage, DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID,
+    PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, RecordProviderCheck, RunDecision, RunError,
+    RunReply, SendMessage, StopThread, TurnEndState, TurnEnded, TurnStartFailed, TurnStarted,
+    WORK_STYLE_NORMAL, WorkspaceReady, apply, decide, decide_approval_request_ended,
+    decide_approval_request_pending, decide_create_thread_with_first_message, decide_send_message,
+    decide_stop_thread, decide_turn_ended, decide_turn_start_failed, decide_turn_started,
+    decide_workspace_ready, read_run_record, rebuild, record_provider_check,
 };
-use raktar_messages::{ReadModelChange, RunRecord, ThreadRecord, to_text};
+use raktar_messages::{ApprovalRequestOutcome, ReadModelChange, RunRecord, ThreadRecord, to_text};
 
 const TIME: &str = "2026-12-21T16:00:00Z";
 const TIME_2: &str = "2026-12-21T17:00:00Z";
@@ -113,7 +112,8 @@ fn create_first_message_command(
 fn create_first_message_state(thread_id: &str) -> DecisionState {
     let state = ready_state();
     let command = create_first_message_command("cmd-first", "evt-first", thread_id);
-    let decision = decide_create_thread_with_first_message(&state, &command).expect("first message");
+    let decision =
+        decide_create_thread_with_first_message(&state, &command).expect("first message");
     apply_run(state, &decision)
 }
 

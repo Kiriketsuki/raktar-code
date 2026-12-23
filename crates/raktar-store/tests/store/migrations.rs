@@ -6,12 +6,12 @@ use crate::common::TempFolder;
 fn a17_migrations_refuse_newer_and_gapped_history() {
     let newer_folder = TempFolder::new("a17-newer");
     let newer_path = newer_folder.db_path();
-    assert_eq!(Store::open(&newer_path).expect("open").schema_version(), 3);
+    assert_eq!(Store::open(&newer_path).expect("open").schema_version(), 4);
     {
         let raw = rusqlite::Connection::open(&newer_path).expect("raw open");
         raw.execute(
             "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
-            rusqlite::params![4, "future"],
+            rusqlite::params![5, "future"],
         )
         .expect("insert future");
     }
@@ -20,7 +20,7 @@ fn a17_migrations_refuse_newer_and_gapped_history() {
 
     let gapped_folder = TempFolder::new("a17-gapped");
     let gapped_path = gapped_folder.db_path();
-    assert_eq!(Store::open(&gapped_path).expect("open").schema_version(), 3);
+    assert_eq!(Store::open(&gapped_path).expect("open").schema_version(), 4);
     {
         let raw = rusqlite::Connection::open(&gapped_path).expect("raw open");
         raw.execute("DELETE FROM schema_migrations WHERE version = ?1", [1])

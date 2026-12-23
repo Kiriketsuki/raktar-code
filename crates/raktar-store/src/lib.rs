@@ -15,6 +15,7 @@
 mod actions;
 mod command_records;
 mod commit;
+mod edits;
 mod error;
 mod events;
 mod migrations;
@@ -31,7 +32,8 @@ pub use error::{ErrorKind, StoreError};
 pub use migrations::{MigrationEvent, MigrationStep};
 pub use types::{
     CommandRecord, CommandStatus, CommitRequest, CommitResult, EventFilter, NewEvent,
-    ReadModelChange, ReadModelRow, ReadModelRowSnapshot, StoreOptions, StoredEvent, TargetKind,
+    ReadModelChange, ReadModelRow, ReadModelRowSnapshot, StoreOptions, StoredEdit, StoredEvent,
+    TargetKind,
 };
 
 /// One open connection to the state database.
@@ -39,6 +41,7 @@ pub use types::{
 pub struct Store {
     connection: Connection,
     schema_version: i64,
+    state_home: std::path::PathBuf,
 }
 
 #[cfg(test)]
@@ -79,7 +82,7 @@ mod tests {
         }
         {
             let store = Store::open(&path).expect("run pending migration");
-            assert_eq!(store.schema_version(), 3);
+            assert_eq!(store.schema_version(), 4);
             let events = store
                 .read_events(&EventFilter::default())
                 .expect("old events");
@@ -87,7 +90,7 @@ mod tests {
             assert_eq!(events[0].event_id, "old-event");
             assert_eq!(events[0].payload, "old payload");
         }
-        assert_eq!(Store::open(&path).expect("reopen").schema_version(), 3);
+        assert_eq!(Store::open(&path).expect("reopen").schema_version(), 4);
         let raw = Connection::open(&path).expect("raw open");
         let versions: Vec<i64> = {
             let mut statement = raw
@@ -96,7 +99,7 @@ mod tests {
             let rows = statement.query_map([], |row| row.get(0)).expect("query");
             rows.collect::<Result<Vec<_>, _>>().expect("rows")
         };
-        assert_eq!(versions, vec![1, 2, 3]);
+        assert_eq!(versions, vec![1, 2, 3, 4]);
         let _ = fs::remove_dir_all(&folder);
     }
 
@@ -110,7 +113,7 @@ mod tests {
                 first_events.borrow_mut().push(event);
             })
             .expect("first open");
-            assert_eq!(store.schema_version(), 3);
+            assert_eq!(store.schema_version(), 4);
         }
         assert_eq!(
             *first_events.borrow(),
@@ -118,17 +121,22 @@ mod tests {
                 MigrationEvent::Started { new_database: true },
                 MigrationEvent::Step(MigrationStep {
                     step_number: 1,
-                    step_count: 3,
+                    step_count: 4,
                     long_step: false,
                 }),
                 MigrationEvent::Step(MigrationStep {
                     step_number: 2,
-                    step_count: 3,
+                    step_count: 4,
                     long_step: false,
                 }),
                 MigrationEvent::Step(MigrationStep {
                     step_number: 3,
-                    step_count: 3,
+                    step_count: 4,
+                    long_step: false,
+                }),
+                MigrationEvent::Step(MigrationStep {
+                    step_number: 4,
+                    step_count: 4,
                     long_step: false,
                 }),
                 MigrationEvent::Finished,
@@ -140,7 +148,7 @@ mod tests {
                 reopen_events.borrow_mut().push(event);
             })
             .expect("reopen");
-            assert_eq!(store.schema_version(), 3);
+            assert_eq!(store.schema_version(), 4);
         }
         assert!(reopen_events.borrow().is_empty());
         let _ = fs::remove_dir_all(&folder);

@@ -76,6 +76,7 @@ fn spawn_test_server(home: &TempHome) -> (common::ServerProcess, u16, String) {
     let secret = unique_secret("first-queue-secret");
     let token = derive_token(&secret);
     let process = spawn_ready_with_token(&home.path, HOST, port, &secret, &token);
+    let port = process.port();
     (process, port, token)
 }
 

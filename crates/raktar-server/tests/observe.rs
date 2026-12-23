@@ -4,8 +4,8 @@ use std::fs;
 use std::path::Path;
 
 use common::{
-    QUIET_WAIT, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, parse_logs,
-    spawn_server, spawn_with_secret, state_home_contains, unique_secret,
+    QUIET_WAIT, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, parse_logs,
+    state_home_contains, unique_secret,
 };
 use raktar_launch::{
     MIGRATION_FINISH_STATE, MIGRATION_START_STATE, MIGRATION_STEP_STATE, ServerReport,
@@ -22,9 +22,8 @@ fn a12_launch_secrets_never_appear_in_output_or_profile() {
     let port = free_loopback_port("127.0.0.1");
     let secret = unique_secret("SUPER-SECRET-VALUE");
     let token = derive_token(&secret);
-    let message = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
-    let process = spawn_server(Some(&message), &[]);
-    let readiness = process.wait_for_readiness_line(WAIT_TIMEOUT);
+    let (process, _, readiness) =
+        common::spawn_ready_reports(&home.path, "127.0.0.1", port, &secret, &token);
     common::assert_ready_line(&readiness);
     let ready_log = process.wait_for_stderr_line("server_ready", WAIT_TIMEOUT);
     assert!(!readiness.contains(&secret));
@@ -42,7 +41,7 @@ fn a12_launch_secrets_never_appear_in_output_or_profile() {
     assert_eq!(profile.platform.architecture, std::env::consts::ARCH);
     assert_eq!(profile.server_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(profile.protocol_version, 1);
-    assert_eq!(profile.migration_head, Some(3));
+    assert_eq!(profile.migration_head, Some(4));
     assert!(!profile_json.contains(&secret));
     assert!(!profile_json.contains(&token));
 
@@ -81,8 +80,10 @@ fn assert_logs_redact(lines: &[String], secret: &str, token: &str) {
 fn a14_readiness_report_is_one_line_on_stdout() {
     let home = TempHome::new("a14");
     let port = free_loopback_port("127.0.0.1");
-    let mut process = spawn_with_secret(&home.path, "127.0.0.1", port);
-    let (reports, readiness) = process.wait_for_reports_until_readiness(WAIT_TIMEOUT);
+    let secret = unique_secret("observe-a14");
+    let token = derive_token(&secret);
+    let (mut process, reports, readiness) =
+        common::spawn_ready_reports(&home.path, "127.0.0.1", port, &secret, &token);
     common::assert_ready_line(&readiness);
     assert_eq!(
         reports.len(),
@@ -115,18 +116,21 @@ fn a21_pending_migrations_send_start_step_and_finish_reports() {
         Store::open(&db_path)
             .expect("create schema")
             .schema_version(),
-        3
+        4
     );
     rollback_database_to_schema_one(&db_path);
     let port = free_loopback_port("127.0.0.1");
-    let process = spawn_with_secret(&home.path, "127.0.0.1", port);
-    let (reports, readiness) = process.wait_for_reports_until_readiness(WAIT_TIMEOUT);
+    let secret = unique_secret("observe-a21");
+    let token = derive_token(&secret);
+    let (process, reports, readiness) =
+        common::spawn_ready_reports(&home.path, "127.0.0.1", port, &secret, &token);
     common::assert_ready_line(&readiness);
-    assert_eq!(reports.len(), 4, "unexpected reports: {reports:?}");
+    assert_eq!(reports.len(), 5, "unexpected reports: {reports:?}");
     assert_migration_start(&reports[0]);
-    assert_migration_step(&reports[1], 1, 2, false);
-    assert_migration_step(&reports[2], 2, 2, false);
-    assert_migration_finish(&reports[3]);
+    assert_migration_step(&reports[1], 1, 3, false);
+    assert_migration_step(&reports[2], 2, 3, false);
+    assert_migration_step(&reports[3], 3, 3, false);
+    assert_migration_finish(&reports[4]);
     let extra = process.wait_for_stdout_line(QUIET_WAIT);
     assert!(extra.is_err(), "unexpected extra stdout line: {extra:?}");
     let output = process.finish();
@@ -179,7 +183,7 @@ fn rollback_database_to_schema_one(db_path: &Path) {
     let connection = rusqlite::Connection::open(db_path).expect("raw open");
     connection
         .execute_batch(
-            "DROP INDEX events_stream_seq; DROP INDEX events_type_seq; DROP INDEX events_command_id_seq; DROP INDEX command_records_target; DROP TABLE follow_up_actions; DELETE FROM schema_migrations WHERE version >= 2;",
+            "DROP INDEX events_stream_seq; DROP INDEX events_type_seq; DROP INDEX events_command_id_seq; DROP INDEX command_records_target; DROP TABLE follow_up_actions; DROP TABLE data_migrations; DELETE FROM schema_migrations WHERE version >= 2;",
         )
         .expect("roll back to schema one");
 }
@@ -195,7 +199,7 @@ fn profile_reflects_current_settings_each_read() {
         let first =
             build_environment_profile_with_display_name(&home.path, None).expect("first profile");
         assert_eq!(first.environment_identity, identity);
-        assert_eq!(first.migration_head, Some(3));
+        assert_eq!(first.migration_head, Some(4));
         assert_ne!(first.display_name, "First name");
         set_display_name(&mut store, "cmd-1", "First name");
         let second = build_environment_profile_with_display_name(&home.path, Some("First name"))

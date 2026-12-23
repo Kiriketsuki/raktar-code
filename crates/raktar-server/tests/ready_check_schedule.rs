@@ -249,11 +249,13 @@ async fn a13_e10_ready_check_needs_no_network() {
             name: "HTTP_PROXY".to_string(),
             value: "http://127.0.0.1:1".to_string(),
             sensitive: false,
+            redacted: false,
         },
         LocalAgentEnvironmentVariable {
             name: "HTTPS_PROXY".to_string(),
             value: "http://127.0.0.1:1".to_string(),
             sensitive: true,
+            redacted: false,
         },
     ];
     save_agent(&rig, "cmd-a13-e10", settings).await;

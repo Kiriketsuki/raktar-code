@@ -21,8 +21,8 @@ A case holds raw messages of the Agent Client Protocol, version 1. Some cases us
 ## An entry of `make`
 
 - `kind`: text. It is `folder`, `file` or `link`.
-- `path`: text. The place of the new entry. The test also makes each missing folder above it.
-- `target`: text, for a link only. The place to which the link leads. Nothing needs to stand there.
+- `path`: text. The place of the new entry. A relative path starts at the project folder. The test also makes each missing folder above it.
+- `target`: text, for a link only. The place to which the link leads. A relative target starts at the project folder too. Nothing needs to stand there.
 
 On Windows, a link to a folder can be a directory junction. When a system refuses a link, the test leaves the case out and says so.
 
@@ -36,8 +36,8 @@ On Windows, a link to a folder can be a directory junction. When a system refuse
 - `method`: text. It is `session/update` or `session/request_permission`.
 - `params`: record. The parameters as the agent sends them. A part can have a wrong form on purpose.
 - `times`: number, optional. The agent sends the message so many times.
-- `expect`: text, for an approval request only. The value `ask` means that a card shows and that the person answers. The value `pass` means that the server answers with an allow option and shows no card. The value `cancelled` means that the server answers with a cancelled outcome and shows no card.
-- `card`: record, optional, for a request with `ask` only. It holds one field. The field `command` is the command text of B202, and the card shows it. The field `title` is the title of the tool call. The card shows it because the tool call has no command text.
+- `expect`: text, for an approval request only. The value `ask` means that a card shows and that the person answers. The value `pass` means that the server answers with an allow option and shows no card. The value `cancelled` means that the server answers with a cancelled outcome and shows no card. The value `error` means that the server answers with an error and shows no card.
+- `card`: record, optional, for a request with `ask` only. It holds one field or none. The field `command` is the command text of B202, and the card shows it. The field `title` is the title of the tool call. The card shows it because the tool call has no command text. An empty record says that the tool call has neither of the two. The words of the card are then a build choice.
 
 The test approves each card, so the turn goes on.
 

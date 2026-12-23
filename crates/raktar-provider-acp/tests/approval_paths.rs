@@ -234,3 +234,41 @@ fn b191_blank_or_nul_location_counts_as_unknown() {
         );
     }
 }
+
+#[test]
+// Spec 05 B191, spec 12 B3 and the differential run D.
+fn d_unknown_path_forms_set_mark_and_keep_text() {
+    let mut forms = vec![
+        "~/outside.txt".to_owned(),
+        "https://example.com/file.txt".to_owned(),
+        "C:relative.txt".to_owned(),
+    ];
+    if cfg!(windows) {
+        let mut colon = absolute_path(&["workspace", "file.txt"]);
+        colon.push_str(":hidden");
+        forms.push(colon);
+    } else {
+        forms.push("sub\\file.txt".to_owned());
+    }
+    for path in forms {
+        let script = permission_script(vec![path.clone()], Vec::new(), None, Vec::new());
+        let (events, _log) =
+            run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+                start_and_collect(connection).await
+            });
+        let request = approval_request(&events);
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown, "form {path}");
+        assert!(request.paths_unknown, "form {path}");
+        assert!(request.readable_paths.contains(&path), "form {path}");
+    }
+    let nul = format!("{}\0hidden", absolute_path(&["workspace", "file.txt"]));
+    let script = permission_script(vec![nul.clone()], Vec::new(), None, Vec::new());
+    let (events, _log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+        start_and_collect(connection).await
+    });
+    let request = approval_request(&events);
+    assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+    assert!(request.paths_unknown);
+    let expected = nul.replace('\0', "\u{FFFD}");
+    assert!(request.readable_paths.contains(&expected), "nul path");
+}

@@ -7,6 +7,10 @@ const CASE_IGNORE: str = r"( trap '' TERM; echo ready; while :; do sleep 30; don
 @derive(Copy)
 priv enum Way { ProcSys, Kill }
 priv struct BadGroup { id: i32 }
+priv struct FailWait {}
+priv struct FailReady {}
+priv struct FailLate {}
+priv struct FailSpawn {}
 @target(os = "linux", os = "macos")
 priv extern service GroupKill {
     fn send(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
@@ -38,7 +42,11 @@ priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.P
     let cmd: std.sys.Command = std.sys.command("/bin/sh")
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, script)
-    let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let child: std.sys.IoChild = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    } catch {
+        std.sys.IoError { .. } => fail FailSpawn {},
+    };
     std.sys.IoChild.close_stdin(mut child)
     let leader: i32 = std.sys.IoChild.pid(child).to_i32()
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -46,13 +54,17 @@ priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.P
     let sent: bool = false
     let late: bool = false
     let alive: bool = false
+    let stage: i32 = 0
     let failure: Option<std.sys.IoError> = try {
+        stage = 1
         waited = std.sys.IoChild.wait_within(mut child, WAIT_NS)?.is_some()
+        stage = 2
         let ready: bool = read_until(mut child, mut out, "ready\n", false)?
         sent = ready && (try { send_group(leader, SIGTERM, way)? } catch { BadGroup { .. } => false })
         if ignores {
             alive = try { send_group(leader, 0, way)? } catch { BadGroup { .. } => false }
         } else {
+            stage = 3
             late = read_until(mut child, mut out, "late\n", true)?
         };
         Option.None
@@ -61,7 +73,11 @@ priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.P
     };
     std.sys.IoChild.abort(move child)
     match failure {
-        Option.Some(value) => fail value,
+        Option.Some(value) => {
+            if stage == 1 { fail FailWait {} }
+            if stage == 2 { fail FailReady {} }
+            fail FailLate {}
+        },
         Option.None => (),
     };
     let gone: bool = loop (turn: u64 = 0) {

@@ -82,60 +82,61 @@ fn parse_call_fields(
 ) -> bool {
     let mut damaged = false;
     if let Some(title) = fields.get("title") {
-        match title.as_str() {
-            Some(text) => call.record_title(text),
-            None if mode == ParseMode::Request && title.is_null() => {}
-            None => damaged = true,
+        match title {
+            Value::Null => {}
+            Value::String(text) => call.record_title(text),
+            _ => damaged = true,
         }
     }
     match fields.get("kind") {
         Some(Value::Null) if mode == ParseMode::Update => call.clear_kind(),
         Some(Value::Null) => {}
-        Some(kind) => call.record_kind(tool_kind_from_raw(kind)),
+        Some(kind) if kind.is_string() => call.record_kind(tool_kind_from_raw(kind)),
+        Some(_) => {
+            damaged = true;
+            call.record_unknown_kind_damaged();
+        }
         None => {}
     }
     if let Some(status) = fields.get("status") {
         match status {
+            Value::Null => {}
             Value::String(text) => {
                 if mode == ParseMode::Update && (text == "completed" || text == "failed") {
                     call.end_call();
                 }
             }
-            Value::Null if mode == ParseMode::Request => {}
             _ => damaged = true,
         }
     }
-    damaged |= common_fields_damaged(fields, mode);
+    if let Some(name) = fields.get("name")
+        && !name.is_null()
+        && !name.is_string()
+    {
+        damaged = true;
+    }
+    if let Some(meta) = fields.get("_meta")
+        && !meta.is_null()
+        && !meta.is_object()
+    {
+        damaged = true;
+    }
     if let Some(input) = fields.get("rawInput")
         && !input.is_null()
     {
-        damaged |= call.record_input(input);
+        let _ = call.record_input(input);
     }
     if let Some(locations) = fields.get("locations")
         && !locations.is_null()
     {
-        damaged |= record_locations(call, locations, mode);
+        damaged |= parse_locations(call, locations);
     }
     if let Some(content) = fields.get("content")
         && !content.is_null()
     {
-        damaged |= record_content(call, content, mode);
+        damaged |= parse_content(call, content);
     }
     damaged
-}
-
-fn meta_allowed(meta: &Value, mode: ParseMode) -> bool {
-    meta.is_object() || (mode == ParseMode::Request && meta.is_null())
-}
-
-fn common_fields_damaged(fields: &serde_json::Map<String, Value>, mode: ParseMode) -> bool {
-    let bad_name = fields
-        .get("name")
-        .is_some_and(|name| !name.is_string() && !(mode == ParseMode::Request && name.is_null()));
-    let bad_meta = fields
-        .get("_meta")
-        .is_some_and(|meta| !meta_allowed(meta, mode));
-    bad_name || bad_meta
 }
 
 fn tool_kind_from_raw(value: &Value) -> ToolKind {
@@ -145,7 +146,7 @@ fn tool_kind_from_raw(value: &Value) -> ToolKind {
     serde_json::from_value::<ToolKind>(Value::String(text.to_owned())).unwrap_or(ToolKind::Other)
 }
 
-fn record_locations(call: &mut ToolCallData, value: &Value, mode: ParseMode) -> bool {
+fn parse_locations(call: &mut ToolCallData, value: &Value) -> bool {
     let Some(items) = value.as_array() else {
         return true;
     };
@@ -155,98 +156,128 @@ fn record_locations(call: &mut ToolCallData, value: &Value, mode: ParseMode) -> 
             damaged = true;
             continue;
         };
-        damaged |= common_fields_damaged(location, mode);
-        if let Some(line) = location.get("line")
-            && line.as_u64().is_none()
-            && !(mode == ParseMode::Request && line.is_null())
+        if let Some(meta) = location.get("_meta")
+            && !meta.is_null()
+            && !meta.is_object()
         {
             damaged = true;
         }
-        match location.get("path").and_then(Value::as_str) {
-            Some(path) => call.record_changed_path(path),
-            None => damaged = true,
+        if let Some(line) = location.get("line")
+            && !line.is_null()
+            && line.as_u64().is_none()
+        {
+            damaged = true;
+        }
+        match location.get("path") {
+            Some(Value::String(path)) => call.record_changed_path(path),
+            _ => damaged = true,
         }
     }
     damaged
 }
 
-fn record_content(call: &mut ToolCallData, value: &Value, mode: ParseMode) -> bool {
+fn parse_content(call: &mut ToolCallData, value: &Value) -> bool {
     let Some(items) = value.as_array() else {
         return true;
     };
     let mut damaged = false;
     for item in items {
-        damaged |= parse_content_item(call, item, mode);
+        damaged |= parse_content_entry(call, item);
     }
     damaged
 }
 
-fn parse_content_item(call: &mut ToolCallData, item: &Value, mode: ParseMode) -> bool {
+fn parse_content_entry(call: &mut ToolCallData, item: &Value) -> bool {
     let Some(object) = item.as_object() else {
         return true;
     };
-    let mut damaged = false;
-    damaged |= common_fields_damaged(object, mode);
-    let Some(kind) = object.get("type").and_then(Value::as_str) else {
-        return true;
-    };
-    match kind {
-        // Spec 05 B198: our client offers no terminal calls and no subagents.
-        // A terminal entry can change more than its locations say, so paths count as unknown.
-        // Resources and resource links are Content blocks and pass.
-        "terminal" | "session" => true,
-        "content" => content_block_damaged(object, mode) || damaged,
-        "diff" => parse_diff(call, object, mode) || damaged,
-        _ => true,
+    match object.get("type") {
+        None => true,
+        Some(Value::Null) => false,
+        Some(Value::String(kind)) => match kind.as_str() {
+            "content" => content_entry_damaged(object),
+            "diff" => parse_diff(call, object),
+            // Spec 05 B198: our client offers no terminal calls and no subagents.
+            // A terminal entry can change more than its locations say, so paths count as unknown.
+            // Resources and resource links are Content blocks and pass.
+            "terminal" => {
+                if object.get("terminalId").is_some_and(Value::is_string) {
+                    call.mark_unreadable();
+                    false
+                } else {
+                    true
+                }
+            }
+            "session" => {
+                if object.get("sessionId").is_some_and(Value::is_string) {
+                    call.mark_unreadable();
+                    false
+                } else {
+                    true
+                }
+            }
+            _ => {
+                call.mark_unreadable();
+                false
+            }
+        },
+        Some(_) => true,
     }
 }
 
-fn parse_diff(
-    call: &mut ToolCallData,
-    object: &serde_json::Map<String, Value>,
-    mode: ParseMode,
-) -> bool {
+fn parse_diff(call: &mut ToolCallData, object: &serde_json::Map<String, Value>) -> bool {
     let mut damaged = false;
-    damaged |= common_fields_damaged(object, mode);
-    if let Some(old_text) = object.get("oldText")
-        && !old_text.is_string()
-        && !(mode == ParseMode::Request && old_text.is_null())
+    if let Some(meta) = object.get("_meta")
+        && !meta.is_null()
+        && !meta.is_object()
     {
         damaged = true;
+    }
+    if let Some(old_text) = object.get("oldText")
+        && !old_text.is_null()
+        && !old_text.is_string()
+    {
+        damaged = true;
+    }
+    match object.get("path") {
+        Some(Value::String(path)) => call.record_changed_path(path),
+        _ => damaged = true,
     }
     if !object.get("newText").is_some_and(Value::is_string) {
         damaged = true;
     }
-    if object.contains_key("changes") {
-        damaged = true;
-    }
-    match object.get("path").and_then(Value::as_str) {
-        Some(path) => call.record_changed_path(path),
-        None => damaged = true,
+    if matches!(object.get("changes"), Some(Value::Array(_))) {
+        call.mark_unreadable();
     }
     damaged
 }
 
-fn content_block_damaged(object: &serde_json::Map<String, Value>, mode: ParseMode) -> bool {
-    let mut damaged = false;
-    damaged |= common_fields_damaged(object, mode);
-    let Some(inner) = object.get("content").and_then(Value::as_object) else {
-        return true;
-    };
-    damaged |= common_fields_damaged(inner, mode);
+fn content_entry_damaged(object: &serde_json::Map<String, Value>) -> bool {
+    match object.get("content") {
+        None => true,
+        Some(Value::Null) => false,
+        Some(Value::Object(inner)) => content_block_damaged(inner),
+        Some(_) => true,
+    }
+}
+
+fn content_block_damaged(inner: &serde_json::Map<String, Value>) -> bool {
     let Some(block_type) = inner.get("type").and_then(Value::as_str) else {
-        return true;
+        return false;
     };
-    if !matches!(
-        block_type,
-        "text" | "image" | "audio" | "resource_link" | "resource"
-    ) {
-        damaged = true;
+    match block_type {
+        "text" => !inner.get("text").is_some_and(Value::is_string),
+        "image" | "audio" => !has_string_fields(inner, &["data", "mimeType"]),
+        "resource_link" => !has_string_fields(inner, &["uri", "name"]),
+        "resource" => !inner.get("resource").is_some_and(Value::is_object),
+        _ => false,
     }
-    if let Some(resource) = inner.get("resource").and_then(Value::as_object) {
-        damaged |= common_fields_damaged(resource, mode);
-    }
-    damaged
+}
+
+fn has_string_fields(fields: &serde_json::Map<String, Value>, names: &[&str]) -> bool {
+    names
+        .iter()
+        .all(|name| fields.get(*name).is_some_and(Value::is_string))
 }
 
 #[cfg(test)]

@@ -230,7 +230,7 @@ impl ChangedPathCollector {
             serde_json::Value::Null => false,
             _ => {
                 self.unreadable = true;
-                true
+                false
             }
         }
     }
@@ -319,6 +319,7 @@ pub(crate) struct ToolCallData {
     title: Option<String>,
     kind: Option<ToolKind>,
     kind_clear: bool,
+    kind_other_on_damage: bool,
     raw_input: Option<serde_json::Value>,
     ended: bool,
 }
@@ -338,6 +339,12 @@ impl ToolCallData {
     pub(crate) fn clear_kind(&mut self) {
         self.kind = None;
         self.kind_clear = true;
+    }
+
+    pub(crate) fn record_unknown_kind_damaged(&mut self) {
+        self.kind = Some(ToolKind::Other);
+        self.kind_clear = false;
+        self.kind_other_on_damage = true;
     }
 
     pub(crate) fn record_input(&mut self, input: &serde_json::Value) -> bool {
@@ -390,6 +397,10 @@ impl ToolCallData {
     pub(crate) fn apply_damaged(&mut self, overlay: &ToolCallData) {
         self.paths.mark_unreadable();
         self.paths.merge_from(&overlay.paths);
+        if overlay.kind_other_on_damage {
+            self.kind = Some(ToolKind::Other);
+            self.kind_clear = false;
+        }
     }
 }
 
@@ -436,8 +447,14 @@ impl ToolPathTracker {
         if let Some((overlay, damaged)) = &self.pending_request {
             if *damaged {
                 call.mark_unreadable();
+                call.paths.merge_from(&overlay.paths);
+                if overlay.kind_other_on_damage {
+                    call.kind = Some(ToolKind::Other);
+                    call.kind_clear = false;
+                }
+            } else {
+                call.merge_request(overlay);
             }
-            call.merge_request(overlay);
         }
         let tool_kind = call.kind.unwrap_or(ToolKind::Other);
         let prompt = prompt_for_call(call.title.as_deref(), call.raw_input.as_ref(), call_id);

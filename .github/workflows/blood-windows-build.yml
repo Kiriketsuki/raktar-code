@@ -1,0 +1,777 @@
+name: Blood Windows build
+
+on:
+  workflow_dispatch:
+    inputs:
+      compiler_run_id:
+        description: "Run id with the compiler artifact. The artifact stays 7 days. The artifact of run 51334940423 ends on 30 December 2026. After that, run the workflow without this input first."
+        required: false
+        default: ""
+        type: string
+      compiler_digest:
+        description: "Digest of the compiler artifact. The default is the digest of run 51334940423. A new compiler run needs its own digest."
+        required: false
+        default: "sha256:df65a15dc419b2b846fd4268484d1d0f8c5cc33dd9d2e4c66c6080231887b09d"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.19"
+  BLOOD_COMMIT_SHA: "2d107f137191b2c89b36998034017627a48fbf34"
+  BLOOD_LINUX_ARCHIVE: "blood-0.0.19-linux-x86_64.tar.gz"
+  BLOOD_LINUX_SHA256: "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8"
+  LLVM_VERSION: "21.1.8"
+  LLVM_WINDOWS_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+  LLVM_WINDOWS_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
+  BLOOD_WINDOWS_ARTIFACT: "blood-windows-x86_64-0.0.19"
+
+# The jobs stage the compiler bootstrap closure from tools/bootstrap-members.txt, not the full checkout, to stay under the seed package limit.
+jobs:
+  ir:
+    name: Write the Windows IR
+    if: inputs.compiler_run_id == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare the measurement script
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/measure.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          write_measurement() {
+            local name="$1"
+            local seconds="$2"
+            local peak_kb="$3"
+            local peak_mib
+            peak_mib=$(awk -v kb="$peak_kb" 'BEGIN { printf "%.0f", kb / 1024 }')
+            printf '| %s | %.1f | %s |\n' "$name" "$seconds" "$peak_mib" >> "$GITHUB_STEP_SUMMARY"
+            printf 'MEASURE | %s | %.1f | %s\n' "$name" "$seconds" "$peak_mib"
+          }
+
+          measure_and_run() {
+            local name="$1"
+            shift
+            local interval=2
+            local started ended
+            local result_file="$RUNNER_TEMP/measure-peak-$$-$RANDOM"
+            started=$(date +%s.%N)
+            "$@" &
+            local root=$!
+            (
+              local peak=0
+              while [ -d "/proc/$root" ]; do
+                local total
+                total=$(ps -eo pid=,ppid=,rss= | awk -v root="$root" '
+                  { ppid[$1] = $2; rss[$1] = $3 }
+                  END {
+                    total = 0
+                    for (p in ppid) {
+                      q = p
+                      depth = 0
+                      while (q != "" && q != "0" && depth < 32) {
+                        if (q == root) { total += rss[p]; break }
+                        q = ppid[q]
+                        depth++
+                      }
+                    }
+                    print total
+                  }')
+                if [ "${total:-0}" -gt "$peak" ]; then
+                  peak=$total
+                fi
+                sleep "$interval"
+              done
+              printf '%s\n' "$peak" > "$result_file"
+            ) &
+            local sampler=$!
+            local rc=0
+            wait "$root" || rc=$?
+            ended=$(date +%s.%N)
+            wait "$sampler" 2>/dev/null || true
+            local peak_kb=0
+            if [ -f "$result_file" ]; then
+              peak_kb=$(cat "$result_file")
+            fi
+            rm -f "$result_file"
+            local seconds
+            seconds=$(awk -v a="$started" -v b="$ended" 'BEGIN { printf "%.1f", b - a }')
+            write_measurement "$name" "$seconds" "$peak_kb"
+            return "$rc"
+          }
+          EOF
+          chmod +x "$RUNNER_TEMP/measure.sh"
+          {
+            echo "### Measured heavy steps"
+            echo ""
+            echo "Method: each command runs in its own process tree."
+            echo "A sampler reads process data once every 2 seconds and records the peak sum of resident set size over the command process and all descendant processes."
+            echo "Time is wall clock time. Peak memory is in MiB."
+            echo ""
+            echo "| Step | Seconds | Peak memory (MiB) |"
+            echo "| --- | ---: | ---: |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check out the Blood source at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: anomalyco/blood
+          ref: ${{ env.BLOOD_COMMIT_SHA }}
+          path: blood-src
+          persist-credentials: false
+
+      - name: Check the pinned commit
+        run: |
+          set -euo pipefail
+          head=$(git -C blood-src rev-parse HEAD)
+          if [ "$head" != "$BLOOD_COMMIT_SHA" ]; then
+            echo "Blood checkout is at $head" >&2
+            exit 1
+          fi
+          printf 'Blood commit %s\n' "$head"
+
+      - name: Install the released Blood compiler
+        run: |
+          set -euo pipefail
+          install_dir="$HOME/.local/blood"
+          mkdir -p "$install_dir"
+          base="https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"
+          archive="$install_dir/$BLOOD_LINUX_ARCHIVE"
+          curl -fsSL --retry 3 --retry-delay 5 --proto '=https' "$base/$BLOOD_LINUX_ARCHIVE" -o "$archive"
+          printf '%s  %s\n' "$BLOOD_LINUX_SHA256" "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$install_dir"
+          rm "$archive"
+          test -x "$install_dir/blood"
+          test -s "$install_dir/std-store/sysroot.k2"
+          "$install_dir/blood" --version
+          echo "$install_dir" >> "$GITHUB_PATH"
+
+      - name: Stage the bootstrap workspace
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/blood-src"
+          ws="$RUNNER_TEMP/blood-ws"
+          rm -rf "$ws"
+          mkdir -p "$ws"
+          cp "$src/package.blood" "$ws/package.blood"
+          for member in std compiler pkg/binfmt pkg/core pkg/diff pkg/verify; do
+            mkdir -p "$ws/$(dirname "$member")"
+            cp -R "$src/$member" "$ws/$member"
+          done
+          printf 'Workspace { members: ["std", "compiler", "pkg/*"] }\n' > "$ws/workspace.blood"
+
+      - name: Write the Windows IR
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/measure.sh"
+          cd "$RUNNER_TEMP/blood-ws"
+          measure_and_run "Load the Blood workspace" blood load .
+          measure_and_run "Write the Windows IR" blood build blood.drive.main --emit ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/win-ir"
+          test -f "$RUNNER_TEMP/win-ir/bootstrap.ps1"
+          shards=$(find "$RUNNER_TEMP/win-ir" -maxdepth 1 -name '*.ll' | wc -l)
+          if [ "$shards" -eq 0 ]; then
+            echo "The IR output holds no .ll shards" >&2
+            exit 1
+          fi
+          printf 'IR shards: %s\n' "$shards"
+
+      - name: Upload the Windows IR
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: blood-windows-ir
+          path: ${{ runner.temp }}/win-ir
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    name: Build the Windows compiler
+    needs: ir
+    if: inputs.compiler_run_id == ''
+    runs-on: windows-2025
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Prepare the measurement scripts
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $samplerPath = Join-Path $env:RUNNER_TEMP 'sampler.ps1'
+          $samplerText = @'
+          param(
+            [int]$RootPid,
+            [string]$StopFile,
+            [string]$ResultFile,
+            [int]$IntervalMs
+          )
+          function Get-TreeWorkingSetBytes {
+            param([int]$Root, [int]$Exclude)
+            $rows = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize)
+            $children = @{}
+            $sizes = @{}
+            foreach ($row in $rows) {
+              $id = [int]$row.ProcessId
+              $parent = [int]$row.ParentProcessId
+              $sizes[$id] = [int64]$row.WorkingSetSize
+              if (-not $children.ContainsKey($parent)) {
+                $children[$parent] = [System.Collections.Generic.List[int]]::new()
+              }
+              $children[$parent].Add($id)
+            }
+            $total = [int64]0
+            $seen = [System.Collections.Generic.HashSet[int]]::new()
+            $stack = [System.Collections.Generic.Stack[int]]::new()
+            $stack.Push($Root)
+            while ($stack.Count -gt 0) {
+              $id = $stack.Pop()
+              if (-not $seen.Add($id)) { continue }
+              if ($id -ne $Exclude -and $sizes.ContainsKey($id)) { $total += $sizes[$id] }
+              if ($children.ContainsKey($id)) {
+                foreach ($child in $children[$id]) { $stack.Push($child) }
+              }
+            }
+            return $total
+          }
+          $peak = [int64]0
+          while (-not (Test-Path -LiteralPath $StopFile)) {
+            $sum = Get-TreeWorkingSetBytes -Root $RootPid -Exclude $PID
+            if ($sum -gt $peak) { $peak = $sum }
+            Start-Sleep -Milliseconds $IntervalMs
+          }
+          [System.IO.File]::WriteAllText($ResultFile, [string]$peak, [System.Text.Encoding]::ASCII)
+          '@
+          [System.IO.File]::WriteAllText($samplerPath, $samplerText, [System.Text.UTF8Encoding]::new($false))
+
+          $measurePath = Join-Path $env:RUNNER_TEMP 'measure.ps1'
+          $measureText = @'
+          function Measure-Step {
+            param(
+              [string]$Name,
+              [scriptblock]$Action
+            )
+            $intervalMs = 2000
+            $stopFile = Join-Path $env:RUNNER_TEMP ('measure-stop-' + [guid]::NewGuid().ToString('N'))
+            $resultFile = Join-Path $env:RUNNER_TEMP ('measure-result-' + [guid]::NewGuid().ToString('N'))
+            $samplerScript = Join-Path $env:RUNNER_TEMP 'sampler.ps1'
+            $shell = (Get-Process -Id $PID).Path
+            $sampler = Start-Process -FilePath $shell -ArgumentList @(
+              '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+              '-File', $samplerScript,
+              '-RootPid', $PID,
+              '-StopFile', $stopFile,
+              '-ResultFile', $resultFile,
+              '-IntervalMs', $intervalMs
+            ) -PassThru -WindowStyle Hidden
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            $failure = $null
+            try {
+              & $Action
+            } catch {
+              $failure = $_
+            } finally {
+              $watch.Stop()
+              [System.IO.File]::WriteAllText($stopFile, 'stop', [System.Text.Encoding]::ASCII)
+              Wait-Process -Id $sampler.Id -Timeout 30 -ErrorAction SilentlyContinue
+              if (-not $sampler.HasExited) {
+                Stop-Process -Id $sampler.Id -Force -ErrorAction SilentlyContinue
+              }
+              $peakBytes = [int64]0
+              if (Test-Path -LiteralPath $resultFile) {
+                $text = [System.IO.File]::ReadAllText($resultFile).Trim()
+                if ($text.Length -gt 0) { $peakBytes = [int64]$text }
+              }
+              $peakMiB = [math]::Round($peakBytes / 1MB, 0)
+              $row = '| {0} | {1:N1} | {2} |' -f $Name, $watch.Elapsed.TotalSeconds, $peakMiB
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $row
+              Write-Host "MEASURE $row"
+              Remove-Item -LiteralPath $stopFile,$resultFile -Force -ErrorAction SilentlyContinue
+            }
+            if ($null -ne $failure) { throw $failure }
+          }
+          '@
+          [System.IO.File]::WriteAllText($measurePath, $measureText, [System.Text.UTF8Encoding]::new($false))
+
+          $lines = @(
+            '### Measured heavy steps',
+            '',
+            'Method: each command runs in its own step process tree.',
+            'A sampler reads Win32_Process once every 2 seconds and records the peak sum of working set size over the step shell process and all descendant processes.',
+            'The sum counts every child process, including Clang and lld-link.',
+            'Time is wall clock time. Peak memory is in MiB.',
+            '',
+            '| Step | Seconds | Peak memory (MiB) |',
+            '| --- | ---: | ---: |'
+          )
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $lines
+
+      - name: Use LF line endings for the Blood checkout
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+
+      - name: Check out the workflow repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: workflow-repo
+          persist-credentials: false
+
+      - name: Check out the Blood source at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: anomalyco/blood
+          ref: ${{ env.BLOOD_COMMIT_SHA }}
+          path: blood-src
+          persist-credentials: false
+
+      - name: Check the pinned commit
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = (& git -C blood-src rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:BLOOD_COMMIT_SHA) {
+            throw "Blood checkout is at $head"
+          }
+          Write-Host "Blood commit $head"
+
+      - name: Set up the Windows build toolchain
+        uses: ./workflow-repo/.github/actions/windows-build-toolchain
+        with:
+          llvm_version: ${{ env.LLVM_VERSION }}
+          llvm_archive: ${{ env.LLVM_WINDOWS_ARCHIVE }}
+          llvm_sha256: ${{ env.LLVM_WINDOWS_SHA256 }}
+          measure: "true"
+
+      - name: Download the Windows IR
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: blood-windows-ir
+          path: ${{ runner.temp }}/win-ir
+
+      - name: Build the first compiler with bootstrap.ps1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . "$env:RUNNER_TEMP\measure.ps1"
+          Measure-Step -Name 'Build the first compiler with bootstrap.ps1' -Action {
+            $irDir = Join-Path $env:RUNNER_TEMP 'win-ir'
+            if (-not (Test-Path -LiteralPath (Join-Path $irDir 'bootstrap.ps1') -PathType Leaf)) {
+              throw 'bootstrap.ps1 is missing from the IR artifact'
+            }
+            Push-Location $irDir
+            try {
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1
+              if ($LASTEXITCODE -ne 0) { throw "bootstrap.ps1 failed with exit code $LASTEXITCODE" }
+            } finally {
+              Pop-Location
+            }
+            $seed = Join-Path $irDir 'blood0.exe'
+            if (-not (Test-Path -LiteralPath $seed -PathType Leaf)) {
+              throw "bootstrap.ps1 did not write $seed"
+            }
+            & $seed --version
+            if ($LASTEXITCODE -ne 0) { throw "blood0.exe --version failed with exit code $LASTEXITCODE" }
+            "BLOOD_SEED=$seed" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
+      - name: Stage the bootstrap workspace
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = Join-Path $env:GITHUB_WORKSPACE 'blood-src'
+          $ws = Join-Path $env:RUNNER_TEMP 'blood-ws'
+          if (Test-Path -LiteralPath $ws) { Remove-Item -LiteralPath $ws -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $ws | Out-Null
+          Copy-Item -LiteralPath (Join-Path $src 'package.blood') -Destination (Join-Path $ws 'package.blood')
+          foreach ($member in @('std','compiler','pkg/binfmt','pkg/core','pkg/diff','pkg/verify')) {
+            $rel = $member -replace '/', '\'
+            $from = Join-Path $src $rel
+            $to = Join-Path $ws $rel
+            $parent = Split-Path -Parent $to
+            if (-not (Test-Path -LiteralPath $parent)) {
+              New-Item -ItemType Directory -Force -Path $parent | Out-Null
+            }
+            Copy-Item -LiteralPath $from -Destination $to -Recurse
+          }
+          $workspaceText = "Workspace { members: [`"std`", `"compiler`", `"pkg/*`"] }`n"
+          [System.IO.File]::WriteAllText((Join-Path $ws 'workspace.blood'), $workspaceText, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Build the real compiler
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . "$env:RUNNER_TEMP\measure.ps1"
+          Measure-Step -Name 'Build the real compiler' -Action {
+            if ([string]::IsNullOrWhiteSpace($env:BLOOD_SEED)) { throw 'BLOOD_SEED is not set' }
+            $seed = $env:BLOOD_SEED
+            $ws = Join-Path $env:RUNNER_TEMP 'blood-ws'
+            Push-Location $ws
+            try {
+              & $seed load .
+              if ($LASTEXITCODE -ne 0) { throw "seed load failed with exit code $LASTEXITCODE" }
+              & $seed build blood.drive.main -o .\blood.exe
+              if ($LASTEXITCODE -ne 0) { throw "seed build failed with exit code $LASTEXITCODE" }
+              if (-not (Test-Path -LiteralPath (Join-Path $ws 'blood.exe') -PathType Leaf)) {
+                throw 'The seed build wrote no blood.exe'
+              }
+              & .\blood.exe --version
+              if ($LASTEXITCODE -ne 0) { throw "blood.exe --version failed with exit code $LASTEXITCODE" }
+            } finally {
+              Pop-Location
+            }
+          }
+
+      - name: Build the std-store
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . "$env:RUNNER_TEMP\measure.ps1"
+          Measure-Step -Name 'Build the std-store' -Action {
+            $ws = Join-Path $env:RUNNER_TEMP 'blood-ws'
+            Push-Location $ws
+            try {
+              & .\blood.exe build --std-store .\std-store
+              if ($LASTEXITCODE -ne 0) { throw "blood build --std-store failed with exit code $LASTEXITCODE" }
+              $store = Join-Path $ws 'std-store'
+              if (-not (Test-Path -LiteralPath (Join-Path $store 'sysroot.k2') -PathType Leaf)) {
+                throw 'The std-store has no sysroot.k2'
+              }
+            } finally {
+              Pop-Location
+            }
+            "BLOOD_STD_STORE=$(Join-Path $env:RUNNER_TEMP 'blood-ws\std-store')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            $ws | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Run the new package smoke test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . "$env:RUNNER_TEMP\measure.ps1"
+          Measure-Step -Name 'Run the new package smoke test' -Action {
+            $smoke = Join-Path $env:RUNNER_TEMP 'smoke'
+            if (Test-Path -LiteralPath $smoke) { Remove-Item -LiteralPath $smoke -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $smoke | Out-Null
+            Push-Location $smoke
+            try {
+              & blood new hello
+              if ($LASTEXITCODE -ne 0) { throw "blood new hello failed with exit code $LASTEXITCODE" }
+              Push-Location (Join-Path $smoke 'hello')
+              try {
+                & blood test
+                if ($LASTEXITCODE -ne 0) { throw "blood test failed with exit code $LASTEXITCODE" }
+                & blood build hello.main -o hello.exe
+                if ($LASTEXITCODE -ne 0) { throw "blood build failed with exit code $LASTEXITCODE" }
+                $exe = Join-Path (Get-Location) 'hello.exe'
+                $output = & $exe
+                $rc = $LASTEXITCODE
+                Write-Host "hello.exe output: $output"
+                if ($rc -ne 0) { throw "hello.exe exited with code $rc" }
+              } finally {
+                Pop-Location
+              }
+            } finally {
+              Pop-Location
+            }
+          }
+
+      - name: Prepare the artifact
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ws = Join-Path $env:RUNNER_TEMP 'blood-ws'
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item -LiteralPath (Join-Path $ws 'blood.exe') -Destination (Join-Path $dist 'blood.exe')
+          Copy-Item -LiteralPath (Join-Path $ws 'std-store') -Destination (Join-Path $dist 'std-store') -Recurse
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'blood-src\LICENSE') -Destination (Join-Path $dist 'LICENSE')
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'blood-src\THIRD-PARTY-NOTICES.md') -Destination (Join-Path $dist 'THIRD-PARTY-NOTICES.md')
+          $files = @(Get-ChildItem -LiteralPath $dist -Recurse -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object FullName)
+          $lines = foreach ($file in $files) {
+            $rel = [System.IO.Path]::GetRelativePath($dist, $file.FullName).Replace('\', '/')
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $rel"
+          }
+          $sums = (($lines -join "`n") + "`n")
+          [System.IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), $sums, [System.Text.UTF8Encoding]::new($false))
+          Write-Host $sums
+          $bloodBytes = (Get-Item -LiteralPath (Join-Path $dist 'blood.exe')).Length
+          $storeFiles = @(Get-ChildItem -LiteralPath (Join-Path $dist 'std-store') -Recurse -File)
+          $storeBytes = [int64](($storeFiles | Measure-Object -Property Length -Sum).Sum)
+          $artifactFiles = @(Get-ChildItem -LiteralPath $dist -Recurse -File)
+          $artifactBytes = [int64](($artifactFiles | Measure-Object -Property Length -Sum).Sum)
+          Write-Host ("size blood.exe={0} bytes" -f $bloodBytes)
+          Write-Host ("size std-store={0} bytes files={1}" -f $storeBytes, $storeFiles.Count)
+          Write-Host ("size artifact input={0} bytes files={1}" -f $artifactBytes, $artifactFiles.Count)
+
+      - name: Run the artifact form smoke test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . "$env:RUNNER_TEMP\measure.ps1"
+          Measure-Step -Name 'Run the artifact form smoke test' -Action {
+            $dist = Join-Path $env:RUNNER_TEMP 'dist'
+            $form = Join-Path $env:RUNNER_TEMP 'artifact-form'
+            if (Test-Path -LiteralPath $form) { Remove-Item -LiteralPath $form -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $form | Out-Null
+            Copy-Item -LiteralPath (Join-Path $dist 'blood.exe') -Destination (Join-Path $form 'blood.exe')
+            Copy-Item -LiteralPath (Join-Path $dist 'std-store') -Destination (Join-Path $form 'std-store') -Recurse
+            Remove-Item Env:BLOOD_STD_STORE -ErrorAction SilentlyContinue
+            $blood = Join-Path $form 'blood.exe'
+            $smoke = Join-Path $env:RUNNER_TEMP 'artifact-smoke'
+            if (Test-Path -LiteralPath $smoke) { Remove-Item -LiteralPath $smoke -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $smoke | Out-Null
+            Push-Location $smoke
+            try {
+              & $blood new hello
+              if ($LASTEXITCODE -ne 0) { throw "artifact blood new hello failed with exit code $LASTEXITCODE" }
+              Push-Location (Join-Path $smoke 'hello')
+              try {
+                & $blood test
+                if ($LASTEXITCODE -ne 0) { throw "artifact blood test failed with exit code $LASTEXITCODE" }
+                & $blood build hello.main -o hello.exe
+                if ($LASTEXITCODE -ne 0) { throw "artifact blood build failed with exit code $LASTEXITCODE" }
+                $exe = Join-Path (Get-Location) 'hello.exe'
+                $output = & $exe
+                $rc = $LASTEXITCODE
+                Write-Host "artifact hello.exe output: $output"
+                if ($rc -ne 0) { throw "artifact hello.exe exited with code $rc" }
+              } finally {
+                Pop-Location
+              }
+            } finally {
+              Pop-Location
+            }
+          }
+
+      - name: Upload the Windows compiler artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: blood-windows-x86_64-0.0.19
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-host:
+    name: Test the host part on Windows
+    if: inputs.compiler_run_id != ''
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Use LF line endings for the checkout
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the compiler artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPILER_RUN_ID: ${{ inputs.compiler_run_id }}
+          COMPILER_DIGEST: ${{ inputs.compiler_digest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runId = [string]$env:COMPILER_RUN_ID
+          if ([string]::IsNullOrWhiteSpace($runId)) { throw 'compiler_run_id is empty' }
+          $name = $env:BLOOD_WINDOWS_ARTIFACT
+          $dest = Join-Path $env:RUNNER_TEMP 'compiler'
+          if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          $json = & gh api "repos/$($env:GITHUB_REPOSITORY)/actions/runs/$runId/artifacts?per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw "artifact lookup failed with exit code $LASTEXITCODE" }
+          $artifacts = ($json -join "`n") | ConvertFrom-Json
+          $artifact = @($artifacts.artifacts | Where-Object { $_.name -eq $name }) | Select-Object -First 1
+          if ($null -eq $artifact) { throw "artifact $name not found in run $runId" }
+          if ($artifact.expired) { throw "artifact $name is expired" }
+          if ($artifact.digest -ne $env:COMPILER_DIGEST) {
+            throw "artifact digest mismatch: expected $($env:COMPILER_DIGEST), got $($artifact.digest)"
+          }
+          Write-Host "artifact $name digest $($artifact.digest)"
+          & gh run download $runId --repo $env:GITHUB_REPOSITORY --name $name --dir $dest
+          if ($LASTEXITCODE -ne 0) { throw "artifact download failed with exit code $LASTEXITCODE" }
+          "BLOOD_EXE=$(Join-Path $dest 'blood.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify the artifact files
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:RUNNER_TEMP 'compiler'
+          $sums = Join-Path $dest 'SHA256SUMS.txt'
+          if (-not (Test-Path -LiteralPath $sums -PathType Leaf)) { throw 'SHA256SUMS.txt is missing' }
+          $listed = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+          $lines = @(Get-Content -LiteralPath $sums)
+          if ($lines.Count -eq 0) { throw 'SHA256SUMS.txt is empty' }
+          foreach ($line in $lines) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            if ($line -notmatch '^([0-9a-fA-F]{64})  (.+)$') { throw "bad SHA256SUMS line: $line" }
+            $want = $Matches[1].ToLowerInvariant()
+            $rel = $Matches[2]
+            [void]$listed.Add($rel)
+            $file = Join-Path $dest ($rel -replace '/', '\')
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "missing artifact file: $rel" }
+            $got = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($got -ne $want) { throw "SHA-256 mismatch for ${rel}: expected $want, got $got" }
+          }
+          foreach ($file in @(Get-ChildItem -LiteralPath $dest -Recurse -File)) {
+            $rel = [System.IO.Path]::GetRelativePath($dest, $file.FullName).Replace('\', '/')
+            if ($rel -eq 'SHA256SUMS.txt') { continue }
+            if (-not $listed.Contains($rel)) { throw "unlisted artifact file: $rel" }
+          }
+          Write-Host "Verified $($listed.Count) artifact files against SHA256SUMS.txt"
+
+      - name: Set up the Windows test toolchain
+        uses: ./.github/actions/windows-build-toolchain
+        with:
+          llvm_version: ${{ env.LLVM_VERSION }}
+          llvm_archive: ${{ env.LLVM_WINDOWS_ARCHIVE }}
+          llvm_sha256: ${{ env.LLVM_WINDOWS_SHA256 }}
+          measure: "false"
+
+      - name: Stage a workspace with only windows_host
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ws = Join-Path $env:RUNNER_TEMP 'windows-host-ws'
+          if (Test-Path -LiteralPath $ws) { Remove-Item -LiteralPath $ws -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $ws | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'blood\windows_host') -Destination (Join-Path $ws 'windows_host') -Recurse
+          $lines = @('Workspace {', '    members: ["windows_host"]', '    toolchain: "0.0.19"', '}')
+          $text = ($lines -join "`n") + "`n"
+          [System.IO.File]::WriteAllText((Join-Path $ws 'workspace.blood'), $text, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Check the host package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location (Join-Path $env:RUNNER_TEMP 'windows-host-ws')
+          try {
+            & $env:BLOOD_EXE check
+            if ($LASTEXITCODE -ne 0) { throw "blood check failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Lint the host package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location (Join-Path $env:RUNNER_TEMP 'windows-host-ws')
+          try {
+            & $env:BLOOD_EXE lint
+            if ($LASTEXITCODE -ne 0) { throw "blood lint failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Test the host package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location (Join-Path $env:RUNNER_TEMP 'windows-host-ws')
+          try {
+            & $env:BLOOD_EXE test
+            if ($LASTEXITCODE -ne 0) { throw "blood test failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Check the whole Blood workspace
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'blood')
+          try {
+            $out = (& $env:BLOOD_EXE check 2>&1 | Out-String)
+            $code = $LASTEXITCODE
+          } finally {
+            Pop-Location
+          }
+          Write-Host "Whole workspace blood check exit code: $code"
+          Write-Host $out
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value @(
+            '### Whole workspace blood check',
+            '',
+            "Exit code: $code",
+            '',
+            '```',
+            $out.TrimEnd(),
+            '```'
+          )
+
+      - name: Build capture and check three requests on Windows
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ws = Join-Path $env:RUNNER_TEMP 'capture-ws'
+          if (Test-Path -LiteralPath $ws) { Remove-Item -LiteralPath $ws -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $ws | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'blood\capture') -Destination (Join-Path $ws 'capture') -Recurse
+          $lines = @('Workspace {', '    members: ["capture"]', '    toolchain: "0.0.19"', '}')
+          $text = ($lines -join "`n") + "`n"
+          [System.IO.File]::WriteAllText((Join-Path $ws 'workspace.blood'), $text, [System.Text.UTF8Encoding]::new($false))
+          $capture = Join-Path $env:RUNNER_TEMP 'raktar-capture.exe'
+          Push-Location $ws
+          try {
+            & $env:BLOOD_EXE build capture.main -o $capture
+            if ($LASTEXITCODE -ne 0) { throw "blood build capture.main failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+          function Invoke-Capture {
+            param([string]$Request)
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $capture
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardInput = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $p.StandardInput.Write($Request)
+            $p.StandardInput.Close()
+            $out = $p.StandardOutput.ReadToEnd()
+            $err = $p.StandardError.ReadToEnd()
+            $p.WaitForExit()
+            if ($p.ExitCode -ne 0) { throw "capture exited with code $($p.ExitCode): $err" }
+            return $out.Trim()
+          }
+          function New-Request {
+            param([string]$Program, [string[]]$Arguments, [int]$TimeoutMs)
+            return ([ordered]@{
+              program = $Program
+              arguments = @($Arguments)
+              environment = @()
+              remove_environment = @()
+              working_folder = $env:RUNNER_TEMP
+              timeout_ms = $TimeoutMs
+              stdout_bytes = 4096
+              stderr_bytes = 4096
+              stop_on_stdout_limit = $true
+              stop_on_stderr_limit = $true
+            } | ConvertTo-Json -Compress -Depth 5)
+          }
+          $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+          $ping = Join-Path $env:SystemRoot 'System32\ping.exe'
+          $exitRequest = New-Request -Program $cmd -Arguments @('/d','/s','/c','echo out&echo err 1>&2&exit 7') -TimeoutMs 5000
+          $exitReply = (Invoke-Capture -Request $exitRequest) | ConvertFrom-Json
+          if ($exitReply.exit_code -ne 7) { throw "capture exit code: expected 7, got $($exitReply.exit_code)" }
+          $stdoutText = -join @($exitReply.stdout | ForEach-Object { [char]$_ })
+          $stderrText = -join @($exitReply.stderr | ForEach-Object { [char]$_ })
+          if ($stdoutText -ne "out`r`n") { throw 'capture stdout mismatch' }
+          if ($stderrText.Trim() -ne 'err') { throw 'capture stderr mismatch' }
+          if ($exitReply.stdout_overflow -or $exitReply.stderr_overflow) { throw 'capture overflow flag is set' }
+          $timeRequest = New-Request -Program $cmd -Arguments @('/d','/s','/c',"$ping -n 10 127.0.0.1") -TimeoutMs 400
+          $timeReply = (Invoke-Capture -Request $timeRequest) | ConvertFrom-Json
+          if ($timeReply.error.tag -ne 'process-wait-timeout') { throw "capture timeout tag: got $($timeReply.error.tag)" }
+          if ($timeReply.error.message -ne 'process exit timed out') { throw "capture timeout message: got $($timeReply.error.message)" }
+          $batch = Join-Path $env:RUNNER_TEMP 'refuse.bat'
+          [System.IO.File]::WriteAllText($batch, "@echo off`r`n", [System.Text.UTF8Encoding]::new($false))
+          $batchRequest = New-Request -Program $batch -Arguments @() -TimeoutMs 5000
+          $batchReply = (Invoke-Capture -Request $batchRequest) | ConvertFrom-Json
+          if ($batchReply.error.tag -ne 'batch-file-unsupported') { throw "capture batch tag: got $($batchReply.error.tag)" }
+          if ($batchReply.error.message -ne 'batch file is not supported. Use the underlying executable') { throw "capture batch message: got $($batchReply.error.message)" }
+          Write-Host 'capture exit code, timeout, and batch refusal: ok'

@@ -14,7 +14,8 @@ use futures::channel::{mpsc, oneshot};
 
 use crate::ModelList;
 use crate::approval::{
-    ApprovalDecision, ApprovalRequest, kind_for_tool, prompt_for_update, response_for,
+    ApprovalDecision, ApprovalRequest, AutomaticAnswer, changed_paths_for_update, kind_for_tool,
+    policy_tool_kind, prompt_for_update, response_for, response_for_automatic,
 };
 use crate::error::AcpError;
 use crate::models::read_models;
@@ -24,6 +25,9 @@ use crate::turn::TurnSignal;
 /// Maximum early updates held before a session reply (spec 05 B183).
 const MAX_EARLY_UPDATES: usize = 32;
 const CONFIG_UPDATE_VERSION_STEP: u64 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SessionCallId(u64);
 
 pub(crate) struct SharedState {
     inner: Mutex<SharedInner>,
@@ -40,12 +44,23 @@ enum SessionPhase {
     #[default]
     Idle,
     OpeningNew {
+        call_id: SessionCallId,
         reopen: bool,
     },
     Reactivating {
+        call_id: SessionCallId,
         kind: ReactivationKind,
         opens_new_worker: bool,
     },
+}
+
+impl SessionPhase {
+    fn call_id(&self) -> Option<SessionCallId> {
+        match self {
+            Self::Idle => None,
+            Self::OpeningNew { call_id, .. } | Self::Reactivating { call_id, .. } => Some(*call_id),
+        }
+    }
 }
 
 enum EarlyUpdateKind {
@@ -82,6 +97,7 @@ struct PendingApproval {
 struct SharedInner {
     session_id: Option<String>,
     phase: SessionPhase,
+    next_session_call: u64,
     setup: SessionSetupData,
     early_updates: VecDeque<EarlyUpdate>,
     ready_models: ModelList,
@@ -99,11 +115,13 @@ impl SharedState {
         })
     }
 
-    pub(crate) fn begin_new_session(&self, reopen: bool) {
+    pub(crate) fn begin_new_session(&self, reopen: bool) -> SessionCallId {
         let mut inner = self.lock();
+        let call_id = inner.next_call();
         inner.session_id = None;
-        inner.phase = SessionPhase::OpeningNew { reopen };
+        inner.phase = SessionPhase::OpeningNew { call_id, reopen };
         inner.reset_session_data();
+        call_id
     }
 
     pub(crate) fn begin_reactivating(
@@ -111,35 +129,42 @@ impl SharedState {
         session_id: String,
         kind: ReactivationKind,
         opens_new_worker: bool,
-    ) {
+    ) -> SessionCallId {
         let mut inner = self.lock();
+        let call_id = inner.next_call();
         inner.session_id = Some(session_id);
         inner.phase = SessionPhase::Reactivating {
+            call_id,
             kind,
             opens_new_worker,
         };
         inner.reset_session_data();
+        call_id
     }
 
-    pub(crate) fn clear_session(&self) {
+    pub(crate) fn clear_session_call(&self, call_id: SessionCallId) {
         let mut inner = self.lock();
-        inner.session_id = None;
-        inner.phase = SessionPhase::Idle;
-        inner.reset_session_data();
+        if inner.phase.call_id() == Some(call_id) {
+            inner.clear_session_now();
+        }
     }
 
     /// Apply the session/new reply and the held updates that count for it.
     /// Spec 05 B181 to B184 and spec 06 B46, B48.
     pub(crate) fn finish_new_session(
         &self,
+        call_id: SessionCallId,
         session_id: String,
         modes: Option<&SessionModeState>,
         config_options: Option<&[SessionConfigOption]>,
     ) {
         let mut inner = self.lock();
         let reopen = match inner.phase {
-            SessionPhase::OpeningNew { reopen } => reopen,
-            _ => false,
+            SessionPhase::OpeningNew {
+                call_id: active,
+                reopen,
+            } if active == call_id => reopen,
+            _ => return,
         };
         inner.session_id = Some(session_id.clone());
         inner.setup = SessionSetupData::default();
@@ -165,11 +190,15 @@ impl SharedState {
     /// Spec 05 B86, B87, B181, B185, B186.
     pub(crate) fn finish_reactivating(
         &self,
+        call_id: SessionCallId,
         session_id: &str,
         modes: Option<&SessionModeState>,
         config_options: Option<&[SessionConfigOption]>,
     ) {
         let mut inner = self.lock();
+        if inner.phase.call_id() != Some(call_id) {
+            return;
+        }
         let phase = std::mem::take(&mut inner.phase);
         let early: Vec<EarlyUpdate> = inner
             .early_updates
@@ -191,10 +220,12 @@ impl SharedState {
             SessionPhase::Reactivating {
                 kind: ReactivationKind::Load,
                 opens_new_worker: false,
+                ..
             } => apply_followup_load(&mut inner.setup, config_options, &early),
             SessionPhase::Reactivating {
                 kind: ReactivationKind::Resume,
                 opens_new_worker: false,
+                ..
             } => apply_reply_config(&mut inner.setup, config_options),
             _ => {}
         }
@@ -286,6 +317,26 @@ impl SharedState {
         request_id: &str,
         decision: ApprovalDecision,
     ) -> Result<(), AcpError> {
+        self.answer_request_with_outcome(request_id, |options| {
+            response_for(decision, options).outcome
+        })
+    }
+
+    pub(crate) fn answer_request_automatic(
+        &self,
+        request_id: &str,
+        answer: AutomaticAnswer,
+    ) -> Result<(), AcpError> {
+        self.answer_request_with_outcome(request_id, |options| {
+            response_for_automatic(answer, options).outcome
+        })
+    }
+
+    pub(crate) fn answer_request_with_outcome(
+        &self,
+        request_id: &str,
+        build: impl FnOnce(&[PermissionOption]) -> RequestPermissionOutcome,
+    ) -> Result<(), AcpError> {
         let approval = {
             let mut inner = self.lock();
             let Some(turn) = inner.active_turn.as_mut() else {
@@ -298,7 +349,7 @@ impl SharedState {
         };
         approval
             .responder
-            .respond(response_for(decision, &approval.options))
+            .respond(RequestPermissionResponse::new(build(&approval.options)))
             .map_err(|error| crate::error::from_protocol_error(&error, &[]))
     }
 
@@ -325,7 +376,9 @@ impl SharedState {
         let approval = ApprovalRequest {
             request_id: request_id.clone(),
             kind: kind_for_tool(request.tool_call.fields.kind.unwrap_or_default()),
+            tool_kind: policy_tool_kind(request.tool_call.fields.kind.unwrap_or_default()),
             prompt: prompt_for_update(&request.tool_call),
+            changed_paths: changed_paths_for_update(&request.tool_call),
         };
         let Some(turn) = inner.active_turn.as_mut() else {
             drop(inner);
@@ -374,6 +427,17 @@ impl SharedState {
 }
 
 impl SharedInner {
+    fn next_call(&mut self) -> SessionCallId {
+        self.next_session_call = self.next_session_call.wrapping_add(1);
+        SessionCallId(self.next_session_call)
+    }
+
+    fn clear_session_now(&mut self) {
+        self.session_id = None;
+        self.phase = SessionPhase::Idle;
+        self.reset_session_data();
+    }
+
     fn handle_mode_update(&mut self, session_id: String, mode_id: String) {
         if self.phase == SessionPhase::Idle {
             if self.matches_session(&session_id) {
@@ -403,7 +467,7 @@ impl SharedInner {
     }
 
     fn update_ready_models(&mut self, options: &[SessionConfigOption]) {
-        if matches!(self.phase, SessionPhase::OpeningNew { reopen: true }) {
+        if matches!(self.phase, SessionPhase::OpeningNew { reopen: true, .. }) {
             return;
         }
         apply_ready_config_options(self, options);

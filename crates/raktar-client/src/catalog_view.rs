@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use raktar_wire::{
     CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_PROJECT_REMOVED, CATALOG_CHANGE_THREAD_CHANGED,
-    CATALOG_CHANGE_THREAD_REMOVED, CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate,
+    CATALOG_CHANGE_THREAD_REMOVED, CATALOG_ROW_ID_FIELD, CatalogChange, CatalogLocation,
+    CatalogSnapshot, CatalogUpdate,
 };
 use serde_json::Value;
 
@@ -12,7 +13,6 @@ use serde_json::Value;
 pub const CATALOG_CLOSE_DELAY: Duration = Duration::from_secs(30);
 /// Largest snapshot age that still resumes from the cursor. Spec 14 B15.
 pub const SNAPSHOT_RESUME_MAX_AGE: Duration = Duration::from_secs(12 * 60 * 60);
-const ROW_ID_FIELD: &str = "id";
 
 /// State of the catalog view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,19 +319,24 @@ impl CatalogView {
         let Some(id) = row_id(change) else {
             return;
         };
-        if change.location == Some(CatalogLocation::Archived) {
-            // Spec 14 B153: an unknown archived thread changes no row.
-            let known = row_position(&self.threads, &id).is_some()
-                || row_position(&self.retired_threads, &id).is_some();
-            remove_row(&mut self.threads, &id);
-            if known {
-                replace_or_push(&mut self.retired_threads, &id, record.clone());
+        match change.location {
+            Some(CatalogLocation::Retired) => self.move_thread_to_retired(&id, record.clone()),
+            Some(CatalogLocation::Archived) => {
+                remove_row(&mut self.threads, &id);
+                remove_row(&mut self.retired_threads, &id);
             }
-            return;
+            Some(CatalogLocation::Active) | None => {
+                // Spec 14 B152: a full row of a missing thread inserts it.
+                remove_row(&mut self.retired_threads, &id);
+                replace_or_push(&mut self.threads, &id, record.clone());
+            }
         }
-        // Spec 14 B152: a full row of a missing thread inserts it.
-        remove_row(&mut self.retired_threads, &id);
-        replace_or_push(&mut self.threads, &id, record.clone());
+    }
+
+    fn move_thread_to_retired(&mut self, id: &str, record: Value) {
+        // Spec 14 B153: a retired update also adds a thread that the view lacks.
+        remove_row(&mut self.threads, id);
+        replace_or_push(&mut self.retired_threads, id, record);
     }
 }
 
@@ -346,7 +351,7 @@ fn row_id(change: &CatalogChange) -> Option<String> {
         change
             .record
             .as_ref()
-            .and_then(|record| record.get(ROW_ID_FIELD))
+            .and_then(|record| record.get(CATALOG_ROW_ID_FIELD))
             .and_then(Value::as_str)
             .map(str::to_string)
     })
@@ -354,7 +359,7 @@ fn row_id(change: &CatalogChange) -> Option<String> {
 
 fn row_position(rows: &[Value], id: &str) -> Option<usize> {
     rows.iter().position(|row| {
-        row.get(ROW_ID_FIELD)
+        row.get(CATALOG_ROW_ID_FIELD)
             .and_then(Value::as_str)
             .is_some_and(|value| value == id)
     })
@@ -373,7 +378,7 @@ fn replace_or_push(rows: &mut Vec<Value>, id: &str, record: Value) {
 
 fn remove_row(rows: &mut Vec<Value>, id: &str) {
     rows.retain(|row| {
-        row.get(ROW_ID_FIELD)
+        row.get(CATALOG_ROW_ID_FIELD)
             .and_then(Value::as_str)
             .is_none_or(|value| value != id)
     });

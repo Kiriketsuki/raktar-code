@@ -120,6 +120,8 @@ pub enum ReadModelChange {
         kind: String,
         key: String,
         record_text: String,
+        thread_id: Option<String>,
+        place: Option<u64>,
     },
     Delete {
         kind: String,
@@ -134,11 +136,17 @@ impl ToValue for ReadModelChange {
                 kind,
                 key,
                 record_text,
+                thread_id,
+                place,
             } => {
                 let mut fields = Vec::new();
                 push_text(&mut fields, "kind", kind);
                 push_text(&mut fields, "key", key);
                 push_text(&mut fields, "record_text", record_text);
+                push_optional_text(&mut fields, "thread_id", thread_id);
+                if let Some(value) = place {
+                    fields.push(("place".to_string(), Value::U64(*value)));
+                }
                 Value::Variant {
                     tag: "put".to_string(),
                     value: Box::new(Value::Record(fields)),
@@ -170,6 +178,8 @@ impl FromValue for ReadModelChange {
                     kind: required(payload, "kind")?,
                     key: required(payload, "key")?,
                     record_text: required(payload, "record_text")?,
+                    thread_id: optional(payload, "thread_id")?,
+                    place: optional(payload, "place")?,
                 })
             }
             "delete" => {

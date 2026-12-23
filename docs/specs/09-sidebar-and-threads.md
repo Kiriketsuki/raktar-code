@@ -13,6 +13,8 @@ In scope for Slice 1:
 - Live row updates and row order from the catalog stream.
 - The new thread action in the sidebar header.
 - Inline rename and delete with confirmation.
+- The rows of unsent drafts, the mark of a thread with unsent text, and the control that discards both.
+- The settings control in the sidebar footer.
 
 In scope for Slice 2:
 
@@ -35,11 +37,11 @@ Waiting after Slice 1. A later part of this area owns these sidebar parts.
 - Working section and its order by latest user-authored message or run request time: these sidebar parts.
 - Search, search history and highlights: `02-wire-protocol.md`, `03-durable-state.md` and `14-interface-state-and-sync.md`.
 - Retired thread section: `04-orchestration-core.md`. Retired threads leave the active list.
-- Sidebar draft rows: `10-thread-creation-and-composer.md`.
-- Row actions pin, snooze, archive, copy, mark unread and title refresh: `13-thread-operations-and-status.md` and `19-git-and-checkpoints.md`.
+- The menu of a draft row and the mark of the agent on a thread row: a later part of this area.
+- Row actions pin, snooze, archive, copy, mark unread, title refresh, a window of its own and a move to another project: `13-thread-operations-and-status.md` and `19-git-and-checkpoints.md`.
 - Fork, switch briefing, environment move and link entries: `18-environments-and-access.md`, `20-pull-requests-and-issues.md` and `21-conversation-context.md`.
-- Undo notices: `13-thread-operations-and-status.md`.
-- Tool buttons: `15-settings-and-preferences.md`, `20-pull-requests-and-issues.md`, `23-scheduling-and-workflows.md` and `24-usage-accounting.md`.
+- Undo of a row action other than the discard of B71: `13-thread-operations-and-status.md`.
+- Tool buttons other than the settings control: `20-pull-requests-and-issues.md`, `23-scheduling-and-workflows.md` and `24-usage-accounting.md`.
 - Notices, update pills and warning badges: `08-desktop-shell-and-frame.md`, `13-thread-operations-and-status.md` and `15-settings-and-preferences.md`.
 - Sidebar show, hide, overlay and saved visibility: `08-desktop-shell-and-frame.md` and `14-interface-state-and-sync.md`.
 - Saved sidebar state: `14-interface-state-and-sync.md`.
@@ -54,6 +56,7 @@ Outside this area:
 - Project folder and workspace root: `07-projects-workspaces.md`. Drafts: `10-thread-creation-and-composer.md`.
 - Thread route, top bar and sidebar frame: `08-desktop-shell-and-frame.md`.
 - Agent Client Protocol: `05-provider-engine.md` and `06-provider-onboarding.md`. Docs: https://agentclientprotocol.com/
+- Place, time and close of a notice: `08-desktop-shell-and-frame.md` B49 and B50.
 
 ## Actors
 
@@ -76,7 +79,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B1. The sidebar list shows the active threads of the one project in the connected environment. In Slice 2 the list shows the active threads of every project of every switched-on environment.
 - B2. The sidebar reads rows from the catalog view of area 14. Snapshots replace rows. Updates add, change or remove rows at once, with no action of the person.
 - B3. Rows sort newest first by the later of thread creation time and revival time.
-- B4. A row shows the thread title.
+- B4. A row shows the thread title. The cut of a long title is a build choice.
 - B5. A row shows the thread status from area 13. It is the presented run status or idle. Values are idle and the area 04 run state names.
 - B6. While the thread status takes queued, preparing, starting or running, the row shows an active run label. It shows Setting up while the presented run prepares. Otherwise it shows Working.
 - B7. The active run label shows elapsed work time when a work start time exists. It shows seconds under one minute, minutes under one hour, then hours and minutes.
@@ -89,17 +92,17 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B14. A title change updates the title and thread update time. It does not change row order. The latest activity time changes only when it uses the thread update time.
 - B15. Every active thread row shows the area 14 connection state instead of work status while the connection is not ready. An idle row shows none.
 - B16. The sidebar header has a new thread action. Its label names its purpose and its tooltip gives the area 08 new thread shortcut.
-- B17. Selecting it opens the project draft through area 10. It reuses an empty project draft. Otherwise it creates one. It opens the draft route. In Slice 2 the draft gets its project from B52 to B54.
+- B17. Selecting it opens the project draft through area 10. It reuses an empty project draft. Otherwise it creates one. It opens the draft route. In Slice 2 the draft gets its project from B52 to B54. A draft with text stays, and B66 gives its row.
 - B18. The new thread action is disabled when no project exists. In Slice 2 a project of any switched-on environment counts, including a held project of an away environment.
-- B19. A row menu offers Rename. Double click and F2 on a focused row also start rename. Rename needs the `state-operate` scope. Without it the menu entry disables and other triggers do nothing.
+- B19. A row menu offers Rename. Double click and F2 on a focused row also start rename. Rename needs the `state-operate` scope. Without it the menu entry disables and other triggers do nothing. B73 says how the person opens the menu.
 - B20. Rename puts the title into a rename field with the title selected. Enter or focus loss commits. Escape cancels and keeps the old title.
 - B21. On commit, the app trims outer white space. A blank title shows a warning notice and keeps the old title. An unchanged title closes the field and sends no command. Otherwise the app sends the Rename thread command with thread id and trimmed title.
 - B22. On an accepted rename, the server sets the title and sends a catalog update. The reply carries the commit cursor. Rename works during an active run.
 - B23. On a failed rename, the app shows an error notice and keeps the old title.
 - B24. A row menu offers Delete as a destructive action. Delete needs the `state-operate` scope. Without it the menu entry disables.
-- B25. The delete confirm setting has default on. When on, Delete opens a confirm dialog. It names the thread title and warns that delete clears conversation history. Cancel closes the dialog and sends no command. When off, the app sends the command at once.
-- B26. On confirm, the app sends the Delete thread command with thread id. The server marks the thread deleted and cancels its active run, attempt, turn and pending approval requests. The thread leaves the catalog and list. The reply carries the commit cursor.
-- B27. When the deleted thread is open, the app opens the newest remaining thread of the project, or home. This route replaces history under `08-desktop-shell-and-frame.md` B37. A navigation failure shows an error notice. In Slice 2 only a remaining thread of the environment and project of the deleted thread counts.
+- B25. The delete confirm setting has default on. When on, Delete opens a confirm dialog. It names the thread title and warns that delete clears conversation history. Cancel closes the dialog and sends no command. When off, the app sends the command at once. The form of the dialog is a build choice.
+- B26. On confirm, the app sends the Delete thread command with thread id. In one commit the server marks the thread deleted and cancels each run that has not ended, also each queued one. It cancels their attempts and turns, the pending approval requests and each waiting action that would start a turn. The thread leaves the catalog and list. The reply carries the commit cursor. After the commit, the server closes the provider worker of the thread, and the agent process ends. This is baseline behaviour.
+- B27. When the deleted thread is open, the app opens another active thread of the project, or home. It takes the thread in which the person wrote last. A thread in which the person wrote nothing counts with its creation time. For equal times it takes the greater thread id as text. A retired thread does not count. This is baseline behaviour. The baseline also leaves out a snoozed thread and a thread under a parent, such as a subagent. Both wait. This route replaces history under `08-desktop-shell-and-frame.md` B37. A navigation failure shows an error notice. In Slice 2 only a remaining thread of the environment and project of the deleted thread counts.
 - B28. On a failed delete, the app shows an error notice and keeps the row.
 - B29. When another client deletes a thread, its row leaves on the catalog update. If open, area 08 returns the app home.
 - B30. Delete is permanent. The deleted thread cannot open and its history is unreadable.
@@ -155,6 +158,25 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B62. The app sends the Visit thread command of area 13 to the server of the environment of the thread.
 - B63. While the environment of the open thread is away, the app keeps the visit pending and sends it when the connection returns.
 - B64. Unread state of each row follows area 13. The saved last visit time uses keys of environment id and thread id under area 14 B123.
+
+### Slice 1 clarification: Settings control
+
+- B65. The sidebar footer has a settings control at its left end. It opens the settings screen of `15-settings-and-preferences.md`. This is baseline behaviour. The baseline has a shortcut for it too, primary modifier plus comma. This shortcut waits with the menus of `08-desktop-shell-and-frame.md`.
+
+### Slice 1 clarification: Rows of unsent drafts
+
+- B66. The list has one row for each unsent draft with nonblank text. These rows stand above the thread rows, and a line separates the two parts. The draft with the newest created time comes first. A draft in the state Promoting has no row. This is baseline behaviour.
+- B67. A draft row shows the project name and the first line of the text. The app trims the outer white space of the text first. A mark on the row says that it is a draft, and the screen reader text says so too. This is baseline behaviour. The look of the row is a build choice.
+- B68. The row of the open draft keeps the text that the draft had when the person opened it. A draft with no text at that moment has no row while it is open. This is baseline behaviour.
+- B69. Selecting a draft row opens its draft. Enter or Space on a focused row also opens it. This is baseline behaviour.
+- B70. Each draft row has a control that discards the draft. The control shows while the pointer is over the row and while it has the keyboard focus. The app removes the draft at once and asks no question. When this draft is open, the app opens the home route under `08-desktop-shell-and-frame.md` B38. This is baseline behaviour.
+- B71. After a discard, the sidebar footer shows an undo control for 5 seconds. It brings the text back, and for a draft also its choices. After this time the text is gone. Another discard starts the 5 seconds again, and the undo then brings back each discarded text of this time. A second discard in the same composer takes the place of the first one there. When a composer holds new text by then, the app keeps the new text and shows the reason in an error notice. This is baseline behaviour.
+- B72. A thread row shows a draft mark while the composer of the thread holds unsent text under `14-interface-state-and-sync.md` B166. The row of the open thread shows no such mark. The row with the mark has a control that discards this text, and B71 holds for it. This is baseline behaviour.
+
+### Slice 1 clarification: Menu of a thread row
+
+- B73. A right click on a thread row opens its row menu at the pointer. On Windows and Linux, the menu key and Shift plus F10 open it for the focused row too. The row has no button for the menu. This is baseline behaviour.
+- B74. The row menu of Slice 1 holds Rename and Delete only. Its other entries wait, as the waiting list of this spec says.
 
 ## States and transitions
 
@@ -254,7 +276,7 @@ All fields below are visible to the client.
 - E7. Delete thread command without scope. It fails with `scope-denied` and changes nothing.
 - E8. Delete failure for an unknown thread or a server error. The app shows an error notice and keeps the row.
 - E9. Catalog removal from another client. The row leaves. If open, area 08 returns home.
-- E10. Open thread deleted with another left. The app opens the newest remaining project thread.
+- E10. Open thread deleted with another left. The app opens the thread that B27 takes.
 - E11. Open thread deleted with none left. The app opens home and shows the empty note.
 - E12. Navigation fails after delete. The app shows an error notice. The thread stays deleted.
 - E13. New thread action with no project. It is disabled and changes nothing.
@@ -289,7 +311,7 @@ All fields below are visible to the client.
 - A17. (B24, E7) Delete by menu with and without scope and a direct call. Check destructive entry, disabled state and `scope-denied`.
 - A18. (B25, E6) Delete with confirm on and off and cancel. Check dialog fields, no command on cancel and immediate command.
 - A19. (B26, B30) Delete a running thread with a pending request. Check cursor, cancelled work, row removal and no open.
-- A20. (B27, E10, E11, E12) Delete open thread with another remaining and with none. Check fallback, home and navigation error.
+- A20. (B27, E10, E11, E12) Use three threads. Write last in the one with the oldest creation time. Open the one with the newest creation time and delete it. Check that the app opens the thread in which you wrote last. Force a navigation failure and delete this thread. Check the error notice. Open the last thread and delete it. Check that the app opens home.
 - A21. (B28, E8) Delete unknown thread and server failure. Check error notice and kept row.
 - A22. (B29, E9) Remote delete while listed and while open. Check row removal and return home.
 - A23. (B1, B31, B32, B33) Use the local environment, an away environment with rows, a switched-off environment whose thread is open and a removed environment. Add a never connected environment with held rows and one with none. Check the rows shown. Check that the open thread stays on screen.
@@ -303,6 +325,11 @@ All fields below are visible to the client.
 - A31. (B60, B61) Two environments with the same thread id, project name and repository. Check separate rows and keys.
 - A32. (B62, B63, B64, E22) Open and leave threads of another environment and of an away environment. Check visit target, pending visit, resend and unread state.
 - A33. (B47, B48, B49, E16, E17, E21) Use a session without `state-operate` for the other environment. Check the disabled menu entries. Press F2 and double click a title. Check that no field opens. Take the scope away during a rename. Check that the field closes and the old title stays. Send a delete with the scope lost. Check `scope-denied`.
+- A34. (B65) Open a thread, a draft and the empty home view, one after the other. Select the settings control at the left end of the sidebar footer in each one. Check each time that the settings screen opens.
+- A35. (B66, B67, B68, B69) Type two lines into a draft, select the new thread action and type a text into the new draft too. Open a thread. Check two draft rows above the thread rows, with the newest draft first. Check the project name and the first line of each text. Select the older row. Check that its draft opens. Change its text. Check that its row keeps the old text until the person leaves the draft. Send a first message from a draft. Check that its row goes away. Open an empty draft and type a text. Check that no row shows for it until the person leaves the draft.
+- A36. (B70, B71, B72) Discard a draft that is not open. Check that its row goes away with no question. Use the undo control within 5 seconds. Check that the row and the text are back. Discard two drafts one after the other and undo. Check that both are back. Discard a draft and wait 5 seconds. Check that the undo control is gone. Discard the open draft. Check that the home route opens. Type a text into the composer of a thread and open another thread. Check the draft mark on the first row. Discard this text from the row. Check that the mark goes away. Open the thread, type a new text and undo. Check that the new text stays and that an error notice shows.
+- A37. (B73, B74) Click with the right button on a thread row. Check that the menu opens at the pointer with Rename and Delete. Press Escape. On Windows or Linux, focus the row and press the menu key. Check that the menu opens. Check that the row shows no button for the menu.
+- A38. (B26) Let an agent work and queue a message behind the run. Delete the thread. Check that the agent process ends. Check that no agent process starts for the queued message, also after a restart of the server.
 
 ## Open questions
 

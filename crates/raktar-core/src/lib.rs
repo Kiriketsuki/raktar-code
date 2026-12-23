@@ -20,6 +20,7 @@ mod action_queue;
 pub mod binding_rules;
 mod local_agent_settings;
 mod model_list;
+mod permission;
 mod project;
 mod provider;
 mod server_settings;
@@ -50,6 +51,10 @@ pub use model_list::{
     MODEL_LIST_MAX_ENTRIES, MODEL_NAME_MAX_CHARS, build_model_list, client_model_choice,
     default_model_entry,
 };
+pub use permission::{
+    ApprovalOutcome, ChangedPaths, MAX_CHANGED_PATHS, RequestKind, ToolKind, approval_outcome,
+    request_kind, workspace_change_allowed,
+};
 pub use project::{
     CreateProject, PROJECT_CREATED_EVENT, PROJECT_RECORD_KIND, PROJECT_TITLE_MAX_CHARS,
     ProjectError, WORKSPACE_ROOT_MAX_CHARS, project_title_within_limit, read_project_record,
@@ -74,13 +79,13 @@ pub use settings_file::{
 };
 pub use text::{ID_MAX_LENGTH, cut_utf16, id_within_limit, trim_white_space, utf16_length};
 pub use thread::{
-    CreateThread, DEFAULT_THREAD_PAGE_SIZE, DeleteThread, PERMISSION_MODE_ACCEPT_EDITS,
-    PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_ROUTINE_ACTIONS, PERMISSION_MODE_UNRESTRICTED,
-    PERMISSION_MODES, RenameThread, RetireThread, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
-    THREAD_EVENT_TYPES, THREAD_ID_NAMESPACE, THREAD_MODEL_MAX_CHARS, THREAD_RECORD_KIND,
-    THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, THREAD_STATUS_IDLE, THREAD_STREAM_PREFIX,
-    THREAD_TITLE_MAX_CHARS, ThreadError, WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES,
-    read_thread_record, thread_stream,
+    ACTIVITY_ITEM_CHANGED_EVENT, CreateThread, DEFAULT_THREAD_PAGE_SIZE, DeleteThread,
+    PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_ROUTINE_ACTIONS,
+    PERMISSION_MODE_UNRESTRICTED, PERMISSION_MODES, RenameThread, RetireThread,
+    THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, THREAD_ID_NAMESPACE,
+    THREAD_MODEL_MAX_CHARS, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
+    THREAD_STATUS_IDLE, THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS, ThreadError,
+    WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES, read_thread_record, thread_stream,
 };
 
 use raktar_messages::{

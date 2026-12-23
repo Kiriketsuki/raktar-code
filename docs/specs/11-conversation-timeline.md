@@ -11,9 +11,10 @@ In scope for Slice 1:
 - Thread header with title.
 - Inline title rename.
 - Timeline rows for user messages, assistant messages and tool activity.
-- Basic Markdown in message rows.
+- Marks in the text of a message, web links, path references and copy controls.
 - Streaming assistant and reasoning text.
 - Follow of the live end and one history page load.
+- The text column, the plan row, the row of an interrupted run and the control that opens a file diff.
 - The empty timeline note.
 
 In scope for Slice 2:
@@ -23,12 +24,15 @@ In scope for Slice 2:
 Waiting after Slice 1:
 
 - Thread details: a later part of this area, `07-projects-workspaces.md`, `19-git-and-checkpoints.md`, `24-usage-accounting.md`, `25-observability-and-policy.md`.
-- Rich Markdown extras, citations, overview strip, find, command output panels and rewind: later parts of this area, `08-desktop-shell-and-frame.md`, `10-thread-creation-and-composer.md`, `19-git-and-checkpoints.md`, `21-conversation-context.md`.
-- Plan cards and context cards: `05-provider-engine.md`, `10-thread-creation-and-composer.md`, `21-conversation-context.md` and a later part of this area.
+- Rich Markdown extras wait for a later part of this area. They are pictures, formulas, diagrams, footnotes, note boxes and boxes for a marked insight. They are also raw HTML and links to a place in the same message.
+- Citations, overview strip, find, command output panels and rewind: later parts of this area, `08-desktop-shell-and-frame.md`, `10-thread-creation-and-composer.md`, `19-git-and-checkpoints.md`, `21-conversation-context.md`.
+- The card of a proposed plan and context cards: `05-provider-engine.md`, `10-thread-creation-and-composer.md`, `21-conversation-context.md` and a later part of this area.
 - Child approvals: `12-requests-and-approvals.md`, `13-thread-operations-and-status.md` and a later part of this area.
-- Other activity items: request rows `12-requests-and-approvals.md`, subagent rows `13-thread-operations-and-status.md` and `04-orchestration-core.md`, notices `13-thread-operations-and-status.md`, MCP app cards `22-tool-gateway-and-secrets.md`.
+- Other activity items: request rows `12-requests-and-approvals.md`, subagent rows `13-thread-operations-and-status.md` and `04-orchestration-core.md`, the stop notice `13-thread-operations-and-status.md`, a notice that an agent sends `05-provider-engine.md`. MCP app cards: `22-tool-gateway-and-secrets.md`.
 - File read excerpts, diff views and tool panel actions: `16-work-panel-and-files.md`.
-- History gaps, saved scroll position and new turn anchoring: a later part of this area, `02-wire-protocol.md` and `14-interface-state-and-sync.md`.
+- History gaps and new turn anchoring: a later part of this area, `02-wire-protocol.md` and `14-interface-state-and-sync.md`.
+- More controls in the timeline wait for a later part of this area. They are the mark on a message that steered a run and the retry control of an interrupted run. They are also the menu of a link or path reference, the copy forms of a table and the run control of a code block.
+- The short label of a command without the shell that wraps it: a later part of this area.
 
 Outside this area:
 
@@ -38,6 +42,7 @@ Outside this area:
 - Thread update channel, snapshots, updates, text chunks and history page: `02-wire-protocol.md`. Cursor handling, reconnect and thread view cache: `14-interface-state-and-sync.md`.
 - Top bar frame, route and window title: `08-desktop-shell-and-frame.md`. Project icon and title: `07-projects-workspaces.md`.
 - Composer and send: `10-thread-creation-and-composer.md`. Durable item records: `03-durable-state.md`. Thread list rows: `09-sidebar-and-threads.md`.
+- Place, time and close of a notice: `08-desktop-shell-and-frame.md` B49 and B50.
 - No outside protocol runs here. Areas 05 and 06 drive the Agent Client Protocol. Docs: https://agentclientprotocol.com/
 
 ## Actors
@@ -73,21 +78,21 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 
 ### Timeline rows
 
-- B7. Rows follow committed item order from the server. Each row is one message, tool row or folded row.
-- B8. Sending adds a user row at the live end. The commit replaces it in place.
-- B9. A user row shows You, its text with line breaks and its time on hover or focus. B37 replaces the name in Slice 2 for a message from an agent thread.
+- B7. Rows follow committed item order from the server. `04-orchestration-core.md` B116 to B119 give this order. Each row is one message, tool row or folded row.
+- B8. Sending adds a user row at the live end. The commit replaces it in place. When the server puts the message into the queue, the row goes away and the list of `10-thread-creation-and-composer.md` B23 shows the message.
+- B9. A user row shows its text with line breaks, and its time on hover or focus. The heading of the row is You. Only a screen reader gets this heading, and the screen shows no name. B37 replaces the name in Slice 2 for a message from an agent thread.
 - B10. A user row shows its status mark on failure, cancellation or interruption.
-- B11. An assistant row shows the assistant name and Markdown text. Basic Markdown covers paragraphs, headings, lists and code blocks.
+- B11. An assistant row shows Markdown text. The heading of the row is the name of the app. Only a screen reader gets this heading, and the screen shows no name. Basic Markdown covers paragraphs, headings, lists and code blocks. B48 and B49 give the other marks.
 - B12. A completed assistant message with no text shows an empty response note.
 - B13. The final assistant message shows its time on completion. Another end status shows its status mark.
 - B14. A reasoning item shows as a tool row with its thought text.
 
 ### Tool rows and folds
 
-- B15. A tool row shows an icon and a label naming the command, changed file, read file, search, web query or tool.
+- B15. A tool row shows an icon and a label naming the command, changed file, read file, search, web query or tool. The place of the time of a tool row is a build choice.
 - B16. A running tool row shows an active mark, a failed row a failure mark, and a stopped or declined row its end state.
 - B17. Activating a tool row toggles its detail: input, output, changed paths or command text.
-- B18. Consecutive tool rows of one run and attempt fold under one folded row. The row summarizes actions with counts. Activation toggles the rows. A lone tool row shows alone.
+- B18. Consecutive tool rows of one run and attempt fold under one folded row. The row summarizes actions with counts. Activation toggles the rows. A lone tool row shows alone. The height of an open group is a build choice.
 - B19. A run ending with a final assistant message folds its tool rows and earlier messages under one folded row. The row shows the duration, or the stop and duration. Final assistant messages and failed tool rows stay visible.
 - B20. Activating the folded row toggles hidden rows. A new run collapses the previous folded row. An interruption during a streaming turn opens the folded row.
 - B21. A run still working or streaming does not fold. While a run works, a status row shows elapsed work time. Without a tool row or streaming reply, a thinking row shows a label. The label gives the provider start or wait state. It also gives the latest reasoning or assistant text line, or a fallback note that the agent works.
@@ -100,11 +105,11 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 
 ### Follow
 
-- B25. An opened thread starts at the live end with follow on.
+- B25. An opened thread starts at the live end with follow on. When the person comes back to a thread that they left at another place, the thread shows this place again, with follow off. The folded rows and the tool rows that the person opened are open again too, also when the place was the live end. B41 stays as it is for a row from an agent thread. The app keeps this for the 100 threads that the person left last, and only until it quits. This is baseline behaviour.
 - B26. While follow is on, new rows and growing text keep the live end in view.
 - B27. A scroll up or navigation away stops follow. New content then does not move the view.
 - B28. Released keeps an at end flag. Reaching the live end from Released away moves to Following. Released at the end stays Released until the view leaves the end band and returns.
-- B29. Follow off away from the live end shows a scroll to end control. Activating it scrolls to the end and starts follow.
+- B29. Follow off away from the live end shows a scroll to end control. Activating it scrolls to the end and starts follow. The words on the control are a build choice.
 
 ### History page
 
@@ -127,6 +132,40 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 - B43. The row shows no control of B42 when the message names no sending thread. A closed row hides the control.
 - B44. The first message that a tool caller sends with Create thread shows the same row.
 - B45. The status mark of B10 stays the same on a row from an agent thread.
+
+### Slice 1 clarification: Text column and message of the person
+
+- B46. The rows of the timeline and the composer share one centred column. The column is at most 736 logical pixels wide. A margin of at least 48 logical pixels stays free at both sides. In a window less than 640 logical pixels wide, the margin is 12 logical pixels. This is baseline behaviour.
+- B47. A message of the person stands at the right side of the column in a filled box. The box is at most 80 percent of the column wide. A message of the agent has no box. The text of the person shows the marks of B11 and B48 too, and each of its line breaks stays. A text with a height of 352 logical pixels or more folds to 176 logical pixels. A control then opens the whole text and folds it again. This is baseline behaviour.
+
+### Slice 1 clarification: Marks, links and path references in a text
+
+- B48. The text of a message also shows bold, italic and struck text, inline code, quotes, tables, task lists and horizontal rules. A table that is wider than the column scrolls sideways in its own box. The thought text of B14 shows the same marks. This is baseline behaviour. The app loads no picture for a text, because pictures wait. How a mark that waits shows until then is a build choice.
+- B49. A code block shows the title that the text gives it, or else the name of its language. It colours the code when it knows the language. A long line wraps at first. A control of the block turns the wrap off and on. This is baseline behaviour.
+- B50. A web link has an address that starts with `http:` or `https:`. A bare web address in the text is a web link too. A press on a web link opens its address in the default browser of the system. This is baseline behaviour. In the baseline, a link to a pull request, an issue, a thread or a media file opens inside the app. A setting can also change the target there. Both parts wait, so each web link of this slice opens in the browser.
+- B51. A hint shows the full address of a web link before the press. It shows while the pointer is on the link and while the link has the keyboard focus. This is baseline behaviour. In the baseline, a link to a pull request or an issue shows a preview card in place of the hint. That card waits. The text of an agent is not trusted, so the hint lets the person compare the address with the words of the link.
+- B52. An address that starts with `mailto:`, `irc:`, `ircs:` or `xmpp:` shows as a link, and a press on it opens nothing. The same holds for an address with no scheme that is no path under B56. A text with an address of any other scheme is no link, and only its words show. An address that starts with `file:` is the one exception under B53. This is baseline behaviour. In the baseline, an address that starts with `#` goes to a place in the same message. An address with the scheme of a known editor opens this editor. Both parts wait.
+- B53. A path reference in a text is one of three things. It is inline code whose whole text is a path. It is a Markdown link whose address is a path or starts with `file:`. It is an absolute path in the plain text, up to the next white space. Such a path has a known top folder or a Windows drive, and a file name at its end. An absolute path that ends with a line such as `:12` counts too. A code block holds no path reference. This is baseline behaviour.
+- B54. Inline code is a path when it has one of these forms. It starts with `./`, `../`, the home marker or a Windows drive such as `C:\`. It starts with `/` and has a known top folder such as `/home`, a line number or a file name at its end. It has a separator or a line number, and its last part is a file name. A file name has an ending such as `.rs`, or it is a known name such as `Makefile`. A Windows drive counts only when the server can open such a path, as on Windows. This is baseline behaviour. The lists of known names are a build choice.
+- B55. Inline code is no path in these cases. It holds white space. It starts with a host name, an address scheme or an environment variable. Its last part is a version number. The name holds `#` or `?`. One part of it is only `...`, for folders that the text leaves out. It is only a root, such as `/`, `../` or `C:\`. Two more cases hold for a path that does not start with `./`, `../`, the home marker, a drive or `/`. It ends with a separator, or it holds one of the characters `&`, `'`, `,`, `!`, `%` and `=`. This is baseline behaviour. The baseline takes some absolute paths with white space, and this exception is a build choice.
+- B56. The address of a Markdown link is a path in the cases of B54. A file name alone and each relative path with a separator are a path too. Such an address can hold white space. This is baseline behaviour.
+- B57. A path can end with a line. The forms are `:12`, `:12:3`, `:12-20`, `#L12` and `#L12-L20`. A form with `#` can also hold columns, such as `#L12C5` or `#L12C5-L14C2`. The first line of the form is the Line target of `16-work-panel-and-files.md` B14. This is baseline behaviour.
+- B58. A path reference shows the file name and the line. When references of one message name different files with the same file name, each one also shows a part of its folder. A Markdown link whose words are no path shows its words. A hint shows the full path under the conditions of B51. This is baseline behaviour. The look of a path reference is a build choice.
+- B59. A press on a path reference opens the file preview under `16-work-panel-and-files.md` B15. A relative path starts at the folder of the thread. `16-work-panel-and-files.md` B26, B27 and B43 to B51 say which files the server reads. For a refused path, the preview shows the error view of `16-work-panel-and-files.md` B23 and no content. This is baseline behaviour. `16-work-panel-and-files.md` E2 says what a reference to a folder shows. In the baseline, the app also searches the other project folders and the folders of the agent for a file that is not there. A press with the primary modifier opens the file in an editor there. Both parts wait.
+
+### Slice 1 clarification: Copy, plan, interrupted run and file diff
+
+- B60. The last message of the agent in a run has a control that copies it. The control shows after the run ended. A message with no text has no copy control. The copy holds the Markdown as the agent wrote it, and not the text as the person sees it. Each message of the person has such a control too, and its copy holds the text as the person typed it. The control shows on hover or focus of the row. After the copy it shows for a short time that the copy worked. This is baseline behaviour.
+- B61. Each code block has a control that copies its code. The copy leaves out the fence lines and the last line end. The control then shows for a short time that the copy worked. This is baseline behaviour. When the system refuses this copy, the baseline shows no notice. A notice here is a build choice.
+- B62. The person can select text in the timeline and copy it. In the baseline, this copy holds the selected text as Markdown and as formatted text. The form of this copy is a build choice.
+- B63. A plan item of `05-provider-engine.md` B25 shows as one row, at the place of its first update. The row gives the number of done steps, the number of all steps and the text of the current step. The current step is the running step, or the first pending step when none runs. When all steps are done, the row gives the two numbers only. When the agent removes the plan, the row stays with its last steps. Activating the row shows all steps, each with its state. The row joins no folded row of B18, and B19 folds it with the ended run. This is baseline behaviour.
+- B64. When a run ends with the status interrupted, the timeline shows a row at the end of this run. The row has a stop mark and names the interruption. B19 does not fold it. This is baseline behaviour. In the baseline the row also gives the reason. The run record of `03-durable-state.md` holds no reason yet, so this part waits.
+- B65. The open row of a file change has one control for each changed file. The control opens the one-file diff tab of `16-work-panel-and-files.md` B30 for this file. Its words say that the diff shows the changes of this file since the last commit. They never say that it shows the changes of this step. This is a rule of Raktar Code, not baseline behaviour. In the baseline, one control of the row opens the change of this tool call. That view waits for `16-work-panel-and-files.md`.
+- B66. The command text of a tool row shows an ASCII control character by its control picture of Unicode, such as `U+241B` for an escape character. Tab, line feed and carriage return stay white space. Each other character stays as it is, also when a screen does not draw it. This is baseline behaviour. Only a card shows such a character by its name, under `12-requests-and-approvals.md` B31. Docs: https://www.unicode.org/charts/PDF/U2400.pdf.
+
+### Slice 1 clarification: Notice row
+
+- B67. A timeline item of the kind notice shows as a row of its own with a mark and its text. The restart notice of `04-orchestration-core.md` B120 has a warning mark. B18 and B19 do not fold the row. It has no control, and it stays in the history. This is baseline behaviour. The look of the row is a build choice. A notice that an agent sends can have another mark, and it waits.
 
 ## States and transitions
 
@@ -154,11 +193,12 @@ All fields are visible.
 
 ### Activity item
 
-Record fields belong to `03-durable-state.md`. Slice 1 kinds: messages, reasoning, file change, command, search, web search, other tool call and error.
+Record fields belong to `03-durable-state.md`. Slice 1 kinds: messages, reasoning, file change, command, search, web search, other tool call, plan, notice and error.
 
 - Status. Text, required. Pending, running, waiting, completed, failed, interrupted or cancelled.
 - Label. Text, required. From title, command, path, search or tool name. Shown on the tool row.
 - Detail. Text or object, optional. Shown when expanded.
+- Steps. List, required for a plan item. Each step has a text and a state, which is pending, running or completed. Shown in the open plan row.
 
 ### Follow state
 
@@ -198,21 +238,29 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 - E16. Connection not ready. Rows stay and area 14 shows its connection state and syncing note.
 - E17. Follow off with new content. View stays and the scroll to end control stays.
 - E18. A person deleted the sending thread. The row shows the generic name of B38, its text and the control of B42. Activating the control follows `08-desktop-shell-and-frame.md` B17 for a deleted thread.
+- E19. The system refuses the copy of a message. The app shows an error notice with the reason. This is baseline behaviour. The place of this notice is a build choice.
 
 ## Acceptance criteria
 
 - A1. (B1, E5) Header title and live title update.
 - A2. (B2, B3, B4, E2) Rename Enter, Escape, focus loss, focus to a button, blank and unchanged title.
 - A3. (B5, B6, E3, E4) Rename scope and failure. Check command, notice, old title and `scope-denied`.
-- A4. (B7, B8, B9, B10, E7, E8, E9) Messages while idle, failed and queued. Check order, optimistic row, author, breaks, time, status mark and queue row.
+- A4. (B7, B8, B9, B10, E7, E8, E9) Messages while idle, failed and queued. Check order, optimistic row, heading, breaks, time, status mark and queue row.
 - A5. (B11, B12, B13, B14, E6) Assistant text, Markdown, empty text, reasoning and status mark. Check rows, time and note.
 - A6. (B15, B16, B17, B18, B19, B20, B21, B22) Tool rows and folds. Check labels, marks, expansion, folds, thinking row and error row.
 - A7. (B23, B24, E11) Streaming text. Check growth, streaming clear, time and resync.
-- A8. (B25, B26, B27, B28, B29, E17) Follow, scroll up, return and scroll to end control.
+- A8. (B25, B26, B27, B28, B29, E17) Follow, scroll up, return and scroll to end control. Scroll up in a long thread, open a tool row and open another thread. Come back. Check the same place, the open row and follow off.
 - A9. (B30, B31, B32, B33, B34, B35, E12, E13, E14) Older history. Check control, scroll trigger, loading, merge, position, token, end, failure, stale and empty page.
 - A10. (B36, E1) Empty thread shows the note.
 - A11. (E10, E15, E16) Unknown update, delete while open and dropped connection. Check skip, close and kept rows.
 - A12. (B37, B38, B39, B40, B41, B42, B43, B44, B45, E18) Check the row from an agent thread. Check sender names and generic names, folded line, toggle, state reset and status mark. Check a thread that an agent made with no first message, then a person sends its first message and that row shows no agent. Check the sending thread control and the deleted thread case.
+- A13. (B9, B11, B46, B47) Send a short message and wait for an answer. Check that the screen shows no name at the two rows and that a screen reader gets both headings. Check that the message stands at the right in a box and that the answer has no box. Make the window 1,600 logical pixels wide. Check that the column and the composer are 736 logical pixels wide. Make the window 639 logical pixels wide. Check a margin of 12 logical pixels at both sides. Send a message of 60 lines. Check that it shows 176 logical pixels of its text. Open it and check the whole text.
+- A14. (B48, B49, B61, B62) Let the agent send a text with each mark of B48 and a code block with a language. Check each mark. Check that a wide table scrolls in its own box. Check that the code has colours and that a long line wraps. Turn the wrap off. Check that the long line stays one line. Copy the code. Check that the clipboard holds no fence line and no last line end. Select a part of the text and copy it. Check that the clipboard holds this part. Let the agent send a picture with a web address. Check that the app sends no request to this address.
+- A15. (B50, B51, B52) Let the agent send a link whose words name another address than its real one. Move the pointer to the link. Check that the hint shows the real address. Move the keyboard focus to the link and check the same hint. Press the link. Check that the browser of the system opens the real address. Let the agent send a link with `mailto:` and one with `javascript:`. Press the first one. Check that nothing opens. Check that the second one is no link.
+- A16. (B53, B54, B55, B56, B57, B58, B59) Use a project with a file `src/main.rs` of 20 lines. Let the agent send inline code with `src/main.rs:12`, `./notes`, `Makefile:3`, `example.com:8080`, `1.2.3` and `$HOME/a.txt`. Check that the first three are path references and that the others are not. Press the first one. Check that the preview opens at line 12. Let the agent send a Markdown link to `docs/guide.md` with other words. Check that the reference shows these words and that its hint shows the full path. Let the agent send two references with the same file name in two folders. Check that each one shows a part of its folder. Press a reference to a missing file. Check that the preview shows the error view. Let the agent write `/tmp/report.md` in a plain sentence. Check that it is a path reference. Let the agent send a path in a code block. Check that it is no reference.
+- A17. (B60, E19) Start a run with two messages of the agent. Check that no message of the agent has a copy control while the run works. Let the run end. Check that only the last message has the control. Copy it. Check that the clipboard holds the Markdown source. Copy a message of the person. Check that the clipboard holds the typed text. Let the system refuse a copy. Check the error notice.
+- A18. (B63, B64, B65, B66) Let the agent send a plan with four steps and then an update with one done and one running step. Check one row with the numbers 1 and 4 and the text of the running step. Open it and check the state of each step. Let all steps be done. Check that the row shows the two numbers only. Stop a run. Check the row with the stop mark at the end of this run. Start another run. Check that this row stays. Let the agent change two files in one tool call. Open its row. Check two controls. Check that their words name the last commit. Press the second one. Check that the diff tab shows the second file. Let the agent run a command whose text holds an escape character. Check that the row shows the control picture of this character.
+- A19. (B18, B19, B67) End the server by force while an agent works with tools, and start it again. Check that the notice row stands alone at the end of the run. Send a new message. Check that the notice row still shows.
 
 ## Open questions
 

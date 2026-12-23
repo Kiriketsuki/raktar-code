@@ -169,7 +169,9 @@ impl ChildTree {
             match self.child.signal(SIGNAL_CONTINUE) {
                 Ok(()) => Ok(false),
                 Err(error) if is_group_gone(&error) => Ok(true),
-                Err(error) => Err(error),
+                // Spec 05 B144: the probe runs only after the agent exit.
+                // Spec 05 B151: a failed probe does not fail the wait, and the exit bound ends it.
+                Err(_) => Ok(false),
             }
         }
         #[cfg(windows)]
@@ -188,6 +190,25 @@ fn is_group_gone(error: &IoError) -> bool {
     {
         let _ = error;
         false
+    }
+}
+
+#[cfg(unix)]
+fn read_exit_after_group_signal_error(
+    tree: &mut ChildTree,
+    error: IoError,
+) -> Result<ExitStatus, IoError> {
+    // Spec 05 B143, B144 and B151: after the exit, a failed group signal keeps the exit code.
+    match tree.leader_exited() {
+        Ok(Some(status)) => Ok(status),
+        Ok(None) => Err(error),
+        Err(_read_error) => {
+            // Spec 05 B143, B144 and B151: a failed exit read does not replace the
+            // group-signal error. raktar-host has no logger, so the read error is
+            // dropped on purpose here. The caller keeps the group-signal error and
+            // its EPERM code.
+            Err(error)
+        }
     }
 }
 
@@ -417,7 +438,7 @@ async fn run_step(
     if state.leader_exited.is_some() && !state.end_requested {
         begin_natural_end(tree, state).await?;
     }
-    check_force_deadline(tree, state, now).await?;
+    check_force_deadline(tree, state, now, exit_read_timeout_ms).await?;
     if let Some(status) = state.leader_exited {
         if state.group_ended || tree.tree_exited()? {
             state.group_ended = true;
@@ -431,7 +452,7 @@ async fn run_step(
     tokio::select! {
         _ = tokio::time::sleep(Duration::from_millis(CHILD_POLL_INTERVAL_MS)) => {}
         message = control.recv(), if !state.control_closed => {
-            handle_control(tree, input_close, state, message).await?;
+            handle_control(tree, input_close, state, message, exit_read_timeout_ms).await?;
         }
     }
     Ok(None)
@@ -449,7 +470,7 @@ fn record_exit_deadline(state: &mut WaitState, exit_read_timeout_ms: u64, now: I
 
 async fn begin_natural_end(tree: &mut ChildTree, state: &mut WaitState) -> Result<(), IoError> {
     state.end_requested = true;
-    if !tree.request_normal_end().await? {
+    if !request_normal_end_after_exit(tree).await? {
         state.group_ended = true;
     }
     #[cfg(windows)]
@@ -459,10 +480,74 @@ async fn begin_natural_end(tree: &mut ChildTree, state: &mut WaitState) -> Resul
     Ok(())
 }
 
+async fn request_normal_end_before_exit(
+    tree: &mut ChildTree,
+    state: &mut WaitState,
+    exit_read_timeout_ms: u64,
+) -> Result<bool, IoError> {
+    let result = tree.request_normal_end().await;
+    #[cfg(unix)]
+    let result = match result {
+        Ok(group_present) => Ok(group_present),
+        Err(error) => read_exit_after_group_signal_error(tree, error).map(|status| {
+            state.leader_exited = Some(status);
+            record_exit_deadline(state, exit_read_timeout_ms, Instant::now());
+            true
+        }),
+    };
+    #[cfg(not(unix))]
+    let _ = (state, exit_read_timeout_ms);
+    result
+}
+
+async fn force_end_before_exit(
+    tree: &mut ChildTree,
+    state: &mut WaitState,
+    exit_read_timeout_ms: u64,
+) -> Result<(), IoError> {
+    let result = tree.force_end().await;
+    #[cfg(unix)]
+    let result = match result {
+        Ok(()) => Ok(()),
+        Err(error) => read_exit_after_group_signal_error(tree, error).map(|status| {
+            state.leader_exited = Some(status);
+            record_exit_deadline(state, exit_read_timeout_ms, Instant::now());
+        }),
+    };
+    #[cfg(not(unix))]
+    let _ = (state, exit_read_timeout_ms);
+    result
+}
+
+#[cfg(unix)]
+async fn request_normal_end_after_exit(tree: &mut ChildTree) -> Result<bool, IoError> {
+    // Spec 05 B143 and B144: after the agent exit, a failed group signal does not fail the wait.
+    // Spec 05 B151: the exit bound ends the wait in that case.
+    Ok(tree.request_normal_end().await.unwrap_or(true))
+}
+
+#[cfg(not(unix))]
+async fn request_normal_end_after_exit(tree: &mut ChildTree) -> Result<bool, IoError> {
+    tree.request_normal_end().await
+}
+
+#[cfg(unix)]
+async fn force_end_after_exit(tree: &mut ChildTree) -> Result<(), IoError> {
+    // Spec 05 B144 and B151: the error is dropped on purpose after the agent exit.
+    tree.force_end().await.ok();
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn force_end_after_exit(tree: &mut ChildTree) -> Result<(), IoError> {
+    tree.force_end().await
+}
+
 async fn check_force_deadline(
     tree: &mut ChildTree,
     state: &mut WaitState,
     now: Instant,
+    exit_read_timeout_ms: u64,
 ) -> Result<(), IoError> {
     let Some(deadline) = state.deadline else {
         return Ok(());
@@ -478,7 +563,11 @@ async fn check_force_deadline(
         true
     };
     if still_present {
-        tree.force_end().await?;
+        if state.leader_exited.is_some() {
+            force_end_after_exit(tree).await?;
+        } else {
+            force_end_before_exit(tree, state, exit_read_timeout_ms).await?;
+        }
     }
     state.force_sent = true;
     Ok(())
@@ -489,16 +578,21 @@ async fn handle_control(
     input_close: &watch::Sender<bool>,
     state: &mut WaitState,
     message: Option<ControlMessage>,
+    exit_read_timeout_ms: u64,
 ) -> Result<(), IoError> {
     match message {
         Some(ControlMessage::Stop { grace_ms, reply }) => {
             close_agent_input(input_close);
-            request_stop(tree, state, grace_ms, reply).await
+            request_stop(tree, state, grace_ms, reply, exit_read_timeout_ms).await
         }
         None => {
             state.control_closed = true;
             close_agent_input(input_close);
-            tree.force_end().await?;
+            if state.leader_exited.is_some() {
+                force_end_after_exit(tree).await?;
+            } else {
+                force_end_before_exit(tree, state, exit_read_timeout_ms).await?;
+            }
             state.force_sent = true;
             Ok(())
         }
@@ -510,6 +604,7 @@ async fn request_stop(
     state: &mut WaitState,
     grace_ms: u64,
     reply: oneshot::Sender<HostReply>,
+    exit_read_timeout_ms: u64,
 ) -> Result<(), IoError> {
     let first_stop = state.replies.is_empty();
     state.replies.push(reply);
@@ -523,7 +618,7 @@ async fn request_stop(
     }
     if state.leader_exited.is_none() && !state.end_requested {
         state.end_requested = true;
-        if !tree.request_normal_end().await? {
+        if !request_normal_end_before_exit(tree, state, exit_read_timeout_ms).await? {
             state.group_ended = true;
         }
         #[cfg(windows)]
@@ -547,34 +642,7 @@ fn answer_stops(replies: &mut Vec<oneshot::Sender<HostReply>>, response: HostRep
 }
 
 #[cfg(all(test, windows))]
-mod tests {
-    use super::*;
+mod tests;
 
-    #[test]
-    fn windows_job_fallback_retries_without_job() {
-        let result = spawn_with_job_fallback(
-            || -> Result<&'static str, IoError> { Err(IoError::other("job refused")) },
-            || Ok("child"),
-        );
-        assert_eq!(result.expect("fallback child"), ("child", true));
-    }
-
-    #[test]
-    fn windows_job_success_skips_fallback() {
-        let result = spawn_with_job_fallback(
-            || Ok("child"),
-            || -> Result<&'static str, IoError> { panic!("fallback must not run") },
-        );
-        assert_eq!(result.expect("job child"), ("child", false));
-    }
-
-    #[test]
-    fn windows_fallback_keeps_job_error_when_plain_spawn_fails() {
-        let result = spawn_with_job_fallback::<&'static str>(
-            || Err(IoError::other("job refused")),
-            || Err(IoError::other("plain failed")),
-        );
-        let error = result.expect_err("spawn error");
-        assert!(error.to_string().contains("job refused"));
-    }
-}
+#[cfg(all(test, unix))]
+mod unix_tests;

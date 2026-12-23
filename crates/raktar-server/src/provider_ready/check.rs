@@ -4,15 +4,17 @@ use raktar_core::{
     AgentModel, AgentModelOptions, AgentModels, ProviderCheckResult, cut_utf16, trim_white_space,
 };
 use raktar_host::{EnvironmentVariable, HostError, HostErrorTag, resolve_executable};
+use raktar_launch::home_folder_from_env;
 use raktar_messages::LocalAgentSettings;
 use raktar_provider_acp::{AcpConnection, AcpError, AcpOptions, ModelList};
 
-use super::config::{AGENT_VERSION_MAX_CHARS, ReadyCheckConfig};
-use super::host_link::{HostLink, HostProcess, environment_variables};
+use super::config::{AGENT_VERSION_MAX_CHARS, CONNECTION_CLOSE_TIMEOUT, ReadyCheckConfig};
+use crate::host_link::{HostLink, HostProcess, environment_variables};
 
 const RESOLVE_TASK_FAILED_MESSAGE: &str = "the executable check did not finish";
 const CURRENT_FOLDER_FAILED_MESSAGE: &str = "the server working folder is not available";
 const PROCESS_START_FAILED_MESSAGE: &str = "the agent process could not start";
+const READY_CHECK_STOP_GRACE_MS: u64 = 0;
 
 struct ResolvedExecutable {
     program: String,
@@ -39,10 +41,11 @@ pub(crate) async fn run_provider_check(
         return ProviderCheckResult::NotConfigured;
     }
     let environment = environment_variables(&settings.environment);
-    let resolved = match resolve_executable_async(&executable, &environment).await {
-        Ok(resolved) => resolved,
-        Err(result) => return result,
-    };
+    let resolved =
+        match resolve_executable_async(&executable, &environment, config.check_timeout).await {
+            Ok(resolved) => resolved,
+            Err(result) => return result,
+        };
     let request = raktar_host::StartProcess {
         program: resolved.program,
         arguments: settings.arguments.clone(),
@@ -50,7 +53,7 @@ pub(crate) async fn run_provider_check(
         remove_environment: Vec::new(),
         working_folder: resolved.working_folder.clone(),
     };
-    let mut process = match HostProcess::start(&links, request).await {
+    let mut process = match HostProcess::start(&links, request, READY_CHECK_STOP_GRACE_MS).await {
         Ok(process) => process,
         Err(message) => {
             return ProviderCheckResult::DetectionError {
@@ -70,6 +73,7 @@ pub(crate) async fn run_provider_check(
 async fn resolve_executable_async(
     executable: &str,
     environment: &[EnvironmentVariable],
+    limit: std::time::Duration,
 ) -> Result<ResolvedExecutable, ProviderCheckResult> {
     let current_folder = match std::env::current_dir() {
         Ok(folder) => folder,
@@ -79,7 +83,8 @@ async fn resolve_executable_async(
             });
         }
     };
-    let home = home_folder().unwrap_or_else(|| current_folder.clone());
+    let home = home_folder_from_env(|name| std::env::var_os(name))
+        .unwrap_or_else(|_| current_folder.clone());
     let path_value = host_path_value();
     let executable = executable.to_string();
     let resolved_environment = environment.to_vec();
@@ -94,13 +99,14 @@ async fn resolve_executable_async(
             &current_for_task,
         )
     });
-    let resolved = match task.await {
-        Ok(result) => result,
-        Err(_) => {
+    let resolved = match tokio::time::timeout(limit, task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => {
             return Err(ProviderCheckResult::DetectionError {
                 message: RESOLVE_TASK_FAILED_MESSAGE.to_string(),
             });
         }
+        Err(_) => return Err(ProviderCheckResult::Timeout),
     };
     match resolved {
         Ok(path) => Ok(ResolvedExecutable {
@@ -120,14 +126,6 @@ fn detection_result_from_host(error: &HostError) -> ProviderCheckResult {
             message: error.message().to_string(),
         },
     }
-}
-
-fn home_folder() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let variable = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-    #[cfg(not(windows))]
-    let variable = std::env::var_os("HOME");
-    variable.map(PathBuf::from)
 }
 
 fn host_path_value() -> String {
@@ -229,10 +227,13 @@ async fn delete_test_session(connection: &AcpConnection, session_id: &str) {
 }
 
 async fn close_connection(connection: AcpConnection) {
-    let joined = tokio::task::spawn_blocking(move || connection.close()).await;
-    match joined {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
+    // The blocking task owns the connection and its driver thread until the thread ends.
+    // When the limit passes, this call returns and the caller still stops the agent process.
+    // Stopping the process closes its pipes, so the driver thread ends under that task.
+    let joined = tokio::task::spawn_blocking(move || connection.close());
+    match tokio::time::timeout(CONNECTION_CLOSE_TIMEOUT, joined).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(error))) => {
             tracing::debug!(
                 component = crate::logging::COMPONENT,
                 event = "provider_check_close_failed",
@@ -240,11 +241,18 @@ async fn close_connection(connection: AcpConnection) {
                 message = "ready check connection close failed"
             );
         }
-        Err(_) => {
+        Ok(Err(_)) => {
             tracing::debug!(
                 component = crate::logging::COMPONENT,
                 event = "provider_check_close_task_failed",
                 message = "ready check close task did not finish"
+            );
+        }
+        Err(_) => {
+            tracing::debug!(
+                component = crate::logging::COMPONENT,
+                event = "provider_check_close_timeout",
+                message = "ready check connection close timed out"
             );
         }
     }

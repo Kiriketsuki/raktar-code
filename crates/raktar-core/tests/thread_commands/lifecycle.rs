@@ -23,11 +23,11 @@ fn a8_e14_retire_sets_fields_and_repeat_retire_keeps_time() {
     );
     assert_eq!(
         decision.read_model_changes,
-        vec![raktar_messages::ReadModelChange::Put {
-            kind: THREAD_RECORD_KIND.to_string(),
-            key: THREAD_ID.to_string(),
-            record_text: to_text(&retired).expect("encode record"),
-        }]
+        vec![put_change(
+            THREAD_RECORD_KIND,
+            THREAD_ID,
+            to_text(&retired).expect("encode record")
+        )]
     );
     let state = apply(state, event).expect("apply retired");
     assert_eq!(state.thread(THREAD_ID), Some(&retired));

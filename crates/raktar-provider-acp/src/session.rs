@@ -1,8 +1,8 @@
 //! Plain session setup data read from ACP session start calls and updates.
 
 use agent_client_protocol::v1::schema::{
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOptions, SessionModeState,
+    LoadSessionResponse, ResumeSessionResponse, SessionConfigKind, SessionConfigOption,
+    SessionConfigOptionCategory, SessionConfigSelectOptions, SessionModeState,
 };
 
 use crate::limits::trim_white_space;
@@ -10,6 +10,31 @@ use crate::models::{ModelList, read_models};
 
 pub(crate) const MODE_CATEGORY: &str = "mode";
 const COLLABORATION_MODE_CATEGORY: &str = "collaboration_mode";
+
+pub(crate) trait ReactivateResponse {
+    fn modes(&self) -> Option<&SessionModeState>;
+    fn config_options(&self) -> Option<&[SessionConfigOption]>;
+}
+
+impl ReactivateResponse for LoadSessionResponse {
+    fn modes(&self) -> Option<&SessionModeState> {
+        self.modes.as_ref()
+    }
+
+    fn config_options(&self) -> Option<&[SessionConfigOption]> {
+        self.config_options.as_deref()
+    }
+}
+
+impl ReactivateResponse for ResumeSessionResponse {
+    fn modes(&self) -> Option<&SessionModeState> {
+        self.modes.as_ref()
+    }
+
+    fn config_options(&self) -> Option<&[SessionConfigOption]> {
+        self.config_options.as_deref()
+    }
+}
 
 /// Mode state advertised by the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

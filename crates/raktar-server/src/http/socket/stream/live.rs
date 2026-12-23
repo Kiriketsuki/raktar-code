@@ -1,17 +1,16 @@
 //! Live event fan out, lag fill and subscription error frames.
 
 use raktar_store::{EventFilter, StoredEvent};
-use raktar_wire::{ErrorPayload, ErrorTag};
+use raktar_wire::{Envelope, ErrorPayload, ErrorTag};
 
 use super::super::super::respond::{REASON_WINDOW_FULL, reason_payload};
 use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
-use super::catalog::{
-    catalog_change_envelope, cursor_only_update_envelope, is_catalog_event, latest_sequence,
-};
+use super::catalog::latest_sequence;
 use super::environment::{self, parts_for_event, read_part_value, update_envelope};
+use super::replay::{ReplayError, live_envelope, stored_envelope};
 use super::{
-    CatalogSubscription, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ, ERROR_UPDATE_ENCODE,
-    StreamState, SubscriptionKind, queue_error,
+    CatalogSubscription, ERROR_EVENT_DECODE, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ,
+    ERROR_UPDATE_ENCODE, StreamState, SubscriptionKind, queue_error,
 };
 use crate::command_task::{CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
@@ -38,7 +37,6 @@ enum FillOutcome {
         name: &'static str,
         payload: ErrorPayload,
     },
-    Closed,
 }
 
 pub(super) fn dispatch_live_event(mut state: StreamState, live: LiveEvent) -> (StreamState, bool) {
@@ -49,15 +47,7 @@ pub(super) fn dispatch_live_event(mut state: StreamState, live: LiveEvent) -> (S
     let subscriptions = std::mem::take(&mut state.subscriptions);
     let mut kept = Vec::with_capacity(subscriptions.len());
     for subscription in subscriptions {
-        if subscription.kind != SubscriptionKind::Catalog {
-            kept.push(subscription);
-            continue;
-        }
-        if sequence <= subscription.cursor {
-            kept.push(subscription);
-            continue;
-        }
-        match forward_live_update(subscription, sequence, &live) {
+        match forward_subscription_live(subscription, sequence, &live) {
             LiveStep::Sent(next) => kept.push(next),
             LiveStep::Failed { id, name, payload } => {
                 if !queue_error(&mut state, Some(id), name, payload) {
@@ -69,6 +59,30 @@ pub(super) fn dispatch_live_event(mut state: StreamState, live: LiveEvent) -> (S
     }
     state.subscriptions = kept;
     (state, true)
+}
+
+fn forward_subscription_live(
+    subscription: CatalogSubscription,
+    sequence: u64,
+    live: &LiveEvent,
+) -> LiveStep {
+    match subscription.kind {
+        SubscriptionKind::Catalog => {
+            if sequence <= subscription.cursor {
+                return LiveStep::Sent(subscription);
+            }
+            forward_live_update(subscription, sequence, live)
+        }
+        SubscriptionKind::Thread => {
+            if subscription.event_stream.as_deref() != Some(live.event.stream.as_str())
+                || sequence <= subscription.cursor
+            {
+                return LiveStep::Sent(subscription);
+            }
+            forward_live_update(subscription, sequence, live)
+        }
+        SubscriptionKind::Environment => LiveStep::Sent(subscription),
+    }
 }
 
 pub(super) async fn dispatch_environment_event(
@@ -131,27 +145,44 @@ fn forward_live_update(
     sequence: u64,
     live: &LiveEvent,
 ) -> LiveStep {
-    forward_live_parts(
-        subscription,
+    let frame = live_envelope(
+        subscription.kind,
+        &subscription.id,
         sequence,
-        &live.event.stream,
-        &live.event.event_type,
-    )
+        &live.event,
+        subscription.stream_text,
+    );
+    push_frame(subscription, sequence, frame)
 }
 
-fn forward_live_parts(
+fn forward_stored_event(
+    subscription: CatalogSubscription,
+    sequence: u64,
+    stored: &StoredEvent,
+) -> LiveStep {
+    let frame = stored_envelope(
+        subscription.kind,
+        &subscription.id,
+        stored,
+        sequence,
+        subscription.stream_text,
+    );
+    push_frame(subscription, sequence, frame)
+}
+
+fn push_frame(
     mut subscription: CatalogSubscription,
     sequence: u64,
-    stream: &str,
-    event_type: &str,
+    frame: Result<Envelope, ReplayError>,
 ) -> LiveStep {
-    let frame_result = if is_catalog_event(stream) {
-        catalog_change_envelope(&subscription.id, sequence, event_type.to_string())
-    } else {
-        cursor_only_update_envelope(&subscription.id, sequence)
-    };
-    let Ok(frame) = frame_result else {
-        return fail_subscription(subscription, internal_error(ERROR_UPDATE_ENCODE));
+    let frame = match frame {
+        Ok(frame) => frame,
+        Err(ReplayError::Parse) => {
+            return fail_subscription(subscription, internal_error(ERROR_EVENT_DECODE));
+        }
+        Err(ReplayError::SnapshotFallback | ReplayError::Internal) => {
+            return fail_subscription(subscription, internal_error(ERROR_UPDATE_ENCODE));
+        }
     };
     match subscription.window.push(frame) {
         WindowPush::Queued | WindowPush::StaleRow => {
@@ -202,7 +233,7 @@ pub(super) async fn fill_lag(
         Ok(latest) => latest,
         Err(()) => {
             log_lag_read_failed();
-            return (state, false);
+            return fail_all_subscriptions(state);
         }
     };
     let subscriptions = std::mem::take(&mut state.subscriptions);
@@ -212,7 +243,9 @@ pub(super) async fn fill_lag(
             SubscriptionKind::Environment => {
                 refresh_environment(commands, subscription, identity).await
             }
-            SubscriptionKind::Catalog => fill_subscription(commands, subscription, latest).await,
+            SubscriptionKind::Catalog | SubscriptionKind::Thread => {
+                fill_subscription(commands, subscription, latest).await
+            }
         };
         match outcome {
             FillOutcome::Kept(next) => kept.push(next),
@@ -222,13 +255,21 @@ pub(super) async fn fill_lag(
                     return (state, false);
                 }
             }
-            FillOutcome::Closed => {
-                state.subscriptions = kept;
-                return (state, false);
-            }
         }
     }
     state.subscriptions = kept;
+    (state, true)
+}
+
+fn fail_all_subscriptions(mut state: StreamState) -> (StreamState, bool) {
+    let subscriptions = std::mem::take(&mut state.subscriptions);
+    for subscription in subscriptions {
+        let name = subscription.stream_name();
+        let payload = window_full_error();
+        if !queue_error(&mut state, Some(subscription.id), name, payload) {
+            return (state, false);
+        }
+    }
     (state, true)
 }
 
@@ -272,39 +313,55 @@ async fn fill_subscription(
     if subscription.cursor >= latest {
         return FillOutcome::Kept(subscription);
     }
-    let filter = match lag_read_filter(subscription.cursor, latest) {
+    let stream = match subscription.kind {
+        SubscriptionKind::Thread => match subscription.event_stream.clone() {
+            Some(stream) => Some(stream),
+            None => return failed_subscription(subscription, internal_error(ERROR_STORE_READ)),
+        },
+        SubscriptionKind::Catalog | SubscriptionKind::Environment => None,
+    };
+    let filter = match lag_read_filter(subscription.cursor, latest, stream.as_deref()) {
         Ok(filter) => filter,
         Err(()) => {
             log_lag_read_failed();
-            return FillOutcome::Closed;
+            return failed_subscription(subscription, window_full_error());
         }
     };
     let events = match commands.read_events(filter).await {
         Ok(events) => events,
         Err(_) => {
             log_lag_read_failed();
-            return FillOutcome::Closed;
+            return failed_subscription(subscription, window_full_error());
         }
     };
     if events.len() > SUBSCRIPTION_WINDOW_MAX_ITEMS {
-        let name = subscription.stream_name();
-        return FillOutcome::Failed {
-            id: subscription.id,
-            name,
-            payload: window_full_error(),
-        };
+        return failed_subscription(subscription, window_full_error());
     }
     fill_from_events(subscription, &events)
 }
 
-fn lag_read_filter(cursor: u64, latest: u64) -> Result<EventFilter, ()> {
+fn failed_subscription(
+    mut subscription: CatalogSubscription,
+    payload: ErrorPayload,
+) -> FillOutcome {
+    let name = subscription.stream_name();
+    subscription.first.clear();
+    subscription.window.clear();
+    FillOutcome::Failed {
+        id: subscription.id,
+        name,
+        payload,
+    }
+}
+
+fn lag_read_filter(cursor: u64, latest: u64, stream: Option<&str>) -> Result<EventFilter, ()> {
     let start = i64::try_from(cursor).map_err(|_| ())?;
     let end = i64::try_from(latest).map_err(|_| ())?;
     let limit = u32::try_from(LAG_READ_LIMIT).map_err(|_| ())?;
     Ok(EventFilter {
         start,
         end: Some(end),
-        stream: None,
+        stream: stream.map(str::to_string),
         event_type: None,
         command_id: None,
         limit: Some(limit),
@@ -315,12 +372,12 @@ fn fill_from_events(mut subscription: CatalogSubscription, events: &[StoredEvent
     for stored in events {
         let Ok(sequence) = u64::try_from(stored.seq) else {
             log_sequence_invalid();
-            return FillOutcome::Closed;
+            return failed_subscription(subscription, internal_error(ERROR_STORE_READ));
         };
         if sequence <= subscription.cursor {
             continue;
         }
-        match forward_live_parts(subscription, sequence, &stored.stream, &stored.event_type) {
+        match forward_stored_event(subscription, sequence, stored) {
             LiveStep::Sent(next) => subscription = next,
             LiveStep::Failed { id, name, payload } => {
                 return FillOutcome::Failed { id, name, payload };
@@ -367,7 +424,7 @@ mod tests {
 
     #[test]
     fn b188_lag_read_limit_is_the_window_item_limit_plus_one() {
-        let filter = lag_read_filter(3, 2_000).expect("filter");
+        let filter = lag_read_filter(3, 2_000, None).expect("filter");
         assert_eq!(filter.start, 3);
         assert_eq!(filter.end, Some(2_000));
         assert_eq!(filter.limit, Some(1_001));

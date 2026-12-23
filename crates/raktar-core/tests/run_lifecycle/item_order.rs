@@ -61,7 +61,7 @@ fn complete_run(state: DecisionState, command_id: &str, run_id: &str) -> Decisio
 }
 
 #[test]
-fn late_item_of_an_older_run_stands_above_the_message_of_the_next_run() {
+fn b116_b117_late_item_of_an_older_run_stands_above_the_message_of_the_next_run() {
     let state = idle_thread_state();
     let (state, _) = send_message_state(state, "cmd-send-1", "run-1", DeliveryChoice::Automatic);
     let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
@@ -120,7 +120,7 @@ fn late_item_of_an_older_run_stands_above_the_message_of_the_next_run() {
 }
 
 #[test]
-fn two_runs_where_the_newer_run_starts_first_order_by_start_number() {
+fn b18_b116_b117_two_runs_where_the_newer_run_starts_first_order_by_start_number() {
     let state = idle_thread_state();
     let (state, _) = send_message_state(state, "cmd-send-1", "run-1", DeliveryChoice::Automatic);
     let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
@@ -149,7 +149,7 @@ fn two_runs_where_the_newer_run_starts_first_order_by_start_number() {
 }
 
 #[test]
-fn a_queued_message_makes_no_item_until_its_run_starts() {
+fn b117_b119_a_queued_message_makes_no_item_until_its_run_starts() {
     let state = idle_thread_state();
     let (state, _) = send_message_state(state, "cmd-send-1", "run-1", DeliveryChoice::Automatic);
     let (state, queued) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
@@ -185,7 +185,7 @@ fn a_queued_message_makes_no_item_until_its_run_starts() {
 }
 
 #[test]
-fn edit_and_removal_of_a_queued_message_keep_it_out_of_items() {
+fn b117_b29_b32_edit_and_removal_of_a_queued_message_keep_it_out_of_items() {
     let state = queued_run_state();
     let edit = EditQueuedMessage {
         command_id: "cmd-edit".to_string(),
@@ -232,7 +232,7 @@ fn edit_and_removal_of_a_queued_message_keep_it_out_of_items() {
 }
 
 #[test]
-fn a_new_message_on_a_held_queue_starts_first_and_older_runs_follow_in_order() {
+fn b18_b116_b117_a_new_message_on_a_held_queue_starts_first_and_older_runs_follow_in_order() {
     let state = running_state();
     let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
     let (state, _) = send_message_state(state, "cmd-send-3", "run-3", DeliveryChoice::Queue);

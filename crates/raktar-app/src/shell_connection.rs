@@ -9,7 +9,7 @@ use raktar_client::{
 };
 use raktar_wire::StartupToken;
 
-use crate::launcher::{LauncherError, LocalServerLauncher};
+use crate::launcher::{LauncherError, LocalServerLauncher, MigrationReport};
 use crate::local_connection::LocalConnectionView;
 use crate::startup_secret::{StartupSecret, current_window_number};
 use crate::supervision::SupervisionEffect;
@@ -124,6 +124,11 @@ impl LocalConnectionShell {
         Ok(effects)
     }
 
+    /// Take the migration reports received since the previous call.
+    pub fn take_migration_reports(&mut self) -> Vec<MigrationReport> {
+        self.launcher.take_migration_reports()
+    }
+
     /// Drain the client update channel into the view.
     pub fn poll_updates(&mut self) {
         let mut pending = Vec::new();
@@ -148,6 +153,9 @@ impl LocalConnectionShell {
     }
 
     fn forward_ready(&mut self, address: &str) -> Result<(), ShellConnectionError> {
+        if self.view.startup_notice.is_some() {
+            self.view = self.view.clone().apply_readiness(true);
+        }
         if self.client.is_none() {
             self.start_client(address)?;
         }

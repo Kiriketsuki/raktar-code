@@ -12,8 +12,8 @@ pub(super) use parse::{
     CommandOperation, CreateThreadOperation, SendMessageOperation, parse_operation, required_scopes,
 };
 pub(super) use reply::{
-    check_request_records_response, outcome_response, rejected_response, run_command_response,
-    settings_save_response, thread_create_response,
+    check_request_records_response, outcome_response, run_command_response, settings_save_response,
+    thread_create_response,
 };
 
 /// Build the conflict response for a command id owned by another target.

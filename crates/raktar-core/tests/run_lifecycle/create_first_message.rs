@@ -203,7 +203,12 @@ fn a2_e2_e3_create_with_first_message_validates_thread_fields() {
 #[test]
 fn e2_create_thread_with_first_message_rejects_deleted_thread_id() {
     let state = create_first_message_state(THREAD_ID);
-    let delete = delete_thread_command("cmd-delete", "evt-delete", THREAD_ID);
+    let delete = Command::DeleteThread(raktar_core::DeleteThread {
+        command_id: "cmd-delete".to_string(),
+        event_id: "evt-delete".to_string(),
+        occurred_at: TIME.to_string(),
+        thread_id: THREAD_ID.to_string(),
+    });
     let decision = decide(&state, &delete).expect("delete thread");
     let mut deleted = state;
     for event in &decision.events {

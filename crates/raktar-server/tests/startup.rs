@@ -6,8 +6,8 @@ use std::thread;
 
 use common::{
     TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, owner_record,
-    parse_logs, read_identity, spawn_exit, spawn_ready, spawn_server, spawn_with_secret,
-    unique_secret,
+    parse_logs, read_identity, spawn_exit, spawn_exit_once, spawn_ready, spawn_ready_with_token,
+    spawn_server, spawn_with_secret, unique_secret,
 };
 use raktar_core::{
     DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE,
@@ -26,6 +26,7 @@ fn a1_second_server_refuses_owned_state_home() {
     let home = TempHome::new("a1");
     let port = free_loopback_port("127.0.0.1");
     let mut owner = spawn_ready(&home.path, "127.0.0.1", port);
+    let port = owner.port();
     let owner_id = owner.id();
     let mut second = spawn_with_secret(&home.path, "127.0.0.1", port);
     let status = second.wait_exit(WAIT_TIMEOUT).expect("second server exits");
@@ -57,6 +58,7 @@ fn a2_start_after_hard_kill_ignores_stale_owner_record() {
 
     let port2 = free_loopback_port("127.0.0.1");
     let next = spawn_ready(&home.path, "127.0.0.1", port2);
+    let port2 = next.port();
     assert_ne!(next.id(), first_pid);
     assert_eq!(read_identity(&home.path), identity);
     let record = owner_record(&home.path);
@@ -70,6 +72,7 @@ fn a3_identity_survives_port_and_host_change() {
     let home = TempHome::new("a3");
     let port1 = free_loopback_port("127.0.0.1");
     let first = spawn_ready(&home.path, "127.0.0.1", port1);
+    let port1 = first.port();
     let identity = read_identity(&home.path);
     let first_record = owner_record(&home.path);
     assert_eq!(first_record["port"], port1);
@@ -77,6 +80,7 @@ fn a3_identity_survives_port_and_host_change() {
 
     let port2 = free_loopback_port("127.0.0.1");
     let second = spawn_ready(&home.path, "localhost", port2);
+    let port2 = second.port();
     assert_eq!(read_identity(&home.path), identity);
     let second_record = owner_record(&home.path);
     assert_eq!(second_record["port"], port2);
@@ -116,6 +120,7 @@ fn a5_missing_identity_with_blocked_write_fails_with_identity_error() {
     let home = TempHome::new("a5");
     let port = free_loopback_port("127.0.0.1");
     let first = spawn_ready(&home.path, "127.0.0.1", port);
+    let port = first.port();
     let _ = first.finish();
     let identity_path = home.path.join(state_home::IDENTITY_FILE_NAME);
     fs::remove_file(&identity_path).expect("remove identity");
@@ -163,7 +168,7 @@ fn a6_listener_binds_before_migrations_run() {
     write_schema_history(&state_home::database_path(&home.path), &[1, 2, 3, 4]);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("occupy port");
     let port = listener.local_addr().expect("local addr").port();
-    let (code, output) = spawn_exit(&home.path, "127.0.0.1", port);
+    let (code, output) = spawn_exit_once(&home.path, "127.0.0.1", port);
     assert_eq!(code, Some(i32::from(EXIT_STARTUP_FAILURE)));
     let logs = parse_logs(&output.stderr);
     assert!(
@@ -296,6 +301,7 @@ fn a20_accepts_each_loopback_bind_host() {
         let endpoint = if host == "::1" { "::1" } else { host };
         let port = free_loopback_port(endpoint);
         let process = spawn_ready(&home.path, host, port);
+        let port = process.port();
         if host == "localhost" {
             let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
             let stream = std::net::TcpStream::connect_timeout(&address, WAIT_TIMEOUT)
@@ -328,10 +334,7 @@ fn hardening_refuses_short_startup_secret() {
     let home = TempHome::new("exact-secret");
     let port = free_loopback_port("127.0.0.1");
     let token = derive_token(&exact);
-    let message = launch_line(&home.path, "127.0.0.1", port, &exact, &token);
-    let process = spawn_server(Some(&message), &[]);
-    let readiness = process.wait_for_readiness_line(WAIT_TIMEOUT);
-    common::assert_ready_line(&readiness);
+    let process = spawn_ready_with_token(&home.path, "127.0.0.1", port, &exact, &token);
     let _ = process.finish();
 }
 

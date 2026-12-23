@@ -47,6 +47,7 @@
 //! The nesting limit is 64 lists, records and variants.
 
 mod activity;
+mod catalog;
 mod codec;
 mod local_agent;
 mod messages;
@@ -59,6 +60,7 @@ mod thread;
 mod value;
 
 pub use activity::{ActivityItemChanged, ActivityItemRecord};
+pub use catalog::{PresentedRunSummary, ThreadCatalogSummary};
 pub use codec::{Decoded, FORMAT_VERSION, MAX_DEPTH, read, read_bytes, write};
 pub use local_agent::{LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved};
 pub use messages::{

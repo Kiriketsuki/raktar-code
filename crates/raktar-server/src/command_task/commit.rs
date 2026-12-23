@@ -2,7 +2,7 @@ use super::super::store_task::StoreTaskError;
 use super::super::timestamp::ServerTime;
 #[cfg(feature = "test-support")]
 use super::TEST_QUEUE_ACTIONS_COMMAND_NAME;
-use super::live::live_events_for;
+use super::live::{catalog_row_refs, live_events_for, record_catalog_hints};
 use super::system::CommandContext;
 use super::task_loop::environment_stream;
 use super::types::{
@@ -130,6 +130,7 @@ fn finish_new_commit(
         result.outcome_sequence,
         &result,
         &decision.events,
+        &decision.read_model_changes,
     ) {
         return Ok((next_state, Err(error)));
     }
@@ -149,6 +150,7 @@ pub(super) fn broadcast_live_events(
     outcome_sequence: i64,
     result: &CommitResult,
     decision_events: &[Event],
+    read_model_changes: &[raktar_messages::ReadModelChange],
 ) -> Result<(), CommandError> {
     let live_events = live_events_for(
         target_kind,
@@ -156,6 +158,8 @@ pub(super) fn broadcast_live_events(
         &result.events,
         decision_events,
     )?;
+    let refs = catalog_row_refs(read_model_changes);
+    record_catalog_hints(context.catalog_hints.as_ref(), &live_events, &refs);
     for live_event in live_events {
         if context.live.send(live_event).is_err() {
             // No live subscriber is connected, so a failed send is expected.

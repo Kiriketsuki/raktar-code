@@ -4,10 +4,11 @@ use crate::thread::{
     THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT,
     THREAD_RETIRED_EVENT,
 };
+use crate::thread_catalog::{summary_change, thread_catalog_summary};
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
     ActivityItemChanged, ActivityItemRecord, AttemptRecord, MessageError, PendingRequestSummary,
-    ReadModelChange, RunRecord, ThreadRecord, ToValue, from_text, to_text,
+    ReadModelChange, RunRecord, ThreadCatalogSummary, ThreadRecord, ToValue, from_text, to_text,
 };
 use std::collections::BTreeSet;
 
@@ -30,6 +31,7 @@ pub(crate) fn read_model_changes(
     let touched = collect_touched(events)?;
     let mut changes = Vec::new();
     collect_thread_changes(before, after, &touched, &mut changes)?;
+    collect_catalog_summary_changes(before, after, &touched, &mut changes)?;
     collect_item_changes(&touched.items, &mut changes)?;
     collect_record_changes(before, after, &touched, &mut changes)?;
     collect_mark_changes(before, after, &touched, &mut changes)?;
@@ -101,6 +103,29 @@ fn collect_item_changes(
             Some(&record.thread_id),
             Some(record.ordinal),
         ));
+    }
+    Ok(())
+}
+
+fn collect_catalog_summary_changes(
+    before: &DecisionState,
+    after: &DecisionState,
+    touched: &Touched,
+    changes: &mut Vec<ReadModelChange>,
+) -> Result<(), CoreError> {
+    for thread_id in &touched.threads {
+        let old = before
+            .thread(thread_id)
+            .map(|_| thread_catalog_summary(before, thread_id));
+        let new = after
+            .thread(thread_id)
+            .map(|_| thread_catalog_summary(after, thread_id));
+        if old == new {
+            continue;
+        }
+        if let Some(summary) = new {
+            changes.push(summary_change(thread_id, &summary)?);
+        }
     }
     Ok(())
 }
@@ -229,5 +254,9 @@ pub fn read_activity_item_record(record_text: &str) -> Result<ActivityItemRecord
 }
 
 pub fn read_pending_request_mark(record_text: &str) -> Result<PendingRequestSummary, CoreError> {
+    from_text(record_text).map_err(CoreError::Message)
+}
+
+pub fn read_thread_catalog_summary(record_text: &str) -> Result<ThreadCatalogSummary, CoreError> {
     from_text(record_text).map_err(CoreError::Message)
 }

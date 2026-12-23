@@ -135,6 +135,14 @@ pub struct LiveEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogRowRef {
+    Project(String),
+    Thread(String),
+}
+
+pub(crate) type CatalogRowHintMap = std::collections::BTreeMap<i64, Vec<CatalogRowRef>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FollowUpOutcome {
     Succeeded,
     Failed(String),

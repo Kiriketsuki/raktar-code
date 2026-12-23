@@ -401,7 +401,13 @@ pub(crate) fn apply_thread_event(
     if event.stream != thread_stream(&record.thread_id) {
         return Err(CoreError::Thread(ThreadError::MalformedEventPayload));
     }
-    Ok(state.replace_thread(record, event.stream_position))
+    let thread_id = record.thread_id.clone();
+    let next = state.replace_thread(record, event.stream_position);
+    if event.event_type == THREAD_REACTIVATED_EVENT {
+        Ok(next.record_revived_at(&thread_id, &event.occurred_at))
+    } else {
+        Ok(next)
+    }
 }
 
 struct EventInput<'a> {

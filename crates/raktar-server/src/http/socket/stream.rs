@@ -16,6 +16,7 @@ use crate::command_task::{CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
 
 mod catalog;
+mod catalog_row;
 mod environment;
 pub(super) mod first;
 mod live;
@@ -25,7 +26,10 @@ mod thread;
 use catalog::subscribe_catalog;
 use environment::subscribe_environment;
 use first::FirstQueue;
-use live::{dispatch_environment_event, dispatch_live_event, fill_lag, internal_error, log_lagged};
+use live::{
+    dispatch_environment_event, dispatch_live_event_with_commands, fill_lag, internal_error,
+    log_lagged,
+};
 use thread::subscribe_thread;
 
 const ERROR_STORE_READ: &str = "the subscription could not read the event log";
@@ -287,7 +291,8 @@ async fn handle_broadcast_event(
 ) -> (StreamState, bool) {
     match event {
         Ok(live) => {
-            let (state, alive) = dispatch_live_event(state, live.clone());
+            let (state, alive) =
+                dispatch_live_event_with_commands(commands, state, live.clone()).await;
             if !alive {
                 return (state, false);
             }

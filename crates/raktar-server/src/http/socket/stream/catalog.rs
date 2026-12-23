@@ -1,19 +1,23 @@
 //! Catalog subscription replay, snapshots and update frames.
 
 use raktar_core::{
-    PROJECT_CREATED_EVENT, PROJECT_RECORD_KIND, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
-    THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
+    APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, PENDING_REQUEST_MARK_RECORD_KIND,
+    PROJECT_CREATED_EVENT, PROJECT_RECORD_KIND, RUN_CREATED_EVENT, RUN_UPDATED_EVENT,
+    THREAD_CATALOG_RECORD_KIND, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
+    THREAD_REACTIVATED_EVENT, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
 };
-use raktar_messages::{Event, FromValue, ProjectRecord, ThreadRecord, from_text};
+use raktar_messages::{Event, FromValue, ProjectRecord, ThreadRecord};
 use raktar_store::{ReadModelRow, StoredEvent};
 use raktar_wire::{
-    CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED,
-    CATALOG_ROW_ID_FIELD, CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate, Envelope,
+    CATALOG_CHANGE_THREAD_CHANGED, CatalogChange, CatalogSnapshot, CatalogUpdate, Envelope,
     EnvelopeKind,
 };
-use serde_json::{Map, Value as JsonValue};
+use serde_json::Value as JsonValue;
 
 use super::super::frames::{self, CATALOG_STREAM};
+use super::catalog_row::{
+    CatalogRowData, project_changed_change, project_row, thread_removed_change, thread_row,
+};
 use super::live::internal_error;
 use super::replay::{Replay, ReplayError, read_replay};
 use super::{
@@ -23,7 +27,12 @@ use super::{
 use crate::command_task::{CommandHandle, ENVIRONMENT_STREAM_PREFIX};
 use crate::logging::COMPONENT;
 
-const CATALOG_SNAPSHOT_KINDS: [&str; 2] = [PROJECT_RECORD_KIND, THREAD_RECORD_KIND];
+const CATALOG_SNAPSHOT_KINDS: [&str; 4] = [
+    PROJECT_RECORD_KIND,
+    THREAD_RECORD_KIND,
+    THREAD_CATALOG_RECORD_KIND,
+    PENDING_REQUEST_MARK_RECORD_KIND,
+];
 const RETIRED_THREAD_LIMIT: usize = 25;
 const RETIRED_THREAD_CUTOFF: usize = RETIRED_THREAD_LIMIT - 1;
 pub(super) async fn subscribe_catalog(
@@ -114,16 +123,29 @@ pub(super) fn build_catalog_snapshot(
     latest_sequence: i64,
 ) -> Result<CatalogSnapshot, ReplayError> {
     let cursor = u64::try_from(latest_sequence).map_err(|_| ReplayError::Internal)?;
+    let data = CatalogRowData::from_rows(rows)?;
     let mut projects = Vec::new();
     let mut threads = Vec::new();
     let mut retired = Vec::new();
-    for row in rows {
-        match row.kind.as_str() {
-            PROJECT_RECORD_KIND => push_project_row(&row.record_text, &mut projects)?,
-            THREAD_RECORD_KIND => {
-                push_thread_row(&row.record_text, &mut threads, &mut retired)?;
-            }
-            _ => return Err(ReplayError::Parse),
+    for record in data.project_records.values() {
+        if record.deleted_at.is_none() {
+            projects.push(project_row(record).record);
+        }
+    }
+    for record in data.thread_records.values() {
+        if record.deleted_at.is_some() {
+            continue;
+        }
+        let summary = data.summary_for(&record.thread_id);
+        let pending = data.pending_for(&record.thread_id);
+        let row = thread_row(record, &summary, pending);
+        if record.retired {
+            retired.push(RetiredThreadRow {
+                retired_at: record.retired_at.clone(),
+                record: row.record,
+            });
+        } else {
+            threads.push(row.record);
         }
     }
     let retired_threads = newest_retired_threads(retired);
@@ -133,34 +155,6 @@ pub(super) fn build_catalog_snapshot(
         threads,
         retired_threads,
     })
-}
-
-fn push_project_row(record_text: &str, projects: &mut Vec<JsonValue>) -> Result<(), ReplayError> {
-    let record: ProjectRecord = from_text(record_text).map_err(|_| ReplayError::Parse)?;
-    if record.deleted_at.is_none() {
-        projects.push(project_row(&record).record);
-    }
-    Ok(())
-}
-
-fn push_thread_row(
-    record_text: &str,
-    threads: &mut Vec<JsonValue>,
-    retired: &mut Vec<RetiredThreadRow>,
-) -> Result<(), ReplayError> {
-    let record: ThreadRecord = from_text(record_text).map_err(|_| ReplayError::Parse)?;
-    if record.deleted_at.is_some() {
-        return Ok(());
-    }
-    if record.retired {
-        retired.push(RetiredThreadRow {
-            retired_at: record.retired_at.clone(),
-            record: thread_row(&record).record,
-        });
-    } else {
-        threads.push(thread_row(&record).record);
-    }
-    Ok(())
 }
 
 fn newest_retired_threads(mut retired: Vec<RetiredThreadRow>) -> Vec<JsonValue> {
@@ -297,7 +291,7 @@ pub(super) fn live_update_envelope(
     catalog_change_envelope(id, cursor, event)
 }
 
-fn catalog_update_envelope(
+pub(super) fn catalog_update_envelope(
     id: &str,
     cursor: u64,
     change: Option<CatalogChange>,
@@ -312,19 +306,26 @@ fn catalog_update_envelope(
     .ok_or(ReplayError::Internal)
 }
 
-enum CatalogEventKind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CatalogEventKind {
     ProjectChanged,
     ThreadChanged,
     ThreadRemoved,
+    ThreadRowChanged,
 }
 
-fn catalog_event_kind(event_type: &str) -> Option<CatalogEventKind> {
+pub(super) fn catalog_event_kind(event_type: &str) -> Option<CatalogEventKind> {
     match event_type {
         PROJECT_CREATED_EVENT => Some(CatalogEventKind::ProjectChanged),
-        THREAD_CREATED_EVENT | THREAD_RENAMED_EVENT | THREAD_RETIRED_EVENT => {
-            Some(CatalogEventKind::ThreadChanged)
-        }
+        THREAD_CREATED_EVENT
+        | THREAD_RENAMED_EVENT
+        | THREAD_RETIRED_EVENT
+        | THREAD_REACTIVATED_EVENT => Some(CatalogEventKind::ThreadChanged),
         THREAD_DELETED_EVENT => Some(CatalogEventKind::ThreadRemoved),
+        RUN_CREATED_EVENT
+        | RUN_UPDATED_EVENT
+        | APPROVAL_REQUEST_PENDING_EVENT
+        | APPROVAL_REQUEST_ENDED_EVENT => Some(CatalogEventKind::ThreadRowChanged),
         _ => None,
     }
 }
@@ -337,29 +338,22 @@ fn catalog_change(event: &Event) -> Result<Option<CatalogChange>, ReplayError> {
         Some(CatalogEventKind::ProjectChanged) => project_change(&event.payload).map(Some),
         Some(CatalogEventKind::ThreadChanged) => thread_change(&event.payload).map(Some),
         Some(CatalogEventKind::ThreadRemoved) => thread_removed(&event.payload).map(Some),
-        None => Ok(None),
+        Some(CatalogEventKind::ThreadRowChanged) | None => Ok(None),
     }
-}
-
-struct CatalogRow {
-    record: JsonValue,
-    location: CatalogLocation,
 }
 
 fn project_change(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
     let record = ProjectRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
-    let row = project_row(&record);
-    Ok(CatalogChange {
-        change_type: CATALOG_CHANGE_PROJECT_CHANGED.to_string(),
-        location: Some(row.location),
-        record: Some(row.record),
-        id: None,
-    })
+    Ok(project_changed_change(&record))
 }
 
 fn thread_change(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
     let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
-    let row = thread_row(&record);
+    let row = thread_row(
+        &record,
+        &raktar_messages::ThreadCatalogSummary::default(),
+        None,
+    );
     Ok(CatalogChange {
         change_type: CATALOG_CHANGE_THREAD_CHANGED.to_string(),
         location: Some(row.location),
@@ -370,65 +364,7 @@ fn thread_change(payload: &raktar_messages::Value) -> Result<CatalogChange, Repl
 
 fn thread_removed(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
     let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
-    Ok(CatalogChange {
-        change_type: CATALOG_CHANGE_THREAD_REMOVED.to_string(),
-        location: Some(thread_location(&record)),
-        record: None,
-        id: Some(record.thread_id),
-    })
-}
-
-fn project_row(record: &ProjectRecord) -> CatalogRow {
-    let mut map = Map::new();
-    insert_text(&mut map, CATALOG_ROW_ID_FIELD, &record.project_id);
-    insert_text(&mut map, "title", &record.title);
-    insert_text(&mut map, "workspace_root", &record.workspace_root);
-    insert_text(&mut map, "created_at", &record.created_at);
-    insert_text(&mut map, "updated_at", &record.updated_at);
-    insert_optional_text(&mut map, "deleted_at", &record.deleted_at);
-    CatalogRow {
-        record: JsonValue::Object(map),
-        location: CatalogLocation::Active,
-    }
-}
-
-fn thread_row(record: &ThreadRecord) -> CatalogRow {
-    let mut map = Map::new();
-    insert_text(&mut map, CATALOG_ROW_ID_FIELD, &record.thread_id);
-    insert_text(&mut map, "project_id", &record.project_id);
-    insert_text(&mut map, "title", &record.title);
-    insert_text(&mut map, "status", &record.status);
-    insert_text(&mut map, "provider", &record.provider);
-    insert_text(&mut map, "model", &record.model);
-    insert_text(&mut map, "permission_mode", &record.permission_mode);
-    insert_text(&mut map, "work_style", &record.work_style);
-    map.insert("retired".to_string(), JsonValue::Bool(record.retired));
-    insert_optional_text(&mut map, "retired_at", &record.retired_at);
-    insert_text(&mut map, "created_at", &record.created_at);
-    insert_text(&mut map, "updated_at", &record.updated_at);
-    insert_optional_text(&mut map, "deleted_at", &record.deleted_at);
-    CatalogRow {
-        record: JsonValue::Object(map),
-        location: thread_location(record),
-    }
-}
-
-fn thread_location(record: &ThreadRecord) -> CatalogLocation {
-    if record.retired {
-        CatalogLocation::Retired
-    } else {
-        CatalogLocation::Active
-    }
-}
-
-fn insert_text(map: &mut Map<String, JsonValue>, key: &str, value: &str) {
-    map.insert(key.to_string(), JsonValue::String(value.to_string()));
-}
-
-fn insert_optional_text(map: &mut Map<String, JsonValue>, key: &str, value: &Option<String>) {
-    if let Some(text) = value {
-        insert_text(map, key, text);
-    }
+    Ok(thread_removed_change(&record))
 }
 
 fn fail_subscribe(mut state: StreamState, id: &str, message: &'static str) -> (StreamState, bool) {

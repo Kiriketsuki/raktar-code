@@ -22,9 +22,10 @@ use super::run_commands::{RunAction, RunCommandRequest};
 use super::startup_clear::clear_begun_starts;
 use super::task_loop::{rebuild_decision_state, run_command_task};
 use super::types::{
-    CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, CreateThreadInput, FollowUpResult, LiveEvent, ProviderInputReply,
-    RunCommandReply, SettingsSaveOutcome, ThreadCreateOutcome, ThreadCreateReply,
+    CatalogRowHintMap, CatalogRowRef, CommandError, CommandOutcome, CommandPayload, CommandReply,
+    CommandRequest, CommandSystemError, CommandTaskError, CreateThreadInput, FollowUpResult,
+    LiveEvent, ProviderInputReply, RunCommandReply, SettingsSaveOutcome, ThreadCreateOutcome,
+    ThreadCreateReply,
 };
 use super::{COMMAND_INBOX_CAPACITY, ENVIRONMENT_TARGET_KIND, LIVE_SUBSCRIBER_CAPACITY};
 use crate::follow_up_task::{
@@ -49,6 +50,7 @@ struct EnvironmentTarget {
 pub struct CommandHandle {
     inbox: mpsc::Sender<CommandMessage>,
     live: broadcast::Sender<LiveEvent>,
+    catalog_hints: Arc<std::sync::Mutex<CatalogRowHintMap>>,
     environment_target: EnvironmentTarget,
     store: StoreHandle,
 }
@@ -99,6 +101,7 @@ pub(super) enum CommandMessage {
 pub(super) struct CommandContext {
     pub(super) store: StoreHandle,
     pub(super) live: broadcast::Sender<LiveEvent>,
+    pub(super) catalog_hints: Arc<std::sync::Mutex<CatalogRowHintMap>>,
     pub(super) clock: Arc<dyn Clock>,
     pub(super) follow_up: FollowUpHandle,
     pub(super) environment_id: String,
@@ -156,6 +159,8 @@ impl CommandSystem {
         crate::sensitive_migration::migrate_sensitive_values(&mut store, &environment_identity)
             .map_err(CommandSystemError::Store)?;
         let state = rebuild_decision_state(&store)?;
+        crate::catalog_migration::migrate_thread_catalog(&mut store, &state)
+            .map_err(CommandSystemError::Store)?;
         let (state, settings_file_rejected) =
             prepare_start_state(&store, state, &environment_identity)?;
         super::value_lifecycle::start_value_records(&mut store, settings_file_rejected)?;
@@ -169,6 +174,7 @@ impl CommandSystem {
         )?;
         let (store_handle, store_join) = StoreHandle::spawn(store, settings_file_rejected);
         let (live, _) = broadcast::channel(LIVE_SUBSCRIBER_CAPACITY);
+        let catalog_hints = Arc::new(std::sync::Mutex::new(CatalogRowHintMap::new()));
         let (inbox_tx, inbox_rx) = mpsc::channel(COMMAND_INBOX_CAPACITY);
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let environment_target = EnvironmentTarget {
@@ -178,6 +184,7 @@ impl CommandSystem {
         let commands = CommandHandle {
             inbox: inbox_tx,
             live: live.clone(),
+            catalog_hints: catalog_hints.clone(),
             environment_target,
             store: store_handle.clone(),
         };
@@ -215,6 +222,7 @@ impl CommandSystem {
         let context = CommandContext {
             store: store_handle.clone(),
             live: live.clone(),
+            catalog_hints,
             clock: context_clock,
             follow_up: follow_up_handle.clone(),
             environment_id: environment_identity,
@@ -693,6 +701,14 @@ impl CommandHandle {
 
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
         self.live.subscribe()
+    }
+
+    pub(crate) fn catalog_row_hint(&self, sequence: i64) -> Option<Vec<CatalogRowRef>> {
+        let map = match self.catalog_hints.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        map.get(&sequence).cloned()
     }
 
     #[cfg(feature = "test-support")]

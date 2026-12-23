@@ -38,6 +38,7 @@ mod settings_file;
 mod startup_report;
 pub mod text;
 mod thread;
+mod thread_catalog;
 
 use binding_rules::{
     BINDING_RULE_RESET_EVENT, BINDING_RULE_SAVED_EVENT, BindingCommand, BindingProblem,
@@ -98,6 +99,7 @@ pub use run_queue::{
 };
 pub use run_read_models::{
     read_activity_item_record, read_attempt_record, read_pending_request_mark, read_run_record,
+    read_thread_catalog_summary,
 };
 pub use run_state::{presented_run, retire_blocker, thread_status_from_runs};
 pub use run_turn_start::{StartTurnIds, decode_start_turn_ids, turn_start_request};
@@ -114,10 +116,10 @@ pub use run_types::{
     MESSAGE_ROLE_ASSISTANT, MESSAGE_ROLE_USER, MESSAGE_TEXT_MAX_UTF16,
     PENDING_REQUEST_MARK_RECORD_KIND, RELEASE_WORKER_ACTION_KIND, RUN_CREATED_EVENT,
     RUN_ORDINAL_STRIDE, RUN_RECORD_KIND, RUN_UPDATED_EVENT, RetireBlocker, RunDecision, RunError,
-    RunReply, START_TURN_ACTION_KIND, THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED,
-    THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED, THREAD_STATUS_IDLE, THREAD_STATUS_INTERRUPTED,
-    THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING,
-    TurnEndState,
+    RunReply, START_TURN_ACTION_KIND, THREAD_CATALOG_RECORD_KIND, THREAD_REACTIVATED_EVENT,
+    THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED, THREAD_STATUS_IDLE,
+    THREAD_STATUS_INTERRUPTED, THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED,
+    THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING, TurnEndState,
 };
 pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
@@ -141,6 +143,7 @@ pub use thread::{
     THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS, ThreadError, WORK_STYLE_NORMAL,
     WORK_STYLE_PLAN_ONLY, WORK_STYLES, read_thread_record, thread_stream,
 };
+pub use thread_catalog::{thread_catalog_changes, thread_catalog_summary};
 
 use raktar_messages::{
     ActionRequest, AttemptRecord, Event, LocalAgentSettings, MessageError, ProviderRecord,
@@ -225,6 +228,7 @@ pub struct DecisionState {
     attempts: BTreeMap<String, AttemptRecord>,
     item_numbers: BTreeMap<String, u64>,
     pending_approval_requests: BTreeMap<String, Vec<run_state::PendingApprovalRequest>>,
+    thread_revived_at: BTreeMap<String, String>,
     settings_file_rejected: bool,
 }
 
@@ -283,6 +287,16 @@ impl DecisionState {
 
     pub fn settings_file_rejected(&self) -> bool {
         self.settings_file_rejected
+    }
+
+    pub(crate) fn revived_at(&self, thread_id: &str) -> Option<&str> {
+        self.thread_revived_at.get(thread_id).map(String::as_str)
+    }
+
+    pub(crate) fn record_revived_at(mut self, thread_id: &str, occurred_at: &str) -> Self {
+        self.thread_revived_at
+            .insert(thread_id.to_string(), occurred_at.to_string());
+        self
     }
 
     pub(crate) fn with_stream_position(mut self, stream_position: u64) -> Self {

@@ -26,6 +26,7 @@ const ATTEMPT_ID: &str = "attempt-1";
 const MESSAGE_ID: &str = "message-1";
 
 mod activity;
+mod catalog_summary;
 mod create_first_message;
 mod item_order;
 mod pending_request;

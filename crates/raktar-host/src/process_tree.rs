@@ -203,11 +203,10 @@ fn read_exit_after_group_signal_error(
         Ok(Some(status)) => Ok(status),
         Ok(None) => Err(error),
         Err(_read_error) => {
-            // The caller needs the group-signal error, because the stop failed
-            // with it and keeps its EPERM code.
-            // raktar-host has no logger and joins no errors.
-            // The read error is kept as the failed exit read, so the stop reply
-            // stays ProcessStopFailed and the EPERM code reaches the caller.
+            // Spec 05 B143, B144 and B151: a failed exit read does not replace the
+            // group-signal error. raktar-host has no logger, so the read error is
+            // dropped on purpose here. The caller keeps the group-signal error and
+            // its EPERM code.
             Err(error)
         }
     }

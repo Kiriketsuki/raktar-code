@@ -282,7 +282,7 @@ impl WorkerActor {
             status: ApprovalStatus::Pending,
         };
         self.pending.insert(
-            unique_id,
+            unique_id.clone(),
             PendingEntry {
                 driver_request_id: request.request_id,
             },

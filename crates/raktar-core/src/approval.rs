@@ -291,7 +291,7 @@ pub fn decide_approval_request_ended(
     let thread_id = trim_white_space(&input.thread_id).to_string();
     let request_id = trim_white_space(&input.request_id).to_string();
     require_thread(state, &thread_id)?;
-    let reason = input.reason.unwrap_or_else(|| match input.outcome {
+    let reason = input.reason.unwrap_or(match input.outcome {
         ApprovalRequestOutcome::Resolved => ApprovalRequestEndReason::Approved,
         ApprovalRequestOutcome::Cancelled => ApprovalRequestEndReason::AgentExit,
         ApprovalRequestOutcome::Expired => ApprovalRequestEndReason::FailedConnection,

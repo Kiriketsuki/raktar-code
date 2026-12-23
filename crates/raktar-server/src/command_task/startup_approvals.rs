@@ -1,11 +1,11 @@
 //! Startup expiry of approval requests left pending by an unwatched stop.
 
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, ApprovalRequestEndReason, ApprovalRequestEnded,
-    ApprovalRequestOutcome, DecisionState, approval_request_row_id, decide_approval_request_ended,
-    read_activity_item_record, thread_stream,
+    ACTIVITY_ITEM_RECORD_KIND, ApprovalRequestEndReason, ApprovalRequestEnded, DecisionState,
+    approval_request_row_id, decide_approval_request_ended, read_activity_item_record,
+    thread_stream,
 };
-use raktar_messages::ActivityItemRecord;
+use raktar_messages::{ActivityItemRecord, ApprovalRequestOutcome};
 use raktar_store::{CommandStatus, CommitRequest, Store, TargetKind};
 
 use super::commit::{apply_events, convert_read_model_change, encode_event};

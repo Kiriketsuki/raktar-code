@@ -254,18 +254,12 @@ impl CommandSystem {
     }
 
     pub(crate) fn agent_hosts(&self) -> Vec<raktar_host::HostForceHandle> {
-        let mut hosts = Vec::new();
-        if let Some(workers) = &self.provider_workers
-            && let Some(handle) = workers.force_handle()
-        {
-            hosts.push(handle);
-        }
-        if let Some(check) = &self.ready_check
-            && let Some(handle) = check.force_handle()
-        {
-            hosts.push(handle);
-        }
-        hosts
+        let workers = self
+            .provider_workers
+            .as_ref()
+            .and_then(|s| s.force_handle());
+        let check = self.ready_check.as_ref().and_then(|s| s.force_handle());
+        workers.into_iter().chain(check).collect()
     }
 
     pub fn start_ready_check(&mut self, config: ReadyCheckConfig) -> ReadyCheckHandle {

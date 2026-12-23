@@ -515,6 +515,17 @@ async fn a18_b55_e6_macos_dev_fd_entry_is_protected() {
     assert_read_error(&response, "path-outside-folder");
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a26_b70_unix_drive_letter_path_is_relative_and_fails() {
+    let (rig, session) = start_rig("file-a26-unix", FILES_SCOPE).await;
+    let project = temp_project_folder(&rig, "project");
+    let folder = path_text(&project);
+    let response = read_file(rig.port, &session, &folder, r"C:\notes\a.md");
+    let payload = assert_read_error(&response, "file-access-failed");
+    assert!(payload["details"].get("resolved_path").is_none());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a19_b55_b57_e6_sensitive_records_and_settings_file() {
     let (rig, session) = start_rig("file-a19", FILES_SCOPE).await;

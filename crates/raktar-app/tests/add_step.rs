@@ -221,7 +221,7 @@ fn open_empty_home(
     (dir, window, visual)
 }
 
-fn click_id(visual: &mut VisualTestContext, id: &str) {
+fn click_id(visual: &mut VisualTestContext, id: &'static str) {
     let bounds = visual.debug_bounds(id).expect("control bounds");
     visual.simulate_click(bounds.center(), Modifiers::none());
     support::draw(visual);

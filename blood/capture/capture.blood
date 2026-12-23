@@ -282,11 +282,11 @@ priv fn build_command(request: StartRequest) -> std.Result<std.sys.Command, Erro
         };
         lines.push(text)
     };
-    let command: std.sys.Command = std.sys.command(request.program.clone())
+    let command: std.sys.Command = std.sys.command(request.program)
     for argument in request.arguments {
-        std.sys.arg(mut command, argument.clone())
+        std.sys.arg(mut command, argument)
     };
-    std.sys.in_dir(mut command, request.working_folder.clone())
+    std.sys.in_dir(mut command, request.working_folder)
     command.env = Option.Some(lines)
     std.sys.timeout(mut command, timeout_ns_of(request.timeout_ms))
     std.Result.Ok(command)

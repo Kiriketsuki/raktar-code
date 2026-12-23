@@ -3,6 +3,7 @@ namespace capture
 const POLL_SLICE_NS: u64 = 10_000_000u64
 const EXIT_DRAIN_PASSES: u64 = 1024u64
 
+@derive(Copy)
 priv struct CaptureLimits { stdout_bytes: u64, stderr_bytes: u64, stop_on_stdout_limit: bool, stop_on_stderr_limit: bool }
 
 @derive(Copy)

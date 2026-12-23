@@ -108,11 +108,29 @@ pub fn timeline_rows(
     items: &[Value],
     early: Option<&EarlyMessage>,
 ) -> Vec<TimelineRow> {
+    timeline_rows_with_override(_thread, runs, _pending_requests, items, early, None)
+}
+
+/// Build visible rows with one streamed item that replaces its base item. Spec 11 B23.
+pub fn timeline_rows_with_override(
+    _thread: &Value,
+    runs: &[Value],
+    _pending_requests: &[Value],
+    items: &[Value],
+    early: Option<&EarlyMessage>,
+    item_override: Option<(&str, &Value)>,
+) -> Vec<TimelineRow> {
     let queued_runs = queued_run_ids(runs);
     let ended_runs = ended_run_ids(runs);
     let mut ordered: Vec<(u64, &Value)> = items
         .iter()
-        .filter_map(|item| ordinal_of(item).map(|ordinal| (ordinal, item)))
+        .filter_map(|item| {
+            let chosen = match item_override {
+                Some((id, value)) if text_field(item, ITEM_ID_FIELD) == Some(id) => value,
+                _ => item,
+            };
+            ordinal_of(chosen).map(|ordinal| (ordinal, chosen))
+        })
         .collect();
     ordered.sort_by_key(|(ordinal, _)| *ordinal);
     let last_assistant = last_assistant_messages(&ordered, &queued_runs);

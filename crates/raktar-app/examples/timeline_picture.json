@@ -1,0 +1,129 @@
+{
+  "project": {
+    "project_id": "harbor",
+    "title": "Harbor"
+  },
+  "thread": {
+    "thread_id": "release-plan",
+    "title": "Release plan"
+  },
+  "runs": [
+    {
+      "run_id": "run-1",
+      "thread_id": "release-plan",
+      "ordinal": 1,
+      "status": "completed"
+    },
+    {
+      "run_id": "run-2",
+      "thread_id": "release-plan",
+      "ordinal": 2,
+      "status": "failed"
+    },
+    {
+      "run_id": "run-3",
+      "thread_id": "release-plan",
+      "ordinal": 3,
+      "status": "running"
+    },
+    {
+      "run_id": "run-4",
+      "thread_id": "release-plan",
+      "ordinal": 4,
+      "status": "completed"
+    }
+  ],
+  "pending_requests": [],
+  "items": [
+    {
+      "item_id": "item-1",
+      "thread_id": "release-plan",
+      "run_id": "run-1",
+      "ordinal": 1,
+      "type": "message",
+      "status": "completed",
+      "body": {
+        "role": "user",
+        "maker": "user",
+        "text": "Show me the release steps for the harbor build.",
+        "created_at": "2026-12-23T18:00:00Z"
+      },
+      "updated_at": "2026-12-23T18:00:00Z"
+    },
+    {
+      "item_id": "item-2",
+      "thread_id": "release-plan",
+      "run_id": "run-1",
+      "ordinal": 2,
+      "type": "message",
+      "status": "completed",
+      "body": {
+        "role": "assistant",
+        "maker": "agent",
+        "text": "# Release steps\n\n- Run the checks\n- Tag the build\n\n| Step | State |\n| --- | --- |\n| Checks | Ready |\n| Archive | Ready |\n\n```text\n./check.sh\n./package.sh\n```",
+        "created_at": "2026-12-23T18:00:01Z"
+      },
+      "updated_at": "2026-12-23T18:00:20Z"
+    },
+    {
+      "item_id": "item-3",
+      "thread_id": "release-plan",
+      "run_id": "run-1",
+      "ordinal": 3,
+      "type": "message",
+      "status": "completed",
+      "body": {
+        "role": "user",
+        "maker": "user",
+        "text": "Keep the notes short.\nCheck the archive size.\nCheck the tag name.\nRun the package step.\nKeep the old archive.\nKeep the log file.\nKeep the build notes.\nKeep the checks green.\nKeep the archive small.\nKeep the tag clear.\nKeep the logs neat.\nKeep the steps plain.\nKeep the plan short.\nKeep the archive safe.\nKeep the tag signed.\nKeep the build clean.\nKeep the notes short.\nCheck the archive size.\nCheck the tag name.\nRun the package step.\nKeep the old archive.\nKeep the log file.\nKeep the build notes.\nKeep the checks green.",
+        "created_at": "2026-12-23T18:01:00Z"
+      },
+      "updated_at": "2026-12-23T18:01:00Z"
+    },
+    {
+      "item_id": "item-4",
+      "thread_id": "release-plan",
+      "run_id": "run-3",
+      "ordinal": 4,
+      "type": "message",
+      "status": "running",
+      "body": {
+        "role": "assistant",
+        "maker": "agent",
+        "text": "The next section is still arriving.",
+        "created_at": "2026-12-23T18:02:00Z"
+      },
+      "updated_at": "2026-12-23T18:02:03Z"
+    },
+    {
+      "item_id": "item-5",
+      "thread_id": "release-plan",
+      "run_id": "run-2",
+      "ordinal": 5,
+      "type": "message",
+      "status": "failed",
+      "body": {
+        "role": "assistant",
+        "maker": "agent",
+        "text": "The build stopped on a missing input.",
+        "created_at": "2026-12-23T18:03:00Z"
+      },
+      "updated_at": "2026-12-23T18:03:05Z"
+    },
+    {
+      "item_id": "item-6",
+      "thread_id": "release-plan",
+      "run_id": "run-4",
+      "ordinal": 6,
+      "type": "message",
+      "status": "completed",
+      "body": {
+        "role": "assistant",
+        "maker": "agent",
+        "text": "",
+        "created_at": "2026-12-23T18:04:00Z"
+      },
+      "updated_at": "2026-12-23T18:04:05Z"
+    }
+  ]
+}

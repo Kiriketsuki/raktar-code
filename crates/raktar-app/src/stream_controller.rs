@@ -11,7 +11,12 @@ use raktar_client::{
 use raktar_wire::{CATALOG_ROW_ID_FIELD, ErrorPayload, ErrorTag};
 use serde_json::Value;
 
-use crate::route_view::{CatalogData, ProjectRow, ThreadData, ThreadFailure, ThreadRow};
+use crate::route_view::{
+    CatalogData, ItemOverride, ProjectRow, ThreadData, ThreadFailure, ThreadRow,
+};
+use crate::stream_thread_cache::{
+    item_from_projection, next_item_override, next_projection, same_override,
+};
 
 // The local server binary keeps its version and migration head for one app run.
 // raktar-client does not expose the environment profile here, so one stamp is enough.
@@ -93,6 +98,21 @@ struct ThreadStream {
     title: Option<String>,
 }
 
+#[derive(Default)]
+struct ThreadChange {
+    content_changed: bool,
+    text_item: Option<Arc<ItemOverride>>,
+}
+
+impl ThreadChange {
+    fn content() -> Self {
+        Self {
+            content_changed: true,
+            text_item: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StreamController {
     catalog: CatalogView,
@@ -102,7 +122,7 @@ pub struct StreamController {
     thread: Option<ThreadStream>,
     thread_revision: u64,
     thread_cache: Option<ThreadData>,
-    thread_builds: u64,
+    thread_copies: u64,
 }
 
 impl Default for StreamController {
@@ -121,7 +141,7 @@ impl StreamController {
             thread: None,
             thread_revision: 0,
             thread_cache: None,
-            thread_builds: 0,
+            thread_copies: 0,
         }
     }
 
@@ -159,7 +179,7 @@ impl StreamController {
             apply_thread_view(&mut stream, ThreadEvent::ViewOpened, now, &mut actions);
             self.thread = Some(stream);
         }
-        self.refresh_thread_cache(true);
+        self.refresh_thread_cache(true, None);
         actions
     }
 
@@ -175,65 +195,57 @@ impl StreamController {
         let mut actions = Vec::new();
         self.apply_catalog(event, now, true, &mut actions);
         self.resubscribe_absent_thread(now, &mut actions);
-        self.refresh_thread_cache(false);
+        self.refresh_thread_cache(false, None);
         actions
     }
 
     pub fn thread_event(&mut self, event: ThreadStreamEvent, now: Instant) -> Vec<StreamAction> {
         let mut actions = Vec::new();
-        let mut content_changed = false;
-        if let Some(stream) = self.thread.as_mut() {
-            match event {
-                ThreadStreamEvent::Snapshot(snapshot) => {
-                    stream.retry.reset_item();
-                    stream.absent = false;
-                    stream.failure = None;
-                    apply_thread_view(stream, ThreadEvent::Snapshot(snapshot), now, &mut actions);
-                    content_changed = true;
-                }
-                ThreadStreamEvent::Update(update) => {
-                    stream.retry.reset_item();
-                    let before_cursor = stream.view.cursor();
-                    let before_projection = stream.view.projection().is_some();
-                    apply_thread_view(stream, ThreadEvent::Update(update), now, &mut actions);
-                    content_changed = stream.view.cursor() != before_cursor
-                        || stream.view.projection().is_some() != before_projection;
-                }
-                ThreadStreamEvent::Marker => {
-                    stream.retry.reset_item();
-                    stream.absent = false;
-                    stream.failure = None;
-                    apply_thread_view(stream, ThreadEvent::Marker, now, &mut actions);
-                }
-                ThreadStreamEvent::Error(payload) => {
-                    let absent = is_unknown_thread_payload(&payload);
-                    let failure = if absent {
-                        None
-                    } else {
-                        Some(failure_from_payload(&payload))
-                    };
-                    let retry = !absent && !is_authorization_payload(&payload);
-                    apply_thread_failure(stream, absent, failure, retry, now, &mut actions);
-                }
-                ThreadStreamEvent::Failed(error) => {
-                    let absent = is_unknown_thread_client(&error);
-                    let failure = if absent {
-                        None
-                    } else {
-                        Some(failure_from_client(&error))
-                    };
-                    let retry = !absent && !is_authorization_client(&error);
-                    apply_thread_failure(stream, absent, failure, retry, now, &mut actions);
-                }
-                ThreadStreamEvent::Closed => {
-                    stream.subscription_open = false;
-                    stream.retry.schedule(now);
-                    apply_thread_view(stream, ThreadEvent::StreamClosed, now, &mut actions);
-                }
+        let change = self.handle_thread_event(event, now, &mut actions);
+        self.refresh_thread_cache(change.content_changed, change.text_item);
+        actions
+    }
+
+    fn handle_thread_event(
+        &mut self,
+        event: ThreadStreamEvent,
+        now: Instant,
+        actions: &mut Vec<StreamAction>,
+    ) -> ThreadChange {
+        let Some(stream) = self.thread.as_mut() else {
+            return ThreadChange::default();
+        };
+        match event {
+            ThreadStreamEvent::Snapshot(snapshot) => {
+                stream.retry.reset_item();
+                stream.absent = false;
+                stream.failure = None;
+                apply_thread_view(stream, ThreadEvent::Snapshot(snapshot), now, actions);
+                ThreadChange::content()
+            }
+            ThreadStreamEvent::Update(update) => apply_thread_update(stream, update, now, actions),
+            ThreadStreamEvent::Marker => {
+                stream.retry.reset_item();
+                stream.absent = false;
+                stream.failure = None;
+                apply_thread_view(stream, ThreadEvent::Marker, now, actions);
+                ThreadChange::default()
+            }
+            ThreadStreamEvent::Error(payload) => {
+                apply_thread_error(stream, &payload, now, actions);
+                ThreadChange::default()
+            }
+            ThreadStreamEvent::Failed(error) => {
+                apply_thread_failure_client(stream, &error, now, actions);
+                ThreadChange::default()
+            }
+            ThreadStreamEvent::Closed => {
+                stream.subscription_open = false;
+                stream.retry.schedule(now);
+                apply_thread_view(stream, ThreadEvent::StreamClosed, now, actions);
+                ThreadChange::default()
             }
         }
-        self.refresh_thread_cache(content_changed);
-        actions
     }
 
     /// The connection dropped. Keep the content and mark both views held. Spec 14 B8.
@@ -247,7 +259,7 @@ impl StreamController {
             stream.retry.clear();
             apply_thread_view(stream, ThreadEvent::StreamClosed, now, &mut actions);
         }
-        self.refresh_thread_cache(false);
+        self.refresh_thread_cache(false, None);
         actions
     }
 
@@ -273,7 +285,7 @@ impl StreamController {
             stream.retry.clear();
             apply_thread_view(stream, ThreadEvent::Reconnect, now, &mut actions);
         }
-        self.refresh_thread_cache(false);
+        self.refresh_thread_cache(false, None);
         actions
     }
 
@@ -292,7 +304,7 @@ impl StreamController {
         }
         self.retry_catalog(now, &mut actions);
         self.retry_thread(now, &mut actions);
-        self.refresh_thread_cache(content_changed);
+        self.refresh_thread_cache(content_changed, None);
         actions
     }
 
@@ -357,8 +369,8 @@ impl StreamController {
     }
 
     #[cfg(test)]
-    fn thread_builds(&self) -> u64 {
-        self.thread_builds
+    fn thread_copies(&self) -> u64 {
+        self.thread_copies
     }
 
     pub fn catalog_data(&self) -> CatalogData {
@@ -384,12 +396,16 @@ impl StreamController {
         self.thread_cache.clone()
     }
 
-    fn refresh_thread_cache(&mut self, content_changed: bool) {
+    fn refresh_thread_cache(
+        &mut self,
+        content_changed: bool,
+        text_item: Option<Arc<ItemOverride>>,
+    ) {
         let StreamController {
             thread,
             thread_cache,
             thread_revision,
-            thread_builds,
+            thread_copies,
             ..
         } = self;
         let Some(stream) = thread.as_ref() else {
@@ -400,36 +416,21 @@ impl StreamController {
         };
         let view = &stream.view;
         let has_projection = view.projection().is_some();
-        let changed = content_changed
-            || match thread_cache.as_ref() {
-                Some(cached) => {
-                    cached.thread_id != stream.thread_id
-                        || cached.phase != view.phase()
-                        || cached.has_projection != has_projection
-                        || cached.failure != stream.failure
-                        || cached.absent != stream.absent
-                        || cached.title != stream.title
-                        || cached.note != view.note()
-                }
-                None => true,
-            };
-        if !changed {
+        let previous = thread_cache.as_ref();
+        let item_override = next_item_override(previous, content_changed, text_item);
+        let override_changed = !same_override(
+            previous.and_then(|cached| cached.item_override.as_ref()),
+            item_override.as_ref(),
+        );
+        if !content_changed
+            && !override_changed
+            && !thread_cache_changed(previous, stream, view, has_projection)
+        {
             return;
         }
         *thread_revision = thread_revision.wrapping_add(1);
-        *thread_builds = thread_builds.saturating_add(1);
-        let previous = thread_cache
-            .as_ref()
-            .and_then(|cached| cached.projection.clone());
-        let projection = if content_changed {
-            view.projection().cloned().map(Arc::new)
-        } else {
-            match (previous, view.projection()) {
-                (Some(arc), Some(_)) => Some(arc),
-                (None, Some(value)) => Some(Arc::new(value.clone())),
-                _ => None,
-            }
-        };
+        let projection =
+            next_projection(previous, view.projection(), content_changed, thread_copies);
         *thread_cache = Some(ThreadData {
             thread_id: stream.thread_id.clone(),
             revision: *thread_revision,
@@ -440,6 +441,7 @@ impl StreamController {
             title: stream.title.clone(),
             note: view.note(),
             projection,
+            item_override,
         });
     }
 
@@ -510,6 +512,95 @@ fn apply_thread_view(
     stream.view = view;
     stream.title = thread_title(stream.view.projection());
     map_thread_action(stream, action, actions);
+}
+
+fn apply_thread_update(
+    stream: &mut ThreadStream,
+    update: raktar_wire::ThreadUpdate,
+    now: Instant,
+    actions: &mut Vec<StreamAction>,
+) -> ThreadChange {
+    stream.retry.reset_item();
+    let text_target = update
+        .text_chunk
+        .as_ref()
+        .filter(|_| update.event.is_none())
+        .map(|chunk| chunk.target_id.clone());
+    let before_cursor = stream.view.cursor();
+    let before_projection = stream.view.projection().is_some();
+    apply_thread_view(stream, ThreadEvent::Update(update), now, actions);
+    if let Some(target_id) = text_target
+        && stream.view.projection().is_some() == before_projection
+    {
+        if let Some(item) = item_from_projection(stream.view.projection(), &target_id) {
+            return ThreadChange {
+                content_changed: false,
+                text_item: Some(Arc::new(ItemOverride {
+                    item_id: target_id,
+                    item,
+                })),
+            };
+        }
+        return ThreadChange::content();
+    }
+    let content_changed = stream.view.cursor() != before_cursor
+        || stream.view.projection().is_some() != before_projection;
+    ThreadChange {
+        content_changed,
+        text_item: None,
+    }
+}
+
+fn apply_thread_error(
+    stream: &mut ThreadStream,
+    payload: &ErrorPayload,
+    now: Instant,
+    actions: &mut Vec<StreamAction>,
+) {
+    let absent = is_unknown_thread_payload(payload);
+    let failure = if absent {
+        None
+    } else {
+        Some(failure_from_payload(payload))
+    };
+    let retry = !absent && !is_authorization_payload(payload);
+    apply_thread_failure(stream, absent, failure, retry, now, actions);
+}
+
+fn apply_thread_failure_client(
+    stream: &mut ThreadStream,
+    error: &ClientError,
+    now: Instant,
+    actions: &mut Vec<StreamAction>,
+) {
+    let absent = is_unknown_thread_client(error);
+    let failure = if absent {
+        None
+    } else {
+        Some(failure_from_client(error))
+    };
+    let retry = !absent && !is_authorization_client(error);
+    apply_thread_failure(stream, absent, failure, retry, now, actions);
+}
+
+fn thread_cache_changed(
+    previous: Option<&ThreadData>,
+    stream: &ThreadStream,
+    view: &ThreadView,
+    has_projection: bool,
+) -> bool {
+    match previous {
+        Some(cached) => {
+            cached.thread_id != stream.thread_id
+                || cached.phase != view.phase()
+                || cached.has_projection != has_projection
+                || cached.failure != stream.failure
+                || cached.absent != stream.absent
+                || cached.title != stream.title
+                || cached.note != view.note()
+        }
+        None => true,
+    }
 }
 
 fn apply_thread_failure(

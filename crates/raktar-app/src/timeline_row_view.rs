@@ -1,22 +1,23 @@
 //! GPUI row rendering of the conversation timeline of spec 11.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, FocusHandle, InteractiveElement,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     WeakEntity, Window, div, px, rgb,
 };
 
 use crate::local_time::{ClockConfig, TimeDisplay};
 use crate::main_window::current_theme;
+use crate::message_text_view::MessageTextBlockView;
 use crate::shared_texts::{CLOSE_NOTICE_LABEL, CLOSE_NOTICE_TEXT};
 use crate::texts;
 use crate::theme::{
-    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_GAP,
-    TIMELINE_MESSAGE_FOLD_HEIGHT, TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y,
-    TIMELINE_TEXT_LINE_HEIGHT, Theme,
+    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, MESSAGE_BLOCK_GAP, TEXT_SIZE_BODY,
+    TIMELINE_GAP, TIMELINE_MESSAGE_FOLD_HEIGHT, TIMELINE_MESSAGE_PADDING_X,
+    TIMELINE_MESSAGE_PADDING_Y, TIMELINE_TEXT_LINE_HEIGHT, Theme,
 };
 use crate::timeline_layout::{text_is_foldable, user_box_max_width};
 use crate::timeline_rows::{
@@ -34,21 +35,32 @@ pub(crate) struct RenderContext {
     pub focus: FocusMap,
     pub hovered: Option<String>,
     pub copied: Option<String>,
+    pub text_blocks: Rc<HashMap<String, Vec<Entity<MessageTextBlockView>>>>,
     pub weak: WeakEntity<TimelineView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TimelineEntry {
+    pub row_index: usize,
+    pub block_index: Option<usize>,
 }
 
 pub(crate) fn render_row(
     index: usize,
-    entries: &Rc<Vec<TimelineRow>>,
+    rows: &Rc<Vec<TimelineRow>>,
+    entries: &Rc<Vec<TimelineEntry>>,
     context: &RenderContext,
     window: &mut Window,
 ) -> AnyElement {
-    let Some(row) = entries.get(index) else {
+    let Some(entry) = entries.get(index) else {
+        return div().into_any_element();
+    };
+    let Some(row) = rows.get(entry.row_index) else {
         return div().into_any_element();
     };
     let content = match row {
         User(message) => render_user_row(message, context, window),
-        Assistant(message) => render_assistant_row(message, context, window),
+        Assistant(message) => render_assistant_row(message, entry.block_index, context, window),
         // Tool rows arrive in issue #335.
         Tool(_) => div().into_any_element(),
     };
@@ -89,17 +101,24 @@ fn render_user_row(
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window));
     let box_el = user_box(message, context, foldable, active);
-    row_container(message, context, &row_focus, texts::TIMELINE_USER_HEADING)
-        .flex()
-        .justify_end()
-        .child(box_el)
-        .into_any_element()
+    row_container(
+        id,
+        id,
+        context,
+        &row_focus,
+        Some(texts::TIMELINE_USER_HEADING),
+    )
+    .flex()
+    .justify_end()
+    .child(box_el)
+    .into_any_element()
 }
 
 fn user_box(message: &MessageRow, context: &RenderContext, foldable: bool, active: bool) -> Div {
     let id = message.item_id.as_str();
     let expanded = context.expanded.contains(id);
-    let text_box = user_text_box(message, context, foldable && !expanded);
+    let blocks = blocks_for(context, id);
+    let text_box = user_text_box(message, context, blocks, foldable && !expanded);
     let footer = user_footer(message, context, active, foldable, expanded);
     let selector = id.to_string();
     div()
@@ -118,13 +137,22 @@ fn user_box(message: &MessageRow, context: &RenderContext, foldable: bool, activ
         .child(footer)
 }
 
-fn user_text_box(message: &MessageRow, context: &RenderContext, folded: bool) -> Div {
+fn user_text_box(
+    message: &MessageRow,
+    context: &RenderContext,
+    blocks: &[Entity<MessageTextBlockView>],
+    folded: bool,
+) -> Div {
     let mut text_box = div()
         .debug_selector({
             let id = message.item_id.clone();
             move || format!("timeline-user-text-{id}")
         })
-        .child(message_text(&context.theme, &message.text));
+        .flex()
+        .flex_col()
+        .gap(px(MESSAGE_BLOCK_GAP))
+        .w_full()
+        .children(blocks.iter().cloned());
     if folded {
         text_box = text_box
             .max_h(px(TIMELINE_MESSAGE_FOLD_HEIGHT))
@@ -181,6 +209,7 @@ fn user_footer(
 
 fn render_assistant_row(
     message: &MessageRow,
+    block_index: Option<usize>,
     context: &RenderContext,
     window: &mut Window,
 ) -> AnyElement {
@@ -194,8 +223,26 @@ fn render_assistant_row(
         || copy_focus
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window));
-    let body = assistant_body(message, context, active, copy_focus.as_ref());
-    row_container(message, context, &row_focus, texts::APP_DISPLAY_NAME)
+    let blocks = blocks_for(context, id);
+    let first = matches!(block_index, None | Some(0));
+    let last = match block_index {
+        Some(index) => index + 1 >= blocks.len(),
+        None => true,
+    };
+    let key = match block_index {
+        Some(index) if index > 0 => format!("{id}-{index}"),
+        _ => id.to_string(),
+    };
+    let body = assistant_body(
+        message,
+        block_index,
+        last,
+        context,
+        active,
+        copy_focus.as_ref(),
+    );
+    let heading = first.then_some(texts::APP_DISPLAY_NAME);
+    row_container(id, &key, context, &row_focus, heading)
         .flex()
         .flex_col()
         .child(body)
@@ -204,6 +251,8 @@ fn render_assistant_row(
 
 fn assistant_body(
     message: &MessageRow,
+    block_index: Option<usize>,
+    last: bool,
     context: &RenderContext,
     active: bool,
     copy_focus: Option<&FocusHandle>,
@@ -218,16 +267,24 @@ fn assistant_body(
             true,
         ));
     } else {
-        body = body.child(
-            div()
-                .debug_selector({
-                    let id = id.to_string();
-                    move || format!("timeline-assistant-text-{id}")
-                })
-                .child(message_text(&context.theme, &message.text)),
-        );
+        let key = match block_index {
+            Some(index) if index > 0 => format!("{id}-{index}"),
+            _ => id.to_string(),
+        };
+        let text_body = div()
+            .debug_selector(move || format!("timeline-assistant-text-{key}"))
+            .w_full();
+        let blocks = blocks_for(context, id);
+        let text_body = match block_index.and_then(|index| blocks.get(index)) {
+            Some(block) => text_body.child(block.clone()),
+            None => text_body,
+        };
+        body = body.child(text_body);
     }
-    body.child(assistant_footer(message, context, active, copy_focus))
+    if last {
+        body = body.child(assistant_footer(message, context, active, copy_focus));
+    }
+    body
 }
 
 fn assistant_footer(
@@ -265,19 +322,19 @@ fn assistant_footer(
 }
 
 fn row_container(
-    message: &MessageRow,
+    id: &str,
+    key: &str,
     context: &RenderContext,
     row_focus: &FocusHandle,
-    heading: &'static str,
+    heading: Option<&'static str>,
 ) -> gpui::Stateful<Div> {
-    let id = message.item_id.clone();
-    let hovered_id = id.clone();
+    let hovered_id = id.to_string();
     let weak = context.weak.clone();
-    div()
-        .id(format!("timeline-row-{id}"))
-        .debug_selector(move || format!("timeline-row-{id}"))
-        .role(Role::Heading)
-        .aria_label(heading)
+    let selector = key.to_string();
+    let row_id = key.to_string();
+    let mut container = div()
+        .id(format!("timeline-row-{row_id}"))
+        .debug_selector(move || format!("timeline-row-{selector}"))
         .track_focus(row_focus)
         .tab_stop(true)
         .on_hover(move |hovered: &bool, _window: &mut Window, cx: &mut App| {
@@ -285,16 +342,21 @@ fn row_container(
                 view.set_hovered(&hovered_id, *hovered, cx);
             });
         })
-        .w_full()
+        .w_full();
+    if let Some(heading) = heading {
+        container = container.role(Role::Heading).aria_label(heading);
+    } else {
+        container = container.role(Role::Group);
+    }
+    container
 }
 
-fn message_text(theme: &Theme, text: &str) -> Div {
-    div()
-        .w_full()
-        .text_size(px(TEXT_SIZE_BODY))
-        .line_height(px(TIMELINE_TEXT_LINE_HEIGHT))
-        .text_color(rgb(theme.palette.foreground))
-        .child(text.to_string())
+fn blocks_for<'a>(context: &'a RenderContext, id: &str) -> &'a [Entity<MessageTextBlockView>] {
+    context
+        .text_blocks
+        .get(id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
 }
 
 fn note_text(theme: &Theme, selector: &str, text: &'static str, muted: bool) -> Div {

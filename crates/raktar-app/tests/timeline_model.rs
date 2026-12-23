@@ -54,6 +54,7 @@ fn thread_data(revision: u64, runs: Vec<Value>, items: Vec<Value>) -> ThreadData
         title: None,
         note: None,
         projection: Some(Arc::new(projection)),
+        item_override: None,
     }
 }
 

@@ -2,7 +2,7 @@
 
 use raktar_client::{CatalogPhase, ThreadPhase};
 
-pub use crate::thread_data::{ThreadData, ThreadFailure};
+pub use crate::thread_data::{ItemOverride, ThreadData, ThreadFailure};
 use crate::window_title::window_title;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,6 +378,7 @@ mod tests {
             title: None,
             note: None,
             projection: None,
+            item_override: None,
         }
     }
 

@@ -4,7 +4,7 @@ use super::*;
 use raktar_client::CatalogPhase;
 use raktar_wire::{
     CATALOG_CHANGE_THREAD_REMOVED, CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate,
-    ErrorTag, ThreadSnapshot,
+    ErrorTag, TextChunk, TextChunkTargetKind, ThreadSnapshot, Timestamp,
 };
 use serde_json::json;
 
@@ -91,6 +91,52 @@ fn open_live_thread(controller: &mut StreamController, now: Instant) {
     let _ = controller.thread_event(ThreadStreamEvent::Marker, now);
 }
 
+fn streamed_item_snapshot() -> ThreadSnapshot {
+    ThreadSnapshot {
+        cursor: 4,
+        projection: json!({
+            "thread": {"thread_id": "t1", "title": "Alpha"},
+            "runs": [{"run_id": "r1", "thread_id": "t1", "ordinal": 1, "status": "running"}],
+            "pending_requests": [],
+            "items": [{
+                "item_id": "m1",
+                "thread_id": "t1",
+                "run_id": "r1",
+                "ordinal": 1,
+                "type": "message",
+                "status": "running",
+                "body": {
+                    "role": "assistant",
+                    "maker": "agent",
+                    "text": "he",
+                    "created_at": "2026-12-21T16:00:00Z"
+                },
+                "updated_at": "2026-12-21T16:00:00Z"
+            }]
+        }),
+        older_page_token: None,
+        has_older_items: None,
+    }
+}
+
+fn appended_text_update() -> raktar_wire::ThreadUpdate {
+    let stamp = Timestamp::new("2026-12-21T16:00:01Z").expect("timestamp");
+    raktar_wire::ThreadUpdate {
+        cursor: 5,
+        event: None,
+        text_chunk: Some(TextChunk {
+            target_kind: TextChunkTargetKind::Message,
+            target_id: "m1".to_string(),
+            offset: 2,
+            chunk: "llo".to_string(),
+            recorded_at: stamp.clone(),
+            is_final: Some(true),
+            updated_at: Some(stamp),
+            pair_updated_at: None,
+        }),
+    }
+}
+
 #[test]
 fn b17_r1_3_controller_keeps_data_over_a_reconnect() {
     let now = Instant::now();
@@ -169,7 +215,7 @@ fn thread_tick_with_no_change_keeps_revision_and_shares_content() {
     open_live_thread(&mut controller, now);
     let first = controller.thread_data().expect("thread data");
     let revision = controller.thread_revision();
-    let builds = controller.thread_builds();
+    let copies = controller.thread_copies();
     let content = first.projection.clone().expect("shared projection");
     for step in 1..=20 {
         assert!(
@@ -179,11 +225,46 @@ fn thread_tick_with_no_change_keeps_revision_and_shares_content() {
         );
     }
     assert_eq!(controller.thread_revision(), revision);
-    assert_eq!(controller.thread_builds(), builds);
+    assert_eq!(controller.thread_copies(), copies);
     let after = controller.thread_data().expect("thread data");
     let after_content = after.projection.clone().expect("shared projection");
     assert!(Arc::ptr_eq(&content, &after_content));
     assert_eq!(after, first);
+}
+
+#[test]
+fn b23_text_part_keeps_the_shared_thread_and_bumps_the_revision() {
+    let now = Instant::now();
+    let mut controller = StreamController::new();
+    open_live_thread(&mut controller, now);
+    let _ = controller.thread_event(ThreadStreamEvent::Snapshot(streamed_item_snapshot()), now);
+    let before = controller.thread_data().expect("thread data");
+    let copies = controller.thread_copies();
+    let revision = controller.thread_revision();
+    let _ = controller.thread_event(ThreadStreamEvent::Update(appended_text_update()), now);
+    let after = controller.thread_data().expect("thread data");
+    assert_eq!(controller.thread_copies(), copies);
+    assert_ne!(controller.thread_revision(), revision);
+    assert!(
+        before
+            .projection
+            .as_ref()
+            .zip(after.projection.as_ref())
+            .is_some_and(|(left, right)| Arc::ptr_eq(left, right))
+    );
+    let overlay = after.item_override.as_ref().expect("text override");
+    assert_eq!(overlay.item_id, "m1");
+    assert_eq!(
+        overlay
+            .item
+            .get("body")
+            .and_then(|body| body.get("text"))
+            .and_then(Value::as_str),
+        Some("hello")
+    );
+    let _ = controller.tick(now + Duration::from_millis(50));
+    assert_eq!(controller.thread_revision(), after.revision);
+    assert_eq!(controller.thread_copies(), copies);
 }
 
 #[test]
@@ -193,6 +274,7 @@ fn thread_update_bumps_revision_and_replaces_shared_content() {
     open_live_thread(&mut controller, now);
     let before = controller.thread_data().expect("thread data");
     let before_revision = controller.thread_revision();
+    let copies = controller.thread_copies();
     let item = json!({
         "item_id": "m1",
         "thread_id": "t1",
@@ -218,6 +300,7 @@ fn thread_update_bumps_revision_and_replaces_shared_content() {
     let _ = controller.thread_event(ThreadStreamEvent::Update(update), now);
     let after = controller.thread_data().expect("thread data");
     assert_ne!(controller.thread_revision(), before_revision);
+    assert_eq!(controller.thread_copies(), copies + 1);
     assert!(
         !before
             .projection

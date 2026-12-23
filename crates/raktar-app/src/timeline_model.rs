@@ -10,9 +10,11 @@ use crate::local_time::{
     ClockConfig, ClockStyle, LocalZone, PresentTime, ServerTimeText, TimeDisplay,
     format_server_time,
 };
-use crate::route_view::ThreadData;
+use crate::route_view::{ItemOverride, ThreadData};
 use crate::timeline_follow::{FollowEvent, FollowMode, FollowState, KeptPlace, KeptPlaces};
-use crate::timeline_rows::{EarlyMessage, TimelineRow, shows_empty_note, timeline_rows};
+use crate::timeline_rows::{
+    EarlyMessage, TimelineRow, shows_empty_note, timeline_rows, timeline_rows_with_override,
+};
 
 pub const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
@@ -40,6 +42,7 @@ pub struct TimelineModel {
     thread_id: Option<String>,
     loaded_revision: Option<u64>,
     content: Option<Arc<Value>>,
+    item_override: Option<Arc<ItemOverride>>,
     rows: Vec<TimelineRow>,
     empty_note: bool,
     follow: FollowState,
@@ -67,6 +70,7 @@ impl TimelineModel {
             thread_id: None,
             loaded_revision: None,
             content: None,
+            item_override: None,
             rows: Vec::new(),
             empty_note: false,
             follow: FollowState::new(),
@@ -194,6 +198,7 @@ impl TimelineModel {
         self.thread_id = thread_id;
         self.loaded_revision = None;
         self.content = None;
+        self.item_override = None;
         self.rows.clear();
         self.empty_note = false;
         self.notice = None;
@@ -227,6 +232,7 @@ impl TimelineModel {
         let first_load = self.loaded_revision.is_none();
         self.loaded_revision = Some(data.revision);
         self.content = data.projection.clone();
+        self.item_override = data.item_override.clone();
         let rows = self.build_rows();
         let rows_changed = rows != self.rows;
         self.rows = rows;
@@ -334,6 +340,10 @@ impl TimelineModel {
 
     fn build_rows(&self) -> Vec<TimelineRow> {
         let null = Value::Null;
+        let item_override = self
+            .item_override
+            .as_deref()
+            .map(|value| (value.item_id.as_str(), &value.item));
         let Some(content) = self.content.as_deref() else {
             return match &self.early {
                 Some(early) => timeline_rows(&null, &[], &[], &[], Some(early)),
@@ -344,7 +354,14 @@ impl TimelineModel {
         let runs = array_field(content, RUNS_FIELD);
         let pending = array_field(content, PENDING_REQUESTS_FIELD);
         let items = array_field(content, ITEMS_FIELD);
-        timeline_rows(thread, runs, pending, items, self.early.as_ref())
+        timeline_rows_with_override(
+            thread,
+            runs,
+            pending,
+            items,
+            self.early.as_ref(),
+            item_override,
+        )
     }
 
     fn compute_empty_note(&self) -> bool {

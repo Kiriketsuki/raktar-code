@@ -11,6 +11,12 @@ pub struct ThreadFailure {
 }
 
 #[derive(Debug, Clone)]
+pub struct ItemOverride {
+    pub item_id: String,
+    pub item: Value,
+}
+
+#[derive(Debug, Clone)]
 pub struct ThreadData {
     pub thread_id: String,
     pub revision: u64,
@@ -21,6 +27,7 @@ pub struct ThreadData {
     pub title: Option<String>,
     pub note: Option<ThreadNote>,
     pub projection: Option<Arc<Value>>,
+    pub item_override: Option<Arc<ItemOverride>>,
 }
 
 impl PartialEq for ThreadData {

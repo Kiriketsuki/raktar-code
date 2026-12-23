@@ -472,40 +472,12 @@ impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = current_theme(cx);
         self.apply_window_title(window);
-        let now = runtime_now(&*cx);
-        let content = self.state.content(now);
-        let retry_click =
-            cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.retry(cx));
-        let home_click =
-            cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.go_home(cx));
-        let main_area = if self.app_shown {
-            render_route_content(
-                &theme,
-                self.view.result(),
-                &self.home_focus,
-                home_click,
-                &self.timeline,
-            )
-        } else {
-            render_main_content(&theme, content, &self.retry_focus, retry_click)
-        };
+        let main_area = self.render_main_area(&theme, cx);
         let thread_ready = matches!(
             self.view.result(),
             RouteResult::Ready(RouteContent::Thread { .. })
         );
-        let focus = TopBarFocus {
-            minimize: &self.minimize_focus,
-            maximize: &self.maximize_focus,
-            close: &self.close_focus,
-        };
-        let top_bar_content = self.view.top_bar();
-        let top_bar = render_top_bar(
-            &theme,
-            cfg!(not(target_os = "macos")),
-            &focus,
-            div(),
-            render_top_bar_content(&theme, &top_bar_content),
-        );
+        let top_bar = self.render_top_bar_strip(&theme);
         let mut root = div()
             .id("main-window-root")
             .flex()
@@ -524,6 +496,44 @@ impl Render for MainWindow {
         } else {
             root.child(main_content_area(main_area))
         }
+    }
+}
+
+impl MainWindow {
+    fn render_main_area(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let now = runtime_now(&*cx);
+        let content = self.state.content(now);
+        let retry_click =
+            cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.retry(cx));
+        let home_click =
+            cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.go_home(cx));
+        if self.app_shown {
+            render_route_content(
+                theme,
+                self.view.result(),
+                &self.home_focus,
+                home_click,
+                &self.timeline,
+            )
+        } else {
+            render_main_content(theme, content, &self.retry_focus, retry_click)
+        }
+    }
+
+    fn render_top_bar_strip(&self, theme: &Theme) -> Div {
+        let focus = TopBarFocus {
+            minimize: &self.minimize_focus,
+            maximize: &self.maximize_focus,
+            close: &self.close_focus,
+        };
+        let content = self.view.top_bar();
+        render_top_bar(
+            theme,
+            cfg!(not(target_os = "macos")),
+            &focus,
+            div(),
+            render_top_bar_content(theme, &content),
+        )
     }
 }
 

@@ -6,13 +6,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ClipboardItem, Context, FocusHandle, IntoElement, ListAlignment, ListOffset,
-    ListScrollEvent, ListState, ParentElement, Render, Styled, Window, div, list, px,
+    App, ClipboardItem, Context, Entity, FocusHandle, IntoElement, ListAlignment, ListOffset,
+    ListScrollEvent, ListState, ParentElement, Render, Styled, Subscription, Window, div, list, px,
 };
 use raktar_client::ThreadNote;
 
 use crate::local_time::{ClockStyle, PresentTime};
 use crate::main_window::current_theme;
+use crate::message_text_view::{MessageTextBlockView, MessageTextView};
 use crate::preferences::DevicePreferences;
 use crate::route_view::ThreadData;
 use crate::system_clock::SystemClockFormat;
@@ -25,7 +26,7 @@ use crate::timeline_follow::KeptPlace;
 use crate::timeline_layout::column_layout;
 use crate::timeline_model::{COPY_FEEDBACK, ClipboardPort, TimelineModel};
 use crate::timeline_row_view::{
-    RenderContext, copy_notice_line, note_line, notice_close_button, render_row,
+    RenderContext, TimelineEntry, copy_notice_line, note_line, notice_close_button, render_row,
     scroll_to_end_button,
 };
 use crate::timeline_rows::{
@@ -34,12 +35,23 @@ use crate::timeline_rows::{
 
 pub(crate) type FocusMap = Rc<RefCell<HashMap<String, FocusHandle>>>;
 
+struct TextSource {
+    source: Entity<MessageTextView>,
+    text: String,
+    block_count: usize,
+    blocks: Vec<Entity<MessageTextBlockView>>,
+    _subscription: Subscription,
+}
+
 pub struct TimelineView {
     model: TimelineModel,
     list: ListState,
-    entries: Rc<Vec<TimelineRow>>,
+    rows: Rc<Vec<TimelineRow>>,
+    entries: Rc<Vec<TimelineEntry>>,
     expanded: Rc<BTreeSet<String>>,
     entry_count: usize,
+    text_sources: HashMap<String, TextSource>,
+    text_blocks: Rc<HashMap<String, Vec<Entity<MessageTextBlockView>>>>,
     pending_place: Option<KeptPlace>,
     focus: FocusMap,
     hovered: Option<String>,
@@ -62,9 +74,12 @@ impl TimelineView {
         Self {
             model: TimelineModel::new(),
             list,
+            rows: Rc::new(Vec::new()),
             entries: Rc::new(Vec::new()),
             expanded: Rc::new(BTreeSet::new()),
             entry_count: 0,
+            text_sources: HashMap::new(),
+            text_blocks: Rc::new(HashMap::new()),
             pending_place: None,
             focus: Rc::new(RefCell::new(HashMap::new())),
             hovered: None,
@@ -84,9 +99,12 @@ impl TimelineView {
         }
         let saved = self.model.open_thread(thread_id);
         self.pending_place = saved;
+        self.rows = Rc::new(Vec::new());
         self.entries = Rc::new(Vec::new());
         self.expanded = Rc::new(BTreeSet::new());
         self.entry_count = 0;
+        self.text_sources.clear();
+        self.text_blocks = Rc::new(HashMap::new());
         self.hovered = None;
         self.note = None;
         self.list.reset(0);
@@ -100,7 +118,7 @@ impl TimelineView {
         self.note = next_note;
         let rows_changed = self.model.apply_thread_data(data.as_ref());
         if rows_changed {
-            self.sync_entries();
+            self.sync_entries(cx);
         }
         if rows_changed || note_changed {
             cx.notify();
@@ -114,7 +132,7 @@ impl TimelineView {
 
     pub fn set_early(&mut self, early: Option<EarlyMessage>, cx: &mut Context<Self>) {
         if self.model.set_early(early) {
-            self.sync_entries();
+            self.sync_entries(cx);
             cx.notify();
         }
     }
@@ -205,14 +223,18 @@ impl TimelineView {
     }
 
     fn save_place(&mut self) {
-        let rows = self.entries.clone();
-        let (first_row, offset) = if rows.is_empty() {
+        let (first_row, offset) = if self.entries.is_empty() {
             (String::new(), 0)
         } else {
             let top = self.list.logical_scroll_top();
-            let index = top.item_ix.min(rows.len().saturating_sub(1));
-            let id = rows.get(index).map(row_id).unwrap_or_default();
-            let offset = if top.item_ix >= rows.len() {
+            let index = top.item_ix.min(self.entries.len().saturating_sub(1));
+            let id = self
+                .entries
+                .get(index)
+                .and_then(|entry| self.rows.get(entry.row_index))
+                .map(row_id)
+                .unwrap_or_default();
+            let offset = if top.item_ix >= self.entries.len() {
                 0
             } else {
                 top.offset_in_item.as_f32().round() as i32
@@ -222,9 +244,12 @@ impl TimelineView {
         self.model.leave_thread(&first_row, offset);
     }
 
-    fn sync_entries(&mut self) {
+    fn sync_entries(&mut self, cx: &mut Context<Self>) {
         let previous_top = self.list.logical_scroll_top();
-        let next_entries = Rc::new(self.model.rows().to_vec());
+        let previous_entry = self.entry_identity(previous_top.item_ix, previous_top.offset_in_item);
+        let next_rows = Rc::new(self.model.rows().to_vec());
+        self.sync_text_sources(&next_rows, cx);
+        let next_entries = Rc::new(build_entries(&next_rows, &self.text_sources));
         let next_expanded = Rc::new(self.model.expanded_rows().clone());
         let old = self.entry_count;
         let new = next_entries.len();
@@ -236,6 +261,7 @@ impl TimelineView {
             }
             (_, new) => self.list.remeasure_items(0..new),
         }
+        self.rows = next_rows;
         self.entries = next_entries;
         self.expanded = next_expanded;
         self.entry_count = new;
@@ -243,12 +269,109 @@ impl TimelineView {
             self.restore_place(&place);
         } else if self.model.follow().is_following() && new > 0 {
             self.list.scroll_to_end();
-        } else if old != new && new > 0 {
+        } else if let Some((row, block, offset)) = previous_entry
+            && let Some(index) = self.entry_position(&row, block)
+        {
             self.list.scroll_to(ListOffset {
-                item_ix: previous_top.item_ix.min(new.saturating_sub(1)),
-                offset_in_item: previous_top.offset_in_item,
+                item_ix: index,
+                offset_in_item: offset,
             });
         }
+    }
+
+    fn sync_text_sources(&mut self, rows: &[TimelineRow], cx: &mut Context<Self>) {
+        let mut keep = BTreeSet::new();
+        for row in rows {
+            let Some((id, text, preserve)) = text_message(row) else {
+                continue;
+            };
+            keep.insert(id.to_string());
+            if let Some(state) = self.text_sources.get_mut(id) {
+                if state.text != text {
+                    let next = text.to_string();
+                    state
+                        .source
+                        .update(cx, |view, cx| view.set_text(next.clone(), cx));
+                    state.text = next;
+                }
+            } else {
+                let source = cx.new(|cx| MessageTextView::new(text.to_string(), preserve, cx));
+                let subscription = cx.observe(&source, |view: &mut TimelineView, _source, cx| {
+                    view.on_text_source_changed(cx)
+                });
+                self.text_sources.insert(
+                    id.to_string(),
+                    TextSource {
+                        source,
+                        text: text.to_string(),
+                        block_count: 0,
+                        blocks: Vec::new(),
+                        _subscription: subscription,
+                    },
+                );
+            }
+        }
+        self.text_sources.retain(|id, _| keep.contains(id));
+        self.refresh_text_blocks(cx);
+    }
+
+    fn refresh_text_blocks(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.text_sources.keys().cloned().collect();
+        for id in ids {
+            let (source, existing) = {
+                let Some(state) = self.text_sources.get(&id) else {
+                    continue;
+                };
+                (state.source.clone(), state.blocks.clone())
+            };
+            let app: &App = cx;
+            let count = source.read_with(app, |view, _| view.top_level_block_count());
+            let blocks = build_blocks(&source, &existing, count, cx);
+            if let Some(state) = self.text_sources.get_mut(&id) {
+                state.block_count = count;
+                state.blocks = blocks;
+            }
+        }
+        let blocks = self
+            .text_sources
+            .iter()
+            .map(|(id, state)| (id.clone(), state.blocks.clone()))
+            .collect();
+        self.text_blocks = Rc::new(blocks);
+    }
+
+    pub(crate) fn on_text_source_changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_entries(cx);
+        cx.notify();
+    }
+
+    fn entry_identity(
+        &self,
+        index: usize,
+        offset: gpui::Pixels,
+    ) -> Option<(String, Option<usize>, gpui::Pixels)> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let entry_index = index.min(self.entries.len().saturating_sub(1));
+        let entry = self.entries.get(entry_index)?;
+        let row = self.rows.get(entry.row_index)?;
+        Some((row_id(row), entry.block_index, offset))
+    }
+
+    fn entry_position(&self, row: &str, block: Option<usize>) -> Option<usize> {
+        if let Some(index) = self.entries.iter().position(|entry| {
+            self.rows
+                .get(entry.row_index)
+                .is_some_and(|value| row_id(value) == row && entry.block_index == block)
+        }) {
+            return Some(index);
+        }
+        self.entries.iter().position(|entry| {
+            self.rows
+                .get(entry.row_index)
+                .is_some_and(|value| row_id(value) == row)
+        })
     }
 
     fn restore_place(&mut self, place: &KeptPlace) {
@@ -259,11 +382,7 @@ impl TimelineView {
             });
             return;
         }
-        if let Some(index) = self
-            .entries
-            .iter()
-            .position(|row| row_id(row) == place.first_row)
-        {
+        if let Some(index) = self.entry_position(&place.first_row, None) {
             self.list.scroll_to(ListOffset {
                 item_ix: index,
                 offset_in_item: px(place.offset.max(0) as f32),
@@ -278,7 +397,7 @@ impl TimelineView {
         focus: &Rc<RefCell<HashMap<String, FocusHandle>>>,
         cx: &mut Context<Self>,
     ) {
-        for row in self.entries.iter() {
+        for row in self.rows.iter() {
             let id = row_id(row);
             let _ = ensure_focus(focus, cx, &format!("row:{id}"));
             match row {
@@ -364,14 +483,16 @@ impl TimelineView {
             focus: focus.clone(),
             hovered: self.hovered.clone(),
             copied: self.model.copied_item(now).map(str::to_string),
+            text_blocks: self.text_blocks.clone(),
             weak: weak.clone(),
         }
     }
 
     fn list_element(&self, context: RenderContext) -> gpui::List {
+        let rows = self.rows.clone();
         let entries = self.entries.clone();
         list(self.list.clone(), move |index, window, _cx| {
-            render_row(index, &entries, &context, window)
+            render_row(index, &rows, &entries, &context, window)
         })
         .flex_1()
         .w_full()
@@ -475,6 +596,64 @@ fn row_id(row: &TimelineRow) -> String {
         User(message) | Assistant(message) => message.item_id.clone(),
         Tool(tool) => tool.item_id.clone(),
     }
+}
+
+fn text_message(row: &TimelineRow) -> Option<(&str, &str, bool)> {
+    match row {
+        User(message) if !message.text.is_empty() => {
+            Some((message.item_id.as_str(), message.text.as_str(), true))
+        }
+        Assistant(message) if !message.empty_response && !message.text.is_empty() => {
+            Some((message.item_id.as_str(), message.text.as_str(), false))
+        }
+        _ => None,
+    }
+}
+
+fn build_entries(
+    rows: &[TimelineRow],
+    sources: &HashMap<String, TextSource>,
+) -> Vec<TimelineEntry> {
+    let mut entries = Vec::new();
+    for (row_index, row) in rows.iter().enumerate() {
+        let count = match row {
+            Assistant(message) if !message.empty_response => sources
+                .get(&message.item_id)
+                .map_or(0, |source| source.block_count),
+            _ => 0,
+        };
+        if count == 0 {
+            entries.push(TimelineEntry {
+                row_index,
+                block_index: None,
+            });
+        } else {
+            for block_index in 0..count {
+                entries.push(TimelineEntry {
+                    row_index,
+                    block_index: Some(block_index),
+                });
+            }
+        }
+    }
+    entries
+}
+
+fn build_blocks(
+    source: &Entity<MessageTextView>,
+    existing: &[Entity<MessageTextBlockView>],
+    count: usize,
+    cx: &mut Context<TimelineView>,
+) -> Vec<Entity<MessageTextBlockView>> {
+    (0..count)
+        .map(|index| {
+            if let Some(block) = existing.get(index) {
+                return block.clone();
+            }
+            let source = source.clone();
+            cx.new(|cx| MessageTextBlockView::new(source, index, cx))
+        })
+        .collect()
 }
 
 fn distance_from_end(list: &ListState, count: usize) -> f32 {

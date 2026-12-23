@@ -58,6 +58,7 @@ pub mod shell_runner;
 pub mod startup_secret;
 pub mod storage;
 pub mod stream_controller;
+mod stream_thread_cache;
 pub mod supervision;
 pub mod system_clock;
 pub mod texts;

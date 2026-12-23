@@ -33,10 +33,12 @@ fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, VisualTestContext) 
 }
 
 fn draw(visual: &mut VisualTestContext) {
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    visual.run_until_parked();
+    for _ in 0..3 {
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
 }
 
 fn with_main(
@@ -115,6 +117,7 @@ fn thread_data(revision: u64, runs: Vec<Value>, items: Vec<Value>) -> ThreadData
         title: Some("Alpha".to_string()),
         note: None,
         projection: Some(Arc::new(projection)),
+        item_override: None,
     }
 }
 

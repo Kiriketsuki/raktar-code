@@ -9,10 +9,9 @@ use common::catalog::{
     BASE_SECONDS, PROJECT_ID, SUBSCRIPTION_ID, attach_catalog_socket, seed_ready_project,
     subscribe_catalog,
 };
-use common::http::{issue_pass, start_session};
-use common::rig::{RIG_SECRET, Rig, TestClock, token_for_seconds};
+use common::rig::{RIG_SECRET, Rig, TestClock};
 use common::thread_support::{MutableClock, accepted_cursor, rename_thread};
-use common::ws::{Handshake, WebSocketClient, WsRead, connect};
+use common::ws::{WebSocketClient, WsRead};
 use common::{TempHome, WAIT_TIMEOUT};
 use raktar_core::{
     ApprovalRequestEnded, ApprovalRequestPending, DecisionState, DeliveryChoice,
@@ -42,26 +41,6 @@ const SECOND_THREAD_ID: &str = "thread-2";
 const FIXED_TIME: &str = "2027-01-01T00:00:00Z";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const CATALOG_MIGRATION_NAME: &str = "thread-catalog-row-v1";
-
-fn open_socket(port: u16) -> WebSocketClient {
-    let token = token_for_seconds(BASE_SECONDS);
-    let response = start_session(port, &token);
-    assert_eq!(response.status, 200);
-    let session = response.json()["payload"]["session_token"]
-        .as_str()
-        .expect("session token")
-        .to_string();
-    let response = issue_pass(port, &session);
-    assert_eq!(response.status, 200);
-    let pass = response.json()["payload"]["pass"]
-        .as_str()
-        .expect("pass")
-        .to_string();
-    match connect(port, &format!("/v1/socket?pass={pass}")) {
-        Handshake::Open(client) => client,
-        Handshake::Rejected(response) => panic!("socket rejected: {:?}", response.json()),
-    }
-}
 
 fn recv_frame(client: &mut WebSocketClient) -> Envelope {
     match client.recv(FRAME_TIMEOUT) {
@@ -193,10 +172,9 @@ fn convert_change(change: &MessageReadModelChange) -> StoreReadModelChange {
             thread_id,
             place,
         } => {
-            let place = match place {
-                Some(value) => Some(i64::try_from(*value).expect("place fits")),
-                None => None,
-            };
+            let place = place
+                .as_ref()
+                .map(|value| i64::try_from(*value).expect("place fits"));
             StoreReadModelChange::Put {
                 kind: kind.clone(),
                 key: key.clone(),

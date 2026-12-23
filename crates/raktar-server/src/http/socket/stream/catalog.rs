@@ -1,10 +1,17 @@
 //! Catalog subscription replay, snapshots and update frames.
 
+use raktar_core::{
+    PROJECT_CREATED_EVENT, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT,
+    THREAD_RETIRED_EVENT,
+};
+use raktar_messages::{Event, FromValue, ProjectRecord, ThreadRecord, from_text};
 use raktar_store::{EventFilter, StoredEvent};
 use raktar_wire::{
-    CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, CatalogChange, CatalogSnapshot,
-    CatalogUpdate, Envelope, EnvelopeKind, encode_socket,
+    CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED,
+    CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, CatalogChange, CatalogLocation,
+    CatalogSnapshot, CatalogUpdate, Envelope, EnvelopeKind, encode_socket,
 };
+use serde_json::{Map, Value as JsonValue};
 
 use super::super::frames::{self, CATALOG_STREAM};
 use super::live::internal_error;
@@ -207,16 +214,16 @@ pub(super) fn build_catalog_replay(
     })
 }
 
-fn stored_update_envelope(
+pub(super) fn stored_update_envelope(
     id: &str,
     stored: &StoredEvent,
     cursor: u64,
 ) -> Result<Envelope, ReplayError> {
-    if is_catalog_event(&stored.stream) {
-        catalog_change_envelope(id, cursor, stored.event_type.clone())
-    } else {
-        cursor_only_update_envelope(id, cursor)
+    if !is_catalog_event(&stored.stream) || catalog_event_kind(&stored.event_type).is_none() {
+        return cursor_only_update_envelope(id, cursor);
     }
+    let event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Internal)?;
+    live_update_envelope(id, cursor, &event)
 }
 
 pub(super) fn is_catalog_event(stream: &str) -> bool {
@@ -230,9 +237,17 @@ pub(super) fn cursor_only_update_envelope(id: &str, cursor: u64) -> Result<Envel
 pub(super) fn catalog_change_envelope(
     id: &str,
     cursor: u64,
-    change_type: String,
+    event: &Event,
 ) -> Result<Envelope, ReplayError> {
-    catalog_update_envelope(id, cursor, Some(catalog_change(change_type)))
+    catalog_update_envelope(id, cursor, catalog_change(event)?)
+}
+
+pub(super) fn live_update_envelope(
+    id: &str,
+    cursor: u64,
+    event: &Event,
+) -> Result<Envelope, ReplayError> {
+    catalog_change_envelope(id, cursor, event)
 }
 
 fn catalog_update_envelope(
@@ -250,12 +265,106 @@ fn catalog_update_envelope(
     .ok_or(ReplayError::Internal)
 }
 
-fn catalog_change(change_type: String) -> CatalogChange {
-    CatalogChange {
-        change_type,
+enum CatalogEventKind {
+    ProjectChanged,
+    ThreadChanged,
+    ThreadRemoved,
+}
+
+fn catalog_event_kind(event_type: &str) -> Option<CatalogEventKind> {
+    match event_type {
+        PROJECT_CREATED_EVENT => Some(CatalogEventKind::ProjectChanged),
+        THREAD_CREATED_EVENT | THREAD_RENAMED_EVENT | THREAD_RETIRED_EVENT => {
+            Some(CatalogEventKind::ThreadChanged)
+        }
+        THREAD_DELETED_EVENT => Some(CatalogEventKind::ThreadRemoved),
+        _ => None,
+    }
+}
+
+fn catalog_change(event: &Event) -> Result<Option<CatalogChange>, ReplayError> {
+    if !is_catalog_event(&event.stream) {
+        return Ok(None);
+    }
+    match catalog_event_kind(&event.event_type) {
+        Some(CatalogEventKind::ProjectChanged) => project_change(&event.payload).map(Some),
+        Some(CatalogEventKind::ThreadChanged) => thread_change(&event.payload).map(Some),
+        Some(CatalogEventKind::ThreadRemoved) => thread_removed(&event.payload).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn project_change(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
+    let record = ProjectRecord::from_value(payload.clone()).map_err(|_| ReplayError::Internal)?;
+    Ok(CatalogChange {
+        change_type: CATALOG_CHANGE_PROJECT_CHANGED.to_string(),
+        location: Some(CatalogLocation::Active),
+        record: Some(project_record_json(&record)),
+        id: None,
+    })
+}
+
+fn thread_change(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
+    let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Internal)?;
+    let location = if record.retired {
+        CatalogLocation::Archived
+    } else {
+        CatalogLocation::Active
+    };
+    Ok(CatalogChange {
+        change_type: CATALOG_CHANGE_THREAD_CHANGED.to_string(),
+        location: Some(location),
+        record: Some(thread_record_json(&record)),
+        id: None,
+    })
+}
+
+fn thread_removed(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
+    let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Internal)?;
+    Ok(CatalogChange {
+        change_type: CATALOG_CHANGE_THREAD_REMOVED.to_string(),
         location: None,
         record: None,
-        id: None,
+        id: Some(record.thread_id),
+    })
+}
+
+fn project_record_json(record: &ProjectRecord) -> JsonValue {
+    let mut map = Map::new();
+    insert_text(&mut map, "id", &record.project_id);
+    insert_text(&mut map, "title", &record.title);
+    insert_text(&mut map, "workspace_root", &record.workspace_root);
+    insert_text(&mut map, "created_at", &record.created_at);
+    insert_text(&mut map, "updated_at", &record.updated_at);
+    insert_optional_text(&mut map, "deleted_at", &record.deleted_at);
+    JsonValue::Object(map)
+}
+
+fn thread_record_json(record: &ThreadRecord) -> JsonValue {
+    let mut map = Map::new();
+    insert_text(&mut map, "id", &record.thread_id);
+    insert_text(&mut map, "project_id", &record.project_id);
+    insert_text(&mut map, "title", &record.title);
+    insert_text(&mut map, "status", &record.status);
+    insert_text(&mut map, "provider", &record.provider);
+    insert_text(&mut map, "model", &record.model);
+    insert_text(&mut map, "permission_mode", &record.permission_mode);
+    insert_text(&mut map, "work_style", &record.work_style);
+    map.insert("retired".to_string(), JsonValue::Bool(record.retired));
+    insert_optional_text(&mut map, "retired_at", &record.retired_at);
+    insert_text(&mut map, "created_at", &record.created_at);
+    insert_text(&mut map, "updated_at", &record.updated_at);
+    insert_optional_text(&mut map, "deleted_at", &record.deleted_at);
+    JsonValue::Object(map)
+}
+
+fn insert_text(map: &mut Map<String, JsonValue>, key: &str, value: &str) {
+    map.insert(key.to_string(), JsonValue::String(value.to_string()));
+}
+
+fn insert_optional_text(map: &mut Map<String, JsonValue>, key: &str, value: &Option<String>) {
+    if let Some(text) = value {
+        insert_text(map, key, text);
     }
 }
 

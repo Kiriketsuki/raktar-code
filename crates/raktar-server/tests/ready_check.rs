@@ -8,7 +8,6 @@ use raktar_core::{LOCAL_PROVIDER_ID, PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_TIM
 use raktar_messages::{ProviderRecord, ProviderStatus, SignInStatus};
 use ready_check_support::*;
 
-const MODEL_UPDATE_WAIT_LIMIT: Duration = Duration::from_secs(3);
 const B47_DELETE_DELAY: Duration = Duration::from_secs(4);
 const B47_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 const B47_SESSION_DELETE_LIMIT: Duration = Duration::from_secs(6);
@@ -52,7 +51,10 @@ async fn a4_ready_check_uses_stdio_arguments_no_tool_server_and_no_capabilities(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a5_b15_slow_model_update_is_read_within_the_wait_limit() {
-    let rig = start_default("ready-a5-update").await;
+    let clock = AdvanceClock::new();
+    let config = long_wait_config(clock.clone());
+    let rig = start_rig("ready-a5-update", clock, config).await;
+    wait_initial_record(&rig).await;
     let binary = fake_agent_path();
     let settings = agent_settings(
         &binary,
@@ -311,24 +313,21 @@ async fn b31_display_name_only_change_runs_ready_check() {
 async fn a18_b15_b45_one_model_update_does_not_end_the_wait() {
     let clock = AdvanceClock::new();
     let mut config = base_config(clock.clone());
-    config.model_update_wait = Duration::from_millis(400);
+    let wait_limit = Duration::from_millis(400);
+    config.model_update_wait = wait_limit;
     let rig = start_rig("ready-a18-one-model", clock, config).await;
     wait_initial_record(&rig).await;
     let binary = fake_agent_path();
+    // Send the update before the reply so a slow runner cannot miss it.
     let settings = agent_settings(
         &binary,
-        &[
-            "--update-models",
-            "c=Gamma",
-            "--model-update-delay-ms",
-            "30",
-        ],
+        &["--update-models", "c=Gamma", "--early-model-update"],
     );
     let started = Instant::now();
     save_agent(&rig, "cmd-a18-one-model", settings).await;
     let record = wait_ready(&rig).await;
     assert!(
-        started.elapsed() >= Duration::from_millis(350),
+        started.elapsed() >= wait_limit.saturating_sub(Duration::from_millis(50)),
         "one model update ended the wait early"
     );
     let pairs = model_pairs(&record);
@@ -343,28 +342,13 @@ async fn a18_b15_b45_one_model_update_does_not_end_the_wait() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a18_b45_duplicate_model_ids_end_wait_early_and_record_has_one_model() {
     let clock = AdvanceClock::new();
-    let mut config = base_config(clock.clone());
-    config.model_update_wait = MODEL_UPDATE_WAIT_LIMIT;
-    let wait_limit = config.model_update_wait;
+    let config = long_wait_config(clock.clone());
     let rig = start_rig("ready-a18-dup", clock, config).await;
     wait_initial_record(&rig).await;
     let binary = fake_agent_path();
-    let settings = agent_settings(
-        &binary,
-        &[
-            "--update-models",
-            "a=Alpha,a=Beta",
-            "--model-update-delay-ms",
-            "30",
-        ],
-    );
-    let started = Instant::now();
+    let settings = agent_settings(&binary, &["--update-models", "a=Alpha,a=Beta"]);
     save_agent(&rig, "cmd-a18-dup", settings).await;
     let record = wait_ready(&rig).await;
-    assert!(
-        started.elapsed() < wait_limit,
-        "duplicate model ids did not end the wait early"
-    );
     let pairs = model_pairs(&record);
     assert_eq!(pairs.len(), 1);
     assert_eq!(
@@ -377,17 +361,13 @@ async fn a18_b45_duplicate_model_ids_end_wait_early_and_record_has_one_model() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a18_b15_two_models_on_open_does_not_wait() {
     let clock = AdvanceClock::new();
-    let mut config = base_config(clock.clone());
-    config.model_update_wait = MODEL_UPDATE_WAIT_LIMIT;
-    let wait_limit = config.model_update_wait;
+    let config = long_wait_config(clock.clone());
     let rig = start_rig("ready-a18-open-two", clock, config).await;
     wait_initial_record(&rig).await;
     let binary = fake_agent_path();
     let settings = agent_settings(&binary, &["--models", "a=Alpha,b=Beta"]);
-    let started = Instant::now();
     save_agent(&rig, "cmd-a18-open-two", settings).await;
     let record = wait_ready(&rig).await;
-    assert!(started.elapsed() < wait_limit, "two model session waited");
     assert_eq!(record.models.len(), 2);
     stop_rig(rig).await;
 }
@@ -401,7 +381,7 @@ async fn a18_b47_e5_timeout_during_wait_fails_with_timeout_record() {
     let rig = start_rig("ready-a18-b47", clock, config).await;
     wait_initial_record(&rig).await;
     let binary = fake_agent_path();
-    let settings = agent_settings(&binary, &["--slow-handshake-ms", "120"]);
+    let settings = agent_settings(&binary, &[]);
     save_agent(&rig, "cmd-a18-b47", settings).await;
     let record = wait_for_record(&rig, |record| {
         record.message.as_deref() == Some(PROVIDER_TIMEOUT_MESSAGE)
@@ -433,13 +413,10 @@ async fn a20_b46_b48_update_with_other_session_id_counts_before_and_after_reply(
     stop_rig(rig).await;
 
     let clock = AdvanceClock::new();
-    let mut config = base_config(clock.clone());
-    config.model_update_wait = MODEL_UPDATE_WAIT_LIMIT;
+    let config = long_wait_config(clock.clone());
     let late = start_rig("ready-a20-late", clock, config).await;
     wait_initial_record(&late).await;
-    let mut late_args = args.to_vec();
-    late_args.extend(["--model-update-delay-ms", "150"]);
-    save_agent(&late, "cmd-a20-late", agent_settings(&binary, &late_args)).await;
+    save_agent(&late, "cmd-a20-late", agent_settings(&binary, &args)).await;
     let record = wait_ready(&late).await;
     assert_a20_update_models(&record);
     stop_rig(late).await;

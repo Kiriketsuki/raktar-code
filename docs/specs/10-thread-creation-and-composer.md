@@ -353,4 +353,4 @@ This area adds no server message and no wire field. The desktop app uses these c
 
 - Q1. Does Slice 1 include the default permission mode setting? Owner lane: spec, areas 10 and 15. Blocking requirement: B13. Current default: Unrestricted, the baseline default. Status: answered. Answer: no. The default permission mode setting waits, as the waiting list of this spec says.
 - Q2. Which area owns the command that sets a thread permission mode? Owner lane: spec, area 04. Blocking requirement: B15. Current default: the new mode applies on the next send. Status: answered. Answer: `04-orchestration-core.md` B125 has the command.
-- Q3. Should Slice 1 keep the baseline steer intent during a run? Owner lane: spec, areas 10 and 04. Blocking requirement: B22. Current default: steer. Status: open.
+- Q3. Should Slice 1 keep the baseline steer intent during a run? Owner lane: spec, areas 10 and 04. Blocking requirement: B22. Current default: steer. Status: answered. Answer: yes, as B22 says.

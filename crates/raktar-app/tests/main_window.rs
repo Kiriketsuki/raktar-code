@@ -133,12 +133,15 @@ fn catalog_with_project_title(project_title: &str, title: &str) -> CatalogData {
         projects: vec![ProjectRow {
             project_id: "p1".to_string(),
             title: project_title.to_string(),
+            updated_at: "2027-01-01T00:00:00Z".parse().ok(),
         }]
         .into(),
         threads: vec![ThreadRow {
             thread_id: "t1".to_string(),
             project_id: "p1".to_string(),
             title: title.to_string(),
+            created_at: "2027-01-01T00:00:00Z".parse().ok(),
+            last_person_message_at: None,
         }]
         .into(),
     }

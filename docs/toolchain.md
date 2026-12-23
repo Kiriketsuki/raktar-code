@@ -281,6 +281,8 @@ It prints the Clang version and fails below Clang 16.
 It downloads the `0.0.19` archive and checks the pinned SHA-256 value.
 It runs `blood check`, `blood lint` and `blood test` in `blood/`.
 It runs no cargo command.
+The `Run Blood tests` step fails when fewer than 24 tests execute.
+Change the expected number in `.github/workflows/ci-blood.yml` when the test count changes.
 A manual dispatch has a `test_filter` input with an empty default.
 With a value, the job skips the check, lint, build and capture steps.
 It runs only `blood test -k` with that value.
@@ -319,6 +321,8 @@ After that date, run the workflow without inputs and read the new digest.
 The test job checks the artifact digest and each SHA-256 value in `SHA256SUMS.txt`.
 It runs `blood check`, `blood lint` and `blood test` on the `windows_host` package.
 It also checks the whole `blood` workspace and builds the `capture` package.
+The `Test the host package` step fails when fewer than 6 tests execute.
+Change the expected number in `.github/workflows/blood-windows-build.yml` when the test count changes.
 
 ### Windows host steps
 

@@ -1,10 +1,11 @@
 //! App runtime, quit, close and background poll duties of the desktop shell.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 
-use crate::local_state::LocalState;
+use crate::local_state::{Draft, LocalState};
 use crate::shell_runner::{ShellEvent, ShellHandle};
 use crate::state_writer::StateWriteRunner;
 use crate::storage::{FileStateStore, LocalStateStore};
@@ -105,6 +106,29 @@ pub(crate) fn set_shell_thread(cx: &App, route: Option<String>) -> Option<String
         .set_thread(route)
         .err()
         .map(|error| error.message().to_string())
+}
+
+pub(crate) fn local_state(cx: &App) -> Option<LocalState> {
+    cx.try_global::<AppRuntime>()
+        .map(|runtime| runtime.state_writer.state().clone())
+}
+
+pub(crate) fn set_drafts(cx: &mut App, drafts: BTreeMap<String, Draft>) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .set_drafts(drafts, now_ms);
+}
+
+pub(crate) fn with_drafts<R>(
+    cx: &App,
+    read: impl FnOnce(&BTreeMap<String, Draft>) -> R,
+) -> Option<R> {
+    let runtime = cx.try_global::<AppRuntime>()?;
+    Some(read(&runtime.state_writer.state().drafts))
 }
 
 pub(crate) fn bounds_changed(cx: &mut App, bounds: Rect, maximized: bool, now: Duration) {

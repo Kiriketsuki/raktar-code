@@ -10,17 +10,23 @@
 
 //! Desktop shell modules for the local server launch and saved local state.
 
+mod add_step;
 mod app_lifecycle;
 pub mod appearance;
 pub mod boot_view;
+mod catalog_adapter;
+pub mod catalog_data;
 pub mod client_ids;
 mod code_language;
 pub mod code_tokenizer;
 pub mod connection_notice;
 pub mod dialog;
+pub mod draft_view;
 pub mod error_notice;
 pub mod error_window;
 mod focus_return;
+pub mod home_route;
+pub mod home_view;
 pub mod launcher;
 pub mod letter_tile;
 pub(crate) mod list_panel;
@@ -51,6 +57,7 @@ pub(crate) mod panel_model;
 pub mod picker_list;
 pub mod port_scan;
 pub mod preferences;
+pub mod route_history;
 pub mod route_view;
 pub mod saved_text;
 pub mod server_binary;

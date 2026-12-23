@@ -8,7 +8,7 @@ mod system;
 mod task_loop;
 mod turn_executor;
 
-pub(crate) use codec::{PreparedQueue, decode_action, prepare_queue};
+pub(crate) use codec::{PreparedQueue, decode_action, encode_action, prepare_queue};
 pub(crate) use config::with_turn_action_kinds;
 pub use config::{ActionExecutor, FollowUpConfig, UNKNOWN_ACTION_KIND_ERROR};
 pub use error::FollowUpTaskError;

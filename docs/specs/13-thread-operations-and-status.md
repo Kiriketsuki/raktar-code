@@ -301,4 +301,4 @@ Scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Rak
 
 - Q1. Should Slice 1 change the model in an existing thread? Owner lane: spec lane for areas 13 and 05. Blocking requirement: B19 in `05-provider-engine.md`. Current default: no model change. Status: answered. Answer: model change mid thread waits for this area and `05-provider-engine.md`.
 - Q2. How long does the pending stop state last before Stop is usable again? Owner lane: build. Blocking requirement: B20. Current default: ten seconds. Status: answered. Answer: ten seconds, and B20 says what a new activation does then.
-- Q3. Which notice follows a successful Emergency stop? Owner lane: build. Blocking requirement: B26. Current default: a notice only for releasing. Status: open.
+- Q3. Which notice follows a successful Emergency stop? Owner lane: build. Blocking requirement: B26. Current default: a notice only for releasing. Status: answered. Answer: only the notice of B26.

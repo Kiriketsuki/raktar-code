@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Pixels, PlatformDisplay, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds,
-    WindowDecorations, WindowHandle, WindowOptions, div, point, px, rgb, size,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, PlatformDisplay, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window,
+    WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, point, px, rgb, size,
 };
 
 pub use crate::app_lifecycle::AppRuntime;
@@ -25,7 +25,6 @@ use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
 use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
-use crate::main_route::render_route_content;
 use crate::notice_view::StandingNoticeView;
 use crate::open_parts_state::OpenPartsState;
 use crate::preferences::DevicePreferences;
@@ -194,6 +193,7 @@ pub struct MainWindow {
     pub(crate) view: RouteView,
     pub(crate) timeline: Entity<TimelineView>,
     pub(crate) app_shown: bool,
+    pub(crate) home_note: Option<&'static str>,
     pub(crate) frame: SidebarFrame,
     pub(crate) open_parts: Entity<OpenPartsState>,
     pub(crate) sidebar_toggle_focus: FocusHandle,
@@ -241,6 +241,7 @@ impl MainWindow {
             view: RouteView::new(),
             timeline: cx.new(TimelineView::new),
             app_shown: false,
+            home_note: None,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_open, false),
             open_parts: cx.new(|_| OpenPartsState::new()),
             sidebar_toggle_focus: cx.focus_handle(),
@@ -416,17 +417,9 @@ impl Render for MainWindow {
         let content = self.state.content(now);
         let retry_click =
             cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.retry(cx));
-        let home_click = cx
-            .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
         let thread_ready = self.thread_ready();
         let main_area = if self.app_shown {
-            render_route_content(
-                &theme,
-                self.view.result(),
-                &self.home_focus,
-                home_click,
-                &self.timeline,
-            )
+            self.render_route_area(&theme, cx)
         } else {
             render_main_content(&theme, content, &self.retry_focus, retry_click)
         };
@@ -439,6 +432,12 @@ impl Render for MainWindow {
             .track_focus(&self.root_focus)
             .bg(rgb(theme.palette.background))
             .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
+                    this.on_overlay_outside_press(window, cx)
+                }),
+            )
             .on_key_down(cx.listener(MainWindow::on_root_key_down))
             .child(top_bar);
         if self.app_shown

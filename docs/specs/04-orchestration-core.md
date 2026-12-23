@@ -446,6 +446,6 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 
 ## Open questions
 
-- Q1. Should Slice 1 continue a run cut by a server restart? Owner lane: spec lane for areas 04 and 15. Blocking requirement: B34. Current default: no continuation in Slice 1. Status: open.
+- Q1. Should Slice 1 continue a run cut by a server restart? Owner lane: spec lane for areas 04 and 15. Blocking requirement: B34. Current default: no continuation in Slice 1. Status: answered. Answer: no. B34 to B37 say what happens to the runs.
 - Q2. Should a retired thread appear in the catalog snapshot before area 09 adds the retired section? Owner lane: spec lane for area 09. Blocking requirement: B30. Current default: retired threads leave the active list. Status: answered. Answer: yes, in a list of its own under `02-wire-protocol.md` B209 and B210. The sidebar shows no row for it.
-- Q3. Does Slice 1 need a steer that replaces the attempt, or only queueing? Owner lane: spec lane for areas 04 and 10. Blocking requirement: B20. Current default: replacement attempt on interrupt and restart. Status: open.
+- Q3. Does Slice 1 need a steer that replaces the attempt, or only queueing? Owner lane: spec lane for areas 04 and 10. Blocking requirement: B20. Current default: replacement attempt on interrupt and restart. Status: answered. Answer: a steer can replace the attempt, as B20 says. B19, B21 and B22 give the other cases.

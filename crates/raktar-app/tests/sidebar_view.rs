@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, AppContext, Bounds, FocusHandle, Modifiers, Pixels, TestAppContext,
-    VisualTestContext, Window, point, px, size,
+    AnyWindowHandle, AppContext, Bounds, FocusHandle, InputEvent, Modifiers, MouseButton,
+    MouseDownEvent, Pixels, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use raktar_app::dialog::{Dialog, DialogView};
 use raktar_app::local_state::SidebarState;
@@ -25,6 +25,7 @@ use raktar_app::window_placement::{Placement, PlacementTracker};
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
 const WAIT_STEP: Duration = Duration::from_millis(10);
+const CONTROL_LEFT_WITHOUT_TRAFFIC_LIGHTS: f32 = 0.0;
 
 struct TempDir {
     path: PathBuf,
@@ -185,12 +186,12 @@ fn control_bounds(visual: &mut VisualTestContext) -> Bounds<Pixels> {
 
 fn checked_control_bounds(visual: &mut VisualTestContext) -> Bounds<Pixels> {
     let bounds = control_bounds(visual);
-    let x = bounds.origin.x.as_f32();
-    if cfg!(target_os = "macos") {
-        assert!(x >= MACOS_TRAFFIC_LIGHTS_WIDTH);
+    let expected_left = if cfg!(target_os = "macos") {
+        MACOS_TRAFFIC_LIGHTS_WIDTH
     } else {
-        assert!(x < 60.0);
-    }
+        CONTROL_LEFT_WITHOUT_TRAFFIC_LIGHTS
+    };
+    assert!((bounds.origin.x.as_f32() - expected_left).abs() < 0.5);
     bounds
 }
 
@@ -390,6 +391,48 @@ fn b53_b48_a25_a28_overlay_escape_dialog_takes_priority_and_focus_returns(cx: &m
     support::key_up(&mut visual, "escape");
     support::draw(&mut visual);
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+}
+
+#[gpui::test]
+fn b53_a28_top_bar_and_window_button_presses_close_the_overlay(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "overlay-top-press", 600, 600, |_, _| {});
+    press_toggle(&mut visual);
+    let drag = visual
+        .debug_bounds("top-bar-drag")
+        .expect("top bar drag area");
+    let propagate = press_with_result(&mut visual, window, drag.center());
+    support::draw(&mut visual);
+    assert!(propagate);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    for id in ["window-minimize", "window-maximize", "window-close"] {
+        press_toggle(&mut visual);
+        let button = visual.debug_bounds(id).expect("window button");
+        let propagate = press_with_result(&mut visual, window, button.center());
+        support::draw(&mut visual);
+        assert!(propagate, "{id} keeps its window action");
+        assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none(), "{id}");
+    }
+}
+
+fn press_with_result(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    position: gpui::Point<Pixels>,
+) -> bool {
+    let result = visual
+        .update_window(window, |_, window, cx| {
+            let event = MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(event.to_platform_input(), cx)
+        })
+        .expect("dispatch mouse down");
+    visual.run_until_parked();
+    result.propagate
 }
 
 #[gpui::test]

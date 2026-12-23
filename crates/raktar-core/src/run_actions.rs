@@ -1,7 +1,7 @@
 use crate::run_types::{
     ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_TYPE_MESSAGE, ATTEMPT_STATUS_PENDING,
-    FIRST_ATTEMPT_ORDINAL, MESSAGE_MAKER_USER, MESSAGE_ROLE_USER, RELEASE_WORKER_ACTION_KIND,
-    START_TURN_ACTION_KIND, THREAD_STATUS_QUEUED,
+    FIRST_ATTEMPT_ORDINAL, FIRST_RUN_ORDINAL, MESSAGE_MAKER_USER, MESSAGE_ROLE_USER,
+    RELEASE_WORKER_ACTION_KIND, START_TURN_ACTION_KIND, THREAD_STATUS_QUEUED,
 };
 use raktar_messages::{
     ActionRequest, ActionStatus, ActionTimes, ActivityItemRecord, AttemptRecord, QueuedMessage,
@@ -12,8 +12,14 @@ const TURN_START_ACTION_PREFIX: &str = "turn-start:";
 const TURN_STOP_ACTION_PREFIX: &str = "turn-stop:";
 const RELEASE_WORKER_ACTION_PREFIX: &str = "worker-release:";
 
-pub(crate) fn turn_start_action_id(attempt_id: &str) -> String {
-    format!("{TURN_START_ACTION_PREFIX}{attempt_id}")
+pub(crate) fn turn_start_action_id(attempt_id: &str, run_ordinal: u64) -> String {
+    // A run can return to the queue and start again. The start place keeps
+    // the new action distinct from the cancelled action of the old start.
+    if run_ordinal == FIRST_RUN_ORDINAL {
+        format!("{TURN_START_ACTION_PREFIX}{attempt_id}")
+    } else {
+        format!("{TURN_START_ACTION_PREFIX}{attempt_id}:{run_ordinal}")
+    }
 }
 
 pub(crate) fn stop_turn_action_id(command_id: &str, attempt_id: &str) -> String {
@@ -32,7 +38,7 @@ pub(crate) fn start_turn_action(
         occurred_at,
         &run.thread_id,
         START_TURN_ACTION_KIND,
-        turn_start_action_id(&attempt.attempt_id),
+        turn_start_action_id(&attempt.attempt_id, run.ordinal),
         ids.to_body(),
     )
 }

@@ -8,12 +8,11 @@ use raktar_client::{
     CatalogAction, CatalogEvent, CatalogStreamEvent, CatalogView, ClientError, ClientErrorKind,
     ThreadAction, ThreadEvent, ThreadPhase, ThreadStreamEvent, ThreadView,
 };
-use raktar_wire::{CATALOG_ROW_ID_FIELD, ErrorPayload, ErrorTag};
+use raktar_wire::{ErrorPayload, ErrorTag};
 use serde_json::Value;
 
-use crate::route_view::{
-    CatalogData, ItemOverride, ProjectRow, ThreadData, ThreadFailure, ThreadRow,
-};
+use crate::catalog_adapter::{ID_FIELD, TITLE_FIELD, project_row, thread_row};
+use crate::route_view::{CatalogData, ItemOverride, ThreadData, ThreadFailure};
 use crate::stream_thread_cache::{
     item_from_projection, next_item_overrides, next_projection, same_override,
 };
@@ -22,9 +21,6 @@ use crate::stream_thread_cache::{
 // raktar-client does not expose the environment profile here, so one stamp is enough.
 const CATALOG_SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CATALOG_MIGRATION_HEAD: Option<i64> = None;
-const ID_FIELD: &str = CATALOG_ROW_ID_FIELD;
-const TITLE_FIELD: &str = "title";
-const PROJECT_ID_FIELD: &str = "project_id";
 const PROJECTION_THREAD_FIELD: &str = "thread";
 const DETAILS_REASON_FIELD: &str = "reason";
 const UNKNOWN_THREAD_REASON: &str = "unknown-thread";
@@ -712,35 +708,6 @@ fn failure_from_client(error: &ClientError) -> ThreadFailure {
         error.message().to_string()
     };
     ThreadFailure { cause }
-}
-
-fn project_row(value: &Value) -> Option<ProjectRow> {
-    let project_id = value.get(ID_FIELD)?.as_str()?.to_string();
-    let title = value
-        .get(TITLE_FIELD)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    Some(ProjectRow { project_id, title })
-}
-
-fn thread_row(value: &Value) -> Option<ThreadRow> {
-    let thread_id = value.get(ID_FIELD)?.as_str()?.to_string();
-    let project_id = value
-        .get(PROJECT_ID_FIELD)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let title = value
-        .get(TITLE_FIELD)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    Some(ThreadRow {
-        thread_id,
-        project_id,
-        title,
-    })
 }
 
 fn thread_title(projection: Option<&Value>) -> Option<String> {

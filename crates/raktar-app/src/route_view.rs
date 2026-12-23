@@ -1,10 +1,11 @@
 //! Pure route history, route results and top bar titles of spec 08 B14 to B20.
 
-use std::sync::Arc;
-
 use raktar_client::{CatalogPhase, ThreadPhase};
 
-pub use crate::thread_data::{ItemOverride, ItemOverrides, ThreadData, ThreadFailure};
+pub use crate::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadFailure, ThreadRow};
+use crate::home_route::{HomeContent, HomeDraftCompletion, HomeDraftRequest, HomeState};
+pub use crate::route_history::RouteHistory;
+pub use crate::thread_data::{ItemOverride, ItemOverrides};
 use crate::window_title::window_title;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,13 @@ impl Route {
             Self::Home | Self::Draft { .. } | Self::Unknown => None,
         }
     }
+
+    pub fn draft_id(&self) -> Option<&str> {
+        match self {
+            Self::Draft { draft_id } => Some(draft_id.as_str()),
+            Self::Home | Self::Thread { .. } | Self::Unknown => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,108 +44,11 @@ pub enum RouteAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RouteHistory {
-    current: Route,
-    older: Vec<Route>,
-}
-
-impl Default for RouteHistory {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl RouteHistory {
-    pub fn new() -> Self {
-        Self {
-            current: Route::Home,
-            older: Vec::new(),
-        }
-    }
-
-    pub fn current(&self) -> &Route {
-        &self.current
-    }
-
-    pub fn entries(&self) -> Vec<&Route> {
-        self.older
-            .iter()
-            .chain(std::iter::once(&self.current))
-            .collect()
-    }
-
-    pub fn apply(&self, action: RouteAction, route: Route) -> Self {
-        match action {
-            RouteAction::Open => self.open(route),
-            RouteAction::Replace => self.replace(route),
-        }
-    }
-
-    pub fn open(&self, route: Route) -> Self {
-        if route == self.current {
-            return self.clone();
-        }
-        let mut older = self.older.clone();
-        older.push(self.current.clone());
-        Self {
-            current: route,
-            older,
-        }
-    }
-
-    pub fn replace(&self, route: Route) -> Self {
-        Self {
-            current: route,
-            older: self.older.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectRow {
-    pub project_id: String,
-    pub title: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThreadRow {
-    pub thread_id: String,
-    pub project_id: String,
-    pub title: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CatalogData {
-    pub phase: CatalogPhase,
-    pub projects: Arc<Vec<ProjectRow>>,
-    pub threads: Arc<Vec<ThreadRow>>,
-}
-
-impl Default for CatalogData {
-    fn default() -> Self {
-        Self {
-            phase: CatalogPhase::Empty,
-            projects: Arc::new(Vec::new()),
-            threads: Arc::new(Vec::new()),
-        }
-    }
-}
-
-impl CatalogData {
-    pub fn thread(&self, thread_id: &str) -> Option<&ThreadRow> {
-        self.threads.iter().find(|row| row.thread_id == thread_id)
-    }
-
-    pub fn project(&self, project_id: &str) -> Option<&ProjectRow> {
-        self.projects
-            .iter()
-            .find(|row| row.project_id == project_id)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteContent {
-    Home,
+    Home(HomeContent),
+    Draft {
+        draft_id: String,
+    },
     Thread {
         environment_id: String,
         thread_id: String,
@@ -164,10 +75,21 @@ pub fn resolve_route(
     catalog: &CatalogData,
     thread: Option<&ThreadData>,
 ) -> RouteResult {
+    resolve_route_with(route, catalog, thread, &HomeState::default())
+}
+
+fn resolve_route_with(
+    route: &Route,
+    catalog: &CatalogData,
+    thread: Option<&ThreadData>,
+    home: &HomeState,
+) -> RouteResult {
     match route {
-        Route::Home => RouteResult::Ready(RouteContent::Home),
-        // The draft screen comes in #344, so this slice has no screen for it.
-        Route::Draft { .. } | Route::Unknown => RouteResult::NotFound,
+        Route::Home => RouteResult::Ready(RouteContent::Home(home.content(catalog))),
+        Route::Draft { draft_id } => RouteResult::Ready(RouteContent::Draft {
+            draft_id: draft_id.clone(),
+        }),
+        Route::Unknown => RouteResult::NotFound,
         Route::Thread {
             environment_id,
             thread_id,
@@ -211,6 +133,7 @@ pub struct RouteView {
     history: RouteHistory,
     catalog: CatalogData,
     thread: Option<ThreadData>,
+    home: HomeState,
 }
 
 impl Default for RouteView {
@@ -225,6 +148,7 @@ impl RouteView {
             history: RouteHistory::new(),
             catalog: CatalogData::default(),
             thread: None,
+            home: HomeState::default(),
         }
     }
 
@@ -244,19 +168,32 @@ impl RouteView {
         self.thread.as_ref()
     }
 
+    pub fn home_state(&self) -> &HomeState {
+        &self.home
+    }
+
     pub fn open(mut self, route: Route) -> Self {
+        let changed = route != *self.history.current();
         self.history = self.history.open(route.clone());
+        if changed {
+            self.home = self.home.reset();
+        }
         self.keep_thread_for(&route);
         self.settle()
     }
 
     pub fn replace(mut self, route: Route) -> Self {
+        let changed = route != *self.history.current();
         self.history = self.history.replace(route.clone());
+        if changed {
+            self.home = self.home.reset();
+        }
         self.keep_thread_for(&route);
         self.settle()
     }
 
     pub fn apply_catalog(mut self, catalog: CatalogData) -> Self {
+        self.home.observe_catalog(&catalog);
         self.catalog = catalog;
         self.settle()
     }
@@ -275,7 +212,40 @@ impl RouteView {
     }
 
     pub fn result(&self) -> RouteResult {
-        resolve_route(self.route(), &self.catalog, self.thread.as_ref())
+        resolve_route_with(
+            self.route(),
+            &self.catalog,
+            self.thread.as_ref(),
+            &self.home,
+        )
+    }
+
+    pub fn begin_home_draft(self) -> (Self, Option<HomeDraftRequest>) {
+        if self.route() != &Route::Home {
+            return (self, None);
+        }
+        let (home, request) = self.home.begin(&self.catalog);
+        (Self { home, ..self }, request)
+    }
+
+    pub fn retry_home_draft(self) -> (Self, Option<HomeDraftRequest>) {
+        if self.route() != &Route::Home {
+            return (self, None);
+        }
+        let (home, request) = self.home.retry(&self.catalog);
+        (Self { home, ..self }, request)
+    }
+
+    pub fn complete_home_draft(self, request_id: u64, result: Result<String, String>) -> Self {
+        if self.route() != &Route::Home {
+            return self;
+        }
+        let (home, completion) = self.home.complete(request_id, result);
+        let next = Self { home, ..self };
+        match completion {
+            HomeDraftCompletion::OpenDraft(draft_id) => next.replace(Route::Draft { draft_id }),
+            HomeDraftCompletion::Failed | HomeDraftCompletion::Ignored => next,
+        }
     }
 
     pub fn top_bar(&self) -> TopBarContent {
@@ -323,6 +293,7 @@ impl RouteView {
         if matches!(self.result(), RouteResult::ReturnHome) {
             self.history = self.history.replace(Route::Home);
             self.thread = None;
+            self.home = self.home.reset();
         }
         self
     }
@@ -335,6 +306,7 @@ fn non_blank(value: Option<&str>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn thread_route(thread_id: &str) -> Route {
         Route::Thread {
@@ -347,6 +319,7 @@ mod tests {
         ProjectRow {
             project_id: project_id.to_string(),
             title: title.to_string(),
+            updated_at: Some(time("2027-01-01T00:00:00Z")),
         }
     }
 
@@ -355,7 +328,13 @@ mod tests {
             thread_id: thread_id.to_string(),
             project_id: project_id.to_string(),
             title: title.to_string(),
+            created_at: Some(time("2027-01-01T00:00:00Z")),
+            last_person_message_at: None,
         }
+    }
+
+    fn time(value: &str) -> jiff::Timestamp {
+        value.parse().expect("timestamp")
     }
 
     fn catalog(phase: CatalogPhase) -> CatalogData {
@@ -462,7 +441,6 @@ mod tests {
         let live = catalog(CatalogPhase::Live);
         assert_eq!(resolve_route(&route, &live, None), RouteResult::Loading);
         let unknown = ThreadData {
-            phase: ThreadPhase::Synchronizing,
             has_projection: false,
             absent: true,
             ..thread_data("missing", ThreadPhase::Synchronizing)
@@ -574,8 +552,16 @@ mod tests {
             RouteResult::Ready(RouteContent::Thread { thread_id, .. }) if thread_id == "t2"
         ));
         let late = view.apply_thread(Some(ThreadData {
+            thread_id: "t1".to_string(),
+            revision: 0,
+            phase: ThreadPhase::Live,
+            has_projection: true,
+            failure: None,
+            absent: false,
             title: Some("Alpha".to_string()),
-            ..thread_data("t1", ThreadPhase::Live)
+            note: None,
+            projection: None,
+            item_overrides: None,
         }));
         assert!(matches!(
             late.result(),
@@ -585,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn b19_e7_a10_r1_4_unknown_and_draft_routes_show_not_found_and_home_replaces() {
+    fn b19_e7_a10_r1_4_unknown_shows_not_found_and_draft_shows_draft() {
         assert_eq!(
             resolve_route(&Route::Unknown, &CatalogData::default(), None),
             RouteResult::NotFound
@@ -593,9 +579,17 @@ mod tests {
         let draft = RouteView::new().open(Route::Draft {
             draft_id: "d1".to_string(),
         });
-        assert_eq!(draft.result(), RouteResult::NotFound);
+        assert_eq!(
+            draft.result(),
+            RouteResult::Ready(RouteContent::Draft {
+                draft_id: "d1".to_string()
+            })
+        );
         let home = draft.replace(Route::Home);
-        assert_eq!(home.result(), RouteResult::Ready(RouteContent::Home));
+        assert_eq!(
+            home.result(),
+            RouteResult::Ready(RouteContent::Home(HomeContent::Loading))
+        );
         assert_eq!(home.history().entries().len(), 2);
         assert!(
             home.history()
@@ -644,8 +638,16 @@ mod tests {
             .open(thread_route("t1"))
             .apply_catalog(catalog(CatalogPhase::Live))
             .apply_thread(Some(ThreadData {
+                thread_id: "t1".to_string(),
+                revision: 0,
+                phase: ThreadPhase::Live,
+                has_projection: true,
+                failure: None,
+                absent: false,
                 title: Some("Projection title".to_string()),
-                ..thread_data("t1", ThreadPhase::Live)
+                note: None,
+                projection: None,
+                item_overrides: None,
             }));
         assert_eq!(
             view.top_bar().thread_title.as_deref(),
@@ -663,7 +665,6 @@ mod tests {
         };
         let loading = ThreadData {
             has_projection: false,
-            absent: false,
             ..thread_data("t9", ThreadPhase::Synchronizing)
         };
         assert_eq!(
@@ -708,9 +709,16 @@ mod tests {
             cause: "server error".to_string(),
         };
         let never = ThreadData {
+            thread_id: "t1".to_string(),
+            revision: 0,
+            phase: ThreadPhase::Synchronizing,
             has_projection: false,
             failure: Some(failure.clone()),
-            ..thread_data("t1", ThreadPhase::Synchronizing)
+            absent: false,
+            title: None,
+            note: None,
+            projection: None,
+            item_overrides: None,
         };
         assert_eq!(
             resolve_route(&route, &live, Some(&never)),

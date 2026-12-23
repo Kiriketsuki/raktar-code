@@ -1,6 +1,11 @@
 //! Batched reader for one older thread history page. Issue #402.
 
-use raktar_core::ACTIVITY_ITEM_RECORD_KIND;
+use std::collections::HashSet;
+
+use raktar_core::{
+    ACTIVITY_ITEM_RECORD_KIND, RUN_RECORD_KIND, THREAD_STATUS_CANCELLED, THREAD_STATUS_QUEUED,
+    read_run_record, recovery_notice_item_id,
+};
 use raktar_messages::{ActivityItemRecord, from_text};
 use raktar_store::ReadModelRow;
 
@@ -203,6 +208,7 @@ pub(crate) async fn read_history_page(
     thread_id: &str,
     cursor: u64,
 ) -> Result<HistoryPage, ThreadPartsError> {
+    let hidden = hidden_item_runs(store, thread_id).await?;
     let batch = THREAD_ROW_READ_BATCH;
     let batch_len = usize::try_from(batch).map_err(|_| ThreadPartsError::Decode)?;
     let mut below_place =
@@ -223,6 +229,13 @@ pub(crate) async fn read_history_page(
         for row in snapshot.rows {
             last_place = row.place;
             let item = decode_item(&row)?;
+            if item
+                .run_id
+                .as_deref()
+                .is_some_and(|run_id| hidden.contains(run_id))
+            {
+                continue;
+            }
             builder.push(item)?;
             if builder.is_complete() {
                 return builder.build_page();
@@ -237,4 +250,34 @@ pub(crate) async fn read_history_page(
         };
         below_place = Some(place);
     }
+}
+
+async fn hidden_item_runs(
+    store: &StoreHandle,
+    thread_id: &str,
+) -> Result<HashSet<String>, ThreadPartsError> {
+    let rows = store
+        .read_model_rows(RUN_RECORD_KIND)
+        .await
+        .map_err(ThreadPartsError::Store)?;
+    let mut hidden = HashSet::new();
+    for row in rows {
+        if row.thread_id.as_deref() != Some(thread_id) {
+            continue;
+        }
+        let run = read_run_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?;
+        if run.status == THREAD_STATUS_QUEUED {
+            hidden.insert(run.run_id);
+        } else if run.status == THREAD_STATUS_CANCELLED && run.started_at.is_none() {
+            let notice_id = recovery_notice_item_id(&run.run_id);
+            let notice = store
+                .read_model_row(ACTIVITY_ITEM_RECORD_KIND, &notice_id)
+                .await
+                .map_err(ThreadPartsError::Store)?;
+            if notice.is_none() {
+                hidden.insert(run.run_id);
+            }
+        }
+    }
+    Ok(hidden)
 }

@@ -38,7 +38,7 @@ priv fn read_until(mut child: std.sys.IoChild, mut out: std.bytes.Bytes, needle:
         if found && !eof { break true }
     }
 }
-priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.Process, std.sys.Clock, std.sys.ProcSys, GroupKill } fails { std.sys.IoError } {
+priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.Process, std.sys.Clock, std.sys.ProcSys, GroupKill } fails { std.sys.IoError, FailSpawn, FailWait, FailReady, FailLate } {
     let cmd: std.sys.Command = std.sys.command("/bin/sh")
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, script)

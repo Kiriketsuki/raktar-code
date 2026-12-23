@@ -309,6 +309,12 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B192. A catalog snapshot has no limit for its size, as in the baseline. It holds every active project and every active thread. The server refuses no snapshot for its size. The baseline can leave some older rows out of it and load them later. That waits for a later part of this area.
 - B193. At most one frame of a snapshot above 8 MiB waits at a time. The server queues the next frame only when the socket has taken the frame before it. Each of these frames counts under B171 when the server queues it, and B173 holds for it. This is a rule of Raktar Code, not baseline behaviour.
 
+### Slice 1 clarification: Scope of the streams and the history page
+
+- B194. The streams `catalog` and `thread` need the scope `state-read`. A subscribe without this scope gets an error frame with its subscription id and stream name. The tag is `scope-denied`, and `details.required_scope` holds `state-read`. No snapshot and no update follow. The socket stays open, as B34 says. This is baseline behaviour.
+- B195. The history page of B36 needs the scope `state-read`. A request without this scope gets HTTP 403 `scope-denied` with `state-read` in `details.required_scope`. The reply holds no items. This is baseline behaviour.
+- B196. The server checks this scope before it looks for the thread. So a session without `state-read` gets the same refusal for a thread that exists and for an unknown thread. E13 holds only for a session with this scope. This is baseline behaviour.
+
 ## States and transitions
 
 Local desktop session states are Active, Replaced and Expired. Active works. Replaced and Expired revoke the session. New to Active on a successful start. Active to Replaced on a new session. Active to Expired at expiry. Replaced or Expired ends bound sockets.
@@ -496,6 +502,7 @@ Edges:
 - A40. (B189, B190) Send a command id, a thread id, a project id, a message id, a run id and a request id. Use 256 characters and then 257 characters for each. Check that the bound itself passes this check. Check that each longer id gets `invalid-request` and changes nothing. Do the same with the thread id of a subscribe.
 - A41. (B191, B192) Read a thread with many rows of 100 KiB. Check that the first page holds the newest rows and at most 1 MiB of rows. Read a thread whose newest row is larger than 1 MiB. Check that the first page holds this row. Check that runs and plans arrive in both cases. Read a catalog with many active projects, many active threads and long titles. Check that every active project and every active thread arrives with its full title.
 - A42. (B171, B172, B173, B184, B193) Subscribe to a catalog whose snapshot is larger than 8 MiB and ask for a marker. Use a client that reads slowly. Check that the client gets the snapshot complete and in order, and the marker after its last frame. Check that never more than one frame of it waits. Do the same with a thread snapshot larger than 8 MiB and with a catalog snapshot larger than 64 MiB. Check that the subscription stays open.
+- A43. (B194, B195, B196, E5) Use a thread with older items and the id of an unknown thread. Open a session with only the scope `files-read`. Subscribe to `catalog` in this session. Check an error frame with the subscription id, the tag `scope-denied` and `state-read` in `details.required_scope`. Check that no snapshot follows. Subscribe to `thread` with the id of the thread and then with the unknown id. Check the same error for both. Check that the socket stays open. Read a history page for both ids in this session. Check HTTP 403 `scope-denied` with `state-read` in `details.required_scope` for both. Check that no reply holds an item. Open a session with only the scope `state-read`. Subscribe to both streams and read a history page of the thread. Check a snapshot for each stream and a page with older items. Subscribe to `thread` with the unknown id. Check `not-found`.
 
 ## Open questions
 

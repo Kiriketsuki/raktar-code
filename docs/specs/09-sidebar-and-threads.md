@@ -13,6 +13,7 @@ In scope for Slice 1:
 - Live row updates and row order from the catalog stream.
 - The new thread action in the sidebar header.
 - Inline rename and delete with confirmation.
+- The settings control in the sidebar footer.
 
 In scope for Slice 2:
 
@@ -39,7 +40,7 @@ Waiting after Slice 1. A later part of this area owns these sidebar parts.
 - Row actions pin, snooze, archive, copy, mark unread and title refresh: `13-thread-operations-and-status.md` and `19-git-and-checkpoints.md`.
 - Fork, switch briefing, environment move and link entries: `18-environments-and-access.md`, `20-pull-requests-and-issues.md` and `21-conversation-context.md`.
 - Undo notices: `13-thread-operations-and-status.md`.
-- Tool buttons: `15-settings-and-preferences.md`, `20-pull-requests-and-issues.md`, `23-scheduling-and-workflows.md` and `24-usage-accounting.md`.
+- Tool buttons other than the settings control: `20-pull-requests-and-issues.md`, `23-scheduling-and-workflows.md` and `24-usage-accounting.md`.
 - Notices, update pills and warning badges: `08-desktop-shell-and-frame.md`, `13-thread-operations-and-status.md` and `15-settings-and-preferences.md`.
 - Sidebar show, hide, overlay and saved visibility: `08-desktop-shell-and-frame.md` and `14-interface-state-and-sync.md`.
 - Saved sidebar state: `14-interface-state-and-sync.md`.
@@ -54,6 +55,7 @@ Outside this area:
 - Project folder and workspace root: `07-projects-workspaces.md`. Drafts: `10-thread-creation-and-composer.md`.
 - Thread route, top bar and sidebar frame: `08-desktop-shell-and-frame.md`.
 - Agent Client Protocol: `05-provider-engine.md` and `06-provider-onboarding.md`. Docs: https://agentclientprotocol.com/
+- Place, time and close of a notice: `08-desktop-shell-and-frame.md` B49 and B50.
 
 ## Actors
 
@@ -74,7 +76,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 ## Behaviour
 
 - B1. The sidebar list shows the active threads of the one project in the connected environment. In Slice 2 the list shows the active threads of every project of every switched-on environment.
-- B2. The sidebar reads rows from the catalog view of area 14. Snapshots replace rows. Updates add, change or remove rows without a reload.
+- B2. The sidebar reads rows from the catalog view of area 14. Snapshots replace rows. Updates add, change or remove rows at once, with no action of the person.
 - B3. Rows sort newest first by the later of thread creation time and revival time.
 - B4. A row shows the thread title.
 - B5. A row shows the thread status from area 13. It is the presented run status or idle. Values are idle and the area 04 run state names.
@@ -99,7 +101,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B24. A row menu offers Delete as a destructive action. Delete needs the `state-operate` scope. Without it the menu entry disables.
 - B25. The delete confirm setting has default on. When on, Delete opens a confirm dialog. It names the thread title and warns that delete clears conversation history. Cancel closes the dialog and sends no command. When off, the app sends the command at once.
 - B26. On confirm, the app sends the Delete thread command with thread id. The server marks the thread deleted and cancels its active run, attempt, turn and pending approval requests. The thread leaves the catalog and list. The reply carries the commit cursor.
-- B27. When the deleted thread is open, the app opens the newest remaining thread of the project, or home. A navigation failure shows an error notice. In Slice 2 only a remaining thread of the environment and project of the deleted thread counts.
+- B27. When the deleted thread is open, the app opens the newest remaining thread of the project, or home. This route replaces history under `08-desktop-shell-and-frame.md` B37. A navigation failure shows an error notice. In Slice 2 only a remaining thread of the environment and project of the deleted thread counts.
 - B28. On a failed delete, the app shows an error notice and keeps the row.
 - B29. When another client deletes a thread, its row leaves on the catalog update. If open, area 08 returns the app home.
 - B30. Delete is permanent. The deleted thread cannot open and its history is unreadable.
@@ -122,7 +124,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B41. Every row shows the environment mark. This includes the local environment and a single environment.
 - B42. The environment mark shows an environment icon and the display name of the environment.
 - B43. The environment mark adds no screen reader text. The screen reader text of the row does not name the environment.
-- B44. A change of the display name updates the environment mark on every row without a reload.
+- B44. A change of the display name updates the environment mark on every row at once.
 
 ### Slice 2: Row actions across environments
 
@@ -155,6 +157,10 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B62. The app sends the Visit thread command of area 13 to the server of the environment of the thread.
 - B63. While the environment of the open thread is away, the app keeps the visit pending and sends it when the connection returns.
 - B64. Unread state of each row follows area 13. The saved last visit time uses keys of environment id and thread id under area 14 B123.
+
+### Slice 1 clarification: Settings control
+
+- B65. The sidebar footer has a settings control at its left end. It opens the settings screen of `15-settings-and-preferences.md`. This is baseline behaviour. The baseline has a shortcut for it too, primary modifier plus comma. This shortcut waits with the menus of `08-desktop-shell-and-frame.md`.
 
 ## States and transitions
 
@@ -303,6 +309,7 @@ All fields below are visible to the client.
 - A31. (B60, B61) Two environments with the same thread id, project name and repository. Check separate rows and keys.
 - A32. (B62, B63, B64, E22) Open and leave threads of another environment and of an away environment. Check visit target, pending visit, resend and unread state.
 - A33. (B47, B48, B49, E16, E17, E21) Use a session without `state-operate` for the other environment. Check the disabled menu entries. Press F2 and double click a title. Check that no field opens. Take the scope away during a rename. Check that the field closes and the old title stays. Send a delete with the scope lost. Check `scope-denied`.
+- A34. (B65) Open a thread, a draft and the empty home view, one after the other. Select the settings control at the left end of the sidebar footer in each one. Check each time that the settings screen opens.
 
 ## Open questions
 

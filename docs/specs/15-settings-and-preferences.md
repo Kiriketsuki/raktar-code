@@ -11,10 +11,10 @@ In scope for Slice 1:
 - The settings screen as a modal with a close control, grouped left navigation and search.
 - The basic preferences page with interface language and clock format.
 - The look settings page with the System, Light and Dark appearance modes.
-- The environment display name setting.
+- The environment display name setting of the server. Its control waits.
 - The composer preferences page with the send shortcut.
 - The keyboard bindings page with the new thread shortcut override and its conflict warning.
-- The providers page with the provider onboarding entry.
+- The providers page with the form of the local agent and the control for a new check.
 - Saving device preferences and reporting a save failure.
 - The restore device defaults action on the basic preferences page.
 - The reset action for a rejected settings file.
@@ -37,6 +37,9 @@ Waiting for later parts of this area:
 - Project and shared scopes wait for a later part of this area.
 - Inheritance and the conflict display for scoped values wait with those scopes.
 - All other settings pages wait for a later part of this area.
+- More parts of the providers page wait for a later part of this area. They are the control that adds an agent, the choice of a registry agent, the accent color and the choices on the model list.
+- The control for the environment display name waits. In the baseline it stands on the environments page, which comes in Slice 2.
+- The reset control of a single setting and the extra search words of a setting wait for a later part of this area.
 - Project and worktree page content belongs to `07-projects-workspaces.md` and `19-git-and-checkpoints.md`.
 - File, terminal, preview, source control, pull request, tool and secret page content belongs to areas 16 to 22.
 - Environment sharing waits for a later part of this area. Partner environment links belong to `18-environments-and-access.md`.
@@ -80,6 +83,7 @@ Outside this area:
 - The saved environment entries, routes, connection states and credential rule belong to `14-interface-state-and-sync.md`.
 - The wire calls, scopes, proof tokens and session lifetimes belong to `02-wire-protocol.md`.
 - The bind hosts, restart after an exposure change and startup flow belong to `01-environment-runtime.md` and `08-desktop-shell-and-frame.md`.
+- Place, time and close of a notice belong to `08-desktop-shell-and-frame.md` B49 and B50.
 
 ## Actors
 
@@ -104,7 +108,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - Send shortcut. The setting that chooses which key combination sends a prompt.
 - Keyboard binding. A key chord assigned to one named action.
 - Shortcut override. A saved keyboard binding that replaces a default binding.
-- Provider onboarding entry. The control on the providers page that starts provider onboarding.
+- Provider onboarding entry. The part of the providers page in which a person sets the local agent. It is the form of B206.
 - Environments page. The settings page view that shows the environment list.
 - Access page. The settings page view that shows the exposure mode, access invitations and access sessions of one environment.
 - Access lists section. The part of the Access page that shows the access invitation list and the access session list.
@@ -112,14 +116,14 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 ## Behaviour
 
-- B1. Settings opens as a modal screen over the current thread.
-- B2. The settings screen has a close control.
-- B3. The settings screen has a left navigation of pages grouped under headings.
+- B1. Settings opens as a modal screen over the open view. This view is a thread, a draft or the empty home view. For the welcome gate, `07-projects-workspaces.md` B51 holds.
+- B2. The settings screen has a close control. B215 says how the person closes the screen.
+- B3. The settings screen has a left navigation of pages grouped under headings. B217 gives the order of the pages and the headings.
 - B4. The Slice 1 navigation includes basic preferences, look settings, composer preferences, keyboard bindings and providers.
-- B5. Settings search matches page names, setting names and setting descriptions.
+- B5. Settings search matches page names, setting names and setting descriptions. The key that moves the focus to the search is a build choice.
 - B6. Selecting a search result opens its page and moves to the matching setting.
-- B7. The providers page contains the provider onboarding entry.
-- B8. The provider onboarding entry opens the provider onboarding flow for the local environment.
+- B7. The providers page contains the provider onboarding entry. The entry is the form of the local agent under B206.
+- B8. The form of B206 sets the local agent of the local environment. The flows that install an agent or sign in wait for a later part of `06-provider-onboarding.md`.
 - B9. The look settings page offers the appearance mode values System, Light and Dark.
 - B10. The default appearance mode is System.
 - B11. Light shows the light palette and Dark shows the dark palette.
@@ -127,10 +131,10 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B13. The desktop window chrome follows the resolved appearance.
 - B14. The basic preferences page offers interface language values System default and each supported language.
 - B15. The default interface language is English.
-- B16. System default interface language follows the operating system or browser language.
+- B16. System default interface language follows the language of the operating system.
 - B17. The basic preferences page offers clock format values System default, 12 hour and 24 hour.
 - B18. The default clock format is System default.
-- B19. System default clock format follows the operating system or browser clock preference.
+- B19. System default clock format follows the clock preference of the operating system.
 - B20. The composer preferences page offers these send shortcut values: Enter, primary modifier plus Enter for multiline prompts and primary modifier plus Enter always.
 - B21. The default send shortcut is Enter.
 - B22. With the Enter value, Enter sends a prompt.
@@ -260,7 +264,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 ### Slice 2: Live access lists and loading states
 
-- B125. The access lists follow the access stream for the selected environment when the session holds sessions-read. An invitation or session change from another client updates the lists without a reload.
+- B125. The access lists follow the access stream for the selected environment when the session holds sessions-read. An invitation or session change from another client updates the lists at once.
 - B126. The access lists section header shows the count of rows for access sessions. It adds the count of invitation rows when at least one exists. Before the snapshot arrives, the count shows zero.
 - B127. While the access stream loads, the expanded list shows no rows and no empty message.
 - B128. When the person expands a snapshot with no invitations and no sessions, the list shows an empty message.
@@ -317,7 +321,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B161. The server keeps a rejected settings file unchanged and writes a warning to its log. A later save of a setting of this file fails under E24 and changes nothing, so the old content stays. The app shows a save error. Only the reset of B175 ends this while the server runs.
 - B162. The form of the settings file is a build choice. A store with one record for each setting follows B160 too. One unreadable value then sends all settings of the file back to their default values.
 - B163. While the server holds a rejected settings file, it reports one settings file problem. The server settings part of the environment profile stream carries it, in the snapshot and in each update of this part. The problem ends when a later start of the server can read the file, or when the server accepts a reset under B177. This is a rule of Raktar Code, not baseline behaviour. The baseline reports the problem only in its log, in a failed save and in the server diagnostic check command.
-- B164. When a snapshot or an update of the local environment carries a settings file problem, the app shows a warning notice. The notice says that the server rejected the stored settings and that default settings apply. The app shows it one time while the problem stays, and again at each start of the app. A reconnect shows no second notice, also when the server started again. A snapshot or an update without the problem takes the notice away. After that, a later problem shows the notice again. This is a rule of Raktar Code, not baseline behaviour. The baseline shows no notice at the start.
+- B164. When a snapshot or an update of the local environment carries a settings file problem, the app shows a warning notice. The notice says that the server rejected the stored settings and that default settings apply. The app shows it one time while the problem stays, and again at each start of the app. A reconnect shows no second notice, also when the server started again. A snapshot or an update without the problem takes the notice away. The notice stays until then, or until the person closes it. After that, a later problem shows the notice again. This is a rule of Raktar Code, not baseline behaviour. The baseline shows no notice at the start.
 - B165. In this slice the server reads the settings file only at its start. The baseline also reads a changed file while the server runs. That waits for a later part of this area.
 - B166. A stored text outside its bound counts as a value that the server cannot read. The server does not cut it and does not use it. For the display name, the server applies the trim of B42 first and then the bound of B43. For the id, the driver, the display name and the accent color of a configured provider record, `05-provider-engine.md` B159 holds. For the name of an environment variable of the local agent, `06-provider-onboarding.md` E11 holds.
 - B167. A value of another kind counts too, such as a number in place of a text. The same holds for a configured provider record with no driver and for an environment variable with no name. The server also rejects a settings file that is empty, is cut off or has another form. In a store with one record for each setting, this holds for each record.
@@ -366,6 +370,26 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B204. The server replaces a value record only with a complete new one, as in the baseline. So the earlier value record stays whole when a hard stop comes during the write. The half written one can stay beside it. The delete of B203 also takes each half written value record, so no part of a value stays. The form of such a file is a build choice. This delete is a rule of Raktar Code, not baseline behaviour.
 - B205. The delete of a value record can fail after the commit of a save, at a start or at a clean stop. The save then stands, the start goes on and the clean stop goes on. The server writes a warning to the log. It tries the delete again at the next clean stop or start. While the server rejects the settings file, it runs no delete of B203 and B204, as B198 says. This is a rule of Raktar Code, not baseline behaviour.
 
+### Slice 1 clarification: Form of the local agent
+
+- B206. The providers page shows the form of the local agent as soon as it opens. The form has a switch for on and off. It has fields for the display name, the executable, the arguments and the environment variables. The page also shows the provider record of the agent, as `06-provider-onboarding.md` B38 says. This is baseline behaviour. The order and the look of these parts are a build choice.
+- B207. A text field saves when the person leaves it or presses Enter in it. A text that did not change saves nothing. The switch saves at once. This is baseline behaviour. `06-provider-onboarding.md` B31 starts a ready check after a save.
+- B208. The form shows one row for each argument, in launch order. One control adds a row at the end, and each row has a control that removes it. Both save at once, so a new row is an empty argument until the person types one. This is baseline behaviour.
+- B209. The form shows one row for each environment variable, with its name, its value and its sensitive flag. One control adds a row at the end, and each row has a control that removes it. B200 says how a sensitive variable shows. The control that removes a row and the control for the sensitive flag save at once. A new row that the person did not change does not count, and the form does not save it. While another row has no name, or a name with characters that `06-provider-onboarding.md` refuses, the form saves no change of the variables. It marks the name field of this row. This is baseline behaviour.
+- B210. A session without the scope `providers-configure` sees the form and can change nothing in it. A note on the page says so. This is baseline behaviour.
+- B211. The header of the providers page has a control that sends the check request of `06-provider-onboarding.md` B34. The control shows the time since the last check. While its check runs, it says so and is disabled. It is disabled too in a session without the scope `state-read`. This is baseline behaviour. It is disabled too in a session without the scope `state-operate`. This is a rule of Raktar Code, not baseline behaviour.
+- B212. While the connection of the local environment is not Connected, the providers page shows a note in place of the form. The note names the environment and asks the person to reconnect it. The keyboard bindings page shows a note too, and its controls are off. The settings that the app saves on the device still work. This is baseline behaviour.
+
+### Slice 1 clarification: Frame of the settings screen
+
+- B213. In a window that is 640 logical pixels wide or wider, the settings screen stands in the middle of the window. The rest of the window gets dim. The screen is at most 1,280 logical pixels wide and 960 high. A margin of at least 24 logical pixels stays free on each side. In a window that is 1,024 logical pixels wide or wider, this margin is at least 40. The screen leaves the window buttons free. This is baseline behaviour.
+- B214. In a window less than 640 logical pixels wide, the settings screen fills the window below the strip of the window buttons. A drag on this strip still moves the window. This is baseline behaviour.
+- B215. The close control stands at the right end of the header of the screen. Escape closes the screen too. A repeat of a held Escape key does not close it. A press that starts and ends on the dim part of the window also closes it. An open menu, list or dialog takes Escape first, as `08-desktop-shell-and-frame.md` B48 says. A text field of B207 saves before the screen closes. A new shortcut that the person did not save goes away. This is baseline behaviour.
+- B216. The settings screen opens on the basic preferences page, also when the person closed it on another page. The control of `07-projects-workspaces.md` B51 and the control of `10-thread-creation-and-composer.md` B10 open the providers page instead. This is baseline behaviour.
+- B217. The navigation has two groups. The first group holds basic preferences, look settings, composer preferences and keyboard bindings, in this order. It has no visible heading, and a screen reader gets one. The second group holds the providers page under a visible heading for agents. This is baseline behaviour. The baseline has more pages. They hold no setting of this slice, so they do not show. The form of the setting controls and of the page header is a build choice.
+- B218. The navigation is 240 logical pixels wide. In a window less than 768 logical pixels wide, it is a strip of 56 logical pixels with one icon for each page. The search is an icon there too. Selecting it opens the search over the page. This is baseline behaviour.
+- B219. Selecting the shortcut of a row on the keyboard bindings page starts a recording. The next key press fills the shortcut and ends the recording. A press of only a modifier key does not count. Escape with no modifier ends the recording, brings the old shortcut back and leaves the settings screen open. The Save control of B35 shows only after a change. This is baseline behaviour.
+
 ## States and transitions
 
 Settings screen:
@@ -376,7 +400,7 @@ Settings screen:
 
 Allowed transitions:
 
-- Closed to Open when the person opens settings.
+- Closed to Open when the person uses the settings control of `09-sidebar-and-threads.md` B65, or a control that opens one of its pages.
 - Open to Closed when the person uses the close control.
 - Open to Searching when the person types a query.
 - Searching to Open when the person clears the query or presses Escape.
@@ -559,7 +583,7 @@ The server keeps one value record for each sensitive value that is not empty.
 
 ### Provider onboarding entry
 
-This area owns no provider data or onboarding fields. The providers page holds the entry only.
+This area owns no provider data. The providers page holds the form of B206. `05-provider-engine.md` and `06-provider-onboarding.md` own the fields, their defaults and their bounds.
 
 ### Slice 2: Default link address record
 
@@ -580,7 +604,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - Server settings reset: a client asks the server to take the content of a rejected settings file out of use. The operation name is `server-settings-reset`. The call is a command under `02-wire-protocol.md` B9. Its command id has the bound of `02-wire-protocol.md` B189. The payload is an object with no field, so the call has no other input limit. The server checks the scope `settings-update`, then the scope `providers-configure` and then the state of B177. The reply carries the server settings with their default values and no settings file problem. Area 02 owns the call encoding. The transport is a build choice. The call is a rule of Raktar Code, not baseline behaviour.
 - Keyboard binding reset: a client sends the default binding and the binding to replace. Each names its action, chord and optional condition. The server checks the scope `settings-update`, as in the baseline. The reply carries the effective list and the list of problems. The transport is a build choice.
 - Keyboard binding update: after a save or reset, every client of the environment shows the effective list. The update arrives on the environment profile stream of `02-wire-protocol.md`. The update carries the effective list and the list of problems. The transport is a build choice.
-- Provider onboarding entry action: the settings screen opens the provider onboarding flow of area 06. This area owns no fields.
+- Save of the form of the local agent: the app sends the message of `06-provider-onboarding.md` for the local agent settings. The server checks the scope `providers-configure`, as B50 of that spec says. This area owns no fields.
 - Access page reads and changes: the page reads the access stream. The page reads the scopes of its own session through Own session read of `02-wire-protocol.md`. The page sends Access invitation create, Access invitation revoke, Access session revoke and Other access sessions revoke. Area 02 owns the encoding, scopes and errors. This area adds no message.
 - Default link address read and save: the desktop app reads and saves the default link address through the device layer of area 14. No server message exists. Field names belong to Raktar Code. The transport is a build choice.
 - Exposure mode read and change: the Access page uses the exposure mode messages of area 18. This area adds no message.
@@ -589,7 +613,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 ## Errors and edge cases
 
 - E1. The device write for appearance mode fails. The app shows an error notice that the theme selection was not saved and keeps the previous mode.
-- E2. The device write for language, clock format or send shortcut fails. The open window keeps the new value and shows no notice. Reload restores the saved value.
+- E2. The device write for language, clock format or send shortcut fails. The open window keeps the new value and shows no notice. The next start of the app shows the saved value again.
 - E3. A keyboard binding save fails on the server. The app shows an error notice with the cause or a not saved message.
 - E4. A shortcut chord matches another active binding with the same condition or an always active condition. The row shows the conflict warning and still allows Save.
 - E5. The connection lacks settings write permission. The keyboard bindings controls are read only and a notice states the connection cannot change them.
@@ -615,12 +639,13 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - E25. A client sends a reset while the server holds no rejected settings file. The server replies with HTTP 409 `conflict` with `details.reason` of `settings-file-not-rejected` and changes nothing. The app closes the dialog and tells the person that the server does not reject the settings any more.
 - E26. A reset fails for another reason, such as a missing scope, a failed commit or a lost connection. The app shows an error notice with the cause. The dialog stays open, and its controls work again. After a lost connection, the next snapshot shows if the reset worked. When it worked, B187 closes the dialog.
 - E27. The server cannot read a value record. An absent value record is no such case, and B192 holds for it. The start of the server goes on, and the server does not reject the settings file. It starts no agent without the value. The detection fails under `06-provider-onboarding.md` B22, and the message names the variable. A save with a new value replaces the record. In the baseline no provider shows in this case and a save of a new value fails, so this is a rule of Raktar Code.
+- E28. The server refuses a save of the form of the local agent. The app shows an error notice with the reason. A text field shows the stored value again.
 
 ## Acceptance criteria
 
-- A1. (B1, B2, B3, B4) Open settings from a thread. Check the modal, close control, grouped navigation and five pages.
+- A1. (B1, B2, B3, B4) Open settings from a thread, from a draft and from the empty home view. Check the modal, the close control, the grouped navigation and the five pages each time.
 - A2. (B5, B6, E7) Search by name and description. Check the result, the jump to the row and the empty message.
-- A3. (B7, B8) Open the providers page and start the entry. Check that provider onboarding opens for the local environment.
+- A3. (B7, B8, B206) Open the providers page. Check that it shows the form of the local agent with its switch and its fields. Check that it shows the provider record of this agent.
 - A4. (B9, B10, B11) Read the look settings page. Check the values, the System default and both palettes.
 - A5. (B12) Change the operating system appearance while System is active. Check the live update with no restart.
 - A6. (B13) Check the window chrome color against the resolved appearance for each mode.
@@ -633,7 +658,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A13. (B33, B34, B35, B36) Edit one new thread binding and select Save. Check the chord, the kept default and reset.
 - A14. (B37, B38, E4) Enter a chord used by another active action. Check the warning names it and Save remains allowed.
 - A15. (E1) Make the appearance mode device write fail. Check the error notice and the unchanged mode.
-- A16. (E2) Make the language device write fail. Check the window value, no notice and the old value after reload.
+- A16. (E2) Make the language device write fail. Check the window value, no notice and the old value after a restart of the app.
 - A17. (E3) Make a keyboard binding save fail. Check the error notice and the previous binding.
 - A18. (E5, E6) Open server setting pages without write permission and with no environment. Check the notices and no save.
 - A19. (E8) Clear the binding chord. Check that Save is disabled and the client sends no request.
@@ -677,6 +702,13 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A57. (B200) Open the form of the local agent settings and add a variable. Check that it has the sensitive flag. Save it with a value and open the form again. Check that the form shows the name and the mark and no value. Check that the name and the flag cannot change. Type a new value. Check that both can change.
 - A58. (B194, B195, B202, B203, B204) Use an agent that reports a digest of each variable that it gets. Do each of the four steps with a new store that holds one sensitive variable with a random text as its value. End the server process by force in the middle of a save, and start the server again. In the first step, save a new value. End the process after the change of the value record and before the commit. Check that the settings are as before and that the agent gets the new value. Check that no event and no stored reply exists for this save. In the second step, add another sensitive variable. End the process at the same point. Check that the settings do not name this variable. Check that no value record holds its value. In the third step, remove the variable. End the process after the commit and before the delete of the value record. Check that the settings do not name the variable and that the agent does not get it. Check that no value record holds its value. In the fourth step, save a new value. End the process while the server writes the value record. Check that the agent gets the first value. Search every file of the state home for a part of the new value. Check that there is no hit.
 - A59. (B194, B203, B205) Save a sensitive variable. Make the delete of its value record fail. Remove the variable. Check that the save stands, with one warning in the log. Check that the agent does not get the value. Let the delete work again and stop the server cleanly. Check that the value record is gone. Take a store with a value record that belongs to no variable. Make its delete fail and start the server. Check that the server reports ready, with one warning in the log. Stop the server cleanly, with the delete still failing. Check that the stop ends, with one more warning in the log. Let the delete work again and start the server again. Check that the value record is gone. Take such a store again. Store a display name of 65 units and start the server. Check that the value record stays.
+- A60. (B206, B207, B208, B209, E28) Use a new state home and open the providers page. Type the path of a local agent into the executable field and press Enter. Check that the server has the value. Check that the provider record shows a ready agent after the check. Add two arguments with a text each. Remove the first one. Check that the agent gets only the second one. Add a variable with a name and a value. Check that the agent gets it. Add a variable with a value and no name. Change the first variable. Check that the server keeps the old variables. Check that the form marks the empty name field. Remove the row with no name. Check that the server gets the changed variable. Turn the agent off. Check that the provider record has status disabled. Make the server refuse the next save. Type another executable and leave the field. Check that an error notice gives the reason. Check that the field shows the stored value again.
+- A61. (B210, B211) Open the providers page and select the check control. Check that it is disabled while its check runs. Check that it then shows the time since this check. Use a session without `providers-configure`. Check that the form shows, that no part of it can change and that a note says so. Use a session without `state-read`. Check that the check control is disabled. Use a session without `state-operate`. Check that the check control is disabled.
+- A62. (B212) Open the providers page and end the connection. Check that a note in place of the form asks the person to reconnect the environment. Open the keyboard bindings page. Check that its controls are off. Change the appearance mode. Check that the app saves the change. Connect again. Check that the providers page shows the form.
+- A63. (B213, B214) Open the settings in a window of 1,600 by 1,200 logical pixels. Check that the screen is 1,280 by 960 logical pixels and stands in the middle. Make the window 1,100 by 780 logical pixels. Check a margin of 40 logical pixels at the left and at the right. Make the window 1,000 logical pixels wide. Check a margin of 24 logical pixels at the left and at the right. Check that the window buttons work. Make the window 639 logical pixels wide. Check that the screen fills the window below the window buttons. Drag the strip of the window buttons. Check that the window moves.
+- A64. (B215) Open the settings and press the close control. Check that the screen is gone. Open it and press Escape. Check that it is gone. Open it and press the dim part. Check that it is gone. Open it, press inside the screen and end the press on the dim part. Check that it stays. Open a list on a page and press Escape. Check that only the list closes. Type a new executable on the providers page and press Escape. Open the page again. Check that the server has the new value. Record another shortcut and close the screen without Save. Open the page again. Check that the old shortcut shows.
+- A65. (B216, B217, B218) Open the settings, select the look settings and close the screen. Open it again. Check that the basic preferences show. Check the order of the five pages and the one visible heading. Make the window 767 logical pixels wide. Check a strip of five icons and the search icon. Select the search icon. Check that the search opens over the page.
+- A66. (B219) Select the shortcut of the new thread action. Press Shift alone. Check that the recording goes on. Press Escape. Check the old shortcut, the open settings screen and that Save does not show. Select the shortcut again and press another chord. Check that the row shows this chord and that Save shows.
 
 ## Open questions
 

@@ -138,7 +138,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It adds these loca
 - B37. An approval request waits until a person answers or the turn stops.
 - B38. Approve returns the ACP allow-once option to the waiting agent callback. Decline returns reject-once. The turn continues from the agent.
 - B39. When the agent offers no matching option, the engine returns a cancelled outcome to the agent.
-- B40. A stop cancels pending requests and returns cancelled to the agent.
+- B40. A stop cancels pending requests and returns cancelled to the agent. A message that replaces the active attempt under `04-orchestration-core.md` B20 does the same for the requests of the old attempt.
 - B41. An orderly close cancels pending approval requests and closes the connection. A failed worker connection or a server restart expires pending approval requests.
 
 ### Slice 2: Tool endpoint injection

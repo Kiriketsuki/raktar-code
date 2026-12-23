@@ -1,0 +1,133 @@
+name: Blood
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "blood/**"
+      - ".github/workflows/ci-blood.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "blood/**"
+      - ".github/workflows/ci-blood.yml"
+  workflow_dispatch:
+    inputs:
+      test_filter:
+        description: "Run only blood test -k with this value"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  blood:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the Clang version
+        run: |
+          set -euo pipefail
+          clang --version | head -n 1
+          major=$(clang -dumpversion | cut -d. -f1)
+          if [ "$major" -lt 16 ]; then
+            echo "Blood needs Clang 16 or later" >&2
+            exit 1
+          fi
+      - name: Install Blood 0.0.19
+        run: |
+          set -euo pipefail
+          version=0.0.19
+          archive=blood-$version-linux-x86_64.tar.gz
+          sha256=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+          base=https://github.com/anomalyco/blood/releases/download/v$version
+          install_dir="$HOME/.local/blood"
+          mkdir -p "$install_dir"
+          curl -fsSL --proto '=https' "$base/$archive" -o "$install_dir/$archive"
+          echo "$sha256  $install_dir/$archive" | sha256sum -c -
+          tar -xzf "$install_dir/$archive" -C "$install_dir"
+          rm "$install_dir/$archive"
+          if [ ! -x "$install_dir/blood" ] || [ ! -s "$install_dir/std-store/sysroot.k2" ]; then
+            echo "Blood archive is incomplete" >&2
+            exit 1
+          fi
+          echo "$install_dir" >> "$GITHUB_PATH"
+      - name: Show the Blood version
+        run: blood --version
+      - name: Check Blood sources
+        if: inputs.test_filter == ''
+        working-directory: blood
+        run: blood check
+      - name: Lint Blood sources
+        if: inputs.test_filter == ''
+        working-directory: blood
+        run: blood lint
+      - name: Run Blood tests
+        if: inputs.test_filter == ''
+        working-directory: blood
+        run: blood test
+      - name: Build the Blood program
+        if: inputs.test_filter == ''
+        working-directory: blood
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/raktar-capture"
+          start=$(date +%s%N)
+          blood build capture.main -o "$out"
+          end=$(date +%s%N)
+          echo "build_ms=$(( (end - start) / 1000000 ))"
+          echo "binary_bytes=$(stat -c %s "$out")"
+      - name: Check the Blood program
+        if: inputs.test_filter == ''
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/raktar-capture"
+          check() {
+            name="$1"
+            request="$2"
+            expected="$3"
+            reply=$(printf '%s' "$request" | "$bin")
+            if [ "$reply" != "$expected" ]; then
+              printf 'failed: %s\nexpected: %s\nactual: %s\n' "$name" "$expected" "$reply" >&2
+              exit 1
+            fi
+            printf 'ok: %s\n' "$name"
+          }
+          check "exit code and both outputs" \
+            '{"program":"/bin/sh","arguments":["-c","printf out; printf err >&2; exit 7"],"environment":[],"remove_environment":[],"working_folder":"/tmp","timeout_ms":5000,"stdout_bytes":4096,"stderr_bytes":4096,"stop_on_stdout_limit":true,"stop_on_stderr_limit":true}' \
+            '{"exit_code":7,"stdout":[111,117,116],"stderr":[101,114,114],"stdout_overflow":false,"stderr_overflow":false}'
+          check "time limit error" \
+            '{"program":"/bin/sh","arguments":["-c","sleep 1"],"environment":[],"remove_environment":[],"working_folder":"/tmp","timeout_ms":150,"stdout_bytes":4096,"stderr_bytes":4096,"stop_on_stdout_limit":true,"stop_on_stderr_limit":true}' \
+            '{"error":{"tag":"process-wait-timeout","message":"process exit timed out"}}'
+          check "request that is not JSON" \
+            'not json' \
+            '{"error":{"tag":"invalid-argument","message":"argument is not valid"}}'
+      - name: Measure 16 MiB capture
+        if: inputs.test_filter == ''
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/raktar-capture"
+          request='{"program":"/bin/sh","arguments":["-c","yes o | head -c 16777216"],"environment":[],"remove_environment":[],"working_folder":"/tmp","timeout_ms":60000,"stdout_bytes":16777216,"stderr_bytes":0,"stop_on_stdout_limit":false,"stop_on_stderr_limit":false}'
+          start=$(date +%s%N)
+          printf '%s' "$request" | "$bin" > "$RUNNER_TEMP/capture-16m.json"
+          end=$(date +%s%N)
+          echo "capture_16m_ms=$(( (end - start) / 1000000 ))"
+          echo "reply_bytes=$(stat -c %s "$RUNNER_TEMP/capture-16m.json")"
+      - name: Run filtered Blood tests
+        if: inputs.test_filter != ''
+        working-directory: blood
+        env:
+          BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
+        run: blood test -k "$BLOOD_TEST_FILTER"

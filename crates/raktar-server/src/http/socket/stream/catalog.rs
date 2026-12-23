@@ -1,30 +1,27 @@
 //! Catalog subscription replay, snapshots and update frames.
 
-use raktar_store::{EventFilter, StoredEvent};
-use raktar_wire::{
-    CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, CatalogChange, CatalogSnapshot,
-    CatalogUpdate, Envelope, EnvelopeKind, encode_socket,
+use raktar_core::{
+    PROJECT_CREATED_EVENT, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT,
+    THREAD_RETIRED_EVENT,
 };
+use raktar_messages::{Event, FromValue, ProjectRecord, ThreadRecord, from_text};
+use raktar_store::StoredEvent;
+use raktar_wire::{
+    CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED,
+    CATALOG_ROW_ID_FIELD, CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate, Envelope,
+    EnvelopeKind,
+};
+use serde_json::{Map, Value as JsonValue};
 
 use super::super::frames::{self, CATALOG_STREAM};
 use super::live::internal_error;
+use super::replay::{Replay, ReplayError, read_replay};
 use super::{
-    CatalogSubscription, ERROR_STORE_READ, ERROR_UPDATE_ENCODE, REPLAY_COUNT_EXTRA, StreamState,
-    queue_error,
+    CatalogSubscription, ERROR_EVENT_DECODE, ERROR_STORE_READ, ERROR_UPDATE_ENCODE, StreamState,
+    SubscriptionKind, queue_error,
 };
 use crate::command_task::{CommandHandle, ENVIRONMENT_STREAM_PREFIX};
 use crate::logging::COMPONENT;
-
-#[derive(Debug)]
-pub(super) enum ReplayError {
-    SnapshotFallback,
-    Internal,
-}
-
-pub(super) struct CatalogReplay {
-    pub(super) frames: Vec<Envelope>,
-    pub(super) cursor: u64,
-}
 
 pub(super) async fn subscribe_catalog(
     commands: &CommandHandle,
@@ -43,11 +40,21 @@ pub(super) async fn subscribe_catalog(
     if cursor > latest {
         return open_catalog_with_snapshot(state, id, latest, wait_for_marker);
     }
-    match replay_catalog(commands, &id, cursor, latest).await {
+    match read_replay(
+        commands,
+        SubscriptionKind::Catalog,
+        &id,
+        cursor,
+        latest,
+        None,
+    )
+    .await
+    {
         Ok(replay) => send_replay_and_register(state, id, replay, wait_for_marker),
         Err(ReplayError::SnapshotFallback) => {
             open_catalog_with_snapshot(state, id, latest, wait_for_marker)
         }
+        Err(ReplayError::Parse) => fail_subscribe(state, &id, ERROR_EVENT_DECODE),
         Err(ReplayError::Internal) => fail_subscribe(state, &id, ERROR_STORE_READ),
     }
 }
@@ -89,7 +96,7 @@ fn open_catalog_with_snapshot(
 fn send_replay_and_register(
     mut state: StreamState,
     id: String,
-    replay: CatalogReplay,
+    replay: Replay,
     wait_for_marker: bool,
 ) -> (StreamState, bool) {
     let end_cursor = replay.cursor;
@@ -150,73 +157,16 @@ pub(super) fn catalog_marker_frame(id: &str, cursor: Option<u64>) -> Option<Enve
     frame
 }
 
-async fn replay_catalog(
-    commands: &CommandHandle,
-    id: &str,
-    cursor: u64,
-    latest: u64,
-) -> Result<CatalogReplay, ReplayError> {
-    let start = i64::try_from(cursor).map_err(|_| ReplayError::Internal)?;
-    let end = i64::try_from(latest).map_err(|_| ReplayError::Internal)?;
-    let limit = u32::try_from(CATALOG_REPLAY_MAX_EVENTS.saturating_add(REPLAY_COUNT_EXTRA))
-        .map_err(|_| ReplayError::Internal)?;
-    let filter = EventFilter {
-        start,
-        end: Some(end),
-        stream: None,
-        event_type: None,
-        command_id: None,
-        limit: Some(limit),
-    };
-    let events = commands
-        .read_events(filter)
-        .await
-        .map_err(|_| ReplayError::Internal)?;
-    if events.len() > CATALOG_REPLAY_MAX_EVENTS {
-        return Err(ReplayError::SnapshotFallback);
-    }
-    build_catalog_replay(id, cursor, &events)
-}
-
-pub(super) fn build_catalog_replay(
-    id: &str,
-    cursor: u64,
-    events: &[StoredEvent],
-) -> Result<CatalogReplay, ReplayError> {
-    let mut frames = Vec::with_capacity(events.len());
-    let mut total_bytes = 0_usize;
-    let mut last_cursor = cursor;
-    for stored in events {
-        let event_cursor = u64::try_from(stored.seq).map_err(|_| ReplayError::Internal)?;
-        let frame = stored_update_envelope(id, stored, event_cursor)?;
-        let bytes = encode_socket(&frame)
-            .map_err(|_| ReplayError::Internal)?
-            .len();
-        total_bytes = total_bytes
-            .checked_add(bytes)
-            .ok_or(ReplayError::SnapshotFallback)?;
-        if total_bytes > CATALOG_REPLAY_MAX_BYTES {
-            return Err(ReplayError::SnapshotFallback);
-        }
-        frames.push(frame);
-        last_cursor = event_cursor;
-    }
-    Ok(CatalogReplay {
-        frames,
-        cursor: last_cursor,
-    })
-}
-
-fn stored_update_envelope(
+pub(super) fn stored_update_envelope(
     id: &str,
     stored: &StoredEvent,
     cursor: u64,
 ) -> Result<Envelope, ReplayError> {
-    if is_catalog_event(&stored.stream) {
-        catalog_change_envelope(id, cursor, stored.event_type.clone())
-    } else {
-        cursor_only_update_envelope(id, cursor)
+    if !is_catalog_event(&stored.stream) || catalog_event_kind(&stored.event_type).is_none() {
+        return cursor_only_update_envelope(id, cursor);
     }
+    let event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
+    live_update_envelope(id, cursor, &event)
 }
 
 pub(super) fn is_catalog_event(stream: &str) -> bool {
@@ -230,9 +180,17 @@ pub(super) fn cursor_only_update_envelope(id: &str, cursor: u64) -> Result<Envel
 pub(super) fn catalog_change_envelope(
     id: &str,
     cursor: u64,
-    change_type: String,
+    event: &Event,
 ) -> Result<Envelope, ReplayError> {
-    catalog_update_envelope(id, cursor, Some(catalog_change(change_type)))
+    catalog_update_envelope(id, cursor, catalog_change(event)?)
+}
+
+pub(super) fn live_update_envelope(
+    id: &str,
+    cursor: u64,
+    event: &Event,
+) -> Result<Envelope, ReplayError> {
+    catalog_change_envelope(id, cursor, event)
 }
 
 fn catalog_update_envelope(
@@ -250,12 +208,106 @@ fn catalog_update_envelope(
     .ok_or(ReplayError::Internal)
 }
 
-fn catalog_change(change_type: String) -> CatalogChange {
-    CatalogChange {
-        change_type,
+enum CatalogEventKind {
+    ProjectChanged,
+    ThreadChanged,
+    ThreadRemoved,
+}
+
+fn catalog_event_kind(event_type: &str) -> Option<CatalogEventKind> {
+    match event_type {
+        PROJECT_CREATED_EVENT => Some(CatalogEventKind::ProjectChanged),
+        THREAD_CREATED_EVENT | THREAD_RENAMED_EVENT | THREAD_RETIRED_EVENT => {
+            Some(CatalogEventKind::ThreadChanged)
+        }
+        THREAD_DELETED_EVENT => Some(CatalogEventKind::ThreadRemoved),
+        _ => None,
+    }
+}
+
+fn catalog_change(event: &Event) -> Result<Option<CatalogChange>, ReplayError> {
+    if !is_catalog_event(&event.stream) {
+        return Ok(None);
+    }
+    match catalog_event_kind(&event.event_type) {
+        Some(CatalogEventKind::ProjectChanged) => project_change(&event.payload).map(Some),
+        Some(CatalogEventKind::ThreadChanged) => thread_change(&event.payload).map(Some),
+        Some(CatalogEventKind::ThreadRemoved) => thread_removed(&event.payload).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn project_change(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
+    let record = ProjectRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
+    Ok(CatalogChange {
+        change_type: CATALOG_CHANGE_PROJECT_CHANGED.to_string(),
+        location: Some(CatalogLocation::Active),
+        record: Some(project_record_json(&record)),
+        id: None,
+    })
+}
+
+fn thread_change(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
+    let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
+    let location = if record.retired {
+        CatalogLocation::Archived
+    } else {
+        CatalogLocation::Active
+    };
+    Ok(CatalogChange {
+        change_type: CATALOG_CHANGE_THREAD_CHANGED.to_string(),
+        location: Some(location),
+        record: Some(thread_record_json(&record)),
+        id: None,
+    })
+}
+
+fn thread_removed(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
+    let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
+    Ok(CatalogChange {
+        change_type: CATALOG_CHANGE_THREAD_REMOVED.to_string(),
         location: None,
         record: None,
-        id: None,
+        id: Some(record.thread_id),
+    })
+}
+
+fn project_record_json(record: &ProjectRecord) -> JsonValue {
+    let mut map = Map::new();
+    insert_text(&mut map, CATALOG_ROW_ID_FIELD, &record.project_id);
+    insert_text(&mut map, "title", &record.title);
+    insert_text(&mut map, "workspace_root", &record.workspace_root);
+    insert_text(&mut map, "created_at", &record.created_at);
+    insert_text(&mut map, "updated_at", &record.updated_at);
+    insert_optional_text(&mut map, "deleted_at", &record.deleted_at);
+    JsonValue::Object(map)
+}
+
+fn thread_record_json(record: &ThreadRecord) -> JsonValue {
+    let mut map = Map::new();
+    insert_text(&mut map, CATALOG_ROW_ID_FIELD, &record.thread_id);
+    insert_text(&mut map, "project_id", &record.project_id);
+    insert_text(&mut map, "title", &record.title);
+    insert_text(&mut map, "status", &record.status);
+    insert_text(&mut map, "provider", &record.provider);
+    insert_text(&mut map, "model", &record.model);
+    insert_text(&mut map, "permission_mode", &record.permission_mode);
+    insert_text(&mut map, "work_style", &record.work_style);
+    map.insert("retired".to_string(), JsonValue::Bool(record.retired));
+    insert_optional_text(&mut map, "retired_at", &record.retired_at);
+    insert_text(&mut map, "created_at", &record.created_at);
+    insert_text(&mut map, "updated_at", &record.updated_at);
+    insert_optional_text(&mut map, "deleted_at", &record.deleted_at);
+    JsonValue::Object(map)
+}
+
+fn insert_text(map: &mut Map<String, JsonValue>, key: &str, value: &str) {
+    map.insert(key.to_string(), JsonValue::String(value.to_string()));
+}
+
+fn insert_optional_text(map: &mut Map<String, JsonValue>, key: &str, value: &Option<String>) {
+    if let Some(text) = value {
+        insert_text(map, key, text);
     }
 }
 
@@ -267,8 +319,9 @@ fn fail_subscribe(mut state: StreamState, id: &str, message: &'static str) -> (S
 
 #[cfg(test)]
 mod tests {
-    use super::{CatalogReplay, cursor_only_update_envelope, send_replay_and_register};
+    use super::{cursor_only_update_envelope, send_replay_and_register};
     use crate::http::socket::stream::StreamState;
+    use crate::http::socket::stream::replay::Replay;
     use raktar_wire::{CATALOG_REPLAY_MAX_EVENTS, EnvelopeKind};
 
     #[test]
@@ -278,7 +331,7 @@ mod tests {
         for cursor in 1..=limit {
             frames.push(cursor_only_update_envelope("sub", cursor).expect("frame"));
         }
-        let replay = CatalogReplay {
+        let replay = Replay {
             frames,
             cursor: limit,
         };

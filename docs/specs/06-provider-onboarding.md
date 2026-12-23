@@ -91,11 +91,11 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 - B31. The server runs a ready check after server start, after a change to configured provider settings and on a periodic interval.
 - B32. The periodic interval defaults to five minutes.
 - B33. The server reuses a successful check result until the check cache expires. The cache lasts 15 minutes for more than one model. It lasts 30 seconds and doubles to five minutes for zero or one model.
-- B34. A check request runs the ready check again and bypasses the check cache and model list.
+- B34. A check request runs the ready check again and bypasses the check cache and model list. `15-settings-and-preferences.md` B211 gives the control for it.
 - B35. A periodic detection failure keeps a ready record and repeats the check after 30 seconds. A second failure publishes the error.
 - B36. After a server restart, the record shows the last finished result until a new check finishes.
 - B37. A record change reaches clients in a provider record update.
-- B38. The desktop app shows the record state, message, version and sign-in status where provider onboarding appears.
+- B38. The welcome gate and the providers page show the name of the agent, the record state, message, version and sign-in status. The name is the display name of the local agent settings. Without one, the app shows a default name. The words of this name and the look of these parts are build choices.
 - B39. Clients use the model list in the provider record for model choice. A client picks the model with the default flag first and the first model otherwise.
 
 ### Slice 1 clarification: Limits of the inputs
@@ -149,6 +149,7 @@ All fields below are visible to clients. A sensitive value of an environment var
 ### Local agent settings
 
 - Enabled. Boolean, required, default true.
+- Display name. String, optional, default none. The server trims it at both ends, and `05-provider-engine.md` gives its bound. When the field of the form is empty, the app sends no name and the stored name goes away.
 - Executable. String, optional, default empty. The server trims white space at both ends with the character set of B42 in `15-settings-and-preferences.md`.
 - Arguments. List of strings, optional, default empty. Each item passes as one argument without a shell.
 - Environment variables. List, optional, default empty. Each entry has a name, a value, a sensitive flag and an optional redacted flag, as in `05-provider-engine.md`. They apply to executable search and the agent.
@@ -189,7 +190,7 @@ All fields below are visible to clients. A sensitive value of an environment var
 - Provider record read. Client to server, with the scope `state-read`. Reply: the provider record list.
 - Provider record update. Server to subscribed clients. Content: all provider records of the environment. It follows a check or settings change that alters a record. The update arrives on the environment profile stream of `02-wire-protocol.md`.
 - Check request. Client to server, with the scopes `state-read` and `state-operate` under B49. Content: optional configured provider id. It asks for a fresh check and model list. Reply: updated provider records.
-- Local agent settings update. Client to server, with the scope `providers-configure`. Content: enabled flag, executable, arguments and environment variables. Each variable carries its name, its sensitive flag, and its value or the redacted flag. Reply: saved settings with no sensitive value, and a new ready check. `15-settings-and-preferences.md` B192 to B196 state what a save does with a sensitive value.
+- Local agent settings update. Client to server, with the scope `providers-configure`. Content: enabled flag, optional display name, executable, arguments and environment variables. Each variable carries its name, its sensitive flag, and its value or the redacted flag. Reply: saved settings with no sensitive value, and a new ready check. `15-settings-and-preferences.md` B192 to B196 state what a save does with a sensitive value.
 
 This area names provider record, check request and settings fields. Transport, scope and error tags belong to `02-wire-protocol.md`.
 

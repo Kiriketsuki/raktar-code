@@ -95,7 +95,7 @@ Closing the window exits the process with code 0.
 ## CI
 
 The `Rust` workflow runs on pull requests to `main` and on pushes to `main`.
-It skips changes that touch only Markdown files or the `docs/` folder.
+It skips changes that touch only Markdown files, the `docs/` folder, `blood/**`, or the Blood workflow files.
 The workflow has two jobs, `rust` and `rust-linux`.
 The jobs run on `windows-latest` and `ubuntu-latest` runners.
 Each job has a 45 minute limit. A new run cancels a superseded run of the same pull request.
@@ -135,3 +135,94 @@ The `Swatinem/rust-cache` action caches the cargo registry and the `target` dire
 The cache key includes the Rust version, `Cargo.lock` and the workspace `Cargo.toml` files.
 Each job restores the cache before the checks and saves it when the job ends.
 A later run with the same key skips most dependency builds.
+
+## Blood trial
+
+Product code stays Rust during the trial.
+All Blood code lives under `blood/`.
+The trial uses the pinned Blood compiler `0.0.19`.
+
+### Install on Linux
+
+These steps ran on a GitHub `ubuntu-latest` runner in the `Blood` workflow.
+A Linux x86-64 host needs x86-64-v3 and glibc 2.27 or newer.
+Blood needs Clang 16 or later.
+The runner has Clang 21 on `PATH`, so it sets no `BLOOD_CC`.
+A host with Clang 16 or later on `PATH` runs no Clang setup step.
+
+Run these commands as a normal user:
+
+```sh
+set -eu
+version=0.0.19
+archive=blood-$version-linux-x86_64.tar.gz
+sha256=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+base=https://github.com/anomalyco/blood/releases/download/v$version
+install_dir="$HOME/.local/blood"
+mkdir -p "$install_dir"
+curl -fsSL --proto '=https' "$base/$archive" -o "$install_dir/$archive"
+echo "$sha256  $install_dir/$archive" | sha256sum -c -
+tar -xzf "$install_dir/$archive" -C "$install_dir"
+rm "$install_dir/$archive"
+if [ ! -x "$install_dir/blood" ] || [ ! -s "$install_dir/std-store/sysroot.k2" ]; then
+  echo "Blood archive is incomplete" >&2
+  exit 1
+fi
+```
+
+The archive holds `blood` and its `std-store/` folder at the root.
+Keep both in the same folder.
+Do not add the folder to a shell profile.
+The workflow adds `$HOME/.local/blood` to the runner `PATH` path file.
+In a local shell, set `PATH` for each command:
+
+```sh
+PATH="$HOME/.local/blood:$PATH" blood --version
+```
+
+From the repository root, run the checks in `blood/`:
+
+```sh
+cd blood
+PATH="$HOME/.local/blood:$PATH" blood check
+PATH="$HOME/.local/blood:$PATH" blood lint
+PATH="$HOME/.local/blood:$PATH" blood test
+```
+
+These commands match the steps of the `Blood` workflow.
+
+### WSL
+
+The WSL steps are not run yet.
+They include a Clang `23.1.5-1` unpack into `~/.local/blood-clang` without root.
+Issue #289 holds the WSL proof and the measurements.
+
+### Linux check
+
+The `Blood` workflow lives in `.github/workflows/ci-blood.yml`.
+It runs on pull requests to `main` and pushes to `main` that touch `blood/**` or the workflow.
+It also runs by manual dispatch.
+The job uses `ubuntu-latest` with a 30 minute limit and read-only contents.
+The checkout step keeps no git credentials.
+It pins each action to a full commit SHA.
+It prints the Clang version and fails below Clang 16.
+It downloads the `0.0.19` archive and checks the pinned SHA-256 value.
+It runs `blood check`, `blood lint` and `blood test` in `blood/`.
+It runs no cargo command.
+A manual dispatch has a `test_filter` input with an empty default.
+With a value, the job skips the check and lint steps and runs only `blood test -k` with that value.
+The value enters through an environment variable.
+With no value, the steps match push and pull request runs.
+
+### Remove the install
+
+These removal steps are not run yet.
+Run these commands as a normal user:
+
+```sh
+chmod -R u+rwX "$HOME/.local/blood"
+rm -rf "$HOME/.local/blood"
+rm -rf "$HOME/.cache/blood"
+```
+
+To remove the local store of this repository, run `rm -rf blood/.blood`.

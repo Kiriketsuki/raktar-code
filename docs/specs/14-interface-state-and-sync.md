@@ -25,7 +25,7 @@ In scope for Slice 2:
 
 Waiting after Slice 1:
 
-- Offline pause, the Unsupported state, version checks, shared cache, multi tab sync and client commands: this area after Slice 2.
+- Offline pause, the Unsupported state, version checks, shared cache, sync between windows and client commands: this area after Slice 2.
 - Device approval and its retry wait: `18-environments-and-access.md`.
 - The search for a better route while connected and route rest wait for a later part of this area. The current address check after a transport failure and silent route rotation between attempts also wait.
 - Public network and VPN addresses: `18-environments-and-access.md`.
@@ -45,6 +45,7 @@ Out of scope for this area:
 - Draft lifecycle and composer input: `10-thread-creation-and-composer.md`. This spec covers the saved copy.
 - Settings values and storage: `15-settings-and-preferences.md`.
 - Agent Client Protocol: `05-provider-engine.md` and `06-provider-onboarding.md`.
+- Place, time and close of a notice: `08-desktop-shell-and-frame.md` B49 and B50.
 
 ## Actors
 
@@ -86,7 +87,7 @@ Connection:
 - B6. A blocking failure puts the connection in Failed with its reason. The app starts no backoff retry.
 - B7. The person can retry from the connection banner while the connection reconnects or fails.
 - B8. While the connection is not ready, both views stay on screen. B126 replaces this rule in Slice 2.
-- B9. The composer shows the banner after two seconds without a ready connection. A failure shows it at once. B127 and B130 replace this rule in Slice 2.
+- B9. The composer shows the banner after two seconds without a ready connection. A failure shows it at once. `10-thread-creation-and-composer.md` B77 gives the place of the banner. B127 and B130 replace this rule in Slice 2.
 - B10. An active thread row shows the connection status instead of work status. B133 replaces this rule in Slice 2.
 
 Catalog stream:
@@ -113,8 +114,8 @@ Saved local interface state:
 
 - B25. The app saves sidebar view state on the client device: project expansion, project order and thread last visit times.
 - B26. The app saves a local draft on the client device. It holds draft id, environment, project, created time, text, configured provider, model, permission mode and promotion target.
-- B27. The app writes sidebar changes after 500 milliseconds and draft changes after 300 milliseconds. It flushes pending writes on window unload.
-- B28. Saved sidebar state and drafts survive a restart or reload. They stay on that device only.
+- B27. The app writes sidebar changes after 500 milliseconds and draft changes after 300 milliseconds. It writes pending changes at once when the main window closes and when the app quits.
+- B28. Saved sidebar state and drafts survive a restart of the app. They stay on that device only.
 - B29. The app removes a saved draft on send or clear. After a send it links the draft to the new thread until the server thread shows the message or a run. It then removes the record and moves remaining text.
 - B30. The app does not keep a draft with no text and no stored choice.
 
@@ -275,7 +276,7 @@ Saved local interface state:
 ### Slice 1 clarification: Catalog update for an unknown row
 
 - B152. A catalog update can carry the full row of an active thread or of a project that the view does not hold. The app adds this row and loads no snapshot.
-- B153. A removal of a thread or of a project that the view does not hold changes no row. An update that moves such a thread out of the active list changes no row either. The cursor still advances, and the app loads no snapshot.
+- B153. A removal of a thread or of a project that the view does not hold changes no row. An update with the location `retired` moves the row of a thread to the retired threads. When the view does not hold this thread, the app adds the row to them. In these cases no other active row changes, the cursor still advances, and the app loads no snapshot.
 
 ### Slice 1 clarification: Identity of the local connection
 
@@ -331,8 +332,8 @@ Catalog transitions:
 - Synchronizing to Live on snapshot and marker.
 - Synchronizing to Empty on early failure. App retries.
 - Live to Held on drop. Rows stay.
-- Held to Synchronizing on reconnect. App resumes or reloads.
-- Any row state to Synchronizing on gap reload.
+- Held to Synchronizing on reconnect. The app resumes or loads a fresh snapshot.
+- Any row state to Synchronizing when the app loads a fresh snapshot after a gap.
 
 Thread view states:
 
@@ -347,7 +348,7 @@ Thread transitions:
 - Empty to Synchronizing on view open.
 - Synchronizing to Live on catch up with marker.
 - Live to Held on drop. Content stays.
-- Held to Synchronizing on reconnect. App resumes or reloads.
+- Held to Synchronizing on reconnect. The app resumes or loads a fresh snapshot.
 - Any content state to Synchronizing on resync.
 - Any state to Deleted on deletion or missing thread. Content drops and view leaves.
 
@@ -383,7 +384,7 @@ Draft transitions:
 - Expanded projects. Project id to expanded or collapsed. Map, optional, visible. No entry means expanded.
 - Project order. Project ids in order. List, optional, visible.
 - Last visit time. Thread id to timestamp. Map, optional, visible through area 13 unread state.
-- Sidebar open. True for shown and false for hidden. Boolean, optional, visible. No entry means shown. The app saves it for windows 768 pixels and wider. A narrower window starts with the overlay closed and saves no change.
+- Sidebar open. True for shown and false for hidden. Boolean, optional, visible. No entry means shown. The app saves it for windows 768 logical pixels and wider. A narrower window starts with the overlay closed and saves no change.
 
 ### Saved draft
 
@@ -400,7 +401,7 @@ Draft transitions:
 Storage rules:
 
 - Both sets stay on the client device only.
-- Writes use the delays above and flush on unload. Saved state loads at start before the sidebar and drafts show.
+- Writes use the delays above, and B27 says when the app writes pending changes at once. Saved state loads at start before the sidebar and drafts show.
 
 ### Slice 2: Environment entry
 
@@ -565,7 +566,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A44. (B146) Slow local setup past 15 seconds and slow the first snapshot past 75 seconds. Check each limit ends the attempt.
 - A45. (B147) Open a socket and hold the first environment profile snapshot. Check the connection shows Connecting on the first attempt or Reconnecting after a failure. Deliver the snapshot with the right identity and check Connected.
 - A46. (B149, B150, B151, E48) Refuse a socket open with `too-many-sockets`. Check the state Reconnecting, the reason connection limit and the waits of B3 to B6. End one subscription with `window-full` and another one with `socket-window-full`. Check that the rows and messages stay and that the app subscribes again. Check that the connection stays Connected. Send a snapshot in the middle of a catalog subscription and of a thread subscription. Check that the app replaces the view and goes on from the new cursor.
-- A47. (B16, B152, B153) Send the full row of a new thread and of a new project, and check the two new rows. Send a removal of an unknown thread and of an unknown project. Send an update that moves an unknown thread out of the active list. Check that no row changes, that the cursor advances and that the app loads no snapshot.
+- A47. (B16, B152, B153) Send the full row of a new thread and of a new project, and check the two new rows. Send a removal of an unknown thread and of an unknown project. Check that no row changes. Send an update with the location `retired` for the new thread. Check that its row moves to the retired threads. Send such an update for an unknown thread. Check that the retired threads hold its row and that no active row changes. Check that the cursor advanced with each update and that the app loaded no snapshot.
 - A48. (B147, B154, B155, B156) Use a test server as the local server, with a readiness report after each start. Let its card and its first snapshot report one identity. Hold the answer of the card and start the app. Check that the attempt ends after 3 seconds with the reason time limit and that a new attempt follows. Let the card answer and check Connected. End the server and start it again with the same address and the same identity. Check that the app reads the card before it sends the session token. Check Connected and that the rows stay. Close the app, start the server with another identity and start the app again. Check Connected.
 - A49. (B157, B158, B159, B162, B165, E49) Use the test server of A48 and connect. Start the server again at the same address with another identity in its first snapshot only. Check that the app closes the socket and shows Failed with the reason environment mismatch. Check that the app changes no row and writes no cached state. Check that the note says that another environment answers at the local address. Check that the note tells the person to restart the app. Start the server again with the other identity in its card too. Check that the app starts no attempt on its own. Retry from the banner. Check that the app sends no session token, opens no socket and shows Failed again. Restart the app and check Connected. Then start the server again with the first identity in its card and its first snapshot. Check Failed. Start it again with the other identity, and retry from the banner. Check Connected.
 - A50. (B160, B161) Use the test server of A48. Connect, and let the app hold cached views, query data and a draft. Start the server again at another address with the same identity. Check that the app reads the card there and shows Connected with no retry of the person. Check that the cached views and the draft stay. Start the server again at this address with another identity. Check Failed. Start the server again at one more address with this other identity. Check that the app shows Connected with no retry of the person. Check that the cached views, the query data and the draft of the old identity are gone.

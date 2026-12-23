@@ -18,6 +18,9 @@ In scope for Slice 1:
 - Sidebar show and hide by control and shortcut, the saved open state and the narrow window form.
 - Default send, new thread and stop shortcuts, their keys and conditions.
 - The close window shortcut and its assignment to tabs and panels.
+- The frame of the sidebar: its width, its parts and the place of its control.
+- Escape while a menu, a list, a dialog or a modal screen is open.
+- The place, the time and the close of a notice, for all specs.
 
 In scope for Slice 2:
 
@@ -41,6 +44,7 @@ Waiting after Slice 1:
 - Sidebar content, rows, groups, search and actions: `09-sidebar-and-threads.md`.
 - Composer input, draft lifecycle and send: `10-thread-creation-and-composer.md`.
 - Stop behavior, queue edits and states: `13-thread-operations-and-status.md`.
+- The shortcuts that open the settings and quit the app wait with the menus. The options of the quit shortcut belong to `15-settings-and-preferences.md`.
 
 Outside this area:
 
@@ -76,7 +80,7 @@ Main window and startup:
 - B1. The desktop shell starts the local server before it creates the main window.
 - B2. The desktop shell creates the main window hidden and shows it when the first paint is ready.
 - B3. The main window can show before the local server reports ready. While waiting, it shows the boot screen or the connection state of area 14.
-- B4. The boot screen shows the app icon. During server database migrations it also shows the step count and elapsed time.
+- B4. The boot screen shows the app icon. During server database migrations it also shows the step count and elapsed time. How the boot screen shows the progress is a build choice.
 - B5. A fatal startup error before the main window shows an error dialog and quits the app.
 - B6. The main window opens at 1100 by 780 logical pixels when no saved placement applies. It cannot shrink below 400 by 360 logical pixels.
 - B7. The shell saves placement 500 milliseconds after a change and on close. It flushes on quit. Normal bounds save while the window holds the maximized state.
@@ -91,19 +95,19 @@ Main window and startup:
 - B16. The thread route shows the sidebar and the thread content of areas 09, 10 and 11.
 - B17. Once the catalog is live, an unknown, deleted or archived thread returns the app to the home route. While it waits, it shows no thread content.
 - B18. When the thread fails to load, the app shows a thread load failure view with the cause.
-- B19. When the app must open a route that it does not know, it shows a page not found view. The view has a control to the home route. Deep links can lead there, and they wait for a later part of this area. So no action of a person leads there in Slice 1.
-- B20. The top bar shows the project icon and display title, a slash separator and the thread title. The draft title comes from area 10. `07-projects-workspaces.md` B34 to B40 state the icon.
+- B19. When the app must open a route that it does not know, it shows a page not found view. The view has a control to the home route. Deep links can lead there, and they wait for a later part of this area. So no action of a person leads there in Slice 1. The form of this view is a build choice.
+- B20. The top bar shows the project icon and display title, a slash separator and the thread title. The draft title comes from area 10. `07-projects-workspaces.md` B34 to B40 state the icon. The height of the top bar and the cut of a long title are build choices.
 - B21. The top bar holds a sidebar show and hide control when the screen has a sidebar. The control tooltip names its purpose and its effective shortcut.
 - B22. The default sidebar show and hide shortcut is primary modifier plus B. The shortcut toggles the sidebar.
 - B23. At 768 logical pixels and wider, the sidebar starts shown without a saved choice. Area 14 keeps that state on the device.
-- B24. A window under 768 logical pixels starts with the overlay closed. The sidebar opens as an overlay panel over the main content.
+- B24. A window under 768 logical pixels starts with the overlay closed. The sidebar opens as an overlay panel over the main content. B53 gives the form of this panel.
 - B25. A screen with no sidebar, such as the welcome gate, shows no sidebar control and ignores the sidebar shortcut.
 - B26. The default send shortcut is Enter on every platform.
 - B27. The send shortcut applies when the composer has focus. The send action belongs to area 10.
 - B28. Enter with Shift or Alt held does not send. It inserts a line break in the composer.
 - B29. The default new thread shortcuts are primary modifier plus N and primary modifier plus Shift plus O.
 - B30. The new thread shortcuts apply when no terminal has focus and no modal page covers the thread. They open a draft thread through area 10 in the current or default project.
-- B31. The default stop shortcut is Escape. The stop shortcut applies when neither a terminal nor a preview has focus.
+- B31. The default stop shortcut is Escape. The stop shortcut applies when neither a terminal nor a preview has focus. B48 comes before this rule.
 - B32. The stop shortcut applies when focus is outside an editable field. It also applies when focus is in the composer and the composer is empty.
 - B33. While the open thread has work that area 13 can stop, the stop shortcut asks area 13 to stop it. It shows the same pending state as the stop control. A key repeat asks once.
 - B34. Shortcut labels use the effective keyboard binding for the platform. The primary modifier label is Command on macOS and Control elsewhere.
@@ -119,8 +123,8 @@ Main window and startup:
 
 ### Slice 1 clarification: Home route
 
-- B41. When a project exists, the home route opens a draft of the project with the newest activity. It opens the empty draft of this project again, or it makes a new one, as `09-sidebar-and-threads.md` B17 says. The draft route replaces history under B37. The welcome gate of `07-projects-workspaces.md` B16 comes before the home route and waits for the catalog. This is baseline behaviour.
-- B42. The activity of a project is the newest time among its threads. A retired thread counts too, and an archived thread does not. `10-thread-creation-and-composer.md` B40 says how a thread counts. A project with no such thread counts with its update time. Equal times sort by project title, environment id and project id. This is baseline behaviour.
+- B41. When a project exists, the home route opens a draft of the project with the newest activity. It opens the empty draft of this project again, or it makes a new one, as `09-sidebar-and-threads.md` B17 says. The draft route replaces history under B37. The welcome gate of `07-projects-workspaces.md` B16 comes before the home route and waits for the catalog. This is baseline behaviour. What the main area shows until the draft opens is a build choice.
+- B42. The activity of a project is the newest time among its threads. A retired thread counts too while the catalog holds it under `02-wire-protocol.md` B209. An archived thread does not count. `10-thread-creation-and-composer.md` B40 says how a thread counts. A project with no such thread counts with its update time. Equal times sort by project title, environment id and project id. This is baseline behaviour. The picker of `10-thread-creation-and-composer.md` B40 ends its order with the workspace root in place of the project id. The picker of the baseline does so for a project that is in no project group.
 - B43. The home route opens this draft only while the person is still on the home route. When the person opened another route in the meantime, the app keeps that route. This is baseline behaviour.
 - B44. When no project exists, the home route shows an empty view that asks the person to add a project. This is baseline behaviour. In Slice 1 the view has one control, which opens the add step of `07-projects-workspaces.md` B41. The baseline can show a second control there, which starts a thread with no project. It waits for a later part of area 07.
 - B45. When the first project appears while the empty view shows, the home route opens a draft of it under B41. This holds for a project from the add step and for a project from another client. This is baseline behaviour.
@@ -129,6 +133,16 @@ Main window and startup:
 
 - B46. The home route counts the projects of every switched-on environment. A project of a connected environment comes first, and the local environment counts as connected while it starts. When no such project exists, a held project of an away environment counts. B42 gives the order inside each group. This is baseline behaviour.
 - B47. The home route waits for the first catalog of the local environment for at most 5 seconds, while its connection starts or is connected. The empty view shows only after the first catalog of every switched-on environment. An environment that is away after three failed attempts, or that has a blocking failure, does not hold it up. This is baseline behaviour.
+
+### Slice 1 clarification: Escape, notices and sidebar frame
+
+- B48. An open menu, list, dialog or modal screen takes Escape first, and the open overlay of B24 does so too. The same key press does not stop the run under B31. Escape that ends a text composition does not stop a run either. This is baseline behaviour.
+- B49. This rule holds for each notice except the ones of B54. A notice shows at the top right of the window, below the top bar. It is at most 360 logical pixels wide. The newest notice comes first, and at most three show at one time. Each notice has a close control. A notice goes away after 5 seconds, except when its own rule says that it stays. This is baseline behaviour.
+- B50. The 5 seconds of B49 stand still while the pointer is over a notice and while a notice has the keyboard focus. They stand still too while the window is not the active window. This is baseline behaviour.
+- B51. The sidebar is 256 logical pixels wide. It has a header, a list and a footer. The header and the footer keep their place, and only the list scrolls. This is baseline behaviour. `09-sidebar-and-threads.md` owns what they hold.
+- B52. The control of B21 sits at the left end of the top edge of the window, also while the sidebar shows. So it keeps its place when the sidebar hides. On macOS it sits to the right of the window buttons. This is baseline behaviour.
+- B53. The overlay of B24 starts at the left edge of the window and ends 12 logical pixels before its right edge. The app dims the rest. The control of B21 does not show while the overlay is open. The overlay closes on Escape and on a press outside of it. It closes too when the person opens a thread, a draft or the settings from it. This is baseline behaviour.
+- B54. B49 and B50 do not hold for a notice that stands at the part that it describes. Such a notice stays as long as its cause. In a thread these are the notices of `10-thread-creation-and-composer.md` B24, `11-conversation-timeline.md` B35, `12-requests-and-approvals.md` B17 and `13-thread-operations-and-status.md` B22. In the work panel they are the notices of `16-work-panel-and-files.md` B20, B39 and B40. In other places they are the notices of `07-projects-workspaces.md` E13 and E14, and of `15-settings-and-preferences.md` B97 and E5. This is baseline behaviour.
 
 ## States and transitions
 
@@ -235,6 +249,10 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 - A22. (B41, B42, B43, E16) Use the projects P, Q and R. P has two threads. One of them has the newest message of a person. Q has a newer thread, but its newest message of a person is older. R has no thread and the oldest update time. Start the app. Check that a draft of P is open and that the route history has one entry. Open the route of the other thread of P. Delete this thread from another client. Check that the app opens the same draft of P and makes no second one. Give R the newest update time and start the app again. Check that a draft of R is open. Hold the open of the draft. Open the route of a thread. Let the draft go on. Check that the thread stays open. Make the open of the draft fail. Check an error view with a retry control. Let it work again. Select the control and check that the draft is open.
 - A23. (B41, B44, B45) Start the app with no project and leave the welcome gate. Check that the home route shows the empty view with one control. Check that no control starts a thread with no project. Select the control and check that the add step opens. Add a folder and check that a draft of the new project is open. Use a new state home, start the app and leave the welcome gate. Let another client add a project while the empty view shows. Check that a draft of this project is open.
 - A24. (B46, B47) Use a local environment and a second one, each with a project. The project of the second one has the newest activity. Connect both. Return to the home route under E5 and check that a draft of the second project opens. Put the second environment away. Return to the home route again and check that a draft of the local project opens. Hold the first catalog of the local environment and start the app with a held project of the second one. Check that no draft opens for 5 seconds and that the draft of the held project opens then. Use no project and hold the first catalog of the second environment. Check that the empty view does not show. Let three attempts of the second environment fail. Check that the empty view shows.
+- A25. (B31, B48) Start a run. Open the settings screen and press Escape. Check that the screen closes. Check that the run goes on. Do the same with an open menu, an open list and an open dialog. Check each time that the part closes. Check each time that the run goes on. Press Escape with no such part open. Check that the app asks for a stop.
+- A26. (B49, B50, B54) Let four notices come in less than 5 seconds, for example with renames that fail. Check that three notices show. Check that they stand at the top right, below the top bar, with the newest first. Check that each one has a close control. Check that each one goes away after 5 seconds. Show one notice and hold the pointer over it for 10 seconds. Check that it still shows. Take the pointer away. Check that it goes away. Show one notice and make another window the active one for 10 seconds. Check that the notice still shows. Put a text of more than 120,000 characters into the composer and send it. Check that its notice stands at the composer. Check that it still shows after 10 seconds.
+- A27. (B21, B51, B52) Open a window of 1100 logical pixels with more threads than the sidebar can show. Check that the sidebar is 256 logical pixels wide. Scroll the list. Check that the header and the footer keep their place. Hide the sidebar. Check that the show and hide control keeps its place at the left end of the top edge.
+- A28. (B24, B53) Open the overlay in a window of 600 logical pixels. Check that it leaves 12 logical pixels free at the right edge. Check that the rest is dim. Check that the show and hide control does not show. Press Escape. Check that the overlay closes. Open it again and press outside of it. Check that it closes. Open it again and open a thread from it. Check that it closes.
 
 ## Open questions
 

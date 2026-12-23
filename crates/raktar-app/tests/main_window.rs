@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use gpui::{
-    AnyWindowHandle, Bounds, Context, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext,
-    VisualTestContext, Window, WindowBounds, point, px, size,
+    AnyWindowHandle, AppContext, Bounds, Context, KeyDownEvent, KeyUpEvent, Keystroke,
+    TestAppContext, VisualTestContext, Window, WindowBounds, point, px, size,
 };
 use raktar_app::error_notice::ErrorOrigin;
 use raktar_app::main_window::{

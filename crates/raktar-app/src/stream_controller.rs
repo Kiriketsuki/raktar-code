@@ -450,7 +450,6 @@ mod tests {
         assert!(again.is_empty());
     }
 
-    #[test]
     fn open_live_thread(controller: &mut StreamController, now: Instant) {
         let _ = controller.start(now);
         let _ = controller.route_changed(Some("t1".to_string()), now);

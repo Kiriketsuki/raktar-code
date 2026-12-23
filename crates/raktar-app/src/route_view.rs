@@ -390,6 +390,10 @@ mod tests {
         }
     }
 
+    fn owned_entries(history: &RouteHistory) -> Vec<Route> {
+        history.entries().into_iter().cloned().collect()
+    }
+
     #[test]
     fn b15_b16_a8_route_names_one_environment_and_one_thread() {
         let route = thread_route("t1");
@@ -410,9 +414,9 @@ mod tests {
     #[test]
     fn b19_b35_to_b40_a21_history_starts_home_and_stays_non_empty() {
         let history = RouteHistory::new();
-        assert_eq!(history.entries(), vec![&Route::Home]);
+        assert_eq!(owned_entries(&history), vec![Route::Home]);
         let one = history.open(thread_route("t1"));
-        assert_eq!(one.entries(), vec![&Route::Home, &thread_route("t1")]);
+        assert_eq!(owned_entries(&one), vec![Route::Home, thread_route("t1")]);
         let same = one.open(thread_route("t1"));
         assert_eq!(same.entries(), one.entries());
         let two = one.open(thread_route("t2"));
@@ -514,12 +518,12 @@ mod tests {
         let route = thread_route("t1");
         let loading = RouteView::new().open(route.clone());
         assert_eq!(loading.result(), RouteResult::Loading);
-        let ready = loading.apply_catalog(catalog(CatalogPhase::Live));
+        let ready = loading.clone().apply_catalog(catalog(CatalogPhase::Live));
         assert!(matches!(
             ready.result(),
             RouteResult::Ready(RouteContent::Thread { .. })
         ));
-        let reconnecting = ready.apply_catalog(catalog(CatalogPhase::Held));
+        let reconnecting = ready.clone().apply_catalog(catalog(CatalogPhase::Held));
         assert!(matches!(
             reconnecting.result(),
             RouteResult::Ready(RouteContent::Thread { .. })

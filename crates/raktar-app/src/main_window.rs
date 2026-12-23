@@ -33,6 +33,7 @@ use crate::top_bar::{TopBarFocus, render_top_bar, render_top_bar_content};
 use crate::window_placement::{
     Placement, PlacementTracker, Rect, default_placement, restore_placement,
 };
+use crate::window_title::window_title;
 
 /// App state that outlives the main window. The runtime stops the server on quit.
 pub struct AppRuntime {
@@ -247,7 +248,7 @@ pub struct MainWindow {
     maximize_focus: FocusHandle,
     close_focus: FocusHandle,
     retry_focus: FocusHandle,
-    home_focus: FocusHandle,
+    pub(crate) home_focus: FocusHandle,
     _poll_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -299,11 +300,18 @@ impl MainWindow {
             save_placement_on_close(window, cx);
             true
         });
-        if let Some(runtime) = cx.try_global::<AppRuntime>()
-            && let Some(shell) = runtime.shell.as_ref()
-            && let Err(error) = shell.request_snapshot()
-        {
-            open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
+        let snapshot_error = match cx.try_global::<AppRuntime>() {
+            Some(runtime) => match runtime.shell.as_ref() {
+                Some(shell) => shell
+                    .request_snapshot()
+                    .err()
+                    .map(|error| error.message().to_string()),
+                None => None,
+            },
+            None => None,
+        };
+        if let Some(message) = snapshot_error {
+            open_error_window(cx, ErrorOrigin::Running, message);
         }
         self.applied_title = None;
         self.apply_window_title(window);
@@ -678,8 +686,8 @@ pub fn open_error_window(cx: &mut App, origin: ErrorOrigin, message: String) {
         }),
         ..Default::default()
     };
-    let opened = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| ErrorDialog::new(message, origin, cx));
+    let opened = cx.open_window(options, move |window, cx| {
+        let view = cx.new(move |cx| ErrorDialog::new(message, origin, cx));
         view.update(cx, |dialog, cx| dialog.install(window, cx));
         view
     });

@@ -268,7 +268,6 @@ fn stable_hash(text: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::texts::LETTER_TILE_FALLBACK;
     use crate::theme::{LETTER_TILE_COLORS, letter_tile_color};
 
     #[test]

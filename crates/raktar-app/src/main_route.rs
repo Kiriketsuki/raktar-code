@@ -1,8 +1,8 @@
 //! Route screen rendering and main window route wiring of spec 08 B15 to B20.
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
 use crate::error_notice::ErrorOrigin;
@@ -33,7 +33,7 @@ impl MainWindow {
     pub fn open_route(&mut self, route: Route, cx: &mut Context<Self>) {
         self.app_shown = true;
         let before = self.current_thread_id();
-        self.view = self.view.open(route);
+        self.view = self.view.clone().open(route);
         self.sync_thread(before, cx);
         cx.notify();
     }
@@ -41,22 +41,22 @@ impl MainWindow {
     pub fn replace_route(&mut self, route: Route, cx: &mut Context<Self>) {
         self.app_shown = true;
         let before = self.current_thread_id();
-        self.view = self.view.replace(route);
+        self.view = self.view.clone().replace(route);
         self.sync_thread(before, cx);
         cx.notify();
     }
 
-    pub(crate) fn apply_catalog_data(&mut self, data: CatalogData, cx: &mut Context<Self>) {
+    pub fn apply_catalog_data(&mut self, data: CatalogData, cx: &mut Context<Self>) {
         self.app_shown = true;
         let before = self.current_thread_id();
-        self.view = self.view.apply_catalog(data);
+        self.view = self.view.clone().apply_catalog(data);
         self.sync_thread(before, cx);
     }
 
-    pub(crate) fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
+    pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.app_shown = true;
         let before = self.current_thread_id();
-        self.view = self.view.apply_thread(data);
+        self.view = self.view.clone().apply_thread(data);
         self.sync_thread(before, cx);
     }
 

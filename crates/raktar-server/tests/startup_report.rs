@@ -1,0 +1,300 @@
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::{
+    TempHome, derive_token, free_loopback_port, spawn_ready_reports_in_folder, unique_secret,
+};
+use raktar_core::{
+    LOCAL_PROVIDER_ID, ProviderCheckResult, RecordProviderCheck, STARTUP_REPORT_CHANGED_EVENT,
+    STARTUP_REPORT_KEY, STARTUP_REPORT_KIND, StartupReportRecord,
+};
+use raktar_messages::ProviderRecord;
+use raktar_server::command_task::{CommandHandle, CommandSystem};
+use raktar_server::environment_parts::{StartupReportView, startup_report};
+use raktar_server::identity::load_or_create_environment_identity;
+use raktar_server::startup_paths::record_startup_paths;
+use raktar_server::state_home;
+use raktar_server::thread_parts::thread_projection;
+use raktar_store::{EventFilter, Store};
+
+const FIXED_TIME: &str = "2027-01-15T08:00:00Z";
+
+fn start_system(name: &str) -> (TempHome, CommandSystem, PathBuf) {
+    let home = TempHome::new(name);
+    let start = home.path.join("start");
+    fs::create_dir_all(&start).expect("create start folder");
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&home.path)).expect("open store");
+    let system = CommandSystem::start(store, identity).expect("start command system");
+    (home, system, start)
+}
+
+async fn seed_provider(handle: &CommandHandle, result: ProviderCheckResult) {
+    let input = RecordProviderCheck {
+        command_id: "cmd-provider".to_string(),
+        event_id: "evt-provider".to_string(),
+        stream: String::new(),
+        occurred_at: FIXED_TIME.to_string(),
+        provider_id: LOCAL_PROVIDER_ID.to_string(),
+        checked_at: FIXED_TIME.to_string(),
+        result,
+    };
+    handle
+        .record_provider_check(input)
+        .await
+        .expect("record provider check");
+}
+
+fn ready_result() -> ProviderCheckResult {
+    ProviderCheckResult::CheckSuccess {
+        agent_version: None,
+        models: None,
+    }
+}
+
+fn expected_name() -> String {
+    "start".to_string()
+}
+
+async fn assert_project_state(handle: &CommandHandle, project_id: &str, start: &Path) {
+    let state = handle.decision_state().await.expect("decision state");
+    let project = state.project(project_id).expect("startup project in state");
+    assert_eq!(project.title, expected_name());
+    assert_eq!(
+        fs::canonicalize(&project.workspace_root).expect("resolve root"),
+        fs::canonicalize(start).expect("resolve start")
+    );
+    assert_eq!(state.projects().len(), 1);
+    assert_eq!(state.threads().count(), 1);
+}
+
+async fn assert_project_and_thread_records(
+    system: &CommandSystem,
+    handle: &CommandHandle,
+    report: &StartupReportRecord,
+    start: &Path,
+) {
+    let project_id = report.startup_project.as_deref().expect("startup project");
+    assert_project_state(handle, project_id, start).await;
+    let thread_id = report.startup_thread.as_deref().expect("startup thread");
+    let state = handle.decision_state().await.expect("decision state");
+    let thread = state.thread(thread_id).expect("startup thread in state");
+    assert_eq!(thread.project_id, project_id);
+    assert!(!thread.retired);
+    assert_eq!(thread.deleted_at, None);
+    let projection = thread_projection(&system.store_handle(), thread_id)
+        .await
+        .expect("thread projection")
+        .expect("thread exists");
+    assert!(projection.runs.is_empty());
+    assert!(projection.items.is_empty());
+    assert!(projection.pending_requests.is_empty());
+}
+
+async fn assert_report_storage(system: &CommandSystem, report: &StartupReportRecord) {
+    let row = system
+        .store_handle()
+        .read_model_row(STARTUP_REPORT_KIND, STARTUP_REPORT_KEY)
+        .await
+        .expect("report row")
+        .expect("report row exists");
+    let stored: StartupReportRecord = raktar_messages::from_text(&row).expect("decode report");
+    assert_eq!(&stored, report);
+    let events = system
+        .handle()
+        .read_events(EventFilter::default())
+        .await
+        .expect("stored events");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.event_type == STARTUP_REPORT_CHANGED_EVENT)
+    );
+    let view = startup_report(&system.store_handle())
+        .await
+        .expect("read startup report")
+        .expect("startup report view");
+    assert_eq!(view, view_of(report));
+}
+
+fn view_of(report: &StartupReportRecord) -> StartupReportView {
+    StartupReportView {
+        start_folder: report.start_folder.clone(),
+        start_folder_name: report.start_folder_name.clone(),
+        startup_project: report.startup_project.clone(),
+        startup_project_created: report.startup_project_created,
+        startup_thread: report.startup_thread.clone(),
+        startup_thread_created: report.startup_thread_created,
+    }
+}
+
+fn assert_new_report(report: &StartupReportRecord, start: &Path) {
+    assert_eq!(
+        fs::canonicalize(&report.start_folder).expect("resolve report start"),
+        fs::canonicalize(start).expect("resolve start folder")
+    );
+    assert_eq!(report.start_folder_name, expected_name());
+    assert!(report.startup_project.is_some());
+    assert_eq!(report.startup_project_created, Some(true));
+    assert!(report.startup_thread.is_some());
+    assert_eq!(report.startup_thread_created, Some(true));
+}
+
+async fn assert_command_reads(handle: &CommandHandle, report: &StartupReportRecord) {
+    assert_eq!(handle.read_startup_report().await.expect("read report"), Some(report.clone()));
+    let record: Option<ProviderRecord> = handle
+        .read_provider_record(LOCAL_PROVIDER_ID)
+        .await
+        .expect("read provider");
+    assert!(record.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a9_b17_b18_command_line_start_creates_startup_project_and_unused_thread() {
+    let (home, mut system, start) = start_system("startup-a9-new");
+    let handle = system.handle();
+    seed_provider(&handle, ready_result()).await;
+    let report = record_startup_paths(&handle, &start, true)
+        .await
+        .expect("record startup paths");
+    assert_new_report(&report, &start);
+    assert_project_and_thread_records(&system, &handle, &report, &start).await;
+    assert_report_storage(&system, &report).await;
+    assert_command_reads(&handle, &report).await;
+    system.shutdown().await;
+    drop(home);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a9_b17_b18_command_line_start_with_existing_project_creates_no_new_paths() {
+    let (_home, mut system, start) = start_system("startup-a9-existing");
+    let handle = system.handle();
+    seed_provider(&handle, ready_result()).await;
+    let start_text = start.to_string_lossy().into_owned();
+    let reply = handle
+        .create_project("cmd-existing", "project-existing", "Existing", &start_text, false)
+        .await
+        .expect("create existing project");
+    assert!(matches!(reply.outcome, raktar_server::command_task::CommandOutcome::Accepted { .. }));
+    let report = record_startup_paths(&handle, &start, true)
+        .await
+        .expect("record startup paths");
+    assert_eq!(report.startup_project.as_deref(), Some("project-existing"));
+    assert_eq!(report.startup_project_created, Some(false));
+    assert_eq!(report.startup_thread, None);
+    assert_eq!(report.startup_thread_created, None);
+    let state = handle.decision_state().await.expect("state");
+    assert_eq!(state.projects().len(), 1);
+    assert_eq!(state.threads().count(), 0);
+    system.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a9_b17_b18_command_line_start_with_disabled_provider_leaves_no_thread() {
+    let (_home, mut system, start) = start_system("startup-a9-disabled");
+    let handle = system.handle();
+    seed_provider(&handle, ProviderCheckResult::Disabled).await;
+    let report = record_startup_paths(&handle, &start, true)
+        .await
+        .expect("record startup paths");
+    assert_new_report_for_disabled(&report, &start);
+    let state = handle.decision_state().await.expect("state");
+    assert_eq!(state.projects().len(), 1);
+    assert_eq!(state.threads().count(), 0);
+    assert_report_storage(&system, &report).await;
+    system.shutdown().await;
+}
+
+fn assert_new_report_for_disabled(report: &StartupReportRecord, start: &Path) {
+    assert_eq!(
+        fs::canonicalize(&report.start_folder).expect("resolve report start"),
+        fs::canonicalize(start).expect("resolve start folder")
+    );
+    assert_eq!(report.start_folder_name, expected_name());
+    assert!(report.startup_project.is_some());
+    assert_eq!(report.startup_project_created, Some(true));
+    assert_eq!(report.startup_thread, None);
+    assert_eq!(report.startup_thread_created, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b166_startup_report_is_rebuilt_from_the_event_log() {
+    let (home, mut system, start) = start_system("startup-replay");
+    let handle = system.handle();
+    seed_provider(&handle, ready_result()).await;
+    let report = record_startup_paths(&handle, &start, true)
+        .await
+        .expect("record startup paths");
+    system.shutdown().await;
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&home.path)).expect("reopen store");
+    let mut reopened = CommandSystem::start(store, identity).expect("reopen command system");
+    let state = reopened.handle().decision_state().await.expect("state");
+    assert_eq!(state.startup_report(), Some(&report));
+    assert_eq!(
+        reopened
+            .handle()
+            .read_startup_report()
+            .await
+            .expect("read report"),
+        Some(report)
+    );
+    reopened.shutdown().await;
+}
+
+#[test]
+fn a12_b28_desktop_start_records_report_with_no_startup_project_or_thread() {
+    let home = TempHome::new("startup-a12");
+    let start = home.path.join("start");
+    fs::create_dir_all(&start).expect("create start folder");
+    let port = free_loopback_port("127.0.0.1");
+    let secret = unique_secret("startup-a12");
+    let token = derive_token(&secret);
+    let (process, _, _) = spawn_ready_reports_in_folder(
+        &home.path,
+        Some(&start),
+        "127.0.0.1",
+        port,
+        &secret,
+        &token,
+    );
+    let _ = process.finish();
+    let report = stored_report(&home);
+    assert_eq!(
+        fs::canonicalize(&report.start_folder).expect("resolve report start"),
+        fs::canonicalize(&start).expect("resolve start folder")
+    );
+    assert_eq!(report.start_folder_name, expected_name());
+    assert_eq!(report.startup_project, None);
+    assert_eq!(report.startup_project_created, None);
+    assert_eq!(report.startup_thread, None);
+    assert_eq!(report.startup_thread_created, None);
+    assert_eq!(stored_catalog_row_count(&home), 0);
+}
+
+fn stored_report(home: &TempHome) -> StartupReportRecord {
+    let connection =
+        rusqlite::Connection::open(state_home::database_path(&home.path)).expect("open db");
+    let text: String = connection
+        .query_row(
+            "SELECT record_text FROM read_models WHERE kind = ?1 AND \"key\" = ?2",
+            rusqlite::params![STARTUP_REPORT_KIND, STARTUP_REPORT_KEY],
+            |row| row.get(0),
+        )
+        .expect("startup report row");
+    raktar_messages::from_text(&text).expect("decode startup report")
+}
+
+fn stored_catalog_row_count(home: &TempHome) -> i64 {
+    let connection =
+        rusqlite::Connection::open(state_home::database_path(&home.path)).expect("open db");
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM read_models WHERE kind IN (?1, ?2)",
+            rusqlite::params![raktar_core::PROJECT_RECORD_KIND, raktar_core::THREAD_RECORD_KIND],
+            |row| row.get(0),
+        )
+        .expect("catalog row count")
+}

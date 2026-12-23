@@ -1,6 +1,6 @@
 //! GPUI view for the draft route of spec 10 B1 to B5, B34, B67 and B70 to B72.
 
-use gpui::{Div, Entity, InteractiveElement, ParentElement, Styled, div, px, rgb};
+use gpui::{Div, Entity, InteractiveElement, ParentElement, Stateful, Styled, div, px, rgb};
 
 use crate::composer_view::ComposerView;
 use crate::draft_model::{DraftHeading, DraftViewContent, draft_composer_top};
@@ -30,25 +30,30 @@ pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
         input.composer_height,
     );
     let heading_bottom = (input.area_height - top + CONTENT_GAP).max(0.0);
-    let view = draft_frame().child(draft_heading(theme, heading_text, heading_bottom));
-    match input.composer {
-        Some(composer) => view.child(draft_composer(composer, top, input.composer_height)),
-        None => view,
-    }
-}
-
-fn draft_frame() -> Div {
+    let frame = draft_frame(theme, heading_text, heading_bottom);
+    let frame = match input.composer {
+        Some(composer) => frame.child(draft_composer(composer, top, input.composer_height)),
+        None => frame,
+    };
     div()
-        .id(DRAFT_VIEW_ID)
-        .debug_selector(|| DRAFT_VIEW_ID.to_string())
         .relative()
         .flex_1()
         .w_full()
         .h_full()
         .min_w(px(0.0))
+        .child(frame)
 }
 
-fn draft_heading(theme: &Theme, heading_text: String, heading_bottom: f32) -> Div {
+fn draft_frame(theme: &Theme, heading_text: String, heading_bottom: f32) -> Stateful<Div> {
+    div()
+        .id(DRAFT_VIEW_ID)
+        .debug_selector(|| DRAFT_VIEW_ID.to_string())
+        .relative()
+        .size_full()
+        .child(draft_heading(theme, heading_text, heading_bottom))
+}
+
+fn draft_heading(theme: &Theme, heading_text: String, heading_bottom: f32) -> Stateful<Div> {
     div()
         .absolute()
         .left(px(0.0))
@@ -66,7 +71,7 @@ fn draft_heading(theme: &Theme, heading_text: String, heading_bottom: f32) -> Di
         )
 }
 
-fn draft_composer(composer: Entity<ComposerView>, top: f32, height: f32) -> Div {
+fn draft_composer(composer: Entity<ComposerView>, top: f32, height: f32) -> Stateful<Div> {
     div()
         .id(DRAFT_COMPOSER_ID)
         .debug_selector(|| DRAFT_COMPOSER_ID.to_string())

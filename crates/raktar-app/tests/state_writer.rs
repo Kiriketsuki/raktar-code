@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use raktar_app::local_state::{Draft, LocalState, SavedThreadTexts, SidebarState, ThreadTextEntry};
 use raktar_app::preferences::DevicePreferences;
-use raktar_app::state_writer::StateWriteRunner;
+use raktar_app::state_writer::{StateWriteRunner, WRITER_SHUTDOWN_LIMIT};
 use raktar_app::storage::{FileStateStore, LocalStateStore, StorageError};
 use raktar_app::window_placement::Placement;
 
@@ -133,6 +133,51 @@ struct FailOnceStore {
     attempts: Arc<AtomicUsize>,
 }
 
+struct BlockingStore {
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    entered: Arc<AtomicBool>,
+}
+
+impl LocalStateStore for BlockingStore {
+    fn load_state(&self) -> LocalState {
+        LocalState::default()
+    }
+
+    fn load_preferences(&self) -> DevicePreferences {
+        DevicePreferences::default()
+    }
+
+    fn load_window_placement(&self) -> Option<Placement> {
+        None
+    }
+
+    fn save_sidebar(&self, _sidebar: &SidebarState) -> Result<(), StorageError> {
+        self.entered.store(true, Ordering::SeqCst);
+        let (lock, released) = &*self.gate;
+        let guard = lock.lock().expect("gate lock");
+        let _guard = released
+            .wait_while(guard, |done| !*done)
+            .expect("gate wait");
+        Ok(())
+    }
+
+    fn save_drafts(&self, _drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn save_thread_texts(&self, _thread_texts: &SavedThreadTexts) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn save_preferences(&self, _preferences: &DevicePreferences) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn save_window_placement(&self, _placement: &Placement) -> Result<(), StorageError> {
+        Ok(())
+    }
+}
+
 impl LocalStateStore for FailOnceStore {
     fn load_state(&self) -> LocalState {
         self.good.load_state()
@@ -202,4 +247,48 @@ fn spec14_e12_failed_write_retries_after_the_delay_and_reaches_disk() {
         good.load_state().sidebar.sidebar_open == Some(false)
     }));
     runner.shutdown(2_000);
+}
+
+#[test]
+fn spec14_b27_shutdown_stays_within_one_limit_with_a_hung_store() {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let entered = Arc::new(AtomicBool::new(false));
+    let store = BlockingStore {
+        gate: Arc::clone(&gate),
+        entered: Arc::clone(&entered),
+    };
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    runner.set_sidebar_open(false, 0);
+    let started = Instant::now();
+    runner.shutdown(100);
+    let elapsed = started.elapsed();
+    assert!(elapsed < WRITER_SHUTDOWN_LIMIT + Duration::from_secs(2));
+    assert!(entered.load(Ordering::SeqCst));
+    let (lock, released) = &*gate;
+    *lock.lock().expect("gate lock") = true;
+    released.notify_all();
+}
+
+#[test]
+fn spec14_e12_b27_close_failure_then_quit_writes_the_pending_sidebar() {
+    let dir = TempDir::new("close-quit");
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, b"not a folder").expect("write blocker");
+    let good = FileStateStore::new(dir.path().join("good"));
+    let fail = Arc::new(AtomicBool::new(true));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let store = FailOnceStore {
+        good: good.clone(),
+        bad: FileStateStore::new(&blocker),
+        fail: Arc::clone(&fail),
+        attempts,
+    };
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    runner.set_sidebar_open(false, 0);
+    runner.flush_now(500);
+    assert!(runner.has_pending_writes());
+    assert_eq!(good.load_state().sidebar.sidebar_open, None);
+    fail.store(false, Ordering::SeqCst);
+    runner.shutdown(600);
+    assert_eq!(good.load_state().sidebar.sidebar_open, Some(false));
 }

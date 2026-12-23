@@ -165,6 +165,11 @@ fn shutdown_app(cx: &mut App) {
         return;
     }
     let runtime = cx.global_mut::<AppRuntime>();
+    if let Some(shell) = runtime.shell.take()
+        && shell.shutdown().is_err()
+    {
+        // Quit cannot report a failed worker join to the person.
+    }
     if let Some(record) = runtime.placement.flush_on_quit() {
         let saved = match runtime.store.as_ref() {
             Some(store) => store.save_window_placement(&record),
@@ -178,11 +183,6 @@ fn shutdown_app(cx: &mut App) {
     }
     let now_ms = duration_ms(runtime.started.elapsed());
     runtime.state_writer.shutdown(now_ms);
-    if let Some(shell) = runtime.shell.take()
-        && shell.shutdown().is_err()
-    {
-        // Quit cannot report a failed worker join to the person.
-    }
 }
 
 /// Open the main window hidden. It shows after the first draw is ready. Spec 08 B2.

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::local_state::{
     Draft, DueWrites, LocalState, SavedThreadTexts, SidebarState, WriteSchedule, flush_writes,
@@ -15,6 +15,7 @@ use crate::storage::LocalStateStore;
 
 const WRITER_THREAD_NAME: &str = "local-state-writer";
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+pub const WRITER_SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 type SharedStore = Arc<Mutex<Box<dyn LocalStateStore + Send>>>;
 
@@ -40,6 +41,7 @@ pub struct StateWriteRunner {
     commands: Option<Sender<WriteCommand>>,
     outcomes: Receiver<DueWrites>,
     join: Option<JoinHandle<()>>,
+    done: Option<Receiver<()>>,
     inline_store: Option<SharedStore>,
     memory_only: bool,
 }
@@ -54,10 +56,15 @@ impl StateWriteRunner {
         ));
         let (command_sender, command_receiver) = mpsc::channel();
         let (outcome_sender, outcomes) = mpsc::channel();
+        let (done_sender, done) = mpsc::channel();
         let thread_store = Arc::clone(&store);
         let spawned = thread::Builder::new()
             .name(WRITER_THREAD_NAME.to_string())
-            .spawn(move || run_writer(thread_store, command_receiver, outcome_sender));
+            .spawn(move || {
+                run_writer(thread_store, command_receiver, outcome_sender);
+                // A closed done receiver only means the runner let the thread go.
+                let _ = done_sender.send(());
+            });
         match spawned {
             Ok(join) => Self {
                 state,
@@ -65,6 +72,7 @@ impl StateWriteRunner {
                 commands: Some(command_sender),
                 outcomes,
                 join: Some(join),
+                done: Some(done),
                 inline_store: None,
                 memory_only: false,
             },
@@ -74,6 +82,7 @@ impl StateWriteRunner {
                 commands: None,
                 outcomes,
                 join: None,
+                done: None,
                 inline_store: Some(store),
                 memory_only: false,
             },
@@ -89,6 +98,7 @@ impl StateWriteRunner {
             commands: None,
             outcomes,
             join: None,
+            done: None,
             inline_store: None,
             memory_only: true,
         }
@@ -147,20 +157,46 @@ impl StateWriteRunner {
             self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
             return;
         }
-        self.flush_through_worker(task, due, now_ms);
+        self.flush_through_worker(task, due, now_ms, FLUSH_TIMEOUT);
     }
 
     pub fn shutdown(&mut self, now_ms: i64) {
-        self.flush_now(now_ms);
+        let deadline = Instant::now() + WRITER_SHUTDOWN_LIMIT;
+        self.drain_outcomes(now_ms);
+        let (schedule, due) = flush_writes(self.schedule);
+        self.schedule = schedule;
+        if due.any() && !self.memory_only {
+            if self.inline_store.is_none() {
+                let task = self.task_for(due);
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                self.flush_through_worker(task, due, now_ms, remaining);
+            }
+        }
         self.stop_worker();
-        if let Some(join) = self.join.take()
-            && join.join().is_err()
-        {
-            // The state stays in memory when the worker stops on a panic.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let finished = match self.done.take() {
+            Some(done) => done.recv_timeout(remaining).is_ok(),
+            None => false,
+        };
+        if finished {
+            if let Some(join) = self.join.take()
+                && join.join().is_err()
+            {
+                // The state stays in memory when the worker stops on a panic.
+            }
+        } else {
+            // Let go of a slow worker thread when the shutdown limit ends.
+            drop(self.join.take());
         }
     }
 
-    fn flush_through_worker(&mut self, task: WriteTask, due: DueWrites, now_ms: i64) {
+    fn flush_through_worker(
+        &mut self,
+        task: WriteTask,
+        due: DueWrites,
+        now_ms: i64,
+        timeout: Duration,
+    ) {
         let Some(commands) = self.commands.as_ref() else {
             self.schedule = retry_failed_writes(self.schedule, due, now_ms);
             return;
@@ -174,7 +210,7 @@ impl StateWriteRunner {
             self.schedule = retry_failed_writes(self.schedule, due, now_ms);
             return;
         }
-        match reply.recv_timeout(FLUSH_TIMEOUT) {
+        match reply.recv_timeout(timeout) {
             Ok(failed) => {
                 self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
             }

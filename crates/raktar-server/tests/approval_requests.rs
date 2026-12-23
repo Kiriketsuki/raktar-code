@@ -13,15 +13,18 @@ use provider_worker_support::{
 };
 use raktar_core::{
     ACTIVITY_ITEM_STATUS_CANCELLED, ACTIVITY_ITEM_STATUS_INTERRUPTED,
-    ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, APPROVAL_REQUEST_RECORD_KIND, DeliveryChoice,
-    THREAD_STATUS_FAILED, read_activity_item_record, read_approval_request_record,
+    ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, APPROVAL_REQUEST_ENDED_EVENT,
+    APPROVAL_REQUEST_PENDING_EVENT, APPROVAL_REQUEST_RECORD_KIND, DeliveryChoice,
+    RUN_UPDATED_EVENT, THREAD_STATUS_FAILED, read_activity_item_record,
+    read_approval_request_record,
 };
+use raktar_messages::{ApprovalRequestEnd, ApprovalRequestRecord, FromValue, RunRecord};
 use raktar_server::http::{HttpServer, HttpState};
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::provider_worker::WorkerStatus;
 use raktar_server::runtime::RuntimeState;
 use raktar_server::state_home;
-use raktar_store::Store;
+use raktar_store::{EventFilter, Store};
 use raktar_wire::{ANSWER_APPROVAL_REQUEST, SEND_MESSAGE, STOP_THREAD};
 use serde_json::{Value, json};
 
@@ -213,6 +216,68 @@ async fn route_answer_errors_missing_scope_stop_and_answered_turn() {
     let row = read_request_row(&rig.workers, &request_id).await;
     assert_eq!(row.status, ACTIVITY_ITEM_STATUS_INTERRUPTED);
     rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scripted_agent_asks_then_ends_turn_cancels_request_before_turn_end() {
+    let rig = start_route_rig("approval-ask-then-end").await;
+    save_ask_first_agent(&rig.workers, "ask-then-end", &[]).await;
+    turn_support::seed_ready_with_mode(&rig.workers, "project-1", "thread-1", "ask_first").await;
+    let sent = rig.send("cmd-send-1", SEND_MESSAGE, send_payload("thread-1"));
+    assert_eq!(sent.status, 200);
+    let projection = turn_support::wait_projection(&rig.workers, "thread-1", |projection| {
+        projection.runs.iter().any(|run| run.status == "completed")
+    })
+    .await;
+    assert!(projection.pending_requests.is_empty());
+    let stored = tokio::time::timeout(
+        WAIT_TIMEOUT,
+        rig.system.handle().read_events(EventFilter::default()),
+    )
+    .await
+    .expect("events timeout")
+    .expect("stored events");
+    let events: Vec<raktar_messages::Event> = stored
+        .iter()
+        .map(|event| raktar_messages::from_text(&event.payload).expect("decode event"))
+        .collect();
+    let pending_event = events
+        .iter()
+        .find(|event| event.event_type == APPROVAL_REQUEST_PENDING_EVENT)
+        .expect("pending request event");
+    let request = ApprovalRequestRecord::from_value(pending_event.payload.clone())
+        .expect("decode request record");
+    let ended_event = events
+        .iter()
+        .find(|event| event.event_type == APPROVAL_REQUEST_ENDED_EVENT)
+        .expect("ended request event");
+    assert!(
+        ended_event.stream_position < completed_run_position(&events),
+        "request ends before the turn end"
+    );
+    let ended =
+        ApprovalRequestEnd::from_value(ended_event.payload.clone()).expect("decode end event");
+    assert_eq!(
+        ended.outcome,
+        raktar_messages::ApprovalRequestOutcome::Cancelled
+    );
+    let record = read_request_record(&rig.workers, &request.request_id).await;
+    assert_eq!(record.state, "cancelled");
+    assert_eq!(record.answer_state, "unavailable");
+    let row = read_request_row(&rig.workers, &request.request_id).await;
+    assert_eq!(row.status, ACTIVITY_ITEM_STATUS_CANCELLED);
+    rig.shutdown().await;
+}
+
+fn completed_run_position(events: &[raktar_messages::Event]) -> i64 {
+    events
+        .iter()
+        .filter(|event| event.event_type == RUN_UPDATED_EVENT)
+        .find(|event| {
+            RunRecord::from_value(event.payload.clone()).is_ok_and(|run| run.status == "completed")
+        })
+        .map(|event| event.stream_position)
+        .expect("completed run event")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

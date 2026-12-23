@@ -77,7 +77,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B3. The default toggle binding is primary modifier plus Alt plus B.
 - B4. The toggle shows or hides the panel. Its pressed state follows the open state.
 - B5. With no project open the toggle is disabled and the shortcut does nothing.
-- B6. Each thread keeps its open state, tabs and active tab. Area 14 owns saved state.
+- B6. Each thread keeps its open state, tabs and active tab. Area 14 owns saved state. In Slice 1 this state lasts until the app quits. The baseline keeps it after a restart too, and this part waits.
 - B7. Hiding the panel keeps its tabs and active tab. Showing it restores both.
 - B8. Slice 1 tab kinds are the file preview tab and the one-file diff tab.
 - B9. With no tabs the panel shows an empty state and no file content. The tab chooser waits.
@@ -117,7 +117,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B34. The one-column layout is default. A control switches between one-column and split layouts.
 - B35. The diff has a word wrap toggle, on by default.
 - B36. The diff has an ignore whitespace toggle, on by default. It sets `ignore white space` and reads again.
-- B37. The file header toggles the file body. The file starts collapsed by default.
+- B37. The file header toggles the file body. A diff that opens from a row of the timeline shows its body open. This is baseline behaviour for the diff of one tool call. The baseline folds the files in each of its other diff views by default, and those views wait.
 - B38. With `file change` null and empty `patch`, the view shows a no net changes note.
 - B39. With `is truncated` true, the view shows hunks and a notice. Shown changes are incomplete and totals include all changes.
 - B40. A binary file has zero line counts and a binary-file notice in `patch`, with no hunks. The view shows it.
@@ -163,6 +163,16 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 
 - B63. On Windows, the path `/c` and each path that starts with `/c/` name the drive C. The same holds for each other letter. So `/c/notes/a.md` is `C:\notes\a.md`. Some command shells that agents use on Windows write a path in this form. This is baseline behaviour. Inside WSL, the baseline also reads a path with a Windows drive. This part waits with the WSL servers of `18-environments-and-access.md`.
 - B64. A file is no text when the bytes that the read returns hold a zero byte or are not valid UTF-8. A character that the limit of 1 MiB cuts does not count, and `contents` leaves it out. `contents` holds no byte order mark. This is baseline behaviour.
+
+### Slice 1 clarification: One diff tab and its request
+
+- B65. A thread has one diff tab. The control of `11-conversation-timeline.md` B65 for another file shows that file in the same tab. This is baseline behaviour. Each press of the control reads the diff again, so the tab never shows an old diff. This last sentence is a rule of Raktar Code, not baseline behaviour. The baseline reads again when files of the project change.
+- B66. The diff view sends the folder of the thread as `folder` and the path of the changed file as `file path`. An agent can name a path from its folder. The app then puts the folder of the thread before it, so it always sends an absolute path. `19-git-and-checkpoints.md` B48 says how the server takes this path. The app reads no repository state for it. The request has no `previous path` in Slice 1. Version 1 of the protocol gives a diff one path only, and the old path of a move waits. This is a rule of Raktar Code, not baseline behaviour.
+
+### Slice 1 clarification: Keyboard focus of the work panel
+
+- B67. When a tab opens or becomes active, the work panel takes the keyboard focus. When the active tab closes, the focus goes to the next tab or to a control of the panel. When the last tab closes while the focus is in the work panel, the focus goes to the conversation, for example to the composer. This is baseline behaviour.
+- B68. The sidebar and the work panel can both lie over the chat. One press of Escape then closes one of them. Which one closes first is a build choice.
 
 ## States and transitions
 
@@ -267,6 +277,7 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - E21. A remote session names an absolute host path or a home marker path that is outside the Allowed workspace folders as written. It leads to no file inside them. The read fails with `path-outside-folder` and returns no data. The error view shows the reason and no attempted path.
 - E22. A remote session names a path that is inside an Allowed workspace folder as written, but a link in it leads outside all of them. The read fails with `path-resolves-outside-folder` and returns no data. The error view shows the reason and no attempted path.
 - E23. A remote session names a `folder` outside the Allowed workspace folders. The read fails with `folder-not-allowed` and returns no data. The error view shows the reason and no attempted path.
+- E24. The changed file lies outside the repository of the folder. The File diff read fails with `path-outside-repository` from area 19. The view shows the reason and no diff.
 
 ## Acceptance criteria
 
@@ -292,10 +303,12 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - A20. (B58, B59, E6) Use a local `folder` on Windows, Linux and macOS. Read `\\server\share\a.md` and `//server/share/a.md`. Check that each read fails with `path-outside-folder` and returns no data. Check that the server makes no file system call for these paths. On Windows, use a project on a network share. Read one of its files by its relative path and by its full network path. Check that each read returns the text. Read a full network path that leaves the project through `..`. Check that it fails with `path-outside-folder`.
 - A21. (B60, B61, B62, E7) On Windows, put a link to a file of a network share into a local project. Read it by its relative path. Check that the read fails with `path-resolves-outside-folder` and returns no data. Put a link to a local file outside the project there. Check that the read returns its text with `is read only` true. Connect a drive letter to the share and read a file by its absolute host path on this drive. Check that the read returns the text. On Linux, mount a network share at a local folder and read a file there by its absolute host path. Check that the read returns the text.
 - A22. (B63) On Windows, read a file of the drive C by a path in the form of `/c/notes/a.md`. Check that the read returns the text of this file.
+- A23. (B53, B67, B68) Make the window 950 logical pixels wide and let an agent work. Open a path reference. Check that the work panel has the keyboard focus. Press Escape. Check that the panel is gone. Check that the run goes on. Put the focus into the composer and press Escape. Check that the app sends Stop thread. Open two path references. Close the active tab. Check that the focus is in the panel. Close the last tab. Check that the focus is in the conversation. Make the window 700 logical pixels wide. Open the work panel and then the sidebar. Press Escape. Check that one of the two closes. Press Escape again. Check that the other one closes.
+- A24. (B37, B65, B66, E24) Open the diff of a changed file from its row. Check that the body is open. Open the diff of another file from its row. Check that the same tab shows this file. Change the file again and press its control. Check that the tab shows the new change. Use a project whose workspace root is a link to a repository. Open the diff of a changed file there. Check the diff. Let an agent change a file outside the repository and open its diff. Check that the view shows the reason and no diff. Use a project whose workspace root is a subfolder of a repository. Let an agent name a changed file by a path from its folder. Open its diff. Check the diff.
 
 ## Open questions
 
 - Q1. Should the File content read reject a folder outside the Allowed workspace folders? Owner lane: spec, areas 16 and 07. Blocking requirement: B26. Current default: no extra check. Status: answered. Answer: yes for a remote session, under B43 to B50. The local desktop session has no extra check, as in the baseline.
 - Q2. Which control opens a one-file diff tab in Slice 1? Owner lane: spec, areas 16 and 11. Blocking requirement: B30. Current default: a client action names one file path. Status: answered. Answer: the control for each changed file of `11-conversation-timeline.md` B65.
 - Q3. Should Slice 1 show the first 1 MiB with a limited notice for a truncated file? Owner lane: spec, area 16. Blocking requirement: B20. Current default: yes. Status: open.
-- Q4. Should Slice 1 keep diff files collapsed by default? Owner lane: spec, area 16. Blocking requirement: B37. Current default: collapsed, as baseline. Status: open.
+- Q4. Should Slice 1 keep diff files collapsed by default? Owner lane: spec, area 16. Blocking requirement: B37. Current default: collapsed, as baseline. Status: answered. Answer: no, the body is open, as B37 says.

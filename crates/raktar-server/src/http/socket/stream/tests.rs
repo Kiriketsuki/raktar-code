@@ -253,7 +253,7 @@ fn split_subscription(id: &str, cursor: u64, envelope: Envelope) -> CatalogSubsc
 #[test]
 fn non_catalog_event_replays_as_a_cursor_only_update() {
     let events = [stored(4, NON_CATALOG_STREAM, NON_CATALOG_TYPE.to_string())];
-    let replay = build_replay(SubscriptionKind::Catalog, "sub", 3, &events).expect("replay");
+    let replay = build_replay(SubscriptionKind::Catalog, "sub", 3, &events, false).expect("replay");
     assert_eq!(replay.cursor, 4);
     assert_eq!(replay.frames.len(), 1);
     let frame = &replay.frames[0];
@@ -271,7 +271,7 @@ fn catalog_replay_over_the_byte_bound_falls_back_to_a_snapshot() {
     ];
     assert!(BIG_TITLE_BYTES * events.len() > CATALOG_REPLAY_MAX_BYTES);
     assert!(matches!(
-        build_replay(SubscriptionKind::Catalog, "sub", 0, &events),
+        build_replay(SubscriptionKind::Catalog, "sub", 0, &events, false),
         Err(ReplayError::SnapshotFallback)
     ));
 }
@@ -288,8 +288,14 @@ fn b30_catalog_replay_carries_stored_thread_record_and_id() {
         THREAD_DELETED_EVENT,
         &thread_record("thread-1", "First", true),
     );
-    let replay =
-        build_replay(SubscriptionKind::Catalog, "sub", 4, &[active, deleted]).expect("replay");
+    let replay = build_replay(
+        SubscriptionKind::Catalog,
+        "sub",
+        4,
+        &[active, deleted],
+        false,
+    )
+    .expect("replay");
     assert_eq!(replay.cursor, 6);
     let changed = &replay.frames[0].payload["change"];
     assert_eq!(changed["type"], CATALOG_CHANGE_THREAD_CHANGED);
@@ -307,8 +313,14 @@ fn b30_catalog_replay_carries_stored_thread_record_and_id() {
         THREAD_DELETED_EVENT,
         &thread_record("thread-2", "Gone", false),
     );
-    let replay =
-        build_replay(SubscriptionKind::Catalog, "sub", 6, &[active_deleted]).expect("replay");
+    let replay = build_replay(
+        SubscriptionKind::Catalog,
+        "sub",
+        6,
+        &[active_deleted],
+        false,
+    )
+    .expect("replay");
     let change = &replay.frames[0].payload["change"];
     assert_eq!(change["type"], CATALOG_CHANGE_THREAD_REMOVED);
     assert_eq!(change["location"], "active");

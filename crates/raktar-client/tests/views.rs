@@ -350,9 +350,21 @@ fn b16_catalog_failed_replay_keeps_rows_and_loads_fresh_snapshot() {
 
 fn projection() -> Value {
     json!({
-        "messages": [{"message_id": "m1", "text": "Hi 😀"}],
-        "activity_items": [{"item_id": "a1", "text": "step"}],
-        "plans": [{"plan_id": "p1", "text": "plan"}]
+        "thread": {"thread_id": "thread-1", "title": "One", "retired": false},
+        "items": [{
+            "item_id": "a1",
+            "thread_id": "thread-1",
+            "ordinal": 1,
+            "type": "message",
+            "status": "running",
+            "body": {
+                "role": "assistant",
+                "maker": "agent",
+                "text": "Hi 😀",
+                "created_at": "2026-12-22T00:00:00Z"
+            },
+            "updated_at": "2026-12-22T00:00:00Z"
+        }]
     })
 }
 
@@ -365,18 +377,12 @@ fn thread_snapshot(cursor: u64, projection: Value) -> ThreadSnapshot {
     }
 }
 
-fn text_chunk_update(
-    cursor: u64,
-    kind: TextChunkTargetKind,
-    target_id: &str,
-    offset: u64,
-    chunk: &str,
-) -> ThreadUpdate {
+fn text_chunk_update(cursor: u64, target_id: &str, offset: u64, chunk: &str) -> ThreadUpdate {
     ThreadUpdate {
         cursor,
         event: None,
         text_chunk: Some(TextChunk {
-            target_kind: kind,
+            target_kind: TextChunkTargetKind::ActivityItem,
             target_id: target_id.to_string(),
             offset,
             chunk: chunk.to_string(),
@@ -518,34 +524,22 @@ fn b21_text_delta_uses_utf16_offsets_and_ignores_duplicates() {
     let t0 = Instant::now();
     let view = live_thread(t0, 5);
     let (view, action) = view.apply(
-        ThreadEvent::Update(text_chunk_update(
-            6,
-            TextChunkTargetKind::Message,
-            "m1",
-            5,
-            " there",
-        )),
+        ThreadEvent::Update(text_chunk_update(6, "a1", 5, " there")),
         t0,
     );
     assert_eq!(action, ThreadAction::None);
     assert_eq!(view.cursor(), Some(6));
     assert_eq!(
-        view.projection().expect("projection")["messages"][0]["text"],
+        view.projection().expect("projection")["items"][0]["body"]["text"],
         "Hi 😀 there"
     );
     let (view, _) = view.apply(
-        ThreadEvent::Update(text_chunk_update(
-            6,
-            TextChunkTargetKind::Message,
-            "m1",
-            5,
-            " again",
-        )),
+        ThreadEvent::Update(text_chunk_update(6, "a1", 5, " again")),
         t0,
     );
     assert_eq!(view.cursor(), Some(6));
     assert_eq!(
-        view.projection().expect("projection")["messages"][0]["text"],
+        view.projection().expect("projection")["items"][0]["body"]["text"],
         "Hi 😀 there"
     );
 }
@@ -555,13 +549,7 @@ fn b21_two_text_delta_mismatches_switch_to_full_updates() {
     let t0 = Instant::now();
     let view = live_thread(t0, 5);
     let (view, action) = view.apply(
-        ThreadEvent::Update(text_chunk_update(
-            7,
-            TextChunkTargetKind::Message,
-            "m1",
-            4,
-            " bad",
-        )),
+        ThreadEvent::Update(text_chunk_update(7, "a1", 4, " bad")),
         t0,
     );
     assert_eq!(action, ThreadAction::FreshSnapshot { stream_text: true });
@@ -572,13 +560,7 @@ fn b21_two_text_delta_mismatches_switch_to_full_updates() {
     let (view, _) = view.apply(ThreadEvent::Snapshot(thread_snapshot(8, projection())), t0);
     let (view, _) = view.apply(ThreadEvent::Marker, t0);
     let (view, action) = view.apply(
-        ThreadEvent::Update(text_chunk_update(
-            9,
-            TextChunkTargetKind::ActivityItem,
-            "missing",
-            0,
-            " bad",
-        )),
+        ThreadEvent::Update(text_chunk_update(9, "missing", 0, " bad")),
         t0,
     );
     assert_eq!(action, ThreadAction::FreshSnapshot { stream_text: false });
@@ -656,7 +638,7 @@ fn n1_thread_view_applies_renamed_and_retired_to_projection_without_an_event_lis
     let t0 = Instant::now();
     let initial = json!({
         "thread": {"thread_id": "thread-1", "title": "Old", "retired": false},
-        "messages": []
+        "items": []
     });
     let (view, _) = opened_thread(t0).apply(ThreadEvent::Snapshot(thread_snapshot(5, initial)), t0);
     let (view, _) = view.apply(ThreadEvent::Marker, t0);

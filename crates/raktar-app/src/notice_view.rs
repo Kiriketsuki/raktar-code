@@ -1,0 +1,274 @@
+use crate::notices::{Notice, NoticeKind, NoticeList, NoticePause};
+use crate::shared_texts::{CLOSE_NOTICE_LABEL, CLOSE_NOTICE_TEXT};
+use crate::theme::{self, Palette};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, BackgroundExecutor, ClickEvent, Context, Div, FocusHandle, HoverListenerMode,
+    Role, Stateful, Subscription, Window, div, px, rgb,
+};
+use std::time::Duration;
+
+type ElapsedClock = Box<dyn Fn(&BackgroundExecutor) -> Duration>;
+
+struct NoticeItem {
+    id: String,
+    close_focus: FocusHandle,
+    _focus_in: Subscription,
+    _focus_out: Subscription,
+}
+
+pub struct NoticeHost {
+    list: NoticeList,
+    items: Vec<NoticeItem>,
+    pause: NoticePause,
+    timer_generation: u64,
+    clock: ElapsedClock,
+    _activation: Subscription,
+}
+
+impl NoticeHost {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let start = cx.background_executor().now();
+        let clock: ElapsedClock =
+            Box::new(move |e: &BackgroundExecutor| e.now().duration_since(start));
+        let mut pause = NoticePause::active();
+        pause.window_active = window.is_window_active();
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            this.on_activation(window, cx);
+        });
+        Self {
+            list: NoticeList::new(),
+            items: Vec::new(),
+            pause,
+            timer_generation: 0,
+            clock,
+            _activation: activation,
+        }
+    }
+
+    pub fn notices(&self) -> &[Notice] {
+        self.list.notices()
+    }
+
+    pub fn push(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now(cx);
+        let pause = self.pause.clone();
+        self.list = self.list.clone().push(notice, now, &pause);
+        let newest = self.list.notices().first().cloned();
+        self.prune_items();
+        if let Some(notice) = newest {
+            self.ensure_item(&notice, window, cx);
+        }
+        self.schedule_timer(cx);
+        cx.notify();
+    }
+
+    pub fn dismiss(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.list = self.list.clone().remove(id);
+        self.prune_items();
+        self.schedule_timer(cx);
+        cx.notify();
+    }
+
+    fn now(&self, cx: &App) -> Duration {
+        (self.clock)(cx.background_executor())
+    }
+
+    fn advance_to_now(&mut self, cx: &mut Context<Self>) {
+        let now = self.now(cx);
+        let pause = self.pause.clone();
+        self.list = self.list.clone().advance(now, &pause);
+        self.prune_items();
+    }
+
+    fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.advance_to_now(cx);
+        self.pause.window_active = window.is_window_active();
+        self.schedule_timer(cx);
+        cx.notify();
+    }
+
+    fn set_pause(&mut self, id: String, active: bool, focus: bool, cx: &mut Context<Self>) {
+        self.advance_to_now(cx);
+        let slot = if focus {
+            &mut self.pause.focus_on
+        } else {
+            &mut self.pause.pointer_on
+        };
+        if active {
+            *slot = Some(id);
+        } else if slot.as_deref() == Some(id.as_str()) {
+            *slot = None;
+        }
+        self.schedule_timer(cx);
+        cx.notify();
+    }
+
+    fn schedule_timer(&mut self, cx: &mut Context<Self>) {
+        self.timer_generation = self.timer_generation.wrapping_add(1);
+        let Some(delay) = self.list.next_expiry(&self.pause) else {
+            return;
+        };
+        let generation = self.timer_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let updated = this.update(cx, |this, cx| {
+                if this.timer_generation == generation {
+                    this.advance_to_now(cx);
+                    this.schedule_timer(cx);
+                    cx.notify();
+                }
+            });
+            if updated.is_err() {
+                // The view is gone, so the timer stops.
+            }
+        })
+        .detach();
+    }
+
+    fn prune_items(&mut self) {
+        let ids: Vec<String> = self
+            .list
+            .notices()
+            .iter()
+            .map(|notice| notice.id.clone())
+            .collect();
+        self.items
+            .retain(|item| ids.iter().any(|id| id == &item.id));
+        for slot in [&mut self.pause.pointer_on, &mut self.pause.focus_on] {
+            if slot.as_ref().is_some_and(|id| !ids.contains(id)) {
+                *slot = None;
+            }
+        }
+    }
+
+    fn ensure_item(&mut self, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.items.iter().position(|item| item.id == notice.id) {
+            let item = self.items.remove(index);
+            self.items.insert(0, item);
+            return;
+        }
+        let close_focus = cx.focus_handle().tab_stop(true);
+        let enter_id = notice.id.clone();
+        let focus_in = cx.on_focus_in(&close_focus, window, move |this, _window, cx| {
+            this.set_pause(enter_id.clone(), true, true, cx);
+        });
+        let leave_id = notice.id.clone();
+        let focus_out = cx.on_blur(&close_focus, window, move |this, _window, cx| {
+            this.set_pause(leave_id.clone(), false, true, cx);
+        });
+        self.items.insert(
+            0,
+            NoticeItem {
+                id: notice.id.clone(),
+                close_focus,
+                _focus_in: focus_in,
+                _focus_out: focus_out,
+            },
+        );
+    }
+
+    fn render_close(index: usize, item: &NoticeItem, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = item.id.clone();
+        div()
+            .id(format!("notice-close-{}", item.id))
+            .role(Role::Button)
+            .aria_label(CLOSE_NOTICE_LABEL)
+            .debug_selector(move || format!("notice-close-{index}"))
+            .track_focus(&item.close_focus)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.dismiss(&id, cx);
+            }))
+            .child(CLOSE_NOTICE_TEXT)
+    }
+
+    fn render_notice(
+        index: usize,
+        notice: &Notice,
+        item: &NoticeItem,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = notice.id.clone();
+        div()
+            .id(format!("notice-row-{}", notice.id))
+            .role(notice_role(notice.kind))
+            .aria_label(notice.text.clone())
+            .debug_selector(move || format!("notice-item-{index}"))
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                this.set_pause(id.clone(), *hovered, false, cx);
+            }))
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .flex()
+            .justify_between()
+            .bg(rgb(palette.panel))
+            .text_color(rgb(palette.foreground))
+            .child(notice.text.clone())
+            .child(Self::render_close(index, item, cx))
+    }
+}
+
+impl Render for NoticeHost {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::palette_for(cx);
+        let rows: Vec<AnyElement> = self
+            .list
+            .notices()
+            .iter()
+            .zip(self.items.iter())
+            .enumerate()
+            .map(|(index, (notice, item))| {
+                Self::render_notice(index, notice, item, palette, cx).into_any_element()
+            })
+            .collect();
+        div()
+            .relative()
+            .size_full()
+            .child(
+                div()
+                    .id("shared-notice-host")
+                    .debug_selector(|| "notice-host".to_string())
+                    .absolute()
+                    .top(px(theme::NOTICE_TOP))
+                    .right(px(theme::NOTICE_RIGHT_GAP))
+                    .w(px(theme::NOTICE_MAX_WIDTH))
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+}
+
+pub struct StandingNoticeView {
+    kind: NoticeKind,
+    text: String,
+}
+
+impl StandingNoticeView {
+    pub fn new(kind: NoticeKind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+        }
+    }
+}
+
+impl Render for StandingNoticeView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::palette_for(cx);
+        div()
+            .id("standing-notice")
+            .role(notice_role(self.kind))
+            .aria_label(self.text.clone())
+            .text_color(rgb(palette.foreground))
+            .child(self.text.clone())
+    }
+}
+
+fn notice_role(kind: NoticeKind) -> Role {
+    match kind {
+        NoticeKind::Info | NoticeKind::Success => Role::Status,
+        NoticeKind::Warning | NoticeKind::Error => Role::Alert,
+    }
+}

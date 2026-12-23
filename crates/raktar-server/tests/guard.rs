@@ -345,6 +345,10 @@ fn checker_allows_only_listed_path_dependencies() {
 #[test]
 fn wire_thread_event_types_match_the_core_thread_event_types() {
     assert_eq!(
+        raktar_wire::THREAD_CREATED_EVENT,
+        raktar_core::THREAD_CREATED_EVENT
+    );
+    assert_eq!(
         raktar_wire::THREAD_DELETED_EVENT,
         raktar_core::THREAD_DELETED_EVENT
     );
@@ -361,6 +365,7 @@ fn wire_thread_event_types_match_the_core_thread_event_types() {
         raktar_core::ACTIVITY_ITEM_CHANGED_EVENT
     );
     for expected in [
+        raktar_wire::THREAD_CREATED_EVENT,
         raktar_wire::THREAD_DELETED_EVENT,
         raktar_wire::THREAD_RENAMED_EVENT,
         raktar_wire::THREAD_RETIRED_EVENT,

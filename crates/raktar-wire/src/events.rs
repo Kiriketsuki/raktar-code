@@ -10,6 +10,8 @@ pub const CATALOG_CHANGE_THREAD_CHANGED: &str = "thread-changed";
 pub const CATALOG_CHANGE_THREAD_REMOVED: &str = "thread-removed";
 /// Field name of the row id in a catalog change and its record.
 pub const CATALOG_ROW_ID_FIELD: &str = "id";
+/// Thread event type that creates the thread.
+pub const THREAD_CREATED_EVENT: &str = "thread.created";
 /// Thread event type that marks the thread deleted.
 pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
 /// Thread event type that marks the thread renamed.
@@ -33,7 +35,8 @@ pub const APPROVAL_REQUEST_ENDED_EVENT: &str = "approval_request.ended";
 /// Thread event type that marks one change of an activity item.
 pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
 /// Thread event types that a client knows and keeps in order.
-pub const THREAD_EVENT_TYPES: [&str; 11] = [
+pub const THREAD_EVENT_TYPES: [&str; 12] = [
+    THREAD_CREATED_EVENT,
     THREAD_DELETED_EVENT,
     THREAD_RENAMED_EVENT,
     THREAD_RETIRED_EVENT,

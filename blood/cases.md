@@ -193,6 +193,17 @@ Stdout byte values: `[255, 128, 65]`.
 Stderr byte values: `[254, 66]`.
 Overflow flags: both false.
 
+## New case 13
+
+New case: a signal ends the run.
+The brief requires exit code null for a signal end.
+Blood test: `signal_exit_gives_null_exit_code`.
+Input: program `/bin/sh`, working folder `/tmp`, timeout 5000 ms, limits 4096, both stop flags true.
+The argument script runs `kill -TERM $$`.
+Expected: exit code null.
+Stdout and stderr: empty.
+Overflow flags: both false.
+
 ## Probe tests kept
 
 The package also keeps the two original probe tests on Linux.

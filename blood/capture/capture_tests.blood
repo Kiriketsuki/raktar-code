@@ -350,3 +350,15 @@ test "captures_non_utf8_bytes_byte_for_byte" {
         assert !reply.stdout_overflow && !reply.stderr_overflow
     }
 }
+
+@target(os: "linux")
+test "signal_exit_gives_null_exit_code" {
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let reply: CaptureReply = std.json.decode<CaptureReply>(
+            invoke(shell_request("kill -TERM $$$$", "/tmp", 5000u64, 4096u64, 4096u64, true, true))
+        )?
+        assert reply.exit_code == Option.None
+        assert reply.stdout.len() == 0u64 && reply.stderr.len() == 0u64
+        assert !reply.stdout_overflow && !reply.stderr_overflow
+    }
+}

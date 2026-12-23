@@ -14,7 +14,8 @@ use futures::channel::{mpsc, oneshot};
 
 use crate::ModelList;
 use crate::approval::{
-    ApprovalDecision, AutomaticAnswer, ToolPathTracker, response_for, response_for_automatic,
+    ApprovalDecision, AutomaticAnswer, CallMarks, ToolPathTracker, response_for,
+    response_for_automatic,
 };
 use crate::error::AcpError;
 use crate::models::read_models;
@@ -66,6 +67,7 @@ impl SessionPhase {
 struct ActiveTurnShared {
     tx: mpsc::UnboundedSender<TurnSignal>,
     pending: HashMap<String, PendingApproval>,
+    changed_paths: ToolPathTracker,
 }
 
 struct PendingApproval {
@@ -86,7 +88,7 @@ struct SharedInner {
     model_waiters: Vec<oneshot::Sender<ModelList>>,
     active_turn: Option<ActiveTurnShared>,
     next_request: u64,
-    changed_paths: ToolPathTracker,
+    marks: CallMarks,
 }
 
 impl SharedState {
@@ -258,15 +260,20 @@ impl SharedState {
         if inner.active_turn.is_some() {
             return Err(AcpError::TurnAlreadyActive);
         }
+        let marks = inner.marks.clone();
         inner.active_turn = Some(ActiveTurnShared {
             tx,
             pending: HashMap::new(),
+            changed_paths: ToolPathTracker::with_marks(marks),
         });
         Ok(())
     }
 
     pub(crate) fn end_turn(&self) {
-        self.lock().active_turn = None;
+        let mut inner = self.lock();
+        if let Some(turn) = inner.active_turn.take() {
+            inner.marks.merge(turn.changed_paths.marks());
+        }
     }
 
     pub(crate) fn cancel_pending(&self) -> Result<(), AcpError> {
@@ -354,15 +361,15 @@ impl SharedState {
         };
         inner.next_request = next;
         let request_id = format!("request-{next}");
-        let call_id = request.tool_call.tool_call_id.to_string();
-        let approval = inner
-            .changed_paths
-            .approval_request(request_id.clone(), &call_id);
-        inner.changed_paths.clear_pending_request();
         let Some(turn) = inner.active_turn.as_mut() else {
             drop(inner);
             return respond_cancelled(responder);
         };
+        let call_id = request.tool_call.tool_call_id.to_string();
+        let approval = turn
+            .changed_paths
+            .approval_request(request_id.clone(), &call_id);
+        turn.changed_paths.clear_pending_request();
         turn.pending.insert(
             request_id.clone(),
             PendingApproval {
@@ -410,31 +417,38 @@ impl SharedState {
             return;
         }
         let in_turn = inner.active_turn.is_some();
-        match params.get("sessionId") {
+        let session_bad = match params.get("sessionId") {
             Some(serde_json::Value::String(session_id)) => {
                 if !inner.matches_session(session_id) {
                     return;
                 }
+                false
             }
             _ if permission => return,
-            _ => {
-                crate::raw_paths::record_bad_session_update(
-                    &mut inner.changed_paths,
-                    params,
-                    in_turn,
-                );
+            _ => true,
+        };
+        if in_turn {
+            let Some(turn) = inner.active_turn.as_mut() else {
                 return;
+            };
+            if permission {
+                crate::raw_paths::record_permission(&mut turn.changed_paths, params);
+            } else if session_bad {
+                crate::raw_paths::record_bad_session_update(&mut turn.changed_paths, params, true);
+            } else {
+                crate::raw_paths::record_update(&mut turn.changed_paths, params);
             }
-        }
-        if permission {
-            if !in_turn {
-                return;
-            }
-            crate::raw_paths::record_permission(&mut inner.changed_paths, params);
-        } else if in_turn {
-            crate::raw_paths::record_update(&mut inner.changed_paths, params);
         } else {
-            crate::raw_paths::record_update_between_turns(&mut inner.changed_paths, params);
+            if permission {
+                return;
+            }
+            let mut scratch = ToolPathTracker::with_marks(inner.marks.clone());
+            if session_bad {
+                crate::raw_paths::record_bad_session_update(&mut scratch, params, false);
+            } else {
+                crate::raw_paths::record_update_between_turns(&mut scratch, params);
+            }
+            inner.marks.merge(scratch.marks());
         }
     }
 }
@@ -512,7 +526,7 @@ impl SharedInner {
         self.ready_has_update = false;
         self.config_update_generation = 0;
         self.model_waiters.clear();
-        self.changed_paths = ToolPathTracker::default();
+        self.marks = CallMarks::default();
     }
 
     fn matches_session(&self, session_id: &str) -> bool {
@@ -612,8 +626,14 @@ fn respond_cancelled(responder: Responder<RequestPermissionResponse>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::approval::ChangedPaths;
+    use crate::approval::{ApprovalRequest, ApprovalToolKind, ChangedPaths};
     use serde_json::json;
+
+    fn active_request(state: &SharedState, call_id: &str) -> ApprovalRequest {
+        let inner = state.lock();
+        let turn = inner.active_turn.as_ref().expect("active turn");
+        turn.changed_paths.approval_request("r".to_owned(), call_id)
+    }
 
     #[test]
     // Spec 05 B200 and the comparison run on 8ec260d.
@@ -624,6 +644,8 @@ mod tests {
                 let mut inner = state.lock();
                 inner.session_id = Some("s".to_owned());
             }
+            let (tx, _rx) = mpsc::unbounded();
+            state.start_turn(tx).expect("start turn");
             state.record_raw(
                 false,
                 &json!({
@@ -651,9 +673,8 @@ mod tests {
                 params.insert("sessionId".to_owned(), session_id.clone());
             }
             state.record_raw(false, &serde_json::Value::Object(params));
-            let inner = state.lock();
-            let request = inner.changed_paths.approval_request("r".to_owned(), "c");
-            assert_eq!(request.tool_kind, crate::approval::ApprovalToolKind::Edit);
+            let request = active_request(&state, "c");
+            assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
             assert_eq!(request.changed_paths, ChangedPaths::Unknown);
             assert!(request.paths_unknown);
         }
@@ -667,6 +688,35 @@ mod tests {
             let mut inner = state.lock();
             inner.session_id = Some("s".to_owned());
         }
+        let (tx, _rx) = mpsc::unbounded();
+        state.start_turn(tx).expect("start first turn");
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": "Edit",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        state.end_turn();
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "kind": "read",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        let (tx, _rx) = mpsc::unbounded();
+        state.start_turn(tx).expect("start second turn");
         state.record_raw(
             false,
             &json!({
@@ -681,19 +731,11 @@ mod tests {
             }),
         );
         state.record_raw(
-            false,
-            &json!({
-                "sessionId": "s",
-                "update": {
-                    "sessionUpdate": "tool_call_update",
-                    "kind": "read",
-                    "locations": [{"path": "/tmp/inside.txt"}],
-                },
-            }),
+            true,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
         );
-        let inner = state.lock();
-        let request = inner.changed_paths.approval_request("r".to_owned(), "c");
-        assert_eq!(request.tool_kind, crate::approval::ApprovalToolKind::Edit);
+        let request = active_request(&state, "c");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
         assert_eq!(
             request.changed_paths,
             ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
@@ -714,6 +756,19 @@ mod tests {
             &json!({
                 "sessionId": "s",
                 "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "title": 9,
+                },
+            }),
+        );
+        let (tx, _rx) = mpsc::unbounded();
+        state.start_turn(tx).expect("start turn");
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
                     "sessionUpdate": "tool_call",
                     "toolCallId": "c",
                     "title": "Edit",
@@ -723,18 +778,10 @@ mod tests {
             }),
         );
         state.record_raw(
-            false,
-            &json!({
-                "sessionId": "s",
-                "update": {
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": "c",
-                    "title": 9,
-                },
-            }),
+            true,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
         );
-        let inner = state.lock();
-        let request = inner.changed_paths.approval_request("r".to_owned(), "c");
+        let request = active_request(&state, "c");
         assert_eq!(request.changed_paths, ChangedPaths::Unknown);
         assert!(request.paths_unknown);
     }
@@ -772,9 +819,8 @@ mod tests {
                 "toolCall": {"toolCallId": "1"},
             }),
         );
-        let inner = state.lock();
-        let request = inner.changed_paths.approval_request("r".to_owned(), "1");
-        assert_eq!(request.tool_kind, crate::approval::ApprovalToolKind::Other);
+        let request = active_request(&state, "1");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Other);
         assert_eq!(request.changed_paths, ChangedPaths::Unknown);
     }
 }

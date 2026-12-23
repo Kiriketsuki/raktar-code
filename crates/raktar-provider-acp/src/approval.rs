@@ -1,6 +1,6 @@
 //! Approval request data and permission option selection.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use agent_client_protocol::v1::schema::{
     PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionResponse,
@@ -136,10 +136,6 @@ impl ChangedPathCollector {
 
     pub(crate) fn mark_unreadable(&mut self) {
         self.unreadable = true;
-    }
-
-    pub(crate) fn is_unreadable(&self) -> bool {
-        self.unreadable
     }
 
     pub(crate) fn merge_from(&mut self, other: &ChangedPathCollector) {
@@ -328,7 +324,6 @@ pub(crate) struct ToolCallData {
     kind_clear: bool,
     kind_other_on_damage: bool,
     raw_input: Option<serde_json::Value>,
-    ended: bool,
 }
 
 impl ToolCallData {
@@ -361,15 +356,10 @@ impl ToolCallData {
     }
 
     pub(crate) fn record_input(&mut self, input: &serde_json::Value) -> bool {
-        if !self.ended && input_has_field(input) {
+        if input_has_field(input) {
             self.raw_input = Some(input.clone());
         }
         self.paths.record_input_value(input)
-    }
-
-    pub(crate) fn end_call(&mut self) {
-        self.ended = true;
-        self.raw_input = None;
     }
 
     pub(crate) fn record_changed_path(&mut self, path: &str) {
@@ -396,19 +386,13 @@ impl ToolCallData {
             self.title = None;
             self.title_clear = true;
         }
-        if !self.ended
-            && let Some(input) = &overlay.raw_input
-        {
+        if let Some(input) = &overlay.raw_input {
             self.raw_input = Some(input.clone());
         }
     }
 
     pub(crate) fn apply_valid(&mut self, other: ToolCallData) {
-        let ends = self.ended || other.ended;
         self.merge_request(&other);
-        if ends {
-            self.end_call();
-        }
     }
 
     pub(crate) fn apply_damaged(&mut self, overlay: &ToolCallData) {
@@ -433,20 +417,73 @@ fn input_has_field(value: &serde_json::Value) -> bool {
 pub(crate) struct ToolPathTracker {
     calls: HashMap<String, ToolCallData>,
     pending_request: Option<(ToolCallData, bool)>,
+    marks: CallMarks,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CallMarks {
+    ids: HashSet<String>,
+    all: bool,
+}
+
+impl CallMarks {
+    pub(crate) fn add(&mut self, id: &str) {
+        if self.all || self.ids.contains(id) {
+            return;
+        }
+        if self.ids.len() >= MAX_MARKED_CALLS {
+            self.all = true;
+            self.ids.clear();
+            return;
+        }
+        self.ids.insert(id.to_owned());
+    }
+
+    pub(crate) fn merge(&mut self, other: &CallMarks) {
+        if other.all {
+            self.all = true;
+            self.ids.clear();
+            return;
+        }
+        for id in &other.ids {
+            self.add(id);
+        }
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.all || self.ids.contains(id)
+    }
 }
 
 impl ToolPathTracker {
+    pub(crate) fn with_marks(marks: CallMarks) -> Self {
+        Self {
+            marks,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn marks(&self) -> &CallMarks {
+        &self.marks
+    }
+
+    pub(crate) fn add_mark(&mut self, id: &str) {
+        self.marks.add(id);
+    }
+
     pub(crate) fn call_mut(&mut self, id: &str) -> &mut ToolCallData {
         self.calls.entry(id.to_owned()).or_default()
     }
 
     pub(crate) fn mark_call_unknown(&mut self, id: &str) {
         self.call_mut(id).mark_unreadable();
+        self.marks.add(id);
     }
 
     pub(crate) fn mark_all_unknown(&mut self) {
-        for call in self.calls.values_mut() {
-            call.mark_unreadable();
+        let ids: Vec<String> = self.calls.keys().cloned().collect();
+        for id in ids {
+            self.mark_call_unknown(&id);
         }
     }
 
@@ -466,12 +503,7 @@ impl ToolPathTracker {
             }
             call.merge_request(overlay);
         }
-        let marked = self
-            .calls
-            .values()
-            .filter(|entry| entry.paths.is_unreadable())
-            .count();
-        if marked > MAX_MARKED_CALLS {
+        if self.marks.contains(call_id) {
             call.paths.mark_unreadable();
         }
         let tool_kind = call.kind.unwrap_or(ToolKind::Other);

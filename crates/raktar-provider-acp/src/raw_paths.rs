@@ -97,11 +97,11 @@ fn record_tool_update(
     };
     let mut overlay = ToolCallData::default();
     let damaged = parse_call_fields(&mut overlay, fields, ParseMode::Update);
-    let call = tracker.call_mut(id);
     if damaged {
-        call.apply_damaged(&overlay);
+        tracker.call_mut(id).apply_damaged(&overlay);
+        tracker.add_mark(id);
     } else {
-        call.apply_valid(overlay);
+        tracker.call_mut(id).apply_valid(overlay);
     }
 }
 
@@ -141,11 +141,7 @@ fn parse_call_fields(
     if let Some(status) = fields.get("status") {
         match status {
             Value::Null => {}
-            Value::String(text) => {
-                if mode == ParseMode::Update && (text == "completed" || text == "failed") {
-                    call.end_call();
-                }
-            }
+            Value::String(_) => {}
             _ => damaged = true,
         }
     }

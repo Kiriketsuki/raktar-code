@@ -573,4 +573,40 @@ mod tests {
         );
         assert!(!dot_request.paths_unknown);
     }
+
+    #[test]
+    // Spec 05 B191 and the differential run A6.
+    fn a6_diff_with_changes_list_damages_the_update() {
+        let mut tracker = tracker_with_edit_call();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "kind": "read",
+                    "content": [{
+                        "type": "diff",
+                        "path": "/tmp/inside.txt",
+                        "newText": "new",
+                        "changes": [{"path": "/tmp/outside.txt"}],
+                    }],
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+        assert!(request.paths_unknown);
+        assert!(
+            request
+                .readable_paths
+                .contains(&"/tmp/inside.txt".to_owned())
+        );
+    }
 }

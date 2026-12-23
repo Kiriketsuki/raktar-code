@@ -265,9 +265,10 @@ fn b23_b24_a13_b25_a27_narrow_overlay_opens_closes_and_resizes(cx: &mut TestAppC
     let panel = visual
         .debug_bounds(SIDEBAR_PANEL_ID)
         .expect("overlay panel");
-    assert!((panel.size.width.as_f32() - 256.0).abs() < 0.5);
+    assert!((panel.size.width.as_f32() - 688.0).abs() < 0.5);
     let dim = visual.debug_bounds(SIDEBAR_OVERLAY_DIM_ID).expect("dim");
-    assert!((dim.size.width.as_f32() - 688.0).abs() < 0.5);
+    assert!((dim.size.width.as_f32() - 12.0).abs() < 0.5);
+    assert!((dim.origin.x.as_f32() - 688.0).abs() < 0.5);
     assert!(visual.debug_bounds(SIDEBAR_TOGGLE_ID).is_none());
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
@@ -295,17 +296,18 @@ fn b23_b24_a13_b25_a27_narrow_overlay_opens_closes_and_resizes(cx: &mut TestAppC
 fn b53_a28_overlay_gap_dims_outside_press_and_navigation_close(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_at(cx, "overlay-close", 600, 600, |_, _| {});
     press_toggle(&mut visual);
+    let panel = visual.debug_bounds(SIDEBAR_PANEL_ID).expect("panel");
+    assert!((panel.size.width.as_f32() - 588.0).abs() < 0.5);
     let dim = visual.debug_bounds(SIDEBAR_OVERLAY_DIM_ID).expect("dim");
-    assert!((dim.size.width.as_f32() - 588.0).abs() < 0.5);
-    assert!(dim.origin.x.as_f32().abs() < 0.5);
+    assert!((dim.size.width.as_f32() - 12.0).abs() < 0.5);
+    assert!((dim.origin.x.as_f32() - 588.0).abs() < 0.5);
     visual.simulate_click(point(px(100.0), px(100.0)), Modifiers::none());
     support::draw(&mut visual);
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
     visual.simulate_click(point(px(400.0), px(200.0)), Modifiers::none());
     support::draw(&mut visual);
-    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
-    press_toggle(&mut visual);
-    visual.simulate_click(point(px(595.0), px(200.0)), Modifiers::none());
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    visual.simulate_click(point(px(594.0), px(200.0)), Modifiers::none());
     support::draw(&mut visual);
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
     press_toggle(&mut visual);

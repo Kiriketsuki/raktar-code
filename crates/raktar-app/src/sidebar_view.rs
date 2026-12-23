@@ -126,9 +126,9 @@ pub fn render_sidebar_overlay(
                 .debug_selector(|| SIDEBAR_OVERLAY_DIM_ID.to_string())
                 .absolute()
                 .top(px(0.0))
-                .left(px(0.0))
                 .bottom(px(0.0))
-                .right(px(SIDEBAR_OVERLAY_RIGHT_GAP))
+                .right(px(0.0))
+                .w(px(SIDEBAR_OVERLAY_RIGHT_GAP))
                 .bg(rgba(OVERLAY_DIM_RGBA)),
         )
         .child(
@@ -139,7 +139,7 @@ pub fn render_sidebar_overlay(
                 .top(px(0.0))
                 .left(px(0.0))
                 .bottom(px(0.0))
-                .w(px(SIDEBAR_WIDTH))
+                .right(px(SIDEBAR_OVERLAY_RIGHT_GAP))
                 .track_focus(focus)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(sidebar_body(theme)),

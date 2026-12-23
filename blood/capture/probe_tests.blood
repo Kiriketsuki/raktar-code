@@ -1,15 +1,13 @@
 namespace capture
 
 /// True when `pid` is gone within about two seconds.
-priv fn probe_gone(pid: i32) -> bool needs { std.os.Libc } {
+priv fn probe_gone(pid: i32) -> bool needs { std.sys.Process, std.sys.Clock } {
     if pid <= 0i32 {
         return true
     };
     loop (turn: u64 = 0) {
         let alive: bool = try {
-            provide { std.sys.SystemProcess } {
-                std.sys.Process.kill(pid.to_u64(), 0)?
-            };
+            std.sys.Process.kill(pid.to_u64(), 0)?
             true
         } catch {
             std.os.Errno { code } => code != std.os.ESRCH,
@@ -20,9 +18,7 @@ priv fn probe_gone(pid: i32) -> bool needs { std.os.Libc } {
         if turn >= 200u64 {
             break false
         };
-        provide { std.sys.SleepSys } {
-            std.sys.SleepSys.usleep(10000)
-        };
+        std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000i64 });
         continue(turn + 1)
     }
 }
@@ -33,7 +29,7 @@ test "probe_abort_ends_process_group" {
     };
     let leader: i32 = 0
     let grandchild: i32 = 0
-    provide { std.os.Libc, std.sys.SystemProcess } {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
         let cmd: std.sys.Command = std.sys.command("/bin/sh")
         std.sys.arg(mut cmd, "-c")
         std.sys.arg(mut cmd, "sleep 30 & echo $!; wait")
@@ -51,16 +47,16 @@ test "probe_abort_ends_process_group" {
         std.sys.Process.kill(leader.to_u64(), 0)?
         std.sys.Process.kill(grandchild.to_u64(), 0)?
         std.sys.IoChild.abort(move child)
+        assert probe_gone(leader)
+        assert probe_gone(grandchild)
     };
-    assert provide { std.os.Libc } { probe_gone(leader) }
-    assert provide { std.os.Libc } { probe_gone(grandchild) }
 }
 
 test "probe_raw_output_bytes_kept" {
     if std.os.target_os() == 2u8 {
         return
     };
-    provide { std.os.Libc, std.sys.SystemProcess } {
+    provide { std.sys.SystemProcess } {
         let cmd: std.sys.Command = std.sys.command("/bin/sh")
         std.sys.arg(mut cmd, "-c")
         std.sys.arg(mut cmd, r"printf '\377\200A'; printf '\376B' >&2")

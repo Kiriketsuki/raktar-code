@@ -213,6 +213,7 @@ impl CommandError {
 pub enum CommandSystemError {
     Store(StoreError),
     Replay(CoreError),
+    Recovery(CoreError),
     Clock(ClockError),
     FollowUp(FollowUpTaskError),
     Command(CommandError),
@@ -223,6 +224,7 @@ impl CommandSystemError {
         match self {
             Self::Store(_) => "database-read-failed",
             Self::Replay(_) => "state-replay-failed",
+            Self::Recovery(_) => "startup-recovery-failed",
             Self::Clock(error) => error.tag(),
             Self::FollowUp(error) => error.tag(),
             Self::Command(error) => error.tag(),
@@ -233,6 +235,7 @@ impl CommandSystemError {
         match self {
             Self::Store(_) => "could not read stored events",
             Self::Replay(_) => "stored events could not be replayed",
+            Self::Recovery(_) => "the runs in flight could not be recovered",
             Self::Clock(error) => error.message(),
             Self::FollowUp(error) => error.message(),
             Self::Command(error) => error.message(),

@@ -66,6 +66,36 @@ fn activity_item_changed_round_trips_with_and_without_continues_from() {
 }
 
 #[test]
+fn b120_restart_notice_activity_item_round_trips_with_warning_mark() {
+    let item = ActivityItemRecord {
+        item_id: "run-1:restart-notice".to_string(),
+        thread_id: "thread-1".to_string(),
+        run_id: Some("run-1".to_string()),
+        ordinal: 9,
+        item_type: "notice".to_string(),
+        status: "completed".to_string(),
+        body: Value::Record(vec![
+            (
+                "text".to_string(),
+                Value::Text("The server restarted before the work was done.".to_string()),
+            ),
+            ("mark".to_string(), Value::Text("warning".to_string())),
+            (
+                "created_at".to_string(),
+                Value::Text("2027-01-01T00:00:00Z".to_string()),
+            ),
+        ]),
+        updated_at: "2027-01-01T00:00:00Z".to_string(),
+    };
+    round_trip(&item);
+    let payload = ActivityItemChanged {
+        item,
+        continues_from: None,
+    };
+    round_trip(&payload);
+}
+
+#[test]
 fn activity_item_body_must_be_a_record() {
     let mut value = sample_item(true).to_value();
     let Value::Record(fields) = &mut value else {

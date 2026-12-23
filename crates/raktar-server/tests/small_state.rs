@@ -5,14 +5,14 @@ use raktar_core::{
     ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED,
     ACTIVITY_ITEM_TYPE_MESSAGE, Command, CreateProject, CreateThreadWithFirstMessage,
     DecisionState, LOCAL_PROVIDER_ID, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_UNRESTRICTED,
-    ProviderCheckResult, QueuedAction, RUN_ORDINAL_STRIDE, RecordProviderCheck, RunDecision,
-    START_TURN_ACTION_KIND, THREAD_RENAMED_EVENT, WORK_STYLE_NORMAL, WorkspaceReady, apply, decide,
-    decide_create_thread_with_first_message, decide_workspace_ready, record_provider_check,
-    thread_stream,
+    ProviderCheckResult, QueuedAction, RUN_ORDINAL_STRIDE, RUN_UPDATED_EVENT, RecordProviderCheck,
+    RunDecision, START_TURN_ACTION_KIND, THREAD_RENAMED_EVENT, THREAD_STATUS_QUEUED,
+    WORK_STYLE_NORMAL, WorkspaceReady, apply, decide, decide_create_thread_with_first_message,
+    decide_workspace_ready, record_provider_check, thread_stream,
 };
 use raktar_messages::{
-    ActionRequest, ActionStatus, ActivityItemChanged, ActivityItemRecord, Event,
-    ReadModelChange as MessageReadModelChange, ToValue, Value, to_text,
+    ActionRequest, ActionStatus, ActivityItemChanged, ActivityItemRecord, Event, FromValue,
+    ReadModelChange as MessageReadModelChange, RunRecord, ToValue, Value, to_text,
 };
 use raktar_server::command_task::{CommandOutcome, CommandSystem};
 use raktar_server::state_home;
@@ -442,11 +442,30 @@ async fn b116_next_thread_event_uses_position_after_last_item_event() {
         .await
         .expect("events timeout")
         .expect("stored events");
+    let recovery_position = i64::try_from(LAST_ITEM_POSITION + 1).expect("position");
+    let recovery_event = stored
+        .iter()
+        .find(|event| {
+            event.stream == thread_stream(THREAD_ID) && event.stream_position == recovery_position
+        })
+        .expect("recovery event");
+    let decoded: Event =
+        raktar_messages::from_text(&recovery_event.payload).expect("decode recovery event");
+    assert_eq!(decoded.event_type, RUN_UPDATED_EVENT);
+    let run = RunRecord::from_value(decoded.payload).expect("run record");
+    assert_eq!(run.run_id, RUN_ID);
+    assert_eq!(run.status, THREAD_STATUS_QUEUED);
+    assert!(run.on_hold);
+    assert_eq!(
+        run.queued_message.expect("queued message").message_id,
+        MESSAGE_ID
+    );
+    // Spec 04 B34 and B35 add one run.updated event for the held starting run.
     let last = stored.last().expect("last event");
     assert_eq!(last.event_type, THREAD_RENAMED_EVENT);
     assert_eq!(
         last.stream_position,
-        i64::try_from(LAST_ITEM_POSITION + 1).expect("position")
+        i64::try_from(LAST_ITEM_POSITION + 2).expect("position")
     );
     system.shutdown().await;
 }

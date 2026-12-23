@@ -20,6 +20,7 @@ use super::super::logging::COMPONENT;
 use super::super::store_task::StoreHandle;
 use super::run_commands::{RunAction, RunCommandRequest};
 use super::startup_clear::clear_begun_starts;
+use super::startup_recovery::recover_at_startup;
 use super::task_loop::{rebuild_decision_state, run_command_task};
 use super::thread_commands::{derived_thread_id, thread_create_reply};
 use super::types::{
@@ -167,10 +168,17 @@ impl CommandSystem {
             prepare_start_state(&store, state, &environment_identity)?;
         super::value_lifecycle::start_value_records(&mut store, settings_file_rejected)?;
         let prepared = prepare_follow_up(&mut store, &follow_up_config)?;
-        let (state, queue) = clear_begun_starts(
+        let (state, queue) = recover_at_startup(
             &mut store,
             state,
             prepared.queue,
+            &prepared.begun_starts,
+            &follow_up_config,
+        )?;
+        let (state, queue) = clear_begun_starts(
+            &mut store,
+            state,
+            queue,
             prepared.begun_starts,
             &follow_up_config,
         )?;
@@ -289,16 +297,13 @@ impl CommandSystem {
     }
 
     pub async fn shutdown(&mut self) {
-        if let Some(workers) = self.provider_workers.take() {
-            workers.shutdown().await;
-        }
-        self.provider_slot.clear();
         if let Some(ready_check) = self.ready_check.take() {
             ready_check.shutdown().await;
         }
         if let Some(mut follow_up) = self.follow_up.take() {
             follow_up.shutdown().await;
         }
+        self.provider_slot.clear();
         if let Some(sender) = self.shutdown.take()
             && sender.send(()).is_err()
         {
@@ -330,6 +335,9 @@ impl CommandSystem {
                     );
                 }
             }
+        }
+        if let Some(workers) = self.provider_workers.take() {
+            workers.shutdown().await;
         }
         super::value_lifecycle::stop_value_records(&self.store_handle).await;
         self.store_handle.shutdown().await;

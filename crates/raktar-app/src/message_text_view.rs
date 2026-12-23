@@ -35,6 +35,7 @@ pub struct MessageTextView {
     clock: ElapsedClock,
     parse_timer_pending: bool,
     renders: u64,
+    handle_walks: u64,
 }
 
 impl MessageTextView {
@@ -55,6 +56,7 @@ impl MessageTextView {
             clock,
             parse_timer_pending: false,
             renders: 0,
+            handle_walks: 0,
         };
         view.handle_parse_request(request, cx);
         view
@@ -71,6 +73,11 @@ impl MessageTextView {
     #[cfg(test)]
     pub(crate) fn render_count(&self) -> u64 {
         self.renders
+    }
+
+    #[cfg(test)]
+    pub(crate) fn handle_walk_count(&self) -> u64 {
+        self.handle_walks
     }
 
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
@@ -113,6 +120,7 @@ impl MessageTextView {
             let updated = this.update(cx, |view, cx| {
                 let applied = view.model.apply_parse(generation, parsed, prepared);
                 if applied {
+                    view.sync_handles(cx);
                     cx.notify();
                 }
                 let now = view.now(cx);
@@ -146,7 +154,8 @@ impl MessageTextView {
         .detach();
     }
 
-    fn ensure_handles(&mut self, cx: &mut Context<Self>) {
+    fn sync_handles(&mut self, cx: &mut Context<Self>) {
+        self.handle_walks = self.handle_walks.saturating_add(1);
         let mut code_ids = Vec::new();
         let mut table_ids = Vec::new();
         let mut next = 0usize;
@@ -224,7 +233,6 @@ impl MessageTextView {
         block_index: usize,
         cx: &mut Context<Self>,
     ) -> (FocusHandle, AnyElement) {
-        self.ensure_handles(cx);
         let palette = theme::palette_for(cx);
         let now = self.now(cx);
         let blocks = self.model.blocks();
@@ -303,7 +311,6 @@ impl Render for MessageTextBlockView {
 impl Render for MessageTextView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders = self.renders.saturating_add(1);
-        self.ensure_handles(cx);
         let palette = theme::palette_for(cx);
         let now = self.now(cx);
         let state = RenderState {

@@ -1,6 +1,7 @@
 use gpui::{Hsla, Modifiers, TestAppContext, VisualTestContext, point, px, rgb};
 
 use crate::code_tokenizer::{TokenKind, reset_tokenize_calls, tokenize_call_count};
+use crate::message_text_model::PARSE_MIN_INTERVAL;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView, leaf_highlights};
 use crate::theme::{self, Theme};
 
@@ -104,5 +105,36 @@ fn p1_render_takes_current_palette_without_new_parse(cx: &mut TestAppContext) {
         code_runs
             .iter()
             .any(|(_, style)| style.color == Some(keyword))
+    );
+}
+
+#[gpui::test]
+fn f3_handles_walk_once_per_parse(cx: &mut TestAppContext) {
+    let text = "```rust\nlet a = 1;\n```\n\n```rust\nlet b = 2;\n```";
+    let (view, cx) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
+    activate(cx);
+    draw(cx);
+    let walks = view.read_with(cx, |view, _| view.handle_walk_count());
+    assert_eq!(walks, 1);
+    draw(cx);
+    draw(cx);
+    let (_block, block_cx) =
+        cx.add_window_view(|_, cx| MessageTextBlockView::new(view.clone(), 0, cx));
+    activate(block_cx);
+    draw(block_cx);
+    draw(block_cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.handle_walk_count()),
+        walks
+    );
+    view.update(cx, |view, cx| {
+        view.set_text("```rust\nlet c = 3;\n```", cx);
+    });
+    cx.executor().advance_clock(PARSE_MIN_INTERVAL);
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.handle_walk_count()),
+        walks + 1
     );
 }

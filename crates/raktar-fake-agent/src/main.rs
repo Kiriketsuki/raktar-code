@@ -349,6 +349,9 @@ async fn handle_delete_session(
     if !options.delete_session {
         return responder.respond_with_error(Error::method_not_found());
     }
+    if let Some(delay) = options.delete_delay {
+        tokio::time::sleep(delay).await;
+    }
     if let Some(path) = &options.delete_marker
         && std::fs::write(path, b"deleted").is_err()
     {

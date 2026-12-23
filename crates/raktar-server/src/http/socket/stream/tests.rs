@@ -1,7 +1,7 @@
 use super::super::frames;
 use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
 use super::catalog::{
-    ReplayError, build_catalog_replay, catalog_snapshot_envelope, catalog_snapshot_frame,
+    ReplayError, build_catalog_replay, build_catalog_snapshot, catalog_snapshot_envelope,
     cursor_only_update_envelope,
 };
 use super::live::dispatch_live_event;
@@ -11,8 +11,8 @@ use raktar_core::{
     LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
     THREAD_RENAMED_EVENT, THREAD_STATUS_IDLE, WORK_STYLE_NORMAL,
 };
-use raktar_messages::{Event, ThreadRecord, ToValue, Value, to_text};
-use raktar_store::StoredEvent;
+use raktar_messages::{Event, ProjectRecord, ThreadRecord, ToValue, Value, to_text};
+use raktar_store::{ReadModelRow, StoredEvent};
 use raktar_wire::{
     CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED, CATALOG_REPLAY_MAX_BYTES,
     CatalogSnapshot, Envelope, EnvelopeKind, MAX_SOCKET_FRAME_BYTES, SnapshotJoin, SnapshotJoiner,
@@ -124,11 +124,83 @@ fn full_subscription(id: &str) -> CatalogSubscription {
 
 fn held_subscription(id: &str) -> CatalogSubscription {
     let mut subscription = CatalogSubscription::new(id.to_string(), 0);
-    let snapshot = catalog_snapshot_frame(id, 0).expect("snapshot");
-    subscription.first.push(snapshot);
+    let snapshot = CatalogSnapshot {
+        cursor: 0,
+        projects: Vec::new(),
+        threads: Vec::new(),
+        retired_threads: Vec::new(),
+    };
+    let frame = catalog_snapshot_envelope(id, &snapshot).expect("snapshot");
+    subscription.first.push(frame);
     let marker = frames::marker_frame(id, frames::CATALOG_STREAM, None).expect("marker");
     subscription.first.push(marker);
     subscription
+}
+
+fn project_row(project_id: &str, title: &str, deleted_at: Option<&str>) -> ReadModelRow {
+    let record = ProjectRecord {
+        project_id: project_id.to_string(),
+        title: title.to_string(),
+        workspace_root: "/work".to_string(),
+        created_at: FIXED_TIME.to_string(),
+        updated_at: FIXED_TIME.to_string(),
+        deleted_at: deleted_at.map(str::to_string),
+    };
+    ReadModelRow {
+        kind: "project".to_string(),
+        key: project_id.to_string(),
+        record_text: to_text(&record).expect("project text"),
+    }
+}
+
+fn thread_row(
+    thread_id: &str,
+    title: &str,
+    retired_at: Option<&str>,
+    deleted_at: Option<&str>,
+) -> ReadModelRow {
+    let mut record = thread_record(thread_id, title, retired_at.is_some());
+    record.retired_at = retired_at.map(str::to_string);
+    record.deleted_at = deleted_at.map(str::to_string);
+    ReadModelRow {
+        kind: "thread".to_string(),
+        key: thread_id.to_string(),
+        record_text: to_text(&record).expect("thread text"),
+    }
+}
+
+#[test]
+fn b30_b192_build_catalog_snapshot_filters_rows_and_caps_retired_threads() {
+    let mut rows = vec![
+        project_row("project-1", "One", None),
+        project_row("project-2", "Deleted", Some(FIXED_TIME)),
+        thread_row("thread-active", "Active", None, None),
+        thread_row("thread-deleted", "Deleted", None, Some(FIXED_TIME)),
+        thread_row(
+            "thread-retired-deleted",
+            "Gone",
+            Some(FIXED_TIME),
+            Some(FIXED_TIME),
+        ),
+    ];
+    for index in 0..30 {
+        let retired_at = format!("2027-01-01T00:00:{index:02}Z");
+        rows.push(thread_row(
+            &format!("thread-retired-{index:02}"),
+            "Retired",
+            Some(&retired_at),
+            None,
+        ));
+    }
+    let snapshot = build_catalog_snapshot(rows, 9).expect("snapshot");
+    assert_eq!(snapshot.cursor, 9);
+    assert_eq!(snapshot.projects.len(), 1);
+    assert_eq!(snapshot.projects[0]["id"], "project-1");
+    assert_eq!(snapshot.threads.len(), 1);
+    assert_eq!(snapshot.threads[0]["id"], "thread-active");
+    assert_eq!(snapshot.retired_threads.len(), 25);
+    assert_eq!(snapshot.retired_threads[0]["id"], "thread-retired-29");
+    assert_eq!(snapshot.retired_threads[24]["id"], "thread-retired-05");
 }
 
 fn a41_large_catalog_snapshot() -> CatalogSnapshot {

@@ -177,3 +177,10 @@ pub struct ReadModelRowSnapshot {
     pub row: Option<ReadModelRow>,
     pub position: i64,
 }
+
+/// Read model rows of some kinds and the latest event sequence from one store read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadModelRowsSnapshot {
+    pub rows: Vec<ReadModelRow>,
+    pub latest_sequence: i64,
+}

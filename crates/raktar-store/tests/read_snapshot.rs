@@ -68,3 +68,58 @@ fn read_model_row_snapshot_reads_one_row_and_projection_position_together() {
     assert_eq!(other_kind.position, 1);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+fn commit_row(store: &mut Store, command_id: &str, kind: &str, key: &str, record_text: &str) {
+    store
+        .commit(CommitRequest {
+            command_id: command_id.to_string(),
+            target_kind: TargetKind::Project,
+            target: key.to_string(),
+            target_stream: "project:seed".to_string(),
+            command_name: "seed".to_string(),
+            accepted_at: 1,
+            status: CommandStatus::Accepted,
+            error: None,
+            reply_text: None,
+            events: vec![NewEvent {
+                event_id: format!("evt-{command_id}"),
+                stream: "project:seed".to_string(),
+                stream_position: 1,
+                event_type: "seed".to_string(),
+                occurred_at: 1,
+                run_id: None,
+                turn_step_id: None,
+                payload: "rkm1 1 \"x\"".to_string(),
+                schema_version: 1,
+            }],
+            read_model_changes: vec![ReadModelChange::Put {
+                kind: kind.to_string(),
+                key: key.to_string(),
+                record_text: record_text.to_string(),
+            }],
+            queued_actions: Vec::new(),
+        })
+        .expect("commit row");
+}
+
+#[test]
+fn read_model_rows_snapshot_reads_selected_kinds_and_latest_sequence() {
+    let (folder, path) = temp_db("rows-snapshot");
+    let mut store = Store::open(&path).expect("open store");
+    let empty = store
+        .read_model_rows_snapshot(&["project", "thread"])
+        .expect("empty snapshot");
+    assert!(empty.rows.is_empty());
+    assert_eq!(empty.latest_sequence, 0);
+    commit_row(&mut store, "cmd-1", "project", "project-1", "rkm1 project");
+    commit_row(&mut store, "cmd-2", "thread", "thread-1", "rkm1 thread");
+    commit_row(&mut store, "cmd-3", "other", "other-1", "rkm1 other");
+    let snapshot = store
+        .read_model_rows_snapshot(&["project", "thread"])
+        .expect("rows snapshot");
+    assert_eq!(snapshot.latest_sequence, 3);
+    assert_eq!(snapshot.rows.len(), 2);
+    assert_eq!(snapshot.rows[0].kind, "project");
+    assert_eq!(snapshot.rows[1].kind, "thread");
+    let _ = std::fs::remove_dir_all(&folder);
+}

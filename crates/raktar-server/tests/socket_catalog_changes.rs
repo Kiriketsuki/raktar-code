@@ -293,7 +293,7 @@ async fn b30_thread_created_and_renamed_updates_carry_active_record() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b30_thread_retired_and_deleted_updates_carry_archive_or_id() {
+async fn b30_thread_retired_and_deleted_updates_carry_retired_or_id() {
     let (rig, mut client) = start_client(TempHome::new("catalog-retire")).await;
     seed_project_and_provider(&rig).await;
     let handle = rig.system.handle();
@@ -304,7 +304,7 @@ async fn b30_thread_retired_and_deleted_updates_carry_archive_or_id() {
     let retired = retire_thread(&handle, "cmd-retire", TARGET_THREAD).await;
     let retire_cursor = accepted_cursor(&retired);
     let retired_update = expect_frame(&mut client);
-    assert_thread_changed(&retired_update, retire_cursor, "archived", "First", true);
+    assert_thread_changed(&retired_update, retire_cursor, "retired", "First", true);
     assert!(retired_update.payload["change"].get("id").is_none());
     let deleted = delete_thread(&handle, "cmd-delete", TARGET_THREAD).await;
     let delete_cursor = accepted_cursor(&deleted);

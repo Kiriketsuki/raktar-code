@@ -1,11 +1,11 @@
 //! Catalog subscription replay, snapshots and update frames.
 
 use raktar_core::{
-    PROJECT_CREATED_EVENT, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT,
-    THREAD_RETIRED_EVENT,
+    PROJECT_CREATED_EVENT, PROJECT_RECORD_KIND, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
+    THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
 };
 use raktar_messages::{Event, FromValue, ProjectRecord, ThreadRecord, from_text};
-use raktar_store::{EventFilter, StoredEvent};
+use raktar_store::{EventFilter, ReadModelRow, StoredEvent};
 use raktar_wire::{
     CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED,
     CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, CATALOG_ROW_ID_FIELD, CatalogChange,
@@ -21,6 +21,9 @@ use super::{
 };
 use crate::command_task::{CommandHandle, ENVIRONMENT_STREAM_PREFIX};
 use crate::logging::COMPONENT;
+
+const CATALOG_SNAPSHOT_KINDS: [&str; 2] = [PROJECT_RECORD_KIND, THREAD_RECORD_KIND];
+const RETIRED_THREAD_LIMIT: usize = 25;
 
 #[derive(Debug)]
 pub(super) enum ReplayError {
@@ -41,20 +44,20 @@ pub(super) async fn subscribe_catalog(
     cursor: Option<u64>,
     wait_for_marker: bool,
 ) -> (StreamState, bool) {
+    let Some(cursor) = cursor else {
+        return open_catalog_with_snapshot(commands, state, id, wait_for_marker).await;
+    };
     let latest = match latest_sequence(commands).await {
         Ok(latest) => latest,
         Err(()) => return fail_subscribe(state, &id, ERROR_STORE_READ),
     };
-    let Some(cursor) = cursor else {
-        return open_catalog_with_snapshot(state, id, latest, wait_for_marker);
-    };
     if cursor > latest {
-        return open_catalog_with_snapshot(state, id, latest, wait_for_marker);
+        return open_catalog_with_snapshot(commands, state, id, wait_for_marker).await;
     }
     match replay_catalog(commands, &id, cursor, latest).await {
         Ok(replay) => send_replay_and_register(state, id, replay, wait_for_marker),
         Err(ReplayError::SnapshotFallback) => {
-            open_catalog_with_snapshot(state, id, latest, wait_for_marker)
+            open_catalog_with_snapshot(commands, state, id, wait_for_marker).await
         }
         Err(ReplayError::Parse) => fail_subscribe(state, &id, ERROR_EVENT_DECODE),
         Err(ReplayError::Internal) => fail_subscribe(state, &id, ERROR_STORE_READ),
@@ -66,33 +69,149 @@ pub(super) async fn latest_sequence(commands: &CommandHandle) -> Result<u64, ()>
     u64::try_from(latest).map_err(|_| ())
 }
 
-fn open_catalog_with_snapshot(
-    mut state: StreamState,
+async fn open_catalog_with_snapshot(
+    commands: &CommandHandle,
+    state: StreamState,
     id: String,
-    cursor: u64,
     wait_for_marker: bool,
 ) -> (StreamState, bool) {
-    let Some(frame) = catalog_snapshot_frame(&id, cursor) else {
-        return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE);
+    let snapshot = match read_catalog_snapshot(commands, &id).await {
+        Ok(snapshot) => snapshot,
+        Err(ReplayError::Parse) => return fail_subscribe(state, &id, ERROR_EVENT_DECODE),
+        Err(_) => return fail_subscribe(state, &id, ERROR_STORE_READ),
+    };
+    register_snapshot_subscription(state, &id, snapshot, wait_for_marker)
+}
+
+async fn read_catalog_snapshot(
+    commands: &CommandHandle,
+    id: &str,
+) -> Result<CatalogSnapshot, ReplayError> {
+    #[cfg(feature = "test-support")]
+    crate::test_gates::pause_catalog_snapshot(crate::test_gates::CatalogPausePoint::BeforeRead, id)
+        .await;
+    let stored = commands
+        .store_handle()
+        .read_model_rows_snapshot(&CATALOG_SNAPSHOT_KINDS)
+        .await
+        .map_err(|_| ReplayError::Internal)?;
+    #[cfg(feature = "test-support")]
+    crate::test_gates::pause_catalog_snapshot(crate::test_gates::CatalogPausePoint::AfterRead, id)
+        .await;
+    build_catalog_snapshot(stored.rows, stored.latest_sequence)
+}
+
+struct RetiredThreadRow {
+    retired_at: Option<String>,
+    record: JsonValue,
+}
+
+pub(super) fn build_catalog_snapshot(
+    rows: Vec<ReadModelRow>,
+    latest_sequence: i64,
+) -> Result<CatalogSnapshot, ReplayError> {
+    let cursor = u64::try_from(latest_sequence).map_err(|_| ReplayError::Internal)?;
+    let mut projects = Vec::new();
+    let mut threads = Vec::new();
+    let mut retired = Vec::new();
+    for row in rows {
+        match row.kind.as_str() {
+            PROJECT_RECORD_KIND => push_project_row(&row.record_text, &mut projects)?,
+            THREAD_RECORD_KIND => {
+                push_thread_row(&row.record_text, &mut threads, &mut retired)?;
+            }
+            _ => return Err(ReplayError::Parse),
+        }
+    }
+    let retired_threads = newest_retired_threads(retired);
+    Ok(CatalogSnapshot {
+        cursor,
+        projects,
+        threads,
+        retired_threads,
+    })
+}
+
+fn push_project_row(record_text: &str, projects: &mut Vec<JsonValue>) -> Result<(), ReplayError> {
+    let record: ProjectRecord = from_text(record_text).map_err(|_| ReplayError::Parse)?;
+    if record.deleted_at.is_none() {
+        projects.push(project_row(&record).record);
+    }
+    Ok(())
+}
+
+fn push_thread_row(
+    record_text: &str,
+    threads: &mut Vec<JsonValue>,
+    retired: &mut Vec<RetiredThreadRow>,
+) -> Result<(), ReplayError> {
+    let record: ThreadRecord = from_text(record_text).map_err(|_| ReplayError::Parse)?;
+    if record.deleted_at.is_some() {
+        return Ok(());
+    }
+    if record.retired {
+        retired.push(RetiredThreadRow {
+            retired_at: record.retired_at.clone(),
+            record: thread_row(&record).record,
+        });
+    } else {
+        threads.push(thread_row(&record).record);
+    }
+    Ok(())
+}
+
+fn newest_retired_threads(mut retired: Vec<RetiredThreadRow>) -> Vec<JsonValue> {
+    retired.sort_by(|left, right| right.retired_at.cmp(&left.retired_at));
+    retired.truncate(RETIRED_THREAD_LIMIT);
+    retired.into_iter().map(|row| row.record).collect()
+}
+
+fn register_snapshot_subscription(
+    mut state: StreamState,
+    id: &str,
+    snapshot: CatalogSnapshot,
+    wait_for_marker: bool,
+) -> (StreamState, bool) {
+    let cursor = snapshot.cursor;
+    let Some(frame) = catalog_snapshot_envelope(id, &snapshot) else {
+        return fail_subscribe(state, id, ERROR_UPDATE_ENCODE);
     };
     let marker = if wait_for_marker {
         let marker_cursor = frames::marker_cursor(CATALOG_STREAM, false, cursor);
-        match catalog_marker_frame(&id, marker_cursor) {
+        match catalog_marker_frame(id, marker_cursor) {
             Some(frame) => Some(frame),
-            None => return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE),
+            None => return fail_subscribe(state, id, ERROR_UPDATE_ENCODE),
         }
     } else {
         None
     };
-    let mut subscription = CatalogSubscription::new(id.clone(), cursor);
+    let mut subscription = CatalogSubscription::new(id.to_string(), cursor);
     if subscription.first.push_snapshot(frame).is_err() {
-        return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE);
+        return fail_subscribe(state, id, ERROR_UPDATE_ENCODE);
     }
     if let Some(marker) = marker {
         subscription.first.push(marker);
     }
     state.subscriptions.push(subscription);
     (state, true)
+}
+
+pub(super) fn catalog_snapshot_envelope(id: &str, snapshot: &CatalogSnapshot) -> Option<Envelope> {
+    let frame = frames::record_frame(
+        EnvelopeKind::Snapshot,
+        Some(id.to_string()),
+        CATALOG_STREAM,
+        snapshot,
+    );
+    if frame.is_none() {
+        tracing::error!(
+            component = COMPONENT,
+            event = "catalog_snapshot_encode_failed",
+            error_tag = "internal-error",
+            message = ERROR_UPDATE_ENCODE
+        );
+    }
+    frame
 }
 
 fn send_replay_and_register(
@@ -116,34 +235,6 @@ fn send_replay_and_register(
     }
     state.subscriptions.push(subscription);
     (state, true)
-}
-
-pub(super) fn catalog_snapshot_frame(id: &str, cursor: u64) -> Option<Envelope> {
-    let snapshot = CatalogSnapshot {
-        cursor,
-        projects: Vec::new(),
-        threads: Vec::new(),
-        retired_threads: Vec::new(),
-    };
-    catalog_snapshot_envelope(id, &snapshot)
-}
-
-pub(super) fn catalog_snapshot_envelope(id: &str, snapshot: &CatalogSnapshot) -> Option<Envelope> {
-    let frame = frames::record_frame(
-        EnvelopeKind::Snapshot,
-        Some(id.to_string()),
-        CATALOG_STREAM,
-        snapshot,
-    );
-    if frame.is_none() {
-        tracing::error!(
-            component = COMPONENT,
-            event = "catalog_snapshot_encode_failed",
-            error_tag = "internal-error",
-            message = ERROR_UPDATE_ENCODE
-        );
-    }
-    frame
 }
 
 pub(super) fn catalog_marker_frame(id: &str, cursor: Option<u64>) -> Option<Envelope> {
@@ -296,27 +387,29 @@ fn catalog_change(event: &Event) -> Result<Option<CatalogChange>, ReplayError> {
     }
 }
 
+struct CatalogRow {
+    record: JsonValue,
+    location: CatalogLocation,
+}
+
 fn project_change(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
     let record = ProjectRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
+    let row = project_row(&record);
     Ok(CatalogChange {
         change_type: CATALOG_CHANGE_PROJECT_CHANGED.to_string(),
-        location: Some(CatalogLocation::Active),
-        record: Some(project_record_json(&record)),
+        location: Some(row.location),
+        record: Some(row.record),
         id: None,
     })
 }
 
 fn thread_change(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
     let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
-    let location = if record.retired {
-        CatalogLocation::Archived
-    } else {
-        CatalogLocation::Active
-    };
+    let row = thread_row(&record);
     Ok(CatalogChange {
         change_type: CATALOG_CHANGE_THREAD_CHANGED.to_string(),
-        location: Some(location),
-        record: Some(thread_record_json(&record)),
+        location: Some(row.location),
+        record: Some(row.record),
         id: None,
     })
 }
@@ -331,7 +424,7 @@ fn thread_removed(payload: &raktar_messages::Value) -> Result<CatalogChange, Rep
     })
 }
 
-fn project_record_json(record: &ProjectRecord) -> JsonValue {
+fn project_row(record: &ProjectRecord) -> CatalogRow {
     let mut map = Map::new();
     insert_text(&mut map, CATALOG_ROW_ID_FIELD, &record.project_id);
     insert_text(&mut map, "title", &record.title);
@@ -339,10 +432,13 @@ fn project_record_json(record: &ProjectRecord) -> JsonValue {
     insert_text(&mut map, "created_at", &record.created_at);
     insert_text(&mut map, "updated_at", &record.updated_at);
     insert_optional_text(&mut map, "deleted_at", &record.deleted_at);
-    JsonValue::Object(map)
+    CatalogRow {
+        record: JsonValue::Object(map),
+        location: CatalogLocation::Active,
+    }
 }
 
-fn thread_record_json(record: &ThreadRecord) -> JsonValue {
+fn thread_row(record: &ThreadRecord) -> CatalogRow {
     let mut map = Map::new();
     insert_text(&mut map, CATALOG_ROW_ID_FIELD, &record.thread_id);
     insert_text(&mut map, "project_id", &record.project_id);
@@ -357,7 +453,15 @@ fn thread_record_json(record: &ThreadRecord) -> JsonValue {
     insert_text(&mut map, "created_at", &record.created_at);
     insert_text(&mut map, "updated_at", &record.updated_at);
     insert_optional_text(&mut map, "deleted_at", &record.deleted_at);
-    JsonValue::Object(map)
+    let location = if record.retired {
+        CatalogLocation::Retired
+    } else {
+        CatalogLocation::Active
+    };
+    CatalogRow {
+        record: JsonValue::Object(map),
+        location,
+    }
 }
 
 fn insert_text(map: &mut Map<String, JsonValue>, key: &str, value: &str) {

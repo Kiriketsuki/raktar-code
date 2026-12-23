@@ -176,7 +176,7 @@ fn b14_b30_catalog_row_updates_change_project_and_thread_rows() {
             14,
             CATALOG_CHANGE_THREAD_CHANGED,
             row("t1", "a"),
-            Some(CatalogLocation::Archived),
+            Some(CatalogLocation::Retired),
         ),
         t0,
     );
@@ -189,6 +189,45 @@ fn b14_b30_catalog_row_updates_change_project_and_thread_rows() {
     let (view, _) = view.apply(changed(17, "future-type", row("p1", "x"), None), t0);
     assert_eq!(view.projects(), &[row("p1", "renamed"), row("p2", "two")]);
     assert_eq!(view.cursor(), Some(17));
+}
+
+#[test]
+fn b30_retired_location_moves_row_and_active_location_returns_it() {
+    let t0 = Instant::now();
+    let view = live_catalog(t0, 5, vec![row("p1", "one")], vec![row("t1", "a")]);
+    let (view, _) = view.apply(
+        changed(
+            6,
+            CATALOG_CHANGE_THREAD_CHANGED,
+            row("t1", "a"),
+            Some(CatalogLocation::Retired),
+        ),
+        t0,
+    );
+    assert!(view.threads().is_empty());
+    assert_eq!(view.retired_threads(), &[row("t1", "a")]);
+    let (view, _) = view.apply(
+        changed(
+            7,
+            CATALOG_CHANGE_THREAD_CHANGED,
+            row("t1", "back"),
+            Some(CatalogLocation::Active),
+        ),
+        t0,
+    );
+    assert_eq!(view.threads(), &[row("t1", "back")]);
+    assert!(view.retired_threads().is_empty());
+    let (view, _) = view.apply(
+        changed(
+            8,
+            CATALOG_CHANGE_THREAD_CHANGED,
+            row("t1", "gone"),
+            Some(CatalogLocation::Archived),
+        ),
+        t0,
+    );
+    assert!(view.threads().is_empty());
+    assert!(view.retired_threads().is_empty());
 }
 
 /// Spec 14 A47 checks new rows, unknown removals and an unknown archived move.
@@ -212,7 +251,7 @@ fn a47_b30_b152_b153_catalog_rows_lack_never_force_a_snapshot() {
             4,
             CATALOG_CHANGE_THREAD_CHANGED,
             row("t8", "gone"),
-            Some(CatalogLocation::Archived),
+            Some(CatalogLocation::Retired),
         ),
         t0,
     );

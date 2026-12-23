@@ -319,19 +319,28 @@ impl CatalogView {
         let Some(id) = row_id(change) else {
             return;
         };
-        if change.location == Some(CatalogLocation::Archived) {
-            // Spec 14 B153: an unknown archived thread changes no row.
-            let known = row_position(&self.threads, &id).is_some()
-                || row_position(&self.retired_threads, &id).is_some();
-            remove_row(&mut self.threads, &id);
-            if known {
-                replace_or_push(&mut self.retired_threads, &id, record.clone());
+        match change.location {
+            Some(CatalogLocation::Retired) => self.move_thread_to_retired(&id, record.clone()),
+            Some(CatalogLocation::Archived) => {
+                remove_row(&mut self.threads, &id);
+                remove_row(&mut self.retired_threads, &id);
             }
-            return;
+            Some(CatalogLocation::Active) | None => {
+                // Spec 14 B152: a full row of a missing thread inserts it.
+                remove_row(&mut self.retired_threads, &id);
+                replace_or_push(&mut self.threads, &id, record.clone());
+            }
         }
-        // Spec 14 B152: a full row of a missing thread inserts it.
-        remove_row(&mut self.retired_threads, &id);
-        replace_or_push(&mut self.threads, &id, record.clone());
+    }
+
+    fn move_thread_to_retired(&mut self, id: &str, record: Value) {
+        // Spec 14 B153: an unknown retired thread changes no row.
+        let known = row_position(&self.threads, id).is_some()
+            || row_position(&self.retired_threads, id).is_some();
+        remove_row(&mut self.threads, id);
+        if known {
+            replace_or_push(&mut self.retired_threads, id, record);
+        }
     }
 }
 

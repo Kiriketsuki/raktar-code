@@ -1,6 +1,4 @@
-use raktar_store::{
-    CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store, TargetKind,
-};
+use raktar_store::{CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store, TargetKind};
 
 use crate::common::TempFolder;
 
@@ -117,10 +115,9 @@ fn ordered_thread_read_query_uses_the_thread_place_index() {
         )
         .expect("prepare plan");
     let details: Vec<String> = statement
-        .query_map(
-            rusqlite::params![KIND, THREAD_ONE, 10_i64, 5_i64],
-            |row| row.get(3),
-        )
+        .query_map(rusqlite::params![KIND, THREAD_ONE, 10_i64, 5_i64], |row| {
+            row.get(3)
+        })
         .expect("plan rows")
         .collect::<Result<Vec<_>, _>>()
         .expect("plan details");

@@ -1,8 +1,6 @@
 use raktar_core::ThreadRecord;
 use raktar_messages::{ActivityItemChanged, ActivityItemRecord, ToValue, Value};
-use raktar_server::thread_parts::{
-    ThreadProjection, activity_item_json, core_value_json,
-};
+use raktar_server::thread_parts::{ThreadProjection, activity_item_json, core_value_json};
 use serde_json::json;
 
 const FIXED_TIME: &str = "2027-01-01T00:00:00Z";

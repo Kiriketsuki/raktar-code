@@ -165,10 +165,7 @@ fn a6_incompatible_database_refuses_with_exit_11() {
 #[test]
 fn a6_listener_binds_before_migrations_run() {
     let home = TempHome::new("a6-bind");
-    write_schema_history(
-        &state_home::database_path(&home.path),
-        &[1, 2, 3, 4, 5, 6],
-    );
+    write_schema_history(&state_home::database_path(&home.path), &[1, 2, 3, 4, 5, 6]);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("occupy port");
     let port = listener.local_addr().expect("local addr").port();
     let (code, output) = spawn_exit_once(&home.path, "127.0.0.1", port);

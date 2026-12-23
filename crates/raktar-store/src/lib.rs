@@ -32,8 +32,8 @@ pub use error::{ErrorKind, StoreError};
 pub use migrations::{MigrationEvent, MigrationStep};
 pub use types::{
     CommandRecord, CommandStatus, CommitRequest, CommitResult, EventFilter, NewEvent,
-    ReadModelChange, ReadModelRow, ReadModelRowSnapshot, ReadModelRowsSnapshot, StoreOptions,
-    StoredEdit, StoredEvent, TargetKind,
+    ReadModelChange, ReadModelRow, ReadModelRowSnapshot, ReadModelRowsSnapshot,
+    ReadModelThreadRowsSnapshot, StoreOptions, StoredEdit, StoredEvent, TargetKind,
 };
 
 /// One open connection to the state database.
@@ -115,38 +115,16 @@ mod tests {
             .expect("first open");
             assert_eq!(store.schema_version(), 5);
         }
-        assert_eq!(
-            *first_events.borrow(),
-            vec![
-                MigrationEvent::Started { new_database: true },
-                MigrationEvent::Step(MigrationStep {
-                    step_number: 1,
-                    step_count: 5,
-                    long_step: false,
-                }),
-                MigrationEvent::Step(MigrationStep {
-                    step_number: 2,
-                    step_count: 5,
-                    long_step: false,
-                }),
-                MigrationEvent::Step(MigrationStep {
-                    step_number: 3,
-                    step_count: 5,
-                    long_step: false,
-                }),
-                MigrationEvent::Step(MigrationStep {
-                    step_number: 4,
-                    step_count: 5,
-                    long_step: false,
-                }),
-                MigrationEvent::Step(MigrationStep {
-                    step_number: 5,
-                    step_count: 5,
-                    long_step: false,
-                }),
-                MigrationEvent::Finished,
-            ]
-        );
+        let mut expected = vec![MigrationEvent::Started { new_database: true }];
+        for step_number in 1..=5 {
+            expected.push(MigrationEvent::Step(MigrationStep {
+                step_number,
+                step_count: 5,
+                long_step: false,
+            }));
+        }
+        expected.push(MigrationEvent::Finished);
+        assert_eq!(*first_events.borrow(), expected);
         let reopen_events = std::cell::RefCell::new(Vec::new());
         {
             let store = Store::open_with_migration_events(&path, |event| {

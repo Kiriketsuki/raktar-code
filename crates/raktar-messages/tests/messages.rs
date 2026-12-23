@@ -164,10 +164,7 @@ fn read_model_change_put_decodes_without_the_optional_thread_and_place() {
     let old = Value::Variant {
         tag: "put".to_string(),
         value: Box::new(Value::Record(vec![
-            (
-                "kind".to_string(),
-                Value::Text("thread".to_string()),
-            ),
+            ("kind".to_string(), Value::Text("thread".to_string())),
             ("key".to_string(), Value::Text("t1".to_string())),
             (
                 "record_text".to_string(),

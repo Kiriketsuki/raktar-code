@@ -159,6 +159,16 @@ fn created_state(command_id: &str) -> (DecisionState, ThreadRecord) {
     (next, record)
 }
 
+fn put_change(kind: &str, key: &str, record_text: String) -> raktar_messages::ReadModelChange {
+    raktar_messages::ReadModelChange::Put {
+        kind: kind.to_string(),
+        key: key.to_string(),
+        record_text,
+        thread_id: None,
+        place: None,
+    }
+}
+
 fn apply_decision(
     state: DecisionState,
     command: &Command,

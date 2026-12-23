@@ -32,6 +32,7 @@ pub enum ProjectError {
     InvalidId,
     InvalidTitle { units: usize, limit: usize },
     InvalidWorkspaceRoot,
+    ProjectExists,
     WorkspaceRootTaken,
     MalformedEventPayload,
     Message(MessageError),
@@ -77,6 +78,9 @@ pub(crate) fn decide_create_project(
     validate_project_ids(command)?;
     let title = validated_title(&command.title)?;
     validate_workspace_root(&command.workspace_root)?;
+    if state.project(&command.project_id).is_some() {
+        return Err(CoreError::Project(ProjectError::ProjectExists));
+    }
     if state
         .active_project_at_root(&command.workspace_root)
         .is_some()

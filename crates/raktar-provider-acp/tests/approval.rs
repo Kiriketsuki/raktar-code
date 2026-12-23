@@ -117,7 +117,7 @@ fn end_status(events: &[TurnEvent]) -> TurnStatus {
 
 fn text_of(change: &ActivityItemChange) -> &str {
     match &change.body {
-        ActivityBody::Text { text } => text,
+        ActivityBody::TextPart { text } => text,
         _ => "",
     }
 }

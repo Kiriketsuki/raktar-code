@@ -84,7 +84,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 ### Project folder and record
 
 - B1. A client adds a local project with a project create command. The command needs the `state-operate` scope.
-- B2. A project has a title and a workspace root. The desktop app sets the title from the last folder name of the path.
+- B2. A project has a title and a workspace root. The desktop app sets the title from the last folder name of the path. A network share with no folder gives the name of the share. Another path with no folder name, such as the root of a drive, gives the path itself as the title. This is baseline behaviour.
 - B3. The server stores the workspace root as an absolute path. It expands a leading home marker to the user home folder.
 - B4. The server resolves a relative path against its working folder. It removes trailing separators and resolves dot segments.
 - B5. The desktop app trims outer white space on a typed path. It resolves an explicit relative path against the open project workspace root. It refuses that path when no project is open.
@@ -267,7 +267,7 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 
 ## Acceptance criteria
 
-- A1. (B1, B2, B10, B11) Add a folder with a normal path. Confirm the scope, title, active record fields and catalog entry.
+- A1. (B1, B2, B10, B11) Add a folder with a normal path. Confirm the scope, title, active record fields and catalog entry. On Windows, add the root of a drive. Check that the title is the path. Add a network share with no folder. Check that the title is the name of the share.
 - A2. (B3, B4) Add paths with a home marker, trailing separators and dot segments. Confirm absolute normalized workspace roots.
 - A3. (B5, E1, E3) Try an empty path and a path that starts with `./`, with no open project. Confirm no command and no project. Confirm the disabled add button and its note for the relative path. Try a relative path with an open project and confirm its root.
 - A4. (B6, E2, E4) Use a stand-in for the folder dialog. Choose a Windows-style path for an environment whose platform is not Windows. Confirm an error notice and no project. Choose a path whose last name ends in white space, for the same environment. Confirm the same result.

@@ -15,6 +15,7 @@ In scope for Slice 1:
 - Local server launch from the desktop shell, startup secret, port scan and loopback bind.
 - Readiness report and readiness wait during startup.
 - Early crash restart and startup refusal handling.
+- The end of the local server after the desktop app ended without a stop.
 
 In scope for Slice 2:
 
@@ -126,6 +127,10 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B48. The desktop shell of the packaged app starts the local server in the home folder of the person. This folder is the start folder in the startup report of `07-projects-workspaces.md`. A development build of the app can use another folder.
 - B49. When the person set no display name, the server takes the name of its machine. On macOS this is the computer name of the system. On Linux it is the pretty host name of the system. The server reads it from `/etc/machine-info`, or else it asks `hostnamectl`. An answer that takes longer than five seconds counts as no name, on macOS too. In each other case the server takes the host name. In the Windows Subsystem for Linux it adds a mark to the host name, with the name of the distribution when there is one. Without a host name, the server takes the name of its start folder, and at last a fixed name. This is baseline behaviour. The fixed name and the words of the mark are a build choice. In the baseline an environment variable can set this name, and this slice leaves it out.
 
+### Slice 1 clarification: End of the desktop app without a stop
+
+- B50. The desktop app can end without a stop, for example after a crash. The local server that it started then ends too, so it does not keep the state home. This is baseline behaviour. The server closes in order, and its agent processes end with it. After 5 seconds the server ends by force. On Windows, the orderly close is a rule of Raktar Code. The way in which the server notices the end of the app is a build choice. A server that a person starts by hand goes on.
+
 ## States and transitions
 
 The server has these states.
@@ -236,6 +241,7 @@ The server writes this record after it binds its listener and removes it on clea
 - E16. In Slice 2 a local launch message sends a bind host other than the loopback hosts of B35 or 0.0.0.0. The server refuses to start with exit code 1. The desktop shell treats the exit as an early exit, as in E10. This remaining restriction is a rule of Raktar Code, not baseline behaviour.
 - E17. The person selects Network mode while no usable network address exists. The shell returns an error that names the port. The saved mode stays as before and the running server stays.
 - E18. The restarted server does not become ready in the new mode. The startup failure rules of B28 to B32 and E7 apply.
+- E19. The desktop app ends without a stop while its local server starts or runs. The server ends under B50. A start of the app in this time waits under `08-desktop-shell-and-frame.md` B58.
 
 ## Acceptance criteria
 
@@ -269,10 +275,11 @@ The server writes this record after it binds its listener and removes it on clea
 - A28. (B48) Start the packaged desktop app while another folder is the current folder. Check that the startup report names the home folder of the person as the start folder.
 - A29. (B49, E1) Start a server with no display name. Check that the environment card holds the name of the machine. Set a display name. Check that the card holds this name. Start the desktop app while another server owns the state home. Check that its error names the process and the port of the owner. Take the owner runtime record away while this server still runs. Start the desktop app again. Check that its error names no owner.
 - A30. (B16, B17, B28, B29) Use a test build that waits between the scan of the desktop shell and the start of the server. Let another program take the port in this time. Check that the next start of the server uses the next free port. Check that the app connects to it. Quit the app and do the same again, but free the port before the next start. Check that this start uses the same port.
+- A31. (B50, E19) End the process of the desktop app by force while the server starts. Check that the server ends too. Do the same after the server is ready and while an agent works. Check after 6 seconds that the server and the agent process are gone. Start the app again. Check that it opens with no error. Start a server by hand and end the program that started it. Check that the server goes on.
 
 ## Open questions
 
 - Q1. Which numeric exit codes identify an owned state home and an incompatible database? Owner lane: build. Blocking requirements: B4, B10, E1 and E5. Current default: 10 for an owned state home, 11 for an incompatible database and 1 for each other startup failure. Status: answered.
 - Q2. Which default port number starts the desktop port scan? Owner lane: build. Blocking requirements: B17 and E9. Current default: 28173, then the next free port upward. Status: answered.
 - Q3. Should the environment profile expose any environment settings beyond the display name in Slice 1? Owner lane: spec, area 15. Blocking requirements: B13 and B14. Current default: no other settings appear in the profile. Status: answered. Answer: the environment profile gets no other settings. The server settings travel as their own part of the environment profile stream under `02-wire-protocol.md` B152.
-- Q4. Does Slice 1 include the always-on hint in the environment card? Owner lane: spec, area 01. Blocking requirements: B13 and B15. Current default: omit the optional hint in Slice 1. Status: open.
+- Q4. Does Slice 1 include the always-on hint in the environment card? Owner lane: spec, area 01. Blocking requirements: B13 and B15. Current default: omit the optional hint in Slice 1. Status: answered. Answer: no. The environment card of Slice 1 has no such hint.

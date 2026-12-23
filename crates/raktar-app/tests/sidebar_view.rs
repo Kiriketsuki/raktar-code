@@ -26,6 +26,7 @@ use raktar_app::sidebar_view::{
 };
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::texts;
+use raktar_app::theme::MACOS_TRAFFIC_LIGHTS_WIDTH;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_wire::EnvironmentSnapshot;
 use serde_json::json;
@@ -244,6 +245,17 @@ fn control_bounds(visual: &mut VisualTestContext) -> Bounds<Pixels> {
         .expect("sidebar control")
 }
 
+fn checked_control_bounds(visual: &mut VisualTestContext) -> Bounds<Pixels> {
+    let bounds = control_bounds(visual);
+    let x = bounds.origin.x.as_f32();
+    if cfg!(target_os = "macos") {
+        assert!(x >= MACOS_TRAFFIC_LIGHTS_WIDTH);
+    } else {
+        assert!(x < 60.0);
+    }
+    bounds
+}
+
 fn frame_at(
     visual: &mut VisualTestContext,
     window: AnyWindowHandle,
@@ -275,8 +287,7 @@ fn b21_b34_b51_b52_b65_a19_a27_wide_sidebar_control_tooltip_and_parts(cx: &mut T
         .abs()
             < 1.0
     );
-    let before = control_bounds(&mut visual);
-    assert!(before.origin.x.as_f32() < 60.0);
+    let before = checked_control_bounds(&mut visual);
     assert!(before.origin.y.as_f32() < 36.5);
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("Hide sidebar"));

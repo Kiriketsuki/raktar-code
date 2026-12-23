@@ -77,16 +77,7 @@ fn b49_b61_a14_wrap_copy_and_code_title(cx: &mut TestAppContext) {
     assert_eq!(clipboard, Some(line));
     assert!(support::a11y_tree(cx).contains("Copied"));
     cx.executor().advance_clock(COPY_CONFIRMATION_DURATION);
-    for _ in 0..5 {
-        cx.run_until_parked();
-        cx.executor().advance_clock(PARSE_MIN_INTERVAL);
-        let settled = view.read_with(cx, |view, _| {
-            view.model().generation() == view.model().applied_generation()
-        });
-        if settled {
-            break;
-        }
-    }
+    cx.run_until_parked();
     support::draw(cx);
     assert!(!support::a11y_tree(cx).contains("Copied"));
 }
@@ -154,6 +145,8 @@ fn b24_512_kib_growing_text_parses_off_the_frame_path(cx: &mut TestAppContext) {
     });
     let after_draw = view.read_with(cx, |view, _| view.model().applied_generation());
     assert_eq!(after_draw, 0);
+    cx.run_until_parked();
+    cx.executor().advance_clock(PARSE_MIN_INTERVAL);
     cx.run_until_parked();
     let after = view.read_with(cx, |view, _| {
         (view.model().generation(), view.model().applied_generation())

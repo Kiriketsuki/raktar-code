@@ -283,6 +283,23 @@ async fn run_blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'stat
     }
 }
 
+async fn open_thread_client(port: u16, created_cursor: u64) -> WebSocketClient {
+    run_blocking(move || {
+        let session = session_token(port);
+        let mut client = open_socket(port, &session);
+        subscribe_thread(
+            &mut client,
+            "sub",
+            THREAD_ID,
+            json!({"wait_for_marker": true}),
+        );
+        assert_thread_snapshot(&expect_frame(&mut client), "sub", created_cursor);
+        assert_thread_marker(&expect_frame(&mut client), "sub");
+        client
+    })
+    .await
+}
+
 fn current_thread_runtime() -> tokio::runtime::Runtime {
     match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -353,21 +370,7 @@ fn a39_b188_thread_lag_fills_gap_in_order_without_snapshot() {
     let runtime = current_thread_runtime();
     runtime.block_on(async {
         let (rig, created_cursor) = prepare_rig("socket-thread-a39-fill").await;
-        let session = session_token(rig.port);
-        let port = rig.port;
-        let mut client = run_blocking(move || {
-            let mut client = open_socket(port, &session);
-            subscribe_thread(
-                &mut client,
-                "sub",
-                THREAD_ID,
-                json!({"wait_for_marker": true}),
-            );
-            assert_thread_snapshot(&expect_frame(&mut client), "sub", created_cursor);
-            assert_thread_marker(&expect_frame(&mut client), "sub");
-            client
-        })
-        .await;
+        let mut client = open_thread_client(rig.port, created_cursor).await;
         let events = seed_thread_events(&rig, LAG_EVENTS).await;
         broadcast_all(&rig, events);
         let frames = run_blocking(move || {
@@ -392,21 +395,7 @@ fn a39_b188_thread_lag_over_window_ends_subscription_with_window_full() {
     let runtime = current_thread_runtime();
     runtime.block_on(async {
         let (rig, created_cursor) = prepare_rig("socket-thread-a39-overflow").await;
-        let session = session_token(rig.port);
-        let port = rig.port;
-        let mut client = run_blocking(move || {
-            let mut client = open_socket(port, &session);
-            subscribe_thread(
-                &mut client,
-                "sub",
-                THREAD_ID,
-                json!({"wait_for_marker": true}),
-            );
-            assert_thread_snapshot(&expect_frame(&mut client), "sub", created_cursor);
-            assert_thread_marker(&expect_frame(&mut client), "sub");
-            client
-        })
-        .await;
+        let mut client = open_thread_client(rig.port, created_cursor).await;
         let events = seed_thread_events(&rig, OVERFLOW_EVENTS).await;
         broadcast_all(&rig, events);
         let error = run_blocking(move || expect_frame(&mut client)).await;

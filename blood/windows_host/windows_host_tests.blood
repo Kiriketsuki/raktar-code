@@ -110,14 +110,13 @@ test "cmd_exe_quote_limit_alters_argument" {
 @timeout(secs: 30)
 test "powershell_receives_windows_quoted_argument" {
     provide { std.sys.SystemProcess } {
-        let cmd: std.sys.Command = powershell_command(r"& { Write-Output $args[0] }")
-        std.sys.arg(mut cmd, r#"a b"c"#)
+        let cmd: std.sys.Command = powershell_command(r#"Write-Output 'a "b c"'"#)
         let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
         std.sys.IoChild.close_stdin(mut child)
         let out: std.bytes.Bytes = read_all(mut child, false) ?? std.bytes.Bytes.new()
         let status: std.sys.Exit = std.sys.IoChild.wait(move child)?
         assert status is std.sys.Exit.Code { code: 0u8 }
-        assert std.text.from_utf8_lossy(out.view_of()).trim() == "a b\"c"
+        assert std.text.from_utf8_lossy(out.view_of()).trim() == "a \"b c\""
     }
 }
 

@@ -130,7 +130,9 @@ impl FolderDialogPort for StandInDialog {
             .expect("next")
             .take()
             .unwrap_or(FolderDialogOutcome::Cancelled);
-        on_result(outcome, window, cx);
+        cx.defer_in(window, move |_view, window, cx| {
+            on_result(outcome, window, cx);
+        });
     }
 }
 
@@ -367,7 +369,7 @@ fn a18_a20_enter_and_add_button_send_create_and_open_draft(cx: &mut TestAppConte
     wait_step_idle(&mut visual, window);
     let requests = call.requests();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].folder, missing.to_string_lossy());
+    assert_eq!(requests[0].folder, missing.to_string_lossy().into_owned());
     assert_eq!(requests[0].title, "missing-project");
     assert!(requests[0].create_folder);
     assert!(missing.is_dir());
@@ -381,7 +383,7 @@ fn a18_a20_enter_and_add_button_send_create_and_open_draft(cx: &mut TestAppConte
     wait_step_idle(&mut visual, window);
     let requests = call.requests();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[1].folder, existing.to_string_lossy());
+    assert_eq!(requests[1].folder, existing.to_string_lossy().into_owned());
 }
 
 #[gpui::test]
@@ -557,7 +559,7 @@ fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
         wait_step_idle(&mut visual, window);
         let model = step_model(&mut visual, window);
         assert!(model.is_open());
-        assert_eq!(model.path(), path);
+        assert_eq!(model.path(), path.as_str());
     }
     assert_eq!(call.requests().len(), refused.len());
     with_main_view(&mut visual, window, |view, _window, cx| {

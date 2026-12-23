@@ -516,7 +516,6 @@ fn id_refused(error: IdError) -> SubmitDecision {
 mod tests {
     use super::*;
     use crate::catalog_data::{ProjectRow, ThreadRow};
-    use crate::project_path::PathPlatform;
     use std::sync::Arc;
 
     fn env(platform: PathPlatform) -> AddStepEnvironment {

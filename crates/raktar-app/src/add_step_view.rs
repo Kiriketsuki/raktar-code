@@ -475,6 +475,8 @@ impl Render for AddStepView {
                 div()
                     .id(ADD_STEP_PANEL_ID)
                     .debug_selector(|| ADD_STEP_PANEL_ID.to_string())
+                    .role(Role::Dialog)
+                    .aria_label(ADD_STEP_HEADING)
                     .occlude()
                     .track_focus(&self.panel_focus)
                     .on_key_down(panel_key)
@@ -528,8 +530,6 @@ fn render_panel(view: &AddStepView, palette: Palette, cx: &mut Context<AddStepVi
         ));
     }
     let mut panel = div()
-        .role(Role::Dialog)
-        .aria_label(ADD_STEP_HEADING)
         .flex()
         .flex_col()
         .gap(px(CONTENT_GAP))

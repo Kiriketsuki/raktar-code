@@ -1,18 +1,32 @@
+use std::fs;
+use std::future::Future;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use futures::io::AsyncRead;
-use raktar_host::{HostEvent, OutputStream, ProcessId};
+use raktar_host::{HostEvent, OutputStream, ProcessId, StartProcess};
 use tokio::sync::mpsc;
 use tracing_subscriber::fmt::MakeWriter;
 
-use super::HostOutputReader;
 use super::routes::{
     DROP_NO_ROUTE, EVENT_HOST_EVENT_DROPPED, PENDING_EVENT_LIMIT, Routes, StartGuard, lock_routes,
     remove_route, route_event,
 };
+use super::{HostLinkTasks, HostOutputReader, HostProcess, spawn_host_link};
+
+const START_TASK_STOP_GRACE_MS: u64 = 0;
+const PID_FILE_WAIT: Duration = Duration::from_secs(2);
+const REAP_LIMIT: Duration = Duration::from_secs(10);
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(2);
+
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 struct CaptureWriter {
@@ -68,6 +82,202 @@ fn output_event(process_id: ProcessId, bytes: Vec<u8>) -> HostEvent {
         stream: OutputStream::StandardOutput,
         bytes,
     }
+}
+
+fn temp_pid_file() -> (String, PathBuf) {
+    let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+    let name = format!("raktar-host-link-{}-{id}.pid", std::process::id());
+    let path = std::env::temp_dir().join(&name);
+    (name, path)
+}
+
+fn fake_agent_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("RAKTAR_FAKE_AGENT_BIN") {
+        return PathBuf::from(path);
+    }
+    let current = std::env::current_exe().expect("current exe");
+    let name = if cfg!(windows) {
+        "raktar-fake-agent.exe"
+    } else {
+        "raktar-fake-agent"
+    };
+    let mut folder = current.parent();
+    while let Some(ancestor) = folder {
+        let candidate = ancestor.join(name);
+        if candidate.is_file() {
+            return candidate;
+        }
+        folder = ancestor.parent();
+    }
+    panic!("raktar-fake-agent binary was not found");
+}
+
+#[cfg(windows)]
+fn processes_with_marker(marker: &str) -> Vec<u32> {
+    let script = format!(
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*{marker}*' }} | ForEach-Object {{ $_.ProcessId }}"
+    );
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok())
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn processes_with_marker(marker: &str) -> Vec<u32> {
+    let Ok(output) = Command::new("ps").args(["-eo", "pid=,args="]).output() else {
+        return Vec::new();
+    };
+    let mut pids = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut parts = line.trim_start().splitn(2, char::is_whitespace);
+        let Some(pid_text) = parts.next() else {
+            continue;
+        };
+        let Some(arguments) = parts.next() else {
+            continue;
+        };
+        let Ok(pid) = pid_text.parse::<u32>() else {
+            continue;
+        };
+        if arguments.contains(marker) {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    let filter = format!("PID eq {pid}");
+    let output = Command::new("tasklist.exe")
+        .args(["/FI", &filter, "/NH", "/FO", "CSV"])
+        .stdin(Stdio::null())
+        .output();
+    let Ok(output) = output else {
+        return false;
+    };
+    String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+}
+
+#[cfg(not(windows))]
+fn process_alive(pid: u32) -> bool {
+    let pid_text = pid.to_string();
+    Command::new("kill")
+        .args(["-0", &pid_text])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(windows)]
+fn kill_pid(pid: u32) {
+    let pid_text = pid.to_string();
+    let _ = Command::new("taskkill.exe")
+        .args(["/PID", &pid_text, "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(windows))]
+fn kill_pid(pid: u32) {
+    let pid_text = pid.to_string();
+    let _ = Command::new("kill")
+        .args(["-KILL", &pid_text])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+async fn wait_for_pid_file(path: &Path, limit: Duration) -> Option<u32> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return Some(pid);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+async fn wait_until_not_alive(pid: u32) -> bool {
+    let deadline = tokio::time::Instant::now() + REAP_LIMIT;
+    loop {
+        if !process_alive(pid) {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+async fn shutdown_host_link(tasks: HostLinkTasks) {
+    let HostLinkTasks {
+        links,
+        router_join,
+        host_join,
+    } = tasks;
+    drop(links);
+    let _ = tokio::time::timeout(SHUTDOWN_LIMIT, router_join).await;
+    let _ = tokio::time::timeout(SHUTDOWN_LIMIT, host_join).await;
+}
+
+#[tokio::test]
+async fn dropped_start_call_leaves_no_process() {
+    let (marker, pid_file) = temp_pid_file();
+    let request = StartProcess {
+        program: fake_agent_path().to_string_lossy().into_owned(),
+        arguments: vec![
+            "--pid-file".to_string(),
+            pid_file.to_string_lossy().into_owned(),
+        ],
+        environment: Vec::new(),
+        remove_environment: Vec::new(),
+        working_folder: std::env::temp_dir().to_string_lossy().into_owned(),
+    };
+    let tasks = spawn_host_link();
+    let mut start = Box::pin(HostProcess::start(
+        &tasks.links,
+        request,
+        START_TASK_STOP_GRACE_MS,
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(start.as_mut().poll(&mut cx).is_pending());
+    drop(start);
+    let stayed = match wait_for_pid_file(&pid_file, PID_FILE_WAIT).await {
+        Some(pid) => {
+            let gone = wait_until_not_alive(pid).await;
+            if !gone {
+                kill_pid(pid);
+            }
+            !gone
+        }
+        None => {
+            let remaining = processes_with_marker(&marker);
+            for pid in &remaining {
+                kill_pid(*pid);
+            }
+            !remaining.is_empty()
+        }
+    };
+    let _ = fs::remove_file(&pid_file);
+    shutdown_host_link(tasks).await;
+    assert!(!stayed, "a process stayed after the dropped start");
 }
 
 fn send_exited_then_three_outputs(sender: &mpsc::UnboundedSender<HostEvent>) {

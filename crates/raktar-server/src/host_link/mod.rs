@@ -5,7 +5,7 @@ use raktar_host::{
     StartProcess,
 };
 use raktar_messages::LocalAgentEnvironmentVariable;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 mod io;
@@ -16,6 +16,8 @@ mod tests;
 use io::run_writer;
 pub(crate) use io::{HostInputWriter, HostOutputReader};
 use routes::{Routes, RoutesInner, StartGuard, remove_route, route_event};
+
+const PROCESS_START_FAILED_MESSAGE: &str = "process start failed";
 
 #[derive(Clone)]
 pub(crate) struct HostLink {
@@ -67,25 +69,17 @@ impl HostProcess {
         request: StartProcess,
         grace_ms: u64,
     ) -> Result<Self, String> {
-        let guard = StartGuard::begin(&links.routes);
-        match links.handle.call(HostCall::StartProcess(request)).await {
-            HostReply::ProcessStarted { process_id } => {
-                let (sender, receiver) = mpsc::unbounded_channel();
-                guard.register(process_id, sender);
-                let (input_tx, input_rx) = mpsc::unbounded_channel();
-                tokio::spawn(run_writer(links.handle.clone(), process_id, input_rx));
-                Ok(Self {
-                    host: links.handle.clone(),
-                    routes: Arc::clone(&links.routes),
-                    process_id,
-                    grace_ms,
-                    input: Some(HostInputWriter::new(input_tx)),
-                    output: Some(HostOutputReader::new(receiver)),
-                    stopped: false,
-                })
+        let (reply, reply_rx) = oneshot::channel();
+        let links = links.clone();
+        tokio::spawn(async move {
+            let result = start_process(&links, request, grace_ms).await;
+            if reply.send(result).is_err() {
+                // The caller is gone. The HostProcess drop stops the process.
             }
-            HostReply::Error { error } => Err(error.message().to_string()),
-            _ => Err("process start failed".to_string()),
+        });
+        match reply_rx.await {
+            Ok(result) => result,
+            Err(_) => Err(PROCESS_START_FAILED_MESSAGE.to_string()),
         }
     }
 
@@ -115,6 +109,33 @@ impl HostProcess {
             })
             .await;
         remove_route(&self.routes, self.process_id);
+    }
+}
+
+async fn start_process(
+    links: &HostLink,
+    request: StartProcess,
+    grace_ms: u64,
+) -> Result<HostProcess, String> {
+    let guard = StartGuard::begin(&links.routes);
+    match links.handle.call(HostCall::StartProcess(request)).await {
+        HostReply::ProcessStarted { process_id } => {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            guard.register(process_id, sender);
+            let (input_tx, input_rx) = mpsc::unbounded_channel();
+            tokio::spawn(run_writer(links.handle.clone(), process_id, input_rx));
+            Ok(HostProcess {
+                host: links.handle.clone(),
+                routes: Arc::clone(&links.routes),
+                process_id,
+                grace_ms,
+                input: Some(HostInputWriter::new(input_tx)),
+                output: Some(HostOutputReader::new(receiver)),
+                stopped: false,
+            })
+        }
+        HostReply::Error { error } => Err(error.message().to_string()),
+        _ => Err(PROCESS_START_FAILED_MESSAGE.to_string()),
     }
 }
 

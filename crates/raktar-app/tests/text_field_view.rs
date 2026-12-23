@@ -135,6 +135,13 @@ fn primary_keys(keys: &[&str]) -> String {
         .join(" ")
 }
 
+fn word_left_key() -> String {
+    match Platform::current() {
+        Platform::MacOs => "alt-left".to_string(),
+        Platform::Other => primary_key("left"),
+    }
+}
+
 #[gpui::test]
 fn r1_2_input_hooks_handle_utf16_and_multi_unit_chars(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
@@ -193,7 +200,7 @@ fn r1_4_composition_start_change_end_is_one_undo_step(cx: &mut TestAppContext) {
     assert_eq!(fixture.field.read_with(cx, |view, _| view.undo_depth()), 1);
     cx.simulate_keystrokes(&primary_key("z"));
     assert_eq!(value(&fixture.field, cx), "");
-    cx.simulate_keystrokes(&primary_key("y"));
+    cx.simulate_keystrokes(&primary_key("shift-z"));
     assert_eq!(value(&fixture.field, cx), "日本");
 }
 
@@ -647,7 +654,7 @@ fn r1_12_hidden_field_never_gives_value_out(cx: &mut TestAppContext) {
     assert_eq!(clip.as_deref(), Some("sentinel"));
     assert_eq!(value(&fixture.field, cx), "secret word");
     assert!(hidden_hooks_are_none(&fixture.field, cx));
-    cx.simulate_keystrokes(&format!("right {}", primary_key("left")));
+    cx.simulate_keystrokes(&format!("right {}", word_left_key()));
     assert_eq!(cursor(&fixture.field, cx), Position::new(0, 10));
 }
 

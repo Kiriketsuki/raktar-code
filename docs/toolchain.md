@@ -149,7 +149,7 @@ The job has a 30 minute limit.
 The workflow pins each action to a full commit SHA.
 The checkout keeps no git credentials.
 
-The workflow builds `raktar-app` and `raktar-server` in the dev profile with the same cache action as the `Rust` workflow.
+The workflow builds `raktar` and `raktar-server` in the dev profile with the same cache action as the `Rust` workflow.
 It sets `LOCALAPPDATA` to a new folder below the runner temp folder for the app process only.
 The state home is the `raktar-code` folder inside that folder.
 It waits up to 60 seconds for a window with the process `MainWindowHandle` and the title `Raktar Code`.

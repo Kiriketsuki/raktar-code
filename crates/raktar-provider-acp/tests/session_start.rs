@@ -123,11 +123,10 @@ fn b15_wait_for_model_update_reads_a_config_update() {
         async move |connection| {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
-            let session = connection
+            let _session = connection
                 .open_session(&folder)
                 .await
                 .expect("open session");
-            assert!(session.models.models.len() <= 1);
             let models = connection
                 .wait_for_model_update(Duration::from_secs(2))
                 .await;

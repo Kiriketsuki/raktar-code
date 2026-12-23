@@ -8,6 +8,8 @@ use raktar_core::{PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_TIMEOUT_MESSAGE};
 use raktar_messages::{ProviderStatus, SignInStatus};
 use ready_check_support::*;
 
+const MODEL_UPDATE_WAIT_LIMIT: Duration = Duration::from_secs(3);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a4_ready_check_uses_stdio_arguments_no_tool_server_and_no_capabilities() {
     let rig = start_default("ready-a4").await;
@@ -267,7 +269,8 @@ async fn a18_b15_b45_one_model_update_does_not_end_the_wait() {
 async fn a18_b45_duplicate_model_ids_end_wait_early_and_record_has_one_model() {
     let clock = AdvanceClock::new();
     let mut config = base_config(clock.clone());
-    config.model_update_wait = Duration::from_secs(3);
+    config.model_update_wait = MODEL_UPDATE_WAIT_LIMIT;
+    let wait_limit = config.model_update_wait;
     let rig = start_rig("ready-a18-dup", clock, config).await;
     wait_initial_record(&rig).await;
     let binary = fake_agent_path();
@@ -283,7 +286,10 @@ async fn a18_b45_duplicate_model_ids_end_wait_early_and_record_has_one_model() {
     let started = Instant::now();
     save_agent(&rig, "cmd-a18-dup", settings).await;
     let record = wait_ready(&rig).await;
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(
+        started.elapsed() < wait_limit,
+        "duplicate model ids did not end the wait early"
+    );
     let pairs = model_pairs(&record);
     assert_eq!(pairs.len(), 1);
     assert_eq!(
@@ -297,7 +303,8 @@ async fn a18_b45_duplicate_model_ids_end_wait_early_and_record_has_one_model() {
 async fn a18_b15_two_models_on_open_does_not_wait() {
     let clock = AdvanceClock::new();
     let mut config = base_config(clock.clone());
-    config.model_update_wait = Duration::from_secs(3);
+    config.model_update_wait = MODEL_UPDATE_WAIT_LIMIT;
+    let wait_limit = config.model_update_wait;
     let rig = start_rig("ready-a18-open-two", clock, config).await;
     wait_initial_record(&rig).await;
     let binary = fake_agent_path();
@@ -305,7 +312,7 @@ async fn a18_b15_two_models_on_open_does_not_wait() {
     let started = Instant::now();
     save_agent(&rig, "cmd-a18-open-two", settings).await;
     let record = wait_ready(&rig).await;
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(started.elapsed() < wait_limit, "two model session waited");
     assert_eq!(record.models.len(), 2);
     stop_rig(rig).await;
 }

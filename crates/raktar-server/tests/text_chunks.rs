@@ -165,11 +165,12 @@ fn subscribe_thread(client: &mut WebSocketClient, payload: serde_json::Value) {
 
 async fn open_view(
     rig: &Rig,
+    pass: &str,
     now: Instant,
     stream_text: bool,
     created_cursor: u64,
 ) -> (WebSocketClient, ThreadView) {
-    let mut client = open_socket(rig.port, &socket_pass(rig));
+    let mut client = open_socket(rig.port, pass);
     let payload = if stream_text {
         json!({"thread_id": THREAD_ID, "stream_text": true, "wait_for_marker": true})
     } else {
@@ -223,11 +224,12 @@ fn assert_resumed_chunk(frame: &Envelope, cursor: u64) {
 
 async fn resume_chunk_view(
     rig: &Rig,
+    pass: &str,
     now: Instant,
     view: ThreadView,
     from_cursor: u64,
 ) -> (WebSocketClient, ThreadView) {
-    let mut client = open_socket(rig.port, &socket_pass(rig));
+    let mut client = open_socket(rig.port, pass);
     subscribe_thread(
         &mut client,
         json!({
@@ -269,8 +271,9 @@ fn item_text(view: &ThreadView, item_id: &str) -> String {
 async fn text_chunks_reach_thread_view_with_chunks_full_items_and_resume() {
     let (rig, created_cursor) = setup_thread("text-chunks-e2e").await;
     let now = Instant::now();
-    let (mut chunk_client, chunk_view) = open_view(&rig, now, true, created_cursor).await;
-    let (mut full_client, full_view) = open_view(&rig, now, false, created_cursor).await;
+    let pass = socket_pass(&rig);
+    let (mut chunk_client, chunk_view) = open_view(&rig, &pass, now, true, created_cursor).await;
+    let (mut full_client, full_view) = open_view(&rig, &pass, now, false, created_cursor).await;
     let first = activity_item("item-1", 1, "Hel", "running", FIXED_TIME);
     let c1 = commit_activity(&rig, "cmd-item-1", activity_event("evt-1", first, None)).await;
     let chunk_view = apply_full_item(&mut chunk_client, chunk_view, now, c1, "Hel");
@@ -279,7 +282,8 @@ async fn text_chunks_reach_thread_view_with_chunks_full_items_and_resume() {
     let second = activity_item("item-1", 1, "Hello", "completed", UPDATED_TIME);
     let c2 = commit_activity(&rig, "cmd-item-2", activity_event("evt-2", second, Some(3))).await;
     let full_view = apply_full_item(&mut full_client, full_view, now, c2, "Hello");
-    let (mut resumed_client, chunk_view) = resume_chunk_view(&rig, now, chunk_view, c1).await;
+    let (mut resumed_client, chunk_view) =
+        resume_chunk_view(&rig, &pass, now, chunk_view, c1).await;
     assert_eq!(chunk_view.cursor(), Some(c2));
     assert_eq!(item_text(&chunk_view, "item-1"), "Hello");
     assert_eq!(item_value(&chunk_view, "item-1")["status"], "completed");

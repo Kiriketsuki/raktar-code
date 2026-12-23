@@ -316,6 +316,9 @@ fn pending_command(
         run_id: run_id.to_string(),
         request_id: request_id.to_string(),
         kind: "command".to_string(),
+        detail: "Run the tests".to_string(),
+        paths_unknown: false,
+        reason: None,
     }
 }
 
@@ -331,6 +334,8 @@ fn ended_command(
         thread_id: THREAD_ID.to_string(),
         request_id: request_id.to_string(),
         outcome,
+        reason: None,
+        previous_row: None,
     }
 }
 

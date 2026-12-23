@@ -32,6 +32,7 @@ pub use error::{ErrorPayload, ErrorTag, WireFailure};
 pub use events::{
     CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_PROJECT_REMOVED, CATALOG_CHANGE_THREAD_CHANGED,
     CATALOG_CHANGE_THREAD_REMOVED, CATALOG_ROW_ID_FIELD, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES,
+    THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
 };
 pub use frame::{
     FrameKind, decode_frame, decode_http, decode_socket, encode_frame, encode_http, encode_socket,

@@ -10,7 +10,8 @@ use raktar_client::{
 use raktar_wire::{
     CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_PROJECT_REMOVED, CATALOG_CHANGE_THREAD_CHANGED,
     CATALOG_CHANGE_THREAD_REMOVED, CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate,
-    THREAD_DELETED_EVENT, TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate, Timestamp,
+    THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, TextChunk,
+    TextChunkTargetKind, ThreadSnapshot, ThreadUpdate, Timestamp,
 };
 use serde_json::{Value, json};
 
@@ -391,6 +392,14 @@ fn event_update(cursor: u64, event_type: &str) -> ThreadUpdate {
     }
 }
 
+fn event_update_with_payload(cursor: u64, event_type: &str, payload: Value) -> ThreadUpdate {
+    ThreadUpdate {
+        cursor,
+        event: Some(json!({"type": event_type, "payload": payload})),
+        text_chunk: None,
+    }
+}
+
 fn opened_thread(t0: Instant) -> ThreadView {
     let (view, action) = ThreadView::new().apply(ThreadEvent::ViewOpened, t0);
     assert_eq!(
@@ -472,12 +481,10 @@ fn b19_b20_b18_thread_snapshot_updates_resume_and_replay_failure() {
     let (custom_view, _) =
         custom_view.apply(ThreadEvent::Update(event_update(7, "future.changed")), t0);
     assert_eq!(custom_view.cursor(), Some(7));
-    assert_eq!(custom_view.events().len(), 2);
-    assert_eq!(custom_view.events()[0]["type"], "future.changed");
 
     let (view, _) = view.apply(ThreadEvent::Update(event_update(6, "unknown.type")), t0);
     assert_eq!(view.cursor(), Some(6));
-    assert!(view.events().is_empty());
+    assert_eq!(view.projection(), Some(&projection()));
     let (view, _) = view.apply(ThreadEvent::StreamClosed, t0);
     assert_eq!(view.phase(), ThreadPhase::Held);
     assert!(view.projection().is_some());
@@ -638,4 +645,43 @@ fn b23_b24_failed_note_and_deletion_drops_the_view() {
     );
     assert_eq!(action, ThreadAction::None);
     assert_eq!(view.phase(), ThreadPhase::Deleted);
+}
+
+#[test]
+fn n1_thread_view_applies_renamed_and_retired_to_projection_without_an_event_list() {
+    let t0 = Instant::now();
+    let initial = json!({
+        "thread": {"thread_id": "thread-1", "title": "Old", "retired": false},
+        "messages": []
+    });
+    let (view, _) = opened_thread(t0).apply(ThreadEvent::Snapshot(thread_snapshot(5, initial)), t0);
+    let (view, _) = view.apply(ThreadEvent::Marker, t0);
+    let renamed = json!({"thread_id": "thread-1", "title": "New", "retired": false});
+    let (view, action) = view.apply(
+        ThreadEvent::Update(event_update_with_payload(6, THREAD_RENAMED_EVENT, renamed)),
+        t0,
+    );
+    assert_eq!(action, ThreadAction::None);
+    assert_eq!(view.cursor(), Some(6));
+    assert_eq!(
+        view.projection().expect("projection")["thread"]["title"],
+        "New"
+    );
+    let retired = json!({"thread_id": "thread-1", "title": "New", "retired": true});
+    let (view, action) = view.apply(
+        ThreadEvent::Update(event_update_with_payload(7, THREAD_RETIRED_EVENT, retired)),
+        t0,
+    );
+    assert_eq!(action, ThreadAction::None);
+    assert_eq!(view.cursor(), Some(7));
+    assert_eq!(
+        view.projection().expect("projection")["thread"]["retired"],
+        true
+    );
+    let (view, _) = view.apply(ThreadEvent::Update(event_update(8, "unknown.type")), t0);
+    assert_eq!(view.cursor(), Some(8));
+    assert_eq!(
+        view.projection().expect("projection")["thread"]["title"],
+        "New"
+    );
 }

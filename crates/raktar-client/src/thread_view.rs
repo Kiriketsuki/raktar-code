@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use raktar_wire::{
-    THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, TextChunk, TextChunkTargetKind, ThreadSnapshot,
-    ThreadUpdate,
+    THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
+    TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate,
 };
 use serde_json::Value;
 
@@ -18,6 +18,8 @@ pub const NOTE_STAY: Duration = Duration::from_millis(400);
 pub const THREAD_TEXT_LIMIT: u8 = 2;
 
 const EVENT_TYPE_FIELD: &str = "type";
+const EVENT_PAYLOAD_FIELD: &str = "payload";
+const PROJECTION_THREAD_FIELD: &str = "thread";
 // Projection field names for text targets. A build choice of Raktar Code.
 const MESSAGES_FIELD: &str = "messages";
 const MESSAGE_ID_FIELD: &str = "message_id";
@@ -136,7 +138,6 @@ pub struct ThreadView {
     has_older_items: bool,
     cursor: Option<u64>,
     phase: ThreadPhase,
-    events: Vec<Value>,
     views: u32,
     stream_open: bool,
     keep_until: Option<Instant>,
@@ -161,7 +162,6 @@ impl ThreadView {
             has_older_items: false,
             cursor: None,
             phase: ThreadPhase::Empty,
-            events: Vec::new(),
             views: 0,
             stream_open: false,
             keep_until: None,
@@ -192,10 +192,6 @@ impl ThreadView {
 
     pub fn phase(&self) -> ThreadPhase {
         self.phase
-    }
-
-    pub fn events(&self) -> &[Value] {
-        &self.events
     }
 
     pub fn note(&self) -> Option<ThreadNote> {
@@ -308,7 +304,6 @@ impl ThreadView {
             self.older_page_token = None;
             self.has_older_items = false;
             self.cursor = None;
-            self.events.clear();
             self.phase = ThreadPhase::Empty;
             self.keep_until = None;
             self.full_updates = false;
@@ -324,7 +319,6 @@ impl ThreadView {
         self.older_page_token = snapshot.older_page_token;
         self.has_older_items = snapshot.has_older_items.unwrap_or(false);
         self.cursor = Some(snapshot.cursor);
-        self.events.clear();
         self.failed = false;
         self.awaiting_snapshot = false;
         self.phase = ThreadPhase::Synchronizing;
@@ -422,20 +416,35 @@ impl ThreadView {
             return ThreadAction::None;
         }
         if event_type == THREAD_DELETED_EVENT {
-            self.cursor = Some(cursor);
-            self.projection = None;
-            self.older_page_token = None;
-            self.has_older_items = false;
-            self.events.clear();
-            self.phase = ThreadPhase::Deleted;
-            self.stream_open = false;
-            self.keep_until = None;
-            self.failed = false;
-            return ThreadAction::Unsubscribe;
+            return self.on_deleted(cursor);
         }
-        self.events.push(event);
+        if matches!(event_type, THREAD_RENAMED_EVENT | THREAD_RETIRED_EVENT) {
+            self.apply_thread_record(&event);
+        }
         self.cursor = Some(cursor);
         ThreadAction::None
+    }
+
+    fn on_deleted(&mut self, cursor: u64) -> ThreadAction {
+        self.cursor = Some(cursor);
+        self.projection = None;
+        self.older_page_token = None;
+        self.has_older_items = false;
+        self.phase = ThreadPhase::Deleted;
+        self.stream_open = false;
+        self.keep_until = None;
+        self.failed = false;
+        ThreadAction::Unsubscribe
+    }
+
+    fn apply_thread_record(&mut self, event: &Value) {
+        let Some(payload) = event.get(EVENT_PAYLOAD_FIELD) else {
+            return;
+        };
+        let Some(projection) = self.projection.as_mut().and_then(Value::as_object_mut) else {
+            return;
+        };
+        projection.insert(PROJECTION_THREAD_FIELD.to_string(), payload.clone());
     }
 
     fn on_text_chunk(&mut self, cursor: u64, chunk: TextChunk) -> ThreadAction {

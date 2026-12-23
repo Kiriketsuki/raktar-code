@@ -249,20 +249,27 @@ pub struct MainWindow {
 
 impl MainWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let poll_task = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(SHELL_POLL_INTERVAL).await;
-                let alive = this
-                    .update(&mut *cx, |view, cx| {
-                        let now = runtime_now(&*cx);
-                        view.poll_at(now, cx);
-                    })
-                    .is_ok();
-                if !alive {
-                    break;
+        let should_poll = cx
+            .try_global::<AppRuntime>()
+            .is_some_and(|runtime| runtime.shell.is_some());
+        let poll_task = if should_poll {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(SHELL_POLL_INTERVAL).await;
+                    let alive = this
+                        .update(&mut *cx, |view, cx| {
+                            let now = runtime_now(&*cx);
+                            view.poll_at(now, cx);
+                        })
+                        .is_ok();
+                    if !alive {
+                        break;
+                    }
                 }
-            }
-        });
+            })
+        } else {
+            Task::ready(())
+        };
         Self {
             state: MainViewState::new(),
             project_title: None,

@@ -49,7 +49,7 @@ async fn record_for_raw_case(
         WorkStyle::Normal,
     );
     let mut events = rig.workers.subscribe();
-    let (turn_id, _) = start_accepted(&rig, &mut events, request).await;
+    let (turn_id, _) = start_accepted(rig, &mut events, request).await;
     let event = next_event(&mut events, |event| {
         matches!(event, ProviderEvent::ApprovalRequested(_))
     })
@@ -104,7 +104,7 @@ async fn raw_update_case(rig: WorkerRig, name: &str, early: Vec<Value>, expect_p
         WorkStyle::Normal,
     );
     let mut events = rig.workers.subscribe();
-    let (turn_id, _) = start_accepted(rig, &mut events, request).await;
+    let (turn_id, _) = start_accepted(&rig, &mut events, request).await;
     if expect_pending {
         let event = next_event(&mut events, |event| {
             matches!(event, ProviderEvent::ApprovalRequested(_))

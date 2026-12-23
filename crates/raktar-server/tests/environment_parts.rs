@@ -311,6 +311,7 @@ async fn b162_b163_local_agent_settings_read_redacts_sensitive_values() {
     assert!(initial.is_empty());
     let settings = LocalAgentSettings {
         enabled: true,
+        display_name: None,
         executable: "  agent  ".to_string(),
         arguments: vec!["--models".to_string(), "a=Alpha".to_string()],
         environment: vec![

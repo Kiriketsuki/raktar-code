@@ -318,11 +318,13 @@ async fn b162_b163_local_agent_settings_read_redacts_sensitive_values() {
                 name: "PLAIN".to_string(),
                 value: "visible".to_string(),
                 sensitive: false,
+                redacted: false,
             },
             LocalAgentEnvironmentVariable {
                 name: "SECRET".to_string(),
                 value: "hidden".to_string(),
                 sensitive: true,
+                redacted: false,
             },
         ],
     };
@@ -353,7 +355,11 @@ async fn b162_b163_local_agent_settings_read_redacts_sensitive_values() {
         saved[0].environment_variables[0].value.as_deref(),
         Some("visible")
     );
+    assert!(!saved[0].environment_variables[0].sensitive);
+    assert!(!saved[0].environment_variables[0].redacted);
     assert_eq!(saved[0].environment_variables[1].name, "SECRET");
     assert_eq!(saved[0].environment_variables[1].value, None);
+    assert!(saved[0].environment_variables[1].sensitive);
+    assert!(!saved[0].environment_variables[1].redacted);
     rig.shutdown().await;
 }

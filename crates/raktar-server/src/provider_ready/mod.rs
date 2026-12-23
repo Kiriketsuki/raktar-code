@@ -3,16 +3,16 @@
 mod check;
 mod config;
 mod host_link;
+mod settings_source;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use raktar_core::{
-    LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID,
-    PROVIDER_RECORD_KIND, ProviderCheckResult, RecordProviderCheck, check_cache_lifetime_ms,
-    decode_local_agent_settings, decode_stored_provider_record,
+    LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID, PROVIDER_RECORD_KIND, ProviderCheckResult,
+    RecordProviderCheck, check_cache_lifetime_ms, decode_stored_provider_record,
 };
-use raktar_messages::{LocalAgentSettings, ProviderRecord, ProviderStatus};
+use raktar_messages::{ProviderRecord, ProviderStatus};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
@@ -24,6 +24,7 @@ use crate::store_task::StoreHandle;
 use crate::timestamp::ServerTime;
 
 use host_link::{HostLink, HostLinkTasks, spawn_host_link};
+use settings_source::load_local_settings;
 
 pub use config::{
     AGENT_VERSION_MAX_CHARS, MODEL_UPDATE_WAIT_TIMEOUT, PERIODIC_CHECK_INTERVAL,
@@ -383,29 +384,6 @@ fn record_input(time: &ServerTime, result: ProviderCheckResult) -> RecordProvide
     }
 }
 
-async fn load_local_settings(store: &StoreHandle) -> LocalAgentSettings {
-    if store.settings_file_rejected() {
-        return LocalAgentSettings::default();
-    }
-    match store
-        .read_model_row(LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID)
-        .await
-    {
-        Ok(Some(text)) => match decode_local_agent_settings(&text) {
-            Ok(settings) => settings,
-            Err(_) => {
-                log_read_error("settings-file-rejected");
-                LocalAgentSettings::default()
-            }
-        },
-        Ok(None) => LocalAgentSettings::default(),
-        Err(error) => {
-            log_read_error(error.tag());
-            LocalAgentSettings::default()
-        }
-    }
-}
-
 async fn perform_check(
     state: &mut ReadyState,
     commands: &CommandHandle,
@@ -416,11 +394,13 @@ async fn perform_check(
     if kind == CheckKind::Periodic && cache_is_fresh(state) {
         return None;
     }
-    let settings = load_local_settings(store).await;
     update_status(&state.status, |status| {
         status.checks_run = status.checks_run.saturating_add(1);
     });
-    let result = check::run_provider_check(links.clone(), settings, &state.config).await;
+    let result = match load_local_settings(store).await {
+        Ok(settings) => check::run_provider_check(links.clone(), settings, &state.config).await,
+        Err(message) => ProviderCheckResult::DetectionError { message },
+    };
     let time = match state.config.clock.now() {
         Ok(time) => time,
         Err(error) => {

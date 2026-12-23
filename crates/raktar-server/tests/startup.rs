@@ -141,7 +141,7 @@ fn a5_missing_identity_with_blocked_write_fails_with_identity_error() {
 
 #[test]
 fn a6_incompatible_database_refuses_with_exit_11() {
-    for versions in [vec![1_i64, 2, 3, 4], vec![2_i64]] {
+    for versions in [vec![1_i64, 2, 3, 4, 5], vec![2_i64]] {
         let home = TempHome::new("a6");
         write_schema_history(&state_home::database_path(&home.path), &versions);
         let port = free_loopback_port("127.0.0.1");
@@ -160,7 +160,7 @@ fn a6_incompatible_database_refuses_with_exit_11() {
 #[test]
 fn a6_listener_binds_before_migrations_run() {
     let home = TempHome::new("a6-bind");
-    write_schema_history(&state_home::database_path(&home.path), &[1, 2, 3, 4]);
+    write_schema_history(&state_home::database_path(&home.path), &[1, 2, 3, 4, 5]);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("occupy port");
     let port = listener.local_addr().expect("local addr").port();
     let (code, output) = spawn_exit(&home.path, "127.0.0.1", port);
@@ -181,13 +181,13 @@ fn b11_pending_migrations_run_before_readiness() {
         Store::open(&db_path)
             .expect("create schema")
             .schema_version(),
-        3
+        4
     );
     {
         let connection = rusqlite::Connection::open(&db_path).expect("raw open");
         connection
             .execute_batch(
-                "DROP INDEX events_stream_seq; DROP INDEX events_type_seq; DROP INDEX events_command_id_seq; DROP INDEX command_records_target; DROP TABLE follow_up_actions; DELETE FROM schema_migrations WHERE version >= 2;",
+                "DROP INDEX events_stream_seq; DROP INDEX events_type_seq; DROP INDEX events_command_id_seq; DROP INDEX command_records_target; DROP TABLE follow_up_actions; DROP TABLE data_migrations; DELETE FROM schema_migrations WHERE version >= 2;",
             )
             .expect("roll back to schema one");
     }
@@ -201,7 +201,7 @@ fn b11_pending_migrations_run_before_readiness() {
         let rows = statement.query_map([], |row| row.get(0)).expect("query");
         rows.collect::<Result<Vec<_>, _>>().expect("rows")
     };
-    assert_eq!(versions, vec![1, 2, 3]);
+    assert_eq!(versions, vec![1, 2, 3, 4]);
     let _ = process.finish();
 }
 

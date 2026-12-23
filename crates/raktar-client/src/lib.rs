@@ -21,6 +21,7 @@ mod settings;
 mod socket;
 mod streams;
 mod supervisor;
+mod thread_events;
 mod thread_view;
 
 pub use catalog_view::{

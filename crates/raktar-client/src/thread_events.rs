@@ -223,7 +223,8 @@ fn presented_status(runs: &[Value]) -> String {
         let Some(current) = run.get(STATUS_FIELD).and_then(Value::as_str) else {
             continue;
         };
-        if !run_excluded(run, &ordered[..index]) {
+        let earlier = ordered.get(..index).unwrap_or(&[]);
+        if !run_excluded(run, earlier) {
             status = current;
         }
     }

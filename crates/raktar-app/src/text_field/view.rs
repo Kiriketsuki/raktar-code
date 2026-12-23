@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Font, Hsla, KeyDownEvent,
-    Pixels, ShapedLine, Subscription, Window, WindowTextSystem, px,
+    App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Font, Hsla,
+    KeyDownEvent, Pixels, ShapedLine, Subscription, Window, WindowTextSystem, px,
 };
 
 use super::layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
@@ -85,6 +85,13 @@ pub struct RenderStats {
     pub paint_failures: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PaintMarks {
+    pub caret: Option<Bounds<Pixels>>,
+    pub selection: Option<Bounds<Pixels>>,
+    pub composition: Option<Bounds<Pixels>>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GeometryRow {
     pub line: usize,
@@ -98,8 +105,7 @@ pub(super) struct GeometryRow {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct FieldGeometry {
-    pub content_left: f32,
-    pub scroll_x: f32,
+    pub text_left: f32,
     pub rows: Vec<GeometryRow>,
 }
 
@@ -175,6 +181,7 @@ pub struct TextFieldView {
     pub(super) shape_cache: Rc<RefCell<ShapeCache>>,
     pub(super) geometry: Rc<RefCell<FieldGeometry>>,
     pub(super) stats: Rc<RefCell<RenderStats>>,
+    pub(super) marks: Rc<RefCell<PaintMarks>>,
     pub(super) scroll_remainder: f32,
     clock: Box<dyn Fn(&App) -> u64>,
     _focus_in: Subscription,
@@ -246,6 +253,7 @@ impl TextFieldView {
             shape_cache: Rc::new(RefCell::new(ShapeCache::default())),
             geometry: Rc::new(RefCell::new(FieldGeometry::default())),
             stats: Rc::new(RefCell::new(RenderStats::default())),
+            marks: Rc::new(RefCell::new(PaintMarks::default())),
             scroll_remainder: 0.0,
             clock,
             _focus_in: focus_in,
@@ -315,6 +323,10 @@ impl TextFieldView {
 
     pub fn render_stats(&self) -> RenderStats {
         *self.stats.borrow()
+    }
+
+    pub fn paint_marks(&self) -> PaintMarks {
+        *self.marks.borrow()
     }
 
     pub fn reset_render_stats(&self) {

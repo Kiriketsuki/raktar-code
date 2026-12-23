@@ -136,8 +136,7 @@ impl TextFieldView {
                 model.model_offset(row.line, row.display_start),
             ));
         };
-        let unwrapped_x =
-            point.x.as_f32() - geometry.content_left + geometry.scroll_x + row.row_start_x;
+        let unwrapped_x = point.x.as_f32() - geometry.text_left + row.row_start_x;
         let display_byte = cached
             .shaped
             .closest_index_for_x(px(unwrapped_x))

@@ -1,7 +1,5 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-#[cfg(feature = "test-support")]
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use raktar_store::{
@@ -13,6 +11,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::logging::COMPONENT;
+#[cfg(feature = "test-support")]
+use crate::store_task_counters::{StoreTaskCounters, commit_write_bytes};
 
 const STORE_REQUEST_CAPACITY: usize = 16;
 
@@ -45,11 +45,7 @@ pub struct StoreHandle {
     schema_version: i64,
     state_home: PathBuf,
     #[cfg(feature = "test-support")]
-    thread_rows_read: Arc<AtomicUsize>,
-    #[cfg(feature = "test-support")]
-    commit_writes: Arc<AtomicUsize>,
-    #[cfg(feature = "test-support")]
-    commit_bytes: Arc<AtomicUsize>,
+    counters: StoreTaskCounters,
 }
 
 enum StoreRequest {
@@ -132,11 +128,7 @@ impl StoreHandle {
                 schema_version,
                 state_home,
                 #[cfg(feature = "test-support")]
-                thread_rows_read: Arc::new(AtomicUsize::new(0)),
-                #[cfg(feature = "test-support")]
-                commit_writes: Arc::new(AtomicUsize::new(0)),
-                #[cfg(feature = "test-support")]
-                commit_bytes: Arc::new(AtomicUsize::new(0)),
+                counters: StoreTaskCounters::default(),
             },
             join,
         )
@@ -160,36 +152,27 @@ impl StoreHandle {
 
     #[cfg(feature = "test-support")]
     pub fn thread_row_read_count(&self) -> usize {
-        self.thread_rows_read.load(Ordering::Relaxed)
+        self.counters.thread_row_read_count()
     }
 
     #[cfg(feature = "test-support")]
     pub fn reset_thread_row_read_count(&self) {
-        self.thread_rows_read.store(0, Ordering::Relaxed);
+        self.counters.reset_thread_row_read_count();
     }
 
     #[cfg(feature = "test-support")]
     pub fn commit_write_count(&self) -> usize {
-        self.commit_writes.load(Ordering::Relaxed)
+        self.counters.commit_write_count()
     }
 
     #[cfg(feature = "test-support")]
     pub fn commit_write_bytes(&self) -> usize {
-        self.commit_bytes.load(Ordering::Relaxed)
+        self.counters.commit_write_bytes()
     }
 
     #[cfg(feature = "test-support")]
     pub fn reset_commit_write_stats(&self) {
-        self.commit_writes.store(0, Ordering::Relaxed);
-        self.commit_bytes.store(0, Ordering::Relaxed);
-    }
-
-    #[cfg(feature = "test-support")]
-    fn record_commit_write(&self, result: &Result<CommitResult, StoreTaskError>, bytes: usize) {
-        if result.as_ref().is_ok_and(|result| !result.repeat) {
-            self.commit_writes.fetch_add(1, Ordering::Relaxed);
-            self.commit_bytes.fetch_add(bytes, Ordering::Relaxed);
-        }
+        self.counters.reset_commit_write_stats();
     }
 
     pub async fn commit(&self, request: CommitRequest) -> Result<CommitResult, StoreTaskError> {
@@ -205,7 +188,7 @@ impl StoreHandle {
             Err(_) => Err(StoreTaskError::Unavailable),
         };
         #[cfg(feature = "test-support")]
-        self.record_commit_write(&result, write_bytes);
+        self.counters.record_commit_write(&result, write_bytes);
         result
     }
 
@@ -230,7 +213,7 @@ impl StoreHandle {
             Err(_) => Err(StoreTaskError::Unavailable),
         };
         #[cfg(feature = "test-support")]
-        self.record_commit_write(&result, write_bytes);
+        self.counters.record_commit_write(&result, write_bytes);
         result
     }
 
@@ -436,8 +419,7 @@ impl StoreHandle {
             Ok(result) => {
                 #[cfg(feature = "test-support")]
                 if let Ok(snapshot) = &result {
-                    self.thread_rows_read
-                        .fetch_add(snapshot.rows.len(), Ordering::Relaxed);
+                    self.counters.record_thread_rows(snapshot.rows.len());
                 }
                 result.map_err(StoreTaskError::Store)
             }
@@ -650,18 +632,4 @@ fn scrub_with_pending(store: &mut Store, marker: &str) -> Result<(), StoreError>
             Err(error)
         }
     }
-}
-
-#[cfg(feature = "test-support")]
-fn commit_write_bytes(request: &CommitRequest) -> usize {
-    let mut bytes = request.reply_text.as_deref().map_or(0, str::len);
-    for event in &request.events {
-        bytes = bytes.saturating_add(event.payload.len());
-    }
-    for change in &request.read_model_changes {
-        if let raktar_store::ReadModelChange::Put { record_text, .. } = change {
-            bytes = bytes.saturating_add(record_text.len());
-        }
-    }
-    bytes
 }

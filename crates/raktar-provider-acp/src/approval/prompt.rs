@@ -1,6 +1,6 @@
 //! Card text of an approval request.
 
-use super::ApprovalKind;
+use super::{ApprovalKind, NO_CARD_TEXT};
 use agent_client_protocol::v1::schema::ToolKind;
 
 const COMMAND_FIELD: &str = "command";
@@ -56,7 +56,7 @@ fn is_blank(text: &str) -> bool {
     text.trim().is_empty()
 }
 
-fn title_command_text(tool_kind: ToolKind, title: Option<&str>) -> Option<String> {
+pub(super) fn title_command_text(tool_kind: ToolKind, title: Option<&str>) -> Option<String> {
     if tool_kind != ToolKind::Execute {
         return None;
     }
@@ -77,31 +77,26 @@ pub(super) fn approval_prompt(
     command_text: Option<&str>,
     title: Option<&str>,
     readable_paths: &[String],
-    call_id: &str,
 ) -> String {
     match kind {
-        ApprovalKind::FileChange => file_change_prompt(readable_paths, command_text, call_id),
+        ApprovalKind::FileChange => file_change_prompt(readable_paths, command_text),
         ApprovalKind::Command => command_text
             .or(title)
             .map(str::to_owned)
-            .unwrap_or_else(|| call_id.to_owned()),
+            .unwrap_or_else(|| NO_CARD_TEXT.to_owned()),
         ApprovalKind::FileRead => title
             .map(str::to_owned)
-            .unwrap_or_else(|| call_id.to_owned()),
+            .unwrap_or_else(|| NO_CARD_TEXT.to_owned()),
     }
 }
 
-fn file_change_prompt(
-    readable_paths: &[String],
-    command_text: Option<&str>,
-    call_id: &str,
-) -> String {
+fn file_change_prompt(readable_paths: &[String], command_text: Option<&str>) -> String {
     let mut lines: Vec<String> = readable_paths.to_vec();
     if let Some(command) = command_text {
         lines.push(command.to_owned());
     }
     if lines.is_empty() {
-        call_id.to_owned()
+        NO_CARD_TEXT.to_owned()
     } else {
         lines.join("\n")
     }

@@ -11,10 +11,12 @@ use crate::path_form::path_form_unknown;
 
 mod prompt;
 
-use prompt::{approval_prompt, command_text_from_input};
+use prompt::{approval_prompt, command_text_from_input, title_command_text};
 
 /// Spec 05 Data: at most this many changed paths are readable.
 pub const MAX_CHANGED_PATHS: usize = 256;
+/// Spec 12 B3: card text when the agent gave neither a command text nor a title.
+pub const NO_CARD_TEXT: &str = "The agent gave no text for this call.";
 /// Spec 05 B201: with more marked tool calls, every call of the worker counts as marked.
 const MAX_MARKED_CALLS: usize = 4_096;
 /// Spec 05 B190 and B194: path fields of a tool call input.
@@ -408,8 +410,8 @@ fn input_has_field(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Null => false,
         serde_json::Value::Object(map) => !map.is_empty(),
-        serde_json::Value::Array(items) => !items.is_empty(),
-        _ => true,
+        serde_json::Value::Array(items) => items.iter().any(input_has_field),
+        _ => false,
     }
 }
 
@@ -518,7 +520,6 @@ impl ToolPathTracker {
             command_text.as_deref(),
             call.title.as_deref(),
             &paths.readable_paths,
-            call_id,
         );
         ApprovalRequest {
             request_id,

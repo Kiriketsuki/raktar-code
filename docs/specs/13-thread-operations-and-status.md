@@ -13,6 +13,7 @@ In scope for Slice 1:
 - The thread status value from the presented run, and idle when no presented run exists.
 - The separate pending request mark from a pending approval request.
 - In-app unread state, last visit time and Mark thread unread.
+- The place of the stop states, the notice of a failed run and the edit of a queued message in the composer.
 
 Waiting after Slice 1, in this area:
 
@@ -29,6 +30,7 @@ Waiting after Slice 1, in this area:
 - Title refresh: this area and `05-provider-engine.md`.
 - Other thread action entries: `09-sidebar-and-threads.md`.
 - OS notices, sounds and badge counts: this area, `08-desktop-shell-and-frame.md` and `15-settings-and-preferences.md`.
+- The return of an unfinished edit of a queued message after a restart: a later part of this area and `14-interface-state-and-sync.md`.
 
 Outside this area:
 
@@ -89,9 +91,9 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 ### Stop and Emergency stop
 
 - B19. The desktop app offers a stop control while the presented run is in an active status. The person can also use the stop shortcut from `08-desktop-shell-and-frame.md`.
-- B20. On Stop activation, the desktop app sends the Stop thread command of `04-orchestration-core.md`. The app shows a pending stop state until the run ends or ten seconds pass. It ignores repeat activations in that state.
+- B20. On Stop activation, the desktop app sends the Stop thread command of `04-orchestration-core.md`. The app shows a pending stop state until the run ends or ten seconds pass. It ignores repeat activations in that state. B46 gives the place of this state.
 - B21. Stop holds every run in the queue under `04-orchestration-core.md` B18. The edit and remove rules below apply to held queued runs.
-- B22. When the provider does not confirm Stop within ten seconds, the server marks the stop request unanswered under `05-provider-engine.md` E5. The desktop app shows a notice that the agent did not answer Stop and offers Emergency stop.
+- B22. When the provider does not confirm Stop within ten seconds, the server marks the stop request unanswered under `05-provider-engine.md` E5. The desktop app shows a notice that the agent did not answer Stop and offers Emergency stop. B46 gives the place of this notice.
 - B23. Emergency stop sends the thread id and the run id from the unanswered stop notice. The server stops the agent process that belongs to the thread.
 - B24. Emergency stop ends the presented in-flight run and its active attempt interrupted. Stop already clears pending approval requests under `04-orchestration-core.md` B25. Held queued runs stay held.
 - B25. Emergency stop reports an outcome and a list of other threads that share the agent process. Slice 1 has one worker per thread, so the list is empty and the shared outcome does not occur. The outcome takes one of killed, released or releasing.
@@ -124,6 +126,14 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B43. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. The server takes every length that `02-wire-protocol.md` B5 allows for an HTTP body.
 - B44. An accepted edit stores the text as sent. When the queued run starts, the server applies the text limit of `04-orchestration-core.md` B8. Text over this limit fails the run with an error item and sends no prompt.
 - B45. On Emergency stop the server waits at most 10 seconds for the provider worker of the thread to end. Past that limit the reply has the outcome releasing, or killed when the server killed the agent process. The rest ends in the background.
+
+### Slice 1 clarification: Stop line, failed run and edit in the composer
+
+- B46. The pending stop state and the notice of B22 show as one line at the end of the timeline. The line gives the time since the stop. After ten seconds it says that the agent did not answer Stop, and it holds the control for Emergency stop. The line goes away when the run ends. This is baseline behaviour.
+- B47. A notice stands under the top bar of a thread while its presented run has the status failed. The notice gives the reason of the failure. The error row of `11-conversation-timeline.md` B22 stays in the timeline too. The person can close the notice, and it then stays away for this failure until the app quits. The notice goes away when the next run starts. This is baseline behaviour.
+- B48. Each message in the queue has a control that edits it and one that removes it. The edit control puts the text of the message into the composer and gives the composer the keyboard focus. During the edit the message stays in the queue. Its row says that the person edits it, and shows a cancel control in place of the two. This is baseline behaviour.
+- B49. During an edit, the main control of the composer and the send shortcut update the queued message with the command of B28. They send no new message, and a blank text updates nothing. After the update or the cancel, the composer shows the text that the person had there before the edit. This is baseline behaviour.
+- B50. When the queued message leaves the queue during an edit, the edit ends. When an update is on its way at this moment, the app waits for its result. After a successful update B49 holds. In the other cases the app looks at the changed text. It goes into the composer when it is not blank and the person had no other text there before the edit. Otherwise the app drops it. A notice says which of the two happened. An unchanged text gives no notice. This is baseline behaviour.
 
 ## States and transitions
 
@@ -238,6 +248,7 @@ Scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Rak
 - E16. A person edits or removes a held queued run. It succeeds and other held queued runs stay held.
 - E17. The client is offline. The app sends no command and shows connection state from `14-interface-state-and-sync.md`.
 - E18. A pending approval request ends without changing the thread status. The pending request mark clears only when no other approval request stays pending.
+- E19. The server refuses the update of a queued message. The app shows a notice under the top bar of the thread that the update failed. The edit stays open with its text. The person can close the notice, and it then stays away until another update fails. When the message left the queue, B50 holds. This is baseline behaviour.
 
 ## Acceptance criteria
 
@@ -254,6 +265,9 @@ Scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Rak
 - A11. (B41, B42, B43) Edit a queued message with a long text that `02-wire-protocol.md` B5 allows. Check that the server takes it.
 - A12. (B41, B42, B44) Edit a queued message to 120,000 characters and to 120,001 characters. Check that the edit accepts both. Check that the first run starts and the second fails with an error item and sends no prompt.
 - A13. (B45) For each wait with a time limit, let the other side stay silent. Check the end of the wait and the result of its row.
+- A14. (B20, B22, B46) Stop a run of an agent that does not answer Stop. Check the line at the end of the timeline with the time since the stop. Wait ten seconds. Check that the line says that the agent did not answer Stop and that it holds Emergency stop. Activate Emergency stop. Check that the line goes away when the run ends.
+- A15. (B47) Let a run fail. Check the notice under the top bar with the reason, and the error row in the timeline. Close the notice. Open another thread and come back. Check that the notice stays away. Let the next run fail too. Check that a new notice shows. Send a message to an agent that works. Check that the notice goes away when the run starts.
+- A16. (B28, B48, B49, B50, E19) Hold the start of a run and send two more messages. Check that both wait in the queue. Type a text in the composer. Edit the first message. Check its text and the focus in the composer, and the cancel control in its row. Change the text and press the send shortcut. Check that the queue holds the new text and that the composer shows the typed text again. Edit the second message and cancel. Check that it has its old text. Let the server refuse the next update. Edit the second message, change its text and update it. Check the notice that the update failed and the open edit. Remove this message in a second client. Check that the edit ends and that a notice says that the app dropped the changed text. Clear the composer. Edit the first message and change its text. Remove this message in the second client. Check that the changed text is in the composer and that a notice says so.
 
 ## Open questions
 

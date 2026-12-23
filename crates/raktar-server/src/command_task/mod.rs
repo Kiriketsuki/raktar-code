@@ -1,4 +1,5 @@
 mod action_records;
+mod answer_approval;
 mod commit;
 mod live;
 mod project_create;
@@ -8,6 +9,7 @@ mod provider_inputs;
 mod reset;
 mod run_commands;
 mod sensitive_edits;
+mod startup_approvals;
 mod startup_clear;
 mod startup_report;
 mod system;

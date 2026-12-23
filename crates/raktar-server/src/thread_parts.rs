@@ -3,14 +3,14 @@
 use std::collections::{HashMap, HashSet};
 
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, ATTEMPT_RECORD_KIND, MESSAGE_MAKER_USER,
-    PENDING_REQUEST_MARK_RECORD_KIND, RUN_RECORD_KIND, THREAD_RECORD_KIND, ThreadRecord,
-    read_activity_item_record, read_attempt_record, read_pending_request_mark, read_run_record,
-    read_thread_record,
+    ACTIVITY_ITEM_RECORD_KIND, APPROVAL_REQUEST_RECORD_KIND, ATTEMPT_RECORD_KIND,
+    MESSAGE_MAKER_USER, PENDING_REQUEST_MARK_RECORD_KIND, RUN_RECORD_KIND, THREAD_RECORD_KIND,
+    ThreadRecord, read_activity_item_record, read_approval_request_record, read_attempt_record,
+    read_run_record, read_thread_record,
 };
 use raktar_messages::{
-    ActivityItemRecord, AttemptRecord, PendingRequestSummary, RunRecord, ToValue,
-    Value as CoreValue, record_field,
+    APPROVAL_REQUEST_STATE_PENDING, ActivityItemRecord, ApprovalRequestRecord, AttemptRecord,
+    RunRecord, ToValue, Value as CoreValue, record_field,
 };
 use raktar_store::ReadModelRow;
 use serde::ser::{Error as SerdeError, SerializeStruct};
@@ -85,7 +85,7 @@ pub struct ThreadProjection {
     pub thread: ThreadRecord,
     pub runs: Vec<RunRecord>,
     pub attempts: Vec<AttemptRecord>,
-    pub pending_requests: Vec<PendingRequestSummary>,
+    pub pending_requests: Vec<ApprovalRequestRecord>,
     pub items: Vec<ActivityItemRecord>,
     pub has_older_items: bool,
     pub older_page_token: Option<PageToken>,
@@ -242,7 +242,7 @@ const MAKER_FIELD: &str = "maker";
 const PART_QUERIES: [(&str, Option<u32>); 4] = [
     (RUN_RECORD_KIND, None),
     (ATTEMPT_RECORD_KIND, None),
-    (PENDING_REQUEST_MARK_RECORD_KIND, None),
+    (APPROVAL_REQUEST_RECORD_KIND, None),
     (ACTIVITY_ITEM_RECORD_KIND, Some(FIRST_PAGE_ROW_READ_LIMIT)),
 ];
 
@@ -456,12 +456,14 @@ fn fill_projection_parts(
                         .map_err(|_| ThreadPartsError::Decode)?,
                 );
             }
-            PENDING_REQUEST_MARK_RECORD_KIND => {
-                projection.pending_requests.push(
-                    read_pending_request_mark(&row.record_text)
-                        .map_err(|_| ThreadPartsError::Decode)?,
-                );
+            APPROVAL_REQUEST_RECORD_KIND => {
+                let record = read_approval_request_record(&row.record_text)
+                    .map_err(|_| ThreadPartsError::Decode)?;
+                if record.state == APPROVAL_REQUEST_STATE_PENDING {
+                    projection.pending_requests.push(record);
+                }
             }
+            PENDING_REQUEST_MARK_RECORD_KIND => {}
             _ => return Err(ThreadPartsError::Decode),
         }
     }

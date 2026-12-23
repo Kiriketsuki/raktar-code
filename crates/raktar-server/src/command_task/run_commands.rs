@@ -1,9 +1,11 @@
 use raktar_core::{
-    CoreError, DecisionState, DeliveryChoice, RunDecision, RunError, RunReply, SendMessage,
-    StopThread, decide_send_message, decide_stop_thread, thread_stream,
+    AnswerApprovalRequest, CoreError, DecisionState, DeliveryChoice, RunDecision, RunError,
+    RunReply, SendMessage, StopThread, decide_answer_approval_request, decide_send_message,
+    decide_stop_thread, thread_stream,
 };
 use raktar_messages::{
-    ErrorKind, FromValue, MessageError, VALUE_VERSION, Value, read, record_field, write,
+    ApprovalDecision, ErrorKind, FromValue, MessageError, VALUE_VERSION, Value, read, record_field,
+    write,
 };
 use raktar_store::{CommandStatus as StoreCommandStatus, CommitRequest, CommitResult, TargetKind};
 
@@ -18,15 +20,23 @@ use super::types::{CommandError, CommandTaskError, Rejection, RunCommandOutcome,
 
 const MESSAGE_SENT_REPLY_TAG: &str = "message_sent";
 const THREAD_STOPPED_REPLY_TAG: &str = "thread_stopped";
+const APPROVAL_REQUEST_ANSWERED_REPLY_TAG: &str = "approval_request_answered";
 const FIELD_THREAD_ID: &str = "thread_id";
 const FIELD_MESSAGE_ID: &str = "message_id";
 const FIELD_RUN_ID: &str = "run_id";
+const FIELD_REQUEST_ID: &str = "request_id";
 const INVALID_REQUEST_TAG: &str = "invalid-request";
 const INVALID_REQUEST_MESSAGE: &str = "the message input is not valid";
 const CONFLICT_TAG: &str = "conflict";
 const MESSAGE_ID_CONFLICT_MESSAGE: &str = "the message id already exists";
 const NOT_FOUND_TAG: &str = "not-found";
 const RUN_NOT_FOUND_MESSAGE: &str = "the run was not found";
+const UNKNOWN_REQUEST_TAG: &str = "unknown-request";
+const UNKNOWN_REQUEST_MESSAGE: &str = "the approval request was not found";
+const REQUEST_ENDED_TAG: &str = "request-ended";
+const REQUEST_ENDED_MESSAGE: &str = "the approval request has ended";
+const REQUEST_UNAVAILABLE_TAG: &str = "request-unavailable";
+const REQUEST_UNAVAILABLE_MESSAGE: &str = "the approval request has no live answer path";
 const CANCEL_ACTION_REASON: &str = "turn start cancelled";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +47,10 @@ pub(super) enum RunAction {
         delivery: DeliveryChoice,
     },
     StopThread,
+    AnswerApprovalRequest {
+        request_id: String,
+        decision: ApprovalDecision,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +110,20 @@ fn decide_run_command(
                 event_id: uuid::Uuid::new_v4().to_string(),
                 occurred_at: time.timestamp.clone(),
                 thread_id: request.thread_id.clone(),
+            },
+        ),
+        RunAction::AnswerApprovalRequest {
+            request_id,
+            decision,
+        } => decide_answer_approval_request(
+            state,
+            &AnswerApprovalRequest {
+                command_id: request.command_id.clone(),
+                event_id: uuid::Uuid::new_v4().to_string(),
+                occurred_at: time.timestamp.clone(),
+                thread_id: request.thread_id.clone(),
+                request_id: request_id.clone(),
+                decision: *decision,
             },
         ),
     }
@@ -276,6 +304,15 @@ pub(super) fn run_rejection(error: &CoreError) -> Rejection {
         CoreError::Run(RunError::MessageIdExists) => {
             Rejection::new(CONFLICT_TAG, MESSAGE_ID_CONFLICT_MESSAGE)
         }
+        CoreError::Run(RunError::RequestNotFound) => {
+            Rejection::new(UNKNOWN_REQUEST_TAG, UNKNOWN_REQUEST_MESSAGE)
+        }
+        CoreError::Run(RunError::RequestEnded) => {
+            Rejection::new(REQUEST_ENDED_TAG, REQUEST_ENDED_MESSAGE)
+        }
+        CoreError::Run(RunError::RequestUnavailable) => {
+            Rejection::new(REQUEST_UNAVAILABLE_TAG, REQUEST_UNAVAILABLE_MESSAGE)
+        }
         CoreError::Run(
             RunError::RunNotFound | RunError::AttemptNotFound | RunError::MessageNotFound,
         ) => Rejection::new(NOT_FOUND_TAG, RUN_NOT_FOUND_MESSAGE),
@@ -286,6 +323,12 @@ pub(super) fn run_rejection(error: &CoreError) -> Rejection {
 pub(super) fn rejection_from_tag(tag: &str) -> Option<Rejection> {
     match tag {
         CONFLICT_TAG => Some(Rejection::new(CONFLICT_TAG, MESSAGE_ID_CONFLICT_MESSAGE)),
+        UNKNOWN_REQUEST_TAG => Some(Rejection::new(UNKNOWN_REQUEST_TAG, UNKNOWN_REQUEST_MESSAGE)),
+        REQUEST_ENDED_TAG => Some(Rejection::new(REQUEST_ENDED_TAG, REQUEST_ENDED_MESSAGE)),
+        REQUEST_UNAVAILABLE_TAG => Some(Rejection::new(
+            REQUEST_UNAVAILABLE_TAG,
+            REQUEST_UNAVAILABLE_MESSAGE,
+        )),
         _ => None,
     }
 }
@@ -360,6 +403,13 @@ fn encode_run_reply(reply: &RunReply) -> Result<String, CommandError> {
                 value: Box::new(Value::Record(fields)),
             }
         }
+        RunReply::ApprovalRequestAnswered { request_id } => Value::Variant {
+            tag: APPROVAL_REQUEST_ANSWERED_REPLY_TAG.to_string(),
+            value: Box::new(Value::Record(vec![(
+                FIELD_REQUEST_ID.to_string(),
+                Value::Text(request_id.clone()),
+            )])),
+        },
         _ => return Err(CommandError::UnknownStoredReply),
     };
     write(&value, VALUE_VERSION).map_err(|error| CommandError::Encode(MessageError::Write(error)))
@@ -384,6 +434,9 @@ fn decode_run_reply(text: &str) -> Result<RunReply, CommandError> {
             }),
             THREAD_STOPPED_REPLY_TAG => Ok(RunReply::ThreadStopped {
                 run_id: optional_text_field(value, FIELD_RUN_ID)?,
+            }),
+            APPROVAL_REQUEST_ANSWERED_REPLY_TAG => Ok(RunReply::ApprovalRequestAnswered {
+                request_id: text_field(value, FIELD_REQUEST_ID)?,
             }),
             _ => Err(CommandError::UnknownStoredReply),
         },

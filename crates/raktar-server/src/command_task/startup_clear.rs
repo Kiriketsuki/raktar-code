@@ -30,6 +30,7 @@ pub(super) fn clear_begun_starts(
         state = next_state;
         queue = next_queue;
     }
+    let state = super::startup_approvals::expire_pending_requests(store, state, config)?;
     Ok((state, queue))
 }
 

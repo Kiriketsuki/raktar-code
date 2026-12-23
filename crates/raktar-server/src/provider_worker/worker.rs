@@ -28,6 +28,7 @@ use self::state::{
 
 const DRIVER_NAME: &str = "acp";
 const EVENT_AUTO_APPROVAL_FAILED: &str = "provider_worker_auto_approval_failed";
+const EVENT_APPROVAL_INPUT_REFUSED: &str = "provider_worker_approval_input_refused";
 const EVENT_CLOSE_FAILED: &str = "provider_worker_close_failed";
 const EVENT_CLOSE_SESSION_FAILED: &str = "provider_worker_close_session_failed";
 const EVENT_CLOSE_TASK_FAILED: &str = "provider_worker_close_task_failed";

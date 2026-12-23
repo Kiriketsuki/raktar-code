@@ -2,13 +2,13 @@
 
 use raktar_core::binding_rules::BindingRule;
 use raktar_core::{DeliveryChoice, is_valid_provider_id, trim_white_space};
-use raktar_messages::{LocalAgentEnvironmentVariable, LocalAgentSettings};
+use raktar_messages::{ApprovalDecision, LocalAgentEnvironmentVariable, LocalAgentSettings};
 use raktar_wire::{
-    CHECK_REQUEST, CREATE_THREAD, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE,
-    LOCAL_AGENT_SETTINGS_UPDATE, PAYLOAD_FIELD_ACTION, PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD,
-    PAYLOAD_FIELD_CONDITION, PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_DISPLAY_NAME,
-    PAYLOAD_FIELD_REPLACED_BINDING, PROJECT_CREATE, SEND_MESSAGE, SERVER_SETTINGS_RESET,
-    SERVER_SETTINGS_SAVE, STOP_THREAD,
+    ANSWER_APPROVAL_REQUEST, CHECK_REQUEST, CREATE_THREAD, KEYBOARD_BINDING_RESET,
+    KEYBOARD_BINDING_SAVE, LOCAL_AGENT_SETTINGS_UPDATE, PAYLOAD_FIELD_ACTION,
+    PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION,
+    PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_REPLACED_BINDING,
+    PROJECT_CREATE, SEND_MESSAGE, SERVER_SETTINGS_RESET, SERVER_SETTINGS_SAVE, STOP_THREAD,
 };
 use serde_json::{Map, Value};
 
@@ -26,6 +26,11 @@ const FIELD_PROJECT_ID: &str = "project_id";
 const FIELD_WORKSPACE_ROOT: &str = "workspace_root";
 const FIELD_CREATE_FOLDER: &str = "create_folder";
 const FIELD_THREAD_ID: &str = "thread_id";
+const FIELD_REQUEST_ID: &str = "request_id";
+const FIELD_APPROVAL_DECISION: &str = "approval_decision";
+const FIELD_DECISION: &str = "decision";
+const DECISION_APPROVE: &str = "approve";
+const DECISION_DECLINE: &str = "decline";
 const FIELD_TITLE: &str = "title";
 const FIELD_PROVIDER_ID: &str = "provider_id";
 const FIELD_MODEL: &str = "model";
@@ -73,6 +78,11 @@ pub(crate) enum CommandOperation {
     StopThread {
         thread_id: String,
     },
+    AnswerApprovalRequest {
+        thread_id: String,
+        request_id: String,
+        decision: ApprovalDecision,
+    },
     UpdateLocalAgentSettings(LocalAgentSettings),
     CheckRequest {
         provider_id: Option<String>,
@@ -118,7 +128,9 @@ pub(crate) fn required_scopes(name: &str) -> Option<&'static [&'static str]> {
             Some(SETTINGS_UPDATE_SCOPES)
         }
         SERVER_SETTINGS_RESET => Some(SETTINGS_RESET_SCOPES),
-        PROJECT_CREATE | CREATE_THREAD | SEND_MESSAGE | STOP_THREAD => Some(STATE_OPERATE_SCOPES),
+        PROJECT_CREATE | CREATE_THREAD | SEND_MESSAGE | STOP_THREAD | ANSWER_APPROVAL_REQUEST => {
+            Some(STATE_OPERATE_SCOPES)
+        }
         LOCAL_AGENT_SETTINGS_UPDATE => Some(PROVIDERS_CONFIGURE_SCOPES),
         CHECK_REQUEST => Some(CHECK_REQUEST_SCOPES),
         _ => None,
@@ -139,6 +151,7 @@ pub(crate) fn parse_operation(
         CREATE_THREAD => parse_create_thread(payload),
         SEND_MESSAGE => parse_send_message(payload),
         STOP_THREAD => parse_stop_thread(payload),
+        ANSWER_APPROVAL_REQUEST => parse_answer_approval_request(payload),
         LOCAL_AGENT_SETTINGS_UPDATE => parse_local_agent_settings_update(payload),
         CHECK_REQUEST => parse_check_request(payload),
         _ => Err(CommandParseError::UnknownOperation),
@@ -248,6 +261,30 @@ fn parse_stop_thread(payload: &Value) -> Result<CommandOperation, CommandParseEr
     Ok(CommandOperation::StopThread {
         thread_id: required_string(object, FIELD_THREAD_ID)?,
     })
+}
+
+fn parse_answer_approval_request(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    let decision_field = object
+        .get(FIELD_APPROVAL_DECISION)
+        .or_else(|| object.get(FIELD_DECISION));
+    let decision = match decision_field {
+        Some(Value::String(text)) => parse_approval_decision(text)?,
+        _ => return Err(CommandParseError::InvalidPayload),
+    };
+    Ok(CommandOperation::AnswerApprovalRequest {
+        thread_id: required_string(object, FIELD_THREAD_ID)?,
+        request_id: required_string(object, FIELD_REQUEST_ID)?,
+        decision,
+    })
+}
+
+fn parse_approval_decision(text: &str) -> Result<ApprovalDecision, CommandParseError> {
+    match text {
+        DECISION_APPROVE => Ok(ApprovalDecision::Approve),
+        DECISION_DECLINE => Ok(ApprovalDecision::Decline),
+        _ => Err(CommandParseError::InvalidPayload),
+    }
 }
 
 fn parse_local_agent_settings_update(

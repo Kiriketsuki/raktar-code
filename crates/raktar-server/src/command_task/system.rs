@@ -618,7 +618,7 @@ impl CommandHandle {
         self.submit_run(request).await
     }
 
-    async fn submit_run(
+    pub(super) async fn submit_run(
         &self,
         request: RunCommandRequest,
     ) -> Result<RunCommandReply, CommandError> {

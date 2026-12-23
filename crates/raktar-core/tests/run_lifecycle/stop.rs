@@ -188,3 +188,35 @@ fn a7_b27_e10_stop_with_no_in_flight_run_succeeds_and_changes_no_run_status() {
     );
     assert!(next.run("run-2").expect("queued").on_hold);
 }
+
+#[test]
+fn b23_b27_spec09_b26_stop_unknown_fails_and_deleted_thread_changes_nothing() {
+    let state = running_state();
+    let mut unknown = stop_command("cmd-stop-unknown", TIME_3);
+    unknown.thread_id = "missing".to_string();
+    let error = decide_stop_thread(&state, &unknown).expect_err("unknown thread");
+    assert_eq!(
+        error,
+        CoreError::Thread(raktar_core::ThreadError::ThreadNotFound)
+    );
+    let delete = Command::DeleteThread(raktar_core::DeleteThread {
+        command_id: "cmd-delete".to_string(),
+        event_id: "evt-delete".to_string(),
+        occurred_at: TIME_3.to_string(),
+        thread_id: THREAD_ID.to_string(),
+    });
+    let delete_decision = decide(&state, &delete).expect("delete thread");
+    let mut deleted = state;
+    for event in &delete_decision.events {
+        deleted = apply(deleted, event).expect("apply delete");
+    }
+    let stop = stop_command("cmd-stop-deleted", TIME_3);
+    let decision = decide_stop_thread(&deleted, &stop).expect("stop deleted thread");
+    assert_eq!(decision.reply, RunReply::ThreadStopped { run_id: None });
+    assert!(decision.events.is_empty());
+    assert!(decision.read_model_changes.is_empty());
+    assert!(decision.queued_actions.is_empty());
+    assert!(decision.cancelled_action_ids.is_empty());
+    let after = apply_run(deleted.clone(), &decision);
+    assert_eq!(after, deleted);
+}

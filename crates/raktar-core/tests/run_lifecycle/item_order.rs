@@ -359,3 +359,56 @@ fn b10_queued_run_uses_the_thread_permission_mode_at_its_start() {
         THREAD_STATUS_STARTING
     );
 }
+
+#[test]
+fn spec09_b26_spec13_e2_e3_edit_and_remove_fail_for_unknown_or_deleted_thread() {
+    let state = queued_run_state();
+    let mut edit = EditQueuedMessage {
+        command_id: "cmd-edit".to_string(),
+        event_id: "evt-edit".to_string(),
+        occurred_at: TIME_3.to_string(),
+        thread_id: "missing".to_string(),
+        run_id: "run-2".to_string(),
+        text: "Edited".to_string(),
+    };
+    let error = decide_edit_queued_message(&state, &edit).expect_err("edit unknown thread");
+    assert_eq!(
+        error,
+        CoreError::Thread(raktar_core::ThreadError::ThreadNotFound)
+    );
+    let mut remove = RemoveQueuedMessage {
+        command_id: "cmd-remove".to_string(),
+        event_id: "evt-remove".to_string(),
+        occurred_at: TIME_3.to_string(),
+        thread_id: "missing".to_string(),
+        run_id: "run-2".to_string(),
+    };
+    let error = decide_remove_queued_message(&state, &remove).expect_err("remove unknown thread");
+    assert_eq!(
+        error,
+        CoreError::Thread(raktar_core::ThreadError::ThreadNotFound)
+    );
+    let delete = Command::DeleteThread(raktar_core::DeleteThread {
+        command_id: "cmd-delete".to_string(),
+        event_id: "evt-delete".to_string(),
+        occurred_at: TIME_3.to_string(),
+        thread_id: THREAD_ID.to_string(),
+    });
+    let delete_decision = decide(&state, &delete).expect("delete thread");
+    let mut deleted = state;
+    for event in &delete_decision.events {
+        deleted = apply(deleted, event).expect("apply delete");
+    }
+    edit.thread_id = THREAD_ID.to_string();
+    let error = decide_edit_queued_message(&deleted, &edit).expect_err("edit deleted thread");
+    assert_eq!(
+        error,
+        CoreError::Thread(raktar_core::ThreadError::ThreadNotFound)
+    );
+    remove.thread_id = THREAD_ID.to_string();
+    let error = decide_remove_queued_message(&deleted, &remove).expect_err("remove deleted thread");
+    assert_eq!(
+        error,
+        CoreError::Thread(raktar_core::ThreadError::ThreadNotFound)
+    );
+}

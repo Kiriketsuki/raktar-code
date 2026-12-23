@@ -207,7 +207,29 @@ pub(crate) fn decide_delete_thread(
     command: &DeleteThread,
 ) -> Result<Decision, CoreError> {
     validate_common_ids(&command.command_id, &command.thread_id)?;
-    let current = require_thread(state, &command.thread_id)?.clone();
+    let current = state
+        .thread(trim_white_space(&command.thread_id))
+        .ok_or(CoreError::Thread(ThreadError::ThreadNotFound))?
+        .clone();
+    if current.deleted_at.is_some() {
+        let mut builder = RunBuilder::new(
+            state,
+            &command.command_id,
+            &command.event_id,
+            &command.occurred_at,
+        );
+        let deleted = ThreadRecord {
+            updated_at: command.occurred_at.clone(),
+            ..current
+        };
+        builder.emit(
+            THREAD_DELETED_EVENT,
+            &deleted.thread_id,
+            None,
+            deleted.to_value(),
+        )?;
+        return builder.finish_as_decision(Reply::ThreadDeleted);
+    }
     let thread_id = current.thread_id.clone();
     let runs: Vec<RunRecord> = state.thread_runs(&thread_id).into_iter().cloned().collect();
     let pending = state.pending_requests_for(&thread_id);
@@ -256,7 +278,7 @@ fn cancel_pending_requests_for_delete(
         };
         builder.emit(
             APPROVAL_REQUEST_ENDED_EVENT,
-            &thread_id,
+            thread_id,
             run_ref,
             payload.to_value(),
         )?;

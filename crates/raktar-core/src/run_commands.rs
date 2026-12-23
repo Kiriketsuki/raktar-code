@@ -300,7 +300,18 @@ pub fn decide_stop_thread(
 ) -> Result<RunDecision, CoreError> {
     require_ids(&[&command.command_id, &command.thread_id])?;
     let thread_id = trim_white_space(&command.thread_id).to_string();
-    require_thread(state, &thread_id)?;
+    let thread = state
+        .thread(&thread_id)
+        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
+    if thread.deleted_at.is_some() {
+        return Ok(RunDecision {
+            events: Vec::new(),
+            read_model_changes: Vec::new(),
+            queued_actions: Vec::new(),
+            cancelled_action_ids: Vec::new(),
+            reply: RunReply::ThreadStopped { run_id: None },
+        });
+    }
     let in_flight = latest_in_flight(state, &thread_id);
     let mut builder = RunBuilder::new(
         state,

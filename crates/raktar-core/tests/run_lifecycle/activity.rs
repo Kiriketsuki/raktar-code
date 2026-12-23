@@ -1,4 +1,6 @@
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use raktar_core::{
     ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED,
     ACTIVITY_ITEM_TYPE_MESSAGE, ActivityItemUpdate, ID_MAX_LENGTH, MESSAGE_MAKER_AGENT,
@@ -7,6 +9,7 @@ use raktar_core::{
 use raktar_messages::{ActivityItemRecord, FromValue, Value, record_field};
 
 const PROVIDER_ITEM_ID: &str = "turn-1:item-1";
+static NEXT_UPDATE_ID: AtomicU64 = AtomicU64::new(0);
 
 fn item_ordinal(run_ordinal: u64, item_number: u64) -> u64 {
     run_ordinal * raktar_core::RUN_ORDINAL_STRIDE + item_number
@@ -37,9 +40,10 @@ fn update(
     occurred_at: &str,
     previous: Option<ActivityItemRecord>,
 ) -> ActivityItemUpdate {
+    let update_id = NEXT_UPDATE_ID.fetch_add(1, Ordering::Relaxed);
     ActivityItemUpdate {
-        command_id: format!("cmd-{item_id}-{status}"),
-        event_id: format!("evt-{item_id}-{status}"),
+        command_id: format!("cmd-{update_id}-{status}"),
+        event_id: format!("evt-{update_id}-{status}"),
         occurred_at: occurred_at.to_string(),
         thread_id: THREAD_ID.to_string(),
         run_id: RUN_ID.to_string(),

@@ -252,10 +252,10 @@ It also checks the whole `blood` workspace and builds the `capture` package.
 
 ### Windows host steps
 
-These steps are not run.
-One run started on 23 December 2026 and stopped during the download.
-No Blood command ran.
-The host had too little free memory.
+On 23 December 2026, the LLVM 21.1.8 download, SHA-256 check and unpack ran on the development host, and `clang --version` gave 21.1.8.
+A later run the same day stopped during the compiler artifact download because free memory was low, and no Blood command ran.
+The LLVM block ran in a script with the same commands.
+The artifact block, the variables and the Blood commands did not run.
 
 Use these placeholders in the steps:
 

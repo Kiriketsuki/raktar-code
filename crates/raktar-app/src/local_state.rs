@@ -108,6 +108,9 @@ pub struct ThreadTextEntry {
     pub text: String,
     #[serde(default)]
     pub message_id: Option<String>,
+    /// Runtime marker for a copy offered in a notice in this app run. It is not saved.
+    #[serde(skip)]
+    pub notice_offered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -166,16 +169,6 @@ pub fn remove_draft(state: LocalState, draft_id: &str) -> LocalState {
     let mut next = state;
     next.drafts.remove(draft_id);
     next
-}
-
-pub fn link_draft_to_thread(
-    state: LocalState,
-    draft_id: &str,
-    target: PromotionTarget,
-) -> LocalState {
-    update_draft(state, draft_id, |draft| {
-        draft.promotion_target = Some(target);
-    })
 }
 
 pub fn link_draft_for_send(

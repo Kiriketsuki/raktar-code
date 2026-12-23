@@ -284,6 +284,20 @@ fn e11_missing_and_corrupt_thread_text_files_load_defaults() {
 }
 
 #[test]
+fn e11_a_corrupt_thread_text_file_keeps_sidebar_and_drafts() {
+    let dir = TempDir::new("thread-texts-keeps-other-state");
+    let store = FileStateStore::new(dir.path());
+    let state = saved_state();
+    store.save_sidebar(&state.sidebar).expect("save sidebar");
+    store.save_drafts(&state.drafts).expect("save drafts");
+    fs::write(dir.path().join(THREAD_TEXTS_FILE), b"{not json").expect("write corrupt");
+    let loaded = FileStateStore::new(dir.path()).load_state();
+    assert_eq!(loaded.sidebar, state.sidebar);
+    assert_eq!(loaded.drafts, state.drafts);
+    assert_eq!(loaded.thread_texts, Default::default());
+}
+
+#[test]
 fn e12_b28_failed_thread_text_save_keeps_change_in_memory_without_text_in_error() {
     let dir = TempDir::new("thread-text-failure");
     let blocker = dir.path().join("blocker");

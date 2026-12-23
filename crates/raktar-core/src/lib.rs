@@ -131,7 +131,11 @@ pub use startup_report::{
     RecordStartupReport, STARTUP_REPORT_CHANGED_EVENT, STARTUP_REPORT_KEY, STARTUP_REPORT_KIND,
     StartupReportDecision, read_startup_report_record, record_startup_report,
 };
-pub use text::{ID_MAX_LENGTH, cut_utf16, id_within_limit, trim_white_space, utf16_length};
+pub use text::{
+    ID_MAX_LENGTH, TEXT_QUIET_RELEASE_MS, TEXT_STEP_INTERVAL_MS, TextStream, TextStreamStep,
+    cut_utf16, id_within_limit, text_step, text_stream_end, text_stream_push, text_stream_quiet,
+    text_stream_replace, trim_white_space, utf16_length,
+};
 pub use thread::{
     ACTIVITY_ITEM_CHANGED_EVENT, CreateThread, DEFAULT_THREAD_PAGE_SIZE, DeleteThread,
     PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_ROUTINE_ACTIONS,

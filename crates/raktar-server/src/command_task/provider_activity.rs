@@ -107,7 +107,9 @@ fn activity_body(
     created_at: &str,
 ) -> Value {
     match &change.body {
-        ActivityBody::Text { text } => text_body(change.kind, text, previous, created_at),
+        ActivityBody::Text { text } | ActivityBody::TextPart { text } => {
+            text_body(change.kind, text, previous, created_at)
+        }
         ActivityBody::Tool {
             title,
             input,

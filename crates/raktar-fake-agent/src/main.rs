@@ -49,6 +49,7 @@ const ENV_MISMATCH_MESSAGE: &str = "scripted environment mismatch";
 const WAIT_CANCEL_CHUNK: &str = "Working.";
 const EXIT_PERMISSION_CHUNK: &str = "Working before exit.";
 const ANSWER_THEN_EXIT_CHUNK: &str = "Done before exit.";
+const STREAM_FIRST_BLOCK: &str = "Start.\n\n";
 
 static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
 static PROMPT_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -426,6 +427,7 @@ async fn handle_prompt(
         TurnScript::Refusal => handle_stop_prompt(responder, cx, StopReason::Refusal),
         TurnScript::Cancelled => handle_stop_prompt(responder, cx, StopReason::Cancelled),
         TurnScript::PromptError => prompt_error::respond_prompt_error(responder, options),
+        TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
     }
 }
 
@@ -585,6 +587,21 @@ fn handle_simple_prompt(
 ) -> Result<()> {
     send_updates(&cx, updates)?;
     responder.respond(PromptResponse::new(stop_reason))
+}
+
+fn handle_stream_text_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    if options.stream_first_block {
+        send_updates(&cx, &[message_chunk(STREAM_FIRST_BLOCK)])?;
+    }
+    let part = "a".repeat(options.stream_part_bytes);
+    for _ in 0..options.stream_parts {
+        cx.send_notification(SessionNotification::new(SESSION_ID, message_chunk(&part)))?;
+    }
+    responder.respond(PromptResponse::new(StopReason::EndTurn))
 }
 
 fn handle_stop_prompt(

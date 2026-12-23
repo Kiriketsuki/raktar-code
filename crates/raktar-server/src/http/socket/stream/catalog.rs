@@ -5,34 +5,23 @@ use raktar_core::{
     THREAD_RETIRED_EVENT,
 };
 use raktar_messages::{Event, FromValue, ProjectRecord, ThreadRecord, from_text};
-use raktar_store::{EventFilter, StoredEvent};
+use raktar_store::StoredEvent;
 use raktar_wire::{
     CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED,
-    CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, CATALOG_ROW_ID_FIELD, CatalogChange,
-    CatalogLocation, CatalogSnapshot, CatalogUpdate, Envelope, EnvelopeKind, encode_socket,
+    CATALOG_ROW_ID_FIELD, CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate, Envelope,
+    EnvelopeKind,
 };
 use serde_json::{Map, Value as JsonValue};
 
 use super::super::frames::{self, CATALOG_STREAM};
 use super::live::internal_error;
+use super::replay::{Replay, ReplayError, read_replay};
 use super::{
-    CatalogSubscription, ERROR_EVENT_DECODE, ERROR_STORE_READ, ERROR_UPDATE_ENCODE,
-    REPLAY_COUNT_EXTRA, StreamState, queue_error,
+    CatalogSubscription, ERROR_EVENT_DECODE, ERROR_STORE_READ, ERROR_UPDATE_ENCODE, StreamState,
+    SubscriptionKind, queue_error,
 };
 use crate::command_task::{CommandHandle, ENVIRONMENT_STREAM_PREFIX};
 use crate::logging::COMPONENT;
-
-#[derive(Debug)]
-pub(super) enum ReplayError {
-    SnapshotFallback,
-    Internal,
-    Parse,
-}
-
-pub(super) struct CatalogReplay {
-    pub(super) frames: Vec<Envelope>,
-    pub(super) cursor: u64,
-}
 
 pub(super) async fn subscribe_catalog(
     commands: &CommandHandle,
@@ -51,7 +40,16 @@ pub(super) async fn subscribe_catalog(
     if cursor > latest {
         return open_catalog_with_snapshot(state, id, latest, wait_for_marker);
     }
-    match replay_catalog(commands, &id, cursor, latest).await {
+    match read_replay(
+        commands,
+        SubscriptionKind::Catalog,
+        &id,
+        cursor,
+        latest,
+        None,
+    )
+    .await
+    {
         Ok(replay) => send_replay_and_register(state, id, replay, wait_for_marker),
         Err(ReplayError::SnapshotFallback) => {
             open_catalog_with_snapshot(state, id, latest, wait_for_marker)
@@ -98,7 +96,7 @@ fn open_catalog_with_snapshot(
 fn send_replay_and_register(
     mut state: StreamState,
     id: String,
-    replay: CatalogReplay,
+    replay: Replay,
     wait_for_marker: bool,
 ) -> (StreamState, bool) {
     let end_cursor = replay.cursor;
@@ -157,63 +155,6 @@ pub(super) fn catalog_marker_frame(id: &str, cursor: Option<u64>) -> Option<Enve
         );
     }
     frame
-}
-
-async fn replay_catalog(
-    commands: &CommandHandle,
-    id: &str,
-    cursor: u64,
-    latest: u64,
-) -> Result<CatalogReplay, ReplayError> {
-    let start = i64::try_from(cursor).map_err(|_| ReplayError::Internal)?;
-    let end = i64::try_from(latest).map_err(|_| ReplayError::Internal)?;
-    let limit = u32::try_from(CATALOG_REPLAY_MAX_EVENTS.saturating_add(REPLAY_COUNT_EXTRA))
-        .map_err(|_| ReplayError::Internal)?;
-    let filter = EventFilter {
-        start,
-        end: Some(end),
-        stream: None,
-        event_type: None,
-        command_id: None,
-        limit: Some(limit),
-    };
-    let events = commands
-        .read_events(filter)
-        .await
-        .map_err(|_| ReplayError::Internal)?;
-    if events.len() > CATALOG_REPLAY_MAX_EVENTS {
-        return Err(ReplayError::SnapshotFallback);
-    }
-    build_catalog_replay(id, cursor, &events)
-}
-
-pub(super) fn build_catalog_replay(
-    id: &str,
-    cursor: u64,
-    events: &[StoredEvent],
-) -> Result<CatalogReplay, ReplayError> {
-    let mut frames = Vec::with_capacity(events.len());
-    let mut total_bytes = 0_usize;
-    let mut last_cursor = cursor;
-    for stored in events {
-        let event_cursor = u64::try_from(stored.seq).map_err(|_| ReplayError::Internal)?;
-        let frame = stored_update_envelope(id, stored, event_cursor)?;
-        let bytes = encode_socket(&frame)
-            .map_err(|_| ReplayError::Internal)?
-            .len();
-        total_bytes = total_bytes
-            .checked_add(bytes)
-            .ok_or(ReplayError::SnapshotFallback)?;
-        if total_bytes > CATALOG_REPLAY_MAX_BYTES {
-            return Err(ReplayError::SnapshotFallback);
-        }
-        frames.push(frame);
-        last_cursor = event_cursor;
-    }
-    Ok(CatalogReplay {
-        frames,
-        cursor: last_cursor,
-    })
 }
 
 pub(super) fn stored_update_envelope(
@@ -378,8 +319,9 @@ fn fail_subscribe(mut state: StreamState, id: &str, message: &'static str) -> (S
 
 #[cfg(test)]
 mod tests {
-    use super::{CatalogReplay, cursor_only_update_envelope, send_replay_and_register};
+    use super::{cursor_only_update_envelope, send_replay_and_register};
     use crate::http::socket::stream::StreamState;
+    use crate::http::socket::stream::replay::Replay;
     use raktar_wire::{CATALOG_REPLAY_MAX_EVENTS, EnvelopeKind};
 
     #[test]
@@ -389,7 +331,7 @@ mod tests {
         for cursor in 1..=limit {
             frames.push(cursor_only_update_envelope("sub", cursor).expect("frame"));
         }
-        let replay = CatalogReplay {
+        let replay = Replay {
             frames,
             cursor: limit,
         };

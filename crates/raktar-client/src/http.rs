@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::error::ClientError;
+use crate::failure::FailureReason;
 
 const CARD_PATH: &str = "/v1/environment/card";
 /// Time limit of one public environment card read. Spec 14 B156.
@@ -56,7 +57,12 @@ impl HttpClient {
         };
         let written = match tokio::time::timeout(ENVIRONMENT_CARD_TIME_LIMIT, read).await {
             Ok(result) => result?,
-            Err(_) => return Err(ClientError::transport(CARD_TIME_LIMIT_MESSAGE)),
+            Err(_) => {
+                return Err(ClientError::transport(
+                    FailureReason::TimeLimit,
+                    CARD_TIME_LIMIT_MESSAGE,
+                ));
+            }
         };
         Ok(decode_response(written, None, ENVIRONMENT_CARD_REQUEST)?.payload)
     }
@@ -185,11 +191,12 @@ async fn read_response(mut response: reqwest::Response) -> Result<(u16, Vec<u8>)
         return Err(ClientError::protocol("the response body is too large"));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| ClientError::transport("the response body could not be read"))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        ClientError::transport(
+            FailureReason::ConnectionBreak,
+            "the response body could not be read",
+        )
+    })? {
         let length = bytes
             .len()
             .checked_add(chunk.len())
@@ -233,11 +240,14 @@ fn parse_payload<T: DeserializeOwned>(payload: Value) -> Result<T, ClientError> 
 
 fn map_reqwest(error: reqwest::Error) -> ClientError {
     if error.is_timeout() {
-        ClientError::transport("the request timed out")
+        ClientError::transport(FailureReason::TimeLimit, "the request timed out")
     } else if error.is_connect() {
-        ClientError::transport("could not connect to the server")
+        ClientError::transport(FailureReason::NoAnswer, "could not connect to the server")
     } else {
-        ClientError::transport("the request could not be completed")
+        ClientError::transport(
+            FailureReason::NetworkFailure,
+            "the request could not be completed",
+        )
     }
 }
 

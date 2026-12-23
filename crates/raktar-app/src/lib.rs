@@ -12,11 +12,13 @@
 
 pub mod appearance;
 pub mod launcher;
+pub mod local_connection;
 pub mod local_state;
 pub mod port_scan;
 pub mod preferences;
 pub mod server_binary;
 mod server_process;
+pub mod shell_connection;
 pub mod startup_secret;
 pub mod storage;
 pub mod supervision;

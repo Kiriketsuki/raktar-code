@@ -4027,8 +4027,10 @@ dependencies = [
  "getrandom 0.4.4",
  "gpui",
  "gpui_platform",
+ "raktar-client",
  "raktar-launch",
  "raktar-store",
+ "raktar-wire",
  "serde",
  "serde_json",
 ]

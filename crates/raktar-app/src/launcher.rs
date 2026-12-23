@@ -1,8 +1,8 @@
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use raktar_launch::{LaunchError, LaunchMessage};
+use raktar_launch::{LaunchError, LaunchMessage, ReadinessReport};
 
 use crate::port_scan::{MIN_PORT, PortScanError, choose_loopback_port};
 use crate::server_binary::{ServerBinaryError, find_server_binary};
@@ -105,6 +105,8 @@ pub struct LocalServerLauncher {
     child: Option<ActiveChild>,
     selected_port: Option<u16>,
     protocol_version: Option<u32>,
+    readiness: Option<ReadinessReport>,
+    local_address: Option<String>,
 }
 
 impl LocalServerLauncher {
@@ -132,6 +134,8 @@ impl LocalServerLauncher {
             child: None,
             selected_port: None,
             protocol_version: None,
+            readiness: None,
+            local_address: None,
         })
     }
 
@@ -145,6 +149,21 @@ impl LocalServerLauncher {
 
     pub fn protocol_version(&self) -> Option<u32> {
         self.protocol_version
+    }
+
+    /// Readiness report of the running server process.
+    pub fn readiness_report(&self) -> Option<&ReadinessReport> {
+        self.readiness.as_ref()
+    }
+
+    /// Loopback address of the running local server with its picked port.
+    pub fn local_address(&self) -> Option<&str> {
+        self.local_address.as_deref()
+    }
+
+    /// Startup secret of this app run for the client token source.
+    pub fn startup_secret(&self) -> StartupSecret {
+        self.secret.clone()
     }
 
     pub fn start(&mut self, now: Duration) -> Result<Vec<SupervisionEffect>, LauncherError> {
@@ -163,6 +182,8 @@ impl LocalServerLauncher {
             self.child = None;
             self.selected_port = None;
             self.protocol_version = None;
+            self.readiness = None;
+            self.local_address = None;
         }
         let mut effects = self.apply_events(now, events);
         let ticked = self.supervision.apply(now, SupervisionEvent::Tick);
@@ -177,6 +198,8 @@ impl LocalServerLauncher {
         self.supervision = outcome.supervision;
         self.selected_port = None;
         self.protocol_version = None;
+        self.readiness = None;
+        self.local_address = None;
         let stop_timeout = outcome.effects.iter().find_map(|effect| match effect {
             SupervisionEffect::StopServer { timeout } => Some(*timeout),
             _ => None,
@@ -201,6 +224,7 @@ impl LocalServerLauncher {
             match stream_event {
                 ServerStreamEvent::Readiness(report) => {
                     self.protocol_version = Some(report.protocol_version);
+                    self.readiness = Some(report);
                     events.push(SupervisionEvent::ReadinessReported);
                 }
                 ServerStreamEvent::MigrationProgress => {
@@ -264,6 +288,11 @@ impl LocalServerLauncher {
         self.child = Some(active);
         self.selected_port = Some(port);
         self.protocol_version = None;
+        self.readiness = None;
+        self.local_address = Some(format!(
+            "http://{}",
+            SocketAddr::new(LOOPBACK_BIND_HOST, port)
+        ));
         Ok(())
     }
 
@@ -272,5 +301,7 @@ impl LocalServerLauncher {
         self.child = None;
         self.selected_port = None;
         self.protocol_version = None;
+        self.readiness = None;
+        self.local_address = None;
     }
 }

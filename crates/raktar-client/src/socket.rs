@@ -13,6 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::error::ClientError;
+use crate::failure::FailureReason;
 use crate::http::parse_base_url;
 use crate::streams::BAD_SNAPSHOT_MESSAGE;
 
@@ -69,7 +70,12 @@ impl Socket {
         self.stream
             .send(Message::Text(text.into()))
             .await
-            .map_err(|_| ClientError::transport("the socket frame could not be sent"))
+            .map_err(|_| {
+                ClientError::transport(
+                    FailureReason::ConnectionBreak,
+                    "the socket frame could not be sent",
+                )
+            })
     }
 
     /// Send one WebSocket ping frame.
@@ -77,14 +83,22 @@ impl Socket {
         self.stream
             .send(Message::Ping(Vec::new().into()))
             .await
-            .map_err(|_| ClientError::transport("the socket ping could not be sent"))
+            .map_err(|_| {
+                ClientError::transport(
+                    FailureReason::ConnectionBreak,
+                    "the socket ping could not be sent",
+                )
+            })
     }
 
     /// Read the next raw message from the socket.
     pub async fn next_message(&mut self) -> Result<SocketMessage, ClientError> {
         match self.stream.next().await {
             None => Ok(SocketMessage::Close),
-            Some(Err(_)) => Err(ClientError::transport("the socket closed")),
+            Some(Err(_)) => Err(ClientError::transport(
+                FailureReason::ConnectionBreak,
+                "the socket closed",
+            )),
             Some(Ok(Message::Text(text))) => {
                 Ok(SocketMessage::Envelope(decode_socket(text.as_bytes())?))
             }
@@ -104,7 +118,10 @@ impl Socket {
                 SocketMessage::Envelope(envelope) => return Ok(envelope),
                 SocketMessage::Ping | SocketMessage::Pong => {}
                 SocketMessage::Close => {
-                    return Err(ClientError::transport("the socket closed"));
+                    return Err(ClientError::transport(
+                        FailureReason::ConnectionBreak,
+                        "the socket closed",
+                    ));
                 }
             }
         }
@@ -281,7 +298,9 @@ fn map_connect_error(error: WsError) -> ClientError {
         WsError::Http(response) => {
             map_http_rejection(response.status().as_u16(), response.body().as_deref())
         }
-        WsError::Io(_) => ClientError::transport("could not connect to the socket"),
+        WsError::Io(_) => {
+            ClientError::transport(FailureReason::NoAnswer, "could not connect to the socket")
+        }
         WsError::Url(_) => ClientError::input("the base URL must be an HTTP loopback URL"),
         _ => ClientError::protocol("the socket handshake failed"),
     }
@@ -299,7 +318,10 @@ fn map_http_rejection(status: u16, body: Option<&[u8]>) -> ClientError {
         Some(tag) => {
             ClientError::server(ErrorPayload::new(tag, "the socket handshake was rejected"))
         }
-        None => ClientError::transport("the socket handshake failed"),
+        None => ClientError::transport(
+            FailureReason::ConnectionBreak,
+            "the socket handshake failed",
+        ),
     }
 }
 

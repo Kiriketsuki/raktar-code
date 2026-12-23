@@ -104,6 +104,27 @@ fn a1_e2_create_thread_rejects_existing_thread_id() {
 }
 
 #[test]
+fn e2_create_thread_rejects_deleted_thread_id() {
+    let (state, _) = created_state("cmd-1");
+    let delete = delete_thread_command("cmd-delete", "evt-delete", THREAD_ID);
+    let decision = decide(&state, &delete).expect("delete thread");
+    let state = apply(state, &decision.events[0]).expect("apply delete");
+    assert!(
+        state
+            .thread(THREAD_ID)
+            .and_then(|thread| thread.deleted_at.as_deref())
+            .is_some()
+    );
+    let error = decide(
+        &state,
+        &create_thread_command("cmd-2", "evt-2", THREAD_ID, PROJECT_ID, "Again"),
+    )
+    .expect_err("deleted thread id");
+    assert_eq!(error, CoreError::Thread(ThreadError::ThreadExists));
+    assert_eq!(state.threads().count(), 1);
+}
+
+#[test]
 fn a1_e3_create_thread_rejects_unknown_and_disabled_provider() {
     let state = base_state();
     let mut command = create_thread_command("cmd-1", "evt-1", THREAD_ID, PROJECT_ID, "Title");

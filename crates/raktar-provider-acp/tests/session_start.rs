@@ -10,6 +10,7 @@ use raktar_provider_acp::{AcpError, AcpOptions, CapabilityReport};
 use support::scripted::{
     ScriptOptions, flat_model_options, grouped_model_options, run_scripted_scenario,
 };
+use support::timeout::WAIT_PAST_TEST_TIMEOUT;
 use support::transport::{
     raw_close_after_first_request, raw_delete_timeout_peer, raw_malformed_response,
     raw_silent_peer, run_raw_scenario,
@@ -128,7 +129,7 @@ fn b15_wait_for_model_update_reads_a_config_update() {
                 .await
                 .expect("open session");
             let models = connection
-                .wait_for_model_update(Duration::from_secs(2))
+                .wait_for_model_update(WAIT_PAST_TEST_TIMEOUT)
                 .await;
             connection.close().expect("close");
             models

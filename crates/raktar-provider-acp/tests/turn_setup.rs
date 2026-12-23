@@ -15,6 +15,7 @@ use support::scripted::{
     ScriptOptions, SharedLog, config_with_mode, flat_model_options, mode_state,
     run_scripted_scenario,
 };
+use support::timeout::WAIT_PAST_TEST_TIMEOUT;
 use support::turn::{TurnScript, run_turn_scenario};
 
 const FOLDER: &str = env!("CARGO_MANIFEST_DIR");
@@ -270,14 +271,14 @@ fn b166_config_update_before_option_change_keeps_the_answer() {
     let script = ScriptOptions {
         config_options: Some(initial),
         post_new_session_updates: vec![(
-            Duration::from_millis(10),
+            Duration::ZERO,
             SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(moved)),
         )],
         ..ScriptOptions::default()
     };
     let (ends, log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
         let models = connection
-            .wait_for_model_update(Duration::from_secs(2))
+            .wait_for_model_update(WAIT_PAST_TEST_TIMEOUT)
             .await;
         assert_eq!(models.current.as_deref(), Some("model-b"));
         vec![

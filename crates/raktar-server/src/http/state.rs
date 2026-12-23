@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 
 use crate::command_task::CommandHandle;
 use crate::logging::COMPONENT;
+use crate::provider_ready::ReadyCheckHandle;
 use crate::runtime::RuntimeState;
 use crate::timestamp::Clock;
 
@@ -27,7 +28,14 @@ pub struct HttpState {
     pub(super) ready: Arc<AtomicBool>,
     pub(super) sessions: Arc<SessionHandle>,
     pub(super) commands: Arc<StdMutex<Option<CommandHandle>>>,
+    pub(super) ready_check: Arc<StdMutex<Option<ReadyCheckHandle>>>,
+    host: Arc<StdMutex<Option<HostRuntime>>>,
     pub(super) socket_timing: SocketTiming,
+}
+
+struct HostRuntime {
+    handle: raktar_host::HostHandle,
+    join: JoinHandle<()>,
 }
 
 impl HttpState {
@@ -45,7 +53,60 @@ impl HttpState {
             ready: Arc::new(AtomicBool::new(false)),
             sessions: Arc::new(SessionHandle::new(SessionRegistry::default())),
             commands: Arc::new(StdMutex::new(None)),
+            ready_check: Arc::new(StdMutex::new(None)),
+            host: Arc::new(StdMutex::new(None)),
             socket_timing: SocketTiming::default(),
+        }
+    }
+
+    pub(super) fn host_handle(&self) -> raktar_host::HostHandle {
+        let mut guard = match self.host.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                tracing::debug!(
+                    component = COMPONENT,
+                    event = "http_host_lock_poisoned",
+                    message = "host handle lock is poisoned"
+                );
+                poisoned.into_inner()
+            }
+        };
+        if let Some(runtime) = guard.as_ref() {
+            return runtime.handle.clone();
+        }
+        let raktar_host::HostTask {
+            handle,
+            events,
+            join,
+        } = raktar_host::spawn_host(raktar_host::HostConfig::default());
+        drop(events);
+        *guard = Some(HostRuntime {
+            handle: handle.clone(),
+            join,
+        });
+        handle
+    }
+
+    pub(super) async fn shutdown_host(&self) {
+        let runtime = match self.host.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if let Some(HostRuntime { handle, join }) = runtime {
+            drop(handle);
+            if let Err(error) = join.await {
+                let tag = if error.is_cancelled() {
+                    "join-cancelled"
+                } else {
+                    "join-panic"
+                };
+                tracing::debug!(
+                    component = COMPONENT,
+                    event = "http_host_task_join_failed",
+                    error_tag = tag,
+                    message = "host task did not exit cleanly"
+                );
+            }
         }
     }
 
@@ -82,8 +143,23 @@ impl HttpState {
         self.ready.load(Ordering::Acquire)
     }
 
+    pub fn set_ready_check(&self, handle: ReadyCheckHandle) {
+        match self.ready_check.lock() {
+            Ok(mut guard) => *guard = Some(handle),
+            Err(_) => self.log_error(
+                "http_state_lock_failed",
+                "state-lock-poisoned",
+                "ready check handle lock is poisoned",
+            ),
+        }
+    }
+
     pub(super) fn command_handle(&self) -> Option<CommandHandle> {
         self.commands.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    pub(super) fn ready_check_handle(&self) -> Option<ReadyCheckHandle> {
+        self.ready_check.lock().ok().and_then(|guard| guard.clone())
     }
 
     fn log_error(&self, event: &'static str, error_tag: &'static str, message: &str) {
@@ -161,6 +237,7 @@ pub struct HttpServer {
     shutdown: Option<oneshot::Sender<()>>,
     join: Option<JoinHandle<()>>,
     environment_identity: String,
+    state: HttpState,
 }
 
 impl HttpServer {
@@ -168,6 +245,7 @@ impl HttpServer {
         let environment_identity = state.environment_identity.to_string();
         let task_identity = environment_identity.clone();
         let signal_identity = environment_identity.clone();
+        let server_state = state.clone();
         let router = routes::router(state);
         let (shutdown, shutdown_rx) = oneshot::channel();
         let join = tokio::spawn(async move {
@@ -195,6 +273,7 @@ impl HttpServer {
             shutdown: Some(shutdown),
             join: Some(join),
             environment_identity,
+            state: server_state,
         }
     }
 
@@ -219,5 +298,6 @@ impl HttpServer {
                 message = "HTTP server task did not exit cleanly"
             );
         }
+        self.state.shutdown_host().await;
     }
 }

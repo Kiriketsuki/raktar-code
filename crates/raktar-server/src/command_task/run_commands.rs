@@ -266,7 +266,7 @@ fn cancel_action_ids(context: &CommandContext, action_ids: &[String]) {
     }
 }
 
-fn run_rejection(error: &CoreError) -> Rejection {
+pub(super) fn run_rejection(error: &CoreError) -> Rejection {
     match error {
         CoreError::Thread(thread_error) => {
             super::thread_commands::rejection_for_thread_error(thread_error)
@@ -281,6 +281,13 @@ fn run_rejection(error: &CoreError) -> Rejection {
             RunError::RunNotFound | RunError::AttemptNotFound | RunError::MessageNotFound,
         ) => Rejection::new(NOT_FOUND_TAG, RUN_NOT_FOUND_MESSAGE),
         _ => super::commit::rejection_for_core(error),
+    }
+}
+
+pub(super) fn rejection_from_tag(tag: &str) -> Option<Rejection> {
+    match tag {
+        CONFLICT_TAG => Some(Rejection::new(CONFLICT_TAG, MESSAGE_ID_CONFLICT_MESSAGE)),
+        _ => None,
     }
 }
 

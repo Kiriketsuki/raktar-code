@@ -4446,6 +4446,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "winapi-util",
 ]
 
 [[package]]

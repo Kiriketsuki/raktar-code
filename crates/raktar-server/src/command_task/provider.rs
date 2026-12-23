@@ -35,7 +35,7 @@ pub(super) async fn save_local_agent_settings(
     command_id: String,
     provider_id: String,
     settings: LocalAgentSettings,
-) -> Result<(DecisionState, Result<SettingsSaveOutcome, CommandError>), CommandTaskError> {
+) -> Result<(DecisionState, Result<SettingsSaveReply, CommandError>), CommandTaskError> {
     let time = match context.clock.now() {
         Ok(time) => time,
         Err(error) => return Ok((state, Err(CommandError::Clock(error)))),
@@ -63,10 +63,15 @@ pub(super) async fn save_local_agent_settings(
         }
         Err(error) => Ok((
             state,
-            Ok(SettingsSaveOutcome::Rejected(rejection_for_core(&error))),
+            Ok((
+                SettingsSaveOutcome::Rejected(rejection_for_core(&error)),
+                None,
+            )),
         )),
     }
 }
+
+pub(super) type SettingsSaveReply = (SettingsSaveOutcome, Option<i64>);
 
 async fn commit_local_agent_decision(
     state: DecisionState,
@@ -75,7 +80,7 @@ async fn commit_local_agent_decision(
     provider_id: &str,
     decision: LocalAgentSettingsDecision,
     time: &ServerTime,
-) -> Result<(DecisionState, Result<SettingsSaveOutcome, CommandError>), CommandTaskError> {
+) -> Result<(DecisionState, Result<SettingsSaveReply, CommandError>), CommandTaskError> {
     let reply_text = match encode_local_agent_reply(&decision.settings) {
         Ok(text) => text,
         Err(error) => return Ok((state, Err(error))),
@@ -133,7 +138,13 @@ async fn commit_local_agent_decision(
             Ok(settings) => settings,
             Err(error) => return Ok((state, Err(error))),
         };
-        return Ok((state, Ok(SettingsSaveOutcome::Saved(settings))));
+        return Ok((
+            state,
+            Ok((
+                SettingsSaveOutcome::Saved(settings),
+                Some(result.outcome_sequence),
+            )),
+        ));
     }
     if let Err(error) = prepared.apply_after_commit() {
         tracing::warn!(
@@ -164,7 +175,10 @@ async fn commit_local_agent_decision(
     }
     Ok((
         next_state,
-        Ok(SettingsSaveOutcome::Saved(decision.settings)),
+        Ok((
+            SettingsSaveOutcome::Saved(decision.settings),
+            Some(result.outcome_sequence),
+        )),
     ))
 }
 

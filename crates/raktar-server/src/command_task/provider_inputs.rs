@@ -94,7 +94,7 @@ async fn handle_turn_started(
     };
     let Some(run_thread_id) = run_thread(&state, &run_id) else {
         log_provider_skipped(TURN_STARTED_COMMAND_NAME);
-        return Ok((state, ProviderInputReply::Accepted));
+        return Ok((state, ProviderInputReply::Refused));
     };
     if run_thread_id != thread_id {
         log_provider_thread_mismatch(TURN_STARTED_COMMAND_NAME);

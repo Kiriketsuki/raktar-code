@@ -123,10 +123,13 @@ fn forward_subscription_live(
             }
             match hint {
                 None => forward_live_update(subscription, sequence, live),
-                Some(refs) if refs.is_empty() => {
-                    forward_catalog_cursor_only(subscription, sequence)
+                Some(refs) => {
+                    if refs.is_empty() {
+                        forward_catalog_cursor_only(subscription, sequence)
+                    } else {
+                        forward_catalog_resolved(subscription, sequence, resolved)
+                    }
                 }
-                Some(_) => forward_catalog_resolved(subscription, sequence, resolved),
             }
         }
         SubscriptionKind::Thread => {

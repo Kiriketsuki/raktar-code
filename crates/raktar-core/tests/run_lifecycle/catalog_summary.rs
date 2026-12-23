@@ -8,6 +8,18 @@ fn expect_summary_text(changes: &[ReadModelChange]) -> String {
     read_model_text(changes, THREAD_CATALOG_RECORD_KIND, THREAD_ID).expect("summary record")
 }
 
+fn apply_recorded(
+    mut state: DecisionState,
+    events: &[raktar_messages::Event],
+    texts: &mut Vec<String>,
+) -> DecisionState {
+    for event in events {
+        state = apply(state, event).expect("apply");
+        texts.push(to_text(event).expect("encode event"));
+    }
+    state
+}
+
 fn create_and_start_queued_run(
     mut state: DecisionState,
     mut texts: Vec<String>,
@@ -61,7 +73,7 @@ fn b30_b3_catalog_summary_rebuild_matches_live_path() {
         )
         .is_none()
     );
-    state = apply_run_recorded(state, &rename_decision, &mut texts);
+    state = apply_recorded(state, &rename_decision.events, &mut texts);
     let stop = stop_command("cmd-stop", TIME_3);
     let stop_decision = decide_stop_thread(&state, &stop).expect("stop");
     state = apply_run_recorded(state, &stop_decision, &mut texts);

@@ -156,8 +156,8 @@ The database file stores events, projections, command records and actions. Each 
 **Repeat-safe command record**
 
 - command id: text, required, visible, global key from the client.
-- target kind: text, required, visible, project or thread.
-- target: text, required, visible, project or thread id.
+- target kind: text, required, visible, project, thread or environment. The kind environment is for a command that changes the settings of the server. It is a rule of Raktar Code, because the baseline stores no reply for such a change.
+- target: text, required, visible, project id, thread id or environment identity.
 - command name: text, required, visible, name of the command.
 - accepted at: timestamp, required, internal, record time.
 - status: text, required, visible, accepted or rejected.
@@ -252,7 +252,7 @@ Storage rules:
 
 ## Messages and protocols
 
-These messages use durable state field names. Domain areas choose event types, action kinds and payload shapes. The wire protocol names client fields.
+These messages use durable state field names. Domain areas choose event types, action kinds and payload shapes. The names of the event types and the fields of their payloads are a build choice. The wire protocol names client fields.
 
 - Thread commit: from domain services to durable state. Content: command id, target thread, ordered events, queued actions and cancel selection. Reply: command record, outcome sequence, stored events, cancelled count and repeat flag.
 - Project commit: from domain services to durable state. Content: command id, target project and one event. Reply: command record and outcome sequence. No stored events return.
@@ -268,7 +268,7 @@ This area uses no outside tool or outside protocol.
 - E1. On an empty database, the latest sequence and replay boundary are 0. A read returns no events.
 - E2. A read at or past the latest event sequence returns an empty list and the current latest sequence.
 - E3. A resume cursor below the replay boundary gets a fresh snapshot.
-- E4. A command id from another thread or the other target kind returns a conflict error. No state changes.
+- E4. A command id from another thread or another target kind returns a conflict error. No state changes.
 - E5. A repeat of a stored rejection returns the same rejection and detail after a restart. No state change occurs. A refusal from a permission mode limit, a policy limit or a pending question records no rejection, so a retry evaluates again.
 - E6. The database waits 5 seconds for a lock held elsewhere. Then the commit fails with a busy error and no state change.
 - E7. A commit that hits a full disk, a read-only file or an I/O error returns the cause and changes nothing.

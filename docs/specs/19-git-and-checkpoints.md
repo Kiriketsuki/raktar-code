@@ -125,6 +125,10 @@ File diff:
 - B46. A remote session reads a file diff only for a file inside an Allowed workspace folder. The server joins the file path to the repository root and removes dot segments. It then resolves each link as in `16-work-panel-and-files.md` B45 and checks the result. The server checks a link with no target by the path that it names. When the file does not exist, the server resolves the part of the path that exists. The previous path follows the same rule. This rule and E13 are rules of Raktar Code, not baseline behaviour. The baseline checks the folder of the request and not the file path.
 - B47. `16-work-panel-and-files.md` B44 says how the start folder of the server counts for a remote session.
 
+### Slice 1 clarification: Absolute path of a file diff
+
+- B48. The `file path` of a File diff read can also be an absolute path, as an agent gives it. The server resolves each link in this path and in the repository root, and takes the path from the root. `05-provider-engine.md` B192 says how it does this for a missing file and for another letter case on Windows. For a remote session, B46 checks the result. A relative path keeps the meaning of B40. This is a rule of Raktar Code, not baseline behaviour. The baseline takes only a path from the root.
+
 ## States and transitions
 
 This area stores no durable object in Slice 1. Each read computes a fresh result from the folder. These states describe what Git reports at read time.
@@ -184,7 +188,7 @@ The work panel in area 16 renders the File diff record. It uses the file change 
 Wire encoding belongs to `02-wire-protocol.md`. Field names belong to Raktar Code.
 
 - Repository state read. Sender is a client and receiver is the server. Content: `folder`, an absolute path string. Reply: a Repository state record or an error. The read needs the `state-read` scope.
-- File diff read. Sender is a client and receiver is the server. Content: `folder`, an absolute path string, and `file path`, a path string relative to the repository root. Optional fields are `previous path`, a path string or null, and `ignore white space`, a boolean with default false. Reply: a File diff record or an error. The read needs the `files-read` scope.
+- File diff read. Sender is a client and receiver is the server. Content: `folder`, an absolute path string, and `file path`, an absolute path string or a path string from the repository root. Optional fields are `previous path`, a path string or null, and `ignore white space`, a boolean with default false. Reply: a File diff record or an error. The read needs the `files-read` scope.
 - Git read. Sender is the server and receiver is Git. The server runs read-only Git queries over its command line. Git names its output fields. The server maps them to Raktar Code fields. Public Git docs: https://git-scm.com/docs.
 
 These reads send no command and write no event.
@@ -204,6 +208,7 @@ These reads send no command and write no event.
 - E11. A query of File diff fails under B27, or Git reports an error for it. The read fails with reason `git-error` and returns no data. The diff view of `16-work-panel-and-files.md` shows the error message and no diff, as in E10 there.
 - E12. A remote session asks for repository state of a folder outside the Allowed workspace folders. The read fails with reason `folder-not-allowed` and returns no data. This check comes before E1 and before any Git query, so the reply does not tell if the folder exists.
 - E13. A remote session names a file path or a previous path outside the Allowed workspace folders for a file diff. A link that leads outside counts too, with or without a target. The read fails with reason `path-outside-folder` and returns no data. The reply does not tell if the file exists or has a change. It names no resolved path and no target of a link. The diff view of `16-work-panel-and-files.md` shows the error message and no diff, as in E10 there.
+- E14. An absolute `file path` leads to a file outside the repository of `folder`. The read fails with reason `path-outside-repository` and returns no data. The diff view of `16-work-panel-and-files.md` shows the reason and no diff. For a remote session, E13 comes first. This is a rule of Raktar Code, not baseline behaviour.
 
 ## Acceptance criteria
 
@@ -225,6 +230,7 @@ These reads send no command and write no event.
 - A16. (B40, B41, B42, E3) Change the files `b[1].txt` and `b1.txt` and read a diff of `b[1].txt`. Check that the result holds only `b[1].txt`. On systems that allow the names, add files with `*`, `?` and a leading `:` and check each path reads as one literal path. Rename a file with a special sign and pass its previous path. Check that the previous path follows B40. Read a diff for a folder with two changed files. Check that it returns the result of E3 with no change. On Windows leave out names that Windows does not allow.
 - A17. (B44, B45, B46, E12, E13) Use a project in a subfolder of a larger repository. Read repository state of the project folder from a remote session. Confirm changed files outside the subfolder give line counts and no content. Ask for a file diff of a changed file and of an untracked file outside the subfolder. Confirm both get `path-outside-folder` and no data. Repeat both diffs from the local desktop session and confirm the contents. Ask for repository state of a folder outside every project from the remote session. Confirm `folder-not-allowed` and no data. Put a link to a folder outside every project into the project, and on Windows a directory junction. Ask for the diff of a file behind it from the remote session. Confirm `path-outside-folder`, no data, no resolved path and no target. Do the same with a link to a missing file outside every project. Ask for the diff of a deleted file in the project and confirm the patch.
 - A18. (B47) Start the server in the home folder with no project for it. Ask for repository state of the start folder from a remote session. Confirm `folder-not-allowed` and no data. Ask for a file diff in the start folder and confirm `folder-not-allowed`. Add a project with the start folder as its workspace root. Repeat both reads from the remote session and confirm they succeed.
+- A19. (B48, E14) Use a project whose workspace root is a subfolder of a repository. Read a file diff by the absolute path of a changed file. Check the diff. Use a project whose workspace root is a link to a repository. Read a file diff by a path through this link and by the real path. Check that both give the same diff. Delete a file of the repository. Read its diff by its absolute path. Check the removed lines. Read a file diff of a file outside the repository. Check the reason `path-outside-repository`. On Windows, read a file diff by a path in capital letters. Check the diff.
 
 ## Open questions
 

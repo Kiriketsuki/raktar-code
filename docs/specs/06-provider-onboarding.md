@@ -57,7 +57,7 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 - B6. The server marks the agent as found when the executable resolves to a runnable file.
 - B7. When the executable is empty, the provider record has status warning, found false and a message that asks for a local executable.
 - B8. When the executable does not resolve, the provider record has status error and found false. Its message says the executable is not available on the PATH.
-- B9. When the provider is disabled, the record has status disabled, found false and a message that says it is disabled. No ready check runs.
+- B9. When the provider is disabled, the record has status disabled, found false and a message that says it is disabled. No ready check runs. When the person turns the provider off during a check, the server ends this check and drops its result. This is baseline behaviour.
 
 ### Ready check
 
@@ -136,7 +136,7 @@ Allowed transitions:
 
 - New to Checking when the server creates a record with no saved result.
 - Checking to any result state when the first check finishes.
-- Any state to any result state when a later ready check finishes.
+- Any state other than Disabled to any result state when a later ready check finishes.
 - Enabled to Disabled when the person disables the provider.
 - Disabled to Checking when the person enables the provider.
 - Ready to Error after two failed periodic detection checks.
@@ -156,12 +156,14 @@ All fields below are visible to clients. A sensitive value of an environment var
 
 ### Provider record
 
+The server sends each provider record with the id of its configured provider. The id stands beside the record in the field `provider_id`. A client sends it with Create thread and with a check request. In Slice 1 the local agent has one fixed id, as a build choice.
+
 - Status. One of ready, warning, error or disabled. Required.
 - Found. Boolean. True when detection finds the executable. Required.
 - Version. String or null. Required. Agent version from the check.
 - Sign-in status. One of unknown, unauthenticated or authenticated. Required. Slice 1 uses only unknown or unauthenticated.
 - Message. String, optional. Safe text about the current state.
-- Checked at. Timestamp. Required. Time of the last check.
+- Checked at. Timestamp. Required. Time of the last check. Before the first check ends, it is the time at which the server made the record. A disabled agent and one with no executable have such a time too.
 - Models. List of model entries. Required. Always holds at least one entry.
 
 ### Model entry
@@ -192,7 +194,7 @@ All fields below are visible to clients. A sensitive value of an environment var
 - Check request. Client to server, with the scopes `state-read` and `state-operate` under B49. Content: optional configured provider id. It asks for a fresh check and model list. Reply: updated provider records.
 - Local agent settings update. Client to server, with the scope `providers-configure`. Content: enabled flag, optional display name, executable, arguments and environment variables. Each variable carries its name, its sensitive flag, and its value or the redacted flag. Reply: saved settings with no sensitive value, and a new ready check. `15-settings-and-preferences.md` B192 to B196 state what a save does with a sensitive value.
 
-This area names provider record, check request and settings fields. Transport, scope and error tags belong to `02-wire-protocol.md`.
+This area names provider record, check request and settings fields. The check request and the local agent settings update are commands under `02-wire-protocol.md` B9. Transport, scope and error tags belong to `02-wire-protocol.md`.
 
 ## Errors and edge cases
 
@@ -232,6 +234,7 @@ This area names provider record, check request and settings fields. Transport, s
 - A19. (E8) Make the saved provider record unreadable and start the server again. Check that the record starts in Checking. Check that the server does not reject the settings file of `15-settings-and-preferences.md`.
 - A20. (B45, B46, B48) Use a new ready check for each case. The agent opens the test session with one model. Send an update with two models and another session id before the reply to `session/new`. Check that the ready check does not wait and that the record holds the two models. Send the same update one second after the reply. Check that the wait ends at once and that the record holds the two models.
 - A21. (B31, B49, B50, B51, E12) Open a session with only the scope `state-read` and subscribe to the environment profile stream. Check that the snapshot holds the provider record with its last result. Send a check request in this session. Check HTTP 403 `scope-denied` with `state-operate` in `details.required_scope`. Send a check request in a session with `state-operate` and without `state-read`. Check HTTP 403 `scope-denied` with `state-read` in `details.required_scope`. Check that the reply holds no provider record. Send a check request in a session with neither scope. Check the same refusal with `state-read`. Check that the server started no agent process for these three calls and that the provider record stays the same. Send a check request in a session with `state-read` and `state-operate` and without `providers-configure`. Check that one ready check runs. Check that the first session gets the update of the provider record. Save a local agent setting in a session with `providers-configure` and without `state-operate`. Check that a ready check runs. Let the check cache expire and the periodic interval pass with only the first session open. Check that a ready check runs. Start the server again with no client. Check that a ready check runs.
+- A22. (B9) Turn the agent off while its check runs. Wait until the check would have ended. Check that the record has the status disabled. Check that its time of the last check does not change again. Read the provider record in a client. Check that the id of the provider stands beside it.
 
 ## Open questions
 

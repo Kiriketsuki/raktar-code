@@ -91,7 +91,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B19. The desktop shell starts the server as a child process and sends the local launch message over a private stream.
 - B20. The local launch message carries the home path, bind host, port, startup secret and startup token.
 - B21. The desktop shell generates one random startup secret per app run, reuses it for each local server launch and keeps it only in memory.
-- B22. The server accepts a desktop startup token only when it matches the startup secret and the current or adjacent twelve-hour window.
+- B22. The server accepts a desktop startup token only when it matches the startup secret and the current or adjacent twelve-hour window. The way in which the secret gives the token is a build choice.
 - B23. The server keeps the startup secret out of logs, the environment card and error messages.
 - B24. The server sends the readiness report after the server holds the lock, migrations finish and the listener accepts commands.
 - B25. The desktop shell treats the local server as ready only after it receives the readiness report.
@@ -124,6 +124,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 1 clarification: Start folder of the local server
 
 - B48. The desktop shell of the packaged app starts the local server in the home folder of the person. This folder is the start folder in the startup report of `07-projects-workspaces.md`. A development build of the app can use another folder.
+- B49. When the person set no display name, the server takes the name of its machine. On macOS this is the computer name of the system. On Linux it is the pretty host name, when the system has one. In each other case it is the host name. Without a host name, the server takes the name of its start folder, and at last a fixed name. This is baseline behaviour. The fixed name is a build choice. In the baseline an environment variable can set this name, and this slice leaves it out.
 
 ## States and transitions
 
@@ -212,11 +213,12 @@ The server writes this record after it binds its listener and removes it on clea
 - Migration report. Sender is the server and receiver is the desktop shell. The content is one migration report record. The report is one line on the private control stream that carries the readiness report. A start report opens pending migrations. One step report covers each migration step, and a finish report closes the run. Each step report carries the step number, the step count and a long-step flag. Field names belong to Raktar Code. The transport is a build choice. The report content and order are the behaviour.
 - Environment card request. Sender is a client and receiver is the server. The request is an HTTP GET on the public metadata resource. The reply is status 200 with the environment card, or status 503 with a retry-after value during early startup. The exact path, headers and encoding belong to `02-wire-protocol.md`. Field names belong to Raktar Code.
 - Stop request. Sender is the desktop shell and receiver is the server. The shell sends one stop request message on the private launch stream. The server closes work and exits with no reply. An operating system termination signal has the same effect. A closed launch stream is not a stop request.
+- Each message on these private streams is one line with one JSON object. A field names its kind, such as the three kinds of a migration report. This form is a build choice.
 - The Agent Client Protocol is the provider protocol for Slice 1. Area 05 and area 06 own it. This area does not speak it.
 
 ## Errors and edge cases
 
-- E1. A second server starts on a state home that a live server owns. The new server exits with exit code 10. The desktop shell shows an error and quits. The owner stays up.
+- E1. A second server starts on a state home that a live server owns. The new server exits with exit code 10. The desktop shell reads the owner runtime record of the state home, shows an error that names the owner, and quits. The owner stays up.
 - E2. The owner runtime record points to a dead process or the lock is stale. The new server ignores the stale record, starts normally and replaces the record.
 - E3. The state home has no readable environment identity after first start creation. Startup fails with a clear identity error. The desktop shell reports a startup failure.
 - E4. A delayed first-start writer tries to replace an environment identity that already exists. The existing identity wins and stays in place.
@@ -229,7 +231,7 @@ The server writes this record after it binds its listener and removes it on clea
 - E11. A client presents a startup token that does not match the startup secret or its time window. The server refuses the local desktop credential and grants no local access session.
 - E12. The desktop app quits while the server runs. The desktop asks the server to stop. If it does not exit in five seconds, the desktop kills it.
 - E13. A user or process deletes or replaces the state home lock while a server runs. The server logs an error and warns that another server may share the state home.
-- E14. A missing or closed local launch stream makes the server start with defaults. The server sends no readiness report. The desktop shell times out after three minutes and keeps waiting.
+- E14. A missing or closed local launch stream makes the server start with defaults. The server sends no readiness report. The desktop shell times out after three minutes and keeps waiting. The default home path is a build choice, and Q2 gives the default port.
 - E15. A local launch message sends a bind host other than an IPv4 loopback address, the IPv6 loopback address or the name localhost. The server refuses to start with exit code 1. The desktop shell treats the exit as an early exit, as in E10. E16 replaces this rule in Slice 2.
 - E16. In Slice 2 a local launch message sends a bind host other than the loopback hosts of B35 or 0.0.0.0. The server refuses to start with exit code 1. The desktop shell treats the exit as an early exit, as in E10. This remaining restriction is a rule of Raktar Code, not baseline behaviour.
 - E17. The person selects Network mode while no usable network address exists. The shell returns an error that names the port. The saved mode stays as before and the running server stays.
@@ -265,6 +267,7 @@ The server writes this record after it binds its listener and removes it on clea
 - A26. (B46) Run the port scan, readiness check and early crash restart in both modes. Check the same results.
 - A27. (E18) Make the restarted server fail to become ready after a mode change. Check the startup failure rules.
 - A28. (B48) Start the packaged desktop app while another folder is the current folder. Check that the startup report names the home folder of the person as the start folder.
+- A29. (B49, E1) Start a server with no display name. Check that the environment card holds the name of the machine. Set a display name. Check that the card holds this name. Start the desktop app while another server owns the state home. Check that its error names the process and the port of the owner.
 
 ## Open questions
 

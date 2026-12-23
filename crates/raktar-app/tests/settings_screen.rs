@@ -497,7 +497,6 @@ fn b221_b222_a68_settings_focus_restore_and_sidebar_shortcut_behind(cx: &mut Tes
     let focused = with_main_view(&mut visual, window, |view, window, cx| {
         view.settings_screen()
             .read_with(cx, |screen, _| screen.has_keyboard_focus(window))
-            .unwrap_or(false)
     });
     assert!(focused);
     let toggle = if cfg!(target_os = "macos") {

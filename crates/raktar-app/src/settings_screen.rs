@@ -245,7 +245,6 @@ impl SettingsScreen {
     fn is_top(&self, cx: &Context<Self>) -> bool {
         self.open_parts
             .read_with(cx, |state, _| state.top() == Some(SETTINGS_PART_ID))
-            .unwrap_or(false)
     }
 
     fn close_from_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -266,10 +265,7 @@ impl SettingsScreen {
 
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = self.dialog.clone();
-        if dialog
-            .read_with(cx, |dialog, _| dialog.is_open())
-            .unwrap_or(false)
-        {
+        if dialog.read_with(cx, |dialog, _| dialog.is_open()) {
             let updated = dialog.update(cx, |dialog, cx| dialog.close(window, cx));
             if updated.is_err() {
                 // The dialog entity is gone, so there is no dialog to close.

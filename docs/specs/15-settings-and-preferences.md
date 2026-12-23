@@ -202,7 +202,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 ### Slice 2: Exposure mode control
 
-- B78. The network exposure part has one switch control and a description of the shown exposure mode.
+- B78. The network exposure part has one switch control and a description of the shown exposure mode. `18-environments-and-access.md` B159 says when a warning stands beside them.
 - B79. The switch shows the mode in which the server runs. After the loopback fallback of `01-environment-runtime.md` B40, the switch shows Loopback mode.
 - B80. The switch is checked in Network mode. It is disabled while the exposure state loads, while a change runs, or when the state is unavailable.
 - B81. The description follows the shown exposure mode rules of area 18. While the state loads, the description shows a loading text.

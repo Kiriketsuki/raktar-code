@@ -111,12 +111,12 @@ fn validate_send_message(
     Ok((thread, ids))
 }
 
-fn prepare_send_builder(
-    state: &DecisionState,
+fn prepare_send_builder<'a>(
+    state: &'a DecisionState,
     command: &SendMessage,
     thread: &ThreadRecord,
     ids: &SendMessageIds,
-) -> Result<(RunBuilder, bool), CoreError> {
+) -> Result<(RunBuilder<'a>, bool), CoreError> {
     let mut builder = RunBuilder::new(
         state,
         &command.command_id,
@@ -138,7 +138,7 @@ fn prepare_send_builder(
 }
 
 fn emit_new_message_run(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     command: &SendMessage,
     thread: &ThreadRecord,
     ids: &SendMessageIds,
@@ -153,7 +153,7 @@ fn emit_new_message_run(
 }
 
 fn emit_queued_message_run(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     command: &SendMessage,
     thread: &ThreadRecord,
     ids: &SendMessageIds,
@@ -191,7 +191,7 @@ fn emit_queued_message_run(
 }
 
 fn emit_starting_message_run(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     command: &SendMessage,
     thread: &ThreadRecord,
     ids: &SendMessageIds,
@@ -221,11 +221,12 @@ fn emit_starting_message_run(
         Some(&ids.run_id),
         attempt.to_value(),
     )?;
-    queue_start_action(builder, &ids.thread_id, &run, &attempt)
+    queue_start_action(builder, &run, &attempt);
+    Ok(())
 }
 
 fn emit_starting_message_item(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     command: &SendMessage,
     ids: &SendMessageIds,
     ordinal: u64,
@@ -251,7 +252,7 @@ fn emit_starting_message_item(
     )
 }
 
-fn reactivate_thread(builder: &mut RunBuilder, thread: &ThreadRecord) -> Result<(), CoreError> {
+fn reactivate_thread(builder: &mut RunBuilder<'_>, thread: &ThreadRecord) -> Result<(), CoreError> {
     let updated = ThreadRecord {
         retired: false,
         retired_at: None,
@@ -266,7 +267,7 @@ fn reactivate_thread(builder: &mut RunBuilder, thread: &ThreadRecord) -> Result<
     )
 }
 
-fn release_held_runs(builder: &mut RunBuilder, thread_id: &str) -> Result<(), CoreError> {
+fn release_held_runs(builder: &mut RunBuilder<'_>, thread_id: &str) -> Result<(), CoreError> {
     for mut run in queued_runs(&builder.state, thread_id) {
         if !run.on_hold {
             continue;
@@ -283,26 +284,12 @@ fn release_held_runs(builder: &mut RunBuilder, thread_id: &str) -> Result<(), Co
 }
 
 fn queue_start_action(
-    builder: &mut RunBuilder,
-    thread_id: &str,
+    builder: &mut RunBuilder<'_>,
     run: &raktar_messages::RunRecord,
     attempt: &raktar_messages::AttemptRecord,
-) -> Result<(), CoreError> {
-    let thread = builder
-        .state
-        .thread(thread_id)
-        .cloned()
-        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
-    let action = start_turn_action(
-        &builder.state,
-        &builder.command_id,
-        &builder.occurred_at,
-        &thread,
-        run,
-        attempt,
-    )?;
+) {
+    let action = start_turn_action(&builder.command_id, &builder.occurred_at, run, attempt);
     builder.queued_actions.push(action);
-    Ok(())
 }
 
 pub fn decide_stop_thread(
@@ -340,7 +327,7 @@ pub fn decide_stop_thread(
     })
 }
 
-fn hold_queued_runs(builder: &mut RunBuilder, thread_id: &str) -> Result<(), CoreError> {
+fn hold_queued_runs(builder: &mut RunBuilder<'_>, thread_id: &str) -> Result<(), CoreError> {
     for mut run in queued_runs(&builder.state, thread_id) {
         if run.on_hold {
             continue;
@@ -356,7 +343,7 @@ fn hold_queued_runs(builder: &mut RunBuilder, thread_id: &str) -> Result<(), Cor
     Ok(())
 }
 
-fn cancel_pending_requests(builder: &mut RunBuilder, thread_id: &str) -> Result<(), CoreError> {
+fn cancel_pending_requests(builder: &mut RunBuilder<'_>, thread_id: &str) -> Result<(), CoreError> {
     let pending = builder.state.pending_requests_for(thread_id);
     for (request_id, run_id) in pending {
         let run_ref = (!run_id.is_empty()).then_some(run_id.as_str());
@@ -375,7 +362,7 @@ fn cancel_pending_requests(builder: &mut RunBuilder, thread_id: &str) -> Result<
 }
 
 fn stop_in_flight(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
     run: &raktar_messages::RunRecord,
 ) -> Result<(), CoreError> {
@@ -389,7 +376,7 @@ fn stop_in_flight(
 }
 
 fn stop_running_turn(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
     run: &raktar_messages::RunRecord,
 ) -> Result<(), CoreError> {
@@ -416,7 +403,7 @@ fn stop_running_turn(
 }
 
 fn stop_before_turn(
-    builder: &mut RunBuilder,
+    builder: &mut RunBuilder<'_>,
     thread_id: &str,
     run: &raktar_messages::RunRecord,
 ) -> Result<(), CoreError> {

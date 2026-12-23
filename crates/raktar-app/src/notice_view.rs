@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 type ElapsedClock = Box<dyn Fn(&BackgroundExecutor) -> Duration>;
+type NoticeAction = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 struct NoticeItem {
     id: String,
@@ -251,7 +252,7 @@ struct StandingNoticeRetry {
     focus: FocusHandle,
     label: SharedString,
     aria_label: SharedString,
-    on_click: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+    on_click: NoticeAction,
 }
 
 impl StandingNoticeView {
@@ -270,7 +271,7 @@ impl StandingNoticeView {
         aria_label: impl Into<SharedString>,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        let callback: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> = Rc::new(on_click);
+        let callback: NoticeAction = Rc::new(on_click);
         self.retry = Some(StandingNoticeRetry {
             focus,
             label: label.into(),

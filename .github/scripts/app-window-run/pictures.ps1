@@ -1,0 +1,77 @@
+function Measure-DarkButtonStrip {
+    param([string]$WindowImagePath, $Metrics)
+    Add-Type -AssemblyName System.Drawing
+    $bitmap = [System.Drawing.Bitmap]::new($WindowImagePath)
+    try {
+        $scale = $Metrics.Dpi / 96.0
+        $leftOffset = [int](($Metrics.OuterWidth - $Metrics.ClientWidth) / 2)
+        $topOffset = [int](($Metrics.OuterHeight - $Metrics.ClientHeight) / 2)
+        $stripWidth = [int][Math]::Round($WindowControlCount * $WindowControlWidthLogical * $scale)
+        $barHeight = [int][Math]::Round($TopBarHeightLogical * $scale)
+        $x0 = [Math]::Max(0, $leftOffset + $Metrics.ClientWidth - $stripWidth)
+        $y0 = [Math]::Max(0, $topOffset)
+        $x1 = [Math]::Min($bitmap.Width, $leftOffset + $Metrics.ClientWidth)
+        $y1 = [Math]::Min($bitmap.Height, $topOffset + $barHeight)
+        $bright = 0
+        $count = 0
+        for ($y = $y0; $y -lt $y1; $y++) {
+            for ($x = $x0; $x -lt $x1; $x++) {
+                $color = $bitmap.GetPixel($x, $y)
+                if ($color.R -ge $DarkButtonBrightLimit -and $color.G -ge $DarkButtonBrightLimit -and $color.B -ge $DarkButtonBrightLimit) {
+                    $bright++
+                }
+                $count++
+            }
+        }
+        $panelX = [Math]::Min($bitmap.Width - 1, $leftOffset + 4)
+        $panelY = [Math]::Min($bitmap.Height - 1, $topOffset + 4)
+        $panel = $bitmap.GetPixel($panelX, $panelY)
+        return [pscustomobject]@{
+            BrightPixels = $bright
+            Pixels = $count
+            PanelR = [int]$panel.R
+            PanelG = [int]$panel.G
+            PanelB = [int]$panel.B
+        }
+    } finally {
+        $bitmap.Dispose()
+    }
+}
+
+function Save-Screenshots {
+    param([IntPtr]$WindowHandle, [string]$OutputDir, [string]$ScreenName, [string]$WindowName)
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -AssemblyName System.Windows.Forms
+    $metrics = Get-WindowMetrics -Handle $WindowHandle
+    $virtualScreen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $screenBitmap = [System.Drawing.Bitmap]::new([int]$virtualScreen.Width, [int]$virtualScreen.Height)
+    try {
+        $graphics = [System.Drawing.Graphics]::FromImage($screenBitmap)
+        try {
+            $graphics.CopyFromScreen([int]$virtualScreen.Left, [int]$virtualScreen.Top, 0, 0, $screenBitmap.Size)
+        } finally {
+            $graphics.Dispose()
+        }
+        $screenPath = Join-Path $OutputDir $ScreenName
+        $screenBitmap.Save($screenPath, [System.Drawing.Imaging.ImageFormat]::Png)
+        $left = [Math]::Max($metrics.Left, [int]$virtualScreen.Left)
+        $top = [Math]::Max($metrics.Top, [int]$virtualScreen.Top)
+        $right = [Math]::Min($metrics.Right, [int]$virtualScreen.Right)
+        $bottom = [Math]::Min($metrics.Bottom, [int]$virtualScreen.Bottom)
+        $width = $right - $left
+        $height = $bottom - $top
+        if ($width -le 0 -or $height -le 0) {
+            throw 'The window rectangle does not intersect the screen.'
+        }
+        $crop = [System.Drawing.Rectangle]::new(($left - [int]$virtualScreen.Left), ($top - [int]$virtualScreen.Top), $width, $height)
+        $windowBitmap = $screenBitmap.Clone($crop, $screenBitmap.PixelFormat)
+        try {
+            $windowPath = Join-Path $OutputDir $WindowName
+            $windowBitmap.Save($windowPath, [System.Drawing.Imaging.ImageFormat]::Png)
+        } finally {
+            $windowBitmap.Dispose()
+        }
+    } finally {
+        $screenBitmap.Dispose()
+    }
+}

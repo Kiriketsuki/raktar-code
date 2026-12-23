@@ -1,0 +1,43 @@
+name: App window run
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-window-run-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  app-window-run:
+    name: Run the app in a window
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          cache: false
+          build-warnings: ""
+      - name: Restore and save the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build the app and the server
+        run: cargo build --bin raktar --bin raktar-server
+      - name: Run the app in a window
+        shell: pwsh
+        run: |
+          & "$env:GITHUB_WORKSPACE/.github/scripts/app-window-run.ps1"
+      - name: Upload the run artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: app-window-run
+          path: ${{ runner.temp }}/app-window-run/artifact
+          if-no-files-found: error
+          retention-days: 7

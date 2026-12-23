@@ -1,0 +1,95 @@
+function New-AppProcess {
+    param([string]$Tag, [string]$LocalAppData, [hashtable]$ExtraEnv, [string]$RepoRootPath)
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = Join-Path $RepoRootPath $AppRelativePath
+    $psi.WorkingDirectory = $RepoRootPath
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.Environment['LOCALAPPDATA'] = $LocalAppData
+    foreach ($key in $ExtraEnv.Keys) {
+        $psi.Environment[$key] = [string]$ExtraEnv[$key]
+    }
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $psi
+    if (-not $process.Start()) {
+        throw "Could not start the app process for $Tag."
+    }
+    return $process
+}
+
+function Wait-AppWindow {
+    param($Process, [int]$WaitSeconds)
+    $started = [System.Diagnostics.Stopwatch]::StartNew()
+    $limit = [double]$WaitSeconds
+    while ($started.Elapsed.TotalSeconds -lt $limit) {
+        try {
+            if ($Process.HasExited) {
+                break
+            }
+            $Process.Refresh()
+            $handle = $Process.MainWindowHandle
+            $title = $Process.MainWindowTitle
+        } catch {
+            # The process ended between the exit check and the window read.
+            break
+        }
+        if ($handle -ne [IntPtr]::Zero -and $title -eq $ExpectedTitle) {
+            return [pscustomobject]@{
+                Visible = $true
+                Handle = $handle
+                Title = $title
+                Seconds = $started.Elapsed.TotalSeconds
+            }
+        }
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }
+    return [pscustomobject]@{ Visible = $false; Handle = [IntPtr]::Zero; Title = ''; Seconds = $null }
+}
+
+function Start-AppRun {
+    param(
+        [string]$Tag,
+        [string]$LocalAppData,
+        [hashtable]$ExtraEnv,
+        [int]$WaitSeconds,
+        [string]$RepoRootPath,
+        [string]$LogPath
+    )
+    $process = New-AppProcess -Tag $Tag -LocalAppData $LocalAppData -ExtraEnv $ExtraEnv -RepoRootPath $RepoRootPath
+    $run = @{
+        Tag = $Tag
+        Process = $process
+        StdoutTask = $process.StandardOutput.ReadToEndAsync()
+        StderrTask = $process.StandardError.ReadToEndAsync()
+        StdoutPath = Join-Path $LogPath "$Tag-app-stdout.log"
+        StderrPath = Join-Path $LogPath "$Tag-app-stderr.log"
+        LogsWritten = $false
+        Visible = $false
+        Handle = [IntPtr]::Zero
+        Title = ''
+        TimeToWindowSeconds = $null
+        ServerInfo = [System.Collections.Generic.List[object]]::new()
+    }
+    $script:LiveRuns.Add($run)
+    $window = Wait-AppWindow -Process $process -WaitSeconds $WaitSeconds
+    $run.Visible = $window.Visible
+    $run.Handle = $window.Handle
+    $run.Title = $window.Title
+    $run.TimeToWindowSeconds = $window.Seconds
+    return $run
+}
+
+function Complete-FailedStart {
+    param($Run, [string]$Heading)
+    $state = 'the app process is still running.'
+    if (Test-ProcessEnded $Run.Process) {
+        $state = "the app process ended with exit code $(Get-ExitCode $Run.Process)."
+    }
+    Add-SummaryLine "- ${Heading}: no visible window within $WindowWaitSeconds seconds. $state"
+    Stop-AppRun -Run $Run -Reason $Heading
+    $output = Complete-AppOutput -Run $Run
+    Add-SummaryLine 'App output:'
+    Add-OutputToSummary $output.Combined
+    Add-Failure "${Heading}: no visible window with title '$ExpectedTitle' within $WindowWaitSeconds seconds. $state"
+}

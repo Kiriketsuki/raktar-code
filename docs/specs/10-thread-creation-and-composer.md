@@ -33,7 +33,7 @@ Waiting after Slice 1:
 - Steer actions and alternate send modifiers: a later part of this area and `04-orchestration-core.md`.
 - More composer banners: later parts of this area and areas 05, 06, 12, 13, 21 and 24. The connection banner belongs to `14-interface-state-and-sync.md`.
 - Model change in an existing thread: `13-thread-operations-and-status.md` and `05-provider-engine.md`.
-- Default permission mode setting and project overrides: a later part of `15-settings-and-preferences.md`.
+- Default permission mode setting, default model setting and project overrides: a later part of `15-settings-and-preferences.md`.
 - Draft workspace and branch pickers, and the reset of their choices on a draft move: `07-projects-workspaces.md` and `19-git-and-checkpoints.md`.
 - Permission mode limits per provider or folder, and the policy cap: `05-provider-engine.md` and `25-observability-and-policy.md`.
 - Provider and model chooser extras such as search, favorites and the options of a model: later parts of this area, `06-provider-onboarding.md` and `15-settings-and-preferences.md`.
@@ -80,6 +80,7 @@ It adds these local terms.
 - Provider and model chooser. Composer control that shows the configured provider and selects a model from its provider record.
 - Permission mode control. Composer control that selects the permission mode for a draft or thread.
 - Draft project picker. Draft heading control that lists the projects of switched-on environments.
+- Empty draft. A draft with no nonblank text. A chosen model or permission mode does not make it nonempty.
 
 ## Behaviour
 
@@ -102,10 +103,10 @@ It adds these local terms.
 
 ### Permission mode
 
-- B12. The permission mode control offers four values in order of increasing freedom: Ask first, Accept edits, Routine actions and Unrestricted.
+- B12. The permission modes in order of increasing freedom are Ask first, Accept edits, Routine actions and Unrestricted. The permission mode control offers the modes that the chosen provider supports, in this order. `05-provider-engine.md` B196 names the ones of the local agent. A draft or a thread can have a mode that its provider does not support. The control then shows Ask first, because the agent runs so.
 - B13. In Slice 1, the app starts each draft in the Unrestricted permission mode.
-- B14. Ask first asks before commands, file changes and fetches. Accept edits allows workspace file changes and asks before other actions. Under Routine actions, supported providers approve routine actions and other providers still ask. Unrestricted allows commands and edits without prompts unless an ask rule or provider check asks.
-- B15. A change in a draft stores the draft permission mode. A change in a thread applies to the next send through area 04.
+- B14. Ask first asks before commands, file changes and fetches. Accept edits allows workspace file changes and asks before other actions. Under Routine actions, a provider that supports this mode approves routine actions, and a thread of another provider runs as Ask first. Unrestricted allows commands and edits without prompts unless an ask rule or provider check asks.
+- B15. A change in a draft stores the draft permission mode. In a started thread, the app keeps the change in the composer. Directly before the next message it sends the command of `04-orchestration-core.md` B125. When this command fails, the app sends no message and keeps the text. This is baseline behaviour.
 
 ### Plain text entry and send
 
@@ -132,6 +133,20 @@ It adds these local terms.
 - B30. The app moves to the new thread route. The composer keeps the focus and the text that the person typed after the send. The thread route replaces history under `08-desktop-shell-and-frame.md` B37.
 - B31. First send moves the draft to Promoting. The app removes the saved record when the thread shows the message or a run.
 - B32. On a first send failure before server ownership, the draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action. This notice stays until the person closes it.
+
+### Slice 1 clarification: Agent and model that cannot run
+
+- B84. An agent that the person turned on counts as available under B10 and B20 while its status is not error. So with no program, or with a program that fails its check, the chooser and Send stay active. The notice of B81 names the problem, and a run then fails at its start. An agent with the status error, such as one with a wrong path, counts as available in two cases only. One is a started thread, and one is a draft whose model comes from a choice under B88. In each other draft B10 holds. This is baseline behaviour.
+- B85. The chosen model of a draft can leave the model list. The draft keeps the choice, and the chooser shows this model as unavailable. The first send uses it, and `05-provider-engine.md` E20 says how the turn fails. A choice of the default model entry takes a model by B7 instead. This is baseline behaviour.
+
+### Slice 1 clarification: Send without a reply
+
+- B86. B62 and E19 hold in Slice 1 for the local connection too. The Create thread call has no time limit of its own. So the draft stays in Promoting while the app waits for the reply. During this time the draft stays on the screen with the early row of `11-conversation-timeline.md` B8, and no notice shows. This is baseline behaviour.
+- B87. A try of Send message can reach the limit of `14-interface-state-and-sync.md` B144. The send then counts as failed. The early row of `11-conversation-timeline.md` B8 goes away. B25 holds for the text, also when the server took the message without a reply. A notice says that the server did not confirm the message. A new press of Send makes a new message with a new id. When the server took the first message, the timeline shows it when it arrives. The text that came back into the composer stays there too. This is baseline behaviour.
+
+### Slice 1 clarification: Model of a new draft
+
+- B88. The new thread action gives its draft the agent and the model that the open thread or draft shows. With no such view open, the draft gets the choice that the person made last in a composer. With no choice yet, B7 holds. The app keeps the last choice after a restart. The same order holds for an empty draft that the action opens again, so an earlier choice in this draft does not count. An empty draft that is on the screen already keeps the model that the person chose in it. The home route of `08-desktop-shell-and-frame.md` B41 gives its draft the last choice. This is baseline behaviour. In the baseline a setting for a default model comes first, and it waits.
 
 ### Slice 1 clarification: Place of the composer
 
@@ -313,7 +328,7 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A2. (B8, B28, B29, B30, B31, B32, E7, E15) Send a first message with long text and make the next send fail. Test a title of 50 emoji and of 51 emoji of two code units each. Test a title with an emoji made of several code points at the cut and white space at the cut. Check create command fields, title cut, route move, kept composer, Promoting state, draft removal and Saved state.
 - A3. (B6, B7, B8, B9, B11, E10, E11) Open the chooser with models, no default flag and one default entry. Choose a model and send. Check provider name and status, model names, default pick, stored choice, sent model, fixed model and live list update.
 - A4. (B10, E4) Turn the local agent off. Check that send is disabled. Check that the provider settings control shows. Select it. Check that the providers page opens with the form of the local agent.
-- A5. (B12, B13, B14, B15, E14) Read the four permission modes, order, default and approval effects. Change the mode in a draft, in a thread and during a run. Check stored choice, next send and active run.
+- A5. (B12, B13, B14, B15, E14) Open the permission mode control in a draft with the local agent. Check that it offers Ask first, Accept edits and Unrestricted in this order. Check that the draft starts in the Unrestricted mode. Check the approval effects of each of the three. Change the mode in a draft, in a thread and during a run. Check the stored choice, the next send and the active run. Give a thread the mode Routine actions with the command of `04-orchestration-core.md` B125. Check that the control shows Ask first.
 - A6. (B16, B17, B18, B19, B20, B21, B22, B23, B24, B25, E1, E2, E3, E5, E8, E9) Type plain text and use the send shortcut. Try blank text, over-limit text, missing project, no connection and failed sends with empty and filled composer. Test a text over the limit only because of outer white space. Send while idle and while a run is active. Check plain text, automatic and steer choice, cleared composer, queue rows, copy notice, restored text and blocks.
 - A7. (B26, B27, E12, E13) Use Stop with empty and with filled composer during a run. Check the composer Stop, Stop command, pending state, repeat guard, ten second notice and Stop with no run.
 - A8. (B31, B32, E7) Wait for the thread to show the message or a run. Check draft removal. Force a first send failure and check Saved.
@@ -330,9 +345,12 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A19. (B77) Open a thread, end the connection and wait three seconds. Check that the banner shows directly above the composer. Open a draft, end the connection and wait three seconds. Check that the banner shows directly below the composer. Check that the composer keeps its place.
 - A20. (B9, B78, B79, B80) Open a draft. Check the text field at the top and the row below it with Send at the right and the chooser beside it. Check that the control below the composer names the mode Unrestricted. Choose Ask first in this control. Open the chooser. Check that it shows Ask first too. Send a first message. Check that the control shows beside the chooser of the thread. Choose Unrestricted. Check that the control shows in the chooser only. Open the chooser. Check that it shows the model of the thread. Check that each other model is disabled and gives a reason.
 - A21. (B81, B82, B83) Give the local agent a path with no program and open a draft. Check that the notice under the top bar names the agent and gives its message. Press the check control. Check that it is disabled while the check runs. Press the settings control. Check that the providers page shows the form of the agent. Close the settings screen and close the notice. Open a thread. Check that no such notice shows. Clear the path of the agent. Check that the notice shows again with the new message. Turn the agent off. Check that the notice goes away.
+- A22. (B10, B20, B81, B84, B85) Start with an app in which nobody chose a model. Set a path that leads to no program and open a draft. Check that the provider settings control shows. Check that Send is disabled. Clear the path. Check that Send is active with a text. Check the notice on the agent. Send. Check that the run fails and that its error shows. Set a good path and choose a model in a draft. Set the wrong path again. Check that Send is still active. Set the good path, and let the agent leave the chosen model out of its list. Check that the chooser shows the model as unavailable. Send. Check that the turn fails with an error that names the model.
+- A23. (B25, B62, B86, B87, E19) Send the first message of a draft, and keep the reply of the server back for 70 seconds. Check that the early row shows during this time. Check that no notice shows. Let the reply go out. Check that the draft becomes the thread. Check that the list has one new thread. Send the first message of another draft. End the connection after the server has the command and before its reply. Let the connection come back. Check that this draft becomes a thread. Check that the list has one more thread. Send a text in this thread. Keep the command from the server for 60 seconds. Check that the early row goes away. Check that the empty composer holds the text again. Check the notice. Press Send again. Check that the server gets another message id. Send one more text. Let the server take it, and keep its reply back for 60 seconds. Check that the timeline shows the message. Check that the composer holds the text again.
+- A24. (B7, B88) Choose a model in a draft that is not the default one, and send. Select the new thread action. Check that the draft shows this model. Choose another model in the draft and open the thread again. Select the new thread action. Check that the draft shows the model of the thread. Choose a third model in the draft. Quit the app and start it again. Check that the draft shows the third model.
 
 ## Open questions
 
 - Q1. Does Slice 1 include the default permission mode setting? Owner lane: spec, areas 10 and 15. Blocking requirement: B13. Current default: Unrestricted, the baseline default. Status: answered. Answer: no. The default permission mode setting waits, as the waiting list of this spec says.
-- Q2. Which area owns the command that sets a thread permission mode? Owner lane: spec, area 04. Blocking requirement: B15. Current default: the new mode applies on the next send. Status: open.
+- Q2. Which area owns the command that sets a thread permission mode? Owner lane: spec, area 04. Blocking requirement: B15. Current default: the new mode applies on the next send. Status: answered. Answer: `04-orchestration-core.md` B125 has the command.
 - Q3. Should Slice 1 keep the baseline steer intent during a run? Owner lane: spec, areas 10 and 04. Blocking requirement: B22. Current default: steer. Status: open.

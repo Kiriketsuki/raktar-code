@@ -1,6 +1,6 @@
 //! Shared replay read and update envelope dispatch for catalog and thread streams.
 
-use raktar_messages::Event;
+use raktar_messages::{Event, from_text};
 use raktar_store::{EventFilter, StoredEvent};
 use raktar_wire::{
     CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, Envelope, THREAD_REPLAY_MAX_BYTES,
@@ -31,6 +31,7 @@ pub(super) async fn read_replay(
     cursor: u64,
     latest: u64,
     stream: Option<String>,
+    stream_text: bool,
 ) -> Result<Replay, ReplayError> {
     let (max_events, _) = replay_limits(kind)?;
     let start = i64::try_from(cursor).map_err(|_| ReplayError::Internal)?;
@@ -49,7 +50,7 @@ pub(super) async fn read_replay(
         .read_events(filter)
         .await
         .map_err(|_| ReplayError::Internal)?;
-    build_replay(kind, id, cursor, &events)
+    build_replay(kind, id, cursor, &events, stream_text)
 }
 
 pub(super) fn build_replay(
@@ -57,6 +58,7 @@ pub(super) fn build_replay(
     id: &str,
     cursor: u64,
     events: &[StoredEvent],
+    stream_text: bool,
 ) -> Result<Replay, ReplayError> {
     let (max_events, max_bytes) = replay_limits(kind)?;
     if events.len() > max_events {
@@ -67,7 +69,7 @@ pub(super) fn build_replay(
     let mut last_cursor = cursor;
     for stored in events {
         let event_cursor = u64::try_from(stored.seq).map_err(|_| ReplayError::Internal)?;
-        let frame = stored_envelope(kind, id, stored, event_cursor)?;
+        let frame = stored_envelope(kind, id, stored, event_cursor, stream_text)?;
         let bytes = encode_socket(&frame)
             .map_err(|_| ReplayError::Internal)?
             .len();
@@ -91,10 +93,14 @@ pub(super) fn stored_envelope(
     id: &str,
     stored: &StoredEvent,
     cursor: u64,
+    stream_text: bool,
 ) -> Result<Envelope, ReplayError> {
     match kind {
         SubscriptionKind::Catalog => catalog::stored_update_envelope(id, stored, cursor),
-        SubscriptionKind::Thread => thread::stored_update_envelope(id, stored, cursor),
+        SubscriptionKind::Thread => {
+            let event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
+            update_envelope(kind, id, cursor, &event, stream_text)
+        }
         SubscriptionKind::Environment => Err(ReplayError::Internal),
     }
 }
@@ -104,10 +110,21 @@ pub(super) fn live_envelope(
     id: &str,
     cursor: u64,
     event: &Event,
+    stream_text: bool,
+) -> Result<Envelope, ReplayError> {
+    update_envelope(kind, id, cursor, event, stream_text)
+}
+
+fn update_envelope(
+    kind: SubscriptionKind,
+    id: &str,
+    cursor: u64,
+    event: &Event,
+    stream_text: bool,
 ) -> Result<Envelope, ReplayError> {
     match kind {
         SubscriptionKind::Catalog => catalog::live_update_envelope(id, cursor, event),
-        SubscriptionKind::Thread => thread::thread_update_envelope(id, cursor, event),
+        SubscriptionKind::Thread => thread::thread_update_envelope(id, cursor, event, stream_text),
         SubscriptionKind::Environment => Err(ReplayError::Internal),
     }
 }

@@ -64,7 +64,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 
 - B1. A client reads approval requests and request rows from the thread snapshot and thread updates of `02-wire-protocol.md`.
 - B2. The timeline shows one approval card for each pending approval request. The card names the request kind.
-- B3. The request kinds in Slice 1 are command, file change and file read. A file read card comes from a fetch only, as `05-provider-engine.md` B31 and B188 say. It shows the text that the agent sent, such as a web address. A command card shows the command text the agent sent. A file change card shows the changed file paths the agent sent. B29 to B31 say how the card shows this text.
+- B3. The request kinds in Slice 1 are command, file change and file read. A file read card comes from a fetch only, as `05-provider-engine.md` B31 and B188 say. It shows the text that the agent sent, such as a web address. A command card shows the command text the agent sent. A file change card shows each path that the agent named for this call. These are the changed paths of `05-provider-engine.md` B190 and the paths of B194 there. B29 to B31 say how the card shows this text. The changed paths can count as unknown under `05-provider-engine.md` B191. A file change card then also says that the server could not read one or more paths of this change. The paths of earlier updates, the paths deeper in the input and this note are a rule of Raktar Code, not baseline behaviour. The baseline shows the paths of the request only.
 - B4. The card shows the reason the agent sent when a reason is present.
 - B5. A pending request with a live answer path shows an Approve action and a Decline action.
 - B6. The card disables both actions while the client sends an answer. A client without the `state-operate` scope sees both actions disabled.
@@ -84,7 +84,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 
 ### Stale notice
 
-- B17. When a pending request has no live answer path, the card hides the Approve and Decline actions. It shows a stale notice that the agent connection is gone and the run must stop or restart before the person can answer.
+- B17. When a pending request has no live answer path, the card hides the Approve and Decline actions. It shows a stale notice that the agent connection is gone and the run must stop or restart before the person can answer. The server of Slice 1 leaves no request in this state, because `05-provider-engine.md` B41 ends each request with its connection.
 - B18. When a request ends as cancelled or expired before an answer, the pending card goes away. The request row stays in the timeline as a normal activity row with its prompt.
 
 ### Slice 1 clarification: Limits of the inputs
@@ -104,6 +104,11 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 - B28. A new approval request stays out of view while the person types. This holds while the composer has the keyboard focus and the last change of its text is less than 1.5 seconds old. The card and the words of B23 show after 1.5 seconds with no change. They show at once when the composer loses the focus and when a send starts. So a send declines no request that the person did not see. This is baseline behaviour.
 - B33. A message never approves a request. It declines each request whose card shows. The provider engine cancels each other pending request of the attempt that the message replaces. This is baseline behaviour.
 - B34. B31 also holds for each other text of the agent on a card, such as the reason of B4 or a title. This is a rule of Raktar Code, not baseline behaviour. The baseline shows the reason as the agent sent it. An agent can use characters that a screen does not draw to turn or to hide words there.
+
+### Slice 1 clarification: Answer that fails and second send
+
+- B35. An answer can fail, for example because the connection is not ready. The thread then shows an error notice with the reason. The card stays, and both actions work again. The app does not repeat the answer on its own. The call has no time limit, so both actions stay disabled while no reply comes. This is baseline behaviour.
+- B36. While the app declines requests under B24, another press of Send sends nothing and declines nothing. When the composer holds a text, a notice says that the app still sends the message before. This is baseline behaviour.
 
 ### Slice 1 clarification: Text of a request on the card
 
@@ -151,7 +156,8 @@ All fields below are visible to clients.
 - Run id. Text, required. Run that holds the request.
 - Request id. Text, required. Approval request shown by the row.
 - Kind. Text, required. `command`, `file change` or `file read`.
-- Detail. Text, optional. The command text, the changed file paths or the text of a file read that the agent sent.
+- Detail. Text, optional. The command text, the paths of a file change under B3 or the text of a file read that the agent sent.
+- Paths unknown. Boolean, optional. True for a file change whose changed paths count as unknown under `05-provider-engine.md` B191.
 - Reason. Text, optional. The reason the agent sent.
 - State. Text, required. Activity item state: waiting, completed, cancelled, failed or interrupted.
 - Started at and completed at. Timestamps, optional. Start and end time of the row.
@@ -189,15 +195,15 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - E5. Answer approval request comes from a client without the `state-operate` scope. It fails with `scope-denied` under area 02 and changes nothing.
 - E6. A client repeats an answer command id. The stored reply returns under area 02 and the request resolves at most once.
 - E7. A run stops while an approval request is pending. Area 05 cancels the request. The pending card goes away and the request row stays as a normal activity row with its prompt.
-- E8. The agent exits during a turn or the provider worker closes in order. Area 05 cancels pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt.
-- E9. The provider worker connection fails or the server restarts. Area 05 expires pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt.
-- E10. Offline: no case. Area 14 owns a missing local connection.
-- E11. Answer approval request omits the approval decision. The server resolves the request with no decision and marks its row completed. The provider engine cannot deliver the answer. The timeline adds an error row that reports the answer delivery was not confirmed.
+- E8. The agent exits during a turn or the provider worker closes in order. Area 05 cancels pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt. An orderly stop of the server closes the worker in order too.
+- E9. The provider worker connection fails, or the server starts after a stop that was not orderly. Area 05 expires pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt.
+- E10. The connection to the server is not ready while a card shows. The card and its actions stay. An answer then fails under B35.
+- E11. Answer approval request omits the approval decision. The server refuses it with `invalid-request` and changes nothing. The card stays with both actions. This is a rule of Raktar Code, not baseline behaviour. The baseline takes such an answer. The card then goes away, and the agent waits with no answer.
 - E12. An answer of B24 fails, for example because another client answered the request. The app sends no message and shows the reason. The text stays in the draft.
 
 ## Acceptance criteria
 
-- A1. (B1, B2, B3, B4) Open a thread with a pending command request and a pending file change request. Check one card each with kind, detail and reason.
+- A1. (B1, B2, B3, B4) Open a thread with a pending command request and a pending file change request. Check one card each with kind, detail and reason. Let an agent ask for a change with an inside path in `path` and an outside path in `newPath`. Check that the card shows both paths. Let an agent ask for a change with one good diff and one diff with no path. Check that the card shows the good path. Check that the card says that the server could not read one or more paths of this change. Let an agent name an outside path in an earlier update of a call and an inside path in the request. Check that the card shows both paths.
 - A2. (B5, B6) Check Approve and Decline on a pending card. Check both actions disable during send and for a client without the scope.
 - A3. (B7, B8, B9, B10, B11, B12) Answer one of two pending requests with approve and the other with decline. Check the decision, resolved state, commit cursor, normal work row with its prompt, one changed request and the continued turn.
 - A4. (B13, B14, B15, B16) Keep a request pending. Check pending state, pending request summary, open run, row order and row after the request ends.
@@ -205,7 +211,7 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - A6. (B18, E7, E8, E9) Stop a run, end the agent, close the worker, fail the worker connection and restart the server. Check that the pending card goes away. Check that the work row remains with its prompt and the end state follows area 05.
 - A7. (E1, E2, E3, E4, E5) Send answers with an unknown id, an ended request, no live path, a bad decision and no scope. Check each error and no change.
 - A8. (E6) Repeat one answer command id. Check the stored reply and a single resolution.
-- A9. (E11) Send an answer with no decision. Check the resolved request, completed row and error row for unconfirmed delivery.
+- A9. (E11) Send an answer with no decision. Check that it gets `invalid-request`. Check that the card stays with both actions. Approve the request. Check that the agent goes on.
 - A10. (B19, B21) Send approval card detail and reason from the agent up to the line bound of `05-provider-engine.md` B112. Check that the server takes them.
 - A11. (B20, B22) Leave the approval request unanswered and let no stop, agent exit or orderly close occur. Check that the wait has no time limit of its own and the run stays open. Then answer, stop, let the agent exit or close in order. Check each ends the wait.
 - A12. (B23, B24, B25) Let two requests wait and show both cards. Check that the composer says what a message does. Send a message. Check that the server gets one decline for each request and then the message. Check that both requests have the state resolved and the decision decline.
@@ -215,6 +221,7 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - A16. (B29, B30, B31, B32) Show a command of 50 lines. Check that the box is at most 160 logical pixels high. Check that a hint asks the person to scroll. Show a command of 100,001 code units. Check that the card shows the number of hidden code units. Check that it shows the last 4,000 code units. Show a command with a carriage return, a zero width space and the character U+202E. Check that the card shows the name of each one. Press each default shortcut except the stop shortcut while the card shows. Check that no key answers the request.
 - A17. (B33) Let two requests wait. Show the card of the first one, and keep the update with the second one from reaching the app. Send a message. Check that no request has the decision approve. Check that the agent ran the command of no request.
 - A18. (B34) Show a request whose reason holds the character `U+202E` and a zero width space. Check that the card shows the name of each one in the reason. Check that the words of the reason keep their order.
+- A19. (B6, B24, B35, B36, E10) End the connection while a card shows. Check that both actions are active. Activate Approve. Check the error notice. Check that the card stays with both actions. Let the connection come back and activate Approve. Check that the agent goes on. Let another request wait, and keep the server from its reply to the answer. Type a text and press Send two times. Check that the server gets one answer. Check the notice of the second press.
 
 ## Open questions
 

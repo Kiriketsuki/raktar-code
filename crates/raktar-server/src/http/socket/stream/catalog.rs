@@ -50,6 +50,7 @@ pub(super) async fn subscribe_catalog(
         cursor,
         latest,
         None,
+        false,
     )
     .await
     {

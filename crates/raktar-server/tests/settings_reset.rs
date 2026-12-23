@@ -440,6 +440,7 @@ fn event_signatures(events: &[raktar_store::StoredEvent]) -> Vec<EventSignature>
 fn default_agent_settings() -> LocalAgentSettings {
     LocalAgentSettings {
         enabled: true,
+        display_name: None,
         executable: "agent".to_string(),
         arguments: Vec::new(),
         environment: Vec::new(),

@@ -1,17 +1,19 @@
 use super::super::frames;
 use super::live::dispatch_live_event;
 use super::replay::{ReplayError, build_replay};
-use super::thread::{snapshot_for_projection, thread_snapshot_envelope};
+use super::thread::{snapshot_for_projection, thread_snapshot_envelope, thread_update_envelope};
 use super::{CatalogSubscription, StreamState, SubscriptionKind};
 use crate::command_task::LiveEvent;
 use crate::thread_parts::{PageToken, ThreadProjection};
-use raktar_core::{ThreadRecord, thread_stream};
-use raktar_messages::{Event, Value};
+use raktar_core::{ACTIVITY_ITEM_CHANGED_EVENT, ThreadRecord, thread_stream};
+use raktar_messages::{ActivityItemChanged, ActivityItemRecord, Event, ToValue, Value, to_text};
 use raktar_store::StoredEvent;
 use raktar_wire::{
     EnvelopeKind, THREAD_REPLAY_MAX_BYTES, THREAD_REPLAY_MAX_EVENTS, ThreadSnapshot,
 };
 use serde_json::json;
+
+const FIXED_TIME: &str = "2027-01-01T00:00:00Z";
 
 fn stored(seq: i64, stream: &str, event_type: &str) -> StoredEvent {
     StoredEvent {
@@ -78,6 +80,62 @@ fn thread_live(sequence: i64, thread_id: &str, event_type: &str) -> LiveEvent {
     }
 }
 
+fn item(item_id: &str, text: &str, status: &str) -> ActivityItemRecord {
+    ActivityItemRecord {
+        item_id: item_id.to_string(),
+        thread_id: "thread-1".to_string(),
+        run_id: None,
+        ordinal: 1,
+        item_type: "message".to_string(),
+        status: status.to_string(),
+        body: Value::Record(vec![
+            ("role".to_string(), Value::Text("assistant".to_string())),
+            ("maker".to_string(), Value::Text("agent".to_string())),
+            ("text".to_string(), Value::Text(text.to_string())),
+            (
+                "created_at".to_string(),
+                Value::Text(FIXED_TIME.to_string()),
+            ),
+        ]),
+        updated_at: FIXED_TIME.to_string(),
+    }
+}
+
+fn activity_event(sequence: u64, item: ActivityItemRecord, continues_from: Option<u64>) -> Event {
+    Event {
+        event_sequence: sequence,
+        event_id: format!("item-event-{sequence}"),
+        command_id: None,
+        stream: thread_stream("thread-1"),
+        stream_position: sequence,
+        event_type: ACTIVITY_ITEM_CHANGED_EVENT.to_string(),
+        occurred_at: FIXED_TIME.to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload: ActivityItemChanged {
+            item,
+            continues_from,
+        }
+        .to_value(),
+    }
+}
+
+fn stored_activity(seq: i64, event: &Event) -> StoredEvent {
+    StoredEvent {
+        seq,
+        event_id: event.event_id.clone(),
+        command_id: None,
+        stream: event.stream.clone(),
+        stream_position: i64::try_from(event.stream_position).expect("position fits"),
+        event_type: event.event_type.clone(),
+        occurred_at: 0,
+        run_id: None,
+        turn_step_id: None,
+        payload: to_text(event).expect("event text"),
+        schema_version: 1,
+    }
+}
+
 fn held_thread_subscription(id: &str) -> CatalogSubscription {
     let mut subscription =
         CatalogSubscription::new_thread(id.to_string(), 0, thread_stream("thread-1"));
@@ -133,7 +191,7 @@ fn a11_b35_thread_replay_over_event_bound_falls_back_to_snapshot() {
         })
         .collect();
     assert!(matches!(
-        build_replay(SubscriptionKind::Thread, "sub", 0, &events),
+        build_replay(SubscriptionKind::Thread, "sub", 0, &events, false),
         Err(ReplayError::SnapshotFallback)
     ));
 }
@@ -156,7 +214,7 @@ fn a11_b35_thread_replay_over_byte_bound_falls_back_to_snapshot() {
         schema_version: 1,
     };
     assert!(matches!(
-        build_replay(SubscriptionKind::Thread, "sub", 0, &[stored]),
+        build_replay(SubscriptionKind::Thread, "sub", 0, &[stored], false),
         Err(ReplayError::SnapshotFallback)
     ));
 }
@@ -221,4 +279,143 @@ fn a38_b187_thread_first_frames_held_overflow_ends_only_that_subscription() {
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].id.as_deref(), Some("healthy"));
     assert_eq!(frames[0].payload["cursor"], 1_002);
+}
+
+#[test]
+fn b32_b141_thread_update_chunk_uses_utf16_offset_and_times() {
+    let event = activity_event(6, item("item-1", "Hi 😀 there", "running"), Some(5));
+    let frame = thread_update_envelope("sub", 6, &event, true).expect("frame");
+    assert_eq!(frame.kind, EnvelopeKind::Update);
+    assert_eq!(frame.name, "thread");
+    assert_eq!(frame.payload["cursor"], 6);
+    assert!(frame.payload.get("event").is_none());
+    let chunk = &frame.payload["text_chunk"];
+    assert_eq!(chunk["target_kind"], "activity_item");
+    assert_eq!(chunk["target_id"], "item-1");
+    assert_eq!(chunk["offset"], 5);
+    assert_eq!(chunk["chunk"], " there");
+    assert_eq!(chunk["recorded_at"], FIXED_TIME);
+    assert_eq!(chunk["updated_at"], FIXED_TIME);
+    assert!(chunk.get("final").is_none());
+}
+
+#[test]
+fn b32_chunk_marks_final_when_item_completed_and_full_update_without_stream_text() {
+    let event = activity_event(7, item("item-1", "Hello world", "completed"), Some(5));
+    let chunk_frame = thread_update_envelope("sub", 7, &event, true).expect("chunk");
+    assert_eq!(chunk_frame.payload["text_chunk"]["final"], true);
+    let full_frame = thread_update_envelope("sub", 7, &event, false).expect("full");
+    assert!(full_frame.payload.get("text_chunk").is_none());
+    assert_eq!(full_frame.payload["cursor"], 7);
+    assert_eq!(
+        full_frame.payload["event"]["type"],
+        ACTIVITY_ITEM_CHANGED_EVENT
+    );
+    assert_eq!(
+        full_frame.payload["event"]["payload"]["item"]["body"]["text"],
+        "Hello world"
+    );
+}
+
+#[test]
+fn b32_b141_thread_update_sends_whole_item_without_continues_from() {
+    let event = activity_event(8, item("item-1", "New text", "running"), None);
+    let frame = thread_update_envelope("sub", 8, &event, true).expect("frame");
+    assert!(frame.payload.get("text_chunk").is_none());
+    assert_eq!(
+        frame.payload["event"]["payload"]["item"]["body"]["text"],
+        "New text"
+    );
+}
+
+#[test]
+fn b32_stopped_item_status_sends_the_whole_item_in_place_of_a_chunk() {
+    for status in ["interrupted", "failed", "cancelled"] {
+        let event = activity_event(9, item("item-1", "Hello", status), Some(3));
+        let frame = thread_update_envelope("sub", 9, &event, true).expect("frame");
+        assert!(frame.payload.get("text_chunk").is_none(), "status {status}");
+        assert_eq!(frame.payload["event"]["type"], ACTIVITY_ITEM_CHANGED_EVENT);
+        assert_eq!(frame.payload["event"]["payload"]["item"]["status"], status);
+        assert_eq!(
+            frame.payload["event"]["payload"]["item"]["body"]["text"],
+            "Hello"
+        );
+    }
+}
+
+#[test]
+fn b32_b141_running_and_completed_steps_still_send_text_parts() {
+    for (status, is_final) in [("running", None), ("completed", Some(true))] {
+        let event = activity_event(10, item("item-1", "Hello", status), Some(3));
+        let frame = thread_update_envelope("sub", 10, &event, true).expect("frame");
+        assert!(frame.payload.get("event").is_none(), "status {status}");
+        let chunk = &frame.payload["text_chunk"];
+        assert_eq!(chunk["chunk"], "lo");
+        match is_final {
+            Some(value) => assert_eq!(chunk["final"], value),
+            None => assert!(chunk.get("final").is_none()),
+        }
+    }
+}
+
+#[test]
+fn b33_b188_thread_chunk_frame_is_the_same_for_live_and_replay() {
+    let event = activity_event(6, item("item-1", "Hello world", "completed"), Some(5));
+    let mut state = StreamState::new();
+    state.subscriptions = vec![
+        CatalogSubscription::new_thread("sub".to_string(), 5, thread_stream("thread-1"))
+            .with_stream_text(true),
+    ];
+    let live = LiveEvent {
+        sequence: 6,
+        event: event.clone(),
+    };
+    let (mut state, alive) = dispatch_live_event(state, live);
+    assert!(alive);
+    let live_frame = state.next_frame().expect("live chunk");
+    assert_eq!(live_frame.payload["text_chunk"]["chunk"], " world");
+    let replay = build_replay(
+        SubscriptionKind::Thread,
+        "sub",
+        5,
+        &[stored_activity(6, &event)],
+        true,
+    )
+    .expect("replay");
+    assert_eq!(replay.cursor, 6);
+    assert_eq!(replay.frames.len(), 1);
+    assert_eq!(replay.frames[0].payload, live_frame.payload);
+}
+
+#[test]
+fn b7_text_chunk_live_update_goes_through_the_subscription_window() {
+    let event = activity_event(6, item("item-1", "Hello world", "completed"), Some(5));
+    let mut state = StreamState::new();
+    state.subscriptions = vec![
+        CatalogSubscription::new_thread("sub".to_string(), 5, thread_stream("thread-1"))
+            .with_stream_text(true),
+    ];
+    let live = LiveEvent { sequence: 6, event };
+    let (mut state, alive) = dispatch_live_event(state, live);
+    assert!(alive);
+    assert_eq!(
+        state
+            .subscriptions
+            .first()
+            .expect("sub")
+            .window
+            .item_count(),
+        1
+    );
+    let frame = state.next_frame().expect("frame");
+    assert!(frame.payload.get("text_chunk").is_some());
+    assert_eq!(
+        state
+            .subscriptions
+            .first()
+            .expect("sub")
+            .window
+            .item_count(),
+        0
+    );
 }

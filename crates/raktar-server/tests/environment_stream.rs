@@ -283,6 +283,7 @@ async fn a27_b162_b163_local_agent_settings_update_redacts_secrets() {
     assert_eq!(snapshot["local_agent_settings"], json!([]));
     let settings = LocalAgentSettings {
         enabled: true,
+        display_name: None,
         executable: "agent".to_string(),
         arguments: vec!["--models".to_string(), "a=Alpha".to_string()],
         environment: vec![
@@ -323,6 +324,49 @@ async fn a27_b162_b163_local_agent_settings_update_redacts_secrets() {
         }])
     );
     assert!(!value.to_string().contains("hidden"));
+    rig.shutdown().await;
+}
+
+fn named_agent_settings(display_name: Option<&str>) -> LocalAgentSettings {
+    LocalAgentSettings {
+        enabled: true,
+        display_name: display_name.map(str::to_string),
+        executable: "agent".to_string(),
+        arguments: Vec::new(),
+        environment: Vec::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b159_b168_local_agent_display_name_in_reply_and_stream() {
+    let rig = spawn_rig("environment-local-agent-name").await;
+    let session = session_token(rig.port);
+    let mut client = open_socket(rig.port, &session);
+    subscribe_environment(&mut client, json!({}));
+    let _ = expect_snapshot(&mut client);
+    let handle = rig.system.handle();
+    let saved = handle
+        .save_local_agent_settings("cmd-name", named_agent_settings(Some("  Work Agent  ")))
+        .await
+        .expect("save name");
+    let SettingsSaveOutcome::Saved(saved) = saved else {
+        panic!("display name save must pass");
+    };
+    assert_eq!(saved.display_name.as_deref(), Some("Work Agent"));
+    let (part, value) = expect_update(&mut client);
+    assert_eq!(part, "local_agent_settings");
+    assert_eq!(value[0]["display_name"], "Work Agent");
+    let removed = handle
+        .save_local_agent_settings("cmd-name-remove", named_agent_settings(None))
+        .await
+        .expect("remove name");
+    let SettingsSaveOutcome::Saved(removed) = removed else {
+        panic!("display name removal must pass");
+    };
+    assert_eq!(removed.display_name, None);
+    let (part, value) = expect_update(&mut client);
+    assert_eq!(part, "local_agent_settings");
+    assert!(value[0].get("display_name").is_none());
     rig.shutdown().await;
 }
 

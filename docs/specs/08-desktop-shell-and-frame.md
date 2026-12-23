@@ -107,7 +107,7 @@ Main window and startup:
 - B28. Enter with Shift or Alt held does not send. It inserts a line break in the composer.
 - B29. The default new thread shortcuts are primary modifier plus N and primary modifier plus Shift plus O.
 - B30. The new thread shortcuts apply when no terminal has focus and no modal page covers the thread. They open a draft thread through area 10 in the current or default project.
-- B31. The default stop shortcut is Escape. The stop shortcut applies when neither a terminal nor a preview has focus. B48 comes before this rule.
+- B31. The default stop shortcut is Escape. The stop shortcut applies when neither a terminal nor the work panel has the keyboard focus. B48 comes before this rule.
 - B32. The stop shortcut applies when focus is outside an editable field. It also applies when focus is in the composer and the composer is empty.
 - B33. While the open thread has work that area 13 can stop, the stop shortcut asks area 13 to stop it. It shows the same pending state as the stop control. A key repeat asks once.
 - B34. Shortcut labels use the effective keyboard binding for the platform. The primary modifier label is Command on macOS and Control elsewhere.
@@ -136,7 +136,7 @@ Main window and startup:
 
 ### Slice 1 clarification: Escape, notices and sidebar frame
 
-- B48. An open menu, list, dialog or modal screen takes Escape first, and the open overlay of B24 does so too. The same key press does not stop the run under B31. Escape that ends a text composition does not stop a run either. This is baseline behaviour.
+- B48. An open menu, list, dialog or modal screen takes Escape first. The open overlay of B24 and a work panel that lies over the chat do so too, as `16-work-panel-and-files.md` B53 says. The same key press does not stop the run under B31. Escape that ends a text composition does not stop a run either. This is baseline behaviour.
 - B49. This rule holds for each notice except the ones of B54. A notice shows at the top right of the window, below the top bar. It is at most 360 logical pixels wide. The newest notice comes first, and at most three show at one time. Each notice has a close control. A notice goes away after 5 seconds, except when its own rule says that it stays. This is baseline behaviour.
 - B50. The 5 seconds of B49 stand still while the pointer is over a notice and while a notice has the keyboard focus. They stand still too while the window is not the active window. This is baseline behaviour.
 - B51. The sidebar is 256 logical pixels wide. It has a header, a list and a footer. The header and the footer keep their place, and only the list scrolls. This is baseline behaviour. `09-sidebar-and-threads.md` owns what they hold.

@@ -49,6 +49,7 @@ fn current_exe_path() -> String {
 pub(crate) fn helper_settings(report: &Path) -> LocalAgentSettings {
     LocalAgentSettings {
         enabled: true,
+        display_name: None,
         executable: current_exe_path(),
         arguments: vec![
             "--ignored".to_string(),
@@ -168,6 +169,7 @@ pub(crate) fn log_event_count(event: &str) -> usize {
 pub(crate) fn plain_settings(executable: &str, arguments: &[&str]) -> LocalAgentSettings {
     LocalAgentSettings {
         enabled: true,
+        display_name: None,
         executable: executable.to_string(),
         arguments: arguments.iter().map(|arg| (*arg).to_string()).collect(),
         environment: Vec::new(),

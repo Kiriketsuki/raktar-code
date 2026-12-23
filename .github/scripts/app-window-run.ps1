@@ -1,0 +1,31 @@
+$ErrorActionPreference = 'Stop'
+
+$moduleDir = Join-Path $PSScriptRoot 'app-window-run'
+$modules = @(
+    'setup.ps1',
+    'summary.ps1',
+    'logs.ps1',
+    'placement.ps1',
+    'window.ps1',
+    'processes.ps1',
+    'app.ps1',
+    'pictures.ps1',
+    'run-first.ps1',
+    'run-second.ps1',
+    'run-third.ps1',
+    'main.ps1'
+)
+foreach ($module in $modules) {
+    . (Join-Path $moduleDir $module)
+}
+
+$exitCode = 0
+try {
+    Initialize-NativeWindowApi
+    Invoke-AppWindowRun
+} catch {
+    Add-Failure "Unhandled error: $($_.Exception.Message)"
+} finally {
+    $exitCode = Complete-RunCleanup
+}
+exit $exitCode

@@ -64,7 +64,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 
 - B1. A client reads approval requests and request rows from the thread snapshot and thread updates of `02-wire-protocol.md`.
 - B2. The timeline shows one approval card for each pending approval request. The card names the request kind.
-- B3. The request kinds in Slice 1 are command and file change. A command card shows the command text the agent sent. A file change card shows the changed file paths the agent sent. B29 to B31 say how the card shows this text.
+- B3. The request kinds in Slice 1 are command, file change and file read. A file read card comes from a fetch only, as `05-provider-engine.md` B188 says. It shows the text that the agent sent, such as a web address. A command card shows the command text the agent sent. A file change card shows the changed file paths the agent sent. B29 to B31 say how the card shows this text.
 - B4. The card shows the reason the agent sent when a reason is present.
 - B5. A pending request with a live answer path shows an Approve action and a Decline action.
 - B6. The card disables both actions while the client sends an answer. A client without the `state-operate` scope sees both actions disabled.

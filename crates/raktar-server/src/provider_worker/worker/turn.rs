@@ -20,8 +20,8 @@ use super::{
     AgentRuntime, EVENT_APPROVAL_INPUT_REFUSED, EVENT_AUTO_APPROVAL_FAILED,
     EVENT_PENDING_CANCEL_FAILED, EVENT_REFUSED_CANCEL_FAILED, FinishedTurn, MSG_NO_ACTIVE_TURN,
     MSG_REQUEST_NOT_FOUND, MSG_TURN_ALREADY_ACTIVE, PendingEntry, TAG_NO_ACTIVE_TURN,
-    TAG_PROMPT_ERROR, TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT, TAG_TRANSPORT_CLOSED,
-    TAG_TURN_ALREADY_ACTIVE, TurnExit, TurnStep, WorkerActor, WorkerCommand,
+    TAG_PROMPT_ERROR, TAG_REFUSED_APPROVAL_CANCELLED, TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT,
+    TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE, TurnExit, TurnStep, WorkerActor, WorkerCommand,
 };
 
 impl WorkerActor {
@@ -339,7 +339,7 @@ impl WorkerActor {
     ) {
         let reason_tag = match self.pending.remove(unique_id) {
             Some(entry) => match runtime.connection.cancel_approval(&entry.driver_request_id) {
-                Ok(()) => TAG_REQUEST_NOT_FOUND,
+                Ok(()) => TAG_REFUSED_APPROVAL_CANCELLED,
                 Err(error) => error.tag(),
             },
             None => TAG_REQUEST_NOT_FOUND,

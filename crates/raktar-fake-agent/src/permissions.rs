@@ -1,5 +1,6 @@
 use std::sync::atomic::Ordering;
 
+use agent_client_protocol::__private::serde_json::{Value, from_str};
 use agent_client_protocol::v1::schema::{
     Diff, PermissionOption, PermissionOptionKind, PromptResponse, RequestPermissionOutcome,
     RequestPermissionRequest, Terminal, ToolCallContent, ToolCallId, ToolCallLocation,
@@ -110,6 +111,11 @@ fn permission_request(
             "path": path,
             "newPath": new_path,
         }));
+    }
+    if let Some(input) = &options.permission_input_json {
+        if let Ok(value) = from_str::<Value>(input) {
+            fields = fields.raw_input(value);
+        }
     }
     if options.permission_unknown_content {
         fields = fields.content(vec![ToolCallContent::Terminal(Terminal::new(

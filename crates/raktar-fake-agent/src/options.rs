@@ -30,6 +30,7 @@ const PERMISSION_OPTIONS_FLAG: &str = "--permission-options";
 const PERMISSION_LOCATIONS_FLAG: &str = "--permission-locations";
 const PERMISSION_DIFF_PATHS_FLAG: &str = "--permission-diff-paths";
 const PERMISSION_INPUT_PATHS_FLAG: &str = "--permission-input-paths";
+const PERMISSION_INPUT_JSON_FLAG: &str = "--permission-input-json";
 const PERMISSION_EARLIER_PATHS_FLAG: &str = "--permission-earlier-paths";
 const PERMISSION_ID_ONLY_FLAG: &str = "--permission-id-only";
 const PERMISSION_BLANK_LOCATION_FLAG: &str = "--permission-blank-location";
@@ -125,6 +126,7 @@ pub struct ScriptOptions {
     pub permission_locations: Vec<String>,
     pub permission_diff_paths: Vec<String>,
     pub permission_input_paths: Vec<String>,
+    pub permission_input_json: Option<String>,
     pub permission_earlier_paths: Vec<String>,
     pub permission_id_only: bool,
     pub permission_blank_location: bool,
@@ -211,6 +213,10 @@ impl ScriptOptions {
                 PERMISSION_INPUT_PATHS_FLAG => {
                     let value = parse_text_arg(PERMISSION_INPUT_PATHS_FLAG, args.next())?;
                     options.permission_input_paths = parse_locations(&value);
+                }
+                PERMISSION_INPUT_JSON_FLAG => {
+                    options.permission_input_json =
+                        Some(parse_text_arg(PERMISSION_INPUT_JSON_FLAG, args.next())?);
                 }
                 PERMISSION_EARLIER_PATHS_FLAG => {
                     let value = parse_text_arg(PERMISSION_EARLIER_PATHS_FLAG, args.next())?;

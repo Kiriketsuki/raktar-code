@@ -503,3 +503,40 @@ async fn owner_routine_actions_asks_as_ask_first() {
     run_case(&rig, 1, edit).await;
     stop_rig(rig).await;
 }
+
+fn input_json_args(value: serde_json::Value) -> Vec<String> {
+    vec!["--permission-input-json".to_owned(), value.to_string()]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B189, B190, B191 and A68.
+async fn b190_b191_deeper_list_null_blank_and_guard_only_input_paths() {
+    let rig = start_rig("worker-370-input-roles", fast_config()).await;
+    let inside = rig
+        .workspace
+        .join("inside.txt")
+        .to_string_lossy()
+        .into_owned();
+    let mut deeper = accept_case(Vec::new(), ToolKind::Edit, true);
+    deeper.args = input_json_args(serde_json::json!({
+        "nested": { "path": inside.clone() }
+    }));
+    let mut list = accept_case(Vec::new(), ToolKind::Edit, true);
+    list.args = input_json_args(serde_json::json!({ "path": [inside.clone()] }));
+    let mut null_field = accept_case(vec![inside.clone()], ToolKind::Edit, false);
+    null_field.args = input_json_args(serde_json::json!({ "newPath": null }));
+    let mut blanks = accept_case(Vec::new(), ToolKind::Edit, true);
+    blanks.args = input_json_args(serde_json::json!({ "path": "   " }));
+    let mut guard_only = accept_case(Vec::new(), ToolKind::Edit, true);
+    guard_only.args = input_json_args(serde_json::json!({ "fileName": inside.clone() }));
+    let mut guard_inside = accept_case(Vec::new(), ToolKind::Edit, false);
+    guard_inside.args = input_json_args(serde_json::json!({
+        "path": inside.clone(),
+        "newPath": inside,
+    }));
+    let cases = vec![deeper, list, null_field, blanks, guard_only, guard_inside];
+    for (index, case) in cases.into_iter().enumerate() {
+        run_case(&rig, index, case).await;
+    }
+    stop_rig(rig).await;
+}

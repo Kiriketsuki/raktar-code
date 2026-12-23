@@ -171,7 +171,8 @@ fn b30_changed_paths_keep_relative_paths() {
 }
 
 #[test]
-fn b30_changed_paths_read_all_eight_input_path_fields() {
+// Spec 05 B190 and A68.
+fn b190_changed_paths_read_only_top_level_primary_input_fields() {
     let inside = absolute_path(&["workspace", "inside.txt"]);
     let fields = [
         "path",
@@ -207,8 +208,12 @@ fn b30_changed_paths_read_all_eight_input_path_fields() {
         start_and_collect(connection).await
     });
     let paths = known_paths(&events);
-    for path in &expected {
-        assert!(paths.contains(path), "missing path {path}");
+    for (field, path) in fields.iter().zip(&expected) {
+        if matches!(*field, "path" | "filePath" | "file_path") {
+            assert!(paths.contains(path), "missing path {path}");
+        } else {
+            assert!(!paths.contains(path), "guard path {field} counts");
+        }
     }
 }
 

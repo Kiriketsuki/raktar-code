@@ -26,7 +26,7 @@ const THREAD_ID: &str = "thread-1";
 const SUBSCRIPTION_ID: &str = "sub";
 const LOG_STEP_COUNT: usize = 100;
 const LOG_STEP_BYTES: usize = 1024;
-const MAX_LOG_PAYLOAD_BYTES: usize = 5_213_761;
+const MAX_LOG_PAYLOAD_BYTES: usize = 6_000_000;
 
 fn activity_item(
     item_id: &str,

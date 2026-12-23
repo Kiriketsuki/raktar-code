@@ -17,22 +17,25 @@ fn table_view<'a>(
     (view, visual)
 }
 
-fn table_cell(cx: &VisualTestContext, row: usize, cell: usize) -> Bounds<Pixels> {
-    cx.debug_bounds(&format!("message-text-table-cell-0-{row}-{cell}"))
-        .expect("table cell")
+fn table_cell(cx: &mut VisualTestContext, row: usize, cell: usize) -> Bounds<Pixels> {
+    let selector: &'static str =
+        Box::leak(format!("message-text-table-cell-0-{row}-{cell}").into_boxed_str());
+    cx.debug_bounds(selector).expect("table cell")
 }
 
-fn assert_columns_aligned(cx: &VisualTestContext, rows: usize, cols: usize) {
+fn assert_columns_aligned(cx: &mut VisualTestContext, rows: usize, cols: usize) {
     for col in 0..cols {
-        let first = table_cell(cx, 0, col);
+        let first_left = table_cell(cx, 0, col).origin.x.as_f32();
+        let first_width = table_cell(cx, 0, col).size.width.as_f32();
+        let first_right = table_cell(cx, 0, col).right().as_f32();
         for row in 1..rows {
             let next = table_cell(cx, row, col);
-            assert!((next.origin.x.as_f32() - first.origin.x.as_f32()).abs() < 0.1);
-            assert!((next.size.width.as_f32() - first.size.width.as_f32()).abs() < 0.1);
+            assert!((next.origin.x.as_f32() - first_left).abs() < 0.1);
+            assert!((next.size.width.as_f32() - first_width).abs() < 0.1);
         }
         if col + 1 < cols {
             let next_left = table_cell(cx, 0, col + 1).origin.x.as_f32();
-            assert!((first.right().as_f32() - next_left).abs() < 0.1);
+            assert!((first_right - next_left).abs() < 0.1);
         }
     }
 }
@@ -66,10 +69,11 @@ fn b48_b49_a11y_roles_marks_and_no_image_load(cx: &mut TestAppContext) {
 fn b48_a14_picture_with_web_address_starts_no_network_request(cx: &mut TestAppContext) {
     let requests = Arc::new(AtomicUsize::new(0));
     let count = requests.clone();
-    let client = gpui::http_client::FakeHttpClient::create(move |_request| {
-        count.fetch_add(1, Ordering::SeqCst);
-        async move { Err(std::io::Error::other("the test blocks the network").into()) }
-    });
+    let client: Arc<dyn gpui::http_client::HttpClient> =
+        gpui::http_client::FakeHttpClient::create(move |_request| {
+            count.fetch_add(1, Ordering::SeqCst);
+            async move { Err(std::io::Error::other("the test blocks the network").into()) }
+        });
     cx.update(|cx| cx.set_http_client(client));
     let text = "Look at this answer.\n\n![invented diagram](https://example.com/pic.png)";
     let (_view, cx) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
@@ -135,7 +139,7 @@ fn b48_a14_table_row_with_fewer_cells_gets_empty_cells(cx: &mut TestAppContext) 
     let text = "| First | Second |\n| - | - |\n| only |\n";
     let (_view, cx) = table_view(cx, text);
     assert_columns_aligned(cx, 2, 2);
-    assert!(table_cell(cx, 1, 1).size.height > 0.0);
+    assert!(table_cell(cx, 1, 1).size.height.as_f32() > 0.0);
     let tree = support::a11y_tree(cx);
     assert!(tree.contains("\"role\": \"ColumnHeader\""));
 }
@@ -157,7 +161,7 @@ fn b48_a14_table_bold_and_code_columns_align(cx: &mut TestAppContext) {
     assert_columns_aligned(cx, 3, 2);
 }
 
-fn select_text(cx: &mut VisualTestContext, selector: &str) {
+fn select_text(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx.debug_bounds(selector).expect("selectable cell");
     cx.simulate_mouse_down(
         point(bounds.origin.x + px(1.0), bounds.center().y),

@@ -1,7 +1,9 @@
 use raktar_core::binding_rules::{ResetBindingRule, SaveBindingRule};
 use raktar_core::{
-    Command as CoreCommand, CreateThread, DecisionState, DeleteThread, RenameThread,
-    ResetServerSettings, RetireThread, SaveServerSettings, decide, rebuild,
+    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, Command as CoreCommand, CoreError,
+    CreateThread, DecisionState, DeleteThread, RUN_ORDINAL_STRIDE, RenameThread,
+    ResetServerSettings, RetireThread, RunError, SaveServerSettings, decide,
+    rebuild_with_item_places_and_stream_positions,
 };
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
@@ -22,13 +24,28 @@ use super::{FOLLOW_UP_FAILED_TAG, FOLLOW_UP_UNREADABLE_TAG};
 
 pub(super) fn rebuild_decision_state(store: &Store) -> Result<DecisionState, CommandSystemError> {
     let stored_events = store
-        .read_events(&EventFilter::default())
+        .read_events_excluding_type(&EventFilter::default(), ACTIVITY_ITEM_CHANGED_EVENT)
         .map_err(CommandSystemError::Store)?;
     let event_texts: Vec<String> = stored_events
         .into_iter()
         .map(|event| event.payload)
         .collect();
-    rebuild(&event_texts).map_err(CommandSystemError::Replay)
+    let excluded_positions: Vec<(String, u64)> = store
+        .read_max_stream_positions(ACTIVITY_ITEM_CHANGED_EVENT)
+        .map_err(CommandSystemError::Store)?
+        .into_iter()
+        .map(|entry| (entry.stream, entry.stream_position))
+        .collect();
+    let stride = i64::try_from(RUN_ORDINAL_STRIDE)
+        .map_err(|_| CommandSystemError::Replay(CoreError::Run(RunError::OrdinalOverflow)))?;
+    let item_places: Vec<(String, u64)> = store
+        .read_max_places_by_thread(ACTIVITY_ITEM_RECORD_KIND, stride)
+        .map_err(CommandSystemError::Store)?
+        .into_iter()
+        .map(|entry| (entry.thread_id, entry.place))
+        .collect();
+    rebuild_with_item_places_and_stream_positions(&event_texts, &item_places, &excluded_positions)
+        .map_err(CommandSystemError::Replay)
 }
 
 pub(super) async fn run_command_task(

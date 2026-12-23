@@ -2,6 +2,8 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+pub const MAX_BLOCK_DEPTH: usize = 32;
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ParsedText {
     pub blocks: Vec<Block>,
@@ -72,7 +74,7 @@ pub fn parse_message_text(input: &str, preserve_line_breaks: bool) -> ParsedText
     options.insert(Options::ENABLE_TASKLISTS);
     let mut events = Parser::new_ext(input, options);
     ParsedText {
-        blocks: parse_blocks(&mut events, preserve_line_breaks, None),
+        blocks: parse_blocks(&mut events, preserve_line_breaks, None, 0),
     }
 }
 
@@ -80,12 +82,13 @@ fn parse_blocks<'a>(
     events: &mut impl Iterator<Item = Event<'a>>,
     preserve: bool,
     end: Option<TagEnd>,
+    depth: usize,
 ) -> Vec<Block> {
     let mut blocks = Vec::new();
     while let Some(event) = events.next() {
         match event {
             Event::Start(tag) => {
-                if let Some(block) = parse_started_block(tag, events, preserve) {
+                if let Some(block) = parse_started_block(tag, events, preserve, depth) {
                     blocks.push(block);
                 }
             }
@@ -113,6 +116,7 @@ fn parse_started_block<'a>(
     tag: Tag<'a>,
     events: &mut impl Iterator<Item = Event<'a>>,
     preserve: bool,
+    depth: usize,
 ) -> Option<Block> {
     let end = tag.to_end();
     match tag {
@@ -128,14 +132,77 @@ fn parse_started_block<'a>(
             })
         }
         Tag::CodeBlock(kind) => Some(Block::CodeBlock(parse_code_block(kind, events))),
-        Tag::BlockQuote(_) => Some(Block::Quote(parse_blocks(events, preserve, Some(end)))),
-        Tag::List(start) => Some(Block::List(parse_list(start, events, preserve, end))),
+        Tag::BlockQuote(_) => {
+            if depth >= MAX_BLOCK_DEPTH {
+                flatten_block(events, preserve, end)
+            } else {
+                Some(Block::Quote(parse_blocks(
+                    events,
+                    preserve,
+                    Some(end),
+                    depth.saturating_add(1),
+                )))
+            }
+        }
+        Tag::List(start) => {
+            if depth >= MAX_BLOCK_DEPTH {
+                flatten_block(events, preserve, end)
+            } else {
+                Some(Block::List(parse_list(
+                    start,
+                    events,
+                    preserve,
+                    end,
+                    depth.saturating_add(1),
+                )))
+            }
+        }
         Tag::Table(_) => Some(Block::Table(parse_table(events, preserve))),
         Tag::HtmlBlock => parse_html_block(events, end),
         _ => {
             skip_to_end(events, end);
             None
         }
+    }
+}
+
+fn flatten_block<'a>(
+    events: &mut impl Iterator<Item = Event<'a>>,
+    preserve: bool,
+    end: TagEnd,
+) -> Option<Block> {
+    let mut text = String::new();
+    let mut depth = 0usize;
+    for event in events.by_ref() {
+        match event {
+            Event::Start(_) => depth = depth.saturating_add(1),
+            Event::End(tag_end) => {
+                if depth == 0 && tag_end == end {
+                    break;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Event::Text(value)
+            | Event::Html(value)
+            | Event::InlineHtml(value)
+            | Event::Code(value)
+            | Event::InlineMath(value)
+            | Event::DisplayMath(value) => text.push_str(&value),
+            Event::SoftBreak => text.push(if preserve { '\n' } else { ' ' }),
+            Event::HardBreak => text.push('\n'),
+            Event::TaskListMarker(checked) => {
+                text.push_str(if checked { "☑ " } else { "☐ " });
+            }
+            _ => {}
+        }
+    }
+    if text.is_empty() {
+        None
+    } else {
+        Some(Block::Paragraph(vec![Span {
+            text,
+            ..Span::default()
+        }]))
     }
 }
 
@@ -202,12 +269,13 @@ fn parse_list<'a>(
     events: &mut impl Iterator<Item = Event<'a>>,
     preserve: bool,
     end: TagEnd,
+    depth: usize,
 ) -> ListBlock {
     let mut items = Vec::new();
     while let Some(event) = events.next() {
         match event {
             Event::Start(Tag::Item) => {
-                let blocks = parse_blocks(events, preserve, Some(TagEnd::Item));
+                let blocks = parse_blocks(events, preserve, Some(TagEnd::Item), depth);
                 items.push(ListItem { blocks });
             }
             Event::End(tag_end) if tag_end == end => break,
@@ -699,5 +767,46 @@ mod tests {
         let next = parse_message_text(&grown, false);
         assert!(next.blocks.len() >= parsed.blocks.len());
         assert_eq!(&parsed.blocks[..], &next.blocks[..parsed.blocks.len()]);
+    }
+
+    #[test]
+    fn r1_2_m2_deep_nesting_is_capped_and_drops_safely() {
+        for input in deep_nesting_inputs() {
+            let parsed = parse_message_text(&input, false);
+            assert!(!parsed.blocks.is_empty());
+            assert!(block_depth(&parsed.blocks) <= MAX_BLOCK_DEPTH + 1);
+            let copy = parsed.clone();
+            assert_eq!(parsed, copy);
+            drop(parsed);
+            drop(copy);
+        }
+    }
+
+    fn deep_nesting_inputs() -> Vec<String> {
+        vec![
+            format!("{}x", "> ".repeat(10_000)),
+            format!("{}x", "- ".repeat(10_000)),
+            format!("{}x", "> - ".repeat(5_000)),
+        ]
+    }
+
+    fn block_depth(blocks: &[Block]) -> usize {
+        let mut max = 0usize;
+        let mut stack: Vec<(&[Block], usize)> = vec![(blocks, 1)];
+        while let Some((blocks, depth)) = stack.pop() {
+            max = max.max(depth);
+            for block in blocks {
+                match block {
+                    Block::Quote(inner) => stack.push((inner, depth + 1)),
+                    Block::List(list) => {
+                        for item in &list.items {
+                            stack.push((&item.blocks, depth + 1));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        max
     }
 }

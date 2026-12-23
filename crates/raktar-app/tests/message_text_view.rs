@@ -154,3 +154,17 @@ fn b24_512_kib_growing_text_parses_off_the_frame_path(cx: &mut TestAppContext) {
     assert_eq!(after.0, after.1);
     assert!(!view.read_with(cx, |view, _| view.model().blocks().is_empty()));
 }
+
+#[gpui::test]
+fn r1_2_m2_deep_nesting_renders_without_stack_overflow(cx: &mut TestAppContext) {
+    let text = format!(
+        "{}\n\n{}\n\n{}\n",
+        format!("{}x", "> ".repeat(10_000)),
+        format!("{}x", "- ".repeat(10_000)),
+        format!("{}x", "> - ".repeat(5_000)),
+    );
+    let (view, cx) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
+    support::activate(cx);
+    support::draw(cx);
+    assert!(!view.read_with(cx, |view, _| view.model().blocks().is_empty()));
+}

@@ -4107,6 +4107,7 @@ dependencies = [
  "axum",
  "futures",
  "getrandom 0.4.4",
+ "raktar-client",
  "raktar-core",
  "raktar-host",
  "raktar-launch",

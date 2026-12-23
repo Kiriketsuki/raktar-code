@@ -9,7 +9,8 @@ use common::catalog::BASE_SECONDS;
 use common::http::{Response, send_command, start_session};
 use common::rig::{HOST, RIG_SECRET, TestClock, token_for_seconds};
 use provider_worker_support::{
-    WorkerRig, agent_settings, args, fake_agent_path, fast_config, save_agent, start_rig, stop_rig,
+    WorkerRig, activity_text, agent_settings, args, fake_agent_path, fast_config, next_event,
+    save_agent, start_rig, stop_rig, turn_request,
 };
 use raktar_core::{
     ACTIVITY_ITEM_STATUS_CANCELLED, ACTIVITY_ITEM_STATUS_INTERRUPTED,
@@ -19,9 +20,10 @@ use raktar_core::{
     read_approval_request_record,
 };
 use raktar_messages::{ApprovalRequestEnd, ApprovalRequestRecord, FromValue, RunRecord};
+use raktar_messages::{PermissionMode, TurnStartReply, WorkStyle};
 use raktar_server::http::{HttpServer, HttpState};
 use raktar_server::identity::load_or_create_environment_identity;
-use raktar_server::provider_worker::WorkerStatus;
+use raktar_server::provider_worker::{ProviderEvent, ProviderTurnStatus, WorkerStatus};
 use raktar_server::runtime::RuntimeState;
 use raktar_server::state_home;
 use raktar_store::{EventFilter, Store};
@@ -278,6 +280,90 @@ fn completed_run_position(events: &[raktar_messages::Event]) -> i64 {
         })
         .map(|event| event.stream_position)
         .expect("completed run event")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_approval_request_answers_cancelled_without_a_card() {
+    let rig = start_rig("approval-refused-request", fast_config()).await;
+    let binary = fake_agent_path();
+    save_agent(
+        &rig,
+        "cmd-agent",
+        agent_settings(
+            &binary,
+            &args(&["--turn-script", "full", "--prompt-delay-ms", "500"]),
+        ),
+    )
+    .await;
+    let request = turn_request(
+        "thread-refused",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
+    let mut events = rig.workers.subscribe();
+    rig.system
+        .handle()
+        .seed_test_turn(&request.thread_id, &request.run_id, &request.attempt_id)
+        .await
+        .expect("seed test turn");
+    let turn_id = match rig.workers.start_turn(request.clone()).await {
+        TurnStartReply::Accepted { turn_id, .. } => turn_id,
+        TurnStartReply::Failed { error } => panic!("turn start failed: {error:?}"),
+    };
+    rig.system
+        .handle()
+        .finish_test_turn(&request.run_id, &request.attempt_id)
+        .await
+        .expect("finish test turn");
+    let mut saw_cancelled_choice = false;
+    let mut saw_request = false;
+    loop {
+        let event = next_event(&mut events, |event| {
+            matches!(
+                event,
+                ProviderEvent::Activity { .. }
+                    | ProviderEvent::ApprovalRequested(_)
+                    | ProviderEvent::TurnEnded { .. }
+            )
+        })
+        .await;
+        if activity_text(&event).is_some_and(|text| text.contains("Permission choice: cancelled")) {
+            saw_cancelled_choice = true;
+        }
+        match event {
+            ProviderEvent::ApprovalRequested(_) => saw_request = true,
+            ProviderEvent::TurnEnded {
+                turn_id: ended,
+                status,
+                ..
+            } if ended == turn_id => {
+                assert_eq!(status, ProviderTurnStatus::Completed);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_cancelled_choice, "agent must receive cancelled");
+    assert!(!saw_request, "no approval request card may show");
+    let projection = turn_support::projection_of(&rig, "thread-refused")
+        .await
+        .expect("projection");
+    assert!(projection.pending_requests.is_empty());
+    let stored = tokio::time::timeout(
+        WAIT_TIMEOUT,
+        rig.system.handle().read_events(EventFilter::default()),
+    )
+    .await
+    .expect("events timeout")
+    .expect("stored events");
+    assert!(
+        stored
+            .iter()
+            .all(|event| event.event_type != APPROVAL_REQUEST_PENDING_EVENT),
+        "a refused request must not be recorded"
+    );
+    stop_rig(rig).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

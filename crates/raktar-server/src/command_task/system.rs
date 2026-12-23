@@ -94,6 +94,12 @@ pub(super) enum CommandMessage {
         attempt_id: String,
         reply: oneshot::Sender<Result<(), CommandError>>,
     },
+    #[cfg(feature = "test-support")]
+    FinishTestTurn {
+        run_id: String,
+        attempt_id: String,
+        reply: oneshot::Sender<Result<(), CommandError>>,
+    },
     SubmitRun {
         request: RunCommandRequest,
         reply: oneshot::Sender<Result<RunCommandReply, CommandError>>,
@@ -714,6 +720,25 @@ impl CommandHandle {
         self.inbox
             .send(CommandMessage::SeedTestTurn {
                 thread_id: thread_id.to_string(),
+                run_id: run_id.to_string(),
+                attempt_id: attempt_id.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
+    }
+
+    #[cfg(feature = "test-support")]
+    /// End a seeded turn in the decision state for a refused worker input test.
+    pub async fn finish_test_turn(
+        &self,
+        run_id: &str,
+        attempt_id: &str,
+    ) -> Result<(), CommandError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::FinishTestTurn {
                 run_id: run_id.to_string(),
                 attempt_id: attempt_id.to_string(),
                 reply,

@@ -299,8 +299,14 @@ impl WorkerActor {
             })
             .await;
         if reply == crate::command_task::ProviderInputReply::Refused {
-            self.pending.remove(&unique_id);
-            self.log_warning(EVENT_APPROVAL_INPUT_REFUSED, TAG_REQUEST_NOT_FOUND);
+            let reason_tag = match self.pending.remove(&unique_id) {
+                Some(entry) => match runtime.connection.cancel_approval(&entry.driver_request_id) {
+                    Ok(()) => TAG_REQUEST_NOT_FOUND,
+                    Err(error) => error.tag(),
+                },
+                None => TAG_REQUEST_NOT_FOUND,
+            };
+            self.log_warning(EVENT_APPROVAL_INPUT_REFUSED, reason_tag);
             self.publish_approval(ApprovalRequestRecord {
                 status: ApprovalStatus::Cancelled,
                 ..record

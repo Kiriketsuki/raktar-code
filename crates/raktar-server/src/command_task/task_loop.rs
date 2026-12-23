@@ -135,6 +135,24 @@ async fn process_message(
                 }
             }
         }
+        #[cfg(feature = "test-support")]
+        CommandMessage::FinishTestTurn {
+            run_id,
+            attempt_id,
+            reply,
+        } => {
+            let previous = state.clone();
+            match super::test_turn::finish_test_turn(state, &run_id, &attempt_id) {
+                Ok(next) => {
+                    let _ = reply.send(Ok(()));
+                    Ok(next)
+                }
+                Err(_) => {
+                    let _ = reply.send(Err(CommandError::TaskClosed));
+                    Ok(previous)
+                }
+            }
+        }
         CommandMessage::SaveLocalAgentSettings {
             command_id,
             provider_id,

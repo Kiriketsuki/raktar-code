@@ -129,6 +129,35 @@ fn third_changes_non_list_marks_paths_unknown() {
 }
 
 #[test]
+// Spec 05 B190 and B200: a version two changes list with no path or new text is readable.
+fn b190_changes_list_without_path_or_new_text_is_no_damage() {
+    let mut tracker = tracker_with_edit_call();
+    record_update(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "c",
+                "kind": "read",
+                "content": [{
+                    "type": "diff",
+                    "changes": [],
+                }],
+            },
+        }),
+    );
+    record_permission(
+        &mut tracker,
+        &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+    );
+    let request = tracker.approval_request("r".to_owned(), "c");
+    assert_eq!(request.tool_kind, ApprovalToolKind::Read);
+    assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+    assert!(request.paths_unknown);
+}
+
+#[test]
 // Spec 05 B193 and A77: white space around a kind is trimmed.
 fn b193_kind_with_white_space_is_trimmed() {
     let mut tracker = ToolPathTracker::default();

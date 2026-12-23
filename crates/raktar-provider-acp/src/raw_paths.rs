@@ -94,10 +94,16 @@ fn parse_call_fields(
         Some(kind) => call.record_kind(tool_kind_from_raw(kind)),
         None => {}
     }
-    if fields.get("status").is_some_and(|status| {
-        !status.is_string() && !(mode == ParseMode::Request && status.is_null())
-    }) {
-        damaged = true;
+    if let Some(status) = fields.get("status") {
+        match status {
+            Value::String(text) => {
+                if mode == ParseMode::Update && (text == "completed" || text == "failed") {
+                    call.end_call();
+                }
+            }
+            Value::Null if mode == ParseMode::Request => {}
+            _ => damaged = true,
+        }
     }
     damaged |= common_fields_damaged(fields, mode);
     if let Some(input) = fields.get("rawInput")

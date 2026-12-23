@@ -354,6 +354,7 @@ pub(crate) struct ToolCallData {
     kind: Option<ToolKind>,
     kind_clear: bool,
     raw_input: Option<serde_json::Value>,
+    ended: bool,
 }
 
 impl ToolCallData {
@@ -374,10 +375,15 @@ impl ToolCallData {
     }
 
     pub(crate) fn record_input(&mut self, input: &serde_json::Value) -> bool {
-        if input_has_field(input) {
+        if !self.ended && input_has_field(input) {
             self.raw_input = Some(input.clone());
         }
         self.paths.record_input_value(input)
+    }
+
+    pub(crate) fn end_call(&mut self) {
+        self.ended = true;
+        self.raw_input = None;
     }
 
     pub(crate) fn record_changed_path(&mut self, path: &str) {
@@ -400,13 +406,19 @@ impl ToolCallData {
         if let Some(title) = &overlay.title {
             self.title = Some(title.clone());
         }
-        if let Some(input) = &overlay.raw_input {
+        if !self.ended
+            && let Some(input) = &overlay.raw_input
+        {
             self.raw_input = Some(input.clone());
         }
     }
 
     pub(crate) fn apply_valid(&mut self, other: ToolCallData) {
+        let ends = self.ended || other.ended;
         self.merge_request(&other);
+        if ends {
+            self.end_call();
+        }
     }
 
     pub(crate) fn apply_damaged(&mut self, overlay: &ToolCallData) {
@@ -427,7 +439,6 @@ fn input_has_field(value: &serde_json::Value) -> bool {
 #[derive(Default)]
 pub(crate) struct ToolPathTracker {
     calls: HashMap<String, ToolCallData>,
-    all_unknown: bool,
     pending_request: Option<(ToolCallData, bool)>,
 }
 
@@ -441,7 +452,6 @@ impl ToolPathTracker {
     }
 
     pub(crate) fn mark_all_unknown(&mut self) {
-        self.all_unknown = true;
         for call in self.calls.values_mut() {
             call.mark_unreadable();
         }
@@ -465,17 +475,7 @@ impl ToolPathTracker {
         }
         let tool_kind = call.kind.unwrap_or(ToolKind::Other);
         let prompt = prompt_for_call(call.title.as_deref(), call.raw_input.as_ref(), call_id);
-        let paths = if self.all_unknown {
-            let collected = call.paths.into_paths();
-            CollectedPaths {
-                changed_paths: ChangedPaths::Unknown,
-                against_paths: ChangedPaths::Unknown,
-                readable_paths: collected.readable_paths,
-                paths_unknown: true,
-            }
-        } else {
-            call.paths.into_paths()
-        };
+        let paths = call.paths.into_paths();
         ApprovalRequest {
             request_id,
             kind: kind_for_tool(tool_kind),

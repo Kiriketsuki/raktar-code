@@ -66,7 +66,6 @@ impl SessionPhase {
 struct ActiveTurnShared {
     tx: mpsc::UnboundedSender<TurnSignal>,
     pending: HashMap<String, PendingApproval>,
-    changed_paths: ToolPathTracker,
 }
 
 struct PendingApproval {
@@ -87,6 +86,7 @@ struct SharedInner {
     model_waiters: Vec<oneshot::Sender<ModelList>>,
     active_turn: Option<ActiveTurnShared>,
     next_request: u64,
+    changed_paths: ToolPathTracker,
 }
 
 impl SharedState {
@@ -261,7 +261,6 @@ impl SharedState {
         inner.active_turn = Some(ActiveTurnShared {
             tx,
             pending: HashMap::new(),
-            changed_paths: ToolPathTracker::default(),
         });
         Ok(())
     }
@@ -355,14 +354,15 @@ impl SharedState {
         };
         inner.next_request = next;
         let request_id = format!("request-{next}");
+        let call_id = request.tool_call.tool_call_id.to_string();
+        let approval = inner
+            .changed_paths
+            .approval_request(request_id.clone(), &call_id);
+        inner.changed_paths.clear_pending_request();
         let Some(turn) = inner.active_turn.as_mut() else {
             drop(inner);
             return respond_cancelled(responder);
         };
-        let approval = turn.changed_paths.approval_request(
-            request_id.clone(),
-            &request.tool_call.tool_call_id.to_string(),
-        );
         turn.pending.insert(
             request_id.clone(),
             PendingApproval {
@@ -414,13 +414,13 @@ impl SharedState {
         {
             return;
         }
-        let Some(turn) = inner.active_turn.as_mut() else {
-            return;
-        };
         if permission {
-            crate::raw_paths::record_permission(&mut turn.changed_paths, params);
+            if inner.active_turn.is_none() {
+                return;
+            }
+            crate::raw_paths::record_permission(&mut inner.changed_paths, params);
         } else {
-            crate::raw_paths::record_update(&mut turn.changed_paths, params);
+            crate::raw_paths::record_update(&mut inner.changed_paths, params);
         }
     }
 }
@@ -498,6 +498,7 @@ impl SharedInner {
         self.ready_has_update = false;
         self.config_update_generation = 0;
         self.model_waiters.clear();
+        self.changed_paths = ToolPathTracker::default();
     }
 
     fn matches_session(&self, session_id: &str) -> bool {

@@ -60,6 +60,7 @@ pub(super) async fn run_command_task(
     let mut shutdown = Box::pin(shutdown);
     loop {
         tokio::select! {
+            biased;
             result = &mut shutdown => {
                 if result.is_err() {
                     // A dropped shutdown sender stops the task the same way.
@@ -69,6 +70,7 @@ pub(super) async fn run_command_task(
                         message = "shutdown sender dropped"
                     );
                 }
+                super::shutdown_approvals::cancel_pending_requests(&state, &context).await;
                 return Ok(());
             }
             message = inbox.recv() => {

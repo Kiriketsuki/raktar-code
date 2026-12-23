@@ -365,7 +365,7 @@ pub(crate) fn cancel_pending_requests(
     Ok(())
 }
 
-fn end_pending_request(
+pub(crate) fn end_pending_request(
     builder: &mut RunBuilder<'_>,
     thread_id: &str,
     request_id: &str,
@@ -473,7 +473,7 @@ pub(crate) fn apply_approval_request_ended(
     Ok(state)
 }
 
-pub(crate) fn record_request_row(state: &mut DecisionState, item: &ActivityItemRecord) {
+pub fn record_request_row(state: &mut DecisionState, item: &ActivityItemRecord) {
     if item.item_type != ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST {
         return;
     }

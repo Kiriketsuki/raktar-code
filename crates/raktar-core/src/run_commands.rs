@@ -399,7 +399,7 @@ fn stop_before_turn(
     if run.status == THREAD_STATUS_STARTING {
         builder
             .cancelled_action_ids
-            .push(turn_start_action_id(&attempt_id));
+            .push(turn_start_action_id(&attempt_id, run.ordinal));
     }
     Ok(())
 }

@@ -1,9 +1,10 @@
-use crate::run_state::{RunBuilder, require_ids};
+use crate::run_actions::queued_message_item;
+use crate::run_state::{RunBuilder, item_ordinal, require_ids};
 use crate::run_types::*;
 use crate::text::trim_white_space;
 use crate::thread::{cancel_run_and_attempt, require_thread};
 use crate::{CoreError, DecisionState};
-use raktar_messages::{RunRecord, ToValue};
+use raktar_messages::{ActivityItemChanged, RunRecord, ToValue};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditQueuedMessage {
@@ -43,8 +44,10 @@ pub fn decide_edit_queued_message(
         .clone()
         .ok_or(CoreError::Run(RunError::MessageNotFound))?;
     queued.text = command.text.clone();
+    let run_ordinal = run.ordinal;
+    let has_item = state.highest_item_number(&run_id).is_some();
     let updated = RunRecord {
-        queued_message: Some(queued),
+        queued_message: Some(queued.clone()),
         ..run
     };
     let mut builder = RunBuilder::new(
@@ -59,7 +62,40 @@ pub fn decide_edit_queued_message(
         Some(&run_id),
         updated.to_value(),
     )?;
+    if has_item {
+        emit_edited_item(
+            &mut builder,
+            &thread_id,
+            &run_id,
+            run_ordinal,
+            &queued,
+            &command.occurred_at,
+        )?;
+    }
     builder.finish(RunReply::QueuedMessageEdited { thread_id, run_id })
+}
+
+fn emit_edited_item(
+    builder: &mut RunBuilder<'_>,
+    thread_id: &str,
+    run_id: &str,
+    run_ordinal: u64,
+    queued: &raktar_messages::QueuedMessage,
+    occurred_at: &str,
+) -> Result<(), CoreError> {
+    let ordinal = item_ordinal(run_ordinal, FIRST_ITEM_NUMBER)?;
+    let mut item = queued_message_item(thread_id, run_id, ordinal, queued);
+    item.updated_at = occurred_at.to_string();
+    builder.emit(
+        crate::thread::ACTIVITY_ITEM_CHANGED_EVENT,
+        thread_id,
+        Some(run_id),
+        ActivityItemChanged {
+            item,
+            continues_from: None,
+        }
+        .to_value(),
+    )
 }
 
 pub fn decide_remove_queued_message(

@@ -98,7 +98,6 @@ pub(super) struct GeometryRow {
 #[derive(Clone, Debug, Default)]
 pub(super) struct FieldGeometry {
     pub content_left: f32,
-    pub content_top: f32,
     pub scroll_x: f32,
     pub rows: Vec<GeometryRow>,
 }

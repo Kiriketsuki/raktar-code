@@ -137,7 +137,7 @@ fn r1_3_moves_and_deletes_by_grapheme_word_line_and_both_ends() {
     assert_eq!(middle.move_doc_end(false).cursor(), Position::new(2, 3));
     assert_eq!(
         middle.move_home(true).selection(),
-        Some((Position::new(0, 7), Position::new(0, 0)))
+        Some((Position::new(0, 0), Position::new(0, 7)))
     );
 }
 

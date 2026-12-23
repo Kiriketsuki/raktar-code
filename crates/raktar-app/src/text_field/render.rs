@@ -253,7 +253,6 @@ impl PaintShared {
         );
         *self.geometry.borrow_mut() = FieldGeometry {
             content_left: frame.content_left,
-            content_top: frame.content_top,
             scroll_x: frame.scroll_x,
             rows: geometry_rows,
         };

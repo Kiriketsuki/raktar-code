@@ -90,10 +90,10 @@ impl FieldLayout {
             config.width != self.config.width || config.multiline != self.config.multiline;
         let structural_changed = self.synced_seq != Some(model.seq);
         self.config = config;
-        if self.entries.is_empty() || wrap_changed || structural_changed {
-            if wrap_changed || self.entries.is_empty() || !self.apply_change(model, metrics) {
-                self.rebuild_all(model, metrics);
-            }
+        if self.entries.is_empty() || wrap_changed {
+            self.rebuild_all(model, metrics);
+        } else if structural_changed && !self.apply_change(model, metrics) {
+            self.rebuild_all(model, metrics);
         }
         self.synced_seq = Some(model.seq);
         self.update_height();
@@ -324,7 +324,7 @@ impl FieldLayout {
     }
 
     fn update_horizontal_scroll(&mut self, model: &TextModel, metrics: &dyn TextMetrics) {
-        let Some(entry) = self.entries.get(0).cloned() else {
+        let Some(entry) = self.entries.first().cloned() else {
             self.scroll_x = 0.0;
             return;
         };

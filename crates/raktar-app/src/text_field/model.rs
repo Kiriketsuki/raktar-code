@@ -62,7 +62,6 @@ pub(crate) struct LineChange {
     pub old_len: usize,
     pub new_start: usize,
     pub new_len: usize,
-    pub seq: u64,
 }
 
 #[derive(Clone)]
@@ -126,7 +125,6 @@ impl TextModel {
                 old_len: 0,
                 new_start: 0,
                 new_len: 1,
-                seq: 0,
             },
             seq: 0,
             join_kind: None,

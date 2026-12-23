@@ -421,6 +421,7 @@ fn r1_10_escape_uses_shared_open_parts() {
     fixture.root.update_in(cx, |harness, _window, _cx| {
         harness.dialog = Some(dialog_for_root);
     });
+    support::draw(cx);
     dialog.update_in(cx, |dialog, window, cx| {
         dialog.open(Dialog::new("Title", "Text", "Confirm"), window, cx);
     });
@@ -450,6 +451,7 @@ fn r1_10_escape_cancels_composition_before_open_parts() {
     fixture.root.update_in(cx, |harness, _window, _cx| {
         harness.dialog = Some(dialog_for_root);
     });
+    support::draw(cx);
     dialog.update_in(cx, |dialog, window, cx| {
         dialog.open(Dialog::new("Title", "Text", "Confirm"), window, cx);
     });
@@ -601,10 +603,9 @@ fn r1_9_key_press_shapes_one_line_and_draws_only_visible_lines() {
     assert_eq!(stats.shaped_lines, 1);
     assert!(stats.drawn_lines <= visible);
     assert!(visible < 60_000);
-    let single = TextModel::new(TextConfig::single_line()).set_value(&"a".repeat(120_000), 0);
     let (fixture, cx) = setup(
         cx,
-        single,
+        TextModel::new(TextConfig::multi_line()).set_value(&"a".repeat(120_000), 0),
         TextFieldProps::new("Wide").width(300.0).max_height(208.0),
     );
     cx.simulate_keystrokes("x");

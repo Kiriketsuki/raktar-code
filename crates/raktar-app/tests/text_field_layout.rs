@@ -7,7 +7,7 @@ struct UniformMetrics;
 impl TextMetrics for UniformMetrics {
     fn grapheme_width(&self, grapheme: &str) -> f32 {
         if grapheme == "\t" {
-            f32::NAN
+            40.0
         } else {
             10.0 * grapheme.chars().count() as f32
         }

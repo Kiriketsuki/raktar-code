@@ -89,6 +89,7 @@ pub(super) fn paint_row_selection(
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_row_text(
     window: &mut Window,
     cx: &mut App,

@@ -120,7 +120,6 @@ impl TextModel {
             old_len,
             new_start: start.line,
             new_len,
-            seq: self.seq,
         };
         cursor
     }

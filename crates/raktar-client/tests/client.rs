@@ -15,8 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use raktar_client::{
     ATTEMPT_TIME_LIMIT, ClientError, ClientErrorKind, ConnectionClient, ConnectionConfig,
-    ConnectionState, ConnectionUpdate, HttpClient, KeepAliveTiming, LIVE_DROP_MAX, LIVE_DROP_MIN,
-    SESSION_START_RETRY_DELAY, Socket,
+    ConnectionState, ConnectionUpdate, FailureReason, HttpClient, KeepAliveTiming, LIVE_DROP_MAX,
+    LIVE_DROP_MIN, SESSION_START_RETRY_DELAY, Socket,
 };
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_wire::{
@@ -399,13 +399,15 @@ where
     F: Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static,
 {
     let config = ConnectionConfig {
-        base_url,
+        base_url: base_url.clone(),
         startup_token_source: Box::new(startup_token_source),
         keep_alive: KeepAliveTiming::default(),
         expected_environment_identity: None,
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
-    client.set_server_ready(true).expect("set server ready");
+    client
+        .set_server_ready_at(&base_url)
+        .expect("set server ready");
     (client, updates)
 }
 
@@ -506,6 +508,7 @@ fn b146_connection_client_reports_a_time_limit_when_the_server_stays_silent() {
     assert!(elapsed < LONG_WAIT, "timeout came too late: {elapsed:?}");
     let failure = reconnecting.failure.expect("failure reason");
     assert!(!failure.is_blocking());
+    assert_eq!(failure.reason(), Some(FailureReason::TimeLimit));
     assert!(
         failure.message().contains("time limit"),
         "unexpected reason: {}",
@@ -802,13 +805,15 @@ fn http_calls_work_against_the_real_server_on_loopback() {
 fn connection_client_fails_without_backoff_on_a_real_authentication_failure() {
     let (_server, base_url, _startup_token) = start_server("blocking");
     let config = ConnectionConfig {
-        base_url,
+        base_url: base_url.clone(),
         startup_token_source: Box::new(|| Ok(StartupToken::new("wrong-token"))),
         keep_alive: KeepAliveTiming::default(),
         expected_environment_identity: None,
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
-    client.set_server_ready(true).expect("set server ready");
+    client
+        .set_server_ready_at(&base_url)
+        .expect("set server ready");
     let first = updates.recv_timeout(WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
     let failed = recv_state(&updates, ConnectionState::Failed);

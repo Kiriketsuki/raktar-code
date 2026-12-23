@@ -55,9 +55,9 @@ fn display_name_payload(name: &str) -> Value {
 
 fn accepted_outcome(name: &str, cursor: i64) -> CommandOutcome {
     CommandOutcome::Accepted {
-        reply: Reply::ServerSettingsSaved {
+        reply: Box::new(Reply::ServerSettingsSaved {
             display_name: name.to_string(),
-        },
+        }),
         cursor,
     }
 }
@@ -412,13 +412,13 @@ async fn keyboard_binding_save_publishes_event_and_updates_read_models() {
         wait_for(handle.save_keyboard_binding("cmd-k1", saved.clone(), Some(default_rule.clone())))
             .await
             .expect("save binding reply");
-    let CommandOutcome::Accepted {
-        reply: Reply::BindingRuleSaved {
-            effective,
-            problems,
-        },
-        cursor,
-    } = reply.outcome
+    let CommandOutcome::Accepted { reply, cursor } = reply.outcome else {
+        panic!("binding save reply expected");
+    };
+    let Reply::BindingRuleSaved {
+        effective,
+        problems,
+    } = *reply
     else {
         panic!("binding save reply expected");
     };
@@ -454,13 +454,13 @@ async fn keyboard_binding_reset_publishes_event_and_updates_read_models() {
     let reset = wait_for(handle.reset_keyboard_binding("cmd-k2", default_rule.clone(), saved))
         .await
         .expect("reset binding reply");
-    let CommandOutcome::Accepted {
-        reply: Reply::BindingRuleReset {
-            effective,
-            problems,
-        },
-        cursor,
-    } = reset.outcome
+    let CommandOutcome::Accepted { reply, cursor } = reset.outcome else {
+        panic!("binding reset reply expected");
+    };
+    let Reply::BindingRuleReset {
+        effective,
+        problems,
+    } = *reply
     else {
         panic!("binding reset reply expected");
     };

@@ -7,20 +7,17 @@ pub struct LocalAgentEnvironmentVariable {
     pub name: String,
     pub value: String,
     pub sensitive: bool,
+    pub redacted: bool,
 }
 
 impl std::fmt::Debug for LocalAgentEnvironmentVariable {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let value = if self.sensitive {
-            "<redacted>"
-        } else {
-            self.value.as_str()
-        };
         formatter
             .debug_struct("LocalAgentEnvironmentVariable")
             .field("name", &self.name)
-            .field("value", &value)
+            .field("value", &"[redacted]")
             .field("sensitive", &self.sensitive)
+            .field("redacted", &self.redacted)
             .finish()
     }
 }
@@ -29,8 +26,14 @@ impl ToValue for LocalAgentEnvironmentVariable {
     fn to_value(&self) -> Value {
         let mut fields = Vec::new();
         push_text(&mut fields, "name", &self.name);
-        push_text(&mut fields, "value", &self.value);
+        // Spec 15 B196: a redacted value is replaced by the redacted flag.
+        if !self.redacted {
+            push_text(&mut fields, "value", &self.value);
+        }
         fields.push(("sensitive".to_string(), Value::Bool(self.sensitive)));
+        if self.redacted {
+            fields.push(("redacted".to_string(), Value::Bool(true)));
+        }
         Value::Record(fields)
     }
 }
@@ -41,6 +44,7 @@ impl FromValue for LocalAgentEnvironmentVariable {
             name: required(&value, "name")?,
             value: optional_text(&value, "value")?.unwrap_or_default(),
             sensitive: optional_bool(&value, "sensitive")?.unwrap_or(false),
+            redacted: optional_bool(&value, "redacted")?.unwrap_or(false),
         })
     }
 }
@@ -158,20 +162,23 @@ mod tests {
             name: "API_TOKEN".to_string(),
             value: "secret-value".to_string(),
             sensitive: true,
+            redacted: true,
         };
         let text = format!("{variable:?}");
         assert!(!text.contains("secret-value"));
-        assert!(text.contains("<redacted>"));
+        assert!(text.contains("[redacted]"));
     }
 
     #[test]
-    fn debug_shows_a_plain_value() {
+    fn debug_never_shows_a_plain_value_either() {
         let variable = LocalAgentEnvironmentVariable {
             name: "MODE".to_string(),
             value: "work".to_string(),
             sensitive: false,
+            redacted: false,
         };
         let text = format!("{variable:?}");
-        assert!(text.contains("work"));
+        assert!(!text.contains("work"));
+        assert!(text.contains("[redacted]"));
     }
 }

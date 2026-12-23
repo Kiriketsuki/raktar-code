@@ -2,14 +2,19 @@ mod commit;
 mod live;
 mod project_create;
 mod provider;
+mod reset;
+mod sensitive_edits;
 mod system;
 mod task_loop;
+mod thread_commands;
 mod types;
+mod value_lifecycle;
 
 pub use system::{CommandHandle, CommandSystem};
 pub use types::{
     CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, FollowUpOutcome, FollowUpResult, LiveEvent, Rejection, SettingsSaveOutcome,
+    CommandTaskError, CreateThreadInput, FollowUpOutcome, FollowUpResult, LiveEvent, Rejection,
+    SettingsSaveOutcome, ThreadCreateOutcome, ThreadCreateReply,
 };
 
 pub const COMMAND_INBOX_CAPACITY: usize = 64;
@@ -18,9 +23,17 @@ pub const LIVE_SUBSCRIBER_CAPACITY: usize = 256;
 const ENVIRONMENT_TARGET_KIND: raktar_store::TargetKind = raktar_store::TargetKind::Project;
 pub(crate) const ENVIRONMENT_STREAM_PREFIX: &str = "environment:";
 pub(crate) const PROJECT_STREAM_PREFIX: &str = "project:";
+pub(crate) const LOCAL_AGENT_SETTINGS_COMMAND_NAME: &str = raktar_wire::LOCAL_AGENT_SETTINGS_UPDATE;
+pub(crate) const LOCAL_AGENT_SETTINGS_REPLY_TAG: &str = "local_agent_settings_saved";
 const DISPLAY_NAME_FIELD: &str = "display_name";
 const SERVER_SETTINGS_SAVED_REPLY_TAG: &str = "server_settings_saved";
+const SETTINGS_FILE_NOT_REJECTED_TAG: &str = raktar_wire::SETTINGS_FILE_NOT_REJECTED;
+const SETTINGS_FILE_NOT_REJECTED_MESSAGE: &str = "the server holds no rejected settings file";
 const PROJECT_CREATED_REPLY_TAG: &str = "project_created";
+const THREAD_CREATED_REPLY_TAG: &str = "thread_created";
+const THREAD_RENAMED_REPLY_TAG: &str = "thread_renamed";
+const THREAD_DELETED_REPLY_TAG: &str = "thread_deleted";
+const THREAD_RETIRED_REPLY_TAG: &str = "thread_retired";
 const BINDING_RULE_SAVED_REPLY_TAG: &str = "binding_rule_saved";
 const BINDING_RULE_RESET_REPLY_TAG: &str = "binding_rule_reset";
 const BINDING_RULE_FIELD_ACTION: &str = "action";

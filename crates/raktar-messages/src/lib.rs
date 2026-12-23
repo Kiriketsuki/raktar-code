@@ -52,6 +52,7 @@ mod messages;
 mod project;
 mod provider;
 mod provider_engine;
+mod thread;
 mod value;
 
 pub use codec::{Decoded, FORMAT_VERSION, MAX_DEPTH, read, read_bytes, write};
@@ -69,6 +70,7 @@ pub use provider_engine::{
     RequestAnswerReply, TurnStartReply, TurnStartRequest, TurnStopReply, TurnStopRequest,
     WorkStyle,
 };
+pub use thread::ThreadRecord;
 pub use value::{
     ErrorKind, FromValue, ReadError, ToValue, Value, ValueError, WriteError, record_field,
     variant_payload,

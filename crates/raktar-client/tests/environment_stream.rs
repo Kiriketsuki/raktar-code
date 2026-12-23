@@ -79,13 +79,15 @@ fn start_client_with(
     startup_token_source: impl Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static,
 ) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
     let config = ConnectionConfig {
-        base_url,
+        base_url: base_url.clone(),
         startup_token_source: Box::new(startup_token_source),
         keep_alive: KeepAliveTiming::default(),
         expected_environment_identity: expected_identity.map(str::to_string),
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
-    client.set_server_ready(true).expect("set server ready");
+    client
+        .set_server_ready_at(&base_url)
+        .expect("set server ready");
     (client, updates)
 }
 
@@ -281,6 +283,10 @@ fn b147_b157_e49_non_fitting_snapshot_identity_is_a_blocking_failure() {
     let failed = recv_state(&updates, ConnectionState::Failed);
     let failure = failed.failure.expect("failure reason");
     assert!(failure.is_blocking());
+    assert_eq!(
+        failure.reason(),
+        Some(raktar_client::FailureReason::EnvironmentMismatch)
+    );
     assert!(
         failure.message().contains("environment mismatch"),
         "unexpected reason: {}",

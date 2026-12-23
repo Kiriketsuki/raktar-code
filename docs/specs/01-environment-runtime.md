@@ -121,6 +121,10 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B46. The port scan of B16 and B17 is the same in both modes. The readiness rules of B24 to B27 and the early crash restart of B28 to B32 are the same too.
 - B47. After a launch that used the loopback fallback, selecting Network mode with a usable network address relaunches the desktop app as in B44. The saved mode does not change.
 
+### Slice 1 clarification: Start folder of the local server
+
+- B48. The desktop shell of the packaged app starts the local server in the home folder of the person. This folder is the start folder in the startup report of `07-projects-workspaces.md`. A development build of the app can use another folder.
+
 ## States and transitions
 
 The server has these states.
@@ -260,6 +264,7 @@ The server writes this record after it binds its listener and removes it on clea
 - A25. (B43, B44, B45, B47, E17) Change the exposure mode while the server runs. Check the saved mode, the kept port, the relaunch and the server start. Select the same mode and check no change. Select Network mode without a usable address and check the error and the saved mode. Add a usable address after a loopback fallback launch, select Network mode again and check the relaunch.
 - A26. (B46) Run the port scan, readiness check and early crash restart in both modes. Check the same results.
 - A27. (E18) Make the restarted server fail to become ready after a mode change. Check the startup failure rules.
+- A28. (B48) Start the packaged desktop app while another folder is the current folder. Check that the startup report names the home folder of the person as the start folder.
 
 ## Open questions
 

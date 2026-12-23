@@ -189,13 +189,13 @@ pub fn start_client_with_identity(
     expected_environment_identity: Option<&str>,
 ) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
     let config = ConnectionConfig {
-        base_url: base,
+        base_url: base.clone(),
         startup_token_source: Box::new(|| Ok(StartupToken::new("startup-token"))),
         keep_alive: KeepAliveTiming::default(),
         expected_environment_identity: expected_environment_identity.map(str::to_string),
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
-    client.set_server_ready(true).expect("set server ready");
+    client.set_server_ready_at(&base).expect("set server ready");
     (client, updates)
 }
 

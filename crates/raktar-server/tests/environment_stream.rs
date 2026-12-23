@@ -6,15 +6,20 @@ use std::time::Duration;
 use common::http::{issue_pass, send_command, start_session};
 use common::rig::{Rig, TestClock, token_for_seconds};
 use common::ws::{Handshake, WebSocketClient, WsRead, connect};
-use common::{QUIET_WAIT, read_identity};
+use common::{QUIET_WAIT, TempHome, read_identity};
 use raktar_core::{
-    LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_RECORD_SAVED_EVENT,
-    ProviderCheckResult, RecordProviderCheck,
+    DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE,
+    PROVIDER_RECORD_SAVED_EVENT, ProviderCheckResult, RecordProviderCheck,
 };
 use raktar_messages::{Event, LocalAgentEnvironmentVariable, LocalAgentSettings, Value};
 use raktar_server::command_task::{LiveEvent, SettingsSaveOutcome};
 use raktar_server::profile::build_environment_profile_with_display_name;
-use raktar_wire::{Envelope, EnvelopeKind, KEYBOARD_BINDING_SAVE, SERVER_SETTINGS_SAVE};
+use raktar_server::state_home;
+use raktar_store::Store;
+use raktar_wire::{
+    Envelope, EnvelopeKind, KEYBOARD_BINDING_SAVE, SERVER_SETTINGS_RESET, SERVER_SETTINGS_SAVE,
+    SETTINGS_FILE_REJECTED,
+};
 use serde_json::{Value as JsonValue, json};
 
 const BASE_SECONDS: i64 = 1_798_761_600;
@@ -24,6 +29,7 @@ const THREAD_ACTION: &str = "new_thread";
 const OTHER_CHORD: &str = "primary+m";
 const OLD_CHORD: &str = "primary+n";
 const THREAD_CONDITION: &str = "terminal_not_focused";
+const BAD_DISPLAY_NAME: &str = "SECRET-BAD-DISPLAY-NAME";
 
 fn session_token(port: u16) -> String {
     let response = start_session(port, &token_for_seconds(BASE_SECONDS));
@@ -284,11 +290,13 @@ async fn a27_b162_b163_local_agent_settings_update_redacts_secrets() {
                 name: "PLAIN".to_string(),
                 value: "visible".to_string(),
                 sensitive: false,
+                redacted: false,
             },
             LocalAgentEnvironmentVariable {
                 name: "SECRET".to_string(),
                 value: "hidden".to_string(),
                 sensitive: true,
+                redacted: false,
             },
         ],
     };
@@ -309,11 +317,63 @@ async fn a27_b162_b163_local_agent_settings_update_redacts_secrets() {
             "executable": "agent",
             "arguments": ["--models", "a=Alpha"],
             "environment_variables": [
-                {"name": "PLAIN", "value": "visible"},
-                {"name": "SECRET"}
+                {"name": "PLAIN", "value": "visible", "sensitive": false, "redacted": false},
+                {"name": "SECRET", "sensitive": true, "redacted": true}
             ]
         }])
     );
     assert!(!value.to_string().contains("hidden"));
+    rig.shutdown().await;
+}
+
+fn seed_rejected_settings(home: &TempHome) {
+    let path = state_home::database_path(&home.path);
+    drop(Store::open(&path).expect("create store schema"));
+    let connection = rusqlite::Connection::open(path).expect("open raw db");
+    connection
+        .execute(
+            "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3)",
+            rusqlite::params![ENVIRONMENT_SETTING_KIND, DISPLAY_NAME_KEY, BAD_DISPLAY_NAME],
+        )
+        .expect("seed bad display name");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b163_b181_b184_b188_reset_sends_server_settings_update_with_no_problem() {
+    let home = TempHome::new("environment-reset");
+    seed_rejected_settings(&home);
+    let clock = TestClock::new(BASE_SECONDS);
+    let rig = Rig::spawn_in(home, Arc::clone(&clock)).await.ready().await;
+    let session = session_token(rig.port);
+    let mut client = open_socket(rig.port, &session);
+    subscribe_environment(&mut client, json!({}));
+    let snapshot = expect_snapshot(&mut client);
+    assert_eq!(
+        snapshot["server_settings"]["problem"]["kind"],
+        SETTINGS_FILE_REJECTED
+    );
+    assert_eq!(snapshot["server_settings"]["display_name"], "");
+
+    let reset = send_command(
+        rig.port,
+        &session,
+        "cmd-reset",
+        SERVER_SETTINGS_RESET,
+        json!({}),
+    );
+    assert_eq!(reset.status, 200);
+    assert_eq!(
+        reset.json()["payload"]["settings"],
+        json!({"display_name": ""})
+    );
+    assert!(!reset.json().to_string().contains(BAD_DISPLAY_NAME));
+    let (part, value) = expect_update(&mut client);
+    assert_eq!(part, "server_settings");
+    assert_eq!(value, json!({"display_name": ""}));
+    assert!(!value.to_string().contains(BAD_DISPLAY_NAME));
+    let (part, value) = expect_update(&mut client);
+    assert_eq!(part, "provider_records");
+    assert_eq!(value, json!([]));
+    expect_timeout(&mut client);
     rig.shutdown().await;
 }

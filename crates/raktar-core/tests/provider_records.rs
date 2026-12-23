@@ -451,12 +451,14 @@ fn bad_record() -> ProviderRecord {
 }
 
 #[test]
-fn b174_provider_setting_key_counts_the_last_event_per_provider() {
+fn b174_e8_provider_setting_key_counts_the_last_event_per_provider() {
     let bad_old_a = stored_record_event(1, PROVIDER_ID, bad_record());
     let good_b = stored_record_event(2, OTHER_PROVIDER_ID, good_record());
-    let rejected = rebuild(&[bad_old_a.clone(), good_b.clone()]).expect("rebuild");
-    assert!(rejected.settings_file_rejected());
-    assert!(rejected.provider_record(PROVIDER_ID).is_none());
+    let ignored = rebuild(&[bad_old_a.clone(), good_b.clone()]).expect("rebuild");
+    assert!(!ignored.settings_file_rejected());
+    assert!(ignored.provider_record(PROVIDER_ID).is_none());
+    assert!(ignored.provider_record(OTHER_PROVIDER_ID).is_some());
+    assert_eq!(ignored.environment_stream_position(), 2);
     let good_a = stored_record_event(3, PROVIDER_ID, good_record());
     let valid = rebuild(&[bad_old_a, good_b, good_a]).expect("rebuild");
     assert!(!valid.settings_file_rejected());

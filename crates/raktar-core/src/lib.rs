@@ -26,11 +26,13 @@ mod provider;
 mod server_settings;
 mod settings_file;
 pub mod text;
+mod thread;
 
 use binding_rules::{
     BINDING_RULE_RESET_EVENT, BINDING_RULE_SAVED_EVENT, BindingCommand, BindingProblem,
     BindingReply, BindingRule, BindingRuleError, BindingState, ResetBindingRule, SaveBindingRule,
 };
+use std::collections::BTreeMap;
 
 pub use action_queue::{
     ActionQueue, ActionQueueError, MAX_ACTION_ATTEMPTS, PROCESS_ENDED_REASON, QueueKinds,
@@ -41,8 +43,8 @@ pub use action_queue::{
 pub use local_agent_settings::{
     ENVIRONMENT_NAME_MAX_CHARS, LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT,
     LOCAL_PROVIDER_ID, LocalAgentSettingsDecision, PROVIDER_ID_MAX_CHARS, SaveLocalAgentSettings,
-    decode_local_agent_settings, is_valid_environment_name, is_valid_provider_id,
-    normalize_environment_name, normalize_local_agent_settings,
+    ValueRecordChange, decode_local_agent_settings, is_valid_environment_name,
+    is_valid_provider_id, normalize_environment_name, normalize_local_agent_settings,
 };
 pub use model_list::{
     AgentModel, AgentModelOptions, AgentModels, DEFAULT_MODEL_ID, MODEL_ID_MAX_CHARS,
@@ -66,16 +68,25 @@ pub use provider::{
     ProviderCheckResult, ProviderDecision, RecordProviderCheck, check_cache_lifetime_ms,
     decode_stored_provider_record, record_provider_check,
 };
-pub use raktar_messages::ProjectRecord;
+pub use raktar_messages::{ProjectRecord, ThreadRecord};
 pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
     SaveServerSettings,
 };
 pub use settings_file::{
-    SETTING_EVENT_PREFIX, SettingsFileRejected, reject_settings_file, replay_setting_event,
-    settings_file_guard,
+    ResetServerSettings, SETTING_EVENT_PREFIX, SETTINGS_FILE_RESET_EVENT, SettingsFileRejected,
+    reject_settings_file, replay_setting_event, reset_settings_file, settings_file_guard,
 };
 pub use text::{ID_MAX_LENGTH, cut_utf16, id_within_limit, trim_white_space, utf16_length};
+pub use thread::{
+    CreateThread, DEFAULT_THREAD_PAGE_SIZE, DeleteThread, PERMISSION_MODE_ACCEPT_EDITS,
+    PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_ROUTINE_ACTIONS, PERMISSION_MODE_UNRESTRICTED,
+    PERMISSION_MODES, RenameThread, RetireThread, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
+    THREAD_EVENT_TYPES, THREAD_ID_NAMESPACE, THREAD_MODEL_MAX_CHARS, THREAD_RECORD_KIND,
+    THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, THREAD_STATUS_IDLE, THREAD_STREAM_PREFIX,
+    THREAD_TITLE_MAX_CHARS, ThreadError, WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES,
+    read_thread_record, thread_stream,
+};
 
 use raktar_messages::{
     Event, LocalAgentSettings, MessageError, ProviderRecord, ReadModelChange, from_text,
@@ -85,11 +96,13 @@ use raktar_messages::{
 pub enum CoreError {
     DisplayNameTooLong { units: usize, limit: usize },
     SettingsFileRejected(SettingsFileRejected),
+    SettingsFileNotRejected,
     UnreadableProviderRecord,
     InvalidLocalAgentSettings,
     InvalidProviderId,
     BindingRule(BindingRuleError),
     Project(ProjectError),
+    Thread(ThreadError),
     StreamPositionOverflow,
     UnknownEventType(String),
     Message(MessageError),
@@ -98,9 +111,14 @@ pub enum CoreError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     SaveServerSettings(SaveServerSettings),
+    ResetServerSettings(ResetServerSettings),
     SaveBindingRule(SaveBindingRule),
     ResetBindingRule(ResetBindingRule),
     CreateProject(CreateProject),
+    CreateThread(CreateThread),
+    RenameThread(RenameThread),
+    DeleteThread(DeleteThread),
+    RetireThread(RetireThread),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +145,12 @@ pub enum Reply {
     ProjectCreated {
         project: ProjectRecord,
     },
+    ThreadCreated {
+        thread: ThreadRecord,
+    },
+    ThreadRenamed,
+    ThreadDeleted,
+    ThreadRetired,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -137,6 +161,8 @@ pub struct DecisionState {
     provider_records: Vec<(String, ProviderRecord)>,
     local_agent_settings: Vec<(String, LocalAgentSettings)>,
     projects: Vec<ProjectRecord>,
+    threads: BTreeMap<String, ThreadRecord>,
+    thread_stream_positions: BTreeMap<String, u64>,
     settings_file_rejected: bool,
 }
 
@@ -182,6 +208,15 @@ impl DecisionState {
             project.deleted_at.is_none()
                 && workspace_roots_equal(&project.workspace_root, workspace_root)
         })
+    }
+
+    /// Returns the threads in thread id order.
+    pub fn threads(&self) -> impl Iterator<Item = &ThreadRecord> {
+        self.threads.values()
+    }
+
+    pub fn thread(&self, thread_id: &str) -> Option<&ThreadRecord> {
+        self.threads.get(thread_id)
     }
 
     pub fn settings_file_rejected(&self) -> bool {
@@ -258,6 +293,25 @@ impl DecisionState {
         self.projects = projects;
         self
     }
+
+    pub(crate) fn replace_thread(mut self, record: ThreadRecord, stream_position: u64) -> Self {
+        let thread_id = record.thread_id.clone();
+        self.threads.insert(thread_id.clone(), record);
+        self.thread_stream_positions
+            .insert(thread_id, stream_position);
+        self
+    }
+
+    pub(crate) fn next_thread_stream_position(&self, thread_id: &str) -> Result<u64, CoreError> {
+        let current = self
+            .thread_stream_positions
+            .get(thread_id)
+            .copied()
+            .unwrap_or(0);
+        current
+            .checked_add(1)
+            .ok_or(CoreError::StreamPositionOverflow)
+    }
 }
 
 pub fn decide_save_local_agent_settings(
@@ -272,6 +326,9 @@ pub fn decide(state: &DecisionState, command: &Command) -> Result<Decision, Core
         Command::SaveServerSettings(command) => {
             server_settings::decide_save_server_settings(state, command)
         }
+        Command::ResetServerSettings(command) => {
+            settings_file::decide_reset_server_settings(state, command)
+        }
         Command::SaveBindingRule(command) => {
             decide_binding_rule(state, &BindingCommand::Save(command.clone()))
         }
@@ -279,6 +336,10 @@ pub fn decide(state: &DecisionState, command: &Command) -> Result<Decision, Core
             decide_binding_rule(state, &BindingCommand::Reset(command.clone()))
         }
         Command::CreateProject(command) => project::decide_create_project(state, command),
+        Command::CreateThread(command) => thread::decide_create_thread(state, command),
+        Command::RenameThread(command) => thread::decide_rename_thread(state, command),
+        Command::DeleteThread(command) => thread::decide_delete_thread(state, command),
+        Command::RetireThread(command) => thread::decide_retire_thread(state, command),
     }
 }
 
@@ -319,6 +380,7 @@ fn decide_binding_rule(
 pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreError> {
     match event.event_type.as_str() {
         DISPLAY_NAME_SET_EVENT => server_settings::apply_display_name_set(state, event),
+        SETTINGS_FILE_RESET_EVENT => Ok(settings_file::apply_settings_file_reset(state, event)),
         LOCAL_AGENT_SETTINGS_SAVED_EVENT => {
             local_agent_settings::apply_local_agent_settings_saved(state, event)
         }
@@ -331,6 +393,8 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
         }
         PROVIDER_RECORD_SAVED_EVENT => provider::apply_provider_record_changed(state, event),
         PROJECT_CREATED_EVENT => project::apply_project_created(state, event),
+        THREAD_CREATED_EVENT | THREAD_RENAMED_EVENT | THREAD_RETIRED_EVENT
+        | THREAD_DELETED_EVENT => thread::apply_thread_event(state, event),
         _ => Err(CoreError::UnknownEventType(event.event_type.clone())),
     }
 }
@@ -341,8 +405,13 @@ pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
         events.push(from_text(text).map_err(CoreError::Message)?);
     }
     let last_settings = last_setting_event_indexes(&events);
+    let last_reset = settings_file::last_reset_event_index(&events);
     let mut state = DecisionState::default();
     for (index, event) in events.iter().enumerate() {
+        // Spec 15 B180: settings events before the last reset event do not count.
+        if settings_file::is_before_last_reset(index, last_reset, &event.event_type) {
+            continue;
+        }
         // Spec 15 B171 to B174: setting events use the replay hook.
         // Spec 03 E12: every other unknown event type keeps the stop.
         if settings_file::is_setting_event_type(&event.event_type) {

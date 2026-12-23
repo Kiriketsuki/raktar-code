@@ -2,8 +2,8 @@
 
 use raktar_core::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, ENVIRONMENT_SETTING_KIND, LOCAL_AGENT_SETTINGS_KIND,
-    PROVIDER_RECORD_KIND, SettingsFileRejected, decode_local_agent_settings,
-    decode_stored_provider_record, is_valid_provider_id, trim_white_space, utf16_length,
+    SettingsFileRejected, decode_local_agent_settings, is_valid_provider_id, trim_white_space,
+    utf16_length,
 };
 use raktar_messages::{VALUE_VERSION, Value, read, record_field};
 use raktar_store::{Store, StoreError};
@@ -15,7 +15,7 @@ const SETTINGS_FILE_REJECTED_EVENT: &str = "settings_file_rejected";
 
 /// Spec 15 B160 and B166 to B170: collect one result for each stored value.
 /// Spec 15 B168: an absent row applies the default and adds no result.
-/// The engine lane adds provider records and local agent settings here in #94.
+/// The saved provider record of spec 06 is not a setting of this file.
 pub(crate) fn settings_file_value_results(
     store: &Store,
 ) -> Result<Vec<Result<(), SettingsFileRejected>>, StoreError> {
@@ -23,7 +23,6 @@ pub(crate) fn settings_file_value_results(
     if let Some(result) = display_name_value_result(store)? {
         results.push(result);
     }
-    results.extend(provider_record_value_results(store)?);
     results.extend(local_agent_settings_value_results(store)?);
     Ok(results)
 }
@@ -41,22 +40,6 @@ fn display_name_value_result(
         return Ok(None);
     };
     Ok(Some(decode_display_name(&record_text).map(|_| ())))
-}
-
-fn provider_record_value_results(
-    store: &Store,
-) -> Result<Vec<Result<(), SettingsFileRejected>>, StoreError> {
-    let rows = store.read_model_rows(PROVIDER_RECORD_KIND)?;
-    let mut results = Vec::with_capacity(rows.len());
-    for row in rows {
-        let result = if !is_valid_provider_id(&row.key) {
-            Err(SettingsFileRejected)
-        } else {
-            decode_stored_provider_record(&row.record_text).map(|_| ())
-        };
-        results.push(result);
-    }
-    Ok(results)
 }
 
 fn local_agent_settings_value_results(

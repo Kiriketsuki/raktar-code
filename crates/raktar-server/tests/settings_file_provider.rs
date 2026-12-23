@@ -73,31 +73,36 @@ fn good_settings() -> LocalAgentSettings {
             name: "PLAIN".to_string(),
             value: "value".to_string(),
             sensitive: false,
+            redacted: false,
         }],
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a46_b160_b166_bad_provider_record_row_rejects_file_and_keeps_row() {
+async fn a19_e8_bad_provider_record_row_does_not_reject_settings_file() {
     let home = TempHome::new("settings-provider-bad-record");
     ensure_schema(&home);
     let bad_record = "rkm1 1 broken";
     seed_row(&home, PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID, bad_record);
+    let good_settings_text = to_text(&good_settings()).expect("encode settings");
+    seed_row(
+        &home,
+        LOCAL_AGENT_SETTINGS_KIND,
+        LOCAL_PROVIDER_ID,
+        &good_settings_text,
+    );
     let mut system = start_system(&home).await;
     let state = system.handle().decision_state().await.expect("state");
-    assert!(state.settings_file_rejected());
+    assert!(!state.settings_file_rejected());
     assert_eq!(
         stored_row(&home, PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID),
         bad_record
     );
-    let records = provider_records(&system.store_handle())
-        .await
-        .expect("records");
-    assert!(records.is_empty());
     let settings = local_agent_settings(&system.store_handle())
         .await
         .expect("settings");
-    assert!(settings.is_empty());
+    assert_eq!(settings.len(), 1);
+    assert_eq!(settings[0].executable, "agent");
     system.shutdown().await;
 }
 
@@ -210,7 +215,7 @@ async fn a48_b168_absent_flags_take_defaults_and_unknown_fields_are_ignored() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a46_b166_blank_provider_record_field_rejects_file() {
+async fn a19_e8_blank_provider_record_field_does_not_reject_settings_file() {
     let home = TempHome::new("settings-provider-blank");
     ensure_schema(&home);
     let mut record = good_provider_record();
@@ -219,7 +224,7 @@ async fn a46_b166_blank_provider_record_field_rejects_file() {
     seed_row(&home, PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID, &blank_text);
     let mut system = start_system(&home).await;
     let state = system.handle().decision_state().await.expect("state");
-    assert!(state.settings_file_rejected());
+    assert!(!state.settings_file_rejected());
     system.shutdown().await;
 }
 

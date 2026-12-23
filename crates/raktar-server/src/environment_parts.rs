@@ -80,6 +80,8 @@ pub struct LocalAgentVariableView {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    pub sensitive: bool,
+    pub redacted: bool,
 }
 
 /// Engine issue #94 view of one local agent settings record.
@@ -335,6 +337,8 @@ fn local_agent_settings_view(
             .map(|variable| LocalAgentVariableView {
                 name: variable.name,
                 value: (!variable.sensitive).then_some(variable.value),
+                sensitive: variable.sensitive,
+                redacted: variable.sensitive && variable.redacted,
             })
             .collect(),
     }

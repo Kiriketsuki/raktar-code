@@ -6,10 +6,15 @@ use std::thread;
 
 use common::{
     TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, owner_record,
-    parse_logs, read_identity, spawn_exit, spawn_ready, spawn_server, spawn_with_secret,
-    unique_secret,
+    parse_logs, read_identity, spawn_exit, spawn_exit_once, spawn_ready, spawn_ready_with_token,
+    spawn_server, spawn_with_secret, unique_secret,
+};
+use raktar_core::{
+    DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE,
+    PROVIDER_RECORD_KIND, decode_stored_provider_record,
 };
 use raktar_launch::{MAX_LAUNCH_MESSAGE_BYTES, MIN_STARTUP_SECRET_LENGTH};
+use raktar_messages::{ProviderStatus, SignInStatus};
 use raktar_server::error::{
     EXIT_INCOMPATIBLE_DATABASE, EXIT_OWNED_STATE_HOME, EXIT_STARTUP_FAILURE,
 };
@@ -21,6 +26,7 @@ fn a1_second_server_refuses_owned_state_home() {
     let home = TempHome::new("a1");
     let port = free_loopback_port("127.0.0.1");
     let mut owner = spawn_ready(&home.path, "127.0.0.1", port);
+    let port = owner.port();
     let owner_id = owner.id();
     let mut second = spawn_with_secret(&home.path, "127.0.0.1", port);
     let status = second.wait_exit(WAIT_TIMEOUT).expect("second server exits");
@@ -52,6 +58,7 @@ fn a2_start_after_hard_kill_ignores_stale_owner_record() {
 
     let port2 = free_loopback_port("127.0.0.1");
     let next = spawn_ready(&home.path, "127.0.0.1", port2);
+    let port2 = next.port();
     assert_ne!(next.id(), first_pid);
     assert_eq!(read_identity(&home.path), identity);
     let record = owner_record(&home.path);
@@ -65,6 +72,7 @@ fn a3_identity_survives_port_and_host_change() {
     let home = TempHome::new("a3");
     let port1 = free_loopback_port("127.0.0.1");
     let first = spawn_ready(&home.path, "127.0.0.1", port1);
+    let port1 = first.port();
     let identity = read_identity(&home.path);
     let first_record = owner_record(&home.path);
     assert_eq!(first_record["port"], port1);
@@ -72,6 +80,7 @@ fn a3_identity_survives_port_and_host_change() {
 
     let port2 = free_loopback_port("127.0.0.1");
     let second = spawn_ready(&home.path, "localhost", port2);
+    let port2 = second.port();
     assert_eq!(read_identity(&home.path), identity);
     let second_record = owner_record(&home.path);
     assert_eq!(second_record["port"], port2);
@@ -111,6 +120,7 @@ fn a5_missing_identity_with_blocked_write_fails_with_identity_error() {
     let home = TempHome::new("a5");
     let port = free_loopback_port("127.0.0.1");
     let first = spawn_ready(&home.path, "127.0.0.1", port);
+    let port = first.port();
     let _ = first.finish();
     let identity_path = home.path.join(state_home::IDENTITY_FILE_NAME);
     fs::remove_file(&identity_path).expect("remove identity");
@@ -136,7 +146,7 @@ fn a5_missing_identity_with_blocked_write_fails_with_identity_error() {
 
 #[test]
 fn a6_incompatible_database_refuses_with_exit_11() {
-    for versions in [vec![1_i64, 2, 3, 4], vec![2_i64]] {
+    for versions in [vec![1_i64, 2, 3, 4, 5], vec![2_i64]] {
         let home = TempHome::new("a6");
         write_schema_history(&state_home::database_path(&home.path), &versions);
         let port = free_loopback_port("127.0.0.1");
@@ -155,10 +165,10 @@ fn a6_incompatible_database_refuses_with_exit_11() {
 #[test]
 fn a6_listener_binds_before_migrations_run() {
     let home = TempHome::new("a6-bind");
-    write_schema_history(&state_home::database_path(&home.path), &[1, 2, 3, 4]);
+    write_schema_history(&state_home::database_path(&home.path), &[1, 2, 3, 4, 5]);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("occupy port");
     let port = listener.local_addr().expect("local addr").port();
-    let (code, output) = spawn_exit(&home.path, "127.0.0.1", port);
+    let (code, output) = spawn_exit_once(&home.path, "127.0.0.1", port);
     assert_eq!(code, Some(i32::from(EXIT_STARTUP_FAILURE)));
     let logs = parse_logs(&output.stderr);
     assert!(
@@ -176,13 +186,13 @@ fn b11_pending_migrations_run_before_readiness() {
         Store::open(&db_path)
             .expect("create schema")
             .schema_version(),
-        3
+        4
     );
     {
         let connection = rusqlite::Connection::open(&db_path).expect("raw open");
         connection
             .execute_batch(
-                "DROP INDEX events_stream_seq; DROP INDEX events_type_seq; DROP INDEX events_command_id_seq; DROP INDEX command_records_target; DROP TABLE follow_up_actions; DELETE FROM schema_migrations WHERE version >= 2;",
+                "DROP INDEX events_stream_seq; DROP INDEX events_type_seq; DROP INDEX events_command_id_seq; DROP INDEX command_records_target; DROP TABLE follow_up_actions; DROP TABLE data_migrations; DELETE FROM schema_migrations WHERE version >= 2;",
             )
             .expect("roll back to schema one");
     }
@@ -196,7 +206,7 @@ fn b11_pending_migrations_run_before_readiness() {
         let rows = statement.query_map([], |row| row.get(0)).expect("query");
         rows.collect::<Result<Vec<_>, _>>().expect("rows")
     };
-    assert_eq!(versions, vec![1, 2, 3]);
+    assert_eq!(versions, vec![1, 2, 3, 4]);
     let _ = process.finish();
 }
 
@@ -291,6 +301,7 @@ fn a20_accepts_each_loopback_bind_host() {
         let endpoint = if host == "::1" { "::1" } else { host };
         let port = free_loopback_port(endpoint);
         let process = spawn_ready(&home.path, host, port);
+        let port = process.port();
         if host == "localhost" {
             let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
             let stream = std::net::TcpStream::connect_timeout(&address, WAIT_TIMEOUT)
@@ -323,10 +334,7 @@ fn hardening_refuses_short_startup_secret() {
     let home = TempHome::new("exact-secret");
     let port = free_loopback_port("127.0.0.1");
     let token = derive_token(&exact);
-    let message = launch_line(&home.path, "127.0.0.1", port, &exact, &token);
-    let process = spawn_server(Some(&message), &[]);
-    let readiness = process.wait_for_readiness_line(WAIT_TIMEOUT);
-    common::assert_ready_line(&readiness);
+    let process = spawn_ready_with_token(&home.path, "127.0.0.1", port, &exact, &token);
     let _ = process.finish();
 }
 
@@ -344,6 +352,46 @@ fn a19_removed_lock_file_logs_warning() {
     assert_eq!(log["error_tag"], "lock-file-changed");
     assert!(process.is_running());
     let _ = process.finish();
+}
+
+#[test]
+fn b7_rejected_settings_file_start_publishes_warning_provider_record() {
+    let home = TempHome::new("b7-rejected-start");
+    let db_path = state_home::database_path(&home.path);
+    drop(Store::open(&db_path).expect("schema"));
+    {
+        let connection = rusqlite::Connection::open(&db_path).expect("raw db");
+        connection
+            .execute(
+                "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3)",
+                rusqlite::params![ENVIRONMENT_SETTING_KIND, DISPLAY_NAME_KEY, "rkm1 1 broken"],
+            )
+            .expect("seed bad settings file");
+    }
+    let port = free_loopback_port("127.0.0.1");
+    let process = spawn_ready(&home.path, "127.0.0.1", port);
+    let connection = rusqlite::Connection::open(&db_path).expect("raw read");
+    let stored: String = connection
+        .query_row(
+            "SELECT record_text FROM read_models WHERE kind = ?1 AND \"key\" = ?2",
+            rusqlite::params![PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID],
+            |row| row.get(0),
+        )
+        .expect("provider record row before readiness");
+    let record = decode_stored_provider_record(&stored).expect("provider record decode");
+    assert_eq!(record.status, ProviderStatus::Warning);
+    assert!(!record.found);
+    assert_eq!(
+        record.message.as_deref(),
+        Some(PROVIDER_NOT_CONFIGURED_MESSAGE)
+    );
+    assert_eq!(record.sign_in_status, SignInStatus::Unknown);
+    let output = process.finish();
+    let logs = parse_logs(&output.stderr);
+    assert!(
+        logs.iter()
+            .any(|log| log["event"] == "settings_file_rejected")
+    );
 }
 
 fn write_schema_history(path: &std::path::Path, versions: &[i64]) {

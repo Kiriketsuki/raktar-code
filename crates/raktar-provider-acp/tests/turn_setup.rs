@@ -1,6 +1,7 @@
 mod support;
 
 use std::path::Path;
+use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     ConfigOptionUpdate, CurrentModeUpdate, SessionConfigOption, SessionModeState, SessionUpdate,
@@ -261,6 +262,41 @@ fn b121_a36_first_turn_after_open_runs_the_setup() {
 }
 
 #[test]
+// Spec 05 B166, F1. A config update does not drop the answer to a changed option.
+fn b166_config_update_before_option_change_keeps_the_answer() {
+    let moved = flat_model_options("model-b", &[("model-a", "Alpha"), ("model-b", "Beta")])
+        .expect("moved model options");
+    let initial = flat_model_options("model-a", &[("model-a", "Alpha")]).expect("initial options");
+    let script = ScriptOptions {
+        config_options: Some(initial),
+        post_new_session_updates: vec![(
+            Duration::from_millis(10),
+            SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(moved)),
+        )],
+        ..ScriptOptions::default()
+    };
+    let (ends, log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+        let models = connection
+            .wait_for_model_update(Duration::from_secs(2))
+            .await;
+        assert_eq!(models.current.as_deref(), Some("model-b"));
+        vec![
+            run_turn(connection, normal("model-a", PermissionMode::Unrestricted)).await,
+            run_turn(connection, normal("model-b", PermissionMode::Unrestricted)).await,
+        ]
+    });
+    assert!(ends.iter().all(|end| end.status == TurnStatus::Completed));
+    assert_eq!(
+        config_values(&log),
+        vec![
+            ("model".to_owned(), "model-a".to_owned()),
+            ("model".to_owned(), "model-b".to_owned())
+        ]
+    );
+    assert_eq!(prompt_count(&log), 2);
+}
+
+#[test]
 // Spec 05 B121 and B122. Spec 05 A36.
 fn b121_a36_first_turn_after_load_runs_the_setup() {
     let (config_options, modes) = model_and_plan_modes();
@@ -275,7 +311,7 @@ fn b121_a36_first_turn_after_load_runs_the_setup() {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
             let _session = connection
-                .reactivate_session("native-setup-load", Path::new(FOLDER))
+                .reactivate_session("native-setup-load", Path::new(FOLDER), true)
                 .await
                 .expect("load");
             let end = run_turn(
@@ -304,7 +340,7 @@ fn b121_a36_first_turn_after_resume_runs_the_setup() {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
             let _session = connection
-                .reactivate_session("native-setup-resume", Path::new(FOLDER))
+                .reactivate_session("native-setup-resume", Path::new(FOLDER), true)
                 .await
                 .expect("resume");
             let end = run_turn(

@@ -5,17 +5,12 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(not(windows))]
-const UNIX_HOME_ENV: &str = "HOME";
-#[cfg(windows)]
-const WINDOWS_HOME_ENV: &str = "USERPROFILE";
-#[cfg(windows)]
-const WINDOWS_DRIVE_ENV: &str = "HOMEDRIVE";
-#[cfg(windows)]
-const WINDOWS_PATH_ENV: &str = "HOMEPATH";
+use raktar_launch::home_folder_from_env;
+
 const HOME_MARKER: &str = "~";
 const HOME_MARKER_PREFIXES: [&str; 2] = ["~/", "~\\"];
 const WSL_SHARE_PREFIXES: [&str; 2] = ["\\\\wsl$\\", "\\\\wsl.localhost\\"];
+const LONG_UNC_PREFIX: &str = r"\\?\unc\";
 const GIT_ENTRY_NAME: &str = ".git";
 const WORKTREE_METADATA_FILES: [&str; 3] = ["HEAD", "commondir", "gitdir"];
 
@@ -108,32 +103,9 @@ fn working_folder() -> Result<PathBuf, ProjectFolderError> {
     std::env::current_dir().map_err(|_| ProjectFolderError::WorkingFolderUnavailable)
 }
 
-#[cfg(windows)]
 fn home_folder() -> Result<PathBuf, ProjectFolderError> {
-    if let Some(value) = std::env::var_os(WINDOWS_HOME_ENV)
-        && !value.is_empty()
-    {
-        return Ok(PathBuf::from(value));
-    }
-    match (
-        std::env::var_os(WINDOWS_DRIVE_ENV),
-        std::env::var_os(WINDOWS_PATH_ENV),
-    ) {
-        (Some(drive), Some(path)) if !drive.is_empty() && !path.is_empty() => {
-            let mut home = drive;
-            home.push(path);
-            Ok(PathBuf::from(home))
-        }
-        _ => Err(ProjectFolderError::HomeUnavailable),
-    }
-}
-
-#[cfg(not(windows))]
-fn home_folder() -> Result<PathBuf, ProjectFolderError> {
-    std::env::var_os(UNIX_HOME_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or(ProjectFolderError::HomeUnavailable)
+    home_folder_from_env(|name| std::env::var_os(name))
+        .map_err(|_| ProjectFolderError::HomeUnavailable)
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {
@@ -157,10 +129,18 @@ fn is_wsl_share(path: &Path) -> bool {
 }
 
 fn has_wsl_share_prefix(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
+    let normalized = normalized_unc_path(text);
     WSL_SHARE_PREFIXES
         .iter()
-        .any(|prefix| lower.starts_with(prefix))
+        .any(|prefix| normalized.starts_with(prefix))
+}
+
+fn normalized_unc_path(text: &str) -> String {
+    let normalized = text.replace('/', "\\").to_ascii_lowercase();
+    match normalized.strip_prefix(LONG_UNC_PREFIX) {
+        Some(rest) => format!("\\\\{rest}"),
+        None => normalized,
+    }
 }
 
 fn is_worktree_metadata_folder(path: &Path) -> bool {
@@ -182,6 +162,18 @@ mod tests {
         assert!(has_wsl_share_prefix(r"\\wsl$\Ubuntu\home\person"));
         assert!(has_wsl_share_prefix(r"\\WSL.LOCALHOST\Ubuntu\home"));
         assert!(!has_wsl_share_prefix(r"C:\Users\person\work"));
+    }
+
+    #[test]
+    fn e9_wsl_share_prefix_matches_forward_slashes_and_long_unc_forms() {
+        assert!(has_wsl_share_prefix("//wsl.localhost/Ubuntu/home"));
+        assert!(has_wsl_share_prefix(r"//wsl.localhost\Ubuntu\home"));
+        assert!(has_wsl_share_prefix(r"\\?\UNC\wsl.localhost\Ubuntu\home"));
+        assert!(has_wsl_share_prefix(r"\\?\UNC\wsl$\Ubuntu\home"));
+        assert!(has_wsl_share_prefix("//?/UNC/wsl.localhost/Ubuntu/home"));
+        assert!(has_wsl_share_prefix(r"\\?\unc\WSL$\Ubuntu\home"));
+        assert!(!has_wsl_share_prefix(r"\\server\share"));
+        assert!(!has_wsl_share_prefix(r"C:\work\wsl.localhost"));
     }
 
     #[test]

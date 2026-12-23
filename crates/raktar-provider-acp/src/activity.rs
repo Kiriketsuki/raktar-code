@@ -7,7 +7,7 @@ use agent_client_protocol::v1::schema::{
 
 use crate::content::render_content_block;
 use crate::limits::{MAX_MESSAGE_CHUNK_CODE_UNITS, cut_utf16, trim_white_space};
-use crate::tool_output::build_tool_output;
+use crate::tool_output::{build_tool_input, build_tool_output};
 
 const LEGACY_PLAN_KEY: &str = "legacy-plan";
 
@@ -336,7 +336,7 @@ impl ActivityMapper {
             kind,
             status: tool_status(call.status),
             title: call.title.clone(),
-            input: call.raw_input.as_ref().map(|value| value.to_string()),
+            input: call.raw_input.as_ref().map(build_tool_input),
             raw_output,
             content,
             output,
@@ -389,7 +389,7 @@ impl ActivityMapper {
                 .map(tool_status)
                 .unwrap_or(ActivityStatus::Pending),
             title,
-            input: fields.raw_input.as_ref().map(|value| value.to_string()),
+            input: fields.raw_input.as_ref().map(build_tool_input),
             raw_output,
             content,
             output,
@@ -480,7 +480,7 @@ fn apply_tool_fields(
         tool.status = tool_status(status);
     }
     if let Some(input) = fields.raw_input.as_ref() {
-        tool.input = Some(input.to_string());
+        tool.input = Some(build_tool_input(input));
     }
     if let Some(content) = fields.content.as_ref() {
         tool.content = content.clone();

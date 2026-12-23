@@ -8,7 +8,8 @@ use agent_client_protocol::v1::schema::{
 use futures::channel::oneshot;
 use raktar_provider_acp::{
     AcpConnection, AcpError, AcpOptions, ActivityBody, ActivityItemChange, ApprovalDecision,
-    ApprovalKind, ApprovalRequest, AutomaticAnswer, PermissionMode, TurnEnd, TurnEvent,
+    ApprovalKind, ApprovalRequest, AutomaticAnswer, PermissionMode, TOOL_OUTPUT_END_MARKER,
+    TurnEnd, TurnEvent,
     TurnRequest, TurnStatus, WorkStyle,
 };
 
@@ -39,6 +40,7 @@ fn permission_script(
             permission: PermissionScript {
                 title: "Run tool".to_owned(),
                 kind,
+                raw_input: None,
                 options,
             },
             after: vec![text_chunk("after")],
@@ -294,6 +296,7 @@ fn a10_b37_b40_stop_cancels_pending_request() {
             permission: PermissionScript {
                 title: "Run tool".to_owned(),
                 kind: ToolKind::Execute,
+                raw_input: None,
                 options: vec![permission_option(
                     "allow-1",
                     PermissionOptionKind::AllowOnce,
@@ -468,4 +471,34 @@ fn b111_automatic_deny_returns_reject_once_then_cancelled() {
         outcome,
         agent_client_protocol::v1::schema::RequestPermissionOutcome::Cancelled
     );
+}
+
+#[test]
+// Spec 05 B180, A58. The command text of an approval request has no cut.
+fn a58_b180_approval_request_shows_whole_command() {
+    let command = "c".repeat(300_000);
+    let script = ScriptOptions {
+        turn: TurnScript::Permission {
+            before: Vec::new(),
+            permission: PermissionScript {
+                title: String::new(),
+                kind: ToolKind::Execute,
+                raw_input: Some(serde_json::Value::String(command.clone())),
+                options: vec![permission_option(
+                    "allow-1",
+                    PermissionOptionKind::AllowOnce,
+                )],
+            },
+            after: Vec::new(),
+            stop_reason: StopReason::EndTurn,
+        },
+        ..ScriptOptions::default()
+    };
+    let (events, _log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+        connection.start_turn(normal()).await.expect("start turn");
+        answer_first_request(connection, ApprovalDecision::Approve).await
+    });
+    let request = approval_request(&events);
+    assert!(request.prompt.contains(&command));
+    assert!(!request.prompt.contains(TOOL_OUTPUT_END_MARKER));
 }

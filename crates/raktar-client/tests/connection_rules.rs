@@ -63,14 +63,16 @@ fn start_client_full(
     source: impl Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static,
 ) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
     let config = ConnectionConfig {
-        base_url,
+        base_url: base_url.clone(),
         startup_token_source: Box::new(source),
         keep_alive: KeepAliveTiming::default(),
         expected_environment_identity: expected.map(str::to_string),
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
     if ready {
-        client.set_server_ready(true).expect("set server ready");
+        client
+            .set_server_ready_at(&base_url)
+            .expect("set server ready");
     }
     (client, updates)
 }
@@ -205,7 +207,7 @@ fn b164_b165_no_attempt_and_no_token_while_readiness_is_off() {
     });
     let token_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&token_calls);
-    let (client, updates) = start_client_with_source(base, false, move || {
+    let (client, updates) = start_client_with_source(base.clone(), false, move || {
         calls.fetch_add(1, Ordering::SeqCst);
         Ok(StartupToken::new("startup-token"))
     });
@@ -243,7 +245,7 @@ fn b165_turning_readiness_off_stops_the_attempt_at_once() {
     assert_eq!(contacts, 2);
     assert_eq!(token_calls.load(Ordering::SeqCst), 1);
     let started = Instant::now();
-    client.set_server_ready(false).expect("turn readiness off");
+    client.set_server_not_ready().expect("turn readiness off");
     let stopped = recv_until(&updates, |update| update.retry_delay.is_none());
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(stopped.state, ConnectionState::Reconnecting);
@@ -284,7 +286,7 @@ fn b165_turning_readiness_on_starts_an_attempt_at_once() {
     });
     let token_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&token_calls);
-    let (client, updates) = start_client_with_source(base, false, move || {
+    let (client, updates) = start_client_with_source(base.clone(), false, move || {
         calls.fetch_add(1, Ordering::SeqCst);
         Ok(StartupToken::new("startup-token"))
     });
@@ -292,7 +294,9 @@ fn b165_turning_readiness_on_starts_an_attempt_at_once() {
     assert_eq!(first.state, ConnectionState::Connecting);
     assert!(request_rx.try_recv().is_err());
     let started = Instant::now();
-    client.set_server_ready(true).expect("turn readiness on");
+    client
+        .set_server_ready_at(&base)
+        .expect("turn readiness on");
     let request_at = request_rx.recv_timeout(WAIT).expect("attempt request");
     assert!(request_at.saturating_duration_since(started) < Duration::from_secs(1));
     assert_eq!(token_calls.load(Ordering::SeqCst), 1);
@@ -304,7 +308,7 @@ fn a52_b164_b165_e50_server_end_waits_for_next_report() {
     let (base, contacts) = spawn_ready_server("env-1");
     let token_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&token_calls);
-    let (client, updates) = start_client_with_source(base, true, move || {
+    let (client, updates) = start_client_with_source(base.clone(), true, move || {
         calls.fetch_add(1, Ordering::SeqCst);
         Ok(StartupToken::new("startup-token"))
     });
@@ -315,7 +319,7 @@ fn a52_b164_b165_e50_server_end_waits_for_next_report() {
     let connected_contacts = contacts.load(Ordering::SeqCst);
     assert_eq!(connected_contacts, 3);
     assert_eq!(token_calls.load(Ordering::SeqCst), 1);
-    client.set_server_ready(false).expect("turn readiness off");
+    client.set_server_not_ready().expect("turn readiness off");
     let waiting = recv_until(&updates, |update| {
         update.state == ConnectionState::Reconnecting
     });
@@ -326,7 +330,9 @@ fn a52_b164_b165_e50_server_end_waits_for_next_report() {
     assert!(updates.recv_timeout(QUIET).is_err());
     assert_eq!(contacts.load(Ordering::SeqCst), connected_contacts);
     assert_eq!(token_calls.load(Ordering::SeqCst), 1);
-    client.set_server_ready(true).expect("turn readiness on");
+    client
+        .set_server_ready_at(&base)
+        .expect("turn readiness on");
     let connected_again = recv_until(&updates, |update| {
         update.state == ConnectionState::Connected
     });
@@ -341,7 +347,7 @@ fn b165_failed_state_new_report_at_same_address_starts_no_attempt() {
     let (base, contacts) = spawn_ready_server("env-other");
     let token_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&token_calls);
-    let (client, updates) = start_client_full(base, true, Some("env-1"), move || {
+    let (client, updates) = start_client_full(base.clone(), true, Some("env-1"), move || {
         calls.fetch_add(1, Ordering::SeqCst);
         Ok(StartupToken::new("startup-token"))
     });
@@ -354,8 +360,10 @@ fn b165_failed_state_new_report_at_same_address_starts_no_attempt() {
     );
     assert_eq!(contacts.load(Ordering::SeqCst), 1);
     assert_eq!(token_calls.load(Ordering::SeqCst), 0);
-    client.set_server_ready(false).expect("turn readiness off");
-    client.set_server_ready(true).expect("turn readiness on");
+    client.set_server_not_ready().expect("turn readiness off");
+    client
+        .set_server_ready_at(&base)
+        .expect("turn readiness on");
     assert!(updates.recv_timeout(QUIET).is_err(), "state changed");
     assert_eq!(contacts.load(Ordering::SeqCst), 1);
     assert_eq!(token_calls.load(Ordering::SeqCst), 0);
@@ -377,7 +385,7 @@ fn b165_manual_retry_waits_for_readiness_report() {
     let (base, session_rx, contacts) = spawn_internal_error_server();
     let token_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&token_calls);
-    let (client, updates) = start_client_with_source(base, true, move || {
+    let (client, updates) = start_client_with_source(base.clone(), true, move || {
         calls.fetch_add(1, Ordering::SeqCst);
         Ok(StartupToken::new("startup-token"))
     });
@@ -387,7 +395,7 @@ fn b165_manual_retry_waits_for_readiness_report() {
         update.state == ConnectionState::Reconnecting
     });
     let contacts_before = contacts.load(Ordering::SeqCst);
-    client.set_server_ready(false).expect("turn readiness off");
+    client.set_server_not_ready().expect("turn readiness off");
     let _ = recv_until(&updates, |update| {
         update.state == ConnectionState::Reconnecting && update.retry_delay.is_none()
     });
@@ -398,8 +406,34 @@ fn b165_manual_retry_waits_for_readiness_report() {
     assert!(updates.recv_timeout(QUIET).is_err());
     assert_eq!(contacts.load(Ordering::SeqCst), contacts_before);
     assert!(session_rx.try_recv().is_err());
-    client.set_server_ready(true).expect("turn readiness on");
+    client
+        .set_server_ready_at(&base)
+        .expect("turn readiness on");
     let _ = session_rx.recv_timeout(WAIT).expect("attempt after report");
     assert!(contacts.load(Ordering::SeqCst) > contacts_before);
+    block_on_shutdown(client);
+}
+
+#[test]
+fn b160_b164_readiness_report_address_is_used_before_ready_starts_attempt() {
+    let (old_base, old_contacts) = spawn_ready_server("env-old");
+    let (new_base, new_contacts) = spawn_ready_server("env-new");
+    let (client, updates) =
+        start_client_with_source(old_base, false, || Ok(StartupToken::new("startup-token")));
+    let first = updates.recv_timeout(WAIT).expect("first update");
+    assert_eq!(first.state, ConnectionState::Connecting);
+    client
+        .set_server_ready_at(&new_base)
+        .expect("readiness report with address");
+    let connected = recv_until(&updates, |update| {
+        update.state == ConnectionState::Connected
+    });
+    assert_eq!(connected.identity.as_deref(), Some("env-new"));
+    assert_eq!(
+        old_contacts.load(Ordering::SeqCst),
+        0,
+        "the client attempted the old address"
+    );
+    assert!(new_contacts.load(Ordering::SeqCst) >= 1);
     block_on_shutdown(client);
 }

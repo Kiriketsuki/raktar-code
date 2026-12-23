@@ -6,12 +6,15 @@ use raktar_store::{StoreError, TargetKind};
 use super::super::store_task::StoreTaskError;
 use super::super::timestamp::ClockError;
 use crate::follow_up_task::FollowUpTaskError;
+use crate::thread_parts::ThreadProjection;
+use crate::value_records::ValueRecordError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandPayload {
     SaveServerSettings {
         display_name: Option<String>,
     },
+    ResetServerSettings,
     SaveBindingRule {
         binding: BindingRule,
         replaced_binding: Option<BindingRule>,
@@ -25,6 +28,31 @@ pub enum CommandPayload {
         workspace_root: String,
         create_folder: bool,
     },
+    CreateThread {
+        project_id: String,
+        title: String,
+        provider: String,
+        model: String,
+        permission_mode: String,
+        work_style: String,
+    },
+    RenameThread {
+        title: String,
+    },
+    DeleteThread,
+    RetireThread,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateThreadInput<'a> {
+    pub command_id: &'a str,
+    pub thread_id: Option<&'a str>,
+    pub project_id: &'a str,
+    pub title: &'a str,
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub permission_mode: &'a str,
+    pub work_style: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,13 +81,32 @@ impl Rejection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandOutcome {
-    Accepted { reply: Reply, cursor: i64 },
+    Accepted { reply: Box<Reply>, cursor: i64 },
     Rejected { rejection: Rejection, cursor: i64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandReply {
     pub outcome: CommandOutcome,
+    pub repeat: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadCreateOutcome {
+    Accepted {
+        thread_id: String,
+        projection: Box<ThreadProjection>,
+        cursor: i64,
+    },
+    Rejected {
+        rejection: Rejection,
+        cursor: i64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadCreateReply {
+    pub outcome: ThreadCreateOutcome,
     pub repeat: bool,
 }
 
@@ -100,6 +147,7 @@ pub enum CommandError {
     MissingStoredReply,
     UnknownStoredReply,
     Store(StoreTaskError),
+    ValueRecord(ValueRecordError),
     NumberRange,
     TaskClosed,
 }
@@ -114,6 +162,7 @@ impl CommandError {
             Self::MissingStoredReply => "stored-reply-missing",
             Self::UnknownStoredReply => "unknown-stored-reply",
             Self::Store(error) => error.tag(),
+            Self::ValueRecord(error) => error.tag(),
             Self::NumberRange => "value-out-of-range",
             Self::TaskClosed => "command-task-closed",
         }
@@ -128,6 +177,7 @@ impl CommandError {
             Self::MissingStoredReply => "stored command reply is missing",
             Self::UnknownStoredReply => "stored command reply is not a known variant",
             Self::Store(error) => error.message(),
+            Self::ValueRecord(error) => error.message(),
             Self::NumberRange => "a numeric value is out of range",
             Self::TaskClosed => "command task is closed",
         }
@@ -190,11 +240,13 @@ impl CommandTaskError {
             Self::StateApply { error, .. } => match error {
                 CoreError::DisplayNameTooLong { .. } => "display-name-too-long",
                 CoreError::SettingsFileRejected(_) => raktar_wire::SETTINGS_FILE_REJECTED,
+                CoreError::SettingsFileNotRejected => raktar_wire::SETTINGS_FILE_NOT_REJECTED,
                 CoreError::UnreadableProviderRecord => "unreadable-provider-record",
                 CoreError::InvalidLocalAgentSettings => "invalid-local-agent-settings",
                 CoreError::InvalidProviderId => "invalid-provider-id",
                 CoreError::BindingRule(error) => binding_rule_error_kind(error),
                 CoreError::Project(_) => "project-error",
+                CoreError::Thread(_) => "thread-error",
                 CoreError::StreamPositionOverflow => "stream-position-overflow",
                 CoreError::UnknownEventType(_) => "unknown-event-type",
                 CoreError::Message(_) => "message-error",

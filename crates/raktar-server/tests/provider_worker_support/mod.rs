@@ -104,6 +104,7 @@ pub fn env_var(name: &str, value: &str, sensitive: bool) -> LocalAgentEnvironmen
         name: name.to_string(),
         value: value.to_string(),
         sensitive,
+        redacted: false,
     }
 }
 

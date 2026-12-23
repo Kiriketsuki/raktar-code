@@ -211,11 +211,14 @@ async fn commands_route(
         Ok(session) => session,
         Err(response) => return response,
     };
-    let Some(required_scope) = commands::required_scope(&name) else {
+    let Some(required_scopes) = commands::required_scopes(&name) else {
         return respond::invalid_request(id, &name, "unknown command operation");
     };
-    if !session.has_scope(required_scope) {
-        return respond::scope_denied(id, &name, required_scope);
+    if let Some(missing_scope) = required_scopes
+        .iter()
+        .find(|scope| !session.has_scope(scope))
+    {
+        return respond::scope_denied(id, &name, missing_scope);
     }
     let command_id = match id.clone() {
         Some(command_id) if !command_id.is_empty() => command_id,
@@ -278,6 +281,7 @@ async fn execute_command(
                 .save_server_settings(command_id, display_name.as_deref())
                 .await
         }
+        CommandOperation::ResetServerSettings => commands.reset_server_settings(command_id).await,
         CommandOperation::SaveKeyboardBinding {
             binding,
             replaced_binding,

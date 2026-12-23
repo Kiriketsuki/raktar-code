@@ -23,7 +23,7 @@ use futures::io::{AsyncRead, AsyncWrite};
 use crate::capabilities::{AgentSupport, CapabilityReport};
 use crate::error::{AcpError, from_protocol_error};
 use crate::read_path::{ReadFailure, ReadPath};
-use crate::state::SharedState;
+use crate::state::{ReactivationKind, SharedState};
 use crate::timeout::{WaitError, run_with_timeout};
 use crate::{
     CANCELLED_STOP_WAIT, INITIALIZE_TIMEOUT, SESSION_CLOSE_TIMEOUT, SESSION_DELETE_TIMEOUT,
@@ -90,7 +90,7 @@ pub struct AcpConnection {
     pub(crate) turn: Option<crate::turn::TurnRuntime>,
     pub(crate) turn_setup: crate::turn_setup::TurnSetupState,
     pub(crate) next_item: u64,
-    session_config_generation: u64,
+    had_conversation: bool,
     read_failure: ReadFailure,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<Result<(), SdkError>>>,
@@ -143,7 +143,7 @@ impl AcpConnection {
                 turn: None,
                 turn_setup: crate::turn_setup::TurnSetupState::default(),
                 next_item: 1,
-                session_config_generation: 0,
+                had_conversation: false,
                 read_failure,
                 shutdown: Some(shutdown_tx),
                 thread: Some(thread),
@@ -187,30 +187,48 @@ impl AcpConnection {
     pub async fn open_session(&mut self, folder: &Path) -> Result<crate::SessionStart, AcpError> {
         let support = self.support.ok_or(AcpError::NotInitialized)?;
         validate_folder(folder)?;
-        self.shared.begin_new_session();
-        let response = self
+        let reopen = self.had_conversation;
+        self.shared.begin_new_session(reopen);
+        let response = match self
             .request_with_timeout(
                 NewSessionRequest::new(folder),
                 self.options.new_session_timeout,
                 AcpError::SessionNewTimeout,
             )
-            .await?;
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                self.shared.clear_session();
+                return Err(error);
+            }
+        };
         let session_id = response.session_id.clone();
-        let native_id = validated_session_id(&session_id)?;
+        let native_id = match validated_session_id(&session_id) {
+            Ok(native_id) => native_id,
+            Err(error) => {
+                self.shared.clear_session();
+                return Err(error);
+            }
+        };
         self.session_id = Some(session_id);
-        self.shared.set_session_id(native_id.clone());
-        self.shared
-            .apply_response(response.modes.as_ref(), response.config_options.as_deref());
-        self.session_config_generation = self.shared.config_generation();
+        self.shared.finish_new_session(
+            native_id.clone(),
+            response.modes.as_ref(),
+            response.config_options.as_deref(),
+        );
+        self.had_conversation = true;
         self.turn_setup.reset_turn_setup();
         Ok(self.session_start(native_id, support))
     }
 
     /// Reactivate a conversation with session/load or session/resume.
+    /// `opens_new_worker` tells whether this call opens a new worker's conversation (B186).
     pub async fn reactivate_session(
         &mut self,
         native_id: &str,
         folder: &Path,
+        opens_new_worker: bool,
     ) -> Result<crate::SessionStart, AcpError> {
         let support = self.support.ok_or(AcpError::NotInitialized)?;
         validate_folder(folder)?;
@@ -218,15 +236,23 @@ impl AcpConnection {
         if !support.load_session && !support.resume {
             return Err(AcpError::ReactivationUnsupported);
         }
+        let kind = if support.load_session {
+            ReactivationKind::Load
+        } else {
+            ReactivationKind::Resume
+        };
         self.session_id = Some(SessionId::new(native_id.to_owned()));
-        self.shared.begin_loading(native_id.to_owned());
+        self.shared
+            .begin_reactivating(native_id.to_owned(), kind, opens_new_worker);
         let result = self.restore_session(native_id, folder, support).await;
-        self.shared.end_loading();
         match result {
             Ok((modes, config_options)) => {
-                self.shared
-                    .apply_load_response(modes.as_ref(), config_options.as_deref());
-                self.session_config_generation = self.shared.config_generation();
+                self.shared.finish_reactivating(
+                    native_id,
+                    modes.as_ref(),
+                    config_options.as_deref(),
+                );
+                self.had_conversation = true;
                 self.turn_setup.reset_turn_setup();
                 Ok(self.session_start(native_id.to_owned(), support))
             }
@@ -287,29 +313,21 @@ impl AcpConnection {
         self.read_failure.error().is_some() || self.cx.is_incoming_closed()
     }
 
-    /// Spec 06 B15: wait for the first model update after the test session opens.
+    /// Spec 06 B15, B45 and B46: wait for a config option update with more than one model.
     /// Returns the current models on timeout as well.
-    pub async fn wait_for_model_update(
-        &self,
-        initial_model_count: usize,
-        limit: Duration,
-    ) -> crate::ModelList {
-        let (generation, current, receiver) = self.shared.subscribe_config_updates();
-        if update_already_present(
-            initial_model_count,
-            generation,
-            self.session_config_generation,
-            &current,
-        ) {
-            return current;
-        }
+    pub async fn wait_for_model_update(&self, limit: Duration) -> crate::ModelList {
+        let Some(receiver) = self.shared.subscribe_model_updates() else {
+            return self.shared.ready_models();
+        };
         let wait = async {
-            let _ = receiver.await;
-            self.shared.setup().models
+            match receiver.await {
+                Ok(models) => models,
+                Err(_) => self.shared.ready_models(),
+            }
         };
         match run_with_timeout(limit, wait).await {
             Ok(models) => models,
-            Err(_) => self.shared.setup().models,
+            Err(_) => self.shared.ready_models(),
         }
     }
 
@@ -426,15 +444,6 @@ impl AcpConnection {
     }
 }
 
-fn update_already_present(
-    initial_model_count: usize,
-    generation: u64,
-    session_generation: u64,
-    current: &crate::ModelList,
-) -> bool {
-    initial_model_count > 1 || generation > session_generation || current.models.len() > 1
-}
-
 impl Drop for AcpConnection {
     fn drop(&mut self) {
         // Drop cannot return the cancel error. The connection may already be closed.
@@ -515,31 +524,5 @@ fn validated_session_id(session_id: &SessionId) -> Result<String, AcpError> {
         Err(AcpError::MalformedFrame)
     } else {
         Ok(id)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::update_already_present;
-    use crate::{Model, ModelList};
-
-    fn models(count: usize) -> ModelList {
-        ModelList {
-            models: (0..count)
-                .map(|index| Model {
-                    id: format!("m{index}"),
-                    name: format!("Model {index}"),
-                })
-                .collect(),
-            current: Some("m0".to_string()),
-        }
-    }
-
-    #[test]
-    fn b15_an_update_before_the_subscription_skips_the_wait() {
-        assert!(update_already_present(1, 1, 0, &models(1)));
-        assert!(!update_already_present(1, 0, 0, &models(1)));
-        assert!(update_already_present(0, 0, 0, &models(2)));
-        assert!(update_already_present(2, 0, 0, &models(2)));
     }
 }

@@ -15,6 +15,7 @@ mod catalog_view;
 mod commands;
 mod connection;
 mod error;
+mod failure;
 mod http;
 mod settings;
 mod socket;
@@ -32,6 +33,7 @@ pub use connection::{
     SESSION_START_RETRY_DELAY, StartupTokenSource,
 };
 pub use error::{ClientError, ClientErrorKind};
+pub use failure::FailureReason;
 pub use http::{ENVIRONMENT_CARD_TIME_LIMIT, HttpClient};
 pub use settings::{BindingProblem, BindingReply, BindingRule};
 pub use socket::{CatchUp, Socket, SocketMessage};

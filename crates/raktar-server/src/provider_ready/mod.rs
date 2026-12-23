@@ -3,16 +3,16 @@
 mod check;
 mod config;
 mod host_link;
+mod settings_source;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use raktar_core::{
-    LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID,
-    PROVIDER_RECORD_KIND, ProviderCheckResult, RecordProviderCheck, check_cache_lifetime_ms,
-    decode_local_agent_settings, decode_stored_provider_record,
+    LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID, PROVIDER_RECORD_KIND, ProviderCheckResult,
+    RecordProviderCheck, check_cache_lifetime_ms, decode_stored_provider_record,
 };
-use raktar_messages::{LocalAgentSettings, ProviderRecord, ProviderStatus};
+use raktar_messages::{ProviderRecord, ProviderStatus};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
@@ -24,6 +24,7 @@ use crate::store_task::StoreHandle;
 use crate::timestamp::ServerTime;
 
 use host_link::{HostLink, HostLinkTasks, spawn_host_link};
+use settings_source::load_local_settings;
 
 pub use config::{
     AGENT_VERSION_MAX_CHARS, MODEL_UPDATE_WAIT_TIMEOUT, PERIODIC_CHECK_INTERVAL,
@@ -176,11 +177,10 @@ struct ReadyState {
     cache_lifetime_ms: i64,
     consecutive_periodic_failures: u32,
     retry_at: Option<Instant>,
-    settings_file_rejected: bool,
 }
 
 impl ReadyState {
-    fn new(config: ReadyCheckConfig, status: Arc<Mutex<ReadyCheckStatus>>, rejected: bool) -> Self {
+    fn new(config: ReadyCheckConfig, status: Arc<Mutex<ReadyCheckStatus>>) -> Self {
         Self {
             config,
             status,
@@ -189,7 +189,6 @@ impl ReadyState {
             cache_lifetime_ms: 0,
             consecutive_periodic_failures: 0,
             retry_at: None,
-            settings_file_rejected: rejected,
         }
     }
 
@@ -214,7 +213,7 @@ async fn run_ready_task(
     status: Arc<Mutex<ReadyCheckStatus>>,
     mut shutdown: oneshot::Receiver<()>,
 ) {
-    let mut state = ReadyState::new(config.clone(), status, store.settings_file_rejected());
+    let mut state = ReadyState::new(config.clone(), status);
     let mut live = commands.subscribe();
     let mut live_open = true;
     run_initial_check(&mut state, &commands, &store, &links).await;
@@ -326,7 +325,7 @@ async fn handle_trigger(
 }
 
 async fn load_start_record(state: &mut ReadyState, commands: &CommandHandle, store: &StoreHandle) {
-    if state.settings_file_rejected {
+    if store.settings_file_rejected() {
         return;
     }
     let row = match store
@@ -385,29 +384,6 @@ fn record_input(time: &ServerTime, result: ProviderCheckResult) -> RecordProvide
     }
 }
 
-async fn load_local_settings(state: &ReadyState, store: &StoreHandle) -> LocalAgentSettings {
-    if state.settings_file_rejected {
-        return LocalAgentSettings::default();
-    }
-    match store
-        .read_model_row(LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID)
-        .await
-    {
-        Ok(Some(text)) => match decode_local_agent_settings(&text) {
-            Ok(settings) => settings,
-            Err(_) => {
-                log_read_error("settings-file-rejected");
-                LocalAgentSettings::default()
-            }
-        },
-        Ok(None) => LocalAgentSettings::default(),
-        Err(error) => {
-            log_read_error(error.tag());
-            LocalAgentSettings::default()
-        }
-    }
-}
-
 async fn perform_check(
     state: &mut ReadyState,
     commands: &CommandHandle,
@@ -418,11 +394,13 @@ async fn perform_check(
     if kind == CheckKind::Periodic && cache_is_fresh(state) {
         return None;
     }
-    let settings = load_local_settings(state, store).await;
     update_status(&state.status, |status| {
         status.checks_run = status.checks_run.saturating_add(1);
     });
-    let result = check::run_provider_check(links.clone(), settings, &state.config).await;
+    let result = match load_local_settings(store).await {
+        Ok(settings) => check::run_provider_check(links.clone(), settings, &state.config).await,
+        Err(message) => ProviderCheckResult::DetectionError { message },
+    };
     let time = match state.config.clock.now() {
         Ok(time) => time,
         Err(error) => {
@@ -485,9 +463,6 @@ async fn commit_result(
     time: &ServerTime,
     result: &ProviderCheckResult,
 ) {
-    if state.settings_file_rejected {
-        return;
-    }
     let input = record_input(time, result.clone());
     match commands.record_provider_check(input).await {
         Ok(record) => {

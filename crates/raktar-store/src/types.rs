@@ -158,3 +158,22 @@ pub struct ReadModelRow {
     pub key: String,
     pub record_text: String,
 }
+/// One stored text edit allowed by spec 03 B45.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredEdit {
+    EventPayload {
+        seq: i64,
+        payload: String,
+    },
+    CommandReply {
+        command_id: String,
+        reply_text: String,
+    },
+}
+
+/// One read model row and the projection position from one store read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadModelRowSnapshot {
+    pub row: Option<ReadModelRow>,
+    pub position: i64,
+}

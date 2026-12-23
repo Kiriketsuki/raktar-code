@@ -526,17 +526,22 @@ async fn a24_b34_local_agent_id_request_starts_after_running_check() {
     wait_counter(&counter, 2).await;
     let first_start_seen = Instant::now();
     let second_handle = rig.handle.clone();
-    let second = tokio::spawn(async move {
-        second_handle.request_check(Some(LOCAL_PROVIDER_ID)).await
-    });
+    let second =
+        tokio::spawn(async move { second_handle.request_check(Some(LOCAL_PROVIDER_ID)).await });
     wait_counter(&counter, 3).await;
     let second_start_seen = Instant::now();
     assert!(
         second_start_seen.duration_since(first_start_seen) >= SECOND_CHECK_START_GAP,
         "second check started before the first check ended"
     );
-    first.await.expect("first task").expect("first check request");
-    second.await.expect("second task").expect("second check request");
+    first
+        .await
+        .expect("first task")
+        .expect("first check request");
+    second
+        .await
+        .expect("second task")
+        .expect("second check request");
     assert_eq!(
         counter_lines(&counter),
         3,
@@ -559,9 +564,15 @@ async fn a24_b34_request_after_check_ended_starts_new_check() {
     wait_ready(&rig).await;
     wait_counter(&counter, 1).await;
     let checks_before = rig.handle.status().checks_run;
-    rig.handle.request_check(None).await.expect("first check request");
+    rig.handle
+        .request_check(None)
+        .await
+        .expect("first check request");
     wait_counter(&counter, 2).await;
-    rig.handle.request_check(None).await.expect("second check request");
+    rig.handle
+        .request_check(None)
+        .await
+        .expect("second check request");
     wait_counter(&counter, 3).await;
     assert_eq!(
         rig.handle.status().checks_run,

@@ -1,0 +1,584 @@
+mod common;
+mod provider_worker_support;
+
+use std::time::{Duration, Instant};
+
+use provider_worker_support::*;
+use raktar_core::LOCAL_PROVIDER_ID;
+use raktar_messages::{
+    PermissionMode, TurnStartReply, TurnStopReply, TurnStopRequest, WorkStyle,
+};
+use raktar_server::provider_worker::{
+    ActivityBody, ConversationStatus, ProviderTurnStatus, WorkerStatus,
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e19_load_error_fails_turn_keeps_worker_ready_and_retries() {
+    let rig = start_rig("worker-e19", fast_config()).await;
+    let binary = fake_agent_path();
+    let request_log = rig.home.path.join("requests-e19.txt");
+    let counter = rig.home.path.join("runs-e19.txt");
+    let log_text = request_log.to_string_lossy().into_owned();
+    let counter_text = counter.to_string_lossy().into_owned();
+    save_agent(
+        &rig,
+        "cmd-e19",
+        agent_settings(
+            &binary,
+            &args(&[
+                "--turn-script",
+                "end-turn",
+                "--load-session",
+                "--fail-load",
+                "--request-log",
+                &log_text,
+                "--run-counter",
+                &counter_text,
+            ]),
+        ),
+    )
+    .await;
+    let request = turn_request(
+        "thread-e19",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
+    let (status, _, _) = simple_turn(&rig, request.clone()).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
+    let snapshot = rig.workers.snapshot();
+    let conversation_id = snapshot.conversations[0].id.clone();
+    let worker_id = snapshot.workers[0].id.clone();
+    assert!(rig.workers.close_worker(&worker_id).await);
+
+    match rig.workers.start_turn(request.clone()).await {
+        TurnStartReply::Failed { error } => assert_eq!(error.tag, "protocol-error"),
+        other => panic!("load error must fail turn: {other:?}"),
+    }
+    let snapshot = rig.workers.snapshot();
+    let conversation = snapshot
+        .conversations
+        .iter()
+        .find(|conversation| conversation.id == conversation_id)
+        .expect("conversation");
+    assert_eq!(conversation.status, ConversationStatus::Error);
+    assert_eq!(snapshot.workers[1].status, WorkerStatus::Ready);
+    assert_eq!(
+        log_lines(&request_log)
+            .iter()
+            .filter(|line| *line == "session/load")
+            .count(),
+        1
+    );
+    match rig.workers.start_turn(request).await {
+        TurnStartReply::Failed { error } => assert_eq!(error.tag, "protocol-error"),
+        other => panic!("second load error must fail turn: {other:?}"),
+    }
+    let snapshot = rig.workers.snapshot();
+    assert_eq!(snapshot.workers.len(), 2);
+    assert_eq!(snapshot.workers[1].status, WorkerStatus::Ready);
+    assert_eq!(
+        log_lines(&request_log)
+            .iter()
+            .filter(|line| *line == "session/load")
+            .count(),
+        2
+    );
+    assert_eq!(counter_lines(&counter), 2);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e19_new_agent_process_under_live_worker_loads_and_fails() {
+    let rig = start_rig("worker-e19-process", fast_config()).await;
+    let binary = fake_agent_path();
+    let request_log = rig.home.path.join("requests-e19p.txt");
+    let counter = rig.home.path.join("runs-e19p.txt");
+    let prompt_counter = rig.home.path.join("prompts-e19p.txt");
+    let log_text = request_log.to_string_lossy().into_owned();
+    let counter_text = counter.to_string_lossy().into_owned();
+    let prompt_text = prompt_counter.to_string_lossy().into_owned();
+    save_agent(
+        &rig,
+        "cmd-e19p",
+        agent_settings(
+            &binary,
+            &args(&[
+                "--turn-script",
+                "end-turn",
+                "--exit-on-prompt",
+                "2",
+                "--prompt-counter",
+                &prompt_text,
+                "--load-session",
+                "--fail-load",
+                "--request-log",
+                &log_text,
+                "--run-counter",
+                &counter_text,
+            ]),
+        ),
+    )
+    .await;
+    let request = turn_request(
+        "thread-e19p",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
+    let (status, _, _) = simple_turn(&rig, request.clone()).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
+    let (status, error, _) = simple_turn(&rig, request.clone()).await;
+    assert_eq!(status, ProviderTurnStatus::Failed);
+    assert_eq!(
+        error.as_ref().map(|item| item.tag.as_str()),
+        Some("transport-closed")
+    );
+    let snapshot = rig.workers.snapshot();
+    assert_eq!(snapshot.workers[0].status, WorkerStatus::Ready);
+    let worker_id = snapshot.workers[0].id.clone();
+    assert_eq!(counter_lines(&counter), 1);
+
+    match rig.workers.start_turn(request.clone()).await {
+        TurnStartReply::Failed { error } => assert_eq!(error.tag, "protocol-error"),
+        other => panic!("process load error must fail turn: {other:?}"),
+    }
+    let snapshot = rig.workers.snapshot();
+    assert_eq!(snapshot.workers.len(), 1);
+    assert_eq!(snapshot.workers[0].id, worker_id);
+    assert_eq!(snapshot.workers[0].status, WorkerStatus::Ready);
+    assert_eq!(counter_lines(&counter), 2);
+    assert_eq!(snapshot.conversations[0].status, ConversationStatus::Error);
+    match rig.workers.start_turn(request).await {
+        TurnStartReply::Failed { error } => assert_eq!(error.tag, "protocol-error"),
+        other => panic!("second process load error must fail turn: {other:?}"),
+    }
+    assert_eq!(
+        log_lines(&request_log)
+            .iter()
+            .filter(|line| *line == "session/load")
+            .count(),
+        2
+    );
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b101_e5_unconfirmed_stop_times_out_keeps_turn_open_and_process_alive() {
+    let mut config = fast_config();
+    config.stop_confirmation_timeout = Duration::from_millis(150);
+    let rig = start_rig("worker-b101", config).await;
+    let binary = fake_agent_path();
+    save_agent(
+        &rig,
+        "cmd-b101",
+        agent_settings(
+            &binary,
+            &args(&["--turn-script", "wait-cancel", "--ignore-cancel"]),
+        ),
+    )
+    .await;
+    let mut events = rig.workers.subscribe();
+    let (turn_id, conversation_id) = start_accepted(
+        &rig,
+        &mut events,
+        turn_request(
+            "thread-b101",
+            &rig.workspace,
+            PermissionMode::AskFirst,
+            WorkStyle::Normal,
+        ),
+    )
+    .await;
+    let _ = next_event(&mut events, |event| {
+        activity_text(event).is_some_and(|text| text.contains("Working."))
+    })
+    .await;
+    let started = Instant::now();
+    let stop = rig
+        .workers
+        .stop_turn(TurnStopRequest {
+            thread_id: "thread-b101".to_string(),
+            conversation_id,
+            turn_id: turn_id.clone(),
+        })
+        .await;
+    match stop {
+        TurnStopReply::Failed { error } => assert_eq!(error.tag, "stop-timeout"),
+        other => panic!("unconfirmed stop must time out: {other:?}"),
+    }
+    assert!(started.elapsed() >= Duration::from_millis(140));
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let snapshot = rig.workers.snapshot();
+    let turn = snapshot
+        .turns
+        .iter()
+        .find(|turn| turn.id == turn_id)
+        .expect("turn record");
+    assert_eq!(turn.status, ProviderTurnStatus::Running);
+    assert_eq!(snapshot.workers[0].status, WorkerStatus::Ready);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b146_line_before_exit_answers_prompt_and_next_turn_starts_new_process() {
+    let rig = start_rig("worker-b146", fast_config()).await;
+    let binary = fake_agent_path();
+    let counter = rig.home.path.join("runs-b146.txt");
+    let request_log = rig.home.path.join("requests-b146.txt");
+    let counter_text = counter.to_string_lossy().into_owned();
+    let log_text = request_log.to_string_lossy().into_owned();
+    save_agent(
+        &rig,
+        "cmd-b146",
+        agent_settings(
+            &binary,
+            &args(&[
+                "--turn-script",
+                "answer-then-exit",
+                "--load-session",
+                "--run-counter",
+                &counter_text,
+                "--request-log",
+                &log_text,
+            ]),
+        ),
+    )
+    .await;
+    let request = turn_request(
+        "thread-b146",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
+    let (status, error, items) = simple_turn(&rig, request.clone()).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
+    assert!(error.is_none());
+    assert!(has_text(&items, "Done before exit."));
+    let worker_id = rig.workers.snapshot().workers[0].id.clone();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (status, error, _) = simple_turn(&rig, request).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
+    assert!(error.is_none());
+    let snapshot = rig.workers.snapshot();
+    assert_eq!(snapshot.workers.len(), 1);
+    assert_eq!(snapshot.workers[0].id, worker_id);
+    assert_eq!(counter_lines(&counter), 2);
+    let lines = log_lines(&request_log);
+    assert_eq!(lines.iter().filter(|line| *line == "initialize").count(), 2);
+    assert_eq!(
+        lines.iter().filter(|line| *line == "session/load").count(),
+        1
+    );
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b103_shutdown_closes_all_workers_and_advertised_session_close_runs() {
+    let mut rig = start_rig("worker-b103", fast_config()).await;
+    let binary = fake_agent_path();
+    let request_logs = [
+        rig.home.path.join("requests-b103-one.txt"),
+        rig.home.path.join("requests-b103-two.txt"),
+    ];
+    for (index, thread_id) in ["thread-b103-one", "thread-b103-two"]
+        .into_iter()
+        .enumerate()
+    {
+        let log_text = request_logs[index].to_string_lossy().into_owned();
+        save_agent(
+            &rig,
+            &format!("cmd-b103-{index}"),
+            agent_settings(
+                &binary,
+                &args(&[
+                    "--turn-script",
+                    "end-turn",
+                    "--close-session",
+                    "--request-log",
+                    &log_text,
+                ]),
+            ),
+        )
+        .await;
+        let (status, _, _) = simple_turn(
+            &rig,
+            turn_request(
+                thread_id,
+                &rig.workspace,
+                PermissionMode::AskFirst,
+                WorkStyle::Normal,
+            ),
+        )
+        .await;
+        assert_eq!(status, ProviderTurnStatus::Completed);
+    }
+    let handle = rig.workers.clone();
+    let started = Instant::now();
+    rig.system.shutdown().await;
+    assert!(started.elapsed() < Duration::from_secs(4));
+    let snapshot = handle.snapshot();
+    assert_eq!(snapshot.workers.len(), 2);
+    assert!(
+        snapshot
+            .workers
+            .iter()
+            .all(|worker| worker.status == WorkerStatus::Stopped)
+    );
+    for request_log in &request_logs {
+        assert_eq!(
+            log_lines(request_log),
+            args(&[
+                "initialize",
+                "session/new",
+                "session/prompt",
+                "session/close"
+            ])
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b132_prompt_error_item_holds_cleaned_message_and_code_without_data() {
+    let rig = start_rig("worker-b132", fast_config()).await;
+    let binary = fake_agent_path();
+    save_agent(
+        &rig,
+        "cmd-b132",
+        agent_settings(&binary, &args(&["--turn-script", "prompt-error"])),
+    )
+    .await;
+    let (status, error, items) = simple_turn(
+        &rig,
+        turn_request(
+            "thread-b132",
+            &rig.workspace,
+            PermissionMode::AskFirst,
+            WorkStyle::Normal,
+        ),
+    )
+    .await;
+    assert_eq!(status, ProviderTurnStatus::Failed);
+    let error = error.expect("failure item");
+    assert_eq!(error.tag, "prompt-error");
+    assert_eq!(error.code.as_deref(), Some("-32603"));
+    assert_eq!(error.message, "The scripted prompt failed.");
+    assert!(items
+        .iter()
+        .any(|item| matches!(&item.body, ActivityBody::Error { code: Some(code), .. } if code == "-32603")));
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e20_a38_refused_model_call_fails_with_model_error_and_no_prompt() {
+    let rig = start_rig("worker-e20", fast_config()).await;
+    let binary = fake_agent_path();
+    let request_log = rig.home.path.join("requests-e20.txt");
+    let log_text = request_log.to_string_lossy().into_owned();
+    save_agent(
+        &rig,
+        "cmd-e20",
+        agent_settings(
+            &binary,
+            &args(&[
+                "--turn-script",
+                "end-turn",
+                "--models",
+                "b=Beta,a=Alpha",
+                "--fail-set-config",
+                "--request-log",
+                &log_text,
+            ]),
+        ),
+    )
+    .await;
+    let mut request = turn_request(
+        "thread-e20",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
+    request.model = "a".to_string();
+    match rig.workers.start_turn(request).await {
+        TurnStartReply::Failed { error } => {
+            assert_eq!(error.tag, "model-not-advertised");
+            assert!(error.message.contains('a'));
+            assert!(error.message.contains("another model"));
+        }
+        other => panic!("refused model call must fail: {other:?}"),
+    }
+    let lines = log_lines(&request_log);
+    assert!(lines.iter().any(|line| line == "session/set_config_option"));
+    assert!(!lines.iter().any(|line| line == "session/prompt"));
+    let snapshot = rig.workers.snapshot();
+    assert_eq!(snapshot.workers[0].status, WorkerStatus::Ready);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e27_b190_unreadable_value_record_fails_before_agent_and_retries_after_repair() {
+    let rig = start_rig("worker-e27", fast_config()).await;
+    let binary = fake_agent_path();
+    let counter = rig.home.path.join("runs-e27.txt");
+    let counter_text = counter.to_string_lossy().into_owned();
+    let secret = "secret-e27-value";
+    let expected_env = format!("RAKTAR_E27_SECRET={secret}");
+    let mut settings = agent_settings(
+        &binary,
+        &args(&[
+            "--turn-script",
+            "end-turn",
+            "--require-env",
+            &expected_env,
+            "--run-counter",
+            &counter_text,
+        ]),
+    );
+    settings.environment = vec![env_var("RAKTAR_E27_SECRET", secret, true)];
+    save_agent(&rig, "cmd-e27", settings).await;
+    let record_path =
+        raktar_server::value_records::value_record_path(&rig.home.path, LOCAL_PROVIDER_ID, "RAKTAR_E27_SECRET");
+    std::fs::write(&record_path, [0xff, 0xfe]).expect("corrupt value record");
+
+    let request = turn_request(
+        "thread-e27",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
+    let started = Instant::now();
+    match rig.workers.start_turn(request.clone()).await {
+        TurnStartReply::Failed { error } => {
+            assert_eq!(error.tag, "provider-unavailable");
+            assert!(error.message.contains("RAKTAR_E27_SECRET"));
+            assert!(!error.message.contains(secret));
+            let home_text = rig.home.path.to_string_lossy();
+            assert!(!error.message.contains(home_text.as_ref()));
+            assert!(!error.message.contains("UTF"));
+        }
+        other => panic!("unreadable value record must fail the turn: {other:?}"),
+    }
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(counter_lines(&counter), 0);
+    let snapshot = rig.workers.snapshot();
+    assert!(snapshot.workers.is_empty());
+    assert!(snapshot.turns.is_empty());
+
+    std::fs::write(&record_path, secret.as_bytes()).expect("repair value record");
+    let (status, error, _) = simple_turn(&rig, request).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
+    assert!(error.is_none());
+    assert_eq!(counter_lines(&counter), 1);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e9_second_turn_on_active_conversation_fails() {
+    let rig = start_rig("worker-e9", fast_config()).await;
+    let binary = fake_agent_path();
+    save_agent(
+        &rig,
+        "cmd-e9",
+        agent_settings(&binary, &args(&["--turn-script", "wait-cancel"])),
+    )
+    .await;
+    let mut events = rig.workers.subscribe();
+    let request = turn_request(
+        "thread-e9",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
+    let (turn_id, _) = start_accepted(&rig, &mut events, request.clone()).await;
+    match rig.workers.start_turn(request).await {
+        TurnStartReply::Failed { error } => assert_eq!(error.tag, "turn-already-active"),
+        other => panic!("second turn must fail: {other:?}"),
+    }
+    let stop = rig
+        .workers
+        .stop_turn(TurnStopRequest {
+            thread_id: "thread-e9".to_string(),
+            conversation_id: rig.workers.snapshot().conversations[0].id.clone(),
+            turn_id: turn_id.clone(),
+        })
+        .await;
+    assert_eq!(stop, TurnStopReply::Stopped);
+    let (status, _, _) = wait_turn_end(&mut events, &turn_id).await;
+    assert_eq!(status, ProviderTurnStatus::Interrupted);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b126_b127_stop_during_a_setup_call_ends_the_start_and_next_turn_retries_setup() {
+    let rig = start_rig("worker-b127", fast_config()).await;
+    let binary = fake_agent_path();
+    let request_log = rig.home.path.join("requests-b127.txt");
+    let log_text = request_log.to_string_lossy().into_owned();
+    save_agent(
+        &rig,
+        "cmd-b127",
+        agent_settings(
+            &binary,
+            &args(&[
+                "--turn-script",
+                "end-turn",
+                "--models",
+                "b=Beta,a=Alpha",
+                "--hang-first-set-config",
+                "--request-log",
+                &log_text,
+            ]),
+        ),
+    )
+    .await;
+    let reserved = rig.workers.reserve_conversation("thread-b127", "local-acp");
+    let mut request = turn_request(
+        "thread-b127",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
+    request.model = "a".to_string();
+    let handle = rig.workers.clone();
+    let first_request = request.clone();
+    let first_start = tokio::spawn(async move { handle.start_turn(first_request).await });
+    wait_log_line(&request_log, "session/set_config_option").await;
+    let stop = rig
+        .workers
+        .stop_turn(TurnStopRequest {
+            thread_id: "thread-b127".to_string(),
+            conversation_id: reserved.id.clone(),
+            turn_id: "pending-setup".to_string(),
+        })
+        .await;
+    assert_eq!(stop, TurnStopReply::Stopped);
+    match first_start.await.expect("start task") {
+        TurnStartReply::Failed { error } => assert_eq!(error.tag, "interrupted"),
+        other => panic!("stopped start must fail: {other:?}"),
+    }
+    assert!(
+        !log_lines(&request_log)
+            .iter()
+            .any(|line| line == "session/prompt")
+    );
+
+    let (status, error, _) = simple_turn(&rig, request).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
+    assert!(error.is_none());
+    let lines = log_lines(&request_log);
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| *line == "session/set_config_option")
+            .count(),
+        2
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| *line == "session/prompt")
+            .count(),
+        1
+    );
+    stop_rig(rig).await;
+}

@@ -7,13 +7,13 @@ use std::time::{Duration, Instant};
 use crate::common::TempHome;
 use raktar_messages::{
     FailureItem, LocalAgentEnvironmentVariable, LocalAgentSettings, PermissionMode,
-    TurnStartRequest, WorkStyle,
+    TurnStartReply, TurnStartRequest, WorkStyle,
 };
 use raktar_server::command_task::CommandSystem;
 use raktar_server::follow_up_task::FollowUpConfig;
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::provider_worker::{
-    ProviderActivityItem, ProviderEvent, ProviderTurnStatus, ProviderWorkerConfig,
+    ActivityBody, ProviderActivityItem, ProviderEvent, ProviderTurnStatus, ProviderWorkerConfig,
     ProviderWorkerHandle,
 };
 use raktar_server::state_home;
@@ -272,4 +272,47 @@ pub async fn wait_turn_end(
             Err(_) => panic!("timed out waiting for turn end"),
         }
     }
+}
+
+pub async fn start_accepted(
+    rig: &WorkerRig,
+    _events: &mut broadcast::Receiver<ProviderEvent>,
+    request: TurnStartRequest,
+) -> (String, String) {
+    match rig.workers.start_turn(request).await {
+        TurnStartReply::Accepted {
+            turn_id,
+            conversation_id,
+        } => (turn_id, conversation_id),
+        TurnStartReply::Failed { error } => panic!("turn start failed: {error:?}"),
+    }
+}
+
+pub async fn simple_turn(
+    rig: &WorkerRig,
+    request: TurnStartRequest,
+) -> (
+    ProviderTurnStatus,
+    Option<FailureItem>,
+    Vec<ProviderActivityItem>,
+) {
+    let mut events = rig.workers.subscribe();
+    let (turn_id, _) = start_accepted(rig, &mut events, request).await;
+    wait_turn_end(&mut events, &turn_id).await
+}
+
+pub fn activity_texts(items: &[ProviderActivityItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ActivityBody::Text { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn has_text(items: &[ProviderActivityItem], needle: &str) -> bool {
+    activity_texts(items)
+        .iter()
+        .any(|text| text.contains(needle))
 }

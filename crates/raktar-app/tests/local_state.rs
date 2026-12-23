@@ -341,18 +341,17 @@ fn b41_b17_home_reuses_an_empty_draft_of_the_same_project() {
 #[test]
 fn b41_b17_home_makes_a_draft_for_another_project_and_skips_nonempty_drafts() {
     let state = put_draft(LocalState::default(), draft("draft-text", "hello"));
-    let state = put_draft(state, draft("draft-space", "   "));
-    let mut choice = empty_draft("draft-choice");
-    choice.configured_provider = Some("provider-1".to_string());
-    let state = put_draft(state, choice);
+    let mut promoting = empty_draft("draft-promoting");
+    promoting.promotion_target = Some(promotion_target());
+    let state = put_draft(state, promoting);
     let (next, created) =
         open_or_create_project_draft(state, ENVIRONMENT_ID, PROJECT_ID, CREATED_AT_MS, || {
             Ok(DRAFT_ID.to_string())
         })
         .expect("open draft");
     assert_eq!(created.draft_id, DRAFT_ID);
-    assert!(next.drafts.contains_key("draft-choice"));
     assert!(next.drafts.contains_key("draft-text"));
+    assert!(next.drafts.contains_key("draft-promoting"));
     assert!(next.drafts.contains_key(DRAFT_ID));
     let (other, other_draft) = open_or_create_project_draft(
         next,

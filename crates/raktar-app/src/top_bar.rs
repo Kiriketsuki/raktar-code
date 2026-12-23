@@ -51,6 +51,7 @@ pub fn render_top_bar(
         .child(
             div()
                 .id("top-bar-drag")
+                .debug_selector(|| "top-bar-drag".to_string())
                 .flex()
                 .items_center()
                 .flex_1()

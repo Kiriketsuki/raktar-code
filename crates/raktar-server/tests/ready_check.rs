@@ -286,6 +286,27 @@ async fn a11_b33_b34_cache_is_reused_until_expiry_and_check_request_bypasses_it(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b31_display_name_only_change_runs_ready_check() {
+    let rig = start_default("ready-b31-name").await;
+    let binary = fake_agent_path();
+    let counter = rig.home.path.join("runs.txt");
+    let counter_text = counter.to_string_lossy().into_owned();
+    let mut settings = agent_settings(
+        &binary,
+        &["--models", "a=Alpha,b=Beta", "--run-counter", &counter_text],
+    );
+    settings.display_name = Some("First Agent".to_string());
+    save_agent(&rig, "cmd-b31-name-1", settings.clone()).await;
+    wait_ready(&rig).await;
+    wait_counter(&counter, 1).await;
+    let mut renamed = settings;
+    renamed.display_name = Some("Second Agent".to_string());
+    save_agent(&rig, "cmd-b31-name-2", renamed).await;
+    wait_counter(&counter, 2).await;
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a18_b15_b45_one_model_update_does_not_end_the_wait() {
     let clock = AdvanceClock::new();
     let mut config = base_config(clock.clone());

@@ -10,8 +10,7 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     ClientCapabilities, CloseSessionRequest, DeleteSessionRequest, FileSystemCapabilities,
     Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, NewSessionRequest,
-    RequestPermissionRequest, ResumeSessionRequest, SessionConfigOption, SessionId,
-    SessionModeState, SessionNotification,
+    RequestPermissionRequest, ResumeSessionRequest, SessionId, SessionNotification,
 };
 use agent_client_protocol::{
     Agent, ByteStreams, Client, ConnectTo, Error as SdkError, ErrorCode, JsonRpcRequest,
@@ -23,7 +22,8 @@ use futures::io::{AsyncRead, AsyncWrite};
 use crate::capabilities::{AgentSupport, CapabilityReport};
 use crate::error::{AcpError, from_protocol_error};
 use crate::read_path::{ReadFailure, ReadPath};
-use crate::state::{ReactivationKind, SharedState};
+use crate::session::ReactivateResponse;
+use crate::state::{ReactivationKind, SessionCallId, SharedState};
 use crate::timeout::{WaitError, run_with_timeout};
 use crate::{
     CANCELLED_STOP_WAIT, INITIALIZE_TIMEOUT, SESSION_CLOSE_TIMEOUT, SESSION_DELETE_TIMEOUT,
@@ -188,33 +188,28 @@ impl AcpConnection {
         let support = self.support.ok_or(AcpError::NotInitialized)?;
         validate_folder(folder)?;
         let reopen = self.had_conversation;
-        self.shared.begin_new_session(reopen);
-        let request = self.request_with_timeout(
-            NewSessionRequest::new(folder),
-            self.options.new_session_timeout,
-            AcpError::SessionNewTimeout,
-        );
-        let response = match run_phase(Arc::clone(&self.shared), request).await {
-            Ok(response) => response,
-            Err(error) => {
-                self.shared.clear_session();
-                return Err(error);
-            }
-        };
-        let session_id = response.session_id.clone();
-        let native_id = match validated_session_id(&session_id) {
-            Ok(native_id) => native_id,
-            Err(error) => {
-                self.shared.clear_session();
-                return Err(error);
-            }
-        };
-        self.session_id = Some(session_id);
-        self.shared.finish_new_session(
-            native_id.clone(),
-            response.modes.as_ref(),
-            response.config_options.as_deref(),
-        );
+        let call_id = self.shared.begin_new_session(reopen);
+        let _guard = SessionCallGuard::new(Arc::clone(&self.shared), call_id);
+        let request = NewSessionRequest::new(folder);
+        let native_id = self
+            .ordered_session_request(
+                request,
+                self.options.new_session_timeout,
+                AcpError::SessionNewTimeout,
+                call_id,
+                move |shared, response| {
+                    let native_id = validated_session_id(&response.session_id)?;
+                    shared.finish_new_session(
+                        call_id,
+                        response.session_id.to_string(),
+                        response.modes.as_ref(),
+                        response.config_options.as_deref(),
+                    );
+                    Ok(native_id)
+                },
+            )
+            .await?;
+        self.session_id = Some(SessionId::new(native_id.clone()));
         self.had_conversation = true;
         self.turn_setup.reset_turn_setup();
         Ok(self.session_start(native_id, support))
@@ -240,24 +235,21 @@ impl AcpConnection {
             ReactivationKind::Resume
         };
         self.session_id = None;
-        self.shared
+        let call_id = self
+            .shared
             .begin_reactivating(native_id.to_owned(), kind, opens_new_worker);
-        let restore = self.restore_session(native_id, folder, support);
-        let result = run_phase(Arc::clone(&self.shared), restore).await;
-        match result {
-            Ok((modes, config_options)) => {
+        let _guard = SessionCallGuard::new(Arc::clone(&self.shared), call_id);
+        match self
+            .restore_session(call_id, native_id, folder, support)
+            .await
+        {
+            Ok(()) => {
                 self.session_id = Some(SessionId::new(native_id.to_owned()));
-                self.shared.finish_reactivating(
-                    native_id,
-                    modes.as_ref(),
-                    config_options.as_deref(),
-                );
                 self.had_conversation = true;
                 self.turn_setup.reset_turn_setup();
                 Ok(self.session_start(native_id.to_owned(), support))
             }
             Err(error) => {
-                self.shared.clear_session();
                 self.session_id = None;
                 Err(error)
             }
@@ -351,33 +343,108 @@ impl AcpConnection {
 
     async fn restore_session(
         &self,
+        call_id: SessionCallId,
         native_id: &str,
         folder: &Path,
         support: AgentSupport,
-    ) -> Result<(Option<SessionModeState>, Option<Vec<SessionConfigOption>>), AcpError> {
+    ) -> Result<(), AcpError> {
         if support.load_session {
             let request = LoadSessionRequest::new(native_id.to_owned(), folder);
-            let response = self
-                .request_with_timeout(
+            return self
+                .restore_request(
                     request,
                     self.options.load_session_timeout,
                     AcpError::SessionLoadTimeout,
+                    call_id,
+                    native_id,
                 )
-                .await?;
-            return Ok((response.modes, response.config_options));
+                .await;
         }
         if support.resume {
             let request = ResumeSessionRequest::new(native_id.to_owned(), folder);
-            let response = self
-                .request_with_timeout(
+            return self
+                .restore_request(
                     request,
                     self.options.resume_session_timeout,
                     AcpError::SessionResumeTimeout,
+                    call_id,
+                    native_id,
                 )
-                .await?;
-            return Ok((response.modes, response.config_options));
+                .await;
         }
         Err(AcpError::ReactivationUnsupported)
+    }
+
+    async fn restore_request<Req>(
+        &self,
+        request: Req,
+        limit: Duration,
+        timeout: AcpError,
+        call_id: SessionCallId,
+        native_id: &str,
+    ) -> Result<(), AcpError>
+    where
+        Req: JsonRpcRequest,
+        Req::Response: ReactivateResponse + Send + 'static,
+    {
+        let session_id = native_id.to_owned();
+        self.ordered_session_request(request, limit, timeout, call_id, move |shared, response| {
+            shared.finish_reactivating(
+                call_id,
+                &session_id,
+                response.modes(),
+                response.config_options(),
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    async fn ordered_session_request<Req, T, F>(
+        &self,
+        request: Req,
+        limit: Duration,
+        timeout: AcpError,
+        call_id: SessionCallId,
+        apply: F,
+    ) -> Result<T, AcpError>
+    where
+        Req: JsonRpcRequest,
+        Req::Response: Send + 'static,
+        T: Send + 'static,
+        F: FnOnce(&SharedState, &Req::Response) -> Result<T, AcpError> + Send + 'static,
+    {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let shared = Arc::clone(&self.shared);
+        let read_failure = self.read_failure.clone();
+        let auth_methods = self.auth_methods.clone();
+        let callback_shared = Arc::clone(&shared);
+        let prepared = self.cx.prepare_request(request);
+        let registered = prepared.on_receiving_result(async move |result| {
+            let outcome = match result {
+                Ok(response) => apply(&callback_shared, &response),
+                Err(error) => Err(read_failure
+                    .error()
+                    .unwrap_or_else(|| from_protocol_error(&error, &auth_methods))),
+            };
+            if outcome.is_err() {
+                callback_shared.clear_session_call(call_id);
+            }
+            let _ = reply_tx.send(outcome);
+            Ok(())
+        });
+        if let Err(error) = registered {
+            return Err(self.map_error(&error));
+        }
+        match run_with_timeout(limit, reply_rx).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(_)) => Err(self
+                .read_failure
+                .error()
+                .unwrap_or(AcpError::TransportClosed)),
+            Err(WaitError::Elapsed) => Err(timeout),
+            Err(WaitError::TimerSpawnFailed) => Err(AcpError::Internal),
+        }
     }
 
     fn session_start(&self, native_id: String, support: AgentSupport) -> crate::SessionStart {
@@ -449,6 +516,23 @@ impl Drop for AcpConnection {
         // Drop cannot return the cancel error. The connection may already be closed.
         let _ = self.shared.cancel_pending();
         self.signal_shutdown();
+    }
+}
+
+struct SessionCallGuard {
+    shared: Arc<SharedState>,
+    call_id: SessionCallId,
+}
+
+impl SessionCallGuard {
+    fn new(shared: Arc<SharedState>, call_id: SessionCallId) -> Self {
+        Self { shared, call_id }
+    }
+}
+
+impl Drop for SessionCallGuard {
+    fn drop(&mut self) {
+        self.shared.clear_session_call(self.call_id);
     }
 }
 
@@ -525,27 +609,4 @@ fn validated_session_id(session_id: &SessionId) -> Result<String, AcpError> {
     } else {
         Ok(id)
     }
-}
-
-struct PhaseGuard {
-    shared: Arc<SharedState>,
-    armed: bool,
-}
-
-impl Drop for PhaseGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            self.shared.clear_session();
-        }
-    }
-}
-
-async fn run_phase<F: std::future::Future>(shared: Arc<SharedState>, future: F) -> F::Output {
-    let mut guard = PhaseGuard {
-        shared,
-        armed: true,
-    };
-    let output = future.await;
-    guard.armed = false;
-    output
 }

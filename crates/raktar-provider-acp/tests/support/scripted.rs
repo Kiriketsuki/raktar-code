@@ -41,7 +41,9 @@ pub struct ScriptOptions {
     pub modes: Option<SessionModeState>,
     pub replay_updates: Vec<SessionUpdate>,
     pub pre_load_events: Vec<(String, SessionUpdate)>,
+    pub post_load_events: Vec<(String, SessionUpdate)>,
     pub pre_resume_events: Vec<(String, SessionUpdate)>,
+    pub post_resume_events: Vec<(String, SessionUpdate)>,
     pub load_failures: usize,
     pub pre_set_config_events: Vec<(String, SessionUpdate)>,
     pub post_set_config_events: Vec<(String, SessionUpdate)>,
@@ -71,7 +73,9 @@ impl Default for ScriptOptions {
             modes: None,
             replay_updates: Vec::new(),
             pre_load_events: Vec::new(),
+            post_load_events: Vec::new(),
             pre_resume_events: Vec::new(),
+            post_resume_events: Vec::new(),
             load_failures: 0,
             pre_set_config_events: Vec::new(),
             post_set_config_events: Vec::new(),
@@ -348,7 +352,11 @@ fn script_load(
         LoadSessionResponse::new()
             .config_options(config_options)
             .modes(modes),
-    )
+    )?;
+    for (session_id, update) in &options.post_load_events {
+        cx.send_notification(SessionNotification::new(session_id.clone(), update.clone()))?;
+    }
+    Ok(())
 }
 
 fn script_resume(
@@ -377,7 +385,11 @@ fn script_resume(
         ResumeSessionResponse::new()
             .config_options(config_options)
             .modes(modes),
-    )
+    )?;
+    for (session_id, update) in &options.post_resume_events {
+        cx.send_notification(SessionNotification::new(session_id.clone(), update.clone()))?;
+    }
+    Ok(())
 }
 
 fn script_delete(

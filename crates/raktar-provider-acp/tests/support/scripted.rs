@@ -35,9 +35,17 @@ pub struct ScriptOptions {
     pub config_reply_options: Option<Vec<SessionConfigOption>>,
     pub post_new_session_config: Option<Vec<SessionConfigOption>>,
     pub pre_new_session_updates: Vec<SessionUpdate>,
+    pub pre_new_session_events: Vec<(String, SessionUpdate)>,
     pub post_new_session_updates: Vec<(Duration, SessionUpdate)>,
+    pub post_new_session_events: Vec<(Duration, String, SessionUpdate)>,
     pub modes: Option<SessionModeState>,
     pub replay_updates: Vec<SessionUpdate>,
+    pub pre_load_events: Vec<(String, SessionUpdate)>,
+    pub pre_resume_events: Vec<(String, SessionUpdate)>,
+    pub load_failures: usize,
+    pub pre_set_config_events: Vec<(String, SessionUpdate)>,
+    pub post_set_config_events: Vec<(String, SessionUpdate)>,
+    pub pre_set_mode_events: Vec<(String, SessionUpdate)>,
     pub turn: turn::TurnScript,
 }
 
@@ -57,9 +65,17 @@ impl Default for ScriptOptions {
             config_reply_options: None,
             post_new_session_config: None,
             pre_new_session_updates: Vec::new(),
+            pre_new_session_events: Vec::new(),
             post_new_session_updates: Vec::new(),
+            post_new_session_events: Vec::new(),
             modes: None,
             replay_updates: Vec::new(),
+            pre_load_events: Vec::new(),
+            pre_resume_events: Vec::new(),
+            load_failures: 0,
+            pre_set_config_events: Vec::new(),
+            post_set_config_events: Vec::new(),
+            pre_set_mode_events: Vec::new(),
             turn: turn::TurnScript::default(),
         }
     }
@@ -124,8 +140,8 @@ pub async fn run_scripted_agent(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: ResumeSessionRequest, responder, _cx| {
-                script_resume(request, responder, &resume.0, &resume.1)
+            async move |request: ResumeSessionRequest, responder, cx| {
+                script_resume(request, responder, cx, &resume.0, &resume.1)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -136,14 +152,14 @@ pub async fn run_scripted_agent(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: SetSessionConfigOptionRequest, responder, _cx| {
-                script_set_config(request, responder, &config.0, &config.1)
+            async move |request: SetSessionConfigOptionRequest, responder, cx| {
+                script_set_config(request, responder, cx, &config.0, &config.1)
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: SetSessionModeRequest, responder, _cx| {
-                script_set_mode(request, responder, &mode.1)
+            async move |request: SetSessionModeRequest, responder, cx| {
+                script_set_mode(request, responder, cx, &mode.0, &mode.1)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -212,19 +228,27 @@ fn script_new_session(
     options: &ScriptOptions,
     log: &SharedLog,
 ) -> Result<()> {
-    let (config_options, modes) = {
-        let mut log = log.lock().expect("script log lock");
-        log.new_session_requests.push(request);
-        (log.agent_config_options.clone(), log.agent_modes.clone())
-    };
+    log.lock()
+        .expect("script log lock")
+        .new_session_requests
+        .push(request);
+    let config_options = options.config_options.clone();
+    let modes = options.modes.clone();
     if options.require_sign_in {
         return responder.respond_with_error(Error::auth_required());
     }
     for update in &options.pre_new_session_updates {
+        record_config_update(log, update);
         cx.send_notification(SessionNotification::new(
             options.new_session_id.clone(),
             update.clone(),
         ))?;
+    }
+    for (session_id, update) in &options.pre_new_session_events {
+        if session_id == &options.new_session_id {
+            record_config_update(log, update);
+        }
+        cx.send_notification(SessionNotification::new(session_id.clone(), update.clone()))?;
     }
     responder.respond(
         NewSessionResponse::new(options.new_session_id.clone())
@@ -238,19 +262,19 @@ fn script_new_session(
         );
         cx.send_notification(notification)?;
     }
-    schedule_post_new_session_updates(
-        cx,
-        options.new_session_id.clone(),
-        options.post_new_session_updates.clone(),
-        log,
-    )?;
+    let mut events: Vec<(Duration, String, SessionUpdate)> = options
+        .post_new_session_updates
+        .iter()
+        .map(|(delay, update)| (*delay, options.new_session_id.clone(), update.clone()))
+        .collect();
+    events.extend(options.post_new_session_events.iter().cloned());
+    schedule_post_new_session_updates(cx, events, log)?;
     Ok(())
 }
 
 fn schedule_post_new_session_updates(
     cx: ConnectionTo<Client>,
-    session_id: String,
-    updates: Vec<(Duration, SessionUpdate)>,
+    updates: Vec<(Duration, String, SessionUpdate)>,
     log: &SharedLog,
 ) -> Result<()> {
     if updates.is_empty() {
@@ -260,7 +284,7 @@ fn schedule_post_new_session_updates(
     let task_log = Arc::clone(log);
     cx.spawn(async move {
         let mut at = Duration::ZERO;
-        for (delay, update) in updates {
+        for (delay, session_id, update) in updates {
             if delay > at {
                 super::turn::wait_delay(delay - at).await?;
                 at = delay;
@@ -277,6 +301,13 @@ fn schedule_post_new_session_updates(
     })
 }
 
+fn record_config_update(log: &SharedLog, update: &SessionUpdate) {
+    if let SessionUpdate::ConfigOptionUpdate(update) = update {
+        log.lock().expect("script log lock").agent_config_options =
+            Some(update.config_options.clone());
+    }
+}
+
 fn script_load(
     request: LoadSessionRequest,
     responder: Responder<LoadSessionResponse>,
@@ -288,11 +319,25 @@ fn script_load(
         return responder.respond_with_error(Error::method_not_found());
     }
     let session_id = request.session_id.clone();
-    let (config_options, modes) = {
+    let attempt = {
         let mut log = log.lock().expect("script log lock");
         log.load_requests.push(request);
-        (log.agent_config_options.clone(), log.agent_modes.clone())
+        log.load_requests.len()
     };
+    let config_options = options.config_options.clone();
+    let modes = options.modes.clone();
+    for (update_session_id, update) in &options.pre_load_events {
+        cx.send_notification(SessionNotification::new(
+            update_session_id.clone(),
+            update.clone(),
+        ))?;
+    }
+    if attempt <= options.load_failures {
+        return responder.respond_with_error(Error::new(
+            agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+            "scripted load failure",
+        ));
+    }
     if options.require_sign_in {
         return responder.respond_with_error(Error::auth_required());
     }
@@ -309,19 +354,24 @@ fn script_load(
 fn script_resume(
     request: ResumeSessionRequest,
     responder: Responder<ResumeSessionResponse>,
+    cx: ConnectionTo<Client>,
     options: &ScriptOptions,
     log: &SharedLog,
 ) -> Result<()> {
     if !options.resume {
         return responder.respond_with_error(Error::method_not_found());
     }
-    let (config_options, modes) = {
-        let mut log = log.lock().expect("script log lock");
-        log.resume_requests.push(request);
-        (log.agent_config_options.clone(), log.agent_modes.clone())
-    };
+    log.lock()
+        .expect("script log lock")
+        .resume_requests
+        .push(request);
+    let config_options = options.config_options.clone();
+    let modes = options.modes.clone();
     if options.require_sign_in {
         return responder.respond_with_error(Error::auth_required());
+    }
+    for (session_id, update) in &options.pre_resume_events {
+        cx.send_notification(SessionNotification::new(session_id.clone(), update.clone()))?;
     }
     responder.respond(
         ResumeSessionResponse::new()

@@ -11,6 +11,7 @@ use agent_client_protocol::v1::schema::{
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, Result};
 use futures::channel::oneshot;
+use raktar_provider_acp::{AcpConnection, AcpError, TurnEnd, TurnEvent, TurnRequest};
 
 use super::scripted::{ScriptLog, ScriptOptions, SharedLog, run_scripted_scenario_with_limit};
 use super::timeout::{TEST_TIMEOUT, TestTimeout};
@@ -168,6 +169,7 @@ fn run_permission(cx: &ConnectionTo<Client>, log: &SharedLog, run: PermissionRun
 pub(super) fn script_set_config(
     request: SetSessionConfigOptionRequest,
     responder: Responder<SetSessionConfigOptionResponse>,
+    cx: ConnectionTo<Client>,
     options: &ScriptOptions,
     log: &SharedLog,
 ) -> Result<()> {
@@ -180,7 +182,9 @@ pub(super) fn script_set_config(
             .clone()
             .unwrap_or_else(|| log.agent_config_options.clone().unwrap_or_default())
     };
-    responder.respond(SetSessionConfigOptionResponse::new(config_options))
+    send_script_events(&cx, &options.pre_set_config_events)?;
+    responder.respond(SetSessionConfigOptionResponse::new(config_options))?;
+    send_script_events(&cx, &options.post_set_config_events)
 }
 
 fn update_script_config(log: &mut ScriptLog, request: &SetSessionConfigOptionRequest) {
@@ -208,14 +212,24 @@ fn update_script_config(log: &mut ScriptLog, request: &SetSessionConfigOptionReq
 pub(super) fn script_set_mode(
     request: SetSessionModeRequest,
     responder: Responder<SetSessionModeResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
     log: &SharedLog,
 ) -> Result<()> {
+    send_script_events(&cx, &options.pre_set_mode_events)?;
     let mut log = log.lock().expect("script log lock");
     log.set_mode_requests.push(request.clone());
     if let Some(modes) = log.agent_modes.as_mut() {
         modes.current_mode_id = request.mode_id;
     }
     responder.respond(SetSessionModeResponse::new())
+}
+
+fn send_script_events(cx: &ConnectionTo<Client>, events: &[(String, SessionUpdate)]) -> Result<()> {
+    for (session_id, update) in events {
+        cx.send_notification(SessionNotification::new(session_id.clone(), update.clone()))?;
+    }
+    Ok(())
 }
 
 fn send_updates(
@@ -319,6 +333,23 @@ where
     match run_turn_scenario_with_limit(options, acp_options, TEST_TIMEOUT, body) {
         Ok(result) => result,
         Err(TestTimeout) => panic!("test timed out after {TEST_TIMEOUT:?}"),
+    }
+}
+
+pub async fn run_one_turn(connection: &mut AcpConnection, request: TurnRequest) -> TurnEnd {
+    try_run_turn(connection, request).await.expect("start turn")
+}
+
+pub async fn try_run_turn(
+    connection: &mut AcpConnection,
+    request: TurnRequest,
+) -> Result<TurnEnd, AcpError> {
+    connection.start_turn(request).await?;
+    loop {
+        let event = connection.next_turn_event().await.expect("turn event");
+        if let TurnEvent::End(end) = event {
+            return Ok(end);
+        }
     }
 }
 

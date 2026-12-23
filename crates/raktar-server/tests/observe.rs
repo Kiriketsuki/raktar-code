@@ -4,8 +4,8 @@ use std::fs;
 use std::path::Path;
 
 use common::{
-    QUIET_WAIT, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, parse_logs,
-    spawn_server, spawn_with_secret, state_home_contains, unique_secret,
+    QUIET_WAIT, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, parse_logs,
+    state_home_contains, unique_secret,
 };
 use raktar_launch::{
     MIGRATION_FINISH_STATE, MIGRATION_START_STATE, MIGRATION_STEP_STATE, ServerReport,
@@ -22,9 +22,8 @@ fn a12_launch_secrets_never_appear_in_output_or_profile() {
     let port = free_loopback_port("127.0.0.1");
     let secret = unique_secret("SUPER-SECRET-VALUE");
     let token = derive_token(&secret);
-    let message = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
-    let process = spawn_server(Some(&message), &[]);
-    let readiness = process.wait_for_readiness_line(WAIT_TIMEOUT);
+    let (process, _, readiness) =
+        common::spawn_ready_reports(&home.path, "127.0.0.1", port, &secret, &token);
     common::assert_ready_line(&readiness);
     let ready_log = process.wait_for_stderr_line("server_ready", WAIT_TIMEOUT);
     assert!(!readiness.contains(&secret));
@@ -81,8 +80,10 @@ fn assert_logs_redact(lines: &[String], secret: &str, token: &str) {
 fn a14_readiness_report_is_one_line_on_stdout() {
     let home = TempHome::new("a14");
     let port = free_loopback_port("127.0.0.1");
-    let mut process = spawn_with_secret(&home.path, "127.0.0.1", port);
-    let (reports, readiness) = process.wait_for_reports_until_readiness(WAIT_TIMEOUT);
+    let secret = unique_secret("observe-a14");
+    let token = derive_token(&secret);
+    let (mut process, reports, readiness) =
+        common::spawn_ready_reports(&home.path, "127.0.0.1", port, &secret, &token);
     common::assert_ready_line(&readiness);
     assert_eq!(
         reports.len(),
@@ -119,8 +120,10 @@ fn a21_pending_migrations_send_start_step_and_finish_reports() {
     );
     rollback_database_to_schema_one(&db_path);
     let port = free_loopback_port("127.0.0.1");
-    let process = spawn_with_secret(&home.path, "127.0.0.1", port);
-    let (reports, readiness) = process.wait_for_reports_until_readiness(WAIT_TIMEOUT);
+    let secret = unique_secret("observe-a21");
+    let token = derive_token(&secret);
+    let (process, reports, readiness) =
+        common::spawn_ready_reports(&home.path, "127.0.0.1", port, &secret, &token);
     common::assert_ready_line(&readiness);
     assert_eq!(reports.len(), 5, "unexpected reports: {reports:?}");
     assert_migration_start(&reports[0]);

@@ -591,7 +591,12 @@ fn r1_5_large_undo_entry_keeps_newest_and_earlier_steps() {
     assert_eq!(undo_once.value(), text);
     let undo_twice = undo_once.undo(4);
     assert_eq!(undo_twice.value(), "old");
-    assert!(UNDO_LIMIT_BYTES >= 4 * 120_000);
+    const {
+        assert!(UNDO_LIMIT_BYTES >= 4 * 120_000);
+    }
+    let message = "m".repeat(120_000);
+    let pasted = TextModel::new(TextConfig::single_line()).paste(&message, 1);
+    assert_eq!(pasted.undo(2).value(), "");
     let giant = "y".repeat(UNDO_LIMIT_BYTES + 100);
     let model = TextModel::new(TextConfig::single_line()).paste(&giant, 1);
     assert_eq!(model.undo_depth(), 1);

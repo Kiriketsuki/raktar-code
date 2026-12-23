@@ -37,8 +37,8 @@ pub use git_parse::{
 };
 pub use messages::{
     ChangedFile, EnvironmentVariable, FileChange, FileChangeKind, FileContent, FileContentRequest,
-    FileDiff, FileDiffRequest, HostCall, HostEvent, HostReply, OutputStream, ProcessId,
-    RepositoryState, RepositoryStateRequest, StartProcess,
+    FileDiff, FileDiffRequest, FileIdentity, HostCall, HostEvent, HostReply, OutputStream,
+    ProcessId, RepositoryState, RepositoryStateRequest, StartProcess,
 };
 pub use resolve::{resolve_executable, trim_outer_white_space};
 pub use task::{
@@ -47,3 +47,4 @@ pub use task::{
     DEFAULT_STOP_GRACE_MS, DEFAULT_TREE_END_TOOL_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS, HostConfig,
     HostEvents, HostHandle, HostTask, MAX_CONCURRENT_GIT_READS, spawn_host,
 };
+pub use task_file::file_identity;

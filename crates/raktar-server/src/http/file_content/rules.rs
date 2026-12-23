@@ -1,5 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
+use raktar_host::FileIdentity;
+
 use crate::state_home;
 use crate::workspace_folders::AllowedWorkspaceFolders;
 
@@ -82,6 +84,12 @@ pub(super) enum RelativeResolution {
     Inside,
     OutsideLocal,
     OutsideNetwork,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PostOpenComparison {
+    Same,
+    Different,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +207,19 @@ pub(super) fn classify_relative_resolution(
         RelativeResolution::OutsideNetwork
     } else {
         RelativeResolution::OutsideLocal
+    }
+}
+
+pub(super) fn compare_post_open(
+    first_path: &Path,
+    first_identity: FileIdentity,
+    second_path: &Path,
+    second_identity: FileIdentity,
+) -> PostOpenComparison {
+    if path_is_same(first_path, second_path) && first_identity == second_identity {
+        PostOpenComparison::Same
+    } else {
+        PostOpenComparison::Different
     }
 }
 

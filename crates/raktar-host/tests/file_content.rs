@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use raktar_host::{
-    FileContentRequest, HostCall, HostConfig, HostErrorTag, HostHandle, HostReply, spawn_host,
+    FileContent, FileContentRequest, HostCall, HostConfig, HostErrorTag, HostHandle, HostReply,
+    file_identity, spawn_host,
 };
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -46,9 +47,9 @@ async fn read_file(handle: &HostHandle, path: &Path, max_bytes: u64) -> HostRepl
     handle.call(HostCall::ReadFileContent(request)).await
 }
 
-fn content_of(reply: HostReply) -> (u64, Vec<u8>) {
+fn content_of(reply: HostReply) -> FileContent {
     match reply {
-        HostReply::FileContent { content } => (content.size_in_bytes, content.bytes),
+        HostReply::FileContent { content } => content,
         other => panic!("expected file content, got {other:?}"),
     }
 }
@@ -68,11 +69,60 @@ async fn b28_b29_file_content_returns_prefix_size_and_empty_bytes() {
     let empty = folder.file("empty.txt", b"");
     let host = spawn_host(HostConfig::default());
     let reply = read_file(&host.handle, &small, 100).await;
-    assert_eq!(content_of(reply), (5, b"hello".to_vec()));
+    let content = content_of(reply);
+    assert_eq!(content.size_in_bytes, 5);
+    assert_eq!(content.bytes, b"hello".to_vec());
+    assert_eq!(
+        content.identity,
+        file_identity(&small).expect("small identity")
+    );
     let reply = read_file(&host.handle, &large, 4).await;
-    assert_eq!(content_of(reply), (10, b"0123".to_vec()));
+    let content = content_of(reply);
+    assert_eq!(content.size_in_bytes, 10);
+    assert_eq!(content.bytes, b"0123".to_vec());
+    assert_eq!(
+        content.identity,
+        file_identity(&large).expect("large identity")
+    );
     let reply = read_file(&host.handle, &empty, 100).await;
-    assert_eq!(content_of(reply), (0, Vec::new()));
+    let content = content_of(reply);
+    assert_eq!(content.size_in_bytes, 0);
+    assert!(content.bytes.is_empty());
+    assert_eq!(
+        content.identity,
+        file_identity(&empty).expect("empty identity")
+    );
+}
+
+#[tokio::test]
+async fn b55_b56_r1_3_file_content_identity_follows_the_opened_file() {
+    let folder = TempFolder::new("identity");
+    let first = folder.file("first.txt", b"first");
+    let second = folder.file("second.txt", b"second");
+    let host = spawn_host(HostConfig::default());
+    let first_content = content_of(read_file(&host.handle, &first, 100).await);
+    let second_content = content_of(read_file(&host.handle, &second, 100).await);
+    assert_eq!(
+        first_content.identity,
+        file_identity(&first).expect("first identity")
+    );
+    assert_eq!(
+        second_content.identity,
+        file_identity(&second).expect("second identity")
+    );
+    assert_ne!(first_content.identity, second_content.identity);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn b55_b56_r1_3_unix_open_does_not_follow_last_link() {
+    let folder = TempFolder::new("nofollow");
+    let target = folder.file("target.txt", b"secret");
+    let link = folder.path.join("link.txt");
+    std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+    let host = spawn_host(HostConfig::default());
+    let reply = read_file(&host.handle, &link, 100).await;
+    assert_eq!(error_tag(reply), HostErrorTag::FileReadFailed);
 }
 
 #[tokio::test]

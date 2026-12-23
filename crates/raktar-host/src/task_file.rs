@@ -5,13 +5,17 @@ use std::path::Path;
 use tokio::sync::oneshot;
 
 use crate::error::{HostError, HostErrorTag};
-use crate::messages::{FileContent, FileContentRequest, HostReply};
+use crate::messages::{FileContent, FileContentRequest, FileIdentity, HostReply};
 use crate::task::send_reply;
 
 #[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
 const O_NONBLOCK: i32 = 0o4000;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 const O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
+const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const O_NOFOLLOW: i32 = 0x0100;
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
@@ -45,12 +49,65 @@ fn read_file_content(request: &FileContentRequest) -> Result<FileContent, HostEr
         return Err(HostError::new(HostErrorTag::NotAFile));
     }
     let size_in_bytes = after.len();
+    let identity = identity_from_file(&file, &after)?;
     let mut bytes = Vec::new();
     let mut reader = file.take(request.max_bytes);
     reader.read_to_end(&mut bytes).map_err(map_read_error)?;
     Ok(FileContent {
         size_in_bytes,
+        identity,
         bytes,
+    })
+}
+
+pub fn file_identity(path: &Path) -> Result<FileIdentity, HostError> {
+    #[cfg(unix)]
+    {
+        let metadata = fs::metadata(path).map_err(map_read_error)?;
+        Ok(identity_from_metadata(&metadata))
+    }
+    #[cfg(windows)]
+    {
+        let file = open_file(path).map_err(map_read_error)?;
+        let metadata = file.metadata().map_err(map_read_error)?;
+        if !metadata.is_file() {
+            return Err(HostError::new(HostErrorTag::NotAFile));
+        }
+        identity_from_file(&file, &metadata)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        Err(HostError::new(HostErrorTag::FileReadFailed))
+    }
+}
+
+#[cfg(unix)]
+fn identity_from_metadata(metadata: &fs::Metadata) -> FileIdentity {
+    use std::os::unix::fs::MetadataExt;
+    FileIdentity {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    }
+}
+
+#[cfg(unix)]
+fn identity_from_file(
+    _file: &fs::File,
+    metadata: &fs::Metadata,
+) -> Result<FileIdentity, HostError> {
+    Ok(identity_from_metadata(metadata))
+}
+
+#[cfg(windows)]
+fn identity_from_file(
+    file: &fs::File,
+    _metadata: &fs::Metadata,
+) -> Result<FileIdentity, HostError> {
+    let information = winapi_util::file::information(file).map_err(map_read_error)?;
+    Ok(FileIdentity {
+        device: information.volume_serial_number(),
+        inode: information.file_index(),
     })
 }
 
@@ -61,7 +118,8 @@ fn open_file(path: &Path) -> io::Result<fs::File> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         // A named pipe must not block an open before its kind can be checked.
-        options.custom_flags(O_NONBLOCK);
+        // A link at the last part must not be followed after the path check.
+        options.custom_flags(O_NONBLOCK | O_NOFOLLOW);
     }
     #[cfg(windows)]
     {

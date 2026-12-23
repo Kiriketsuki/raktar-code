@@ -2,7 +2,7 @@ use std::fmt::Debug;
 
 use raktar_host::{
     ChangedFile, DEFAULT_STOP_GRACE_MS, EnvironmentVariable, FileChange, FileChangeKind,
-    FileContent, FileContentRequest, FileDiff, FileDiffRequest, HostCall, HostError,
+    FileContent, FileContentRequest, FileDiff, FileDiffRequest, FileIdentity, HostCall, HostError,
     HostErrorTag as Tag, HostEvent, HostReply, OutputStream, ProcessId, RepositoryState,
     RepositoryStateRequest, StartProcess,
 };
@@ -242,6 +242,10 @@ fn file_content_messages_survive_json_round_trip() {
     let reply = HostReply::FileContent {
         content: FileContent {
             size_in_bytes: 10,
+            identity: FileIdentity {
+                device: 1,
+                inode: 2,
+            },
             bytes: vec![1, 2, 3],
         },
     };
@@ -263,6 +267,10 @@ fn file_content_messages_survive_json_round_trip() {
 fn file_content_debug_text_redacts_bytes() {
     let content = FileContent {
         size_in_bytes: 24,
+        identity: FileIdentity {
+            device: 1,
+            inode: 2,
+        },
         bytes: b"secret-file-content-123".to_vec(),
     };
     let reply = HostReply::FileContent {

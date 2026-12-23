@@ -7,7 +7,10 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
-use raktar_host::{FileContent, FileContentRequest, HostCall, HostErrorTag, HostHandle, HostReply};
+use raktar_host::{
+    FileContent, FileContentRequest, FileIdentity, HostCall, HostErrorTag, HostHandle, HostReply,
+    file_identity,
+};
 use raktar_launch::home_folder_from_env;
 use raktar_wire::{EnvelopeKind, ErrorPayload, ErrorTag, FILE_CONTENT_READ};
 use serde::Serialize;
@@ -195,6 +198,13 @@ async fn read_request(
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
     let content = read_bytes(&state.host_handle(), &resolved.target).await?;
+    verify_post_open(
+        &plan,
+        state.home_path.as_path(),
+        &resolved,
+        content.identity,
+    )
+    .await?;
     let decoded = rules::decode_text(&content.bytes, content.size_in_bytes, CONTENT_LIMIT_BYTES)?;
     Ok(ContentReply {
         file_path: plan.reply_path,
@@ -254,6 +264,62 @@ fn join_failure(_error: JoinError) -> FileReadFailure {
 
 fn resolve_failure(_error: PathResolveError) -> FileReadFailure {
     FileReadFailure::new(FileReadReason::FileAccessFailed)
+}
+
+async fn verify_post_open(
+    plan: &PathPlan,
+    state_home_path: &Path,
+    first: &ResolvedPaths,
+    identity: FileIdentity,
+) -> Result<(), FileReadFailure> {
+    let target = plan.target.clone();
+    let folder = plan.folder.clone();
+    let is_relative = plan.is_relative;
+    let state_home = state_home_path.to_path_buf();
+    let first_target = first.target.clone();
+    let joined = tokio::task::spawn_blocking(move || {
+        verify_post_open_blocking(
+            &target,
+            &folder,
+            is_relative,
+            &state_home,
+            &first_target,
+            identity,
+        )
+    })
+    .await;
+    match joined {
+        Ok(result) => result,
+        Err(_) => Err(FileReadFailure::new(FileReadReason::PathOutsideFolder)),
+    }
+}
+
+fn verify_post_open_blocking(
+    target: &Path,
+    folder: &Path,
+    is_relative: bool,
+    state_home: &Path,
+    first_target: &Path,
+    identity: FileIdentity,
+) -> Result<(), FileReadFailure> {
+    let second = resolve_blocking(target, folder, state_home, is_relative)
+        .map_err(|_| FileReadFailure::new(FileReadReason::PathOutsideFolder))?;
+    if rules::is_protected_server_file(
+        &second.target,
+        target,
+        &second.state_home,
+        &second.sensitive,
+    ) {
+        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
+    }
+    let second_identity = file_identity(&second.target)
+        .map_err(|_| FileReadFailure::new(FileReadReason::PathOutsideFolder))?;
+    let comparison =
+        rules::compare_post_open(first_target, identity, &second.target, second_identity);
+    if comparison == rules::PostOpenComparison::Different {
+        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
+    }
+    Ok(())
 }
 
 fn check_resolved_path(

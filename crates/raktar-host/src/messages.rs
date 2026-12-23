@@ -103,9 +103,16 @@ pub struct FileContentRequest {
     pub max_bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FileIdentity {
+    pub device: u64,
+    pub inode: u64,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileContent {
     pub size_in_bytes: u64,
+    pub identity: FileIdentity,
     pub bytes: Vec<u8>,
 }
 
@@ -125,6 +132,7 @@ impl fmt::Debug for FileContent {
         formatter
             .debug_struct("FileContent")
             .field("size_in_bytes", &self.size_in_bytes)
+            .field("identity", &self.identity)
             .field("byte_count", &self.bytes.len())
             .finish()
     }

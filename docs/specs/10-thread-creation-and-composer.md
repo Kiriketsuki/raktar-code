@@ -94,7 +94,7 @@ It adds these local terms.
 - B7. Each model entry shows its name. The app picks the model with the default flag first and the first model otherwise.
 - B8. Choosing a model stores the draft model choice. The first send uses that model.
 - B9. A started thread keeps its provider and model. Slice 1 changes no model in an existing thread.
-- B10. When no enabled provider is available, the composer shows a provider settings control and disables send. A setup-capable provider lets the control open the providers page of area 15. Otherwise the control stays disabled. B58 gives the rule for the environment of the draft in Slice 2.
+- B10. When no enabled provider is available, the composer shows a provider settings control and disables send. The control opens the providers page with the form of `15-settings-and-preferences.md` B206. The baseline disables this control when it has no provider that a person can set up there. The local agent always has its form there, so its control is never disabled. This is a rule of Raktar Code, not baseline behaviour. B58 gives the rule for the environment of the draft in Slice 2.
 - B11. A provider record update changes the model list in the chooser.
 
 ### Permission mode
@@ -177,7 +177,7 @@ It adds these local terms.
 
 - B56. The provider and model chooser reads the provider records of the environment of the draft. When a draft moves to another environment, the chooser reads the provider records of that environment. A provider record update from another environment changes no choice of the draft.
 - B57. While the provider records of the environment of the draft load, the chooser shows a disabled control with no provider and no model.
-- B58. When the environment of the draft has no enabled provider, B10 and E4 apply to that environment. A setup-capable provider opens the providers page of `15-settings-and-preferences.md` for the environment of the draft.
+- B58. When the environment of the draft has no enabled provider, B10 and E4 apply to that environment. The control opens the providers page of `15-settings-and-preferences.md` for the environment of the draft.
 
 ### Slice 2: Send and connection
 
@@ -270,7 +270,7 @@ This area adds no server message and no wire field. The desktop app uses these c
 - E1. Text is empty or only white space with no in-flight run. Send is disabled and text stays in the composer.
 - E2. The person presses the send shortcut with no nonblank text. The composer sends nothing and keeps the text.
 - E3. Text is over 120,000 characters in the count of B24. The composer shows the excess count and sends nothing. The text stays in the composer.
-- E4. No enabled provider is available. Send is disabled and the provider settings control shows. With a setup-capable provider, the control opens the providers page. Otherwise it stays disabled and states that no provider is available. The app creates no thread or message.
+- E4. No enabled provider is available. Send is disabled and the provider settings control shows. The control opens the providers page under B10. The app creates no thread or message.
 - E5. The draft project is missing or unavailable. Send shows a notice and sends nothing. The draft stays.
 - E6. A draft route names an unknown draft id. The app returns to the home route and replaces history.
 - E7. The first send fails before server ownership. The draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
@@ -300,7 +300,7 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A1. (B1, B2, B3, B4, B5, E6) Open a new draft, start the app again and open an unknown draft id. Check project, draft title, draft heading, saved fields, restored draft and home return.
 - A2. (B8, B28, B29, B30, B31, B32, E7, E15) Send a first message with long text and make the next send fail. Test a title of 50 emoji and of 51 emoji of two code units each. Test a title with an emoji made of several code points at the cut and white space at the cut. Check create command fields, title cut, route move, kept composer, Promoting state, draft removal and Saved state.
 - A3. (B6, B7, B8, B9, B11, E10, E11) Open the chooser with models, no default flag and one default entry. Choose a model and send. Check provider name and status, model names, default pick, stored choice, sent model, fixed model and live list update.
-- A4. (B10, E4) Remove every enabled provider. Check the provider settings control with and without a setup-capable provider and check disabled send.
+- A4. (B10, E4) Turn the local agent off. Check that send is disabled. Check that the provider settings control shows. Select it. Check that the providers page opens with the form of the local agent.
 - A5. (B12, B13, B14, B15, E14) Read the four permission modes, order, default and approval effects. Change the mode in a draft, in a thread and during a run. Check stored choice, next send and active run.
 - A6. (B16, B17, B18, B19, B20, B21, B22, B23, B24, B25, E1, E2, E3, E5, E8, E9) Type plain text and use the send shortcut. Try blank text, over-limit text, missing project, no connection and failed sends with empty and filled composer. Test a text over the limit only because of outer white space. Send while idle and while a run is active. Check plain text, automatic and steer choice, cleared composer, queue rows, copy notice, restored text and blocks.
 - A7. (B26, B27, E12, E13) Use Stop with empty and with filled composer during a run. Check the composer Stop, Stop command, pending state, repeat guard, ten second notice and Stop with no run.

@@ -138,7 +138,7 @@ fn forward_stored_event(
     sequence: u64,
     stored: &StoredEvent,
 ) -> LiveStep {
-    let frame = stored_update_envelope(&subscription.id, sequence, stored);
+    let frame = stored_update_envelope(&subscription.id, stored, sequence);
     push_catalog_frame(subscription, sequence, frame)
 }
 

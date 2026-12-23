@@ -263,9 +263,9 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 
 - B126. A message id names one message of the environment. The server refuses Send message and Create thread with a first message when another message has this id already. This holds for each thread, also when that message waits in the queue, joined a run as a steer or belongs to an ended run. The refusal has the tag `conflict`, and it changes nothing. A repeat of the same command id is no such case, and `03-durable-state.md` B17 and B18 hold for it. This is a rule of Raktar Code, not baseline behaviour. In the baseline the second message takes the place of the first one.
 
-### Slice 1 clarification: Open items of a cut run
+### Slice 1 clarification: Items not yet ended in a cut run
 
-- B127. A run that the server cancels under B34 or B121 can have open items of the agent. An open item has the status pending, running or waiting. The server gives each of them the status cancelled. This holds for a tool call, for a text of the agent that still grows and for a plan. The item keeps its place, its text and its output. The text then no longer counts as growing. The steps of a plan keep the states that the agent sent last. This is baseline behaviour.
+- B127. A run that the server cancels under B34 or B121 can have items of the agent that are not yet ended. An item not yet ended has the status pending, running or waiting. The server gives each of them the status cancelled. This holds for a tool call, for a text of the agent that still grows and for a plan. The item keeps its place, its text and its output. The text then no longer counts as growing. The steps of a plan keep the states that the agent sent last. This is baseline behaviour.
 
 ## States and transitions
 
@@ -390,7 +390,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - E13. Retire arrives with a pending approval request. It fails and the request stays pending.
 - E14. Retire arrives on a retired thread. It succeeds and keeps the retired time.
 - E15. Send message arrives on a retired thread. The thread returns to the active list and the message runs under B33.
-- E16. Server restart cuts an in-flight run and a pending approval request. Run, attempt and turn become cancelled. The open items of the run end under B127. The request expires. Queued messages stay held.
+- E16. Server restart cuts an in-flight run and a pending approval request. Run, attempt and turn become cancelled. B127 says how the items of the run end. The request expires. Queued messages stay held.
 - E17. A client repeats a command id. The stored result returns under `03-durable-state.md`. No duplicate work appears.
 - E18. Offline: no case.
 - E19. A tool caller command finds an invalid caller state. The state is no in-flight run or a run on another configured provider. It fails with the refusal of B43 and changes nothing.

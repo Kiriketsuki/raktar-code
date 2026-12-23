@@ -129,6 +129,11 @@ impl LocalConnectionShell {
         self.launcher.take_migration_reports()
     }
 
+    /// Take the signal that the server process ended since the previous call.
+    pub fn take_process_ended(&mut self) -> bool {
+        self.launcher.take_process_ended()
+    }
+
     /// Drain the client update channel into the view.
     pub fn poll_updates(&mut self) {
         let mut pending = Vec::new();

@@ -11,7 +11,9 @@ use gpui::{
 };
 
 use crate::appearance::{apply_theme, install_appearance_observer};
-use crate::boot_view::{MainContent, MainViewState, fatal_effect_message};
+use crate::boot_view::{
+    BootContent, ConnectionContent, MainContent, MainViewState, fatal_effect_message,
+};
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
 use crate::preferences::DevicePreferences;
 use crate::shell_connection::LocalConnectionShell;
@@ -318,10 +320,10 @@ impl MainWindow {
         poll_placement(now, cx);
         let migrating = matches!(
             self.state.content(now),
-            MainContent::Boot {
+            MainContent::Boot(BootContent {
                 migration: Some(_),
                 ..
-            }
+            })
         );
         if changed || migrating {
             cx.notify();
@@ -337,6 +339,10 @@ impl MainWindow {
         match event {
             ShellEvent::Migration(report) => {
                 self.state.apply_migration(report, now);
+                true
+            }
+            ShellEvent::ProcessEnded => {
+                self.state.process_ended();
                 true
             }
             ShellEvent::Effects(effects) => {
@@ -430,61 +436,48 @@ fn render_main_content(
     retry_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     match content {
-        MainContent::Boot {
-            migration,
-            startup_notice,
-        } => render_boot(theme, migration, startup_notice),
-        MainContent::Connection {
-            state,
-            reason,
-            note,
-            retry_visible,
-        } => render_connection(
-            theme,
-            state,
-            reason,
-            note,
-            retry_visible,
-            retry_focus,
-            retry_click,
-        ),
+        MainContent::Boot(content) => render_boot(theme, content),
+        MainContent::Connection(content) => {
+            render_connection(theme, content, retry_focus, retry_click)
+        }
     }
 }
 
-fn render_boot(
-    theme: &Theme,
-    migration: Option<crate::boot_view::MigrationContent>,
-    startup_notice: Option<crate::local_connection::StartupNotice>,
-) -> Div {
-    let mut content = div()
+fn render_boot(theme: &Theme, content: BootContent) -> Div {
+    if !content.show_starting {
+        let message = content.startup_notice.map_or("", |notice| notice.message());
+        return div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(body_text(theme, message));
+    }
+    let mut boot = div()
         .flex()
         .flex_col()
         .items_center()
         .gap(px(CONTENT_GAP))
         .child(app_icon(theme))
         .child(body_text(theme, texts::BOOT_STARTING_TEXT));
-    if let Some(migration) = migration {
+    if let Some(migration) = content.migration {
         let line = match migration.step {
             Some(step) => texts::migration_step_text(step.step_number, step.step_count),
             None => texts::MIGRATION_STARTED_TEXT.to_string(),
         };
-        content = content.child(body_text(theme, line)).child(body_text(
+        boot = boot.child(body_text(theme, line)).child(body_text(
             theme,
             texts::migration_elapsed_text(migration.elapsed),
         ));
     }
-    if let Some(notice) = startup_notice {
-        content = content.child(body_text(theme, notice.message()));
+    if let Some(notice) = content.startup_notice {
+        boot = boot.child(body_text(theme, notice.message()));
     }
-    content
+    boot
 }
 
 fn render_connection(
     theme: &Theme,
-    state: raktar_client::ConnectionState,
-    reason: Option<raktar_client::FailureReason>,
-    note: Option<&'static str>,
-    retry_visible: bool,
+    content: ConnectionContent,
     retry_focus: &FocusHandle,
     retry_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
@@ -494,14 +487,20 @@ fn render_connection(
         .items_center()
         .gap(px(CONTENT_GAP))
         .child(heading_text(theme, texts::CONNECTION_HEADING))
-        .child(body_text(theme, texts::connection_state_text(state)));
-    if let Some(reason) = reason {
+        .child(body_text(
+            theme,
+            texts::connection_state_text(content.state),
+        ));
+    if let Some(reason) = content.reason {
         panel = panel.child(body_text(theme, texts::failure_reason_text(reason)));
     }
-    if let Some(note) = note {
+    if let Some(note) = content.note {
         panel = panel.child(body_text(theme, note));
     }
-    if retry_visible {
+    if let Some(notice) = content.startup_notice {
+        panel = panel.child(body_text(theme, notice.message()));
+    }
+    if content.retry_visible {
         panel = panel.child(retry_button(theme, retry_focus, retry_click));
     }
     panel

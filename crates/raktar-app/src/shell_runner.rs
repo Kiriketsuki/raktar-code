@@ -21,6 +21,7 @@ pub struct ShellSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellEvent {
     Migration(MigrationReport),
+    ProcessEnded,
     Effects(Vec<SupervisionEffect>),
     Snapshot(ShellSnapshot),
     Error(ShellConnectionError),
@@ -151,7 +152,16 @@ fn run_worker(
             Err(RecvTimeoutError::Disconnected) => break,
         }
         match shell.step(origin.elapsed()) {
-            Ok(effects) => emit_step_outcome(&mut shell, &mut last_snapshot, effects, &events),
+            Ok(effects) => {
+                let process_ended = shell.take_process_ended();
+                emit_step_outcome(
+                    &mut shell,
+                    &mut last_snapshot,
+                    effects,
+                    process_ended,
+                    &events,
+                );
+            }
             Err(error) => {
                 emit(&events, ShellEvent::Error(error));
                 keep_stepping = false;
@@ -169,10 +179,14 @@ fn emit_step_outcome(
     shell: &mut LocalConnectionShell,
     last_snapshot: &mut ShellSnapshot,
     effects: Vec<SupervisionEffect>,
+    process_ended: bool,
     events: &Sender<ShellEvent>,
 ) {
     for report in shell.take_migration_reports() {
         emit(events, ShellEvent::Migration(report));
+    }
+    if process_ended {
+        emit(events, ShellEvent::ProcessEnded);
     }
     if !effects.is_empty() {
         emit(events, ShellEvent::Effects(effects));

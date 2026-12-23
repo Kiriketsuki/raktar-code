@@ -53,11 +53,14 @@ impl BootView {
                     long_step,
                 });
             }
-            MigrationReport::Finish => {
-                self.started_at = None;
-                self.step = None;
-            }
+            MigrationReport::Finish => self.process_ended(),
         }
+    }
+
+    /// Clear progress on a process end or a new server start. Spec 08 B4.
+    pub fn process_ended(&mut self) {
+        self.started_at = None;
+        self.step = None;
     }
 
     pub fn migration(&self, now: Duration) -> Option<MigrationContent> {
@@ -72,19 +75,29 @@ impl BootView {
     }
 }
 
+/// Content of the boot screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootContent {
+    pub migration: Option<MigrationContent>,
+    pub startup_notice: Option<StartupNotice>,
+    pub show_starting: bool,
+}
+
+/// Content of the connection view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionContent {
+    pub state: ConnectionState,
+    pub reason: Option<FailureReason>,
+    pub note: Option<&'static str>,
+    pub retry_visible: bool,
+    pub startup_notice: Option<StartupNotice>,
+}
+
 /// What the main area of the main window shows in Slice 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainContent {
-    Boot {
-        migration: Option<MigrationContent>,
-        startup_notice: Option<StartupNotice>,
-    },
-    Connection {
-        state: ConnectionState,
-        reason: Option<FailureReason>,
-        note: Option<&'static str>,
-        retry_visible: bool,
-    },
+    Boot(BootContent),
+    Connection(ConnectionContent),
 }
 
 /// State of the main area, driven by shell events and an injected clock value.
@@ -93,6 +106,7 @@ pub struct MainViewState {
     pub boot: BootView,
     pub connection: LocalConnectionView,
     pub server_ready: bool,
+    readiness_seen: bool,
 }
 
 impl Default for MainViewState {
@@ -107,6 +121,7 @@ impl MainViewState {
             boot: BootView::new(),
             connection: LocalConnectionView::initial(),
             server_ready: false,
+            readiness_seen: false,
         }
     }
 
@@ -115,6 +130,9 @@ impl MainViewState {
     }
 
     pub fn apply_effects(&mut self, effects: &[SupervisionEffect]) {
+        if effects.contains(&SupervisionEffect::LaunchServer) {
+            self.boot.process_ended();
+        }
         self.connection = self.connection.clone().apply_effects(effects);
     }
 
@@ -123,24 +141,40 @@ impl MainViewState {
     }
 
     pub fn set_server_ready(&mut self, ready: bool) {
+        if ready {
+            self.readiness_seen = true;
+        }
         self.server_ready = ready;
         self.connection = self.connection.clone().apply_readiness(ready);
     }
 
+    /// Clear boot progress when the server process ends.
+    pub fn process_ended(&mut self) {
+        self.boot.process_ended();
+    }
+
     pub fn content(&self, now: Duration) -> MainContent {
-        if self.server_ready {
+        let startup_notice = self.connection.startup_notice;
+        if self.readiness_seen {
             let connection = &self.connection;
-            MainContent::Connection {
+            MainContent::Connection(ConnectionContent {
                 state: connection.state,
                 reason: connection.reason,
                 note: connection.note(),
                 retry_visible: connection.retry_available(),
-            }
+                startup_notice,
+            })
         } else {
-            MainContent::Boot {
-                migration: self.boot.migration(now),
-                startup_notice: self.connection.startup_notice,
-            }
+            let refused = matches!(startup_notice, Some(StartupNotice::Refusal(_)));
+            MainContent::Boot(BootContent {
+                migration: if refused {
+                    None
+                } else {
+                    self.boot.migration(now)
+                },
+                startup_notice,
+                show_starting: !refused,
+            })
         }
     }
 }
@@ -173,15 +207,25 @@ mod tests {
         })
     }
 
+    fn connecting_view(state: ConnectionState) -> LocalConnectionView {
+        LocalConnectionView::initial().apply_update(ConnectionUpdate {
+            state,
+            failure: None,
+            retry_delay: None,
+            identity: Some("env-a".to_string()),
+        })
+    }
+
     #[test]
     fn b3_b4_boot_screen_starts_with_icon_and_no_progress() {
         let state = MainViewState::new();
         assert_eq!(
             state.content(Duration::ZERO),
-            MainContent::Boot {
+            MainContent::Boot(BootContent {
                 migration: None,
                 startup_notice: None,
-            }
+                show_starting: true,
+            })
         );
     }
 
@@ -191,14 +235,11 @@ mod tests {
         state.apply_migration(MigrationReport::Start, Duration::from_secs(10));
         assert!(state.boot.is_migrating());
         assert_eq!(
-            state.content(Duration::from_secs(12)),
-            MainContent::Boot {
-                migration: Some(MigrationContent {
-                    step: None,
-                    elapsed: Duration::from_secs(2),
-                }),
-                startup_notice: None,
-            }
+            state
+                .boot
+                .migration(Duration::from_secs(12))
+                .map(|m| m.elapsed),
+            Some(Duration::from_secs(2))
         );
         state.apply_migration(
             MigrationReport::Step {
@@ -209,10 +250,10 @@ mod tests {
             Duration::from_secs(30),
         );
         match state.content(Duration::from_secs(35)) {
-            MainContent::Boot {
+            MainContent::Boot(BootContent {
                 migration: Some(migration),
                 ..
-            } => {
+            }) => {
                 assert_eq!(migration.elapsed, Duration::from_secs(25));
                 assert_eq!(
                     migration.step,
@@ -229,10 +270,11 @@ mod tests {
         assert!(!state.boot.is_migrating());
         assert_eq!(
             state.content(Duration::from_secs(100)),
-            MainContent::Boot {
+            MainContent::Boot(BootContent {
                 migration: None,
                 startup_notice: None,
-            }
+                show_starting: true,
+            })
         );
     }
 
@@ -242,33 +284,110 @@ mod tests {
             (
                 SupervisionEffect::ReportStartupRefusal(RefusalKind::IncompatibleDatabase),
                 None,
+                false,
             ),
             (
                 SupervisionEffect::ReportStartupFailure(StartupFailureKind::ReadinessTimeout),
                 None,
+                true,
             ),
             (
                 SupervisionEffect::ReportStartupFailure(StartupFailureKind::RepeatedEarlyExit),
                 None,
+                true,
             ),
             (
                 SupervisionEffect::ReportStartupRefusal(RefusalKind::OwnedStateHome),
                 Some(RefusalKind::OwnedStateHome.message()),
+                false,
             ),
         ];
-        for (effect, fatal) in notices {
+        for (effect, fatal, show_starting) in notices {
             let mut state = MainViewState::new();
             state.apply_effects(&[effect]);
             assert_eq!(fatal_effect_message(&[effect]), fatal);
             match state.content(Duration::from_secs(600)) {
-                MainContent::Boot {
-                    startup_notice: Some(_),
-                    ..
-                } => {}
+                MainContent::Boot(content) => {
+                    assert!(content.startup_notice.is_some());
+                    assert_eq!(content.show_starting, show_starting);
+                }
                 other => panic!("expected persistent startup notice, got {other:?}"),
             }
         }
         assert_eq!(fatal_effect_message(&[]), None);
+    }
+
+    #[test]
+    fn e5_refused_start_shows_only_the_message() {
+        let mut state = MainViewState::new();
+        state.apply_migration(MigrationReport::Start, Duration::from_secs(10));
+        state.apply_migration(
+            MigrationReport::Step {
+                step_number: 1,
+                step_count: 2,
+                long_step: false,
+            },
+            Duration::from_secs(12),
+        );
+        state.apply_effects(&[SupervisionEffect::ReportStartupRefusal(
+            RefusalKind::IncompatibleDatabase,
+        )]);
+        assert_eq!(
+            state.content(Duration::from_secs(20)),
+            MainContent::Boot(BootContent {
+                migration: None,
+                startup_notice: Some(StartupNotice::Refusal(RefusalKind::IncompatibleDatabase)),
+                show_starting: false,
+            })
+        );
+    }
+
+    #[test]
+    fn b4_process_end_clears_progress_and_new_start_counts_from_zero() {
+        let mut state = MainViewState::new();
+        state.apply_migration(MigrationReport::Start, Duration::from_secs(10));
+        state.apply_migration(
+            MigrationReport::Step {
+                step_number: 1,
+                step_count: 2,
+                long_step: false,
+            },
+            Duration::from_secs(15),
+        );
+        state.process_ended();
+        assert_eq!(
+            state.content(Duration::from_secs(30)),
+            MainContent::Boot(BootContent {
+                migration: None,
+                startup_notice: None,
+                show_starting: true,
+            })
+        );
+        state.apply_migration(MigrationReport::Start, Duration::from_secs(100));
+        state.apply_migration(
+            MigrationReport::Step {
+                step_number: 1,
+                step_count: 2,
+                long_step: false,
+            },
+            Duration::from_secs(105),
+        );
+        match state.content(Duration::from_secs(120)) {
+            MainContent::Boot(BootContent {
+                migration: Some(migration),
+                ..
+            }) => assert_eq!(migration.elapsed, Duration::from_secs(20)),
+            other => panic!("expected new migration progress, got {other:?}"),
+        }
+        state.apply_effects(&[SupervisionEffect::LaunchServer]);
+        assert_eq!(
+            state.content(Duration::from_secs(130)),
+            MainContent::Boot(BootContent {
+                migration: None,
+                startup_notice: None,
+                show_starting: true,
+            })
+        );
     }
 
     #[test]
@@ -283,32 +402,65 @@ mod tests {
         assert!(state.connection.startup_notice.is_none());
         assert_eq!(
             state.content(Duration::from_secs(10)),
-            MainContent::Connection {
+            MainContent::Connection(ConnectionContent {
                 state: ConnectionState::Failed,
                 reason: Some(FailureReason::EnvironmentMismatch),
                 note: Some(crate::local_connection::LOCAL_ENVIRONMENT_MISMATCH_NOTE),
                 retry_visible: true,
-            }
+                startup_notice: None,
+            })
         );
         for (connection_state, expected) in [
             (ConnectionState::Connecting, false),
             (ConnectionState::Reconnecting, true),
             (ConnectionState::Connected, false),
         ] {
-            state.apply_connection(
-                LocalConnectionView::initial().apply_update(ConnectionUpdate {
-                    state: connection_state,
-                    failure: None,
-                    retry_delay: None,
-                    identity: None,
-                }),
-            );
+            state.apply_connection(connecting_view(connection_state));
             match state.content(Duration::ZERO) {
-                MainContent::Connection { retry_visible, .. } => {
-                    assert_eq!(retry_visible, expected);
+                MainContent::Connection(content) => {
+                    assert_eq!(content.retry_visible, expected);
                 }
                 other => panic!("expected connection view, got {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn b165_reconnecting_view_after_readiness_shows_startup_notice() {
+        let mut state = MainViewState::new();
+        state.set_server_ready(true);
+        assert!(matches!(
+            state.content(Duration::ZERO),
+            MainContent::Connection(_)
+        ));
+        state.apply_connection(connecting_view(ConnectionState::Reconnecting));
+        state.set_server_ready(false);
+        match state.content(Duration::ZERO) {
+            MainContent::Connection(content) => {
+                assert_eq!(content.state, ConnectionState::Reconnecting);
+                assert!(content.startup_notice.is_none());
+            }
+            other => panic!("expected connection view after readiness, got {other:?}"),
+        }
+        state.apply_effects(&[SupervisionEffect::ReportStartupFailure(
+            StartupFailureKind::RepeatedEarlyExit,
+        )]);
+        match state.content(Duration::ZERO) {
+            MainContent::Connection(content) => {
+                assert_eq!(content.state, ConnectionState::Reconnecting);
+                assert_eq!(
+                    content.startup_notice,
+                    Some(StartupNotice::Failure(
+                        StartupFailureKind::RepeatedEarlyExit
+                    ))
+                );
+            }
+            other => panic!("expected startup notice in connection view, got {other:?}"),
+        }
+        state.set_server_ready(true);
+        match state.content(Duration::ZERO) {
+            MainContent::Connection(content) => assert!(content.startup_notice.is_none()),
+            other => panic!("expected connection view after new readiness, got {other:?}"),
         }
     }
 }

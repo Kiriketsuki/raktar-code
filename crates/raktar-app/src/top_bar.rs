@@ -113,8 +113,16 @@ fn control_button(
         .aria_label(label)
         .text_size(px(WINDOW_CONTROL_FONT_SIZE))
         .text_color(rgb(theme.palette.foreground))
-        .on_click(move |_, window, _| apply_control_action(action, window))
+        .on_click(move |event, window, _| {
+            if applies_control_click(cfg!(target_os = "windows"), event.is_keyboard()) {
+                apply_control_action(action, window);
+            }
+        })
         .child(symbol)
+}
+
+fn applies_control_click(platform_windows: bool, click_is_keyboard: bool) -> bool {
+    !platform_windows || click_is_keyboard
 }
 
 fn apply_control_action(action: WindowControlAction, window: &mut Window) {
@@ -122,5 +130,18 @@ fn apply_control_action(action: WindowControlAction, window: &mut Window) {
         WindowControlAction::Minimize => window.minimize_window(),
         WindowControlAction::Maximize => window.zoom_window(),
         WindowControlAction::Close => window.remove_window(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::applies_control_click;
+
+    #[test]
+    fn b10_windows_window_control_clicks_use_the_keyboard_path_only() {
+        assert!(!applies_control_click(true, false));
+        assert!(applies_control_click(true, true));
+        assert!(applies_control_click(false, false));
+        assert!(applies_control_click(false, true));
     }
 }

@@ -130,6 +130,7 @@ pub struct LocalServerLauncher {
     readiness: Option<ReadinessReport>,
     local_address: Option<String>,
     migration_reports: Vec<MigrationReport>,
+    process_ended: bool,
 }
 
 impl LocalServerLauncher {
@@ -189,6 +190,7 @@ impl LocalServerLauncher {
             readiness: None,
             local_address: None,
             migration_reports: Vec::new(),
+            process_ended: false,
         })
     }
 
@@ -224,11 +226,17 @@ impl LocalServerLauncher {
         std::mem::take(&mut self.migration_reports)
     }
 
+    /// Take the signal that the server process ended since the previous call.
+    pub fn take_process_ended(&mut self) -> bool {
+        std::mem::take(&mut self.process_ended)
+    }
+
     pub fn start(&mut self, now: Duration) -> Result<Vec<SupervisionEffect>, LauncherError> {
         if !matches!(self.supervision.state(), SupervisionState::Idle) {
             return Err(LauncherError::InvalidState);
         }
         self.migration_reports.clear();
+        self.process_ended = false;
         let outcome = self.supervision.apply(now, SupervisionEvent::Start);
         self.supervision = outcome.supervision;
         self.launch_if_requested(&outcome.effects)?;
@@ -243,6 +251,8 @@ impl LocalServerLauncher {
             self.protocol_version = None;
             self.readiness = None;
             self.local_address = None;
+            self.migration_reports.clear();
+            self.process_ended = true;
         }
         let mut effects = self.apply_events(now, events);
         let ticked = self.supervision.apply(now, SupervisionEvent::Tick);
@@ -331,6 +341,7 @@ impl LocalServerLauncher {
     }
 
     fn launch_child(&mut self) -> Result<(), LauncherError> {
+        self.migration_reports.clear();
         let port =
             choose_loopback_port(self.config.configured_port).map_err(LauncherError::Port)?;
         let window = current_window_number(SystemTime::now()).map_err(LauncherError::Clock)?;

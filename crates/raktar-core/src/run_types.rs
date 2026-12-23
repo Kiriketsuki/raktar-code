@@ -43,6 +43,9 @@ pub const THREAD_CATALOG_RECORD_KIND: &str = "thread_catalog";
 pub const ACTIVITY_ITEM_TYPE_MESSAGE: &str = "message";
 pub const ACTIVITY_ITEM_TYPE_REASONING: &str = "reasoning";
 pub const ACTIVITY_ITEM_TYPE_ERROR: &str = "error";
+pub const ACTIVITY_ITEM_TYPE_NOTICE: &str = "notice";
+pub const NOTICE_MARK_WARNING: &str = "warning";
+pub const RESTART_NOTICE_TEXT: &str = "The server restarted before the work was done.";
 pub const ACTIVITY_ITEM_STATUS_PENDING: &str = "pending";
 pub const ACTIVITY_ITEM_STATUS_RUNNING: &str = "running";
 pub const ACTIVITY_ITEM_STATUS_COMPLETED: &str = "completed";
@@ -164,6 +167,7 @@ pub enum RunReply {
     ApprovalRequestEnded {
         request_id: String,
     },
+    ServerRecovered,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

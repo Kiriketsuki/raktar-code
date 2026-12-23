@@ -1,6 +1,7 @@
 mod close;
 mod start;
 mod state;
+mod text;
 mod turn;
 
 use std::collections::HashMap;
@@ -25,6 +26,7 @@ use crate::host_link::{HostLink, HostProcess};
 use self::state::{
     failure, lock_state, timestamp, upsert_approval, upsert_conversation, upsert_worker,
 };
+use self::text::StreamingText;
 
 const DRIVER_NAME: &str = "acp";
 const EVENT_AUTO_APPROVAL_FAILED: &str = "provider_worker_auto_approval_failed";
@@ -117,6 +119,7 @@ struct WorkerActor {
     active_turn: Option<TurnContext>,
     conversation_open_attempted: bool,
     commands: Option<CommandHandle>,
+    streaming_text: StreamingText,
 }
 
 enum StartPrepared {
@@ -129,6 +132,7 @@ enum StartPrepared {
 enum TurnStep {
     Event(Result<TurnEvent, AcpError>),
     Command(Option<WorkerCommand>),
+    Quiet,
 }
 
 enum StartStep {
@@ -220,6 +224,7 @@ impl WorkerActor {
             active_turn: None,
             conversation_open_attempted: false,
             commands: init.commands,
+            streaming_text: StreamingText::default(),
         }
     }
 

@@ -68,8 +68,8 @@ fn turn_end(events: &[TurnEvent]) -> &TurnEnd {
 
 fn text_of(change: &ActivityItemChange) -> &str {
     match &change.body {
-        ActivityBody::Text { text } => text,
-        other => panic!("expected text body, got {other:?}"),
+        ActivityBody::TextPart { text } => text,
+        other => panic!("expected text part body, got {other:?}"),
     }
 }
 
@@ -111,9 +111,11 @@ fn assert_text_item(events: &[TurnEvent], kind: ActivityKind, start: &str, end: 
     assert_eq!(first.item_id, last.item_id);
     assert_eq!(text_of(first), start);
     assert!(first.streaming);
-    assert_eq!(text_of(last), end);
+    let full: String = changes.iter().map(|change| text_of(change)).collect();
+    assert_eq!(full, end);
     assert!(!last.streaming);
     assert_eq!(last.status, ActivityStatus::Completed);
+    assert_eq!(text_of(last), "");
 }
 
 #[test]

@@ -77,8 +77,8 @@ fn changes_of(events: &[TurnEvent], kind: ActivityKind) -> Vec<&ActivityItemChan
 
 fn text_of(change: &ActivityItemChange) -> &str {
     match &change.body {
-        ActivityBody::Text { text } => text,
-        other => panic!("expected text body, got {other:?}"),
+        ActivityBody::TextPart { text } => text,
+        other => panic!("expected text part body, got {other:?}"),
     }
 }
 
@@ -110,8 +110,7 @@ fn message_text_of_block(block: ContentBlock) -> String {
         block,
     ))]);
     let changes = changes_of(&events, ActivityKind::Message);
-    let last = changes.last().expect("message change");
-    text_of(last).to_owned()
+    changes.iter().map(|change| text_of(change)).collect()
 }
 
 fn utf16_len(text: &str) -> usize {
@@ -148,7 +147,8 @@ fn message_chunk_is_not_trimmed_and_empty_chunk_is_dropped() {
     ]);
     let changes = changes_of(&events, ActivityKind::Message);
     assert!(!changes.is_empty());
-    assert!(changes.iter().all(|change| text_of(change) == "ok"));
+    let text: String = changes.iter().map(|change| text_of(change)).collect();
+    assert_eq!(text, "ok");
 }
 
 #[test]
@@ -176,8 +176,10 @@ fn thought_chunk_drops_empty_and_keeps_long_text() {
     let first = changes.first().expect("reasoning start");
     let last = changes.last().expect("reasoning end");
     assert_eq!(first.item_id, last.item_id);
-    assert_eq!(text_of(first), long);
-    assert_eq!(text_of(last), long);
+    assert_eq!(first.status, ActivityStatus::Running);
+    let full: String = changes.iter().map(|change| text_of(change)).collect();
+    assert_eq!(full, long);
+    assert_eq!(last.status, ActivityStatus::Completed);
 
     let empty_only = run_updates(vec![thought_chunk("")]);
     assert!(changes_of(&empty_only, ActivityKind::Reasoning).is_empty());
@@ -232,7 +234,8 @@ fn blank_tool_call_update_does_not_close_open_text() {
     assert!(changes_of(&events, ActivityKind::OtherTool).is_empty());
     let messages = changes_of(&events, ActivityKind::Message);
     let last = messages.last().expect("message end");
-    assert_eq!(text_of(last), "ab");
+    let text: String = messages.iter().map(|change| text_of(change)).collect();
+    assert_eq!(text, "ab");
     assert!(messages.iter().all(|change| change.item_id == last.item_id));
 }
 

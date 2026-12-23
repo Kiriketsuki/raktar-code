@@ -281,6 +281,6 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 
 ## Open questions
 
-- Q1. How much tool row detail belongs to Slice 1? Owner lane: spec lane for areas 11 and 16. Blocking requirement: B17. Current default: text detail and expand. Status: open.
-- Q2. Does Slice 1 load the next older page near the top too? Owner lane: spec lane for areas 11 and 02. Blocking requirement: B31. Current default: both triggers. Status: open.
-- Q3. Does Slice 1 fold a finished run under a folded row? Owner lane: spec lane for area 11. Blocking requirement: B19. Current default: yes, as baseline. Status: open.
+- Q1. How much tool row detail belongs to Slice 1? Owner lane: spec lane for areas 11 and 16. Blocking requirement: B17. Current default: text detail and expand. Status: answered. Answer: the detail that B17 names.
+- Q2. Does Slice 1 load the next older page near the top too? Owner lane: spec lane for areas 11 and 02. Blocking requirement: B31. Current default: both triggers. Status: answered. Answer: yes. B31 names both triggers.
+- Q3. Does Slice 1 fold a finished run under a folded row? Owner lane: spec lane for area 11. Blocking requirement: B19. Current default: yes, as baseline. Status: answered.

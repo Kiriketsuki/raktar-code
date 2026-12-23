@@ -32,6 +32,7 @@ mod item_order;
 mod pending_request;
 mod queue;
 mod rebuild;
+mod recovery;
 mod retire;
 mod runs;
 mod send_message;

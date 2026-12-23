@@ -403,6 +403,26 @@ impl SharedState {
             Err(poisoned) => poisoned.into_inner(),
         }
     }
+
+    pub(crate) fn record_raw(&self, permission: bool, params: &serde_json::Value) {
+        let mut inner = self.lock();
+        if inner.phase != SessionPhase::Idle {
+            return;
+        }
+        if let Some(session_id) = params.get("sessionId").and_then(serde_json::Value::as_str)
+            && !inner.matches_session(session_id)
+        {
+            return;
+        }
+        let Some(turn) = inner.active_turn.as_mut() else {
+            return;
+        };
+        if permission {
+            crate::raw_paths::record_permission(&mut turn.changed_paths, params);
+        } else {
+            crate::raw_paths::record_update(&mut turn.changed_paths, params);
+        }
+    }
 }
 
 impl SharedInner {
@@ -468,26 +488,6 @@ impl SharedInner {
             .is_err()
         {
             // The turn receiver is closed, so no reader needs this update.
-        }
-    }
-
-    pub(crate) fn record_raw(&self, permission: bool, params: &serde_json::Value) {
-        let mut inner = self.lock();
-        if inner.phase != SessionPhase::Idle {
-            return;
-        }
-        if let Some(session_id) = params.get("sessionId").and_then(serde_json::Value::as_str)
-            && !inner.matches_session(session_id)
-        {
-            return;
-        }
-        let Some(turn) = inner.active_turn.as_mut() else {
-            return;
-        };
-        if permission {
-            crate::raw_paths::record_permission(&mut turn.changed_paths, params);
-        } else {
-            crate::raw_paths::record_update(&mut turn.changed_paths, params);
         }
     }
 

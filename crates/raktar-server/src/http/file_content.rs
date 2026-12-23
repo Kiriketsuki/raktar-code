@@ -22,6 +22,7 @@ use super::respond;
 use super::routes;
 use super::session::SCOPE_FILES_READ;
 use super::state::HttpState;
+use crate::logging::COMPONENT;
 use crate::value_records::VALUE_RECORDS_FOLDER;
 use crate::workspace_folders::{PathResolveError, resolve_path_links};
 
@@ -43,6 +44,13 @@ const REASON_FIELD: &str = "reason";
 const RESOLVED_PATH_FIELD: &str = "resolved_path";
 const FILE_READ_TIME_LIMIT: Duration = Duration::from_secs(10);
 const ENCODE_FAILED_TAG: &str = "file-content-encode-failed";
+const FILE_READ_EVENT: &str = "file_content_read_failure";
+const JOIN_CANCELLED_TAG: &str = "join-cancelled";
+const JOIN_PANIC_TAG: &str = "join-panic";
+const UNEXPECTED_HOST_REPLY_TAG: &str = "unexpected-host-reply";
+const PATH_NOT_UTF8_TAG: &str = "path-not-utf8";
+const POST_OPEN_PROTECTED_TAG: &str = "post-open-protected";
+const POST_OPEN_MISMATCH_TAG: &str = "post-open-mismatch";
 
 struct ParsedEnvelope {
     id: Option<String>,
@@ -184,7 +192,13 @@ async fn read_request(
     folder_text: &str,
     file_path: &str,
 ) -> Result<ContentReply, FileReadFailure> {
-    let home_folder = home_folder_from_env(|name| std::env::var_os(name)).ok();
+    let home_folder = match home_folder_from_env(|name| std::env::var_os(name)) {
+        Ok(path) => Some(path),
+        Err(error) => {
+            debug_failure(error.tag(), error.message());
+            None
+        }
+    };
     rules::check_folder(SessionKind::LocalDesktop, Path::new(folder_text), None)?;
     let plan = rules::plan_request_paths(folder_text, file_path, home_folder.as_deref())?;
     let resolved = resolve_paths(&plan, state.home_path.as_path()).await?;
@@ -258,11 +272,13 @@ fn resolve_links(path: &Path) -> Result<PathBuf, PathResolveError> {
     resolve_path_links(path)
 }
 
-fn join_failure(_error: JoinError) -> FileReadFailure {
+fn join_failure(error: JoinError) -> FileReadFailure {
+    debug_failure(join_error_tag(&error), "blocking file task failed");
     FileReadFailure::new(FileReadReason::FileAccessFailed)
 }
 
-fn resolve_failure(_error: PathResolveError) -> FileReadFailure {
+fn resolve_failure(error: PathResolveError) -> FileReadFailure {
+    debug_failure(error.tag(), error.message());
     FileReadFailure::new(FileReadReason::FileAccessFailed)
 }
 
@@ -290,7 +306,10 @@ async fn verify_post_open(
     .await;
     match joined {
         Ok(result) => result,
-        Err(_) => Err(FileReadFailure::new(FileReadReason::PathOutsideFolder)),
+        Err(error) => {
+            debug_failure(join_error_tag(&error), "post-open blocking task failed");
+            Err(FileReadFailure::new(FileReadReason::PathOutsideFolder))
+        }
     }
 }
 
@@ -302,21 +321,27 @@ fn verify_post_open_blocking(
     first_target: &Path,
     identity: FileIdentity,
 ) -> Result<(), FileReadFailure> {
-    let second = resolve_blocking(target, folder, state_home, is_relative)
-        .map_err(|_| FileReadFailure::new(FileReadReason::PathOutsideFolder))?;
+    let second = resolve_blocking(target, folder, state_home, is_relative).map_err(|error| {
+        debug_failure(error.tag(), error.message());
+        FileReadFailure::new(FileReadReason::PathOutsideFolder)
+    })?;
     if rules::is_protected_server_file(
         &second.target,
         target,
         &second.state_home,
         &second.sensitive,
     ) {
+        debug_failure(POST_OPEN_PROTECTED_TAG, "post-open protected check failed");
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
-    let second_identity = file_identity(&second.target)
-        .map_err(|_| FileReadFailure::new(FileReadReason::PathOutsideFolder))?;
+    let second_identity = file_identity(&second.target).map_err(|error| {
+        debug_failure(error.tag().as_str(), "post-open identity read failed");
+        FileReadFailure::new(FileReadReason::PathOutsideFolder)
+    })?;
     let comparison =
         rules::compare_post_open(first_target, identity, &second.target, second_identity);
     if comparison == rules::PostOpenComparison::Different {
+        debug_failure(POST_OPEN_MISMATCH_TAG, "post-open path or identity changed");
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
     Ok(())
@@ -344,6 +369,7 @@ fn check_resolved_path(
 
 async fn read_bytes(host: &HostHandle, path: &Path) -> Result<FileContent, FileReadFailure> {
     let Some(path_text) = path.to_str() else {
+        debug_failure(PATH_NOT_UTF8_TAG, "the file path is not UTF-8");
         return Err(FileReadFailure::new(FileReadReason::FileAccessFailed));
     };
     let request = FileContentRequest {
@@ -353,16 +379,37 @@ async fn read_bytes(host: &HostHandle, path: &Path) -> Result<FileContent, FileR
     match host.call(HostCall::ReadFileContent(request)).await {
         HostReply::FileContent { content } => Ok(content),
         HostReply::Error { error } => Err(host_failure(error.tag())),
-        _ => Err(FileReadFailure::new(FileReadReason::FileAccessFailed)),
+        _ => {
+            debug_failure(UNEXPECTED_HOST_REPLY_TAG, "host returned another reply");
+            Err(FileReadFailure::new(FileReadReason::FileAccessFailed))
+        }
     }
 }
 
 fn host_failure(tag: HostErrorTag) -> FileReadFailure {
+    debug_failure(tag.as_str(), "host file read failed");
     let reason = match tag {
         HostErrorTag::NotAFile => FileReadReason::NotAFile,
         _ => FileReadReason::FileAccessFailed,
     };
     FileReadFailure::new(reason)
+}
+
+fn join_error_tag(error: &JoinError) -> &'static str {
+    if error.is_cancelled() {
+        JOIN_CANCELLED_TAG
+    } else {
+        JOIN_PANIC_TAG
+    }
+}
+
+fn debug_failure(error_tag: &'static str, message: &'static str) {
+    tracing::debug!(
+        component = COMPONENT,
+        event = FILE_READ_EVENT,
+        error_tag = error_tag,
+        message = message
+    );
 }
 
 fn success_response(

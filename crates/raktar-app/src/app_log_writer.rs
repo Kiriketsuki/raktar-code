@@ -162,8 +162,7 @@ impl LogFiles {
             .folder
             .join(app_log::log_file_name(created_millis, self.pid, part));
         let mut file = File::create(path)?;
-        let header_bytes = self.header.as_bytes().len();
-        let mut line = Vec::with_capacity(header_bytes + 1);
+        let mut line = Vec::with_capacity(self.header.len() + 1);
         line.extend_from_slice(self.header.as_bytes());
         line.push(b'\n');
         file.write_all(&line)?;
@@ -338,9 +337,10 @@ mod tests {
         for name in &names {
             fs::write(logs.join(name), b"old\n").expect("write old file");
         }
-        let files = LogFiles::open(logs.clone(), "header".to_string(), 10_000, 2)
-            .expect("open new log file");
-        drop(files);
+        {
+            let _open = LogFiles::open(logs.clone(), "header".to_string(), 10_000, 2)
+                .expect("open new log file");
+        }
         assert!(!logs.join(&names[0]).exists());
         let count = fs::read_dir(&logs).expect("read logs").count();
         assert_eq!(count, app_log::MAX_LOG_FILES);

@@ -66,17 +66,14 @@ pub fn fit_line_to_limit(line: &str, remaining_bytes: u64) -> String {
 }
 
 pub fn single_line(text: &str) -> String {
-    text.replace('\r', " ").replace('\n', " ")
+    text.replace(['\r', '\n'], " ")
 }
 
 pub fn panic_text_prefix(text: &str) -> &str {
     let Some(index) = text.find(|ch| QUOTE_CHARS.contains(&ch)) else {
         return text;
     };
-    match text.get(..index) {
-        Some(prefix) => prefix,
-        None => "",
-    }
+    text.get(..index).unwrap_or_default()
 }
 
 pub fn panic_log_line(location: &str, text: &str) -> String {

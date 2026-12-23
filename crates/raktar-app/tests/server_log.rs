@@ -188,12 +188,8 @@ fn command(port: u16, session: &str, id: &str, name: &str, payload: Value) -> Va
         ],
         &body,
     );
-    assert_eq!(
-        response.status,
-        200,
-        "{name} failed: {}",
-        String::from_utf8_lossy(&response.body)
-    );
+    let body_text = String::from_utf8_lossy(&response.body);
+    assert_eq!(response.status, 200, "{name} failed: {body_text}");
     let value: Value = serde_json::from_slice(&response.body).expect("reply JSON");
     assert_eq!(value["kind"], "reply");
     value["payload"].clone()

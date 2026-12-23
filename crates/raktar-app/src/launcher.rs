@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use raktar_launch::{
@@ -40,6 +40,7 @@ pub enum LauncherError {
     Secret(SecretError),
     ServerBinary(ServerBinaryError),
     HomeFolder(HomeFolderError),
+    PathFailed(std::io::ErrorKind),
     Port(PortScanError),
     NonLoopbackBindHost,
     EmptyHomePath,
@@ -62,6 +63,7 @@ impl LauncherError {
             Self::Secret(error) => error.tag(),
             Self::ServerBinary(error) => error.tag(),
             Self::HomeFolder(error) => error.tag(),
+            Self::PathFailed(_) => "path-absolute-failed",
             Self::Port(error) => error.tag(),
             Self::NonLoopbackBindHost => "non-loopback-bind-host",
             Self::EmptyHomePath => "empty-home-path",
@@ -84,6 +86,7 @@ impl LauncherError {
             Self::Secret(error) => error.message(),
             Self::ServerBinary(error) => error.message(),
             Self::HomeFolder(error) => error.message(),
+            Self::PathFailed(_) => "could not make a launcher path absolute",
             Self::Port(error) => error.message(),
             Self::NonLoopbackBindHost => "the local launch bind host must be loopback",
             Self::EmptyHomePath => "the state home path is empty",
@@ -154,9 +157,14 @@ impl LocalServerLauncher {
         if matches!(config.configured_port, Some(port) if port < MIN_PORT) {
             return Err(LauncherError::Port(PortScanError::InvalidPort));
         }
+        let home_path = absolute_path(&config.home_path)?;
+        let binary = absolute_path(&binary)?;
         let secret = StartupSecret::generate().map_err(LauncherError::Secret)?;
         Ok(Self {
-            config,
+            config: LauncherConfig {
+                home_path,
+                ..config
+            },
             binary,
             working_folder,
             secret,
@@ -334,4 +342,8 @@ impl LocalServerLauncher {
         self.readiness = None;
         self.local_address = None;
     }
+}
+
+fn absolute_path(path: &Path) -> Result<PathBuf, LauncherError> {
+    std::path::absolute(path).map_err(|error| LauncherError::PathFailed(error.kind()))
 }

@@ -174,6 +174,44 @@ fn a28_server_starts_in_home_folder_of_the_person() {
 }
 
 #[test]
+fn f1_relative_state_home_resolves_against_app_folder() {
+    let _guard = test_lock();
+    let app_folder = TempHome::new("f1-relative-state-home");
+    let expected_state = app_folder.path.join("state-home");
+    fs::create_dir(&expected_state).expect("create expected state home");
+    let _cwd = CurrentDir::change_to(&app_folder.path);
+    let config = LauncherConfig::new(PathBuf::from("state-home"));
+    let mut item =
+        LocalServerLauncher::with_binary(config, find_server_binary().expect("real server"))
+            .expect("create launcher");
+    let started = start_running(&mut item);
+    assert!(matches!(item.state(), SupervisionState::Running));
+    assert!(expected_state.join(OWNER_RECORD_FILE).is_file());
+    item.quit(started.elapsed()).expect("quit");
+}
+
+#[test]
+fn f1_relative_binary_path_resolves_against_app_folder() {
+    let _guard = test_lock();
+    let state_home = TempHome::new("f1-relative-binary-state");
+    let app_folder = TempHome::new("f1-relative-binary-folder");
+    let server_binary = find_server_binary().expect("real server");
+    let file_name = server_binary.file_name().expect("server binary name");
+    let bin_folder = app_folder.path.join("bin");
+    fs::create_dir(&bin_folder).expect("create bin folder");
+    fs::copy(&server_binary, bin_folder.join(file_name)).expect("copy server binary");
+    let _cwd = CurrentDir::change_to(&app_folder.path);
+    let relative_binary = Path::new("bin").join(file_name);
+    let config = LauncherConfig::new(state_home.path.clone());
+    let mut item =
+        LocalServerLauncher::with_binary(config, relative_binary).expect("create launcher");
+    let started = start_running(&mut item);
+    assert!(matches!(item.state(), SupervisionState::Running));
+    assert!(state_home.path.join(OWNER_RECORD_FILE).is_file());
+    item.quit(started.elapsed()).expect("quit");
+}
+
+#[test]
 fn b48_missing_home_folder_returns_error_and_starts_no_server() {
     let _guard = test_lock();
     let state_home = TempHome::new("b48-probe-working-folder");

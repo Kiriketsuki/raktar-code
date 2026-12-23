@@ -39,7 +39,9 @@ impl Render for TextFieldView {
                 accessibility_value(&model, window),
             )
         };
-        *self.stats.borrow_mut() = RenderStats::default();
+        let mut stats = self.stats.borrow_mut();
+        stats.frames = stats.frames.saturating_add(1);
+        drop(stats);
         let shared = PaintShared::new(self, cx, palette);
         field_element(
             self,

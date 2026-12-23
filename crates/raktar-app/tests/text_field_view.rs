@@ -596,28 +596,36 @@ fn r1_9_key_press_shapes_one_line_and_draws_only_visible_lines(cx: &mut TestAppC
         model,
         TextFieldProps::new("Long").width(800.0).max_height(200.0),
     );
+    fixture
+        .field
+        .update_in(cx, |view, _window, _cx| view.reset_render_stats());
     cx.simulate_keystrokes("x");
     support::draw(cx);
+    assert!(value(&fixture.field, cx).ends_with("abx"));
     let stats = fixture.field.read_with(cx, |view, _| view.render_stats());
     let visible = fixture
         .field
         .read_with(cx, |view, _| view.visible_rows().len());
     assert_eq!(stats.shaped_lines, 1);
-    assert!(stats.drawn_lines <= visible);
+    assert_eq!(stats.drawn_lines, visible * stats.frames);
     assert!(visible < 60_000);
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::multi_line()).set_value(&"a".repeat(120_000), 0),
         TextFieldProps::new("Wide").width(300.0).max_height(208.0),
     );
+    fixture
+        .field
+        .update_in(cx, |view, _window, _cx| view.reset_render_stats());
     cx.simulate_keystrokes("x");
     support::draw(cx);
+    assert!(value(&fixture.field, cx).ends_with("ax"));
     let stats = fixture.field.read_with(cx, |view, _| view.render_stats());
     let visible = fixture
         .field
         .read_with(cx, |view, _| view.visible_rows().len());
     assert_eq!(stats.shaped_lines, 1);
-    assert!(stats.drawn_lines <= visible);
+    assert_eq!(stats.drawn_lines, visible * stats.frames);
     assert!(visible <= 12);
 }
 

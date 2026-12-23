@@ -79,6 +79,7 @@ impl TextFieldProps {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RenderStats {
+    pub frames: usize,
     pub shaped_lines: usize,
     pub drawn_lines: usize,
     pub paint_failures: usize,
@@ -306,6 +307,10 @@ impl TextFieldView {
 
     pub fn render_stats(&self) -> RenderStats {
         *self.stats.borrow()
+    }
+
+    pub fn reset_render_stats(&self) {
+        *self.stats.borrow_mut() = RenderStats::default();
     }
 
     /// Sets a new value for a clean start.

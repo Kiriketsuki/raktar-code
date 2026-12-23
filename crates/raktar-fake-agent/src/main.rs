@@ -59,7 +59,14 @@ async fn main() -> Result<()> {
     if let Some(path) = &options.run_counter {
         append_run_counter(path).map_err(|_| Error::invalid_params().data("run counter failed"))?;
     }
+    if let Some(path) = &options.pid_file {
+        write_pid_file(path).map_err(|_| Error::invalid_params().data("pid file failed"))?;
+    }
     build_agent(options).connect_to(Stdio::new()).await
+}
+
+fn write_pid_file(path: &str) -> Result<(), std::io::Error> {
+    std::fs::write(path, std::process::id().to_string())
 }
 
 fn append_run_counter(path: &str) -> Result<(), std::io::Error> {

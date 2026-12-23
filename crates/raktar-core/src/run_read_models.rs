@@ -159,6 +159,8 @@ fn put_change(kind: &str, key: &str, record_text: String) -> ReadModelChange {
         kind: kind.to_string(),
         key: key.to_string(),
         record_text,
+        thread_id: None,
+        place: None,
     }
 }
 

@@ -60,6 +60,8 @@ pub(crate) fn decide_save_server_settings(
         kind: ENVIRONMENT_SETTING_KIND.to_string(),
         key: DISPLAY_NAME_KEY.to_string(),
         record_text,
+        thread_id: None,
+        place: None,
     }];
     Ok(Decision {
         events: vec![event],

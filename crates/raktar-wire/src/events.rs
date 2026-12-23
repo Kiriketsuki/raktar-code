@@ -32,8 +32,10 @@ pub const ATTEMPT_UPDATED_EVENT: &str = "attempt.updated";
 pub const APPROVAL_REQUEST_PENDING_EVENT: &str = "approval_request.pending";
 /// Thread event type of the end of an approval request.
 pub const APPROVAL_REQUEST_ENDED_EVENT: &str = "approval_request.ended";
+/// Thread event type that marks one change of an activity item.
+pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
 /// Thread event types that a client knows and keeps in order.
-pub const THREAD_EVENT_TYPES: [&str; 11] = [
+pub const THREAD_EVENT_TYPES: [&str; 12] = [
     THREAD_DELETED_EVENT,
     THREAD_RENAMED_EVENT,
     THREAD_RETIRED_EVENT,
@@ -45,4 +47,5 @@ pub const THREAD_EVENT_TYPES: [&str; 11] = [
     ATTEMPT_UPDATED_EVENT,
     APPROVAL_REQUEST_PENDING_EVENT,
     APPROVAL_REQUEST_ENDED_EVENT,
+    ACTIVITY_ITEM_CHANGED_EVENT,
 ];

@@ -317,6 +317,7 @@ fn read_model_text(changes: &[ReadModelChange], kind: &str, key: &str) -> Option
             kind: change_kind,
             key: change_key,
             record_text,
+            ..
         } if change_kind == kind && change_key == key => Some(record_text.clone()),
         _ => None,
     })

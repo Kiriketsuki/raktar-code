@@ -22,7 +22,8 @@ pub const THREAD_CREATED_EVENT: &str = "thread.created";
 pub const THREAD_RENAMED_EVENT: &str = "thread.renamed";
 pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
 pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
-pub const THREAD_EVENT_TYPES: [&str; 12] = [
+pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
+pub const THREAD_EVENT_TYPES: [&str; 13] = [
     THREAD_CREATED_EVENT,
     THREAD_RENAMED_EVENT,
     THREAD_RETIRED_EVENT,
@@ -35,6 +36,7 @@ pub const THREAD_EVENT_TYPES: [&str; 12] = [
     ATTEMPT_UPDATED_EVENT,
     APPROVAL_REQUEST_PENDING_EVENT,
     APPROVAL_REQUEST_ENDED_EVENT,
+    ACTIVITY_ITEM_CHANGED_EVENT,
 ];
 pub const THREAD_RECORD_KIND: &str = "thread";
 pub const THREAD_STREAM_PREFIX: &str = "thread:";
@@ -507,5 +509,7 @@ fn thread_read_model_change(record: &ThreadRecord) -> Result<ReadModelChange, Co
         kind: THREAD_RECORD_KIND.to_string(),
         key: record.thread_id.clone(),
         record_text,
+        thread_id: None,
+        place: None,
     })
 }

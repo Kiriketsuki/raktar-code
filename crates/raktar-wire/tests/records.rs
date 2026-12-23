@@ -128,6 +128,8 @@ fn catalog_update_round_trips_record_and_id_changes() {
     );
     let archived = serde_json::to_value(CatalogLocation::Archived).expect("location");
     assert_eq!(archived, json!("archived"));
+    let retired = serde_json::to_value(CatalogLocation::Retired).expect("location");
+    assert_eq!(retired, json!("retired"));
 }
 
 #[test]

@@ -6,3 +6,5 @@ mod commit;
 mod common;
 #[path = "store/migrations.rs"]
 mod migrations;
+#[path = "store/thread_rows.rs"]
+mod thread_rows;

@@ -291,7 +291,8 @@ impl DecisionState {
     pub(crate) fn replace_thread(mut self, record: ThreadRecord, stream_position: u64) -> Self {
         let thread_id = record.thread_id.clone();
         self.threads.insert(thread_id.clone(), record);
-        self.thread_stream_positions.insert(thread_id, stream_position);
+        self.thread_stream_positions
+            .insert(thread_id, stream_position);
         self
     }
 

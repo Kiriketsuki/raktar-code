@@ -21,7 +21,7 @@ Waiting for later parts and areas:
 - HTTPS through the tailnet proxy waits for a later part of this area.
 - SSH launch, tunnels and the hosted relay wait for a later part of this area.
 - Partner environment links, partner threads and environment moves wait for a later part of this area.
-- Public network addresses and VPN addresses wait for a later part of this area.
+- The report of a public address by the server and the class VPN wait for a later part of this area.
 - The command line and services wait for a later part of this area.
 - An invitation that only one possession key can redeem waits for a later part of this area.
 - QR codes for invitation links wait for `26-mobile-app.md`.
@@ -66,7 +66,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 - Invitation link. A URL with an environment address, the path `/join` and the invitation code in its fragment.
 - Plain connection. An HTTP connection that is not HTTPS.
 - Standard grant. The default list of scopes of a new access invitation.
-- Address on the tailnet. A name ending with `.ts.net`, an IPv6 address in `fd7a:115c:a1e0::/48` or an address of class `tailnet`.
+- Address on the tailnet. An address of the class tailnet under `14-interface-state-and-sync.md` B172.
 - Reachable address. An address of the local environment that the desktop app finds and offers for an invitation link.
 
 ## Behaviour
@@ -90,7 +90,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 ### Reported network addresses
 
 - B14. In Loopback mode the server reports an empty `reported_addresses` list.
-- B15. In Network mode the server reports each usable network address as an HTTP base address with the server port.
+- B15. In Network mode the server reports each network address that B16 allows. Each one is an HTTP base address with the server port.
 - B16. The server reports only private IPv4 addresses. These are the addresses in `0.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and `198.18.0.0/15`. It omits loopback addresses, link-local addresses and public addresses. This is baseline behaviour.
 - B17. The server reports no IPv6 address in Slice 2.
 - B18. The server omits the interfaces of containers, of virtual machines and of Kubernetes. It knows such an interface by the start of its name, and the letter case counts. The starts are `docker`, `veth`, `virbr`, `vmnet`, `vboxnet`, `vEthernet`, `podman`, `cni`, `flannel`, `cali`, `tunl`, `kube-ipvs`, `lxcbr` and `lxdbr`. Two more names count on each system. One is `br-` with exactly 12 lowercase hexadecimal digits. The other starts with `bridge` and three digits, and the first digit is no zero. On Linux, the starts `ve-`, `vb-` and `vz-` count too. The server looks at no other mark of an interface, except in B19 and B20. This is baseline behaviour.
@@ -110,7 +110,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 
 ### Plain connections and address kinds
 
-- B32. In Slice 2 a person may add an environment at a loopback address, a local network address or an address on the tailnet.
+- B32. In Slice 2 a person may add an environment at an address of each class of `14-interface-state-and-sync.md` B172.
 - B33. A plain connection over a local network outside the tailnet stays allowed.
 - B34. The app shows a warning about a plain connection when the person turns on Network mode. This is a rule of Raktar Code, not baseline behaviour.
 - B35. The warning says that the connection is not encrypted. It says that others on the same network can read what it carries and can take control of the machine. It says that a trusted VPN or a tailnet is safer. This is a rule of Raktar Code, not baseline behaviour.
@@ -133,7 +133,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 
 - B47. A caller with `sessions-manage` creates an access invitation through Access invitation create of `02-wire-protocol.md`. It needs no `sessions-read` scope.
 - B48. The caller may put only scopes it holds into the invitation.
-- B49. The caller may give the invitation an optional label. `02-wire-protocol.md` B218 to B220 give the form, the bound and the characters of this label.
+- B49. The caller may give the invitation an optional label. `02-wire-protocol.md` B218 to B220 give the form, the bound and the characters of this label. The app trims the label, and it sends none when the text is blank. This is baseline behaviour.
 - B50. The standard grant holds `state-read`, `state-operate`, `settings-update`, `providers-configure`, `files-read`, `sessions-read` and `sessions-manage`.
 - B51. When the create call omits `scopes`, the server takes the standard grant as the list. `02-wire-protocol.md` B102 says what a caller gets that lacks one scope of this grant.
 - B52. The app offers two presets for the scopes of a new invitation: read only and standard.
@@ -152,7 +152,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 - B65. Revoking an access session changes nothing about an invitation that was already used.
 - B66. An invitation is open until a Remote session start spends its code, a caller revokes it or its expiry passes.
 - B67. An invitation that is spent, revoked or expired is not in the access invitation list.
-- B68. The app hides an invitation when its expiry time passes, even before any update arrives.
+- B68. The app hides an invitation when its expiry time passes, even before any update arrives. The clock of the device decides this.
 - B69. Access invitation revoke moves an expired unused invitation to Revoked under `02-wire-protocol.md` B108. It changes no unknown, spent or revoked invitation under `02-wire-protocol.md` B107.
 - B70. The server opens no remote session from an access invitation without a proof token from the possession key. This is a rule of Raktar Code, not baseline behaviour. The baseline also accepts a client with no key.
 - B71. The server stores only a digest of each invitation code, not the code itself. This is a rule of Raktar Code, not baseline behaviour. The baseline stores the code itself, and it keeps the stored code after use and after expiry.
@@ -191,6 +191,12 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 - B160. Before the app reads the card, it checks that the secure storage of `14-interface-state-and-sync.md` B112 is there. Without this storage the app sends nothing, and the invitation stays open. The dialog says that this device cannot save an environment. This is a rule of Raktar Code, not baseline behaviour. The baseline spends the code first, and then the save fails.
 - B161. The checks before the code come in this order. The first one is the secure storage of B160. Next the dialog checks that the address field is not empty. It then checks the code field or a full link for a code, as B85 says. Then the app checks the form of the address under B95. Then come the card under B96 and the identity under B91, B92 and B94. The first check that fails gives the message, and the app sends no code. The place of B160 and B94 is a rule of Raktar Code. The rest is baseline behaviour.
 
+### Slice 2: Added route, lost replies and refused routes
+
+- B162. The dialog for a new route has the two fields of B86, and both are empty. Each new route needs an invitation code of its own. The checks are the ones of B161, and B92 holds for another identity. After a good call the app saves the route with a token entry of its own, from the new access session. The other routes keep their token entries, and their access sessions stay. This is baseline behaviour.
+- B163. The calls for invitations and for access sessions have no repeat key. The app sends one call for each press and never sends it again on its own. When no reply arrives for a new invitation, an error shows and the dialog stays open. The app never shows the code of this invitation. A second press creates one more invitation, and the person can end the first one in the list. When no reply arrives for a revoke, an error shows too. The list still follows the access updates, so an ended row goes away. This is baseline behaviour.
+- B164. The second mark of B104 shows only while the environment is connected over another route. The app sets it when the server refused the credential or the rights of this device over this route. A clock difference, a failed network and a wrong setting give no mark. The mark holds for this one route, also when other routes use the same token entry. It goes away when the route connects, when the route goes away and at the next start of the app. This is baseline behaviour.
+
 ### Invitation link and typed code
 
 - B74. An invitation link has the form `<base address>/join#code=<invitation code>`. The code sits in the fragment part, not in the request.
@@ -213,13 +219,13 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 - B88. Before it sends the invitation code, the app reads the public environment card at the address.
 - B89. The card request has a time limit of ten seconds.
 - B90. The app checks the environment identity of the card against the existing environment entries.
-- B91. When the card identity matches an existing environment entry at another address, the app stops before it sends the code and adds no route. It tells the person that the environment is already saved and to add a route from its settings.
+- B91. When the card identity matches an existing environment entry and no route of this entry has the entered address, the app stops. It sends no code and adds no route. It tells the person that the environment is already saved and to add a route from its settings.
 - B92. When the person adds a route to an existing environment and the card identity differs, the app stops before it sends the code. It adds no route and tells the person that the address reaches a different machine. It says to add that machine as an environment.
-- B93. When the card identity matches an existing environment entry at the same address, the app replaces that route credential and adds no second entry.
+- B93. When the card identity matches an existing environment entry and one of its routes has the entered address, the app replaces that route credential. It adds no second entry, and `14-interface-state-and-sync.md` B61 says what stays. The compare ignores the letter case of the host, a slash at the end and a default port. The scheme counts. This is baseline behaviour.
 - B94. When the address reaches the local environment, the card of B88 names its identity. The app then stops before it sends the code, and it adds no environment entry. No session starts, and the invitation stays open. The dialog says that this address is the machine of the person, and it stays open. This is a rule of Raktar Code, not baseline behaviour. The baseline spends the code, leaves an unused access session on the server and shows its success notice.
 - B95. When the address is missing or invalid, the app shows a message that the address is missing or invalid. It sends no code.
 - B96. When the address does not answer with an environment card, the app shows a message that no environment answered at the address. It sends no code.
-- B97. When the invitation code is unknown, expired, used or revoked, the app shows that the code is not valid.
+- B97. When the invitation code is unknown, expired, used or revoked, the app shows that the code is not valid. The same message shows for a second press after a lost reply, because the first call spent the code.
 - B98. A failed add leaves no new entry, route or token entry.
 - B99. A successful add saves the new environment entry and opens its connection as in `14-interface-state-and-sync.md` B31.
 - B100. The Add route dialog says that the app connects to the machine over another address, such as a tailnet name. It says that the address joins the existing routes and adds no second environment.
@@ -235,9 +241,9 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 - B107. The rename action changes the server display name of the environment through Server settings save of `15-settings-and-preferences.md`. It needs a connected environment and the `settings-update` scope.
 - B108. When the app cannot rename, it disables save and states the reason. The reasons are no connection or no `settings-update` scope.
 - B109. A rename changes the display name for every client after the server saves it. The app then shows the new name on this device too. A rename changes no route address and no order of the routes.
-- B110. Remove asks for confirmation. The confirmation says that the app forgets its credential and cached threads on this device and that switching off keeps the entry.
+- B110. Remove asks for confirmation. The confirmation says that the app forgets its credential and cached threads on this device and that switching off keeps the entry. While the environment is not connected, it also says that the access session of this device stays in the list on that machine. This last text is a rule of Raktar Code, not baseline behaviour.
 - B111. On confirmation the app removes the environment entry, its routes, token entries, cached views and drafts as in `14-interface-state-and-sync.md` B118.
-- B112. Removing an environment entry makes no call to the server. The server keeps its access session and the environment keeps running.
+- B112. Before the app removes the entry of a connected environment, it sends Own session end of `02-wire-protocol.md` B222 one time. So each access session of this device ends on that server. The app does not wait for the reply, and a failed call shows no error. While the environment is not connected, the app sends nothing, and the server keeps the access session until it ends. The environment keeps running in both cases. This is a rule of Raktar Code, not baseline behaviour. The baseline makes no call and leaves the access session on the server.
 - B113. The retry action starts a new connection attempt at once and resets the delay as in `14-interface-state-and-sync.md` B5 and B41. The server state does not change.
 - B114. A retry action appears in the connection details of an enabled environment entry after a connection failure.
 - B115. The person can pin an environment entry. The environment list lists pinned entries before unpinned entries. Inside each of these two groups the entries keep the order in which the person added them, so a new entry stands last. This is baseline behaviour.
@@ -355,6 +361,7 @@ This area uses the wire protocol of `02-wire-protocol.md`. That spec owns every 
 - Access invitation revoke. Client to server. Content is the invitation id. Reply carries `revoked`.
 - Access session revoke. Client to server. Content is the access session id. Reply carries `revoked`.
 - Other access sessions revoke. Client to server. Content is empty. Reply carries `ended_count`.
+- Own session end. Client to server. Content is empty. Reply carries `ended_count`.
 - Remote session start. Client to server. Content carries the invitation code, optional scopes and client details. Reply carries the session token, scopes and token expiry. The app reads the environment card before this call.
 - Access stream. Server to client on a socket subscription with stream name `access`. Content is the snapshot and updates of the invitation and session records in Data.
 - Environment profile stream. Server to client on a socket subscription with stream name `environment`. Snapshot and updates carry `reported_addresses` with the records in Data. Area 02 owns the stream rules.
@@ -380,7 +387,7 @@ This area uses the wire protocol of `02-wire-protocol.md`. That spec owns every 
 - E15. A client uses a revoked access session. Its sockets close and its next call gets HTTP 401 `unauthenticated` with `details.reason` of `revoked-access`. The app connection shows Failed with the reason revoked session and advises a new invitation.
 - E16. A client uses an expired access session. Its sockets close and its next call gets HTTP 401 `unauthenticated` with `details.reason` of `expired-session`. The app connection shows Failed with the reason expired session and advises a new invitation.
 - E17. The person pauses an environment entry. The connection closes and saved routes, token entries and cached views stay. The server session and the environment stay unchanged.
-- E18. The person removes an environment entry. The entry and its local data go with no call to the server. The server session stays active.
+- E18. The person removes an environment entry that is not connected. The entry and its local data go with no call to the server. The server session stays active.
 - E19. The person tries to rename without a connection or without `settings-update`. Save is disabled and the app states the reason.
 - E20. Access invitation create lacks `sessions-manage` or names a scope that the caller lacks. It gets HTTP 403 `scope-denied` with `details.required_scope` as in `02-wire-protocol.md` E24.
 - E21. Access invitation create names an empty, duplicate or unknown scope. It gets HTTP 400 `invalid-request` with `details.reason` of `bad-scope` as in `02-wire-protocol.md` E24.
@@ -420,7 +427,7 @@ This area uses the wire protocol of `02-wire-protocol.md`. That spec owns every 
 - A23. (B94, B95, B96, B97, B98, E1, E2, E3, E6, E8) Add the local environment, a missing or invalid address and an empty code. Then add with no card answer, an old code and a failed add. Confirm that the local environment gets no entry and spends no code. Confirm both messages, code asked, invalid code message, no code sent and no new entry.
 - A24. (B101, B102, B103, B104) Open the environment list with saved entries and routes. Confirm one row each, no local row, display name, route in use, state, controls, route fields and found mark.
 - A25. (B105, B106, B107, B108, B109, E17, E19) Pause and switch on an entry and rename it online and offline. Confirm pause on this device only, open connection, blocked reasons, server name, new local name, route address and route order kept, and every client.
-- A26. (B110, B111, B112, B113, B114, E18) Remove an entry with confirmation and retry after a failure. Confirm forgotten local data, no server call, active server session, immediate retry, server state and retry placement.
+- A26. (B110, B111, B112, B113, B114, E18) Remove an entry that is not connected, with confirmation. Retry after a failure. Confirm forgotten local data, no server call, active server session, immediate retry, server state and retry placement.
 - A27. (B115, B116, B117) Pin entries and inspect the local environment. Confirm pinned order, no local entry, no pause remove or retry and the local server name.
 - A28. (B118, B119, B120, B121, B122, E27) Open the session list from local and remote sessions. Open the access stream with no invitations and with no sessions. Confirm all active sessions, the caller row, row fields, name fallback, kind mark, status text and both empty lists present.
 - A29. (B123, B124, B125, B126, B132, B134, E12, E26) Open the list with and without `sessions-manage`. Try own revoke and same and different key revokes. Subscribe to the access stream without `sessions-read`. Confirm disabled controls, conflict, end scope, revoke controls and the denied subscription.
@@ -435,6 +442,9 @@ This area uses the wire protocol of `02-wire-protocol.md`. That spec owns every 
 - A38. (B159) Open the access page on a machine with a public IPv4 address. Check the warning in both modes. Take the address away and open the page again. Check that no warning shows.
 - A39. (B94, B160, B161, E6, E29) Create an invitation on the local environment. Add the address of this machine with its code. Check that the dialog stays open and says that this is the machine of the person. Check that the access session list has no new row. Use the same invitation from a second machine. Check that the add works there. Create another invitation on the local environment. Take the secure storage away and add this address with its code. Check the message. Check that the server got no request. Check that the invitation is still open.
 - A40. (B61, B104, B105, B115, B116) Add an environment. Create an invitation, select the added environment in the picker and come back. Check that the row shows no code. Add two more environments and pin the second one. Check that it stands first and that the other two keep their order. Pause one and start the app again. Check that it is still paused. Pin the local environment. Check that it stands before the unpinned ones in the picker of the Access page.
+- A41. (B32, B91, B93, B162) Add an environment with two routes. Enter the address of its second route with a capital letter and a slash at the end. Use a new invitation code. Check that no second entry exists. Check that the order of the routes is as before. Enter a third address of this machine in the add environment dialog. Check that the app sends no code. Check that the message names the settings of this environment. Open the add route dialog. Check that both fields are empty. Add the third address with a new code. Check three routes and one more access session on the server.
+- A42. (B97, B104, B163, B164) Hold the reply to the start of a remote session back. Check the error text in the dialog. Press the action again. Check that the message says that the code is not valid. Hold the reply to the create of an invitation back. Check an error and an open dialog. Press the action again. Check that the list shows two invitations. Use an environment with two routes and end the access session of the first one. Break the connection. Check that the app connects over the second route. Check the mark at the first route.
+- A43. (B110, B112) Press Remove for a connected environment. Check that the question names no session that stays. Confirm it. Check that the access session list of that machine has no row for this device. Stop the server of a second environment. Press Remove for this environment. Check that the question says that the access session of this device stays there. Confirm it. Start this server again. Check that its access session list still has the row of this device.
 
 ## Open questions
 

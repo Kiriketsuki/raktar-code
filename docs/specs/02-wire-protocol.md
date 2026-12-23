@@ -17,7 +17,7 @@ In scope for Slice 2:
 
 - Network mode calls, remote sessions, proof tokens, session renewal and own session read.
 - Connection pass and socket for a remote session, `sessions-read` and `sessions-manage` scopes.
-- Access invitation create and revoke, access session revoke, revoke other sessions and the access stream.
+- Access invitation create and revoke, access session revoke, revoke other sessions, the end of the own session and the access stream.
 
 Waiting for later specs and areas:
 
@@ -137,7 +137,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B56. If the call names at least one valid scope and the invitation grants none of them, the start fails. It gets HTTP 400 `invalid-request` with `details.reason` of `scope-outside-grant`. It creates no session and leaves the code usable.
 - B57. A failed scope name check leaves a usable invitation code usable. So does a proof check that fails before the server spends the code. A failed code check spends nothing. B59 states the one exception.
 - B58. A spent invitation code stays spent.
-- B59. A repeated proof on Remote session start gets HTTP 401 `unauthenticated` with `details.reason` of `proof-replayed` and leaves the code spent.
+- B59. The server records the proof id only after it has spent the invitation code. So a repeated proof on Remote session start spends the code of this call too, also a fresh one. The call gets HTTP 401 `unauthenticated` with `details.reason` of `proof-replayed`, and no session starts.
 
 ### Slice 2: Proof tokens and remote session life
 
@@ -356,10 +356,12 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B218. The server trims white space at both ends of `label` and `operating_system`. A blank value, or a `device_kind` that is none of its five values, gets HTTP 400 `invalid-request` and changes nothing. A call can leave out each of the three fields. The desktop app sends the product name as the label, the kind `desktop` and the name of its operating system. This is baseline behaviour. In the baseline the server fills a missing kind and system from the header `User-Agent` of the call. This part waits, and a missing kind counts as `unknown`.
 - B219. A `label` and an `operating_system` have at most 256 characters after the trim, in the count of `04-orchestration-core.md` B112. A longer one gets HTTP 400 `invalid-request` and changes nothing. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for these texts.
 - B220. After the trim, a `label` and an `operating_system` hold none of these characters. The first group is the control characters U+0000 to U+001F and U+007F to U+009F. The second group is the line marks U+2028 and U+2029. The third group is the direction marks U+061C, U+200E and U+200F. The marks U+202A to U+202E and U+2066 to U+2069 belong to it too. A text with one of them gets HTTP 400 `invalid-request` and changes nothing. A joiner such as U+200D stays allowed, because some names and signs need it. B218, B219 and this rule hold for the label of an invitation too. This is a rule of Raktar Code, not baseline behaviour. A person reads these texts to choose the session to end, and such a character can show a false name.
+- B221. Access sessions, open invitations and used proof ids survive a new start of the server. The server keeps a used proof id for one day, so longer than the time window of B65. A pass of B20 stays valid over a new start until its five minutes end. This is baseline behaviour. The place and the form of these records are a build choice.
+- B222. Own session end is HTTP POST `/v1/session/end` with operation name `own-session-end` and no scope. It needs a valid session, and its payload is empty. It revokes the session of the caller and each other access session with the same possession key. A session with no possession key ends only itself. The reply carries `ended_count` as in B120. B123 to B127 hold for each session that the call revokes. This is a rule of Raktar Code, not baseline behaviour. In the baseline no session can end itself.
 
 ## States and transitions
 
-Local desktop session states are Active, Replaced and Expired. Active works. Replaced and Expired revoke the session. New to Active on a successful start. Active to Replaced on a new session. Active to Expired at expiry. Replaced or Expired ends bound sockets.
+Local desktop session states are Active, Replaced, Revoked and Expired. Active works. Each other state refuses the token. New to Active on a successful start. Active to Replaced on a new session. Active to Revoked on a revoke. Active to Expired at expiry. Replaced, Revoked or Expired ends bound sockets.
 
 Remote session states are Active, Revoked and Expired. Start makes Active, revoke makes Revoked, end makes Expired. Revoked or Expired refuses the token and ends sockets. A remote session never moves to Replaced.
 
@@ -448,6 +450,7 @@ Raktar Code names every envelope, stream and error field. Domain areas name comm
 | Remote session start (`remote-session-start`) | HTTP POST `/v1/session/remote-start` | No | None | `invitation_code`, optional `scopes`, `label`, `device_kind`, `operating_system`, proof token | `session_token`, `scopes`, `token_expires_at` |
 | Session renewal (`session-renewal`) | HTTP POST `/v1/session/renew` | No | None | `session_token`, proof token, no `scopes` | new `session_token`, same `scopes`, `token_expires_at` |
 | Own session read (`own-session-read`) | HTTP GET `/v1/session/own` | No | None | Empty | `authenticated` and when true `access_session_id`, `scopes`, `token_expires_at` |
+| Own session end (`own-session-end`) | HTTP POST `/v1/session/end` | Yes | None | Empty | `ended_count` |
 | Access invitation create (`access-invitation-create`) | HTTP POST `/v1/access/invitations` | Yes | `sessions-manage` | optional `label`, optional `scopes` | `invitation_id`, `invitation_code`, `expires_at`, optional `label` |
 | Access invitation revoke (`access-invitation-revoke`) | HTTP POST `/v1/access/invitations/revoke` | Yes | `sessions-manage` | `invitation_id` | `revoked` |
 | Access session revoke (`access-session-revoke`) | HTTP POST `/v1/access/sessions/revoke` | Yes | `sessions-manage` | `access_session_id` | `revoked` |
@@ -559,6 +562,8 @@ Edges:
 - A55. (B218, B219) Create a new invitation for each start of this check. Start a remote session with white space around its `label` and its `operating_system`. Check that the record holds both with no white space at their ends. Send a blank `label`. Check HTTP 400. Send a blank `operating_system`. Check HTTP 400. Send the device kind `watch`. Check HTTP 400. Send both texts with 256 characters each. Check that the start works. Send a `label` of 257 characters. Check HTTP 400. Send an `operating_system` of 257 characters. Check HTTP 400. Check after each refused call that its invitation is still open.
 - A56. (B155, B211) Use test interfaces and subscribe to the environment profile stream. Add a network address between the snapshot and the later resolution of the addresses. Check one update with the full new list. Add one more address. Check that no update arrives. Read a file outside its folder. Check an error envelope with the reason `path-outside-folder` in `details.reason`.
 - A57. (B220) Create a new invitation for each start of this check. Start a remote session with a line break inside its `label`. Check HTTP 400. Start one with U+202E in its `label`. Check HTTP 400. Start one with U+2066 in its `label`. Check HTTP 400. Start one with U+0085 inside its `operating_system`. Check HTTP 400. Check after each refused call that its invitation is still open. Start one with U+200D between two signs of its `label`. Check that the start works. Create an invitation with U+200F inside its `label`. Check HTTP 400. Check that no new invitation exists.
+- A58. (B51, B57, B59, B221) Start a remote session with a proof token. Send a second start with the same proof token and a fresh invitation code. Check `proof-replayed`. Send a third start with this code and a new proof token. Check that the code is not valid any more. Start the server again. Send a call with the session token from before and a fresh proof token. Check that it works. Send the same call with the same proof token. Check `proof-replayed`. Start a session with an invitation from before. Check that it works.
+- A59. (B222) Start two remote sessions with one possession key and a third one with another key. Open a socket with the second one and an access stream with the third one. Send Own session end with the first one. Check that `ended_count` is 2. Check that the socket of the second one closes. Check that the access stream reports two removals. Send a protected call with the first token. Check `revoked-access`. Send one with the second token. Check `revoked-access`. Send one with the third token. Check that it works.
 
 ## Open questions
 

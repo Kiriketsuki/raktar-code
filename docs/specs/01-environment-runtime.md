@@ -111,7 +111,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B36. In Slice 2 the desktop shell sends the bind host 127.0.0.1 in Loopback mode. In Network mode it sends the bind host 0.0.0.0.
 - B37. In Slice 2 the server accepts the loopback bind hosts of B35 and the IPv4 wildcard bind host 0.0.0.0. It refuses every other bind host.
 - B38. A server bound to 0.0.0.0 listens on every IPv4 interface.
-- B39. In Network mode the desktop app uses the loopback address 127.0.0.1 and the server port for its own connection.
+- B39. In Network mode the desktop app uses the loopback address 127.0.0.1 and the server port for its own connection. The desktop shell tells the app this address, this port, the readiness report and the end of the server process. The way between the two is a build choice.
 - B40. When a launch starts with the saved mode Network mode and no usable address exists, the desktop shell sends the loopback bind host 127.0.0.1. The saved mode stays Network mode.
 - B41. A tailnet IPv4 address is a usable network address. In Network mode the desktop shell sends the bind host 0.0.0.0 when that is the only usable address.
 - B42. A new network address while the server runs does not start the server again. After a launch that used the loopback fallback, the next launch uses 0.0.0.0. This applies when Network mode is the saved mode and a usable address exists.
@@ -173,7 +173,7 @@ The state home is the folder for one environment. It holds the environment ident
 - Platform. Record of OS, architecture and optional machine kind. Required. Visible to clients.
 - Server version. String. Required. Visible to clients.
 - Protocol version. Integer. Required. Visible to clients.
-- Migration head. Integer. Optional. Visible to clients. Absent when the server cannot read the database.
+- Migration head. Integer. Optional. Visible to clients. The number of the newest migration in the state database. Absent when the server cannot read the database.
 - Always-on hint. Boolean. Optional. Visible to clients. Absent until measured.
 - Capability record. Map of stable capability names to boolean or structured values. Required. Visible to clients. Clients ignore unknown names.
 
@@ -260,7 +260,7 @@ The server writes this record after it binds its listener and removes it on clea
 - A19. Delete the state home lock while the server runs. Check E13.
 - A20. (B35, E15) Send a local launch message with a loopback bind host. Check each accepted loopback form and the localhost binding to 127.0.0.1. Send a network bind host and check exit code 1. Check that the desktop shell treats it as an early exit.
 - A21. (B27) Run pending migrations with progress reports. Check each report field. Check a first start with a new database sends the start and finish reports and no step report.
-- A22. (B36, B37, B38, B39, E16) Launch in Loopback mode and Network mode. Check the bind hosts sent, the IPv4 listener, the desktop app connection and both accepted hosts. Send another host and check exit code 1.
+- A22. (B36, B37, B38, B39, E16) Launch in Loopback mode and Network mode. Check the bind hosts sent, the IPv4 listener, the desktop app connection and both accepted hosts. Check that the desktop shell tells the app the address, the port, the readiness report and the end of the server process. Send another host and check exit code 1.
 - A23. (B40, B41) Launch with Network mode saved and no usable address, then with a tailnet address only. Check the loopback bind host with Network mode saved, then 0.0.0.0.
 - A24. (B42) Add a network address in Network mode. Check no restart. Add a usable address after a loopback fallback launch. Check no restart and 0.0.0.0 on the next launch.
 - A25. (B43, B44, B45, B47, E17) Change the exposure mode while the server runs. Check the saved mode, the relaunch and the server start. Take the old port with another program before the relaunch. Check that the server starts with the next free port. Select the same mode and check no change. Select Network mode without a usable address and check the error and the saved mode. Add a usable address after a loopback fallback launch, select Network mode again and check the relaunch.

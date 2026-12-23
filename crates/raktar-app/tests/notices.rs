@@ -8,7 +8,7 @@ fn pause() -> NoticePause {
 }
 fn advance(
     list: NoticeList,
-    seconds: u64,
+    now_seconds: u64,
     pointer: Option<&str>,
     focus: Option<&str>,
     active: bool,
@@ -18,7 +18,7 @@ fn advance(
         focus_on: focus.map(str::to_string),
         window_active: active,
     };
-    list.advance(Duration::from_secs(seconds), &pause)
+    list.advance(Duration::from_secs(now_seconds), &pause)
 }
 #[test]
 fn b49_notice_list_keeps_three_newest_and_drops_the_oldest() {
@@ -57,11 +57,11 @@ fn b50_pointer_focus_and_inactive_window_pause_rules() {
         .push(timed("b", "second"), Duration::ZERO, &pause());
     let list = advance(list, 10, Some("a"), None, true);
     assert_eq!(list.notices().len(), 1);
-    let list = advance(list, 10, None, Some("a"), true);
-    let list = advance(list, 10, None, None, false);
+    let list = advance(list, 20, None, Some("a"), true);
+    let list = advance(list, 30, None, None, false);
     assert_eq!(
         list.notices().first().map(|n| n.remaining),
         Some(NOTICE_DURATION)
     );
-    assert!(advance(list, 5, None, None, true).notices().is_empty());
+    assert!(advance(list, 35, None, None, true).notices().is_empty());
 }

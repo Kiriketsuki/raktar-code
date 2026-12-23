@@ -1,11 +1,15 @@
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::Store;
 use crate::error::{StoreError, corrupt};
 use crate::events::latest_sequence_on;
-use crate::types::{ReadModelChange, ReadModelRow, ReadModelRowSnapshot, ReadModelRowsSnapshot};
+use crate::types::{
+    ReadModelChange, ReadModelRow, ReadModelRowSnapshot, ReadModelRowsSnapshot,
+    ReadModelThreadRowsSnapshot,
+};
 
 pub(crate) const PROJECTION_STATE_ROW_ID: i64 = 1;
+const ROW_COLUMNS: &str = "kind, \"key\", record_text, thread_id, place";
 
 impl Store {
     /// Read all read model rows of one kind in ascending key order.
@@ -34,6 +38,24 @@ impl Store {
         })
     }
 
+    /// Read one kind of one thread, newest place first, below a place and with a limit.
+    pub fn read_model_thread_rows_snapshot(
+        &self,
+        kind: &str,
+        thread_id: &str,
+        below_place: Option<i64>,
+        limit: u32,
+    ) -> Result<ReadModelThreadRowsSnapshot, StoreError> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(StoreError::from_rusqlite)?;
+        let position = projection_position_on(&transaction)?;
+        let rows = read_thread_rows_on(&transaction, kind, thread_id, below_place, limit)?;
+        transaction.commit().map_err(StoreError::from_rusqlite)?;
+        Ok(ReadModelThreadRowsSnapshot { rows, position })
+    }
+
     /// Read one read model record text.
     pub fn read_model_row(&self, kind: &str, key: &str) -> Result<Option<String>, StoreError> {
         read_model_row_text_on(&self.connection, kind, key)
@@ -55,12 +77,7 @@ impl Store {
             .unchecked_transaction()
             .map_err(StoreError::from_rusqlite)?;
         let position = projection_position_on(&transaction)?;
-        let row =
-            read_model_row_text_on(&transaction, kind, key)?.map(|record_text| ReadModelRow {
-                kind: kind.to_string(),
-                key: key.to_string(),
-                record_text,
-            });
+        let row = read_model_row_on(&transaction, kind, key)?;
         transaction.commit().map_err(StoreError::from_rusqlite)?;
         Ok(ReadModelRowSnapshot { row, position })
     }
@@ -70,25 +87,79 @@ fn read_model_rows_on(
     connection: &Connection,
     kind: &str,
 ) -> Result<Vec<ReadModelRow>, StoreError> {
+    let sql = format!("SELECT {ROW_COLUMNS} FROM read_models WHERE kind = ?1 ORDER BY \"key\" ASC");
     let mut statement = connection
-        .prepare(
-            "SELECT kind, \"key\", record_text FROM read_models WHERE kind = ?1 ORDER BY \"key\" ASC",
-        )
+        .prepare(&sql)
         .map_err(StoreError::from_rusqlite)?;
     let rows = statement
-        .query_map(params![kind], |row| {
-            Ok(ReadModelRow {
-                kind: row.get(0)?,
-                key: row.get(1)?,
-                record_text: row.get(2)?,
-            })
-        })
+        .query_map(params![kind], map_read_model_row)
         .map_err(StoreError::from_rusqlite)?;
     let mut result = Vec::new();
     for row in rows {
         result.push(row.map_err(StoreError::from_rusqlite)?);
     }
     Ok(result)
+}
+
+fn read_thread_rows_on(
+    connection: &Connection,
+    kind: &str,
+    thread_id: &str,
+    below_place: Option<i64>,
+    limit: u32,
+) -> Result<Vec<ReadModelRow>, StoreError> {
+    let limit = i64::from(limit);
+    let mut result = Vec::new();
+    if let Some(place) = below_place {
+        let sql = format!(
+            "SELECT {ROW_COLUMNS} FROM read_models WHERE kind = ?1 AND thread_id = ?2 AND place < ?3 ORDER BY place DESC LIMIT ?4"
+        );
+        let mut statement = connection
+            .prepare(&sql)
+            .map_err(StoreError::from_rusqlite)?;
+        let rows = statement
+            .query_map(params![kind, thread_id, place, limit], map_read_model_row)
+            .map_err(StoreError::from_rusqlite)?;
+        for row in rows {
+            result.push(row.map_err(StoreError::from_rusqlite)?);
+        }
+        return Ok(result);
+    }
+    let sql = format!(
+        "SELECT {ROW_COLUMNS} FROM read_models WHERE kind = ?1 AND thread_id = ?2 ORDER BY place DESC LIMIT ?3"
+    );
+    let mut statement = connection
+        .prepare(&sql)
+        .map_err(StoreError::from_rusqlite)?;
+    let rows = statement
+        .query_map(params![kind, thread_id, limit], map_read_model_row)
+        .map_err(StoreError::from_rusqlite)?;
+    for row in rows {
+        result.push(row.map_err(StoreError::from_rusqlite)?);
+    }
+    Ok(result)
+}
+
+fn map_read_model_row(row: &Row<'_>) -> rusqlite::Result<ReadModelRow> {
+    Ok(ReadModelRow {
+        kind: row.get(0)?,
+        key: row.get(1)?,
+        record_text: row.get(2)?,
+        thread_id: row.get(3)?,
+        place: row.get(4)?,
+    })
+}
+
+fn read_model_row_on(
+    connection: &Connection,
+    kind: &str,
+    key: &str,
+) -> Result<Option<ReadModelRow>, StoreError> {
+    let sql = format!("SELECT {ROW_COLUMNS} FROM read_models WHERE kind = ?1 AND \"key\" = ?2");
+    connection
+        .query_row(&sql, params![kind, key], map_read_model_row)
+        .optional()
+        .map_err(StoreError::from_rusqlite)
 }
 
 fn read_model_row_text_on(
@@ -124,7 +195,7 @@ pub(crate) fn apply_read_model_changes(
 ) -> Result<(), StoreError> {
     let mut put_row = transaction
         .prepare(
-            "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3) ON CONFLICT(kind, \"key\") DO UPDATE SET record_text = excluded.record_text",
+            "INSERT INTO read_models (kind, \"key\", record_text, thread_id, place) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(kind, \"key\") DO UPDATE SET record_text = excluded.record_text, thread_id = excluded.thread_id, place = excluded.place",
         )
         .map_err(StoreError::from_rusqlite)?;
     let mut delete_row = transaction
@@ -136,9 +207,11 @@ pub(crate) fn apply_read_model_changes(
                 kind,
                 key,
                 record_text,
+                thread_id,
+                place,
             } => {
                 put_row
-                    .execute(params![kind, key, record_text])
+                    .execute(params![kind, key, record_text, thread_id, place])
                     .map_err(StoreError::from_rusqlite)?;
             }
             ReadModelChange::Delete { kind, key } => {

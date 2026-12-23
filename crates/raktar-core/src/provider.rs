@@ -102,6 +102,8 @@ pub fn record_provider_check(
         kind: PROVIDER_RECORD_KIND.to_string(),
         key: input.provider_id.clone(),
         record_text,
+        thread_id: None,
+        place: None,
     };
     Ok(ProviderDecision {
         record,

@@ -113,6 +113,7 @@ fn b2_b37_save_local_agent_settings_commits_event_and_read_model_row() {
         kind,
         key,
         record_text,
+        ..
     } = decision.read_model_change.clone()
     else {
         panic!("local agent settings row must be put");

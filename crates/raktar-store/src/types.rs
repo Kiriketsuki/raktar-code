@@ -93,6 +93,8 @@ pub enum ReadModelChange {
         kind: String,
         key: String,
         record_text: String,
+        thread_id: Option<String>,
+        place: Option<i64>,
     },
     Delete {
         kind: String,
@@ -157,6 +159,8 @@ pub struct ReadModelRow {
     pub kind: String,
     pub key: String,
     pub record_text: String,
+    pub thread_id: Option<String>,
+    pub place: Option<i64>,
 }
 /// One stored text edit allowed by spec 03 B45.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,4 +187,11 @@ pub struct ReadModelRowSnapshot {
 pub struct ReadModelRowsSnapshot {
     pub rows: Vec<ReadModelRow>,
     pub latest_sequence: i64,
+}
+
+/// Ordered read model rows of one thread and the projection position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadModelThreadRowsSnapshot {
+    pub rows: Vec<ReadModelRow>,
+    pub position: i64,
 }

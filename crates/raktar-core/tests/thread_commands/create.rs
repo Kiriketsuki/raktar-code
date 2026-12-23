@@ -31,11 +31,11 @@ fn a1_create_thread_returns_idle_record_event_and_read_model() {
     let record_text = to_text(&record).expect("encode record");
     assert_eq!(
         decision.read_model_changes,
-        vec![raktar_messages::ReadModelChange::Put {
-            kind: THREAD_RECORD_KIND.to_string(),
-            key: THREAD_ID.to_string(),
-            record_text: record_text.clone(),
-        }]
+        vec![put_change(
+            THREAD_RECORD_KIND,
+            THREAD_ID,
+            record_text.clone()
+        )]
     );
     let next = apply(state, event).expect("apply thread event");
     assert_eq!(next.thread(THREAD_ID), Some(&record));

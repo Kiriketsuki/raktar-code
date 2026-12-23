@@ -161,6 +161,28 @@ The client uses that cursor to order the reply against socket channel updates.
 The server closes a slow client.
 The client reconnects from its last cursor.
 
+### Thread events
+
+Each thread event payload is the whole record after the change. A record has the same form in a snapshot and in an event.
+
+| Event type | Payload | Part of the thread view |
+|:---|:---|:---|
+| `thread.created`, `thread.renamed`, `thread.retired`, `thread.reactivated` | The thread record | `thread` |
+| `thread.deleted` | The thread record | The view ends |
+| `run.created`, `run.updated` | The run record | The run with this id in `runs` |
+| `attempt.created`, `attempt.updated` | The attempt record | The attempt with this id in its run |
+| `activity_item.changed` | `item` and optional `continues_from` | The item with this id in `items`, in the order of `ordinal` |
+| `approval_request.pending` | The approval request record of spec 12 | The request with this id in `pending_requests` |
+| `approval_request.ended` | The request id and the outcome | The request leaves `pending_requests` |
+
+`activity_item.changed` carries the whole activity item record of spec 03.
+The body of a message item holds role, maker, text and created_at.
+
+`continues_from` is the length of the text before the step, in UTF-16 code units.
+It is present only when the new text continues the old text.
+A text step has no event type of its own.
+See `docs/specs/02-wire-protocol.md` B32 and `docs/specs/05-provider-engine.md` B140 and B141.
+
 ### Versioning
 
 Major version one appears in the URL path `/v1/`.
@@ -183,7 +205,9 @@ The architecture keeps two kinds of state.
 Decision state is the small state that the core needs to decide a command.
 It lives in memory in the command task, and startup rebuilds it.
 Read models are the records that clients read in snapshots and history pages.
-The store holds read model rows by kind, key and record text. It holds no read model rule and needs no core type.
+The store holds read model rows by kind, key and record text.
+A row can also carry its thread id and place in that thread.
+It holds no read model rule and needs no core type.
 
 The event log is the source of truth.
 The `events` table holds `seq`, `event_id`, `kind`, `schema_version`, `time`, `payload`, `command_id` and `actor`.
@@ -200,9 +224,11 @@ The `follow_up_actions` table holds queued action text with a status. The status
 A restart returns started actions to pending.
 
 The core computes each read model change as plain data.
-One change holds a kind, a key and the record text. Another change holds a kind and a key and deletes that record.
+One change holds a kind, a key, the record text and optional thread id and place. Another change holds a kind and a key and deletes that record.
 The store applies read model changes in the commit transaction.
 It serves ordered reads by kind and key for snapshots and history pages.
+It also serves one kind of one thread, newest first, below a place and with a limit.
+The same read returns the projection position.
 
 The store task commits one transaction for each command.
 The transaction appends events, applies read model changes, writes the command record and queues follow-up actions.

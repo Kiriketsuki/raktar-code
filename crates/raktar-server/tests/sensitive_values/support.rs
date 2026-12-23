@@ -348,6 +348,8 @@ pub(crate) fn seed_old_store(
                 kind: LOCAL_AGENT_SETTINGS_KIND.to_string(),
                 key: LOCAL_PROVIDER_ID.to_string(),
                 record_text: to_text(settings).expect("encode settings"),
+                thread_id: None,
+                place: None,
             }],
             queued_actions: Vec::new(),
         };

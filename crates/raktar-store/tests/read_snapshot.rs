@@ -8,18 +8,16 @@ fn temp_db(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     (folder, path)
 }
 
-#[test]
-fn read_model_row_snapshot_reads_one_row_and_projection_position_together() {
-    let (folder, path) = temp_db("snapshot");
-    let mut store = Store::open(&path).expect("open store");
-    let empty = store
-        .read_model_row_snapshot("thread", "thread-1")
-        .expect("empty snapshot");
-    assert!(empty.row.is_none());
-    assert_eq!(empty.position, 0);
-    let first = store
+fn commit_thread_row(
+    store: &mut Store,
+    command_id: &str,
+    kind: &str,
+    key: &str,
+    record_text: &str,
+) -> i64 {
+    store
         .commit(CommitRequest {
-            command_id: "cmd-1".to_string(),
+            command_id: command_id.to_string(),
             target_kind: TargetKind::Thread,
             target: "thread-1".to_string(),
             target_stream: "thread:thread-1".to_string(),
@@ -40,14 +38,35 @@ fn read_model_row_snapshot_reads_one_row_and_projection_position_together() {
                 schema_version: 1,
             }],
             read_model_changes: vec![ReadModelChange::Put {
-                kind: "thread".to_string(),
-                key: "thread-1".to_string(),
-                record_text: "rkm1 1 \"record\"".to_string(),
+                kind: kind.to_string(),
+                key: key.to_string(),
+                record_text: record_text.to_string(),
+                thread_id: None,
+                place: None,
             }],
             queued_actions: Vec::new(),
         })
-        .expect("commit first");
-    assert_eq!(first.outcome_sequence, 1);
+        .expect("commit thread row")
+        .outcome_sequence
+}
+
+#[test]
+fn read_model_row_snapshot_reads_one_row_and_projection_position_together() {
+    let (folder, path) = temp_db("snapshot");
+    let mut store = Store::open(&path).expect("open store");
+    let empty = store
+        .read_model_row_snapshot("thread", "thread-1")
+        .expect("empty snapshot");
+    assert!(empty.row.is_none());
+    assert_eq!(empty.position, 0);
+    let outcome = commit_thread_row(
+        &mut store,
+        "cmd-1",
+        "thread",
+        "thread-1",
+        "rkm1 1 \"record\"",
+    );
+    assert_eq!(outcome, 1);
     let snapshot = store
         .read_model_row_snapshot("thread", "thread-1")
         .expect("snapshot");
@@ -56,6 +75,8 @@ fn read_model_row_snapshot_reads_one_row_and_projection_position_together() {
     assert_eq!(row.kind, "thread");
     assert_eq!(row.key, "thread-1");
     assert_eq!(row.record_text, "rkm1 1 \"record\"");
+    assert_eq!(row.thread_id, None);
+    assert_eq!(row.place, None);
     let other_key = store
         .read_model_row_snapshot("thread", "thread-2")
         .expect("other key snapshot");
@@ -96,6 +117,8 @@ fn commit_row(store: &mut Store, command_id: &str, kind: &str, key: &str, record
                 kind: kind.to_string(),
                 key: key.to_string(),
                 record_text: record_text.to_string(),
+                thread_id: None,
+                place: None,
             }],
             queued_actions: Vec::new(),
         })

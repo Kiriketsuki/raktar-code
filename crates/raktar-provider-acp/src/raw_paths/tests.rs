@@ -2,7 +2,7 @@ use crate::approval::{ApprovalToolKind, ChangedPaths, ToolPathTracker};
 use serde_json::json;
 
 #[test]
-// Spec 05 B193 and the differential run A1.
+// Spec 05 B193: a request is no update.
 fn a1_request_does_not_change_the_stored_call() {
     let mut tracker = ToolPathTracker::default();
     record_update(
@@ -40,7 +40,7 @@ fn a1_request_does_not_change_the_stored_call() {
 }
 
 #[test]
-// Spec 05 B191 and the differential run A2.
+// Spec 05 B191: a damaged update.
 fn a2_damaged_update_gives_only_the_mark() {
     let mut tracker = ToolPathTracker::default();
     record_update(
@@ -82,7 +82,7 @@ fn a2_damaged_update_gives_only_the_mark() {
 }
 
 #[test]
-// Spec 05 B193 and the differential run A3.
+// Spec 05 B193: a null kind clears the call kind.
 fn a3_kind_null_in_update_clears_and_in_request_leaves_out() {
     let mut tracker = ToolPathTracker::default();
     record_update(
@@ -157,7 +157,7 @@ fn tracker_with_edit_call() -> ToolPathTracker {
 }
 
 #[test]
-// Spec 05 B191 and the differential run A2 and A4.
+// Spec 05 B191 and B200: a damaged update.
 fn a4_strict_bad_fields_damage_the_update() {
     let bad_fields = [
         json!({"title": 5}),
@@ -201,7 +201,7 @@ fn a4_strict_bad_fields_damage_the_update() {
 }
 
 #[test]
-// Spec 05 B191 and the differential run A4.
+// Spec 05 B191 and B200: the strict form.
 fn a4_unknown_status_text_is_no_damage() {
     let mut tracker = tracker_with_edit_call();
     record_update(
@@ -231,7 +231,7 @@ fn a4_unknown_status_text_is_no_damage() {
 }
 
 #[test]
-// Spec 05 B191 and the differential run A4.
+// Spec 05 B191 and B200: the strict form.
 fn a4_first_message_without_title_is_readable() {
     let mut tracker = ToolPathTracker::default();
     record_update(
@@ -260,7 +260,7 @@ fn a4_first_message_without_title_is_readable() {
 }
 
 #[test]
-// Spec 05 B191 and the differential run A4.
+// Spec 05 B191 and B200: the strict form.
 fn a4_strict_bad_request_line_marks_paths_unknown() {
     let mut tracker = tracker_with_edit_call();
     record_permission(
@@ -282,7 +282,7 @@ fn a4_strict_bad_request_line_marks_paths_unknown() {
 
 #[cfg(windows)]
 #[test]
-// Spec 05 B191 and the differential run A5.
+// Spec 05 B191: a Windows trailing dot or space.
 fn a5_windows_trailing_dot_or_space_part_marks_paths_unknown() {
     let mut tracker = tracker_with_edit_call();
     record_update(
@@ -333,7 +333,7 @@ fn a5_windows_trailing_dot_or_space_part_marks_paths_unknown() {
 }
 
 #[test]
-// Spec 05 B191 and the differential run A6.
+// Spec 05 B190: a diff with changes.
 fn a6_diff_with_changes_list_damages_the_update() {
     let mut tracker = tracker_with_edit_call();
     record_update(
@@ -369,7 +369,7 @@ fn a6_diff_with_changes_list_damages_the_update() {
 }
 
 #[test]
-// Spec 05 B191 and the differential run B.
+// Spec 05 B191 and B201.
 fn b_unreadable_update_without_call_marks_only_known_calls() {
     let mut empty = ToolPathTracker::default();
     record_update(&mut empty, &json!({"sessionId": "s", "update": {}}));
@@ -425,7 +425,7 @@ fn b_unreadable_update_without_call_marks_only_known_calls() {
 }
 
 #[test]
-// Spec 05 B191, B201 and the comparison run at 98ba0a7.
+// Spec 05 B191, B193 and B201.
 fn b_input_stays_after_call_status_end() {
     let mut tracker = ToolPathTracker::default();
     record_update(
@@ -484,7 +484,7 @@ fn b_input_stays_after_call_status_end() {
 }
 
 #[test]
-// Spec 05 B191 and the differential run A4 exact readable forms.
+// Spec 05 B191 and B200: readable forms.
 fn a4_exact_readable_forms_keep_kind_and_mark_paths() {
     let cases = [
         (
@@ -560,7 +560,7 @@ fn a4_exact_readable_forms_keep_kind_and_mark_paths() {
 }
 
 #[test]
-// Spec 05 B191 and the differential run A4 exact nothing forms.
+// Spec 05 B191 and B200: nothing forms.
 fn a4_exact_nothing_forms_keep_state() {
     let mut tracker = tracker_with_edit_call();
     record_update(
@@ -655,7 +655,7 @@ fn a4_exact_nothing_forms_keep_state() {
 }
 
 #[test]
-// Spec 05 B191 and the differential run A4 exact non-text kind.
+// Spec 05 B188 and B200: a non-text kind.
 fn a4_exact_non_text_kind_damages_and_marks_other() {
     let mut tracker = tracker_with_edit_call();
     record_update(
@@ -681,7 +681,7 @@ fn a4_exact_non_text_kind_damages_and_marks_other() {
 }
 
 #[test]
-// Spec 05 B200 and the comparison run on 8ec260d.
+// Spec 05 B200 and B201.
 fn comparison_content_chunk_update_marks_the_named_call() {
     let mut tracker = tracker_with_edit_call();
     record_update(
@@ -825,7 +825,7 @@ fn b193_null_title_in_update_clears_the_title() {
 }
 
 #[test]
-// Spec 05 B200 and the third comparison run.
+// Spec 05 B200: content block forms.
 fn third_inside_content_block_forms_are_damage() {
     let cases = [
         json!([{"type": null}]),
@@ -894,7 +894,7 @@ fn third_inside_content_block_forms_are_damage() {
 }
 
 #[test]
-// Spec 05 B190 and the third comparison run.
+// Spec 05 B190: changes field forms.
 fn third_changes_non_list_marks_paths_unknown() {
     for changes in [json!(7), json!("x"), json!({"a": 1})] {
         let mut tracker = tracker_with_edit_call();
@@ -933,7 +933,7 @@ fn third_changes_non_list_marks_paths_unknown() {
 }
 
 #[test]
-// Spec 05 B188 and the third comparison run.
+// Spec 05 B188: white space around a kind.
 fn third_kind_with_white_space_stays_other() {
     let mut tracker = ToolPathTracker::default();
     record_update(

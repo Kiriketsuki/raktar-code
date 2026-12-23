@@ -365,7 +365,7 @@ fn b199_a74_git_trailing_dot_or_space_asks() {
 }
 
 #[test]
-// Spec 05 B199 and the differential run C.
+// Spec 05 B199.
 fn c_git_short_name_asks_under_accept_edits() {
     assert_git_path_asks("git~1/config");
     assert_git_path_asks("sub/GIT~1/config");

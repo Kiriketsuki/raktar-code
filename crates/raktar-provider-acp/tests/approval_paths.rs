@@ -236,7 +236,7 @@ fn b191_blank_or_nul_location_counts_as_unknown() {
 }
 
 #[test]
-// Spec 05 B191, spec 12 B3 and the differential run D.
+// Spec 05 B191 and spec 12 B3.
 fn d_unknown_path_forms_set_mark_and_keep_text() {
     let mut forms = vec![
         "~/outside.txt".to_owned(),

@@ -636,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    // Spec 05 B200 and the comparison run on 8ec260d.
+    // Spec 05 B200 and B201.
     fn comparison_update_without_readable_session_id_marks_named_call() {
         for session_id in [None, Some(json!(7))] {
             let state = SharedState::new();
@@ -787,7 +787,7 @@ mod tests {
     }
 
     #[test]
-    // Spec 05 B193 and the comparison run at 98ba0a7.
+    // Spec 05 B193: call data ends with the turn.
     fn b193_call_data_ends_with_the_turn() {
         let state = SharedState::new();
         {

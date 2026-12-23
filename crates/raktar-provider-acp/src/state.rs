@@ -14,8 +14,7 @@ use futures::channel::{mpsc, oneshot};
 
 use crate::ModelList;
 use crate::approval::{
-    ApprovalDecision, ApprovalRequest, AutomaticAnswer, ToolPathTracker, kind_for_tool,
-    policy_tool_kind, prompt_for_update, response_for, response_for_automatic,
+    ApprovalDecision, AutomaticAnswer, ToolPathTracker, response_for, response_for_automatic,
 };
 use crate::error::AcpError;
 use crate::models::read_models;
@@ -379,14 +378,9 @@ impl SharedState {
             drop(inner);
             return respond_cancelled(responder);
         };
-        let changed_paths = turn.changed_paths.for_update(&request.tool_call);
-        let approval = ApprovalRequest {
-            request_id: request_id.clone(),
-            kind: kind_for_tool(request.tool_call.fields.kind.unwrap_or_default()),
-            tool_kind: policy_tool_kind(request.tool_call.fields.kind.unwrap_or_default()),
-            prompt: prompt_for_update(&request.tool_call),
-            changed_paths,
-        };
+        let approval = turn
+            .changed_paths
+            .approval_request(request_id.clone(), &request.tool_call);
         turn.pending.insert(
             request_id.clone(),
             PendingApproval {

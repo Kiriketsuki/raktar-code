@@ -130,8 +130,10 @@ impl ChangedPathCollector {
             self.record_path(&location.path);
         }
         for item in content {
-            if let ToolCallContent::Diff(diff) = item {
-                self.record_path(&diff.path);
+            match item {
+                ToolCallContent::Diff(diff) => self.record_path(&diff.path),
+                ToolCallContent::Content(_) => {}
+                _ => self.unreadable = true,
             }
         }
         if let Some(input) = raw_input {
@@ -148,6 +150,10 @@ impl ChangedPathCollector {
     }
 
     fn push(&mut self, path: &str) {
+        if path.is_empty() || path.contains('\0') {
+            self.unreadable = true;
+            return;
+        }
         if self.paths.iter().any(|existing| existing == path) {
             return;
         }
@@ -182,6 +188,10 @@ impl ChangedPathCollector {
         match value {
             serde_json::Value::String(path) => self.push(path),
             serde_json::Value::Array(items) => {
+                if items.is_empty() {
+                    self.unreadable = true;
+                    return;
+                }
                 for item in items {
                     if let serde_json::Value::String(path) = item {
                         self.push(path);
@@ -190,7 +200,7 @@ impl ChangedPathCollector {
                     }
                 }
             }
-            serde_json::Value::Null => {}
+            serde_json::Value::Null => self.unreadable = true,
             _ => self.unreadable = true,
         }
     }
@@ -208,9 +218,59 @@ fn is_path_field(key: &str) -> bool {
     INPUT_PATH_FIELDS.contains(&key)
 }
 
+#[derive(Debug, Clone, Default)]
+struct ToolCallData {
+    paths: ChangedPathCollector,
+    title: Option<String>,
+    kind: Option<ToolKind>,
+    raw_input: Option<serde_json::Value>,
+}
+
+impl ToolCallData {
+    fn record_tool_call(&mut self, call: &ToolCall) {
+        self.paths.record_tool_call(call);
+        if !call.title.is_empty() {
+            self.title = Some(call.title.clone());
+        }
+        self.kind = Some(call.kind);
+        self.record_input(call.raw_input.as_ref());
+    }
+
+    fn record_update(&mut self, update: &ToolCallUpdate) {
+        self.paths.record_update(update);
+        let fields = &update.fields;
+        if let Some(title) = fields.title.as_ref()
+            && !title.is_empty()
+        {
+            self.title = Some(title.clone());
+        }
+        if let Some(kind) = fields.kind {
+            self.kind = Some(kind);
+        }
+        self.record_input(fields.raw_input.as_ref());
+    }
+
+    fn record_input(&mut self, input: Option<&serde_json::Value>) {
+        if let Some(input) = input
+            && input_has_field(input)
+        {
+            self.raw_input = Some(input.clone());
+        }
+    }
+}
+
+fn input_has_field(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Object(map) => !map.is_empty(),
+        serde_json::Value::Array(items) => !items.is_empty(),
+        _ => true,
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ToolPathTracker {
-    calls: HashMap<String, ChangedPathCollector>,
+    calls: HashMap<String, ToolCallData>,
 }
 
 impl ToolPathTracker {
@@ -228,24 +288,40 @@ impl ToolPathTracker {
         }
     }
 
-    pub(crate) fn for_update(&self, update: &ToolCallUpdate) -> ChangedPaths {
+    pub(crate) fn approval_request(
+        &self,
+        request_id: String,
+        update: &ToolCallUpdate,
+    ) -> ApprovalRequest {
         let id = update.tool_call_id.to_string();
-        let mut collector = self.calls.get(&id).cloned().unwrap_or_default();
-        collector.record_update(update);
-        collector.into_changed_paths()
+        let mut call = self.calls.get(&id).cloned().unwrap_or_default();
+        call.record_update(update);
+        let tool_kind = call.kind.unwrap_or(ToolKind::Other);
+        let prompt = prompt_for_call(call.title.as_deref(), call.raw_input.as_ref(), &id);
+        ApprovalRequest {
+            request_id,
+            kind: kind_for_tool(tool_kind),
+            tool_kind: policy_tool_kind(tool_kind),
+            prompt,
+            changed_paths: call.paths.into_changed_paths(),
+        }
     }
 }
 
-pub(crate) fn prompt_for_update(update: &ToolCallUpdate) -> String {
-    if let Some(title) = update.fields.title.as_ref()
+fn prompt_for_call(
+    title: Option<&str>,
+    raw_input: Option<&serde_json::Value>,
+    call_id: &str,
+) -> String {
+    if let Some(title) = title
         && !title.is_empty()
     {
-        return title.clone();
+        return title.to_owned();
     }
-    if let Some(input) = update.fields.raw_input.as_ref() {
+    if let Some(input) = raw_input {
         return input.to_string();
     }
-    update.tool_call_id.to_string()
+    call_id.to_owned()
 }
 
 pub(crate) fn response_for(

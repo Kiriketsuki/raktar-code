@@ -55,7 +55,7 @@ fn resolve_changed_paths(changed_paths: &ChangedPaths, folder: &Path) -> Changed
 
 fn resolve_changed_path(raw: &str, folder: &Path) -> Option<PathBuf> {
     let raw_path = Path::new(raw);
-    if raw.is_empty() || has_parent_dir(raw_path) {
+    if raw.is_empty() || raw.contains('\0') || has_parent_dir(raw_path) {
         return None;
     }
     let candidate = if raw_path.is_absolute() {

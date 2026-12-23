@@ -26,19 +26,14 @@ pub(crate) fn start_turn_action(
     run: &RunRecord,
     attempt: &AttemptRecord,
 ) -> ActionRequest {
-    let body = Value::Record(vec![
-        text_field("thread_id", &run.thread_id),
-        text_field("run_id", &run.run_id),
-        text_field("attempt_id", &attempt.attempt_id),
-        text_field("user_message_id", &run.user_message_id),
-    ]);
+    let ids = crate::run_turn_start::StartTurnIds::for_run(run, attempt);
     action_request(
         command_id,
         occurred_at,
         &run.thread_id,
         START_TURN_ACTION_KIND,
         turn_start_action_id(&attempt.attempt_id),
-        body,
+        ids.to_body(),
     )
 }
 

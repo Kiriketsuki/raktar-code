@@ -21,6 +21,11 @@ pub const PROVIDER_TIMEOUT_MESSAGE: &str =
     "The test session timed out. The server will retry the check.";
 pub const PROVIDER_SIGN_IN_REQUIRED_MESSAGE: &str = "Sign-in is required.";
 const PROVIDER_SIGN_IN_METHOD_PREFIX: &str = "Sign-in is required with ";
+pub const LOCAL_AGENT_PERMISSION_MODES: [&str; 3] = [
+    crate::PERMISSION_MODE_ASK_FIRST,
+    crate::PERMISSION_MODE_ACCEPT_EDITS,
+    crate::PERMISSION_MODE_UNRESTRICTED,
+];
 
 /// Cache lifetime for a successful check with more than one model. Fifteen minutes.
 pub const CHECK_CACHE_MANY_MODELS_MS: i64 = 900_000;
@@ -249,6 +254,7 @@ fn checking_record(
         message: None,
         checked_at: input.checked_at.clone(),
         models: vec![default_model_entry()],
+        permission_modes: local_agent_permission_modes(),
     }
 }
 
@@ -270,6 +276,7 @@ fn detection_record(
         message: Some(message.to_string()),
         checked_at: input.checked_at.clone(),
         models: vec![default_model_entry()],
+        permission_modes: local_agent_permission_modes(),
     }
 }
 
@@ -289,6 +296,7 @@ fn check_success_record(
         message: None,
         checked_at: input.checked_at.clone(),
         models: build_model_list(models, earlier),
+        permission_modes: local_agent_permission_modes(),
     }
 }
 
@@ -305,6 +313,7 @@ fn sign_in_record(
         message: Some(sign_in_message(methods)),
         checked_at: input.checked_at.clone(),
         models: models_after_sign_in_failure(earlier),
+        permission_modes: local_agent_permission_modes(),
     }
 }
 
@@ -321,7 +330,15 @@ fn failed_check_record(
         message: Some(message.to_string()),
         checked_at: input.checked_at.clone(),
         models: models_after_failed_check(earlier),
+        permission_modes: local_agent_permission_modes(),
     }
+}
+
+fn local_agent_permission_modes() -> Vec<String> {
+    LOCAL_AGENT_PERMISSION_MODES
+        .iter()
+        .map(|mode| (*mode).to_string())
+        .collect()
 }
 
 fn sign_in_message(methods: &[String]) -> String {

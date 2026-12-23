@@ -30,6 +30,7 @@ mod run_inputs;
 mod run_queue;
 mod run_read_models;
 mod run_state;
+mod run_turn_start;
 mod run_types;
 mod server_settings;
 mod settings_file;
@@ -71,11 +72,11 @@ pub use project::{
 };
 pub use provider::{
     CHECK_CACHE_FEW_MODELS_BASE_MS, CHECK_CACHE_FEW_MODELS_MAX_MS, CHECK_CACHE_MANY_MODELS_MS,
-    NO_CHECK_CACHE_MS, PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_DISABLED_MESSAGE,
-    PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_NOT_FOUND_MESSAGE, PROVIDER_RECORD_KIND,
-    PROVIDER_RECORD_SAVED_EVENT, PROVIDER_SIGN_IN_REQUIRED_MESSAGE, PROVIDER_TIMEOUT_MESSAGE,
-    ProviderCheckResult, ProviderDecision, RecordProviderCheck, check_cache_lifetime_ms,
-    decode_stored_provider_record, record_provider_check,
+    LOCAL_AGENT_PERMISSION_MODES, NO_CHECK_CACHE_MS, PROVIDER_CHECK_FAILED_MESSAGE,
+    PROVIDER_DISABLED_MESSAGE, PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_NOT_FOUND_MESSAGE,
+    PROVIDER_RECORD_KIND, PROVIDER_RECORD_SAVED_EVENT, PROVIDER_SIGN_IN_REQUIRED_MESSAGE,
+    PROVIDER_TIMEOUT_MESSAGE, ProviderCheckResult, ProviderDecision, RecordProviderCheck,
+    check_cache_lifetime_ms, decode_stored_provider_record, record_provider_check,
 };
 pub use raktar_messages::{ProjectRecord, ThreadRecord};
 pub use run_commands::{
@@ -96,6 +97,7 @@ pub use run_read_models::{
     read_activity_item_record, read_attempt_record, read_pending_request_mark, read_run_record,
 };
 pub use run_state::{presented_run, retire_blocker, thread_status_from_runs};
+pub use run_turn_start::{StartTurnIds, decode_start_turn_ids, turn_start_request};
 pub use run_types::{
     ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_TYPE_MESSAGE,
     APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT,

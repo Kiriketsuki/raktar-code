@@ -72,6 +72,8 @@ pub struct ProviderRecordView {
     pub message: Option<String>,
     pub checked_at: String,
     pub models: Vec<ProviderModelView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permission_modes: Vec<String>,
 }
 
 /// Engine issue #94 view of one local agent environment variable.
@@ -305,6 +307,7 @@ fn provider_record_view(provider_id: String, record: ProviderRecord) -> Provider
                 default_flag: Some(entry.default_flag),
             })
             .collect(),
+        permission_modes: record.permission_modes,
     }
 }
 

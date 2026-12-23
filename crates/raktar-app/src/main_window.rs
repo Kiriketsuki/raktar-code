@@ -16,6 +16,7 @@ use crate::boot_view::{
 };
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
 use crate::environment_data::EnvironmentViewData;
+use crate::environment_view::{default_sidebar_shortcut_text, initial_sidebar_shortcuts};
 use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
@@ -50,6 +51,7 @@ pub struct AppRuntime {
     started: Instant,
     pub(crate) fatal_shown: bool,
     pub(crate) state_writer: StateWriteRunner,
+    pub(crate) sidebar_shortcuts: Vec<String>,
 }
 
 impl Global for AppRuntime {}
@@ -72,6 +74,7 @@ impl AppRuntime {
             started,
             fatal_shown: false,
             state_writer,
+            sidebar_shortcuts: vec![default_sidebar_shortcut_text()],
         }
     }
 }
@@ -271,7 +274,7 @@ pub struct MainWindow {
     pub(crate) current_notice: Option<ConnectionNotice>,
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
     pub(crate) environment: EnvironmentViewData,
-    pub(crate) applied_sidebar_shortcut: Option<String>,
+    pub(crate) applied_sidebar_shortcuts: Vec<String>,
     applied_title: Option<String>,
     pub(crate) minimize_focus: FocusHandle,
     pub(crate) maximize_focus: FocusHandle,
@@ -321,7 +324,7 @@ impl MainWindow {
             current_notice: None,
             notice_view: None,
             environment: EnvironmentViewData::NotReadYet,
-            applied_sidebar_shortcut: Some(crate::environment_view::default_sidebar_shortcut_text()),
+            applied_sidebar_shortcuts: initial_sidebar_shortcuts(cx),
             applied_title: None,
             minimize_focus: cx.focus_handle(),
             maximize_focus: cx.focus_handle(),

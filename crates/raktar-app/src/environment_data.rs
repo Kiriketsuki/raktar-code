@@ -1,29 +1,38 @@
 //! Pure view model and controller for the live data of the local environment.
 //! Spec 02 B148 to B167 and spec 07 B16.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use raktar_client::ClientError;
+use raktar_wire::{EnvironmentPart, EnvironmentSnapshot, EnvironmentUpdate, ErrorPayload};
+
 use crate::environment_bindings::{KeyboardBindings, unreadable_binding_actions};
 use crate::environment_parts::{EnvironmentParts, parse_snapshot, replace_part};
 use crate::stream_controller::{STREAM_RETRY_FIRST, STREAM_RETRY_MAX};
-use raktar_client::ClientError;
-use raktar_wire::{EnvironmentPart, EnvironmentSnapshot, EnvironmentUpdate, ErrorPayload};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+
 pub const BINDING_UNREADABLE_LOG_EVENT: &str = "binding_unreadable";
 pub const SNAPSHOT_INVALID_LOG_EVENT: &str = "environment_snapshot_invalid";
 pub const UPDATE_INVALID_LOG_EVENT: &str = "environment_update_invalid";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubscriptionToken(u64);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvironmentPhase {
     NotReadYet,
     Live,
     NotLive,
 }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvironmentViewData {
     NotReadYet,
     Live(Arc<EnvironmentParts>),
     NotLive(Arc<EnvironmentParts>),
 }
+
 impl EnvironmentViewData {
     pub fn phase(&self) -> EnvironmentPhase {
         match self {
@@ -32,17 +41,20 @@ impl EnvironmentViewData {
             Self::NotLive(_) => EnvironmentPhase::NotLive,
         }
     }
+
     pub fn parts(&self) -> Option<&EnvironmentParts> {
         match self {
             Self::Live(parts) | Self::NotLive(parts) => Some(parts.as_ref()),
             Self::NotReadYet => None,
         }
     }
+
     pub fn keyboard_bindings(&self) -> Option<&KeyboardBindings> {
         self.parts().map(|parts| parts.keyboard_bindings.as_ref())
     }
 }
-#[derive(Debug, Clone, PartialEq)]
+
+#[derive(Clone, PartialEq)]
 pub enum EnvironmentEvent {
     Connected,
     Snapshot(SubscriptionToken, Box<EnvironmentSnapshot>),
@@ -52,11 +64,31 @@ pub enum EnvironmentEvent {
     Failed(SubscriptionToken, ClientError),
     ConnectionLost,
 }
+
+impl fmt::Debug for EnvironmentEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connected => f.write_str("Connected"),
+            Self::ConnectionLost => f.write_str("ConnectionLost"),
+            Self::Snapshot(token, _) => f.debug_tuple("Snapshot").field(token).finish(),
+            Self::Update(token, update) => f
+                .debug_struct("Update")
+                .field("token", token)
+                .field("part", &update.part)
+                .finish(),
+            Self::Error(token, _) => f.debug_tuple("Error").field(token).finish(),
+            Self::Closed(token) => f.debug_tuple("Closed").field(token).finish(),
+            Self::Failed(token, _) => f.debug_tuple("Failed").field(token).finish(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentLog {
     pub event: &'static str,
     pub action: Option<String>,
 }
+
 impl EnvironmentLog {
     pub fn render(&self) -> String {
         match &self.action {
@@ -64,12 +96,14 @@ impl EnvironmentLog {
             None => self.event.to_string(),
         }
     }
+
     fn for_event(event: &'static str) -> Self {
         Self {
             event,
             action: None,
         }
     }
+
     fn for_action(event: &'static str, action: &str) -> Self {
         Self {
             event,
@@ -77,16 +111,19 @@ impl EnvironmentLog {
         }
     }
 }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvironmentAction {
     Subscribe(SubscriptionToken),
     Log(EnvironmentLog),
 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RetryState {
     retry_at: Option<Instant>,
     delay: Duration,
 }
+
 impl RetryState {
     fn new() -> Self {
         Self {
@@ -94,14 +131,17 @@ impl RetryState {
             delay: STREAM_RETRY_FIRST,
         }
     }
+
     fn schedule(&mut self, now: Instant) {
         self.retry_at = now.checked_add(self.delay);
         self.delay = self.delay.saturating_mul(2).min(STREAM_RETRY_MAX);
     }
+
     fn clear(&mut self) {
         self.retry_at = None;
         self.delay = STREAM_RETRY_FIRST;
     }
+
     fn take_due(&mut self, now: Instant) -> bool {
         let due = self.retry_at.is_some_and(|at| now >= at);
         if due {
@@ -110,6 +150,7 @@ impl RetryState {
         due
     }
 }
+
 #[derive(Debug, Clone)]
 pub struct EnvironmentDataController {
     view: EnvironmentViewData,
@@ -120,11 +161,13 @@ pub struct EnvironmentDataController {
     retry: RetryState,
     revision: u64,
 }
+
 impl Default for EnvironmentDataController {
     fn default() -> Self {
         Self::new()
     }
 }
+
 impl EnvironmentDataController {
     pub fn new() -> Self {
         Self {
@@ -137,12 +180,15 @@ impl EnvironmentDataController {
             revision: 0,
         }
     }
+
     pub fn view(&self) -> &EnvironmentViewData {
         &self.view
     }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
+
     pub fn apply(
         mut self,
         event: EnvironmentEvent,
@@ -151,6 +197,7 @@ impl EnvironmentDataController {
         let actions = self.apply_event(event, now);
         (self, actions)
     }
+
     pub fn tick(mut self, now: Instant) -> (Self, Vec<EnvironmentAction>) {
         let mut actions = Vec::new();
         if self.connected && self.active.is_none() && self.retry.take_due(now) {
@@ -158,6 +205,7 @@ impl EnvironmentDataController {
         }
         (self, actions)
     }
+
     fn apply_event(&mut self, event: EnvironmentEvent, now: Instant) -> Vec<EnvironmentAction> {
         match event {
             EnvironmentEvent::Connected => self.connection_ready(),
@@ -169,6 +217,7 @@ impl EnvironmentDataController {
             | EnvironmentEvent::Failed(token, _) => self.stream_ended(token, now),
         }
     }
+
     fn connection_ready(&mut self) -> Vec<EnvironmentAction> {
         if self.connected {
             return Vec::new();
@@ -180,6 +229,7 @@ impl EnvironmentDataController {
         }
         vec![self.subscribe()]
     }
+
     fn connection_lost(&mut self) -> Vec<EnvironmentAction> {
         self.connected = false;
         self.active = None;
@@ -188,6 +238,7 @@ impl EnvironmentDataController {
         self.mark_not_live();
         Vec::new()
     }
+
     fn subscribe(&mut self) -> EnvironmentAction {
         let token = SubscriptionToken(self.next_token);
         self.next_token = self.next_token.wrapping_add(1);
@@ -195,6 +246,7 @@ impl EnvironmentDataController {
         self.snapshot_received = false;
         EnvironmentAction::Subscribe(token)
     }
+
     fn snapshot(
         &mut self,
         token: SubscriptionToken,
@@ -214,6 +266,7 @@ impl EnvironmentDataController {
         self.bump_revision();
         actions
     }
+
     fn update(
         &mut self,
         token: SubscriptionToken,
@@ -240,6 +293,7 @@ impl EnvironmentDataController {
         self.bump_revision();
         actions
     }
+
     fn stream_ended(&mut self, token: SubscriptionToken, now: Instant) -> Vec<EnvironmentAction> {
         if self.active != Some(token) {
             return Vec::new();
@@ -250,6 +304,7 @@ impl EnvironmentDataController {
         self.retry.schedule(now);
         Vec::new()
     }
+
     fn invalid_stream(&mut self, event: &'static str, now: Instant) -> Vec<EnvironmentAction> {
         self.active = None;
         self.snapshot_received = false;
@@ -257,16 +312,19 @@ impl EnvironmentDataController {
         self.retry.schedule(now);
         vec![EnvironmentAction::Log(EnvironmentLog::for_event(event))]
     }
+
     fn mark_not_live(&mut self) {
         if let EnvironmentViewData::Live(parts) = &self.view {
             self.view = EnvironmentViewData::NotLive(Arc::clone(parts));
             self.bump_revision();
         }
     }
+
     fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
 }
+
 fn binding_logs(bindings: &KeyboardBindings) -> Vec<EnvironmentAction> {
     unreadable_binding_actions(bindings)
         .into_iter()

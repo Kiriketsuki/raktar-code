@@ -1,10 +1,14 @@
 //! Plain view data of the environment profile stream and its boundary checks.
-use crate::environment_bindings::KeyboardBindings;
+
+use std::fmt;
+use std::sync::Arc;
+
 use raktar_wire::{EnvironmentPart, EnvironmentSnapshot};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
-use std::fmt;
-use std::sync::Arc;
+
+use crate::environment_bindings::{KeyboardBindings, parse_keyboard_bindings};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentParts {
     pub environment_profile: Arc<Value>,
@@ -14,7 +18,8 @@ pub struct EnvironmentParts {
     pub local_agent_settings: Arc<Vec<LocalAgentSettings>>,
     pub startup_report: Arc<Option<Value>>,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct LocalAgentSettings {
     pub provider_id: String,
     #[serde(default = "default_enabled")]
@@ -28,6 +33,20 @@ pub struct LocalAgentSettings {
     #[serde(default)]
     pub environment_variables: Vec<LocalAgentVariable>,
 }
+
+impl fmt::Debug for LocalAgentSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalAgentSettings")
+            .field("provider_id", &self.provider_id)
+            .field("enabled", &self.enabled)
+            .field("display_name", &self.display_name)
+            .field("executable", &self.executable)
+            .field("arguments", &self.arguments.len())
+            .field("environment_variables", &self.environment_variables)
+            .finish()
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct LocalAgentVariable {
     pub name: String,
@@ -35,6 +54,7 @@ pub struct LocalAgentVariable {
     pub sensitive: bool,
     pub redacted: bool,
 }
+
 impl fmt::Debug for LocalAgentVariable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -47,6 +67,7 @@ impl fmt::Debug for LocalAgentVariable {
         )
     }
 }
+
 impl<'de> Deserialize<'de> for LocalAgentVariable {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = LocalAgentVariableWire::deserialize(deserializer)?;
@@ -66,6 +87,7 @@ impl<'de> Deserialize<'de> for LocalAgentVariable {
         })
     }
 }
+
 #[derive(Deserialize)]
 struct LocalAgentVariableWire {
     name: String,
@@ -76,9 +98,11 @@ struct LocalAgentVariableWire {
     #[serde(default)]
     redacted: bool,
 }
+
 fn default_enabled() -> bool {
     true
 }
+
 pub fn parse_snapshot(snapshot: EnvironmentSnapshot) -> Option<EnvironmentParts> {
     Some(EnvironmentParts {
         environment_profile: Arc::new(require_kind(
@@ -86,12 +110,13 @@ pub fn parse_snapshot(snapshot: EnvironmentSnapshot) -> Option<EnvironmentParts>
             Value::is_object,
         )?),
         server_settings: Arc::new(require_kind(snapshot.server_settings, Value::is_object)?),
-        keyboard_bindings: Arc::new(parse_value(snapshot.keyboard_bindings)?),
+        keyboard_bindings: Arc::new(parse_keyboard_bindings(snapshot.keyboard_bindings)?),
         provider_records: Arc::new(require_kind(snapshot.provider_records, Value::is_array)?),
         local_agent_settings: Arc::new(parse_value(snapshot.local_agent_settings)?),
         startup_report: Arc::new(parse_optional_object(snapshot.startup_report)?),
     })
 }
+
 pub fn replace_part(
     parts: &EnvironmentParts,
     part: EnvironmentPart,
@@ -105,7 +130,9 @@ pub fn replace_part(
         EnvironmentPart::ServerSettings => {
             next.server_settings = Arc::new(require_kind(value, Value::is_object)?);
         }
-        EnvironmentPart::KeyboardBindings => next.keyboard_bindings = Arc::new(parse_value(value)?),
+        EnvironmentPart::KeyboardBindings => {
+            next.keyboard_bindings = Arc::new(parse_keyboard_bindings(value)?);
+        }
         EnvironmentPart::ProviderRecords => {
             next.provider_records = Arc::new(require_kind(value, Value::is_array)?);
         }
@@ -118,12 +145,15 @@ pub fn replace_part(
     }
     Some(next)
 }
+
 fn parse_value<T: serde::de::DeserializeOwned>(value: Value) -> Option<T> {
     serde_json::from_value(value).ok()
 }
+
 fn require_kind(value: Value, check: fn(&Value) -> bool) -> Option<Value> {
     if check(&value) { Some(value) } else { None }
 }
+
 fn parse_optional_object(value: Option<Value>) -> Option<Option<Value>> {
     match value {
         Some(value) if !value.is_null() => Some(Some(require_kind(value, Value::is_object)?)),

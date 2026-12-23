@@ -1,9 +1,13 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use raktar_app::environment_data::{
     EnvironmentAction, EnvironmentDataController, EnvironmentEvent, EnvironmentPhase,
     EnvironmentViewData, SubscriptionToken,
 };
 use raktar_app::environment_parts::{EnvironmentParts, LocalAgentVariable};
-use raktar_app::shortcuts::effective_sidebar_toggle_chord;
+use raktar_app::shell_connection::StreamNotice;
+use raktar_app::shortcuts::{effective_sidebar_toggle_chord, effective_sidebar_toggle_chords};
 use raktar_client::ClientError;
 use raktar_wire::{
     EnvironmentPart::{
@@ -13,32 +17,43 @@ use raktar_wire::{
     EnvironmentSnapshot, EnvironmentUpdate, ErrorPayload, ErrorTag,
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+
 fn profile(name: &str) -> Value {
     json!({"environment_identity": "env-1", "display_name": name, "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": "0.1.0", "protocol_version": 1})
 }
+
 fn settings(name: &str) -> Value {
     json!({"display_name": name})
 }
+
 fn binding(action: &str, chord: &str) -> Value {
     json!({"action": action, "chord": chord})
 }
+
 fn bindings(effective: Vec<Value>) -> Value {
     json!({"effective": effective, "problems": []})
 }
+
 fn record(id: &str, model: &str) -> Value {
     json!({"provider_id": id, "status": "ready", "found": true, "sign_in_status": "authenticated", "checked_at": "t", "models": [{"id": "m1", "name": model}]})
 }
+
 fn variable(name: &str, value: &str, sensitive: bool, redacted: bool) -> Value {
     json!({"name": name, "value": value, "sensitive": sensitive, "redacted": redacted})
 }
+
 fn agent_settings(environment_variables: Vec<Value>) -> Value {
-    json!([{"provider_id": "local", "enabled": true, "display_name": "Agent", "executable": "agent", "arguments": ["serve"], "environment_variables": environment_variables}])
+    agent_settings_with("serve", environment_variables)
 }
+
+fn agent_settings_with(argument: &str, environment_variables: Vec<Value>) -> Value {
+    json!([{"provider_id": "local", "enabled": true, "display_name": "Agent", "executable": "agent", "arguments": [argument], "environment_variables": environment_variables}])
+}
+
 fn report() -> Value {
     json!({"start_folder": "C:/work", "start_folder_name": "work", "startup_project": "p1"})
 }
+
 fn snapshot() -> EnvironmentSnapshot {
     EnvironmentSnapshot {
         environment_profile: profile("Workstation"),
@@ -49,6 +64,7 @@ fn snapshot() -> EnvironmentSnapshot {
         startup_report: None,
     }
 }
+
 fn fresh_snapshot() -> EnvironmentSnapshot {
     let mut snap = snapshot();
     snap.environment_profile = profile("Fresh");
@@ -57,23 +73,28 @@ fn fresh_snapshot() -> EnvironmentSnapshot {
     snap.startup_report = Some(report());
     snap
 }
+
 fn subscribe_token(actions: &[EnvironmentAction]) -> SubscriptionToken {
     match actions {
         [EnvironmentAction::Subscribe(token)] => *token,
         other => panic!("expected one subscribe action, got {other:?}"),
     }
 }
+
 fn started_at(now: Instant) -> (EnvironmentDataController, SubscriptionToken) {
     let (controller, actions) =
         EnvironmentDataController::new().apply(EnvironmentEvent::Connected, now);
     (controller, subscribe_token(&actions))
 }
+
 fn snap_event(token: SubscriptionToken, snapshot: EnvironmentSnapshot) -> EnvironmentEvent {
     EnvironmentEvent::Snapshot(token, Box::new(snapshot))
 }
+
 fn part_event(token: SubscriptionToken, part: EnvironmentPart, value: Value) -> EnvironmentEvent {
     EnvironmentEvent::Update(token, EnvironmentUpdate { part, value })
 }
+
 fn live_controller() -> (EnvironmentDataController, SubscriptionToken) {
     let now = Instant::now();
     let (controller, token) = started_at(now);
@@ -81,12 +102,14 @@ fn live_controller() -> (EnvironmentDataController, SubscriptionToken) {
     assert!(actions.is_empty(), "unexpected actions: {actions:?}");
     (controller, token)
 }
+
 fn view_parts(controller: &EnvironmentDataController) -> Arc<EnvironmentParts> {
     match controller.view() {
         EnvironmentViewData::Live(parts) | EnvironmentViewData::NotLive(parts) => Arc::clone(parts),
         EnvironmentViewData::NotReadYet => panic!("expected environment data"),
     }
 }
+
 fn assert_only_part_changed(
     before: &EnvironmentParts,
     after: &EnvironmentParts,
@@ -107,6 +130,7 @@ fn assert_only_part_changed(
     check!(local_agent_settings, LocalAgentSettings);
     check!(startup_report, StartupReport);
 }
+
 fn update_live(
     c: EnvironmentDataController,
     t: SubscriptionToken,
@@ -125,6 +149,7 @@ fn update_live(
     assert_only_part_changed(&before, &after, part);
     (c, after, actions)
 }
+
 #[test]
 fn b148_b153_b160_b166_new_connection_subscribes_and_takes_full_snapshot() {
     let now = Instant::now();
@@ -161,6 +186,7 @@ fn b148_b153_b160_b166_new_connection_subscribes_and_takes_full_snapshot() {
             .is_some_and(|report| report["start_folder_name"] == "work")
     );
 }
+
 #[test]
 fn b148_b160_view_has_three_states_and_not_read_yet_is_no_empty_data() {
     let now = Instant::now();
@@ -185,6 +211,7 @@ fn b148_b160_view_has_three_states_and_not_read_yet_is_no_empty_data() {
     assert_eq!(c.view().phase(), EnvironmentPhase::NotLive);
     assert!(c.view().parts().is_some() && Arc::ptr_eq(&live, &view_parts(&c)));
 }
+
 #[test]
 fn b155_b156_update_replaces_only_the_environment_profile() {
     let (c, t) = live_controller();
@@ -192,6 +219,7 @@ fn b155_b156_update_replaces_only_the_environment_profile() {
     assert!(acts.is_empty());
     assert_eq!(after.environment_profile["display_name"], "Renamed");
 }
+
 #[test]
 fn b155_b156_update_replaces_only_the_server_settings() {
     let (c, t) = live_controller();
@@ -199,6 +227,7 @@ fn b155_b156_update_replaces_only_the_server_settings() {
     assert!(acts.is_empty());
     assert_eq!(after.server_settings["display_name"], "Renamed");
 }
+
 #[test]
 fn b155_b156_update_replaces_only_the_keyboard_bindings() {
     let (c, t) = live_controller();
@@ -209,6 +238,7 @@ fn b155_b156_update_replaces_only_the_keyboard_bindings() {
     let chord = effective_sidebar_toggle_chord(Some(after.keyboard_bindings.as_ref()));
     assert!(chord.primary && chord.key == "k");
 }
+
 #[test]
 fn b155_b156_b157_update_replaces_all_provider_records_together() {
     let (c, t) = live_controller();
@@ -225,6 +255,7 @@ fn b155_b156_b157_update_replaces_all_provider_records_together() {
         "Second Model"
     );
 }
+
 #[test]
 fn b155_b156_update_replaces_only_the_local_agent_settings() {
     let (c, t) = live_controller();
@@ -236,6 +267,7 @@ fn b155_b156_update_replaces_only_the_local_agent_settings() {
     assert_eq!(saved.executable, "new-agent");
     assert_eq!(saved.arguments, vec!["run", "--fast"]);
 }
+
 #[test]
 fn b166_startup_report_arrives_as_update_part() {
     let (c, t) = live_controller();
@@ -246,6 +278,7 @@ fn b166_startup_report_arrives_as_update_part() {
     assert_eq!(startup["start_folder_name"], "work");
     assert_eq!(startup["startup_project"], "p1");
 }
+
 #[test]
 fn b159_b160_lost_connection_keeps_data_and_last_bindings_and_new_snapshot_replaces_it() {
     let now = Instant::now();
@@ -277,6 +310,7 @@ fn b159_b160_lost_connection_keeps_data_and_last_bindings_and_new_snapshot_repla
     let chord = effective_sidebar_toggle_chord(Some(fresh.keyboard_bindings.as_ref()));
     assert!(chord.primary && chord.key == "b");
 }
+
 #[test]
 fn b160_late_event_of_an_old_subscription_changes_nothing() {
     let now = Instant::now();
@@ -305,6 +339,7 @@ fn b160_late_event_of_an_old_subscription_changes_nothing() {
     assert_eq!(live_after.server_settings["display_name"], "Fresh");
     assert!(Arc::ptr_eq(&live_before, &live_after));
 }
+
 #[test]
 fn b159_b160_error_closed_and_failed_retry_with_catalog_waits() {
     let mut now = Instant::now();
@@ -341,6 +376,7 @@ fn b159_b160_error_closed_and_failed_retry_with_catalog_waits() {
     let (_, acts) = c.tick(now + Duration::from_millis(250));
     assert_ne!(subscribe_token(&acts), token);
 }
+
 #[test]
 fn b236_unreadable_binding_logs_action_only_and_keeps_default() {
     let now = Instant::now();
@@ -361,6 +397,7 @@ fn b236_unreadable_binding_logs_action_only_and_keeps_default() {
     let chord = effective_sidebar_toggle_chord(Some(parts.keyboard_bindings.as_ref()));
     assert!(chord.primary && chord.key == "b");
 }
+
 fn secret_snapshot() -> EnvironmentSnapshot {
     let mut snap = snapshot();
     snap.local_agent_settings = agent_settings(vec![
@@ -374,6 +411,7 @@ fn secret_snapshot() -> EnvironmentSnapshot {
     ]);
     snap
 }
+
 fn find_variable<'a>(parts: &'a EnvironmentParts, name: &str) -> &'a LocalAgentVariable {
     parts
         .local_agent_settings
@@ -381,9 +419,17 @@ fn find_variable<'a>(parts: &'a EnvironmentParts, name: &str) -> &'a LocalAgentV
         .and_then(|s| s.environment_variables.iter().find(|v| v.name == name))
         .expect("test variable")
 }
+
 fn assert_no_secret(text: &str, secret: &str) {
     assert!(!text.contains(secret), "secret leaked in: {text}");
 }
+
+fn assert_debug_hidden(name: &str, text: &str, secrets: &[&str]) {
+    for secret in secrets {
+        assert!(!text.contains(secret), "{name} leaked {secret}: {text}");
+    }
+}
+
 #[test]
 fn b162_b163_b200_sensitive_values_never_reach_view_notice_log_or_debug() {
     let now = Instant::now();
@@ -429,4 +475,85 @@ fn b162_b163_b200_sensitive_values_never_reach_view_notice_log_or_debug() {
     let state_debug = format!("{c:?}");
     assert_no_secret(&state_debug, "update-sensitive-447");
     assert_no_secret(&state_debug, "plain-update-value-447");
+}
+
+#[test]
+fn y1_debug_output_hides_variable_and_argument_values() {
+    let now = Instant::now();
+    let (mut c, token) = started_at(now);
+    let secrets = ["y1-sensitive", "y1-plain", "y1-argument"];
+    let mut snap = snapshot();
+    snap.local_agent_settings = agent_settings_with(
+        secrets[2],
+        vec![
+            variable("TOKEN", secrets[0], true, true),
+            variable("PLAIN", secrets[1], false, false),
+        ],
+    );
+    snap.keyboard_bindings = bindings(vec![binding("sidebar_show_hide", "hyper+x")]);
+    let event = snap_event(token, snap);
+    let event_debug = format!("{event:?}");
+    let (next, actions) = c.apply(event, now);
+    c = next;
+    let action_debug = format!("{actions:?}");
+    let log_text = actions
+        .iter()
+        .filter_map(|action| match action {
+            EnvironmentAction::Log(log) => Some(log.render()),
+            EnvironmentAction::Subscribe(_) => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let state_debug = format!("{c:?}");
+    let notice_debug = format!("{:?}", StreamNotice::Environment(c.view().clone()));
+    let update = part_event(
+        token,
+        LocalAgentSettings,
+        agent_settings_with(
+            secrets[2],
+            vec![
+                variable("TOKEN", secrets[0], true, false),
+                variable("PLAIN", secrets[1], false, false),
+            ],
+        ),
+    );
+    let update_debug = format!("{update:?}");
+    assert_debug_hidden("event", &event_debug, &secrets);
+    assert_debug_hidden("update", &update_debug, &secrets);
+    assert_debug_hidden("action", &action_debug, &secrets);
+    assert_debug_hidden("state", &state_debug, &secrets);
+    assert_debug_hidden("notice", &notice_debug, &secrets);
+    assert_debug_hidden("log", &log_text, &secrets);
+    assert!(log_text.contains("sidebar_show_hide"));
+}
+
+#[test]
+fn y3_bad_binding_rules_keep_the_snapshot_live_and_defaults() {
+    let now = Instant::now();
+    let (mut c, token) = started_at(now);
+    let mut snap = snapshot();
+    snap.keyboard_bindings = json!({
+        "effective": [
+            {"action": "new_thread"},
+            {"action": "stop_work", "chord": 7},
+            "not-an-object"
+        ]
+    });
+    let (next, actions) = c.apply(snap_event(token, snap), now);
+    c = next;
+    assert_eq!(c.view().phase(), EnvironmentPhase::Live);
+    let parts = view_parts(&c);
+    let chords = effective_sidebar_toggle_chords(Some(parts.keyboard_bindings.as_ref()));
+    assert_eq!(chords.len(), 1);
+    assert!(chords[0].primary && chords[0].key == "b");
+    let logs: Vec<String> = actions
+        .iter()
+        .filter_map(|action| match action {
+            EnvironmentAction::Log(log) => Some(log.render()),
+            EnvironmentAction::Subscribe(_) => None,
+        })
+        .collect();
+    assert_eq!(logs.len(), 2);
+    assert!(logs.iter().any(|line| line.contains("new_thread")));
+    assert!(logs.iter().any(|line| line.contains("stop_work")));
 }

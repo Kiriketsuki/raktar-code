@@ -1,17 +1,22 @@
 //! Client wiring for the environment profile stream of spec 02 B148 to B166.
+
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+use std::time::Instant;
+
+use raktar_client::{ConnectionClient, ConnectionState, EnvironmentStreamEvent, Subscription};
+
 use crate::environment_data::{
     EnvironmentAction, EnvironmentDataController, EnvironmentEvent, EnvironmentLog,
     EnvironmentViewData, SubscriptionToken,
 };
-use raktar_client::{ConnectionClient, ConnectionState, EnvironmentStreamEvent, Subscription};
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
-use std::time::Instant;
+
 pub(crate) struct EnvironmentLink {
     controller: EnvironmentDataController,
     subscription: Option<(SubscriptionToken, Subscription<EnvironmentStreamEvent>)>,
     last_revision: u64,
 }
+
 impl EnvironmentLink {
     pub(crate) fn new() -> Self {
         Self {
@@ -20,6 +25,7 @@ impl EnvironmentLink {
             last_revision: 0,
         }
     }
+
     pub fn connection_changed(
         &mut self,
         previous: ConnectionState,
@@ -34,12 +40,14 @@ impl EnvironmentLink {
             self.apply(EnvironmentEvent::Connected, client, now);
         }
     }
+
     pub fn tick(&mut self, client: Option<&ConnectionClient>, now: Instant) {
         let controller = std::mem::take(&mut self.controller);
         let (controller, actions) = controller.tick(now);
         self.controller = controller;
         self.run_actions(actions, client, now);
     }
+
     pub fn poll(&mut self, client: Option<&ConnectionClient>, now: Instant) {
         let mut events = Vec::new();
         let mut receiver_closed = false;
@@ -72,6 +80,7 @@ impl EnvironmentLink {
             self.apply(event, client, now);
         }
     }
+
     pub fn take_notice(&mut self) -> Option<EnvironmentViewData> {
         let revision = self.controller.revision();
         if revision == self.last_revision {
@@ -80,12 +89,18 @@ impl EnvironmentLink {
         self.last_revision = revision;
         Some(self.controller.view().clone())
     }
+
+    pub fn current_view(&self) -> EnvironmentViewData {
+        self.controller.view().clone()
+    }
+
     fn apply(&mut self, event: EnvironmentEvent, client: Option<&ConnectionClient>, now: Instant) {
         let controller = std::mem::take(&mut self.controller);
         let (controller, actions) = controller.apply(event, now);
         self.controller = controller;
         self.run_actions(actions, client, now);
     }
+
     fn run_actions(
         &mut self,
         actions: Vec<EnvironmentAction>,
@@ -99,6 +114,7 @@ impl EnvironmentLink {
             }
         }
     }
+
     fn subscribe(
         &mut self,
         token: SubscriptionToken,
@@ -112,11 +128,13 @@ impl EnvironmentLink {
         }
     }
 }
+
 enum Polled<T> {
     Pending,
     Closed,
     Event(T),
 }
+
 fn poll_subscription<T>(subscription: &mut Subscription<T>) -> Polled<T> {
     let mut context = Context::from_waker(Waker::noop());
     let mut future = pin!(subscription.next());
@@ -126,6 +144,7 @@ fn poll_subscription<T>(subscription: &mut Subscription<T>) -> Polled<T> {
         Poll::Pending => Polled::Pending,
     }
 }
+
 fn map_event(token: SubscriptionToken, event: EnvironmentStreamEvent) -> EnvironmentEvent {
     match event {
         EnvironmentStreamEvent::Snapshot(snapshot) => EnvironmentEvent::Snapshot(token, snapshot),
@@ -135,6 +154,7 @@ fn map_event(token: SubscriptionToken, event: EnvironmentStreamEvent) -> Environ
         EnvironmentStreamEvent::Failed(error) => EnvironmentEvent::Failed(token, error),
     }
 }
+
 fn is_terminal(event: &EnvironmentStreamEvent) -> bool {
     matches!(
         event,
@@ -143,6 +163,7 @@ fn is_terminal(event: &EnvironmentStreamEvent) -> bool {
             | EnvironmentStreamEvent::Failed(_)
     )
 }
+
 fn write_log(log: &EnvironmentLog) {
     eprintln!("{}", log.render());
 }

@@ -15,7 +15,9 @@ use raktar_app::environment_data::{
     EnvironmentAction, EnvironmentDataController, EnvironmentEvent, EnvironmentViewData,
 };
 use raktar_app::local_state::SidebarState;
-use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
+use raktar_app::main_window::{
+    AppRuntime, MainWindow, install_quit_observer, open_main_window, reopen_main_window,
+};
 use raktar_app::route_view::{CatalogData, Route};
 use raktar_app::shell_runner::{ShellEvent, ShellHandle};
 use raktar_app::shortcuts::{Platform, effective_sidebar_toggle_chord, shortcut_label};
@@ -74,7 +76,15 @@ fn binding_key() -> &'static str {
     }
 }
 
-fn environment_data(chord: &str) -> EnvironmentViewData {
+fn binding_key_j() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-j"
+    } else {
+        "ctrl-j"
+    }
+}
+
+fn environment_data(chords: &[&str]) -> EnvironmentViewData {
     let now = Instant::now();
     let (controller, actions) =
         EnvironmentDataController::new().apply(EnvironmentEvent::Connected, now);
@@ -82,10 +92,14 @@ fn environment_data(chord: &str) -> EnvironmentViewData {
         [EnvironmentAction::Subscribe(token)] => *token,
         other => panic!("expected subscribe, got {other:?}"),
     };
+    let effective: Vec<_> = chords
+        .iter()
+        .map(|chord| json!({"action": "sidebar_show_hide", "chord": *chord}))
+        .collect();
     let snapshot = EnvironmentSnapshot {
         environment_profile: json!({"environment_identity": "env-1", "display_name": "Workstation", "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": "0.1.0", "protocol_version": 1}),
         server_settings: json!({"display_name": "Workstation"}),
-        keyboard_bindings: json!({"effective": [{"action": "sidebar_show_hide", "chord": chord}], "problems": []}),
+        keyboard_bindings: json!({"effective": effective, "problems": []}),
         provider_records: json!([]),
         local_agent_settings: json!([]),
         startup_report: None,
@@ -513,7 +527,7 @@ fn b30_b236_binding_change_updates_open_window_keys_and_labels(cx: &mut TestAppC
     let (_dir, window, mut visual) = open_at(cx, "binding-change", 1100, 700, |_, _| {});
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(
-            ShellEvent::Environment(environment_data("primary+k")),
+            ShellEvent::Environment(environment_data(&["primary+k"])),
             Duration::ZERO,
             cx,
         );
@@ -532,4 +546,61 @@ fn b30_b236_binding_change_updates_open_window_keys_and_labels(cx: &mut TestAppC
     support::press(&mut visual, toggle_key());
     support::draw(&mut visual);
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+}
+
+#[gpui::test]
+fn y2_sidebar_uses_all_bindings_and_labels_first(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "multi-bindings", 1100, 700, |_, _| {});
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            ShellEvent::Environment(environment_data(&["primary+k", "primary+j"])),
+            Duration::ZERO,
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    let hidden = binding_tooltip(texts::SIDEBAR_HIDE_LABEL, "primary+k");
+    assert!(support::a11y_tree(&mut visual).contains(&hidden));
+    support::press(&mut visual, toggle_key());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    support::press(&mut visual, binding_key());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    support::press(&mut visual, binding_key_j());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+}
+
+#[gpui::test]
+fn b12_reopened_window_gets_last_data_and_working_shortcut(cx: &mut TestAppContext) {
+    let data = environment_data(&["primary+k"]);
+    let (_dir, window, mut visual) = open_at(cx, "reopen", 1100, 700, |_, _| {});
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(ShellEvent::Environment(data.clone()), Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
+    let hidden = binding_tooltip(texts::SIDEBAR_HIDE_LABEL, "primary+k");
+    assert!(support::a11y_tree(&mut visual).contains(&hidden));
+    visual.update(|window, _| window.remove_window());
+    drop(visual);
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+    cx.update(reopen_main_window);
+    cx.run_until_parked();
+    let next_window = cx.windows()[0];
+    let mut next_visual = VisualTestContext::from_window(next_window, cx);
+    support::draw(&mut next_visual);
+    with_main_view(&mut next_visual, next_window, |view, _window, cx| {
+        view.apply_catalog_data(CatalogData::default(), cx);
+        view.apply_shell_event(ShellEvent::Environment(data.clone()), Duration::ZERO, cx);
+    });
+    support::draw(&mut next_visual);
+    assert!(support::a11y_tree(&mut next_visual).contains(&hidden));
+    support::press(&mut next_visual, toggle_key());
+    support::draw(&mut next_visual);
+    assert!(next_visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    support::press(&mut next_visual, binding_key());
+    support::draw(&mut next_visual);
+    assert!(next_visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
 }

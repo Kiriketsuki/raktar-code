@@ -200,6 +200,20 @@ impl LocalConnectionShell {
         std::mem::take(&mut self.stream_notices)
     }
 
+    /// Queue the current stream data for a window that opens again.
+    pub fn resend_notices(&mut self) {
+        if let Some(catalog) = self.last_catalog.clone() {
+            self.stream_notices.push(StreamNotice::Catalog(catalog));
+        }
+        if let Some(thread) = self.last_thread.clone() {
+            self.stream_notices.push(StreamNotice::Thread(Some(thread)));
+        }
+        if let Some(link) = self.environment.as_ref() {
+            let view = link.current_view();
+            self.stream_notices.push(StreamNotice::Environment(view));
+        }
+    }
+
     /// Drain the client update channel into the view.
     pub fn poll_updates(&mut self) {
         let mut pending = Vec::new();

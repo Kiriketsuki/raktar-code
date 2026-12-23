@@ -154,7 +154,10 @@ fn run_worker(
     while keep_stepping {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
             Ok(ShellCommand::Quit) => break,
-            Ok(ShellCommand::Sync) => emit(&events, ShellEvent::Snapshot(snapshot(&shell))),
+            Ok(ShellCommand::Sync) => {
+                shell.resend_notices();
+                emit(&events, ShellEvent::Snapshot(snapshot(&shell)));
+            }
             Ok(ShellCommand::Retry) => {
                 if let Err(error) = shell.retry() {
                     emit(&events, ShellEvent::Error(error));

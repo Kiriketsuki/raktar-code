@@ -2,7 +2,7 @@
 
 use crate::environment_bindings::{
     DEFAULT_BINDINGS, KeyboardBindingRule, KeyboardBindings, SIDEBAR_SHOW_HIDE_ACTION,
-    effective_chord_for_action,
+    effective_chords_for_action,
 };
 
 pub const PRIMARY_MODIFIER_MACOS_LABEL: &str = "Command";
@@ -62,12 +62,24 @@ impl Chord {
 
 /// The effective sidebar shortcut of the local environment bindings.
 pub fn effective_sidebar_toggle_chord(bindings: Option<&KeyboardBindings>) -> Chord {
+    effective_sidebar_toggle_chords(bindings)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| Chord::primary(SIDEBAR_TOGGLE_KEY))
+}
+
+/// All effective sidebar shortcuts of the local environment bindings.
+pub fn effective_sidebar_toggle_chords(bindings: Option<&KeyboardBindings>) -> Vec<Chord> {
     let server: &[KeyboardBindingRule] = match bindings {
         Some(bindings) => bindings.effective.as_slice(),
         None => &[],
     };
-    effective_chord_for_action(&DEFAULT_BINDINGS, server, SIDEBAR_SHOW_HIDE_ACTION)
-        .unwrap_or_else(|| Chord::primary(SIDEBAR_TOGGLE_KEY))
+    let chords = effective_chords_for_action(&DEFAULT_BINDINGS, server, SIDEBAR_SHOW_HIDE_ACTION);
+    if chords.is_empty() {
+        vec![Chord::primary(SIDEBAR_TOGGLE_KEY)]
+    } else {
+        chords
+    }
 }
 
 /// Turn one chord and platform into the words that a control label shows.

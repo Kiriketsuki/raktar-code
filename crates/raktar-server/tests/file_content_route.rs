@@ -602,8 +602,11 @@ fn slash_drive_form(path: &Path) -> Option<String> {
 
 #[cfg(windows)]
 fn windows_short_path(path: &Path) -> Option<String> {
+    use std::os::windows::process::CommandExt;
     let command = format!("for %I in (\"{}\") do @echo %~sI", path.display());
-    let output = Command::new("cmd").args(["/C", &command]).output().ok()?;
+    let mut process = Command::new("cmd");
+    process.arg("/C").raw_arg(command);
+    let output = process.output().ok()?;
     let text = String::from_utf8(output.stdout).ok()?.trim().to_string();
     let original = path_text(path);
     if text.is_empty() || text.eq_ignore_ascii_case(&original) {

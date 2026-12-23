@@ -13,6 +13,8 @@ In scope for Slice 1:
 - The pending wait state of a pending approval request.
 - The request row in the timeline.
 - The stale notice when a request has no live answer path.
+- A message that a person sends while a request waits.
+- The text of a command on the card: a long text, a cut text and a character that a screen does not draw.
 
 Waiting after Slice 1, in this area:
 
@@ -35,6 +37,7 @@ Outside this area:
 - Thread status labels and notices: `13-thread-operations-and-status.md`.
 - The composer and its controls: `10-thread-creation-and-composer.md`.
 - Permission modes and their settings: `05-provider-engine.md` and `15-settings-and-preferences.md`.
+- Place, time and close of a notice: `08-desktop-shell-and-frame.md` B49 and B50.
 
 ## Actors
 
@@ -61,7 +64,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 
 - B1. A client reads approval requests and request rows from the thread snapshot and thread updates of `02-wire-protocol.md`.
 - B2. The timeline shows one approval card for each pending approval request. The card names the request kind.
-- B3. The request kinds in Slice 1 are command and file change. A command card shows the command text the agent sent. A file change card shows the changed file paths the agent sent.
+- B3. The request kinds in Slice 1 are command and file change. A command card shows the command text the agent sent. A file change card shows the changed file paths the agent sent. B29 to B31 say how the card shows this text.
 - B4. The card shows the reason the agent sent when a reason is present.
 - B5. A pending request with a live answer path shows an Approve action and a Decline action.
 - B6. The card disables both actions while the client sends an answer. A client without the `state-operate` scope sees both actions disabled.
@@ -91,13 +94,29 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 - B21. An input with no maximum length or with the entry None has no bound of its own, as in the baseline. For a message of the agent, `05-provider-engine.md` B112 still bounds the line.
 - B22. The server waits for the answer with no time limit, as in the baseline. An answer ends the wait. Stop, an agent exit and an orderly close cancel the request.
 
+### Slice 1 clarification: Message while a request waits
+
+- B23. A person can send a message while an approval request waits. The composer then says that a message declines the request and gives the agent a new direction. This is baseline behaviour.
+- B24. The send first declines each pending request whose card shows in the timeline. A card that B28 holds back does not count. The app sends one Answer approval request of B8 for each of them, with the decision decline, and waits for each reply. It leaves out a request with no live answer path. After the last reply, the app sends the text with the Send message command of `04-orchestration-core.md`. This is baseline behaviour.
+- B25. The server has no command that does both. It does not know that these commands belong together, and it checks each one on its own. Send message names no approval request. This is baseline behaviour.
+- B26. The app sends no message in each of these cases. An answer failed. Another answer to one of these requests is on its way. A new approval request arrived in the view of the app. The person changed the text or opened another thread. The text then stays in the draft, and the app shows the reason. A decline that the server accepted stays a decline. This is baseline behaviour.
+- B27. The check for a new request is a check of the app in its own view. A request can reach the server after this check, and then the message still goes out. In Slice 1 the message replaces the active attempt under `04-orchestration-core.md` B20. The provider engine then cancels each request of the old attempt that is still pending. So a message never approves a request. This is baseline behaviour.
+- B28. A new approval request stays out of view while the person types. This holds while the composer has the keyboard focus and the last key press in it is less than 1.5 seconds old. The card and the words of B23 show after 1.5 seconds with no key press. They show at once when the composer loses the focus and when a send starts. So a send declines no request that the person did not see. This is baseline behaviour.
+
+### Slice 1 clarification: Text of a request on the card
+
+- B29. The text of a command or of file paths stands in a box of at most 160 logical pixels in height. A longer text scrolls inside the box. A hint says so while a part of the text is out of view. This is baseline behaviour.
+- B30. The card shows at most 100,000 UTF-16 code units of the text, and it cuts a longer text in the middle. It shows the start, then the number of code units that it hides, then the last 4,000 code units. So the end of a command always shows. A cut never splits a character of two code units. This is baseline behaviour.
+- B31. A character that a screen does not draw shows by its name, and the name looks different from the text beside it. These are the control characters other than line feed and tab, and the line and paragraph separators. They are also the format characters and the default ignorable characters of Unicode. The parts of an emoji stay as they are. The name is a short escape for carriage return, backspace and escape, such as `\r`. It is the code point for each other character, such as `U+202E`. The start of a text shows at most 2,000 groups of such names, and the end of a cut text at most 200. The card cuts a text with more groups as B30 says. This is baseline behaviour. Docs: https://www.unicode.org/reports/tr44/.
+- B32. No keyboard shortcut approves or declines a request. This is baseline behaviour. The order and the look of the parts of a card are a build choice.
+
 ## States and transitions
 
 Approval request states are pending, resolved, cancelled and expired.
 
 - New request to pending on the agent permission ask under `05-provider-engine.md` B30.
 - Pending to resolved on an accepted approve or decline answer.
-- Pending to cancelled on Stop, an agent exit or an orderly close of the provider worker under `05-provider-engine.md` B12, B40 and B41.
+- Pending to cancelled on Stop, an agent exit or an orderly close of the provider worker under `05-provider-engine.md` B12, B40 and B41. A message that replaces the active attempt does the same under B27.
 - Pending to expired on a failed worker connection or a server restart under `05-provider-engine.md` B41.
 - Resolved, cancelled and expired are final. No state returns to pending.
 
@@ -172,6 +191,7 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - E9. The provider worker connection fails or the server restarts. Area 05 expires pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt.
 - E10. Offline: no case. Area 14 owns a missing local connection.
 - E11. Answer approval request omits the approval decision. The server resolves the request with no decision and marks its row completed. The provider engine cannot deliver the answer. The timeline adds an error row that reports the answer delivery was not confirmed.
+- E12. An answer of B24 fails, for example because another client answered the request. The app sends no message and shows the reason. The text stays in the draft.
 
 ## Acceptance criteria
 
@@ -186,8 +206,13 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - A9. (E11) Send an answer with no decision. Check the resolved request, completed row and error row for unconfirmed delivery.
 - A10. (B19, B21) Send approval card detail and reason from the agent up to the line bound of `05-provider-engine.md` B112. Check that the server takes them.
 - A11. (B20, B22) Leave the approval request unanswered and let no stop, agent exit or orderly close occur. Check that the wait has no time limit of its own and the run stays open. Then answer, stop, let the agent exit or close in order. Check each ends the wait.
+- A12. (B23, B24, B25) Let two requests wait and show both cards. Check that the composer says what a message does. Send a message. Check that the server gets one decline for each request and then the message. Check that both requests have the state resolved and the decision decline.
+- A13. (B24, B26, E12) Let two requests wait. Let the server refuse the second answer. Send a message. Check that the server gets no message. Check that the first request stays declined. Check that the text is still in the composer. Do the same with a new request that arrives before the last reply. Check that a notice gives the reason.
+- A14. (B27) Keep the update with a new request from reaching the app. Send a message during the run. Check that the server takes the message. Check that the new request has the state cancelled. Check that the agent did not run the command of this request.
+- A15. (B28) Type in the composer and let a request arrive. Check that no card shows while the keys follow each other in less than 1.5 seconds. Stop the typing. Check that the card shows after 1.5 seconds. Type again and let another request arrive. Send the text at once. Check that the server gets no answer to this request.
+- A16. (B29, B30, B31, B32) Show a command of 50 lines. Check that the box is at most 160 logical pixels high. Check that a hint asks the person to scroll. Show a command of 100,001 code units. Check that the card shows the number of hidden code units. Check that it shows the last 4,000 code units. Show a command with a carriage return, a zero width space and the character U+202E. Check that the card shows the name of each one. Press each default shortcut except the stop shortcut while the card shows. Check that no key answers the request.
 
 ## Open questions
 
-- Q1. Should the composer also show the pending approval card and its actions in Slice 1? Owner lane: spec lane for areas 10 and 11. Blocking requirement: B2 and B5. Current default: the timeline card only. Status: open.
+- Q1. Should the composer also show the pending approval card and its actions in Slice 1? Owner lane: spec lane for areas 10 and 11. Blocking requirement: B2 and B5. Status: answered. Answer: no, as in the baseline. The card shows in the timeline only, and the composer shows the words of B23.
 - Q2. What exact words should the stale notice show? Owner lane: build. Blocking requirement: B17. Current default: a short notice that the run must stop or restart before an answer can arrive. Status: open.

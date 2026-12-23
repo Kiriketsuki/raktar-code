@@ -23,11 +23,8 @@ use raktar_app::main_window::{AppRuntime, MainWindow, open_error_window, open_ma
 use raktar_app::new_thread::{new_thread_allowed, new_thread_project_id};
 use raktar_app::route_view::{Route, TopBarContent};
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
-use raktar_app::shortcuts::{
-    Chord, GPUI_PRIMARY_MACOS, GPUI_PRIMARY_OTHER, Platform, effective_new_thread_chords,
-    shortcut_label,
-};
-use raktar_app::storage::{FileStateStore, LocalStateStore};
+use raktar_app::shortcuts::{Chord, Platform, effective_new_thread_chords, shortcut_label};
+use raktar_app::storage::FileStateStore;
 use raktar_app::texts;
 use raktar_app::window_placement::{PlacementTracker, default_placement};
 use raktar_client::{CatalogPhase, ConnectionState, ConnectionUpdate};
@@ -66,15 +63,19 @@ impl Drop for TempDir {
     }
 }
 
-fn primary_key(key: &str) -> String {
-    let primary = match Platform::current() {
-        Platform::MacOs => GPUI_PRIMARY_MACOS,
-        Platform::Other => GPUI_PRIMARY_OTHER,
-    };
-    format!("{primary}-{key}")
+fn primary_key(key: &'static str) -> &'static str {
+    match (Platform::current(), key) {
+        (Platform::MacOs, "n") => "cmd-n",
+        (Platform::MacOs, "shift-o") => "cmd-shift-o",
+        (Platform::MacOs, "k") => "cmd-k",
+        (_, "n") => "ctrl-n",
+        (_, "shift-o") => "ctrl-shift-o",
+        (_, "k") => "ctrl-k",
+        _ => key,
+    }
 }
 
-fn press_shortcut(visual: &mut VisualTestContext, key: &str) {
+fn press_shortcut(visual: &mut VisualTestContext, key: &'static str) {
     let keystroke = Keystroke::parse(key).expect("keystroke");
     visual.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
@@ -384,7 +385,7 @@ fn project_catalog_and_drafts() -> (CatalogData, BTreeMap<String, Draft>) {
 #[gpui::test]
 fn b30_a16_new_thread_shortcut_opens_a_project_draft(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_thread_fixture(cx, "shortcut-open");
-    press_shortcut(&mut visual, &primary_key("n"));
+    press_shortcut(&mut visual, primary_key("n"));
     let first = draft_id(&mut visual, window).expect("new draft");
     assert!(!first.is_empty());
     let top = top_bar(&mut visual, window);
@@ -404,13 +405,13 @@ fn b30_a16_new_thread_shortcut_opens_a_project_draft(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a16_b17_shift_shortcut_creates_a_draft_and_reuses_the_empty_one(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_thread_fixture(cx, "shortcut-reuse");
-    press_shortcut(&mut visual, &primary_key("n"));
+    press_shortcut(&mut visual, primary_key("n"));
     let first = draft_id(&mut visual, window).expect("new draft");
     visual.simulate_keystrokes("note");
     support::draw(&mut visual);
     open_route(&mut visual, window, thread_route());
     focus_root(&mut visual, window);
-    press_shortcut(&mut visual, &primary_key("shift-o"));
+    press_shortcut(&mut visual, primary_key("shift-o"));
     let second = draft_id(&mut visual, window).expect("second draft");
     assert_ne!(second, first);
     open_route(
@@ -423,7 +424,7 @@ fn a16_b17_shift_shortcut_creates_a_draft_and_reuses_the_empty_one(cx: &mut Test
     assert_eq!(composer_text(&mut visual, window).as_deref(), Some("note"));
     open_route(&mut visual, window, thread_route());
     focus_root(&mut visual, window);
-    press_shortcut(&mut visual, &primary_key("shift-o"));
+    press_shortcut(&mut visual, primary_key("shift-o"));
     assert_eq!(
         draft_id(&mut visual, window).as_deref(),
         Some(second.as_str())
@@ -442,9 +443,9 @@ fn b30_a16_new_thread_shortcut_follows_environment_bindings(cx: &mut TestAppCont
     });
     support::draw(&mut visual);
     focus_root(&mut visual, window);
-    press_shortcut(&mut visual, &primary_key("n"));
+    press_shortcut(&mut visual, primary_key("n"));
     assert_eq!(route_of(&mut visual, window), thread_route());
-    press_shortcut(&mut visual, &primary_key("k"));
+    press_shortcut(&mut visual, primary_key("k"));
     assert!(draft_id(&mut visual, window).is_some());
 }
 
@@ -460,8 +461,8 @@ fn e9_a17_new_thread_shortcut_with_no_project_changes_nothing(cx: &mut TestAppCo
     apply_catalog(&mut visual, window, live_catalog(Vec::new(), Vec::new()));
     focus_root(&mut visual, window);
     let history_before = history_len(&mut visual, window);
-    press_shortcut(&mut visual, &primary_key("n"));
-    press_shortcut(&mut visual, &primary_key("shift-o"));
+    press_shortcut(&mut visual, primary_key("n"));
+    press_shortcut(&mut visual, primary_key("shift-o"));
     assert_eq!(route_of(&mut visual, window), Route::Home);
     assert_eq!(history_len(&mut visual, window), history_before);
     assert!(visual.debug_bounds(DRAFT_VIEW_ID).is_none());
@@ -472,8 +473,8 @@ fn e9_a17_new_thread_shortcut_with_no_project_changes_nothing(cx: &mut TestAppCo
 fn e8_a16_new_thread_shortcut_does_nothing_on_boot_screen(cx: &mut TestAppContext) {
     let (dir, window, mut visual) = open_window(cx, "shortcut-boot");
     focus_root(&mut visual, window);
-    press_shortcut(&mut visual, &primary_key("n"));
-    press_shortcut(&mut visual, &primary_key("shift-o"));
+    press_shortcut(&mut visual, primary_key("n"));
+    press_shortcut(&mut visual, primary_key("shift-o"));
     assert_eq!(route_of(&mut visual, window), Route::Home);
     assert_eq!(history_len(&mut visual, window), 1);
     assert!(visual.debug_bounds(DRAFT_VIEW_ID).is_none());
@@ -500,7 +501,7 @@ fn e8_a16_new_thread_shortcut_does_nothing_over_modal_overlay(cx: &mut TestAppCo
     let before = draft_id(&mut visual, window).expect("home draft");
     open_overlay(&mut visual, window);
     let history_before = history_len(&mut visual, window);
-    press_shortcut(&mut visual, &primary_key("n"));
+    press_shortcut(&mut visual, primary_key("n"));
     assert_eq!(
         draft_id(&mut visual, window).as_deref(),
         Some(before.as_str())
@@ -539,7 +540,7 @@ fn e8_a16_new_thread_shortcut_does_nothing_on_error_screen(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     focus_root(&mut visual, window);
-    press_shortcut(&mut visual, &primary_key("n"));
+    press_shortcut(&mut visual, primary_key("n"));
     assert_eq!(route_of(&mut visual, window), Route::Home);
     assert_eq!(history_len(&mut visual, window), 1);
     assert!(visual.debug_bounds(DRAFT_VIEW_ID).is_none());

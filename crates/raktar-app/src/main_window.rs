@@ -4,29 +4,33 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, Div, FocusHandle, Global, InteractiveElement,
-    IntoElement, ParentElement, Pixels, PlatformDisplay, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds,
-    WindowDecorations, WindowHandle, WindowOptions, div, point, px, rgb, size,
+    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, Global,
+    InteractiveElement, IntoElement, ParentElement, Pixels, PlatformDisplay, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window,
+    WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, point, px, rgb, size,
 };
 
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{
     BootContent, ConnectionContent, MainContent, MainViewState, fatal_effect_message,
 };
+use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
+use crate::error_notice::ErrorOrigin;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
+use crate::main_route::render_route_content;
+use crate::notice_view::StandingNoticeView;
 use crate::preferences::DevicePreferences;
+use crate::route_view::RouteView;
 use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle};
 use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
 use crate::texts;
 use crate::theme::{
     APP_ICON_FONT_SIZE, APP_ICON_SIZE, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y,
-    ERROR_DIALOG_HEIGHT, ERROR_DIALOG_PADDING, ERROR_DIALOG_WIDTH, MAIN_CONTENT_PADDING,
-    TEXT_SIZE_BODY, TEXT_SIZE_HEADING, TRAFFIC_LIGHT_INSET_X, TRAFFIC_LIGHT_INSET_Y, Theme,
-    WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
+    MAIN_CONTENT_PADDING, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, TRAFFIC_LIGHT_INSET_X,
+    TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
-use crate::top_bar::{TopBarFocus, render_top_bar};
+use crate::top_bar::{TopBarFocus, render_top_bar, render_top_bar_content};
 use crate::window_placement::{
     Placement, PlacementTracker, Rect, default_placement, restore_placement,
 };
@@ -34,11 +38,11 @@ use crate::window_title::window_title;
 
 /// App state that outlives the main window. The runtime stops the server on quit.
 pub struct AppRuntime {
-    shell: Option<ShellHandle>,
+    pub(crate) shell: Option<ShellHandle>,
     placement: PlacementTracker,
     store: Option<FileStateStore>,
     started: Instant,
-    fatal_shown: bool,
+    pub(crate) fatal_shown: bool,
 }
 
 impl Global for AppRuntime {}
@@ -99,7 +103,7 @@ fn prepare_state(cx: &mut App) -> Option<(PathBuf, FileStateStore, Placement)> {
     let state_home = match state_home {
         Ok(folder) => folder,
         Err(error) => {
-            open_error_window(cx, error.message().to_string());
+            open_error_window(cx, ErrorOrigin::Startup, error.message().to_string());
             return None;
         }
     };
@@ -117,20 +121,20 @@ fn start_local_shell(cx: &mut App, state_home: PathBuf) -> Option<(ShellHandle, 
     let launcher = match LocalServerLauncher::new(LauncherConfig::new(state_home)) {
         Ok(launcher) => launcher,
         Err(error) => {
-            open_error_window(cx, error.message().to_string());
+            open_error_window(cx, ErrorOrigin::Startup, error.message().to_string());
             return None;
         }
     };
     let mut shell = LocalConnectionShell::new(launcher);
     if let Err(error) = shell.start(Duration::ZERO) {
-        open_error_window(cx, error.message().to_string());
+        open_error_window(cx, ErrorOrigin::Startup, error.message().to_string());
         return None;
     }
     let origin = Instant::now();
     match ShellHandle::spawn(shell, origin) {
         Ok(handle) => Some((handle, origin)),
         Err(error) => {
-            open_error_window(cx, error.message().to_string());
+            open_error_window(cx, ErrorOrigin::Startup, error.message().to_string());
             None
         }
     }
@@ -237,14 +241,20 @@ fn reveal_main_window(cx: &mut App, opened: Task<gpui::Result<WindowHandle<MainW
 
 /// Main window view. Its content is a pure view model plus the top bar strip.
 pub struct MainWindow {
-    state: MainViewState,
-    project_title: Option<String>,
-    thread_title: Option<String>,
+    pub(crate) state: MainViewState,
+    pub(crate) view: RouteView,
+    pub(crate) app_shown: bool,
+    pub(crate) notice_model: ConnectionNoticeModel,
+    pub(crate) current_notice: Option<ConnectionNotice>,
+    pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
     applied_title: Option<String>,
     minimize_focus: FocusHandle,
     maximize_focus: FocusHandle,
     close_focus: FocusHandle,
     retry_focus: FocusHandle,
+    pub(crate) home_focus: FocusHandle,
+    pub(crate) notice_focus: FocusHandle,
+    pub(crate) root_focus: FocusHandle,
     _poll_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -274,13 +284,19 @@ impl MainWindow {
         };
         Self {
             state: MainViewState::new(),
-            project_title: None,
-            thread_title: None,
+            view: RouteView::new(),
+            app_shown: false,
+            notice_model: ConnectionNoticeModel::new(),
+            current_notice: None,
+            notice_view: None,
             applied_title: None,
             minimize_focus: cx.focus_handle(),
             maximize_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
             retry_focus: cx.focus_handle(),
+            home_focus: cx.focus_handle(),
+            notice_focus: cx.focus_handle(),
+            root_focus: cx.focus_handle(),
             _poll_task: poll_task,
             _subscriptions: Vec::new(),
         }
@@ -291,18 +307,35 @@ impl MainWindow {
             view.on_bounds_changed(window, cx);
         });
         self._subscriptions.push(subscription);
+        let focus_lost = cx.on_focus_lost(window, |view, window, cx| {
+            view.restore_focus_after_loss(window, cx);
+        });
+        self._subscriptions.push(focus_lost);
         window.on_window_should_close(cx, |window, cx| {
             save_placement_on_close(window, cx);
             true
         });
-        if let Some(runtime) = cx.try_global::<AppRuntime>()
-            && let Some(shell) = runtime.shell.as_ref()
-            && shell.request_snapshot().is_err()
-        {
-            // The worker ended and its own error event is the report.
+        let snapshot_error = match cx.try_global::<AppRuntime>() {
+            Some(runtime) => match runtime.shell.as_ref() {
+                Some(shell) => shell
+                    .request_snapshot()
+                    .err()
+                    .map(|error| error.message().to_string()),
+                None => None,
+            },
+            None => None,
+        };
+        if let Some(message) = snapshot_error {
+            open_error_window(cx, ErrorOrigin::Running, message);
         }
         self.applied_title = None;
         self.apply_window_title(window);
+    }
+
+    fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.root_focus.is_rendered(window) {
+            window.focus(&self.root_focus, cx);
+        }
     }
 
     pub fn poll_at(&mut self, now: Duration, cx: &mut Context<Self>) {
@@ -317,6 +350,11 @@ impl MainWindow {
         for event in events {
             changed |= self.apply_shell_event(event, now, cx);
         }
+        if self.state.app_ready() && !self.app_shown {
+            self.app_shown = true;
+            changed = true;
+        }
+        self.refresh_connection_notice(now, cx);
         poll_placement(now, cx);
         let migrating = matches!(
             self.state.content(now),
@@ -330,7 +368,7 @@ impl MainWindow {
         }
     }
 
-    fn apply_shell_event(
+    pub fn apply_shell_event(
         &mut self,
         event: ShellEvent,
         now: Duration,
@@ -348,7 +386,7 @@ impl MainWindow {
             ShellEvent::Effects(effects) => {
                 self.state.apply_effects(&effects);
                 if let Some(message) = fatal_effect_message(&effects) {
-                    open_error_window(cx, message.to_string());
+                    open_error_window(cx, ErrorOrigin::Startup, message.to_string());
                 }
                 true
             }
@@ -356,8 +394,16 @@ impl MainWindow {
                 self.state.apply_snapshot(snapshot);
                 true
             }
+            ShellEvent::Catalog(data) => {
+                self.apply_catalog_data(data, cx);
+                true
+            }
+            ShellEvent::Thread(data) => {
+                self.apply_thread_data(data, cx);
+                true
+            }
             ShellEvent::Error(error) => {
-                open_error_window(cx, error.message().to_string());
+                open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
                 false
             }
         }
@@ -380,12 +426,12 @@ impl MainWindow {
             None => return,
         };
         if let Err(error) = result {
-            open_error_window(cx, error.message().to_string());
+            open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
         }
     }
 
     fn apply_window_title(&mut self, window: &mut Window) {
-        let title = window_title(self.project_title.as_deref(), self.thread_title.as_deref());
+        let title = self.view.window_title();
         if self.applied_title.as_deref() != Some(title.as_str()) {
             window.set_window_title(&title);
             self.applied_title = Some(title);
@@ -401,31 +447,53 @@ impl Render for MainWindow {
         let content = self.state.content(now);
         let retry_click =
             cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.retry(cx));
-        let main_area = render_main_content(&theme, content, &self.retry_focus, retry_click);
+        let home_click =
+            cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.go_home(cx));
+        let main_area = if self.app_shown {
+            render_route_content(&theme, self.view.result(), &self.home_focus, home_click)
+        } else {
+            render_main_content(&theme, content, &self.retry_focus, retry_click)
+        };
         let focus = TopBarFocus {
             minimize: &self.minimize_focus,
             maximize: &self.maximize_focus,
             close: &self.close_focus,
         };
-        let top_bar = render_top_bar(&theme, cfg!(not(target_os = "macos")), &focus, div(), div());
-        div()
+        let top_bar_content = self.view.top_bar();
+        let top_bar = render_top_bar(
+            &theme,
+            cfg!(not(target_os = "macos")),
+            &focus,
+            div(),
+            render_top_bar_content(&theme, &top_bar_content),
+        );
+        let mut root = div()
+            .id("main-window-root")
             .flex()
             .flex_col()
             .size_full()
+            .track_focus(&self.root_focus)
             .bg(rgb(theme.palette.background))
-            .child(top_bar)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .w_full()
-                    .items_center()
-                    .justify_center()
-                    .p(px(MAIN_CONTENT_PADDING))
-                    .child(main_area),
-            )
+            .child(top_bar);
+        if self.app_shown
+            && let Some(notice) = self.notice_view.clone()
+        {
+            root = root.child(notice);
+        }
+        root.child(main_content_area(main_area))
     }
+}
+
+fn main_content_area(child: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .p(px(MAIN_CONTENT_PADDING))
+        .child(child)
 }
 
 fn render_main_content(
@@ -549,7 +617,7 @@ fn app_icon(theme: &Theme) -> impl IntoElement {
         )
 }
 
-fn body_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
+pub(crate) fn body_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
     div()
         .text_size(px(TEXT_SIZE_BODY))
@@ -557,7 +625,7 @@ fn body_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
         .child(text)
 }
 
-fn heading_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
+pub(crate) fn heading_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
     div()
         .text_size(px(TEXT_SIZE_HEADING))
@@ -565,100 +633,7 @@ fn heading_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
         .child(text)
 }
 
-/// Error dialog view with the message and one quit control. Spec 08 B5 and E3.
-pub struct ErrorDialog {
-    message: String,
-    quit_focus: FocusHandle,
-}
-
-impl ErrorDialog {
-    pub fn new(message: String, cx: &mut Context<Self>) -> Self {
-        Self {
-            message,
-            quit_focus: cx.focus_handle(),
-        }
-    }
-
-    fn install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.on_window_should_close(cx, |_window, cx| {
-            cx.quit();
-            true
-        });
-        window.set_window_title(texts::APP_DISPLAY_NAME);
-        window.focus(&self.quit_focus, cx);
-    }
-}
-
-impl Render for ErrorDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = current_theme(cx);
-        let quit_click =
-            cx.listener(|_this: &mut ErrorDialog, _: &ClickEvent, _window, cx| cx.quit());
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap(px(CONTENT_GAP))
-            .p(px(ERROR_DIALOG_PADDING))
-            .bg(rgb(theme.palette.background))
-            .child(heading_text(&theme, texts::ERROR_HEADING))
-            .child(body_text(&theme, self.message.clone()))
-            .child(
-                div()
-                    .id("error-dialog-quit")
-                    .track_focus(&self.quit_focus)
-                    .tab_stop(true)
-                    .role(Role::Button)
-                    .aria_label(texts::QUIT_ARIA_LABEL)
-                    .px(px(CONTROL_PADDING_X))
-                    .py(px(CONTROL_PADDING_Y))
-                    .border_1()
-                    .border_color(rgb(theme.palette.border))
-                    .rounded_sm()
-                    .text_size(px(TEXT_SIZE_BODY))
-                    .text_color(rgb(theme.palette.foreground))
-                    .on_click(quit_click)
-                    .child(texts::QUIT_LABEL),
-            )
-    }
-}
-
-/// Open the small app error dialog, then quit when the person closes it. Spec 08 B5, E3.
-pub fn open_error_window(cx: &mut App, message: String) {
-    if cx.has_global::<AppRuntime>() {
-        let runtime = cx.global_mut::<AppRuntime>();
-        if runtime.fatal_shown {
-            return;
-        }
-        runtime.fatal_shown = true;
-    }
-    let bounds = Bounds::centered(
-        None,
-        size(px(ERROR_DIALOG_WIDTH), px(ERROR_DIALOG_HEIGHT)),
-        cx,
-    );
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some(texts::APP_DISPLAY_NAME.into()),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let opened = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| ErrorDialog::new(message, cx));
-        view.update(cx, |dialog, cx| dialog.install(window, cx));
-        view
-    });
-    cx.spawn(async move |cx| {
-        if opened.await.is_err() {
-            cx.update(|cx| cx.quit());
-        }
-    })
-    .detach();
-}
+pub use crate::error_window::open_error_window;
 
 fn poll_placement(now: Duration, cx: &mut App) {
     if !cx.has_global::<AppRuntime>() {
@@ -698,7 +673,7 @@ fn runtime_now(cx: &impl gpui::AppContext) -> Duration {
     cx.read_global(|runtime: &AppRuntime, _| runtime.started.elapsed())
 }
 
-fn current_theme(cx: &App) -> Theme {
+pub(crate) fn current_theme(cx: &App) -> Theme {
     cx.try_global::<Theme>()
         .copied()
         .unwrap_or_else(Theme::light)

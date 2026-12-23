@@ -73,6 +73,7 @@ impl HttpState {
         }
         let raktar_host::HostTask {
             handle,
+            force: _force,
             events,
             join,
         } = raktar_host::spawn_host(raktar_host::HostConfig::default());

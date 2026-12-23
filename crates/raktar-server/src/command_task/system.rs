@@ -246,6 +246,21 @@ impl CommandSystem {
         self.store_handle.clone()
     }
 
+    pub(crate) fn agent_hosts(&self) -> Vec<raktar_host::HostForceHandle> {
+        let mut hosts = Vec::new();
+        if let Some(workers) = &self.provider_workers
+            && let Some(handle) = workers.force_handle()
+        {
+            hosts.push(handle);
+        }
+        if let Some(check) = &self.ready_check
+            && let Some(handle) = check.force_handle()
+        {
+            hosts.push(handle);
+        }
+        hosts
+    }
+
     pub fn start_ready_check(&mut self, config: ReadyCheckConfig) -> ReadyCheckHandle {
         if let Some(system) = &self.ready_check {
             return system.handle();

@@ -1,0 +1,548 @@
+mod common;
+mod provider_worker_support;
+
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::process::{
+    processes_with_marker, wait_child_exit, wait_no_processes_with_marker, wait_process_gone,
+};
+use common::{
+    TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, owner_record,
+    spawn_ready, unique_secret,
+};
+use provider_worker_support::{agent_settings, args, fake_agent_path};
+use raktar_core::{
+    Command as CoreCommand, CreateProject, CreateThread, DecisionState, DeliveryChoice,
+    LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, RecordProviderCheck,
+    SaveLocalAgentSettings, SendMessage, WORK_STYLE_NORMAL, apply, decide,
+    decide_save_local_agent_settings, decide_send_message, record_provider_check, thread_stream,
+};
+use raktar_messages::{
+    Event, LocalAgentSettings, ReadModelChange as MessageChange, VALUE_VERSION, to_text, write,
+};
+use raktar_server::error::EXIT_STARTUP_FAILURE;
+use raktar_server::identity::load_or_create_environment_identity;
+use raktar_server::state_home;
+use raktar_store::{
+    ActionRecord, ActionStatus, CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store,
+    TargetKind,
+};
+use serde_json::Value as JsonValue;
+
+const PROJECT_ID: &str = "project-1";
+const THREAD_ID: &str = "thread-1";
+const RUN_ID: &str = "run-thread-1";
+const ATTEMPT_ID: &str = "attempt-thread-1";
+const MESSAGE_ID: &str = "message-1";
+const TIME: &str = "2027-01-01T00:00:00Z";
+const WORKSPACE_FOLDER: &str = "workspace";
+const REQUEST_LOG_NAME: &str = "requests-orphan.txt";
+const LAUNCH_FILE_NAME: &str = "launch-message.json";
+const STDERR_LOG_NAME: &str = "server-stderr.log";
+const STOP_WAIT: Duration = Duration::from_secs(12);
+const AGENT_WAIT: Duration = Duration::from_secs(10);
+const LOG_POLL: Duration = Duration::from_millis(20);
+const AGENT_MODELS: &[&str] = &["--models", "a=Alpha,b=Beta"];
+const DESKTOP_PARENT_EXAMPLE: &str = "desktop_parent";
+
+fn server_binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_raktar-server"))
+}
+
+fn desktop_parent_binary() -> PathBuf {
+    let server = server_binary();
+    let profile = server.parent().expect("server profile folder");
+    let helper = profile.join("examples").join(format!(
+        "{DESKTOP_PARENT_EXAMPLE}{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    assert!(
+        helper.is_file(),
+        "missing desktop parent helper binary at {}",
+        helper.display()
+    );
+    helper
+}
+
+fn spawn_desktop_parent(home: &TempHome) -> (Child, u32) {
+    let port = free_loopback_port("127.0.0.1");
+    let secret = unique_secret("orphan-secret");
+    let token = derive_token(&secret);
+    let launch_file = home.path.join(LAUNCH_FILE_NAME);
+    let line = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
+    fs::write(&launch_file, line).expect("write launch message");
+    let mut child = Command::new(desktop_parent_binary())
+        .arg(server_binary())
+        .arg(&launch_file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("spawn desktop parent");
+    let stdout = child.stdout.take().expect("parent stdout piped");
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut line = String::new();
+        let result = BufReader::new(stdout).read_line(&mut line);
+        let _ = sender.send(result.map(|_| line));
+    });
+    let ready = receiver.recv_timeout(WAIT_TIMEOUT);
+    match ready {
+        Ok(Ok(line)) if line.trim() == "ready" => {}
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("desktop parent did not report readiness");
+        }
+    }
+    let record = owner_record(&home.path);
+    let server_pid = record["process_id"]
+        .as_u64()
+        .expect("owner process id")
+        .try_into()
+        .expect("process id fits u32");
+    (child, server_pid)
+}
+
+fn kill_desktop_parent(mut parent: Child) {
+    parent.kill().expect("end the desktop parent by force");
+    parent.wait().expect("reap the desktop parent");
+}
+
+fn owner_record_path(home: &TempHome) -> PathBuf {
+    home.path.join(state_home::OWNER_RUNTIME_FILE_NAME)
+}
+
+fn wait_log_line(path: &Path, needle: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let found = fs::read_to_string(path)
+            .map(|text| text.lines().any(|line| line == needle))
+            .unwrap_or(false);
+        if found {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(LOG_POLL);
+    }
+}
+
+fn new_event(event: &Event) -> NewEvent {
+    NewEvent {
+        event_id: event.event_id.clone(),
+        stream: event.stream.clone(),
+        stream_position: i64::try_from(event.stream_position).expect("position"),
+        event_type: event.event_type.clone(),
+        occurred_at: 1,
+        run_id: event.run_id.clone(),
+        turn_step_id: event.turn_step_id.clone(),
+        payload: to_text(event).expect("encode event"),
+        schema_version: 1,
+    }
+}
+
+fn convert_change(change: &MessageChange) -> ReadModelChange {
+    match change {
+        MessageChange::Put {
+            kind,
+            key,
+            record_text,
+            thread_id,
+            place,
+        } => ReadModelChange::Put {
+            kind: kind.clone(),
+            key: key.clone(),
+            record_text: record_text.clone(),
+            thread_id: thread_id.clone(),
+            place: place.map(|value| i64::try_from(value).expect("place")),
+        },
+        MessageChange::Delete { kind, key } => ReadModelChange::Delete {
+            kind: kind.clone(),
+            key: key.clone(),
+        },
+    }
+}
+
+fn action_record(request: &raktar_messages::ActionRequest) -> ActionRecord {
+    ActionRecord {
+        action_id: request.action_id.clone(),
+        command_id: request.command_id.clone(),
+        thread_id: request.thread_id.clone(),
+        kind: request.kind.clone(),
+        request_body: write(&request.request_body, VALUE_VERSION).expect("encode action"),
+        status: ActionStatus::Pending,
+        attempt_count: 0,
+        available_at: 1,
+        owner: None,
+        created_at: 1,
+        updated_at: 1,
+        completed_at: None,
+        last_error: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_events(
+    store: &mut Store,
+    command_id: &str,
+    command_name: &str,
+    target_kind: TargetKind,
+    target: &str,
+    target_stream: &str,
+    events: &[Event],
+    changes: &[MessageChange],
+    actions: Vec<ActionRecord>,
+) {
+    let request = CommitRequest {
+        command_id: command_id.to_string(),
+        target_kind,
+        target: target.to_string(),
+        target_stream: target_stream.to_string(),
+        command_name: command_name.to_string(),
+        accepted_at: 1,
+        status: CommandStatus::Accepted,
+        error: None,
+        reply_text: None,
+        events: events.iter().map(new_event).collect(),
+        read_model_changes: changes.iter().map(convert_change).collect(),
+        queued_actions: actions,
+    };
+    store.commit(request).expect("commit seed");
+}
+
+fn apply_events(state: DecisionState, events: &[Event]) -> DecisionState {
+    events.iter().fold(state, |next, event| {
+        apply(next, event).expect("apply seed event")
+    })
+}
+
+fn seed_project(store: &mut Store, state: DecisionState, workspace_root: &str) -> DecisionState {
+    let project = decide(
+        &state,
+        &CoreCommand::CreateProject(CreateProject {
+            command_id: "cmd-project".to_string(),
+            event_id: "evt-project".to_string(),
+            stream: format!("project:{PROJECT_ID}"),
+            occurred_at: TIME.to_string(),
+            project_id: PROJECT_ID.to_string(),
+            title: "Project".to_string(),
+            workspace_root: workspace_root.to_string(),
+        }),
+    )
+    .expect("create project");
+    commit_events(
+        store,
+        "cmd-project",
+        "project-create",
+        TargetKind::Project,
+        PROJECT_ID,
+        &format!("project:{PROJECT_ID}"),
+        &project.events,
+        &project.read_model_changes,
+        Vec::new(),
+    );
+    apply_events(state, &project.events)
+}
+
+fn seed_provider_record(store: &mut Store, state: DecisionState, identity: &str) -> DecisionState {
+    let provider = record_provider_check(
+        &state,
+        &RecordProviderCheck {
+            command_id: "cmd-provider".to_string(),
+            event_id: "evt-provider".to_string(),
+            stream: format!("environment:{identity}"),
+            occurred_at: TIME.to_string(),
+            provider_id: LOCAL_PROVIDER_ID.to_string(),
+            checked_at: TIME.to_string(),
+            result: ProviderCheckResult::CheckSuccess {
+                agent_version: None,
+                models: None,
+            },
+        },
+    )
+    .expect("record provider");
+    commit_events(
+        store,
+        "cmd-provider",
+        "provider-record-check",
+        TargetKind::Project,
+        identity,
+        &format!("environment:{identity}"),
+        std::slice::from_ref(&provider.event),
+        std::slice::from_ref(&provider.read_model_change),
+        Vec::new(),
+    );
+    apply_events(state, std::slice::from_ref(&provider.event))
+}
+
+fn seed_agent_settings(
+    store: &mut Store,
+    state: DecisionState,
+    identity: &str,
+    settings: LocalAgentSettings,
+) -> DecisionState {
+    let saved = decide_save_local_agent_settings(
+        &state,
+        &SaveLocalAgentSettings {
+            command_id: "cmd-settings".to_string(),
+            event_id: "evt-settings".to_string(),
+            stream: format!("environment:{identity}"),
+            occurred_at: TIME.to_string(),
+            provider_id: LOCAL_PROVIDER_ID.to_string(),
+            settings,
+        },
+    )
+    .expect("save settings");
+    commit_events(
+        store,
+        "cmd-settings",
+        "local-agent-settings-update",
+        TargetKind::Project,
+        identity,
+        &format!("environment:{identity}"),
+        std::slice::from_ref(&saved.event),
+        std::slice::from_ref(&saved.read_model_change),
+        Vec::new(),
+    );
+    apply_events(state, std::slice::from_ref(&saved.event))
+}
+
+fn seed_thread(store: &mut Store, state: DecisionState) -> DecisionState {
+    let thread = decide(
+        &state,
+        &CoreCommand::CreateThread(CreateThread {
+            command_id: "cmd-thread".to_string(),
+            event_id: "evt-thread".to_string(),
+            occurred_at: TIME.to_string(),
+            thread_id: THREAD_ID.to_string(),
+            project_id: PROJECT_ID.to_string(),
+            title: "Thread".to_string(),
+            provider: LOCAL_PROVIDER_ID.to_string(),
+            model: "default".to_string(),
+            permission_mode: PERMISSION_MODE_UNRESTRICTED.to_string(),
+            work_style: WORK_STYLE_NORMAL.to_string(),
+        }),
+    )
+    .expect("create thread");
+    commit_events(
+        store,
+        "cmd-thread",
+        "create-thread",
+        TargetKind::Thread,
+        THREAD_ID,
+        &thread_stream(THREAD_ID),
+        &thread.events,
+        &thread.read_model_changes,
+        Vec::new(),
+    );
+    apply_events(state, &thread.events)
+}
+
+fn seed_pending_send(store: &mut Store, state: DecisionState) {
+    let sent = decide_send_message(
+        &state,
+        &SendMessage {
+            command_id: "cmd-send".to_string(),
+            event_id: "evt-send".to_string(),
+            occurred_at: TIME.to_string(),
+            thread_id: THREAD_ID.to_string(),
+            message_id: MESSAGE_ID.to_string(),
+            text: "Hello".to_string(),
+            delivery: DeliveryChoice::Automatic,
+            run_id: RUN_ID.to_string(),
+            attempt_id: ATTEMPT_ID.to_string(),
+        },
+    )
+    .expect("send message");
+    let action = action_record(&sent.queued_actions[0]);
+    commit_events(
+        store,
+        "cmd-send",
+        "send-message",
+        TargetKind::Thread,
+        THREAD_ID,
+        &thread_stream(THREAD_ID),
+        &sent.events,
+        &sent.read_model_changes,
+        vec![action],
+    );
+}
+
+fn seed_pending_turn(
+    home: &TempHome,
+    identity: &str,
+    workspace_root: &str,
+    settings: LocalAgentSettings,
+) {
+    let path = state_home::database_path(&home.path);
+    let mut store = Store::open(&path).expect("open seed store");
+    let state = DecisionState::default();
+    let state = seed_project(&mut store, state, workspace_root);
+    let state = seed_provider_record(&mut store, state, identity);
+    let state = seed_agent_settings(&mut store, state, identity, settings);
+    let state = seed_thread(&mut store, state);
+    seed_pending_send(&mut store, state);
+}
+
+fn seed_slow_ready_check(home: &TempHome, identity: &str, settings: LocalAgentSettings) {
+    let path = state_home::database_path(&home.path);
+    let mut store = Store::open(&path).expect("open seed store");
+    let state = DecisionState::default();
+    let state = seed_provider_record(&mut store, state, identity);
+    seed_agent_settings(&mut store, state, identity, settings);
+}
+
+fn turn_agent_settings(request_log: &str) -> LocalAgentSettings {
+    let mut arguments = vec!["--turn-script", "wait-cancel"];
+    arguments.extend_from_slice(AGENT_MODELS);
+    arguments.extend_from_slice(&["--request-log", request_log]);
+    agent_settings(&fake_agent_path(), &args(&arguments))
+}
+
+fn slow_agent_settings(request_log: &str) -> LocalAgentSettings {
+    let mut arguments = Vec::from(AGENT_MODELS);
+    arguments.extend_from_slice(&["--slow-handshake-ms", "30000"]);
+    arguments.extend_from_slice(&["--request-log", request_log]);
+    agent_settings(&fake_agent_path(), &args(&arguments))
+}
+
+fn assert_second_start_works(home: &TempHome) {
+    let port = free_loopback_port("127.0.0.1");
+    let mut process = spawn_ready(&home.path, "127.0.0.1", port);
+    assert!(process.is_running());
+    let _ = process.finish();
+}
+
+#[test]
+fn a31_app_end_stops_ready_server_and_second_start_works() {
+    let home = TempHome::new("orphan-ready");
+    let (parent, server_pid) = spawn_desktop_parent(&home);
+    kill_desktop_parent(parent);
+    assert!(
+        wait_process_gone(server_pid, STOP_WAIT),
+        "server stayed alive after the desktop parent ended"
+    );
+    assert!(!owner_record_path(&home).exists(), "owner record stayed");
+    assert_second_start_works(&home);
+}
+
+#[test]
+fn a31_app_end_with_agent_in_turn_ends_agent_and_server() {
+    let home = TempHome::new("orphan-turn");
+    let workspace = home.path.join(WORKSPACE_FOLDER);
+    fs::create_dir_all(&workspace).expect("create workspace");
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let request_log = home.path.join(REQUEST_LOG_NAME);
+    let request_log_text = request_log.to_string_lossy().into_owned();
+    let settings = turn_agent_settings(&request_log_text);
+    let workspace_text = workspace.to_string_lossy().into_owned();
+    seed_pending_turn(&home, &identity, &workspace_text, settings);
+    let (parent, server_pid) = spawn_desktop_parent(&home);
+    assert!(
+        wait_log_line(&request_log, "session/prompt", AGENT_WAIT),
+        "the agent did not enter a turn"
+    );
+    assert!(
+        !processes_with_marker(&request_log_text).is_empty(),
+        "no agent process was running in the turn"
+    );
+    kill_desktop_parent(parent);
+    assert!(
+        wait_process_gone(server_pid, STOP_WAIT),
+        "server stayed alive after the desktop parent ended"
+    );
+    assert!(
+        wait_no_processes_with_marker(&request_log_text, STOP_WAIT),
+        "the agent process stayed alive"
+    );
+    assert!(!owner_record_path(&home).exists(), "owner record stayed");
+    let (second_parent, second_pid) = spawn_desktop_parent(&home);
+    kill_desktop_parent(second_parent);
+    assert!(
+        wait_process_gone(second_pid, STOP_WAIT),
+        "the second server stayed alive"
+    );
+    assert!(
+        wait_no_processes_with_marker(&request_log_text, STOP_WAIT),
+        "an agent from the second start stayed alive"
+    );
+}
+
+#[test]
+fn a31_slow_agent_force_ends_server_and_agent_after_the_limit() {
+    let home = TempHome::new("orphan-force");
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let request_log = home.path.join(REQUEST_LOG_NAME);
+    let request_log_text = request_log.to_string_lossy().into_owned();
+    let settings = slow_agent_settings(&request_log_text);
+    seed_slow_ready_check(&home, &identity, settings);
+    let (parent, server_pid) = spawn_desktop_parent(&home);
+    assert!(
+        wait_log_line(&request_log, "initialize", AGENT_WAIT),
+        "the slow ready check agent did not start"
+    );
+    assert!(
+        !processes_with_marker(&request_log_text).is_empty(),
+        "no agent process was running"
+    );
+    kill_desktop_parent(parent);
+    assert!(
+        wait_process_gone(server_pid, STOP_WAIT),
+        "server stayed alive past its stop limit"
+    );
+    assert!(
+        wait_no_processes_with_marker(&request_log_text, STOP_WAIT),
+        "the agent process stayed alive after the forced end"
+    );
+    assert!(!owner_record_path(&home).exists(), "owner record stayed");
+}
+
+#[test]
+fn app_end_before_readiness_exits_with_readiness_write_failed() {
+    let home = TempHome::new("orphan-early");
+    let port = free_loopback_port("127.0.0.1");
+    let secret = unique_secret("orphan-early-secret");
+    let token = derive_token(&secret);
+    let line = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
+    let log_path = home.path.join(STDERR_LOG_NAME);
+    let log_file = File::create(&log_path).expect("create server log");
+    let mut child = Command::new(server_binary())
+        .current_dir(&home.path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(log_file))
+        .spawn()
+        .expect("spawn server");
+    drop(child.stdout.take());
+    let mut stdin = child.stdin.take().expect("stdin piped");
+    stdin
+        .write_all(line.as_bytes())
+        .expect("write launch message");
+    stdin.flush().expect("flush launch message");
+    drop(stdin);
+    let Some(status) = wait_child_exit(&mut child, WAIT_TIMEOUT) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("server stayed alive after the app ended before readiness");
+    };
+    assert_eq!(status.code(), Some(i32::from(EXIT_STARTUP_FAILURE)));
+    let text = fs::read_to_string(&log_path).expect("read server log");
+    let logs: Vec<JsonValue> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    assert!(
+        logs.iter()
+            .any(|log| log["error_tag"].as_str() == Some("readiness-write-failed")),
+        "server log did not hold readiness-write-failed: {text}"
+    );
+    assert!(!owner_record_path(&home).exists(), "owner record stayed");
+}

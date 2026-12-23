@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod http;
+pub mod process;
 pub mod rig;
 pub mod thread_support;
 pub mod ws;

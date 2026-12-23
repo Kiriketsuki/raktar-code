@@ -13,6 +13,7 @@ use raktar_core::{
     LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID, PROVIDER_RECORD_KIND, ProviderCheckResult,
     RecordProviderCheck, check_cache_lifetime_ms, decode_stored_provider_record,
 };
+use raktar_host::HostForceHandle;
 use raktar_messages::{ProviderRecord, ProviderStatus};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -145,6 +146,12 @@ impl ReadyCheckSystem {
 
     pub fn handle(&self) -> ReadyCheckHandle {
         self.handle.clone()
+    }
+
+    pub(crate) fn force_handle(&self) -> Option<HostForceHandle> {
+        self.host_tasks
+            .as_ref()
+            .map(|tasks| tasks.links.force_handle())
     }
 
     pub async fn shutdown(mut self) {

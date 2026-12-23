@@ -328,7 +328,7 @@ pub(crate) fn next_run_start_number(
 }
 
 pub(crate) fn item_ordinal(start_number: u64, item_number: u64) -> Result<u64, CoreError> {
-    if item_number < FIRST_ITEM_NUMBER || item_number >= RUN_START_STRIDE {
+    if !(FIRST_ITEM_NUMBER..RUN_START_STRIDE).contains(&item_number) {
         return Err(CoreError::Run(RunError::OrdinalOverflow));
     }
     let base = start_number

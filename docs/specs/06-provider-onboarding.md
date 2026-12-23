@@ -113,6 +113,12 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 - B47. The wait counts in the 60 seconds of B16. When these seconds end during the wait, the check fails under E5. The time to delete the session under B17 does not count in them.
 - B48. The ready check compares no session id. A config option update with any session id counts for B45 and B46, before and after the reply to `session/new`. This is baseline behaviour. The conversation of a thread is different. It counts only an update with its own session id, as `05-provider-engine.md` B182 states.
 
+### Slice 1 clarification: Scope of a check request
+
+- B49. A check request needs the scopes `state-read` and `state-operate`. The server checks `state-read` first and then `state-operate`. The baseline needs only `state-read`. The need for `state-operate` is a rule of Raktar Code, not baseline behaviour. The reason for it is that a ready check starts an agent process. `18-environments-and-access.md` B140 tells the person that a holder of the read only preset can start no agent.
+- B50. The server also starts ready checks on its own, as B31 says. These are the check after the server start, the periodic check and the check after a change to configured provider settings. They need no scope, because no client asks for them. The save of a local agent setting needs its own scope. This scope is `providers-configure`, as in the baseline.
+- B51. A session with `state-read` and without `state-operate` still gets the provider record with its last result. It also gets each later update of the record. This includes the result of a check that the server started on its own or that another client asked for.
+
 ## States and transitions
 
 Provider record states:
@@ -180,10 +186,10 @@ All fields below are visible to clients. A sensitive value of an environment var
 ## Messages and protocols
 
 - Agent check exchange. The server speaks the Agent Client Protocol with the local ACP agent over standard input and output. It sends `initialize`, `session/new` and, when the agent advertises deletion, `session/delete`. ACP names the fields. Docs: https://agentclientprotocol.com/.
-- Provider record read. Client to server. Reply: the provider record list.
+- Provider record read. Client to server, with the scope `state-read`. Reply: the provider record list.
 - Provider record update. Server to subscribed clients. Content: all provider records of the environment. It follows a check or settings change that alters a record. The update arrives on the environment profile stream of `02-wire-protocol.md`.
-- Check request. Client to server. Content: optional configured provider id. It asks for a fresh check and model list. Reply: updated provider records.
-- Local agent settings update. Client to server. Content: enabled flag, executable, arguments and environment variables. Each variable carries its name, its sensitive flag, and its value or the redacted flag. Reply: saved settings with no sensitive value, and a new ready check. `15-settings-and-preferences.md` B192 to B196 state what a save does with a sensitive value.
+- Check request. Client to server, with the scopes `state-read` and `state-operate` under B49. Content: optional configured provider id. It asks for a fresh check and model list. Reply: updated provider records.
+- Local agent settings update. Client to server, with the scope `providers-configure`. Content: enabled flag, executable, arguments and environment variables. Each variable carries its name, its sensitive flag, and its value or the redacted flag. Reply: saved settings with no sensitive value, and a new ready check. `15-settings-and-preferences.md` B192 to B196 state what a save does with a sensitive value.
 
 This area names provider record, check request and settings fields. Transport, scope and error tags belong to `02-wire-protocol.md`.
 
@@ -200,6 +206,7 @@ This area names provider record, check request and settings fields. Transport, s
 - E9. A periodic detection check fails for a ready agent. The server keeps the record and repeats the check after 30 seconds. A second failure shows the error.
 - E10. The environment has no network access. The ready check needs no network and gives the same result.
 - E11. A stored local agent setting is outside its bound at the next start. The server rejects the whole settings file, uses default settings and keeps the file. It logs a warning. `15-settings-and-preferences.md` B160 names these settings.
+- E12. A check request comes from a session that lacks a scope of B49. The server answers HTTP 403 `scope-denied` under `02-wire-protocol.md` E5. When the session lacks `state-read`, `details.required_scope` holds `state-read`, also when it lacks both scopes. When the session lacks only `state-operate`, `details.required_scope` holds `state-operate`. The server starts no ready check and changes no provider record. The reply holds no provider record.
 
 ## Acceptance criteria
 
@@ -223,6 +230,7 @@ This area names provider record, check request and settings fields. Transport, s
 - A18. (B15, B45, B46, B47) Use a new ready check for each case. The agent opens the test session with one model when a case gives no other number. This model is in the model option, and there is no separate model list. Send an update with two models after one second. Check that the wait ends at once and that the record holds the two models. Send an update with two models before the reply to `session/new`. Check that the ready check does not wait and that its record has both models. Send an update with one other model after one second. Check that the wait lasts five seconds and that the record holds the other model. Send an update with one model after one second and one with three models after two seconds. Check that the wait ends at the second update and that the record holds the three models. Send an update with two entries of the same id. Check that the wait ends at once and that the record holds one model. Send an update with no model option. Check that the wait lasts five seconds and that the record holds the default model entry. Send an update of another kind only. Check that the wait lasts five seconds. Open the session with two models. Check that the ready check does not wait. Open the session after 57 seconds. Check that the check fails under E5 when the 60 seconds are over.
 - A19. (E8) Make the saved provider record unreadable and start the server again. Check that the record starts in Checking. Check that the server does not reject the settings file of `15-settings-and-preferences.md`.
 - A20. (B45, B46, B48) Use a new ready check for each case. The agent opens the test session with one model. Send an update with two models and another session id before the reply to `session/new`. Check that the ready check does not wait and that the record holds the two models. Send the same update one second after the reply. Check that the wait ends at once and that the record holds the two models.
+- A21. (B31, B49, B50, B51, E12) Open a session with only the scope `state-read` and subscribe to the environment profile stream. Check that the snapshot holds the provider record with its last result. Send a check request in this session. Check HTTP 403 `scope-denied` with `state-operate` in `details.required_scope`. Send a check request in a session with `state-operate` and without `state-read`. Check HTTP 403 `scope-denied` with `state-read` in `details.required_scope`. Check that the reply holds no provider record. Send a check request in a session with neither scope. Check the same refusal with `state-read`. Check that the server started no agent process for these three calls and that the provider record stays the same. Send a check request in a session with `state-read` and `state-operate` and without `providers-configure`. Check that one ready check runs. Check that the first session gets the update of the provider record. Save a local agent setting in a session with `providers-configure` and without `state-operate`. Check that a ready check runs. Let the check cache expire and the periodic interval pass with only the first session open. Check that a ready check runs. Start the server again with no client. Check that a ready check runs.
 
 ## Open questions
 

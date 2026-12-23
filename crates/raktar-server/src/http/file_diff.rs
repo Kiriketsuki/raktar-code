@@ -1,18 +1,22 @@
 //! File diff read route of spec 19 B10 to B15 and B48.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use raktar_host::{
-    FileDiff, FileDiffRequest, HostCall, HostErrorTag, HostHandle, HostReply,
-    RepositoryStateRequest,
+    DEFAULT_GIT_EXECUTABLE, FileDiff, FileDiffRequest, HostCall, HostErrorTag, HostHandle,
+    HostReply, RepositoryStateRequest, resolve_executable,
 };
 use raktar_wire::{EnvelopeKind, ErrorTag, FILE_DIFF_READ};
 use serde_json::Value;
 
+use super::file_paths::{
+    RelativePath, convert_windows_drive_form, is_absolute_host_path, normalize_lexical,
+    relative_parts, relative_path_from_root,
+};
 use super::id_limit::{ID_TOO_LONG_MESSAGE, id_within_limit};
 use super::respond;
 use super::routes;
@@ -43,6 +47,7 @@ const FOLDER_LOAD_FAILED_TAG: &str = "file-diff-folder-load-failed";
 const FOLDER_CHECK_FAILED_TAG: &str = "file-diff-folder-check-failed";
 const FOLDER_STAT_FAILED_TAG: &str = "file-diff-folder-stat-failed";
 const PATH_RESOLVE_FAILED_TAG: &str = "file-diff-path-resolve-failed";
+const GIT_RESOLVE_FAILED_TAG: &str = "file-diff-git-resolve-failed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionKind {
@@ -98,6 +103,11 @@ struct DiffRequest {
     file_path: String,
     previous_path: Option<String>,
     ignore_white_space: bool,
+}
+
+enum ClassifiedPath {
+    Absolute(PathBuf),
+    Relative(String),
 }
 
 pub(super) async fn file_diff_route(
@@ -288,16 +298,36 @@ fn optional_bool(object: &serde_json::Map<String, Value>, field: &str) -> Result
 }
 
 async fn read_diff(host: &HostHandle, request: &DiffRequest) -> Result<FileDiff, ReadError> {
-    if Path::new(&request.file_path).is_absolute() {
-        return read_absolute_diff(host, request).await;
+    match classify_file_path(&request.folder, &request.file_path)? {
+        ClassifiedPath::Relative(relative) => {
+            if relative.is_empty() {
+                return Ok(FileDiff::no_change());
+            }
+            let host_request = host_request(request, relative);
+            send_file_diff(host, host_request).await
+        }
+        ClassifiedPath::Absolute(target) => read_absolute_diff(host, request, target).await,
     }
-    let host_request = host_request(request, request.file_path.clone());
-    send_file_diff(host, host_request).await
+}
+
+fn classify_file_path(folder_text: &str, file_path: &str) -> Result<ClassifiedPath, ReadError> {
+    let folder = normalize_lexical(Path::new(folder_text));
+    let converted = convert_windows_drive_form(file_path);
+    let candidate = PathBuf::from(converted);
+    if is_absolute_host_path(&candidate) {
+        return Ok(ClassifiedPath::Absolute(folder.join(candidate)));
+    }
+    match relative_parts(&candidate) {
+        Some(RelativePath::Parts(parts)) => Ok(ClassifiedPath::Relative(parts.join("/"))),
+        Some(RelativePath::NamesFolder) => Ok(ClassifiedPath::Relative(String::new())),
+        None => Err(ReadError::Failure(FileDiffFailure::PathOutsideRepository)),
+    }
 }
 
 async fn read_absolute_diff(
     host: &HostHandle,
     request: &DiffRequest,
+    target: PathBuf,
 ) -> Result<FileDiff, ReadError> {
     let state_request = RepositoryStateRequest {
         folder: request.folder.clone(),
@@ -313,19 +343,52 @@ async fn read_absolute_diff(
             let Some(root_text) = state.repository_root else {
                 return Ok(FileDiff::no_change());
             };
-            let relative = resolve_relative_path(root_text, request.file_path.clone()).await?;
+            let relative = resolve_relative_path(root_text, target).await?;
+            if relative.is_empty() {
+                return Ok(FileDiff::no_change());
+            }
             let host_request = host_request(request, relative);
             send_file_diff(host, host_request).await
         }
         HostReply::Error { error } => match error.tag() {
-            HostErrorTag::GitError => {
-                let probe = host_request(request, request.file_path.clone());
-                send_file_diff(host, probe).await
-            }
+            HostErrorTag::GitError => git_probe_failure(request).await,
             _ => Err(ReadError::Failure(FileDiffFailure::GitError)),
         },
         _ => Err(ReadError::Failure(FileDiffFailure::GitError)),
     }
+}
+
+async fn git_probe_failure(request: &DiffRequest) -> Result<FileDiff, ReadError> {
+    if git_is_missing(&request.folder).await? {
+        Ok(FileDiff::no_change())
+    } else {
+        Err(ReadError::Failure(FileDiffFailure::GitError))
+    }
+}
+
+async fn git_is_missing(folder_text: &str) -> Result<bool, ReadError> {
+    let folder = PathBuf::from(folder_text);
+    let resolvable = tokio::task::spawn_blocking(move || git_is_resolvable(&folder))
+        .await
+        .map_err(|_| ReadError::Internal(GIT_RESOLVE_FAILED_TAG))?;
+    Ok(!resolvable)
+}
+
+fn git_is_resolvable(folder: &Path) -> bool {
+    let path_value = std::env::var("PATH").unwrap_or_default();
+    let home = host_home_folder(folder);
+    resolve_executable(DEFAULT_GIT_EXECUTABLE, &path_value, &[], &home, folder).is_ok()
+}
+
+fn host_home_folder(fallback: &Path) -> PathBuf {
+    for name in ["USERPROFILE", "HOME"] {
+        if let Some(value) = std::env::var_os(name)
+            && !value.is_empty()
+        {
+            return PathBuf::from(value);
+        }
+    }
+    fallback.to_path_buf()
 }
 
 fn host_request(request: &DiffRequest, file_path: String) -> FileDiffRequest {
@@ -337,9 +400,8 @@ fn host_request(request: &DiffRequest, file_path: String) -> FileDiffRequest {
     }
 }
 
-async fn resolve_relative_path(root_text: String, file_path: String) -> Result<String, ReadError> {
+async fn resolve_relative_path(root_text: String, target: PathBuf) -> Result<String, ReadError> {
     let root = PathBuf::from(root_text);
-    let target = PathBuf::from(file_path);
     let resolved = tokio::task::spawn_blocking(move || resolve_relative_blocking(&root, &target))
         .await
         .map_err(|_| ReadError::Internal(PATH_RESOLVE_FAILED_TAG))?;
@@ -355,55 +417,6 @@ fn resolve_relative_blocking(root: &Path, target: &Path) -> Option<String> {
 fn resolve_links(path: &Path) -> Result<PathBuf, PathResolveError> {
     // Spec 19 B69 can replace link resolution in this one function.
     resolve_path_links(path)
-}
-
-fn relative_path_from_root(root: &Path, target: &Path) -> Option<String> {
-    let root_parts = comparable_parts(root)?;
-    let target_parts = comparable_parts(target)?;
-    if target_parts.len() < root_parts.len() {
-        return None;
-    }
-    if !root_parts
-        .iter()
-        .zip(target_parts.iter())
-        .all(|(left, right)| left.0 == right.0)
-    {
-        return None;
-    }
-    let names: Vec<&str> = target_parts
-        .iter()
-        .skip(root_parts.len())
-        .map(|(_, raw)| raw.as_str())
-        .collect();
-    Some(names.join("/"))
-}
-
-fn comparable_parts(path: &Path) -> Option<Vec<(String, String)>> {
-    let mut parts = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => {
-                let raw = prefix.as_os_str().to_string_lossy().into_owned();
-                parts.push((normalized_component(&raw), raw));
-            }
-            Component::RootDir => parts.push(("root".to_string(), "/".to_string())),
-            Component::Normal(name) => {
-                let raw = name.to_string_lossy().into_owned();
-                parts.push((normalized_component(&raw), raw));
-            }
-            Component::CurDir => {}
-            Component::ParentDir => return None,
-        }
-    }
-    Some(parts)
-}
-
-fn normalized_component(text: &str) -> String {
-    if cfg!(windows) {
-        text.replace('/', "\\").to_lowercase()
-    } else {
-        text.to_string()
-    }
 }
 
 async fn send_file_diff(

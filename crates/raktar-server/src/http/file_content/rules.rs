@@ -1,9 +1,16 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use raktar_host::FileIdentity;
 
 use crate::state_home;
 use crate::workspace_folders::AllowedWorkspaceFolders;
+
+#[cfg(windows)]
+pub(super) use super::super::file_paths::windows_drive_form;
+use super::super::file_paths::{
+    convert_windows_drive_form, is_absolute_host_path, normalize_lexical, path_is_same,
+    path_is_strictly_within, path_is_within, relative_into_folder,
+};
 
 pub(super) const MAX_FILE_PATH_CHARS: usize = 4096;
 pub(super) const CONTENT_LIMIT_BYTES: usize = 1024 * 1024;
@@ -288,20 +295,6 @@ pub(super) fn expand_home_marker(
     Ok(path)
 }
 
-pub(super) fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let _ = normalized.pop();
-            }
-            _ => normalized.push(component.as_os_str()),
-        }
-    }
-    normalized
-}
-
 fn plan_network_path(
     expanded: &Path,
     folder: &Path,
@@ -317,69 +310,6 @@ fn plan_network_path(
         reply_path: reply_path.to_string(),
         is_relative: false,
     })
-}
-
-fn relative_into_folder(folder: &Path, candidate: &Path) -> Option<(PathBuf, String)> {
-    let mut parts: Vec<String> = Vec::new();
-    for component in candidate.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let _ = parts.pop()?;
-            }
-            Component::Normal(part) => {
-                parts.push(part.to_string_lossy().into_owned());
-            }
-            Component::Prefix(_) | Component::RootDir => return None,
-        }
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    let mut target = folder.to_path_buf();
-    for part in &parts {
-        target.push(part);
-    }
-    Some((target, parts.join("/")))
-}
-
-fn is_absolute_host_path(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        path.has_root()
-    }
-    #[cfg(not(windows))]
-    {
-        path.is_absolute()
-    }
-}
-
-fn convert_windows_drive_form(text: &str) -> String {
-    #[cfg(windows)]
-    if let Some(converted) = windows_drive_form(text) {
-        return converted;
-    }
-    text.to_string()
-}
-
-#[cfg(windows)]
-pub(super) fn windows_drive_form(text: &str) -> Option<String> {
-    let rest = text.strip_prefix('/')?;
-    let mut chars = rest.chars();
-    let letter = chars.next()?;
-    if !letter.is_ascii_alphabetic() {
-        return None;
-    }
-    let tail = chars.as_str();
-    if tail.is_empty() {
-        return Some(format!("{}:\\", letter.to_ascii_uppercase()));
-    }
-    let tail = tail.strip_prefix('/')?;
-    Some(format!(
-        "{}:\\{}",
-        letter.to_ascii_uppercase(),
-        tail.replace('/', "\\")
-    ))
 }
 
 fn decode_utf8_prefix(prefix: &[u8], is_truncated: bool, limit_bytes: usize) -> Option<&str> {
@@ -439,48 +369,6 @@ fn starts_separator(text: &str) -> bool {
 
 fn strip_separator(text: &str) -> Option<&str> {
     text.strip_prefix('/').or_else(|| text.strip_prefix('\\'))
-}
-
-fn path_is_same(left: &Path, right: &Path) -> bool {
-    component_keys(left) == component_keys(right)
-}
-
-fn path_is_within(candidate: &Path, base: &Path) -> bool {
-    component_keys(candidate).starts_with(&component_keys(base))
-}
-
-fn path_is_strictly_within(candidate: &Path, base: &Path) -> bool {
-    let candidate_keys = component_keys(candidate);
-    let base_keys = component_keys(base);
-    candidate_keys.len() > base_keys.len() && candidate_keys.starts_with(&base_keys)
-}
-
-fn component_keys(path: &Path) -> Vec<String> {
-    let mut keys = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => keys.push(format!(
-                "p:{}",
-                normalized_key(prefix.as_os_str().to_string_lossy().as_ref())
-            )),
-            Component::RootDir => keys.push("root".to_string()),
-            Component::Normal(name) => keys.push(format!(
-                "n:{}",
-                normalized_key(name.to_string_lossy().as_ref())
-            )),
-            Component::ParentDir => keys.push("..".to_string()),
-            Component::CurDir => {}
-        }
-    }
-    keys
-}
-
-fn normalized_key(text: &str) -> String {
-    if cfg!(windows) {
-        text.replace('/', "\\").to_ascii_lowercase()
-    } else {
-        text.to_string()
-    }
 }
 
 #[cfg(target_os = "macos")]

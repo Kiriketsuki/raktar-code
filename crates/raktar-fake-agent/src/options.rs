@@ -37,6 +37,8 @@ const PERMISSION_ID_ONLY_FLAG: &str = "--permission-id-only";
 const PERMISSION_BLANK_LOCATION_FLAG: &str = "--permission-blank-location";
 const PERMISSION_NUL_LOCATION_FLAG: &str = "--permission-nul-location";
 const PERMISSION_UNKNOWN_CONTENT_FLAG: &str = "--permission-unknown-content";
+const RAW_EARLY_UPDATE_FLAG: &str = "--raw-early-update";
+const RAW_PERMISSION_TOOL_CALL_FLAG: &str = "--raw-permission-tool-call";
 const TOOL_CALL_KIND_FLAG: &str = "--tool-call-kind";
 const TOOL_CALL_NO_KIND_FLAG: &str = "--tool-call-no-kind";
 const TOOL_CALL_TITLE_FLAG: &str = "--tool-call-title";
@@ -134,6 +136,8 @@ pub struct ScriptOptions {
     pub permission_blank_location: bool,
     pub permission_nul_location: bool,
     pub permission_unknown_content: bool,
+    pub raw_early_updates: Vec<String>,
+    pub raw_permission_tool_call: Option<String>,
     pub tool_call_kind: Option<ToolKind>,
     pub tool_call_no_kind: bool,
     pub tool_call_title: Option<String>,
@@ -231,6 +235,14 @@ impl ScriptOptions {
                 PERMISSION_BLANK_LOCATION_FLAG => options.permission_blank_location = true,
                 PERMISSION_NUL_LOCATION_FLAG => options.permission_nul_location = true,
                 PERMISSION_UNKNOWN_CONTENT_FLAG => options.permission_unknown_content = true,
+                RAW_EARLY_UPDATE_FLAG => {
+                    let value = parse_text_arg(RAW_EARLY_UPDATE_FLAG, args.next())?;
+                    options.raw_early_updates.push(value);
+                }
+                RAW_PERMISSION_TOOL_CALL_FLAG => {
+                    options.raw_permission_tool_call =
+                        Some(parse_text_arg(RAW_PERMISSION_TOOL_CALL_FLAG, args.next())?);
+                }
                 TOOL_CALL_KIND_FLAG => {
                     let value = parse_text_arg(TOOL_CALL_KIND_FLAG, args.next())?;
                     options.tool_call_kind = Some(parse_tool_kind(&value)?);

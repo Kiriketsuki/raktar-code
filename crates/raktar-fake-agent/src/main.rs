@@ -19,10 +19,12 @@ use agent_client_protocol::v1::schema::{
     ToolCallId, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{Agent, Client, ConnectTo, Error, ErrorCode, Result, Stdio};
+use agent_client_protocol::{
+    Agent, Client, ConnectTo, Error, ErrorCode, Result, Stdio, UntypedMessage,
+};
 
 use options::{ScriptOptions, TurnScript};
-use permissions::{permission_request_for, request_permission_after};
+use permissions::{permission_request_for, request_permission_after, request_raw_permission_after};
 
 const SESSION_ID: &str = "scripted-session";
 const TOOL_CALL_ID: &str = "scripted-tool";
@@ -524,37 +526,54 @@ fn handle_full_prompt(
         )));
     }
     send_updates(&cx, &updates)?;
-    request_permission_after(
-        cx,
-        permission_request_for(options, ToolKind::Execute, FULL_TOOL_TITLE),
-        responder,
-        move |task_cx, responder, choice, cancelled| {
-            send_updates(
-                &task_cx,
-                &[
-                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                        ToolCallId::new(TOOL_CALL_ID),
-                        ToolCallUpdateFields::new()
-                            .status(ToolCallStatus::Completed)
-                            .content(vec![ToolCallContent::Content(Content::new(
-                                ContentBlock::Text(TextContent::new(FULL_TOOL_OUTPUT)),
-                            ))]),
-                    )),
-                    message_chunk_with_id(
-                        &format!("{FINAL_PREFIX}{choice}"),
-                        PERMISSION_MESSAGE_ID,
-                    ),
-                    message_chunk_with_id(FULL_FINAL_CHUNK, FINAL_MESSAGE_ID),
-                ],
-            )?;
-            let reason = if cancelled {
-                StopReason::Cancelled
-            } else {
-                StopReason::EndTurn
-            };
-            responder.respond(PromptResponse::new(reason))
-        },
-    )
+    for raw in &options.raw_early_updates {
+        let value = agent_client_protocol::__private::serde_json::from_str::<
+            agent_client_protocol::__private::serde_json::Value,
+        >(raw)
+        .map_err(|_| Error::invalid_params().data("bad raw update json"))?;
+        cx.send_notification(UntypedMessage::new("session/update", value)?)?;
+    }
+    let after = move |task_cx: ConnectionTo<Client>,
+                      responder: Responder<PromptResponse>,
+                      choice: String,
+                      cancelled: bool|
+          -> Result<()> {
+        send_updates(
+            &task_cx,
+            &[
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    ToolCallId::new(TOOL_CALL_ID),
+                    ToolCallUpdateFields::new()
+                        .status(ToolCallStatus::Completed)
+                        .content(vec![ToolCallContent::Content(Content::new(
+                            ContentBlock::Text(TextContent::new(FULL_TOOL_OUTPUT)),
+                        ))]),
+                )),
+                message_chunk_with_id(&format!("{FINAL_PREFIX}{choice}"), PERMISSION_MESSAGE_ID),
+                message_chunk_with_id(FULL_FINAL_CHUNK, FINAL_MESSAGE_ID),
+            ],
+        )?;
+        let reason = if cancelled {
+            StopReason::Cancelled
+        } else {
+            StopReason::EndTurn
+        };
+        responder.respond(PromptResponse::new(reason))
+    };
+    if let Some(raw) = &options.raw_permission_tool_call {
+        let tool_call = agent_client_protocol::__private::serde_json::from_str::<
+            agent_client_protocol::__private::serde_json::Value,
+        >(raw)
+        .map_err(|_| Error::invalid_params().data("bad raw permission json"))?;
+        request_raw_permission_after(cx, tool_call, responder, after)
+    } else {
+        request_permission_after(
+            cx,
+            permission_request_for(options, ToolKind::Execute, FULL_TOOL_TITLE),
+            responder,
+            after,
+        )
+    }
 }
 
 fn handle_simple_prompt(

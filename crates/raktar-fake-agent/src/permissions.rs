@@ -1,13 +1,13 @@
 use std::sync::atomic::Ordering;
 
-use agent_client_protocol::__private::serde_json::{Value, from_str};
+use agent_client_protocol::__private::serde_json::{Value, from_str, from_value, json};
 use agent_client_protocol::v1::schema::{
     Diff, PermissionOption, PermissionOptionKind, PromptResponse, RequestPermissionOutcome,
-    RequestPermissionRequest, Terminal, ToolCallContent, ToolCallId, ToolCallLocation,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    RequestPermissionRequest, RequestPermissionResponse, Terminal, ToolCallContent, ToolCallId,
+    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{Client, Result};
+use agent_client_protocol::{Client, Result, UntypedMessage};
 
 use super::{ALLOW_OPTION_ID, CANCEL_RECEIVED, REJECT_OPTION_ID, SESSION_ID, TOOL_CALL_ID};
 use crate::options::ScriptOptions;
@@ -27,6 +27,35 @@ pub(super) fn request_permission_after(
             .send_request(permission_request)
             .block_task()
             .await?;
+        let cancelled = CANCEL_RECEIVED.swap(false, Ordering::SeqCst);
+        let choice = permission_choice(&permission.outcome);
+        after(task_cx, responder, choice, cancelled)
+    })
+}
+
+pub(super) fn request_raw_permission_after(
+    cx: ConnectionTo<Client>,
+    tool_call: Value,
+    responder: Responder<PromptResponse>,
+    after: impl FnOnce(ConnectionTo<Client>, Responder<PromptResponse>, String, bool) -> Result<()>
+    + Send
+    + 'static,
+) -> Result<()> {
+    let task_cx = cx.clone();
+    cx.spawn(async move {
+        let params = json!({
+            "sessionId": SESSION_ID,
+            "toolCall": tool_call,
+            "options": [
+                {"optionId": ALLOW_OPTION_ID, "name": "Allow once", "kind": "allow_once"},
+                {"optionId": REJECT_OPTION_ID, "name": "Reject once", "kind": "reject_once"},
+            ],
+        });
+        let request = UntypedMessage::new("session/request_permission", params)?;
+        let response = task_cx.clone().send_request(request).block_task().await?;
+        let permission = from_value::<RequestPermissionResponse>(response).unwrap_or_else(|_| {
+            RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled)
+        });
         let cancelled = CANCEL_RECEIVED.swap(false, Ordering::SeqCst);
         let choice = permission_choice(&permission.outcome);
         after(task_cx, responder, choice, cancelled)

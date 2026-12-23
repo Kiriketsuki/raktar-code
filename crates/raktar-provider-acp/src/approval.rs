@@ -344,6 +344,7 @@ pub(crate) struct ToolCallData {
     paths: ChangedPathCollector,
     title: Option<String>,
     kind: Option<ToolKind>,
+    kind_clear: bool,
     raw_input: Option<serde_json::Value>,
 }
 
@@ -356,6 +357,12 @@ impl ToolCallData {
 
     pub(crate) fn record_kind(&mut self, kind: ToolKind) {
         self.kind = Some(kind);
+        self.kind_clear = false;
+    }
+
+    pub(crate) fn clear_kind(&mut self) {
+        self.kind = None;
+        self.kind_clear = true;
     }
 
     pub(crate) fn record_input(&mut self, input: &serde_json::Value) -> bool {
@@ -375,8 +382,12 @@ impl ToolCallData {
 
     pub(crate) fn merge_request(&mut self, overlay: &ToolCallData) {
         self.paths.merge_from(&overlay.paths);
-        if overlay.kind.is_some() {
+        if overlay.kind_clear {
+            self.kind = None;
+            self.kind_clear = true;
+        } else if overlay.kind.is_some() {
             self.kind = overlay.kind;
+            self.kind_clear = false;
         }
         if let Some(title) = &overlay.title {
             self.title = Some(title.clone());

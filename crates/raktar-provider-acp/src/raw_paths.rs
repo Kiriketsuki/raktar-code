@@ -34,7 +34,7 @@ pub(crate) fn record_permission(tracker: &mut ToolPathTracker, params: &Value) {
         return;
     };
     let mut overlay = ToolCallData::default();
-    let damaged = parse_call_fields(&mut overlay, fields);
+    let damaged = parse_call_fields(&mut overlay, fields, ParseMode::Request);
     tracker.set_pending_request(Some(overlay), damaged);
 }
 
@@ -61,7 +61,7 @@ fn record_tool_update(tracker: &mut ToolPathTracker, fields: &serde_json::Map<St
         return;
     };
     let mut overlay = ToolCallData::default();
-    let damaged = parse_call_fields(&mut overlay, fields);
+    let damaged = parse_call_fields(&mut overlay, fields, ParseMode::Update);
     let call = tracker.call_mut(id);
     if damaged {
         call.apply_damaged(&overlay);
@@ -70,15 +70,29 @@ fn record_tool_update(tracker: &mut ToolPathTracker, fields: &serde_json::Map<St
     }
 }
 
-fn parse_call_fields(call: &mut ToolCallData, fields: &serde_json::Map<String, Value>) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParseMode {
+    Update,
+    Request,
+}
+
+fn parse_call_fields(
+    call: &mut ToolCallData,
+    fields: &serde_json::Map<String, Value>,
+    mode: ParseMode,
+) -> bool {
     let mut damaged = false;
     if let Some(title) = fields.get("title").and_then(Value::as_str) {
         call.record_title(title);
     }
-    if let Some(kind) = fields.get("kind")
-        && !kind.is_null()
-    {
-        call.record_kind(tool_kind_from_raw(kind));
+    if let Some(kind) = fields.get("kind") {
+        if kind.is_null() {
+            if mode == ParseMode::Update {
+                call.clear_kind();
+            }
+        } else {
+            call.record_kind(tool_kind_from_raw(kind));
+        }
     }
     if let Some(input) = fields.get("rawInput")
         && !input.is_null()

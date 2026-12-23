@@ -183,9 +183,15 @@ async fn handle_new_session(
         return responder
             .respond_with_error(Error::invalid_params().data("ready check passed a tool server"));
     }
+    if options.early_model_update {
+        send_model_update(&cx, options)?;
+    }
     responder.respond(
         NewSessionResponse::new(SESSION_ID).config_options(options.model_config_options()),
     )?;
+    if options.early_model_update {
+        return Ok(());
+    }
     schedule_model_update(cx, options)
 }
 
@@ -199,12 +205,28 @@ fn schedule_model_update(cx: ConnectionTo<Client>, options: &ScriptOptions) -> R
         return Ok(());
     };
     let delay = options.model_update_delay.unwrap_or_default();
+    let session_id = options
+        .update_session_id
+        .clone()
+        .unwrap_or_else(|| SESSION_ID.to_owned());
     let task_cx = cx.clone();
     cx.spawn(async move {
         tokio::time::sleep(delay).await;
         let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(config_options));
-        task_cx.send_notification(SessionNotification::new(SESSION_ID, update))
+        task_cx.send_notification(SessionNotification::new(session_id, update))
     })
+}
+
+fn send_model_update(cx: &ConnectionTo<Client>, options: &ScriptOptions) -> Result<()> {
+    let Some(config_options) = options.update_model_config_options() else {
+        return Ok(());
+    };
+    let session_id = options
+        .update_session_id
+        .clone()
+        .unwrap_or_else(|| SESSION_ID.to_owned());
+    let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(config_options));
+    cx.send_notification(SessionNotification::new(session_id, update))
 }
 
 async fn handle_load_session(

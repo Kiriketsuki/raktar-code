@@ -8,8 +8,8 @@ use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
 use super::catalog::{ReplayError, latest_sequence, live_update_envelope, stored_update_envelope};
 use super::environment::{self, parts_for_event, read_part_value, update_envelope};
 use super::{
-    CatalogSubscription, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ, ERROR_UPDATE_ENCODE,
-    StreamState, SubscriptionKind, queue_error,
+    CatalogSubscription, ERROR_EVENT_DECODE, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ,
+    ERROR_UPDATE_ENCODE, StreamState, SubscriptionKind, queue_error,
 };
 use crate::command_task::{CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
@@ -147,8 +147,14 @@ fn push_catalog_frame(
     sequence: u64,
     frame: Result<Envelope, ReplayError>,
 ) -> LiveStep {
-    let Ok(frame) = frame else {
-        return fail_subscription(subscription, internal_error(ERROR_UPDATE_ENCODE));
+    let frame = match frame {
+        Ok(frame) => frame,
+        Err(ReplayError::Parse) => {
+            return fail_subscription(subscription, internal_error(ERROR_EVENT_DECODE));
+        }
+        Err(ReplayError::SnapshotFallback | ReplayError::Internal) => {
+            return fail_subscription(subscription, internal_error(ERROR_UPDATE_ENCODE));
+        }
     };
     match subscription.window.push(frame) {
         WindowPush::Queued | WindowPush::StaleRow => {

@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use raktar_wire::{
     CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_PROJECT_REMOVED, CATALOG_CHANGE_THREAD_CHANGED,
-    CATALOG_CHANGE_THREAD_REMOVED, CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate,
+    CATALOG_CHANGE_THREAD_REMOVED, CATALOG_ROW_ID_FIELD, CatalogChange, CatalogLocation,
+    CatalogSnapshot, CatalogUpdate,
 };
 use serde_json::Value;
 
@@ -12,7 +13,6 @@ use serde_json::Value;
 pub const CATALOG_CLOSE_DELAY: Duration = Duration::from_secs(30);
 /// Largest snapshot age that still resumes from the cursor. Spec 14 B15.
 pub const SNAPSHOT_RESUME_MAX_AGE: Duration = Duration::from_secs(12 * 60 * 60);
-const ROW_ID_FIELD: &str = "id";
 
 /// State of the catalog view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,7 +346,7 @@ fn row_id(change: &CatalogChange) -> Option<String> {
         change
             .record
             .as_ref()
-            .and_then(|record| record.get(ROW_ID_FIELD))
+            .and_then(|record| record.get(CATALOG_ROW_ID_FIELD))
             .and_then(Value::as_str)
             .map(str::to_string)
     })
@@ -354,7 +354,7 @@ fn row_id(change: &CatalogChange) -> Option<String> {
 
 fn row_position(rows: &[Value], id: &str) -> Option<usize> {
     rows.iter().position(|row| {
-        row.get(ROW_ID_FIELD)
+        row.get(CATALOG_ROW_ID_FIELD)
             .and_then(Value::as_str)
             .is_some_and(|value| value == id)
     })
@@ -373,7 +373,7 @@ fn replace_or_push(rows: &mut Vec<Value>, id: &str, record: Value) {
 
 fn remove_row(rows: &mut Vec<Value>, id: &str) {
     rows.retain(|row| {
-        row.get(ROW_ID_FIELD)
+        row.get(CATALOG_ROW_ID_FIELD)
             .and_then(Value::as_str)
             .is_none_or(|value| value != id)
     });

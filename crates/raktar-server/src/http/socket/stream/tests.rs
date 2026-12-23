@@ -207,12 +207,12 @@ fn b30_catalog_replay_carries_stored_thread_record_and_id() {
         THREAD_RENAMED_EVENT,
         &thread_record("thread-1", "First", false),
     );
-    let archived = stored_thread(
+    let deleted = stored_thread(
         6,
         THREAD_DELETED_EVENT,
         &thread_record("thread-1", "First", true),
     );
-    let replay = build_catalog_replay("sub", 4, &[active, archived]).expect("replay");
+    let replay = build_catalog_replay("sub", 4, &[active, deleted]).expect("replay");
     assert_eq!(replay.cursor, 6);
     let changed = &replay.frames[0].payload["change"];
     assert_eq!(changed["type"], CATALOG_CHANGE_THREAD_CHANGED);

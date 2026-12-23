@@ -8,16 +8,16 @@ use raktar_messages::{Event, FromValue, ProjectRecord, ThreadRecord, from_text};
 use raktar_store::{EventFilter, StoredEvent};
 use raktar_wire::{
     CATALOG_CHANGE_PROJECT_CHANGED, CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED,
-    CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, CatalogChange, CatalogLocation,
-    CatalogSnapshot, CatalogUpdate, Envelope, EnvelopeKind, encode_socket,
+    CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, CATALOG_ROW_ID_FIELD, CatalogChange,
+    CatalogLocation, CatalogSnapshot, CatalogUpdate, Envelope, EnvelopeKind, encode_socket,
 };
 use serde_json::{Map, Value as JsonValue};
 
 use super::super::frames::{self, CATALOG_STREAM};
 use super::live::internal_error;
 use super::{
-    CatalogSubscription, ERROR_STORE_READ, ERROR_UPDATE_ENCODE, REPLAY_COUNT_EXTRA, StreamState,
-    queue_error,
+    CatalogSubscription, ERROR_EVENT_DECODE, ERROR_STORE_READ, ERROR_UPDATE_ENCODE,
+    REPLAY_COUNT_EXTRA, StreamState, queue_error,
 };
 use crate::command_task::{CommandHandle, ENVIRONMENT_STREAM_PREFIX};
 use crate::logging::COMPONENT;
@@ -26,6 +26,7 @@ use crate::logging::COMPONENT;
 pub(super) enum ReplayError {
     SnapshotFallback,
     Internal,
+    Parse,
 }
 
 pub(super) struct CatalogReplay {
@@ -55,6 +56,7 @@ pub(super) async fn subscribe_catalog(
         Err(ReplayError::SnapshotFallback) => {
             open_catalog_with_snapshot(state, id, latest, wait_for_marker)
         }
+        Err(ReplayError::Parse) => fail_subscribe(state, &id, ERROR_EVENT_DECODE),
         Err(ReplayError::Internal) => fail_subscribe(state, &id, ERROR_STORE_READ),
     }
 }
@@ -222,7 +224,7 @@ pub(super) fn stored_update_envelope(
     if !is_catalog_event(&stored.stream) || catalog_event_kind(&stored.event_type).is_none() {
         return cursor_only_update_envelope(id, cursor);
     }
-    let event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Internal)?;
+    let event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
     live_update_envelope(id, cursor, &event)
 }
 
@@ -295,7 +297,7 @@ fn catalog_change(event: &Event) -> Result<Option<CatalogChange>, ReplayError> {
 }
 
 fn project_change(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
-    let record = ProjectRecord::from_value(payload.clone()).map_err(|_| ReplayError::Internal)?;
+    let record = ProjectRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
     Ok(CatalogChange {
         change_type: CATALOG_CHANGE_PROJECT_CHANGED.to_string(),
         location: Some(CatalogLocation::Active),
@@ -305,7 +307,7 @@ fn project_change(payload: &raktar_messages::Value) -> Result<CatalogChange, Rep
 }
 
 fn thread_change(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
-    let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Internal)?;
+    let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
     let location = if record.retired {
         CatalogLocation::Archived
     } else {
@@ -320,7 +322,7 @@ fn thread_change(payload: &raktar_messages::Value) -> Result<CatalogChange, Repl
 }
 
 fn thread_removed(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
-    let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Internal)?;
+    let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
     Ok(CatalogChange {
         change_type: CATALOG_CHANGE_THREAD_REMOVED.to_string(),
         location: None,
@@ -331,7 +333,7 @@ fn thread_removed(payload: &raktar_messages::Value) -> Result<CatalogChange, Rep
 
 fn project_record_json(record: &ProjectRecord) -> JsonValue {
     let mut map = Map::new();
-    insert_text(&mut map, "id", &record.project_id);
+    insert_text(&mut map, CATALOG_ROW_ID_FIELD, &record.project_id);
     insert_text(&mut map, "title", &record.title);
     insert_text(&mut map, "workspace_root", &record.workspace_root);
     insert_text(&mut map, "created_at", &record.created_at);
@@ -342,7 +344,7 @@ fn project_record_json(record: &ProjectRecord) -> JsonValue {
 
 fn thread_record_json(record: &ThreadRecord) -> JsonValue {
     let mut map = Map::new();
-    insert_text(&mut map, "id", &record.thread_id);
+    insert_text(&mut map, CATALOG_ROW_ID_FIELD, &record.thread_id);
     insert_text(&mut map, "project_id", &record.project_id);
     insert_text(&mut map, "title", &record.title);
     insert_text(&mut map, "status", &record.status);

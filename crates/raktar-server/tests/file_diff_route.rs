@@ -596,3 +596,153 @@ async fn e10_b48_missing_git_returns_no_change_for_absolute_path() {
     );
     assert_no_change(&assert_reply(&absolute));
 }
+
+#[cfg(windows)]
+fn slash_drive_form(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    let (drive, rest) = text.split_once(':')?;
+    let mut chars = drive.chars();
+    let letter = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    let rest = rest.trim_start_matches(['\\', '/']).replace('\\', "/");
+    Some(format!("/{}/{}", letter.to_ascii_lowercase(), rest))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a19_b48_e14_absolute_path_parent_part_leaves_repository_fails() {
+    let (rig, session) = start_rig("file-diff-parent", FILES_SCOPE).await;
+    let repo = TestRepo::new(&rig, "repo");
+    repo.write_text("note.txt", "one\n");
+    repo.commit("initial");
+    let outside = rig.home.path.join("outside.txt");
+    fs::write(&outside, "outside\n").expect("write outside file");
+    allow_start_folder(&rig, &repo.root).await;
+    let target = repo.root.join("..").join("outside.txt");
+    let response = request_absolute(rig.port, &session, &repo.root, &target);
+    assert_error(&response, "path-outside-repository");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b40_e14_relative_path_parent_part_leaves_repository_fails() {
+    let (rig, session) = start_rig("file-diff-relative-parent", FILES_SCOPE).await;
+    let repo = TestRepo::new(&rig, "repo");
+    repo.write_text("note.txt", "one\n");
+    repo.commit("initial");
+    allow_start_folder(&rig, &repo.root).await;
+    let response = request_file(rig.port, &session, &repo.root, "../outside.txt");
+    assert_error(&response, "path-outside-repository");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a19_b48_e14_absolute_path_through_link_outside_repository_fails() {
+    let (rig, session) = start_rig("file-diff-link-outside", FILES_SCOPE).await;
+    let repo = TestRepo::new(&rig, "repo");
+    repo.write_text("note.txt", "one\n");
+    repo.commit("initial");
+    let outside = rig.home.path.join("outside-dir");
+    fs::create_dir_all(&outside).expect("create outside folder");
+    fs::write(outside.join("secret.txt"), "secret\n").expect("write secret file");
+    let link = repo.root.join("linked-outside");
+    let _guard = FolderLink::create(&outside, &link);
+    allow_start_folder(&rig, &repo.root).await;
+    let target = link.join("secret.txt");
+    let response = request_absolute(rig.port, &session, &repo.root, &target);
+    assert_error(&response, "path-outside-repository");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a13_b14_b15_b29_e12_link_folder_outside_fails_folder_not_allowed() {
+    let (rig, session) = start_rig("file-diff-a13", FILES_SCOPE).await;
+    let project = rig.home.path.join("project");
+    fs::create_dir_all(&project).expect("create project folder");
+    let outside = rig.home.path.join("outside");
+    fs::create_dir_all(&outside).expect("create outside folder");
+    fs::write(outside.join("secret.txt"), "secret\n").expect("write secret file");
+    let link = project.join("linked-outside");
+    let _guard = FolderLink::create(&outside, &link);
+    allow_start_folder(&rig, &project).await;
+    let response = request_file(rig.port, &session, &link, "secret.txt");
+    assert_error(&response, "folder-not-allowed");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a19_b48_e14_windows_verbatim_prefix_path_is_checked() {
+    let (rig, session) = start_rig("file-diff-verbatim", FILES_SCOPE).await;
+    let repo = TestRepo::new(&rig, "repo");
+    repo.write_text("note.txt", "one\n");
+    repo.commit("initial");
+    repo.write_text("note.txt", "two\n");
+    let outside = rig.home.path.join("outside.txt");
+    fs::write(&outside, "outside\n").expect("write outside file");
+    allow_start_folder(&rig, &repo.root).await;
+    let inside = format!(r"\\?\{}", path_text(&repo.root.join("note.txt")));
+    let payload = assert_reply(&request_file(rig.port, &session, &repo.root, &inside));
+    assert_change(&payload, "note.txt", "changed", 1, 1);
+    let outside_text = format!(r"\\?\{}", path_text(&outside));
+    let response = request_file(rig.port, &session, &repo.root, &outside_text);
+    assert_error(&response, "path-outside-repository");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a19_b48_b63_e14_windows_slash_drive_form_is_checked() {
+    let (rig, session) = start_rig("file-diff-slash-drive", FILES_SCOPE).await;
+    let repo = TestRepo::new(&rig, "repo");
+    repo.write_text("note.txt", "one\n");
+    repo.commit("initial");
+    repo.write_text("note.txt", "two\n");
+    let outside = rig.home.path.join("outside.txt");
+    fs::write(&outside, "outside\n").expect("write outside file");
+    allow_start_folder(&rig, &repo.root).await;
+    let inside = slash_drive_form(&repo.root.join("note.txt")).expect("slash drive form");
+    let payload = assert_reply(&request_file(rig.port, &session, &repo.root, &inside));
+    assert_change(&payload, "note.txt", "changed", 1, 1);
+    let outside_form = slash_drive_form(&outside).expect("outside slash drive form");
+    let response = request_file(rig.port, &session, &repo.root, &outside_form);
+    assert_error(&response, "path-outside-repository");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a19_b48_b63_e14_windows_no_drive_form_is_checked() {
+    let (rig, session) = start_rig("file-diff-no-drive", FILES_SCOPE).await;
+    let repo = TestRepo::new(&rig, "repo");
+    repo.write_text("note.txt", "one\n");
+    repo.commit("initial");
+    repo.write_text("note.txt", "two\n");
+    let outside = rig.home.path.join("outside.txt");
+    fs::write(&outside, "outside\n").expect("write outside file");
+    allow_start_folder(&rig, &repo.root).await;
+    let full = path_text(&repo.root.join("note.txt"));
+    let (_, rest) = full.split_once(':').expect("drive prefix");
+    let slash_form = format!(
+        "/{}",
+        rest.trim_start_matches(['\\', '/']).replace('\\', "/")
+    );
+    let payload = assert_reply(&request_file(rig.port, &session, &repo.root, &slash_form));
+    assert_change(&payload, "note.txt", "changed", 1, 1);
+    let backslash_payload = assert_reply(&request_file(rig.port, &session, &repo.root, rest));
+    assert_change(&backslash_payload, "note.txt", "changed", 1, 1);
+    let outside_full = path_text(&outside);
+    let (_, outside_rest) = outside_full.split_once(':').expect("outside drive prefix");
+    let response = request_file(rig.port, &session, &repo.root, outside_rest);
+    assert_error(&response, "path-outside-repository");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a19_b48_e14_windows_drive_relative_form_fails() {
+    let (rig, session) = start_rig("file-diff-drive-relative", FILES_SCOPE).await;
+    let repo = TestRepo::new(&rig, "repo");
+    repo.write_text("note.txt", "one\n");
+    repo.commit("initial");
+    repo.write_text("note.txt", "two\n");
+    allow_start_folder(&rig, &repo.root).await;
+    let drive = repo.folder_text().chars().next().expect("drive letter");
+    let drive_relative = format!("{drive}:secret/file.txt");
+    let response = request_file(rig.port, &session, &repo.root, &drive_relative);
+    assert_error(&response, "path-outside-repository");
+}

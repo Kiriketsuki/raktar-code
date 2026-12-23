@@ -8,6 +8,8 @@ pub const CATALOG_CHANGE_PROJECT_REMOVED: &str = "project-removed";
 pub const CATALOG_CHANGE_THREAD_CHANGED: &str = "thread-changed";
 /// Catalog change type of a thread removal. A build choice of Raktar Code.
 pub const CATALOG_CHANGE_THREAD_REMOVED: &str = "thread-removed";
+/// Field name of the row id in a catalog change and its record.
+pub const CATALOG_ROW_ID_FIELD: &str = "id";
 /// Thread event type that marks the thread deleted.
 pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
 /// Thread event types that a client knows and keeps in order.

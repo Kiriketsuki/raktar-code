@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
@@ -55,6 +57,26 @@ const ENDED_RUN_STATUSES: [&str; 4] = [
     RUN_STATUS_CANCELLED,
 ];
 
+#[cfg(test)]
+static COPIED_TEXT_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn note_text_copy(len: usize) {
+    #[cfg(test)]
+    COPIED_TEXT_BYTES.fetch_add(len, Ordering::Relaxed);
+    #[cfg(not(test))]
+    let _ = len;
+}
+
+#[cfg(test)]
+pub(crate) fn reset_copied_text_bytes() {
+    COPIED_TEXT_BYTES.store(0, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn copied_text_bytes() -> usize {
+    COPIED_TEXT_BYTES.load(Ordering::Relaxed)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageRole {
     User,
@@ -72,14 +94,40 @@ pub enum StatusMark {
 pub struct MessageRow {
     pub item_id: String,
     pub role: MessageRole,
-    pub text: String,
+    pub text: Arc<str>,
     pub streaming: bool,
     pub status: String,
     pub time: Option<String>,
     pub status_mark: Option<StatusMark>,
     pub empty_response: bool,
-    pub copy_source: Option<String>,
+    pub copy_source: bool,
     pub run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RowContext {
+    queued_runs: HashSet<String>,
+    ended_runs: HashSet<String>,
+    last_assistant: HashMap<String, String>,
+}
+
+impl RowContext {
+    fn new(runs: &[Value], _items: &[Value]) -> Self {
+        Self {
+            queued_runs: queued_run_ids(runs),
+            ended_runs: ended_run_ids(runs),
+            last_assistant: HashMap::new(),
+        }
+    }
+
+    pub fn row_for_item(&self, item: &Value) -> Option<TimelineRow> {
+        item_row(
+            item,
+            &self.queued_runs,
+            &self.ended_runs,
+            &self.last_assistant,
+        )
+    }
 }
 
 /// Row place for the tool rows of issue #335.
@@ -93,6 +141,15 @@ pub enum TimelineRow {
     User(MessageRow),
     Assistant(MessageRow),
     Tool(ToolRow),
+}
+
+impl TimelineRow {
+    pub fn item_id(&self) -> &str {
+        match self {
+            TimelineRow::User(message) | TimelineRow::Assistant(message) => &message.item_id,
+            TimelineRow::Tool(tool) => &tool.item_id,
+        }
+    }
 }
 
 /// Optimistic row of one send before the server commits the message. Spec 11 B8.
@@ -111,7 +168,7 @@ pub fn timeline_rows(
     items: &[Value],
     early: Option<&EarlyMessage>,
 ) -> Vec<TimelineRow> {
-    timeline_rows_with_override(_thread, runs, _pending_requests, items, early, None)
+    timeline_rows_with_overrides(_thread, runs, _pending_requests, items, early, None)
 }
 
 /// Build visible rows with one streamed item that replaces its base item. Spec 11 B23.
@@ -150,8 +207,17 @@ pub fn timeline_rows_with_overrides(
     early: Option<&EarlyMessage>,
     item_overrides: Option<&ItemOverrides>,
 ) -> Vec<TimelineRow> {
-    let queued_runs = queued_run_ids(runs);
-    let ended_runs = ended_run_ids(runs);
+    timeline_rows_with_context(runs, items, early, item_overrides).0
+}
+
+/// Build rows and the context needed for one streamed item change.
+pub fn timeline_rows_with_context(
+    runs: &[Value],
+    items: &[Value],
+    early: Option<&EarlyMessage>,
+    item_overrides: Option<&ItemOverrides>,
+) -> (Vec<TimelineRow>, RowContext) {
+    let mut context = RowContext::new(runs, items);
     let mut ordered: Vec<(u64, &Value)> = items
         .iter()
         .filter_map(|item| {
@@ -162,10 +228,10 @@ pub fn timeline_rows_with_overrides(
         })
         .collect();
     ordered.sort_by_key(|(ordinal, _)| *ordinal);
-    let last_assistant = last_assistant_messages(&ordered, &queued_runs);
+    context.last_assistant = last_assistant_messages(&ordered, &context.queued_runs);
     let mut rows = Vec::new();
     for (_, item) in &ordered {
-        if let Some(row) = item_row(item, &queued_runs, &ended_runs, &last_assistant) {
+        if let Some(row) = context.row_for_item(item) {
             rows.push(row);
         }
     }
@@ -174,7 +240,7 @@ pub fn timeline_rows_with_overrides(
     {
         rows.push(TimelineRow::User(early_message_row(early)));
     }
-    rows
+    (rows, context)
 }
 
 /// True when the thread has no rows and no active run. Spec 11 B36 and E1.
@@ -191,20 +257,22 @@ pub fn status_mark(status: &str) -> Option<StatusMark> {
     }
 }
 
-fn queued_run_ids(runs: &[Value]) -> HashSet<&str> {
+fn queued_run_ids(runs: &[Value]) -> HashSet<String> {
     runs.iter()
         .filter(|run| text_field(run, RUN_STATUS_FIELD) == Some(RUN_STATUS_QUEUED))
         .filter_map(|run| text_field(run, RUN_ID_FIELD))
+        .map(str::to_string)
         .collect()
 }
 
-fn ended_run_ids(runs: &[Value]) -> HashSet<&str> {
+fn ended_run_ids(runs: &[Value]) -> HashSet<String> {
     runs.iter()
         .filter(|run| {
             text_field(run, RUN_STATUS_FIELD)
                 .is_some_and(|status| ENDED_RUN_STATUSES.contains(&status))
         })
         .filter_map(|run| text_field(run, RUN_ID_FIELD))
+        .map(str::to_string)
         .collect()
 }
 
@@ -214,8 +282,8 @@ fn run_is_active(run: &Value) -> bool {
 
 fn last_assistant_messages<'a>(
     ordered: &[(u64, &'a Value)],
-    queued_runs: &HashSet<&str>,
-) -> HashMap<&'a str, &'a str> {
+    queued_runs: &HashSet<String>,
+) -> HashMap<String, String> {
     let mut result = HashMap::new();
     for (_, item) in ordered {
         let Some(item_id) = text_field(item, ITEM_ID_FIELD) else {
@@ -236,16 +304,16 @@ fn last_assistant_messages<'a>(
         if text_field(body, ROLE_FIELD) != Some(ROLE_ASSISTANT) {
             continue;
         }
-        result.insert(run_id, item_id);
+        result.insert(run_id.to_string(), item_id.to_string());
     }
     result
 }
 
 fn item_row(
     item: &Value,
-    queued_runs: &HashSet<&str>,
-    ended_runs: &HashSet<&str>,
-    last_assistant: &HashMap<&str, &str>,
+    queued_runs: &HashSet<String>,
+    ended_runs: &HashSet<String>,
+    last_assistant: &HashMap<String, String>,
 ) -> Option<TimelineRow> {
     if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_MESSAGE) {
         return None;
@@ -261,7 +329,9 @@ fn item_row(
         Some(ROLE_ASSISTANT) => MessageRole::Assistant,
         _ => return None,
     };
-    let text = text_field(body, TEXT_FIELD).unwrap_or_default().to_string();
+    let raw = text_field(body, TEXT_FIELD).unwrap_or_default();
+    note_text_copy(raw.len());
+    let text: Arc<str> = Arc::from(raw);
     let status = text_field(item, STATUS_FIELD)
         .unwrap_or_default()
         .to_string();
@@ -286,7 +356,7 @@ fn user_row(
     item: &Value,
     body: &Value,
     item_id: String,
-    text: String,
+    text: Arc<str>,
     status: String,
     run_id: Option<String>,
 ) -> MessageRow {
@@ -297,7 +367,7 @@ fn user_row(
         time: user_time(item, body),
         status_mark: status_mark(&status),
         empty_response: false,
-        copy_source: copy_text(&text),
+        copy_source: !text.is_empty(),
         text,
         status,
         run_id,
@@ -309,23 +379,19 @@ fn assistant_row(
     item: &Value,
     body: &Value,
     item_id: String,
-    text: String,
+    text: Arc<str>,
     status: String,
     run_id: Option<String>,
-    ended_runs: &HashSet<&str>,
-    last_assistant: &HashMap<&str, &str>,
+    ended_runs: &HashSet<String>,
+    last_assistant: &HashMap<String, String>,
 ) -> MessageRow {
     let streaming = status == ITEM_STATUS_RUNNING;
     let completed = status == ITEM_STATUS_COMPLETED;
     let last = last_assistant
         .get(run_id.as_deref().unwrap_or(""))
-        .is_some_and(|last_id| *last_id == item_id);
+        .is_some_and(|last_id| last_id == &item_id);
     let ended = run_id.as_deref().is_some_and(|id| ended_runs.contains(id));
-    let copy = if last && ended {
-        copy_text(&text)
-    } else {
-        None
-    };
+    let copy_source = last && ended && !text.is_empty();
     MessageRow {
         item_id,
         role: MessageRole::Assistant,
@@ -337,7 +403,7 @@ fn assistant_row(
         },
         status_mark: status_mark(&status),
         empty_response: completed && text.is_empty(),
-        copy_source: copy,
+        copy_source,
         text,
         status,
         run_id,
@@ -363,22 +429,14 @@ fn early_message_row(early: &EarlyMessage) -> MessageRow {
     MessageRow {
         item_id: early.message_id.clone(),
         role: MessageRole::User,
-        text: early.text.clone(),
+        text: Arc::from(early.text.as_str()),
         streaming: false,
         status: EARLY_STATUS.to_string(),
         time: early.created_at.clone(),
         status_mark: None,
         empty_response: false,
-        copy_source: copy_text(&early.text),
+        copy_source: !early.text.is_empty(),
         run_id: None,
-    }
-}
-
-fn copy_text(text: &str) -> Option<String> {
-    if text.is_empty() {
-        None
-    } else {
-        Some(text.to_string())
     }
 }
 

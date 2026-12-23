@@ -3,6 +3,7 @@ use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::route_view::{ItemOverride, ItemOverrides};
 
 fn message(id: &str, role: &str, ordinal: u64, status: &str, text: &str, updated: &str) -> Value {
     json!({
@@ -109,6 +110,98 @@ fn simple_thread(thread_id: &str, count: usize) -> ThreadData {
     thread_data(thread_id, 1, vec![], items)
 }
 
+fn stream_thread(count: usize) -> ThreadData {
+    let mut items: Vec<Value> = (1..count)
+        .map(|index| {
+            message(
+                &format!("u{index}"),
+                "user",
+                index as u64,
+                "completed",
+                "row",
+                "t",
+            )
+        })
+        .collect();
+    items.push(message(
+        "a-last",
+        "assistant",
+        count as u64,
+        "running",
+        "",
+        "t",
+    ));
+    thread_data(
+        "t1",
+        1,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
+        items,
+    )
+}
+
+fn stream_step(base: &ThreadData, revision: u64, ordinal: u64, text: &str) -> ThreadData {
+    let item = message("a-last", "assistant", ordinal, "running", text, "t2");
+    let mut overrides = ItemOverrides::new();
+    overrides.insert(Arc::new(ItemOverride {
+        item_id: "a-last".to_string(),
+        item,
+    }));
+    let mut next = base.clone();
+    next.revision = revision;
+    next.item_overrides = Some(Arc::new(overrides));
+    next
+}
+
+fn settle_sources(view: &Entity<TimelineView>, cx: &mut VisualTestContext, count: usize) {
+    for _ in 0..8 {
+        draw(cx);
+        let parsed = view.read_with(cx, |view, _| {
+            view.text_sources.len() == count
+                && view
+                    .text_sources
+                    .values()
+                    .all(|state| state.block_count == 1)
+        });
+        if parsed {
+            return;
+        }
+    }
+}
+
+fn stream_cost(
+    cx: &mut TestAppContext,
+    count: usize,
+) -> (usize, Vec<(usize, usize)>, usize, usize) {
+    let (view, cx) = open_view(cx);
+    let base = stream_thread(count);
+    set_thread(&view, cx, "t1", base.clone());
+    entries_until(&view, cx, count);
+    settle_sources(&view, cx, count.saturating_sub(1));
+    view.update(cx, |view, _| {
+        view.remeasure_log.borrow_mut().clear();
+        view.full_sync_count = 0;
+        view.flush_batches = 0;
+    });
+    crate::timeline_rows::reset_copied_text_bytes();
+    for part in 1..=200u64 {
+        let text = "x".repeat(part as usize);
+        let next = stream_step(&base, 1 + part, count as u64, &text);
+        view.update(cx, |view, cx| {
+            view.apply_thread_data(Some(next), cx);
+        });
+    }
+    let result = view.read_with(cx, |view, _| {
+        (
+            crate::timeline_rows::copied_text_bytes(),
+            view.remeasure_log.borrow().clone(),
+            view.full_sync_count,
+            view.flush_batches,
+        )
+    });
+    cx.run_until_parked();
+    result
+}
+
 #[gpui::test]
 fn z1_kept_place_restores_the_same_block_and_offset(cx: &mut TestAppContext) {
     let (view, cx) = open_view(cx);
@@ -180,4 +273,73 @@ fn z2_open_thread_keeps_the_folded_row_open(cx: &mut TestAppContext) {
         view.model.is_expanded("u1") && view.expanded.contains("u1")
     });
     assert!(expanded);
+}
+
+#[gpui::test]
+fn z5_opening_500_messages_batches_parse_updates(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    set_thread(&view, cx, "t1", simple_thread("t1", 500));
+    entries_until(&view, cx, 500);
+    settle_sources(&view, cx, 500);
+    let (full, flushes, log, entries) = view.read_with(cx, |view, _| {
+        (
+            view.full_sync_count,
+            view.flush_batches,
+            view.remeasure_log.borrow().clone(),
+            view.entry_count,
+        )
+    });
+    assert_eq!(entries, 500);
+    assert_eq!(full, 1);
+    assert!(flushes >= 1 && flushes <= 3);
+    assert!(!log.is_empty());
+    assert!(
+        log.iter()
+            .all(|(start, end)| end.saturating_sub(*start) == 1 && *end <= 500)
+    );
+}
+
+#[gpui::test]
+fn z5_stream_cost_does_not_grow_with_the_thread(cx: &mut TestAppContext) {
+    let small = stream_cost(cx, 10);
+    let large = stream_cost(cx, 500);
+    assert_eq!(small.0, large.0);
+    assert!(small.0 > 0);
+    assert_eq!(small.2, 0);
+    assert_eq!(large.2, 0);
+    assert_eq!(small.3, 0);
+    assert_eq!(large.3, 0);
+    assert!(!small.1.is_empty() && !large.1.is_empty());
+    assert!(small.1.iter().all(|range| *range == (9, 10)));
+    assert!(large.1.iter().all(|range| *range == (499, 500)));
+}
+
+#[gpui::test]
+fn z7_focus_handles_follow_drawn_rows_and_drop_gone_rows(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    set_thread(&view, cx, "t1", simple_thread("t1", 100));
+    draw(cx);
+    let first = view.read_with(cx, |view, _| {
+        view.focus.borrow().keys().cloned().collect::<Vec<_>>()
+    });
+    assert!(!first.is_empty());
+    assert!(first.len() < 100);
+    draw(cx);
+    let second = view.read_with(cx, |view, _| {
+        view.focus.borrow().keys().cloned().collect::<Vec<_>>()
+    });
+    assert_eq!(first.len(), second.len());
+    let t2 = thread_data(
+        "t2",
+        1,
+        vec![],
+        vec![message("v1", "user", 1, "completed", "row", "t")],
+    );
+    set_thread(&view, cx, "t2", t2);
+    draw(cx);
+    let after = view.read_with(cx, |view, _| {
+        view.focus.borrow().keys().cloned().collect::<Vec<_>>()
+    });
+    assert!(after.iter().any(|key| key.contains("v1")));
+    assert!(after.iter().all(|key| !key.contains(":u")));
 }

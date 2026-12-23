@@ -1,6 +1,6 @@
 //! Pure timeline view model of spec 11 B7 to B13, B23 to B29, B36 and B60.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,14 +13,12 @@ use crate::local_time::{
 use crate::route_view::{ItemOverrides, ThreadData};
 use crate::timeline_follow::{FollowEvent, FollowMode, FollowState, KeptPlace, KeptPlaces};
 use crate::timeline_rows::{
-    EarlyMessage, TimelineRow, shows_empty_note, timeline_rows, timeline_rows_with_overrides,
+    EarlyMessage, RowContext, TimelineRow, shows_empty_note, timeline_rows_with_context,
 };
 
 pub const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
-const THREAD_FIELD: &str = "thread";
 const RUNS_FIELD: &str = "runs";
-const PENDING_REQUESTS_FIELD: &str = "pending_requests";
 const ITEMS_FIELD: &str = "items";
 
 pub trait ClipboardPort {
@@ -30,6 +28,19 @@ pub trait ClipboardPort {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimelineNotice {
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TimelineChange {
+    pub rows_reset: bool,
+    pub changed_row: Option<usize>,
+    pub first_load: bool,
+}
+
+impl TimelineChange {
+    pub fn rows_changed(self) -> bool {
+        self.rows_reset || self.changed_row.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +55,8 @@ pub struct TimelineModel {
     content: Option<Arc<Value>>,
     item_overrides: Option<Arc<ItemOverrides>>,
     rows: Vec<TimelineRow>,
+    row_positions: HashMap<String, usize>,
+    row_context: RowContext,
     empty_note: bool,
     follow: FollowState,
     kept: KeptPlaces,
@@ -72,6 +85,8 @@ impl TimelineModel {
             content: None,
             item_overrides: None,
             rows: Vec::new(),
+            row_positions: HashMap::new(),
+            row_context: RowContext::default(),
             empty_note: false,
             follow: FollowState::new(),
             kept: KeptPlaces::new(),
@@ -202,6 +217,8 @@ impl TimelineModel {
         self.content = None;
         self.item_overrides = None;
         self.rows.clear();
+        self.row_positions.clear();
+        self.row_context = RowContext::default();
         self.empty_note = false;
         self.notice = None;
         self.copied = None;
@@ -225,27 +242,97 @@ impl TimelineModel {
 
     /// Apply one thread data value. It returns true when the row content changed.
     pub fn apply_thread_data(&mut self, data: Option<&ThreadData>) -> bool {
+        self.apply_thread_data_change(data).rows_changed()
+    }
+
+    pub(crate) fn apply_thread_data_change(&mut self, data: Option<&ThreadData>) -> TimelineChange {
         let Some(data) = data else {
-            return false;
+            return TimelineChange::default();
         };
         if self.thread_id.as_deref() != Some(data.thread_id.as_str()) {
-            return false;
+            return TimelineChange::default();
         }
         if self.loaded_revision == Some(data.revision) {
-            return false;
+            return TimelineChange::default();
         }
         let first_load = self.loaded_revision.is_none();
         self.loaded_revision = Some(data.revision);
-        self.content = data.projection.clone();
+        let content_same = match (&self.content, &data.projection) {
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            (None, None) => true,
+            _ => false,
+        };
+        if first_load || !content_same {
+            self.content = data.projection.clone();
+            self.item_overrides = data.item_overrides.clone();
+            return self.replace_all_rows(first_load);
+        }
+        self.apply_same_content_change(data)
+    }
+
+    fn apply_same_content_change(&mut self, data: &ThreadData) -> TimelineChange {
+        let changed = changed_override_ids(
+            self.item_overrides.as_deref(),
+            data.item_overrides.as_deref(),
+        );
+        if changed.len() == 1
+            && let Some(change) = self.apply_one_override(&changed[0], data)
+        {
+            return change;
+        }
+        if changed.is_empty() {
+            self.item_overrides = data.item_overrides.clone();
+            return TimelineChange::default();
+        }
         self.item_overrides = data.item_overrides.clone();
-        let rows = self.build_rows();
+        self.replace_all_rows(false)
+    }
+
+    fn apply_one_override(&mut self, id: &str, data: &ThreadData) -> Option<TimelineChange> {
+        let entry = data.item_overrides.as_ref()?.get_entry(id)?;
+        let row_index = *self.row_positions.get(id)?;
+        let next_row = self.row_context.row_for_item(&entry.item)?;
+        if !same_row_kind(self.rows.get(row_index), &next_row) {
+            return None;
+        }
+        let row_changed = self.rows.get(row_index) != Some(&next_row);
+        if let Some(slot) = self.rows.get_mut(row_index) {
+            *slot = next_row;
+        }
+        self.item_overrides = data.item_overrides.clone();
+        if !row_changed {
+            return Some(TimelineChange::default());
+        }
+        self.follow = self.follow.apply(FollowEvent::NewContent);
+        Some(TimelineChange {
+            rows_reset: false,
+            changed_row: Some(row_index),
+            first_load: false,
+        })
+    }
+
+    fn replace_all_rows(&mut self, first_load: bool) -> TimelineChange {
+        let (rows, context) = self.build_rows_with_context();
         let rows_changed = rows != self.rows;
         self.rows = rows;
+        self.row_context = context;
+        self.rebuild_row_positions();
         self.empty_note = self.compute_empty_note();
         if rows_changed && !first_load {
             self.follow = self.follow.apply(FollowEvent::NewContent);
         }
-        rows_changed || first_load
+        TimelineChange {
+            rows_reset: rows_changed || first_load,
+            changed_row: None,
+            first_load,
+        }
+    }
+
+    fn rebuild_row_positions(&mut self) {
+        self.row_positions.clear();
+        for (index, row) in self.rows.iter().enumerate() {
+            self.row_positions.insert(row.item_id().to_string(), index);
+        }
     }
 
     pub fn set_early(&mut self, early: Option<EarlyMessage>) -> bool {
@@ -253,9 +340,11 @@ impl TimelineModel {
             return false;
         }
         self.early = early;
-        let rows = self.build_rows();
+        let (rows, context) = self.build_rows_with_context();
         let rows_changed = rows != self.rows;
         self.rows = rows;
+        self.row_context = context;
+        self.rebuild_row_positions();
         self.empty_note = self.compute_empty_note();
         if rows_changed && !self.rows.is_empty() {
             self.follow = self.follow.apply(FollowEvent::NewContent);
@@ -335,30 +424,28 @@ impl TimelineModel {
     fn copy_source(&self, item_id: &str) -> Option<&str> {
         self.rows.iter().find_map(|row| match row {
             TimelineRow::User(message) | TimelineRow::Assistant(message)
-                if message.item_id == item_id =>
+                if message.item_id == item_id && message.copy_source =>
             {
-                message.copy_source.as_deref()
+                Some(message.text.as_ref())
             }
             _ => None,
         })
     }
 
-    fn build_rows(&self) -> Vec<TimelineRow> {
-        let null = Value::Null;
+    fn build_rows_with_context(&self) -> (Vec<TimelineRow>, RowContext) {
         let Some(content) = self.content.as_deref() else {
             return match &self.early {
-                Some(early) => timeline_rows(&null, &[], &[], &[], Some(early)),
-                None => Vec::new(),
+                Some(early) => (
+                    timeline_rows_with_context(&[], &[], Some(early), None).0,
+                    RowContext::default(),
+                ),
+                None => (Vec::new(), RowContext::default()),
             };
         };
-        let thread = content.get(THREAD_FIELD).unwrap_or(&null);
         let runs = array_field(content, RUNS_FIELD);
-        let pending = array_field(content, PENDING_REQUESTS_FIELD);
         let items = array_field(content, ITEMS_FIELD);
-        timeline_rows_with_overrides(
-            thread,
+        timeline_rows_with_context(
             runs,
-            pending,
             items,
             self.early.as_ref(),
             self.item_overrides.as_deref(),
@@ -382,4 +469,36 @@ fn array_field<'a>(content: &'a Value, field: &str) -> &'a [Value] {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[])
+}
+
+fn changed_override_ids(old: Option<&ItemOverrides>, new: Option<&ItemOverrides>) -> Vec<String> {
+    let mut changed = Vec::new();
+    if let Some(new) = new {
+        for (id, entry) in new.entries() {
+            let same = old
+                .and_then(|old| old.get_entry(id))
+                .is_some_and(|old_entry| Arc::ptr_eq(old_entry, entry));
+            if !same {
+                changed.push(id.clone());
+            }
+        }
+    }
+    if let Some(old) = old {
+        for (id, _) in old.entries() {
+            let removed = !new.is_some_and(|new| new.get_entry(id).is_some());
+            if removed {
+                changed.push(id.clone());
+            }
+        }
+    }
+    changed
+}
+
+fn same_row_kind(left: Option<&TimelineRow>, right: &TimelineRow) -> bool {
+    matches!(
+        (left, right),
+        (Some(TimelineRow::User(_)), TimelineRow::User(_))
+            | (Some(TimelineRow::Assistant(_)), TimelineRow::Assistant(_))
+            | (Some(TimelineRow::Tool(_)), TimelineRow::Tool(_))
+    )
 }

@@ -150,7 +150,7 @@ fn b7_b9_b10_b11_b13_a4_a5_rows_follow_ordinal_and_skip_unknown_kinds() {
     assert_eq!(items[0].time.as_deref(), Some("2026-01-15T17:00:02Z"));
     assert_eq!(items[1].item_id, "m2");
     assert_eq!(items[1].role, MessageRole::User);
-    assert_eq!(items[1].text, "hi\nthere");
+    assert_eq!(items[1].text.as_ref(), "hi\nthere");
     assert_eq!(items[1].time.as_deref(), Some("2026-01-15T17:00:00Z"));
 }
 
@@ -280,9 +280,10 @@ fn b11_b60_a17_copy_control_rules() {
         None,
     );
     let items = messages(&rows);
-    assert!(items[0].copy_source.is_none());
-    assert!(items[1].copy_source.is_none());
-    assert_eq!(items[2].copy_source.as_deref(), Some("typed"));
+    assert!(!items[0].copy_source);
+    assert!(!items[1].copy_source);
+    assert!(items[2].copy_source);
+    assert_eq!(items[2].text.as_ref(), "typed");
     let ended = timeline_rows(
         &Value::Null,
         &[run("r1", "completed")],
@@ -291,7 +292,8 @@ fn b11_b60_a17_copy_control_rules() {
         None,
     );
     let items = messages(&ended);
-    assert_eq!(items[1].copy_source.as_deref(), Some("**two**"));
+    assert!(items[1].copy_source);
+    assert_eq!(items[1].text.as_ref(), "**two**");
     let empty_last = message("a3", "assistant", 3, "completed", "", "x", "y");
     let rows = timeline_rows(
         &Value::Null,
@@ -300,7 +302,7 @@ fn b11_b60_a17_copy_control_rules() {
         &[last, empty_last],
         None,
     );
-    assert!(messages(&rows)[1].copy_source.is_none());
+    assert!(!messages(&rows)[1].copy_source);
 }
 
 #[test]
@@ -479,7 +481,7 @@ fn b23_b24_a7_streaming_growth_keeps_row_and_completion_adds_time() {
     assert!(model.apply_thread_data(Some(&next)));
     let row = messages(model.rows())[0];
     assert_eq!(row.item_id, "m1");
-    assert_eq!(row.text, "part two");
+    assert_eq!(row.text.as_ref(), "part two");
     assert!(!row.streaming);
     assert_eq!(row.time.as_deref(), Some("t2"));
 }

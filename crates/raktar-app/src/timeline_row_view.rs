@@ -1,7 +1,8 @@
 //! GPUI row rendering of the conversation timeline of spec 11.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
@@ -25,6 +26,7 @@ use crate::timeline_rows::{
     TimelineRow::User,
 };
 use crate::timeline_view::{FocusMap, TimelineView};
+use crate::timeline_view_parts::{TextBlocks, TextHeights, ensure_focus_in, focus_handle};
 
 #[derive(Clone)]
 pub(crate) struct RenderContext {
@@ -35,7 +37,8 @@ pub(crate) struct RenderContext {
     pub focus: FocusMap,
     pub hovered: Option<String>,
     pub copied: Option<String>,
-    pub text_blocks: Rc<HashMap<String, Vec<Entity<MessageTextBlockView>>>>,
+    pub text_blocks: TextBlocks,
+    pub text_heights: TextHeights,
     pub weak: WeakEntity<TimelineView>,
 }
 
@@ -46,21 +49,18 @@ pub(crate) struct TimelineEntry {
 }
 
 pub(crate) fn render_row(
-    index: usize,
-    rows: &Rc<Vec<TimelineRow>>,
-    entries: &Rc<Vec<TimelineEntry>>,
+    entry: &TimelineEntry,
+    rows: &[TimelineRow],
     context: &RenderContext,
     window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
-    let Some(entry) = entries.get(index) else {
-        return div().into_any_element();
-    };
     let Some(row) = rows.get(entry.row_index) else {
         return div().into_any_element();
     };
     let content = match row {
-        User(message) => render_user_row(message, context, window),
-        Assistant(message) => render_assistant_row(message, entry.block_index, context, window),
+        User(message) => render_user_row(message, context, window, cx),
+        Assistant(message) => render_assistant_row(message, entry.block_index, context, window, cx),
         // Tool rows arrive in issue #335.
         Tool(_) => div().into_any_element(),
     };
@@ -81,17 +81,19 @@ fn render_user_row(
     message: &MessageRow,
     context: &RenderContext,
     window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let id = message.item_id.as_str();
-    let Some(row_focus) = focus_handle(context, &format!("row:{id}")) else {
-        return div().into_any_element();
-    };
-    let copy_focus = focus_handle(context, &format!("copy:{id}"));
-    let fold_focus = focus_handle(context, &format!("fold:{id}"));
+    let row_focus = ensure_focus_in(&context.focus, &format!("row:{id}"), || cx.focus_handle());
+    let copy_focus = message
+        .copy_source
+        .then(|| ensure_focus_in(&context.focus, &format!("copy:{id}"), || cx.focus_handle()));
     let text_width =
         (user_box_max_width(context.column_width) - TIMELINE_MESSAGE_PADDING_X * 2.0).max(0.0);
-    let height = measured_text_height(window, &message.text, text_width);
+    let height = cached_text_height(context, window, id, &message.text, text_width);
     let foldable = text_is_foldable(height);
+    let fold_focus = foldable
+        .then(|| ensure_focus_in(&context.focus, &format!("fold:{id}"), || cx.focus_handle()));
     let active = context.hovered.as_deref() == Some(id)
         || row_focus.is_focused(window)
         || copy_focus
@@ -118,7 +120,7 @@ fn user_box(message: &MessageRow, context: &RenderContext, foldable: bool, activ
     let id = message.item_id.as_str();
     let expanded = context.expanded.contains(id);
     let blocks = blocks_for(context, id);
-    let text_box = user_text_box(message, blocks, foldable && !expanded);
+    let text_box = user_text_box(message, &blocks, foldable && !expanded);
     let footer = user_footer(message, context, active, foldable, expanded);
     let selector = id.to_string();
     div()
@@ -201,21 +203,22 @@ fn render_assistant_row(
     block_index: Option<usize>,
     context: &RenderContext,
     window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let id = message.item_id.as_str();
-    let Some(row_focus) = focus_handle(context, &format!("row:{id}")) else {
-        return div().into_any_element();
-    };
-    let copy_focus = focus_handle(context, &format!("copy:{id}"));
+    let row_focus = ensure_focus_in(&context.focus, &format!("row:{id}"), || cx.focus_handle());
+    let copy_focus = message
+        .copy_source
+        .then(|| ensure_focus_in(&context.focus, &format!("copy:{id}"), || cx.focus_handle()));
     let active = context.hovered.as_deref() == Some(id)
         || row_focus.is_focused(window)
         || copy_focus
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window));
-    let blocks = blocks_for(context, id);
+    let block_count = block_count(context, id);
     let first = matches!(block_index, None | Some(0));
     let last = match block_index {
-        Some(index) => index + 1 >= blocks.len(),
+        Some(index) => index + 1 >= block_count,
         None => true,
     };
     let key = match block_index {
@@ -265,8 +268,11 @@ fn assistant_body(
             .flex()
             .flex_col()
             .w_full();
-        let blocks = blocks_for(context, id);
-        let text_body = match block_index.and_then(|index| blocks.get(index)) {
+        let block = match block_index {
+            Some(index) => block_at(context, id, index),
+            None => None,
+        };
+        let text_body = match block {
             Some(block) => text_body.child(block.clone()),
             None => text_body,
         };
@@ -308,7 +314,9 @@ fn copy_footer_control(
     active: bool,
     copy_focus: Option<&FocusHandle>,
 ) -> Option<AnyElement> {
-    message.copy_source.as_ref()?;
+    if !message.copy_source {
+        return None;
+    }
     let handle = copy_focus?;
     let id = message.item_id.as_str();
     if active {
@@ -373,12 +381,30 @@ fn row_container(
     container
 }
 
-fn blocks_for<'a>(context: &'a RenderContext, id: &str) -> &'a [Entity<MessageTextBlockView>] {
+fn blocks_for(context: &RenderContext, id: &str) -> Vec<Entity<MessageTextBlockView>> {
     context
         .text_blocks
+        .borrow()
         .get(id)
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn block_count(context: &RenderContext, id: &str) -> usize {
+    context.text_blocks.borrow().get(id).map_or(0, Vec::len)
+}
+
+fn block_at(
+    context: &RenderContext,
+    id: &str,
+    index: usize,
+) -> Option<Entity<MessageTextBlockView>> {
+    context
+        .text_blocks
+        .borrow()
+        .get(id)
+        .and_then(|blocks| blocks.get(index))
+        .cloned()
 }
 
 fn note_text(theme: &Theme, selector: &str, text: &'static str, muted: bool) -> Div {
@@ -393,6 +419,23 @@ fn note_text(theme: &Theme, selector: &str, text: &'static str, muted: bool) -> 
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(color))
         .child(text)
+}
+
+fn cached_text_height(
+    context: &RenderContext,
+    window: &Window,
+    item_id: &str,
+    text: &Arc<str>,
+    width: f32,
+) -> f32 {
+    let font = window.text_style().font();
+    let scale_factor = window.scale_factor();
+    context
+        .text_heights
+        .borrow_mut()
+        .height(item_id, text, width, &font, scale_factor, || {
+            measured_text_height(window, text.as_ref(), width)
+        })
 }
 
 fn measured_text_height(window: &Window, text: &str, width: f32) -> f32 {
@@ -416,10 +459,6 @@ fn measured_text_height(window: &Window, text: &str, width: f32) -> f32 {
         }
         Err(_) => 0.0,
     }
-}
-
-fn focus_handle(context: &RenderContext, key: &str) -> Option<FocusHandle> {
-    context.focus.borrow().get(key).cloned()
 }
 
 fn status_mark(theme: &Theme, mark: StatusMark) -> AnyElement {

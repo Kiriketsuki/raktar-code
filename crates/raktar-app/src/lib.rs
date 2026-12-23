@@ -79,6 +79,7 @@ pub mod timeline_model;
 mod timeline_row_view;
 pub mod timeline_rows;
 pub mod timeline_view;
+mod timeline_view_parts;
 pub mod top_bar;
 pub mod window_placement;
 pub mod window_title;

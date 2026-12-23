@@ -48,7 +48,7 @@ impl RouteRig {
 
 async fn start_route_rig(name: &str) -> RouteRig {
     let workers = start_rig(name, fast_config()).await;
-    let clock = Arc::new(TestClock::new(BASE_SECONDS));
+    let clock = TestClock::new(BASE_SECONDS);
     let identity = load_or_create_environment_identity(&workers.home.path).expect("identity");
     let state = HttpState::new(
         workers.home.path.clone(),

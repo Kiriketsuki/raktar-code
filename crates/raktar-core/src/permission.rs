@@ -50,10 +50,11 @@ pub enum ApprovalOutcome {
 /// Spec 05 B31: map the tool kind to the request kind.
 pub fn request_kind(tool_kind: ToolKind) -> RequestKind {
     match tool_kind {
-        ToolKind::Execute => RequestKind::Command,
-        ToolKind::Read | ToolKind::Search | ToolKind::Fetch => RequestKind::FileRead,
+        ToolKind::Read | ToolKind::Search | ToolKind::Think => RequestKind::FileRead,
         ToolKind::Edit | ToolKind::Delete | ToolKind::Move => RequestKind::FileChange,
-        ToolKind::Think | ToolKind::SwitchMode | ToolKind::Other => RequestKind::Command,
+        ToolKind::Execute | ToolKind::Fetch | ToolKind::SwitchMode | ToolKind::Other => {
+            RequestKind::Command
+        }
     }
 }
 

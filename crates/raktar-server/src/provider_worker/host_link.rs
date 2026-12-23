@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,11 +14,15 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 const PENDING_EVENT_LIMIT: usize = 256;
+const EVENT_HOST_EVENT_DROPPED: &str = "provider_worker_host_event_dropped";
+const DROP_PENDING_LIMIT: &str = "pending-event-limit";
+const DROP_ROUTE_CLOSED: &str = "route-closed";
 
 #[derive(Default)]
 struct RoutesInner {
     active: HashMap<ProcessId, mpsc::UnboundedSender<HostEvent>>,
     pending: HashMap<ProcessId, Vec<HostEvent>>,
+    retired: HashSet<ProcessId>,
 }
 
 type Routes = Arc<Mutex<RoutesInner>>;
@@ -60,15 +64,34 @@ fn route_event(routes: &Routes, event: HostEvent) {
     let process_id = event_process_id(&event);
     let mut inner = lock_routes(routes);
     if let Some(sender) = inner.active.get(&process_id).cloned() {
+        drop(inner);
         if sender.send(event).is_err() {
-            // The process reader was already dropped.
+            log_dropped_event(DROP_ROUTE_CLOSED);
         }
         return;
     }
-    let buffered = inner.pending.entry(process_id).or_default();
-    if buffered.len() < PENDING_EVENT_LIMIT {
-        buffered.push(event);
+    if inner.retired.contains(&process_id) {
+        return;
     }
+    let at_limit = inner
+        .pending
+        .get(&process_id)
+        .is_some_and(|buffered| buffered.len() >= PENDING_EVENT_LIMIT);
+    if at_limit {
+        drop(inner);
+        log_dropped_event(DROP_PENDING_LIMIT);
+        return;
+    }
+    inner.pending.entry(process_id).or_default().push(event);
+}
+
+fn log_dropped_event(reason: &'static str) {
+    tracing::warn!(
+        component = crate::logging::COMPONENT,
+        event = EVENT_HOST_EVENT_DROPPED,
+        reason = reason,
+        message = "a host event was dropped"
+    );
 }
 
 fn event_process_id(event: &HostEvent) -> ProcessId {
@@ -106,6 +129,7 @@ impl HostProcess {
                 let (sender, receiver) = mpsc::unbounded_channel();
                 {
                     let mut inner = lock_routes(&links.routes);
+                    inner.retired.remove(&process_id);
                     let buffered = inner.pending.remove(&process_id).unwrap_or_default();
                     for event in buffered {
                         if sender.send(event).is_err() {
@@ -192,6 +216,7 @@ fn remove_route(routes: &Routes, process_id: ProcessId) {
     let mut inner = lock_routes(routes);
     inner.active.remove(&process_id);
     inner.pending.remove(&process_id);
+    inner.retired.insert(process_id);
 }
 
 async fn run_writer(
@@ -339,14 +364,76 @@ pub(crate) fn environment_variables(
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll, Waker};
 
     use futures::io::AsyncRead;
     use raktar_host::{HostEvent, OutputStream, ProcessId};
     use tokio::sync::mpsc;
+    use tracing_subscriber::fmt::MakeWriter;
 
-    use super::HostOutputReader;
+    use super::{
+        EVENT_HOST_EVENT_DROPPED, HostOutputReader, PENDING_EVENT_LIMIT, Routes, lock_routes,
+        remove_route, route_event,
+    };
+
+    #[derive(Clone)]
+    struct CaptureWriter {
+        buffer: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl<'a> MakeWriter<'a> for CaptureWriter {
+        type Writer = CaptureWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl io::Write for CaptureWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            match self.buffer.lock() {
+                Ok(mut buffer) => buffer.extend_from_slice(bytes),
+                Err(poisoned) => poisoned.into_inner().extend_from_slice(bytes),
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn capture_logs(f: impl FnOnce()) -> String {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .flatten_event(true)
+            .with_current_span(false)
+            .with_span_list(false)
+            .with_target(false)
+            .with_ansi(false)
+            .with_writer(CaptureWriter {
+                buffer: Arc::clone(&buffer),
+            })
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = match buffer.lock() {
+            Ok(buffer) => buffer.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn output_event(process_id: ProcessId, bytes: Vec<u8>) -> HostEvent {
+        HostEvent::Output {
+            process_id,
+            stream: OutputStream::StandardOutput,
+            bytes,
+        }
+    }
 
     #[test]
     fn output_after_exited_is_not_lost() {
@@ -388,5 +475,53 @@ mod tests {
             }
         }
         assert_eq!(collected, b"first\nsecond\nthird\n");
+    }
+
+    #[test]
+    fn pending_event_overflow_drops_events_with_a_warning_and_no_value() {
+        let routes = Routes::default();
+        let process_id = ProcessId(7);
+        {
+            let mut inner = lock_routes(&routes);
+            let buffered = inner.pending.entry(process_id).or_default();
+            for _ in 0..PENDING_EVENT_LIMIT {
+                buffered.push(output_event(process_id, b"kept".to_vec()));
+            }
+        }
+        let secret = "SECRET_PENDING_VALUE";
+        let logs = capture_logs(|| {
+            route_event(
+                &routes,
+                output_event(process_id, secret.as_bytes().to_vec()),
+            );
+            route_event(
+                &routes,
+                output_event(process_id, secret.as_bytes().to_vec()),
+            );
+        });
+        assert_eq!(logs.matches(EVENT_HOST_EVENT_DROPPED).count(), 2);
+        assert!(logs.contains("pending-event-limit"));
+        assert!(!logs.contains(secret));
+        let inner = lock_routes(&routes);
+        assert_eq!(
+            inner.pending.get(&process_id).map(Vec::len),
+            Some(PENDING_EVENT_LIMIT)
+        );
+    }
+
+    #[test]
+    fn event_after_remove_route_is_dropped() {
+        let routes = Routes::default();
+        let process_id = ProcessId(1);
+        let (sender, _receiver) = mpsc::unbounded_channel();
+        {
+            let mut inner = lock_routes(&routes);
+            inner.active.insert(process_id, sender);
+        }
+        remove_route(&routes, process_id);
+        route_event(&routes, output_event(process_id, b"late\n".to_vec()));
+        let inner = lock_routes(&routes);
+        assert!(inner.active.is_empty());
+        assert!(inner.pending.is_empty());
     }
 }

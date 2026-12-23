@@ -7,6 +7,8 @@ use super::super::data::{
 };
 use super::SharedState;
 
+const CLOCK_ERROR_EVENT: &str = "provider_worker_clock_error";
+
 pub(super) fn upsert_worker(state: &SharedState, record: &ProviderWorkerRecord) {
     let mut state = lock_state(state);
     if let Some(existing) = state
@@ -77,11 +79,22 @@ pub(super) fn lock_state(state: &SharedState) -> std::sync::MutexGuard<'_, Provi
 }
 
 pub(super) fn timestamp(config: &ProviderWorkerConfig) -> String {
-    config
-        .clock
-        .now()
-        .map(|time| time.timestamp)
-        .unwrap_or_else(|_| String::new())
+    match config.clock.now() {
+        Ok(time) => time.timestamp,
+        Err(error) => {
+            log_clock_error(error.tag());
+            String::new()
+        }
+    }
+}
+
+fn log_clock_error(tag: &str) {
+    tracing::warn!(
+        component = crate::logging::COMPONENT,
+        event = CLOCK_ERROR_EVENT,
+        error_tag = tag,
+        message = "server clock failed for a provider worker timestamp"
+    );
 }
 
 pub(super) fn failure(tag: &str, message: &str) -> FailureItem {

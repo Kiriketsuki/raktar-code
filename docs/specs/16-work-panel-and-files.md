@@ -23,6 +23,7 @@ Waiting for a later part of `16-work-panel-and-files.md`:
 
 - Other panel tabs and actions: reorder, close others, reopen, move to main view, maximize, resize, tab chooser and empty panel actions.
 - Thread, turn, tool call, branch, commit and multi-file diffs. Full file text, hunk loading, large-file viewer, large-file copy and save actions. Slice 1 shows the first 1 MiB with a limit notice.
+- The view of the change of one tool call comes with that part. The owner of that part decides if the control of `11-conversation-timeline.md` B65 then stays.
 - File edit, save, editor controls, open in editor, reveal, file tree, folder browser, search, picker and breadcrumbs. Restoring the saved scroll position when a file preview opens again waits for a later part of this area.
 - Review comments, annotations and line selection.
 - Attachments, uploads, previews, assets and signed asset URLs.
@@ -135,7 +136,11 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 ### Slice 1 clarification: Place and size of the work panel
 
 - B52. The work panel stands at the right side of the thread view, beside the chat. It is 540 logical pixels wide. When the chat would then get less than 360 logical pixels, the panel gives way and gets narrower. This is baseline behaviour.
-- B53. In a window of 980 logical pixels or less, the panel lies over the chat at the right side of the window. The rest of the window gets dim. The panel takes 42 percent of the window, but at least 320 and at most 448 logical pixels. In a window less than 760 logical pixels wide, it takes 88 percent and at most 384 logical pixels. On Windows and Linux it starts below the top bar, so the window buttons stay free. Escape and a press outside the panel hide it under B7. The panel keeps its tabs and its open state when the window crosses 980 logical pixels. This is baseline behaviour.
+- B53. In a window of 980 logical pixels or less, the panel lies over the chat at the right side of the window. The rest of the window gets dim. The panel takes 42 percent of the window, but at least 320 and at most 448 logical pixels. In a window less than 760 logical pixels wide, it takes 88 percent and at most 384 logical pixels. On Windows and Linux it starts below the top bar, so the window buttons stay free. On macOS it starts at the top edge of the window, because the window buttons stand at the left there. Escape and a press outside the panel hide it under B7. The panel keeps its tabs and its open state when the window crosses 980 logical pixels. This is baseline behaviour.
+
+### Slice 1 clarification: What a one-file diff shows
+
+- B54. The header of the one-file diff view says that the view shows the changes of the file since the last commit. When the file has no such change, the note of B38 says this in words. While the toggle of B36 is on, the note also says that the view leaves white space out. This is a rule of Raktar Code, not baseline behaviour.
 
 ## States and transitions
 
@@ -259,6 +264,7 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - A14. (B47, B49, E21, E22, E23) A `folder` outside the folders gets `folder-not-allowed`, also with a `file path` outside the folders. Outside the folders, name a file that exists, a missing file and a link. Check that all three get equal replies with `path-outside-folder`. Inside a project, name a link to a file outside and a link to a missing file outside. Check that both get equal replies with `path-resolves-outside-folder`.
 - A15. (B52) Open the panel in a window 1,600 logical pixels wide. Check that the panel is 540 logical pixels wide and stands beside the chat. Make the window 1,000 logical pixels wide with the sidebar shown. Check that the chat is 360 and the panel 384 logical pixels wide.
 - A16. (B53) Open the panel with two tabs and make the window 950 logical pixels wide. Check that the panel lies over the chat and is 399 logical pixels wide. Check that the window buttons work. Make the window 759 logical pixels wide. Check that the panel is 384 logical pixels wide. Press Escape. Check that the panel is gone. Open it again and check both tabs. Press outside the panel. Check that it is gone. Make the window 1,600 logical pixels wide and open the panel. Check that it stands beside the chat with both tabs.
+- A17. (B38, B54) Change a file and open its diff. Check that the header names the changes since the last commit. Close the tab, commit the file and open the diff again. Check that the view says in words that the file has no changes since the last commit. Close the tab, change only white space in the file and open the diff again. Check that the note also says that the view leaves white space out.
 
 ## Open questions
 

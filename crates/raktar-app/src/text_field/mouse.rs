@@ -1,8 +1,12 @@
-use gpui::{App, Context, KeyDownEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, Window, px};
+use gpui::{
+    App, Context, KeyDownEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window,
+    px,
+};
 
 use super::moves::Platform;
 use super::text::Position;
 use super::view::{TextFieldView, TextKey, TextKeyEvent};
+use crate::theme;
 
 impl TextFieldView {
     pub(super) fn on_mouse_down(
@@ -37,6 +41,35 @@ impl TextFieldView {
         _cx: &mut Context<Self>,
     ) {
         self.dragging.set(false);
+    }
+
+    pub(super) fn on_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line_height = px(theme::TEXT_FIELD_LINE_HEIGHT);
+        let delta = event.delta.pixel_delta(line_height);
+        let multiline = self.model.borrow().multiline();
+        let moved = if multiline {
+            let mut rows = (-delta.y.as_f32() / theme::TEXT_FIELD_LINE_HEIGHT).round() as i32;
+            if rows == 0 && delta.y != px(0.0) {
+                rows = if delta.y < px(0.0) { 1 } else { -1 };
+            }
+            self.layout.borrow_mut().scroll_rows(rows)
+        } else {
+            let dx = if delta.x != px(0.0) {
+                -delta.x.as_f32()
+            } else {
+                -delta.y.as_f32()
+            };
+            self.layout.borrow_mut().scroll_x_by(dx)
+        };
+        if moved {
+            cx.notify();
+            cx.stop_propagation();
+        }
     }
 
     pub(super) fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {

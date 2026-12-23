@@ -401,6 +401,7 @@ impl TextFieldView {
     ) {
         let before_revision = self.model.borrow().text_revision();
         *self.model.borrow_mut() = next;
+        self.layout.borrow_mut().follow_cursor();
         self.sync_layout(window);
         cx.notify();
         let changed = self.model.borrow().text_revision() != before_revision;
@@ -434,6 +435,7 @@ impl TextFieldView {
         if !state_changed {
             return;
         }
+        self.layout.borrow_mut().follow_cursor();
         self.sync_layout(window);
         cx.notify();
         if changed {

@@ -216,3 +216,49 @@ fn r1_8_home_and_end_move_on_shown_rows() {
     assert!(row.start.byte > 0);
     assert!(row.end.byte < line_len);
 }
+
+#[test]
+fn r1_6_scroll_rows_keeps_cursor_out_of_view_until_follow() {
+    let metrics = UniformMetrics;
+    let config = LayoutConfig {
+        width: 200.0,
+        line_height: 10.0,
+        min_height: 20.0,
+        max_height: 60.0,
+        multiline: true,
+        caret_width: 1.0,
+    };
+    let text = (0..30)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let model = TextModel::new(TextConfig::multi_line()).set_value(&text, 0);
+    let mut layout = FieldLayout::new(config);
+    layout.update(&model, config, &metrics);
+    assert!(layout.is_cursor_visible(&model));
+    assert!(layout.scroll_rows(-5));
+    assert!(!layout.is_cursor_visible(&model));
+    assert!(layout.scroll_rows(-100));
+    assert!(!layout.scroll_rows(-100));
+    layout.follow_cursor();
+    layout.update(&model, config, &metrics);
+    assert!(layout.is_cursor_visible(&model));
+    let single = TextModel::new(TextConfig::single_line()).set_value(&"x".repeat(100), 0);
+    let single_config = LayoutConfig {
+        width: 50.0,
+        line_height: 10.0,
+        min_height: 10.0,
+        max_height: 10.0,
+        multiline: false,
+        caret_width: 1.0,
+    };
+    let mut sideways = FieldLayout::new(single_config);
+    sideways.update(&single, single_config, &metrics);
+    let right = sideways.scroll_x();
+    assert!(right > 0.0);
+    assert!(sideways.scroll_x_by(-10.0));
+    assert!(sideways.scroll_x() < right);
+    sideways.follow_cursor();
+    sideways.update(&single, single_config, &metrics);
+    assert_eq!(sideways.scroll_x(), right);
+}

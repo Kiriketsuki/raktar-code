@@ -6,8 +6,8 @@ use gpui::prelude::*;
 use gpui::{
     App, Bounds, Canvas, Context, DispatchPhase, Div, ElementInputHandler, Entity, FocusHandle,
     Font, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Render, Role, SharedString, Stateful, TextRun, WeakEntity, Window, WindowTextSystem, canvas,
-    div, px, rgb,
+    Render, Role, ScrollEvent, SharedString, Stateful, TextRun, WeakEntity, Window,
+    WindowTextSystem, canvas, div, px, rgb,
 };
 
 use super::layout::{FieldLayout, VisibleRow};
@@ -96,7 +96,10 @@ fn field_element(
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {
                     this.on_mouse_up(event, window, cx)
                 }),
-            );
+            )
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                this.on_scroll(event, window, cx)
+            }));
     style_field(element, view, shared, total_height, palette)
 }
 

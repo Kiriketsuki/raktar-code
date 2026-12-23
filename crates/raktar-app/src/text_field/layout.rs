@@ -47,6 +47,7 @@ pub struct FieldLayout {
     scroll_x: f32,
     height: f32,
     synced_seq: Option<u64>,
+    follow_cursor: bool,
 }
 
 impl FieldLayout {
@@ -59,6 +60,7 @@ impl FieldLayout {
             scroll_x: 0.0,
             height: 0.0,
             synced_seq: None,
+            follow_cursor: true,
         }
     }
 
@@ -82,6 +84,10 @@ impl FieldLayout {
         self.total_visual_lines
     }
 
+    pub fn follow_cursor(&mut self) {
+        self.follow_cursor = true;
+    }
+
     pub(crate) fn entry(&self, line: usize) -> Option<&LineEntry> {
         self.entries.get(line)
     }
@@ -99,7 +105,14 @@ impl FieldLayout {
         }
         self.synced_seq = Some(model.seq);
         self.update_height();
-        self.update_scroll(model, metrics);
+        if self.follow_cursor {
+            self.update_scroll(model, metrics);
+        } else {
+            self.clamp_anchor();
+            if !self.config.multiline {
+                self.clamp_horizontal_scroll();
+            }
+        }
     }
 
     fn rebuild_all(&mut self, model: &TextModel, metrics: &dyn TextMetrics) {
@@ -223,6 +236,95 @@ impl FieldLayout {
         } else {
             self.update_horizontal_scroll(model, metrics);
         }
+    }
+
+    fn anchor_row_index(&self) -> usize {
+        let line = self.scroll_anchor.0.min(self.entries.len());
+        let mut index = 0usize;
+        for entry in self.entries.iter().take(line) {
+            index = index.saturating_add(entry.visual_count);
+        }
+        let visual = self
+            .entries
+            .get(line)
+            .map(|entry| {
+                self.scroll_anchor
+                    .1
+                    .min(entry.visual_count.saturating_sub(1))
+            })
+            .unwrap_or(0);
+        index.saturating_add(visual)
+    }
+
+    fn anchor_from_row_index(&self, mut index: usize) -> (usize, usize) {
+        for (line, entry) in self.entries.iter().enumerate() {
+            if index < entry.visual_count {
+                return (line, index);
+            }
+            index = index.saturating_sub(entry.visual_count);
+        }
+        let line = self.entries.len().saturating_sub(1);
+        let visual = self
+            .entries
+            .get(line)
+            .map(|entry| entry.visual_count.saturating_sub(1))
+            .unwrap_or(0);
+        (line, visual)
+    }
+
+    pub fn scroll_rows(&mut self, rows: i32) -> bool {
+        if !self.config.multiline || rows == 0 {
+            return false;
+        }
+        let capacity = self.capacity_rows();
+        if self.total_visual_lines <= capacity {
+            return false;
+        }
+        self.clamp_anchor();
+        let max_anchor = self.total_visual_lines.saturating_sub(capacity);
+        let current = self.anchor_row_index();
+        let target = if rows < 0 {
+            current.saturating_sub(rows.unsigned_abs() as usize)
+        } else {
+            current.saturating_add(rows as usize).min(max_anchor)
+        };
+        if target == current {
+            return false;
+        }
+        self.scroll_anchor = self.anchor_from_row_index(target);
+        self.follow_cursor = false;
+        true
+    }
+
+    fn clamp_horizontal_scroll(&mut self) {
+        let max_scroll = self
+            .entries
+            .first()
+            .map(|entry| {
+                (entry.width + self.config.caret_width - self.config.width.max(0.0)).max(0.0)
+            })
+            .unwrap_or(0.0);
+        self.scroll_x = self.scroll_x.clamp(0.0, max_scroll);
+    }
+
+    pub fn scroll_x_by(&mut self, delta: f32) -> bool {
+        if self.config.multiline || delta == 0.0 {
+            return false;
+        }
+        let max_scroll = self
+            .entries
+            .first()
+            .map(|entry| {
+                (entry.width + self.config.caret_width - self.config.width.max(0.0)).max(0.0)
+            })
+            .unwrap_or(0.0);
+        let target = (self.scroll_x + delta).clamp(0.0, max_scroll);
+        if target == self.scroll_x {
+            return false;
+        }
+        self.scroll_x = target;
+        self.follow_cursor = false;
+        true
     }
 
     fn visual_for_offset(&self, line: usize, display_offset: usize) -> usize {

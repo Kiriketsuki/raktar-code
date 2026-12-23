@@ -2,6 +2,7 @@ use raktar_core::{
     CoreError, DecisionState, LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT,
     LOCAL_PROVIDER_ID, SaveLocalAgentSettings, apply, decide_save_local_agent_settings,
     decode_local_agent_settings, normalize_environment_name, rebuild, reject_settings_file,
+    ValueRecordChange,
 };
 use raktar_messages::{
     Event, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved, ToValue,
@@ -16,6 +17,7 @@ fn variable(name: &str, value: &str, sensitive: bool) -> LocalAgentEnvironmentVa
         name: name.to_string(),
         value: value.to_string(),
         sensitive,
+        redacted: false,
     }
 }
 
@@ -134,6 +136,93 @@ fn b170_e24_guard_rejects_local_agent_save_on_rejected_file() {
     let error = decide_save_local_agent_settings(&state, &save_input(1, settings(Vec::new())))
         .expect_err("rejected file must fail save");
     assert!(matches!(error, CoreError::SettingsFileRejected(_)));
+}
+
+#[test]
+fn b192_b193_b196_save_sanitizes_settings_and_plans_value_records() {
+    let state = DecisionState::default();
+    let sensitive = LocalAgentEnvironmentVariable {
+        name: "SECRET".to_string(),
+        value: "first-value".to_string(),
+        sensitive: true,
+        redacted: false,
+    };
+    let decision =
+        decide_save_local_agent_settings(&state, &save_input(1, settings(vec![sensitive])))
+            .expect("save sensitive");
+    assert_eq!(decision.settings.environment[0].value, "");
+    assert!(decision.settings.environment[0].redacted);
+    assert_eq!(
+        decision.value_record_changes,
+        vec![ValueRecordChange::Put {
+            provider_id: LOCAL_PROVIDER_ID.to_string(),
+            variable: "SECRET".to_string(),
+            value: "first-value".to_string(),
+        }]
+    );
+    let event_text = to_text(&decision.event).expect("encode event");
+    assert!(!event_text.contains("first-value"));
+    let raktar_messages::ReadModelChange::Put { record_text, .. } =
+        decision.read_model_change.clone()
+    else {
+        panic!("local agent settings row must be put");
+    };
+    assert!(!record_text.contains("first-value"));
+    let next = apply(state, &decision.event).expect("apply");
+    let redacted = LocalAgentEnvironmentVariable {
+        name: "SECRET".to_string(),
+        value: "ignored-beside-flag".to_string(),
+        sensitive: true,
+        redacted: true,
+    };
+    let kept = decide_save_local_agent_settings(&next, &save_input(2, settings(vec![redacted])))
+        .expect("save redacted");
+    assert!(kept.value_record_changes.is_empty());
+    assert_eq!(kept.settings.environment[0].value, "");
+    assert!(kept.settings.environment[0].redacted);
+    let plain = decide_save_local_agent_settings(
+        &next,
+        &save_input(
+            3,
+            settings(vec![LocalAgentEnvironmentVariable {
+                name: "SECRET".to_string(),
+                value: "plain-value".to_string(),
+                sensitive: false,
+                redacted: true,
+            }]),
+        ),
+    )
+    .expect("save plain");
+    assert_eq!(
+        plain.value_record_changes,
+        vec![ValueRecordChange::Delete {
+            provider_id: LOCAL_PROVIDER_ID.to_string(),
+            variable: "SECRET".to_string(),
+        }]
+    );
+    assert_eq!(plain.settings.environment[0].value, "plain-value");
+    assert!(!plain.settings.environment[0].redacted);
+    let empty = decide_save_local_agent_settings(
+        &next,
+        &save_input(
+            4,
+            settings(vec![LocalAgentEnvironmentVariable {
+                name: "SECRET".to_string(),
+                value: String::new(),
+                sensitive: true,
+                redacted: false,
+            }]),
+        ),
+    )
+    .expect("save empty");
+    assert_eq!(
+        empty.value_record_changes,
+        vec![ValueRecordChange::Delete {
+            provider_id: LOCAL_PROVIDER_ID.to_string(),
+            variable: "SECRET".to_string(),
+        }]
+    );
+    assert!(!empty.settings.environment[0].redacted);
 }
 
 fn bad_settings_event(position: u64) -> String {

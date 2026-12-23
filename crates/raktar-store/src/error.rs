@@ -35,7 +35,8 @@ pub struct StoreError {
     message: String,
 }
 impl StoreError {
-    pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+    /// Build an error value with a stable kind and safe text.
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),

@@ -27,12 +27,14 @@ mod project_folder;
 pub mod provider_ready;
 pub mod runtime;
 mod settings_file;
+mod sensitive_migration;
 mod startup;
 pub mod state_home;
 pub mod store_task;
 #[cfg(feature = "test-support")]
 pub mod test_actions;
 pub mod timestamp;
+pub mod value_records;
 
 pub use startup::run;
 

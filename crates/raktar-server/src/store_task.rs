@@ -1,6 +1,8 @@
+use std::path::{Path, PathBuf};
+
 use raktar_store::{
-    ActionRecord, CommitRequest, CommitResult, EventFilter, ReadModelRow, Store, StoreError,
-    StoredEvent,
+    ActionRecord, CommandRecord, CommitRequest, CommitResult, EventFilter, ReadModelRow, Store,
+    StoreError, StoredEdit, StoredEvent,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -36,11 +38,17 @@ pub struct StoreHandle {
     requests: mpsc::Sender<StoreRequest>,
     settings_file_rejected: bool,
     schema_version: i64,
+    state_home: PathBuf,
 }
 
 enum StoreRequest {
     Commit {
         request: CommitRequest,
+        reply: oneshot::Sender<Result<CommitResult, StoreError>>,
+    },
+    CommitWithEdits {
+        request: CommitRequest,
+        edits: Vec<StoredEdit>,
         reply: oneshot::Sender<Result<CommitResult, StoreError>>,
     },
     SaveAction {
@@ -63,12 +71,16 @@ enum StoreRequest {
         kind: String,
         reply: oneshot::Sender<Result<Vec<ReadModelRow>, StoreError>>,
     },
+    CommandRecords {
+        reply: oneshot::Sender<Result<Vec<CommandRecord>, StoreError>>,
+    },
     Shutdown,
 }
 
 impl StoreHandle {
     pub(crate) fn spawn(store: Store, settings_file_rejected: bool) -> (Self, JoinHandle<()>) {
         let schema_version = store.schema_version();
+        let state_home = store.state_home().to_path_buf();
         let (requests, inbox) = mpsc::channel(STORE_REQUEST_CAPACITY);
         let join = tokio::spawn(run_store_task(store, inbox));
         (
@@ -76,6 +88,7 @@ impl StoreHandle {
                 requests,
                 settings_file_rejected,
                 schema_version,
+                state_home,
             },
             join,
         )
@@ -89,10 +102,34 @@ impl StoreHandle {
         self.schema_version
     }
 
+    pub fn state_home(&self) -> &Path {
+        &self.state_home
+    }
+
     pub async fn commit(&self, request: CommitRequest) -> Result<CommitResult, StoreTaskError> {
         let (reply, reply_rx) = oneshot::channel();
         self.requests
             .send(StoreRequest::Commit { request, reply })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
+    pub async fn commit_with_edits(
+        &self,
+        request: CommitRequest,
+        edits: Vec<StoredEdit>,
+    ) -> Result<CommitResult, StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.requests
+            .send(StoreRequest::CommitWithEdits {
+                request,
+                edits,
+                reply,
+            })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
         match reply_rx.await {
@@ -175,6 +212,18 @@ impl StoreHandle {
         }
     }
 
+    pub async fn read_command_records(&self) -> Result<Vec<CommandRecord>, StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.requests
+            .send(StoreRequest::CommandRecords { reply })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
     pub async fn shutdown(&self) {
         if self.requests.send(StoreRequest::Shutdown).await.is_err() {
             tracing::debug!(
@@ -192,6 +241,17 @@ async fn run_store_task(mut store: Store, mut inbox: mpsc::Receiver<StoreRequest
             StoreRequest::Commit { request, reply } => {
                 send_store_reply(reply, store.commit(request), "commit");
             }
+            StoreRequest::CommitWithEdits {
+                request,
+                edits,
+                reply,
+            } => {
+                send_store_reply(
+                    reply,
+                    store.commit_with_stored_edits(request, &edits),
+                    "commit with edits",
+                );
+            }
             StoreRequest::SaveAction { action, reply } => {
                 send_store_reply(reply, store.save_action(&action), "save action");
             }
@@ -207,7 +267,20 @@ async fn run_store_task(mut store: Store, mut inbox: mpsc::Receiver<StoreRequest
             StoreRequest::ReadModelRows { kind, reply } => {
                 send_store_reply(reply, store.read_model_rows(&kind), "read model rows");
             }
-            StoreRequest::Shutdown => return,
+            StoreRequest::CommandRecords { reply } => {
+                send_store_reply(reply, store.command_records(), "command records");
+            }
+            StoreRequest::Shutdown => {
+                if let Err(error) = store.checkpoint_for_shutdown() {
+                    tracing::warn!(
+                        component = COMPONENT,
+                        event = "store_shutdown_checkpoint_failed",
+                        error_tag = error.kind().as_str(),
+                        message = "store could not truncate the write-ahead journal at shutdown"
+                    );
+                }
+                return;
+            }
         }
     }
 }

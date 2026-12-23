@@ -20,7 +20,6 @@ const OWNER_RECORD_FILE: &str = "owner-runtime.json";
 const IDENTITY_FILE: &str = "environment-identity";
 const STATE_DB_FILE: &str = "state.db";
 const EXAMPLE_EXE_STEM: &str = "launcher_probe_server";
-const INCOMPATIBLE_SCHEMA_VERSIONS: [i64; 4] = [1, 2, 3, 4];
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 static LAUNCHER_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -336,9 +335,10 @@ fn a16_owned_state_home_refuses_and_keeps_the_owner_running() {
 fn a16_incompatible_database_refuses_and_stops_restarts() {
     let _guard = test_lock();
     let home = TempHome::new("a16-incompatible");
+    let versions = raktar_store::test_support::newer_schema_history();
     raktar_store::test_support::write_schema_history(
         &home.path.join(STATE_DB_FILE),
-        &INCOMPATIBLE_SCHEMA_VERSIONS,
+        &versions,
     )
     .expect("write incompatible database");
     let mut item = launcher(&home, find_server_binary().expect("real server"));

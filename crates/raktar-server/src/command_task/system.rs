@@ -99,6 +99,8 @@ impl CommandSystem {
         environment_identity: String,
         follow_up_config: FollowUpConfig,
     ) -> Result<Self, CommandSystemError> {
+        crate::sensitive_migration::migrate_sensitive_values(&mut store, &environment_identity)
+            .map_err(CommandSystemError::Store)?;
         let state = rebuild_decision_state(&store)?;
         let (state, settings_file_rejected) =
             prepare_start_state(&store, state, &environment_identity)?;

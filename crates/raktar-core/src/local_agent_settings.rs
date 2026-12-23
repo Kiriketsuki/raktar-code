@@ -1,6 +1,7 @@
 use crate::settings_file::settings_file_guard;
 use crate::text::{trim_white_space, utf16_length};
 use crate::{CoreError, DecisionState, SettingsFileRejected};
+use std::collections::{BTreeMap, BTreeSet};
 use raktar_messages::{
     Event, FromValue, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved,
     MessageError, ReadModelChange, ToValue, from_text, to_text,
@@ -31,6 +32,21 @@ pub struct LocalAgentSettingsDecision {
     pub settings: LocalAgentSettings,
     pub event: Event,
     pub read_model_change: ReadModelChange,
+    pub value_record_changes: Vec<ValueRecordChange>,
+}
+
+/// Spec 15 B192, B193, B195 and B196: one value record change for a save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueRecordChange {
+    Put {
+        provider_id: String,
+        variable: String,
+        value: String,
+    },
+    Delete {
+        provider_id: String,
+        variable: String,
+    },
 }
 
 /// Spec 06 B40 to B43, B168 and E11: decode one stored local agent settings row.
@@ -65,6 +81,7 @@ fn normalize_environment_variable(
         name,
         value: variable.value,
         sensitive: variable.sensitive,
+        redacted: variable.redacted,
     })
 }
 
@@ -113,7 +130,12 @@ pub(crate) fn decide_save_local_agent_settings(
 ) -> Result<LocalAgentSettingsDecision, CoreError> {
     settings_file_guard(state).map_err(CoreError::SettingsFileRejected)?;
     validate_provider_id(&command.provider_id)?;
-    let settings = normalize_local_agent_settings(command.settings.clone())?;
+    let normalized = normalize_local_agent_settings(command.settings.clone())?;
+    let (settings, value_record_changes) = plan_sensitive_values(
+        &command.provider_id,
+        state.local_agent_settings(&command.provider_id),
+        normalized,
+    );
     let stream_position = state
         .environment_stream_position()
         .checked_add(1)
@@ -145,7 +167,105 @@ pub(crate) fn decide_save_local_agent_settings(
         settings,
         event,
         read_model_change,
+        value_record_changes,
     })
+}
+
+fn plan_sensitive_values(
+    provider_id: &str,
+    previous: Option<&LocalAgentSettings>,
+    incoming: LocalAgentSettings,
+) -> (LocalAgentSettings, Vec<ValueRecordChange>) {
+    let mut changes: BTreeMap<String, ValueRecordChange> = BTreeMap::new();
+    let mut environment = Vec::with_capacity(incoming.environment.len());
+    let mut new_names: BTreeSet<String> = BTreeSet::new();
+    for variable in incoming.environment {
+        new_names.insert(variable.name.clone());
+        let sanitized = plan_environment_variable(provider_id, &variable, &mut changes);
+        environment.push(sanitized);
+    }
+    if let Some(previous) = previous {
+        for variable in &previous.environment {
+            if variable.sensitive && !new_names.contains(&variable.name) {
+                changes.insert(
+                    variable.name.clone(),
+                    ValueRecordChange::Delete {
+                        provider_id: provider_id.to_string(),
+                        variable: variable.name.clone(),
+                    },
+                );
+            }
+        }
+    }
+    (
+        LocalAgentSettings {
+            enabled: incoming.enabled,
+            executable: incoming.executable,
+            arguments: incoming.arguments,
+            environment,
+        },
+        changes.into_values().collect(),
+    )
+}
+
+fn plan_environment_variable(
+    provider_id: &str,
+    variable: &LocalAgentEnvironmentVariable,
+    changes: &mut BTreeMap<String, ValueRecordChange>,
+) -> LocalAgentEnvironmentVariable {
+    if !variable.sensitive {
+        changes.insert(
+            variable.name.clone(),
+            ValueRecordChange::Delete {
+                provider_id: provider_id.to_string(),
+                variable: variable.name.clone(),
+            },
+        );
+        return LocalAgentEnvironmentVariable {
+            name: variable.name.clone(),
+            value: variable.value.clone(),
+            sensitive: false,
+            redacted: false,
+        };
+    }
+    if variable.redacted {
+        changes.remove(&variable.name);
+        return LocalAgentEnvironmentVariable {
+            name: variable.name.clone(),
+            value: String::new(),
+            sensitive: true,
+            redacted: true,
+        };
+    }
+    if variable.value.is_empty() {
+        changes.insert(
+            variable.name.clone(),
+            ValueRecordChange::Delete {
+                provider_id: provider_id.to_string(),
+                variable: variable.name.clone(),
+            },
+        );
+        return LocalAgentEnvironmentVariable {
+            name: variable.name.clone(),
+            value: String::new(),
+            sensitive: true,
+            redacted: false,
+        };
+    }
+    changes.insert(
+        variable.name.clone(),
+        ValueRecordChange::Put {
+            provider_id: provider_id.to_string(),
+            variable: variable.name.clone(),
+            value: variable.value.clone(),
+        },
+    );
+    LocalAgentEnvironmentVariable {
+        name: variable.name.clone(),
+        value: String::new(),
+        sensitive: true,
+        redacted: true,
+    }
 }
 
 pub(crate) fn apply_local_agent_settings_saved(

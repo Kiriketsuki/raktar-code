@@ -6,11 +6,22 @@ use crate::command_records;
 use crate::error::{ErrorKind, StoreError};
 use crate::events;
 use crate::read_models::{self, PROJECTION_STATE_ROW_ID};
-use crate::types::{CommandRecord, CommitRequest, CommitResult, StoredEvent, TargetKind};
+use crate::types::{
+    CommandRecord, CommitRequest, CommitResult, StoredEdit, StoredEvent, TargetKind,
+};
 
 impl Store {
     /// Commit events, read model changes and the command record in one transaction.
     pub fn commit(&mut self, request: CommitRequest) -> Result<CommitResult, StoreError> {
+        self.commit_with_stored_edits(request, &[])
+    }
+
+    /// Commit a command and apply the stored edits allowed by spec 03 B45.
+    pub fn commit_with_stored_edits(
+        &mut self,
+        request: CommitRequest,
+        edits: &[StoredEdit],
+    ) -> Result<CommitResult, StoreError> {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -26,8 +37,12 @@ impl Store {
         read_models::apply_read_model_changes(&transaction, &request.read_model_changes)?;
         let queued_actions = actions::insert_actions(&transaction, &request.queued_actions)?;
         advance_projection_position(&transaction, request.target_kind, &stored_events)?;
+        crate::edits::apply_stored_edits(&transaction, edits)?;
         let command_record = command_records::build_command_record(&request, outcome_sequence);
         transaction.commit().map_err(StoreError::from_rusqlite)?;
+        if !edits.is_empty() {
+            self.scrub_free_space()?;
+        }
         let events = events_for_reply(request.target_kind, stored_events);
         Ok(CommitResult {
             command_record,

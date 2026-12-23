@@ -3,9 +3,11 @@ use super::super::store_task::StoreTaskError;
 use super::super::timestamp::ServerTime;
 use super::commit::{apply_events, convert_read_model_change, encode_event};
 use super::live::live_events_for;
+use super::sensitive_edits::build_sensitive_edits;
 use super::system::CommandContext;
 use super::task_loop::environment_stream;
 use super::types::{CommandError, CommandTaskError, Rejection, SettingsSaveOutcome};
+use super::{LOCAL_AGENT_SETTINGS_COMMAND_NAME, LOCAL_AGENT_SETTINGS_REPLY_TAG};
 use raktar_core::{
     CoreError, DecisionState, LocalAgentSettingsDecision, RecordProviderCheck,
     decide_save_local_agent_settings, record_provider_check as core_record_provider_check,
@@ -18,11 +20,10 @@ use raktar_store::{
     CommandStatus as StoreCommandStatus, CommitRequest, CommitResult, ErrorKind as StoreErrorKind,
     ReadModelChange as StoreReadModelChange, TargetKind,
 };
+use crate::value_records::{PreparedValueChanges, prepare_value_changes};
 
 const COMMAND_TARGET_KIND: TargetKind = TargetKind::Project;
-const LOCAL_AGENT_SETTINGS_COMMAND_NAME: &str = "local-agent-settings-update";
 const PROVIDER_RECORD_CHECK_COMMAND_NAME: &str = "provider-record-check";
-const LOCAL_AGENT_SETTINGS_REPLY_TAG: &str = "local_agent_settings_saved";
 const INVALID_LOCAL_AGENT_SETTINGS_REASON: &str = "invalid-local-agent-settings";
 const INVALID_LOCAL_AGENT_SETTINGS_MESSAGE: &str = "local agent settings are invalid";
 const INVALID_PROVIDER_ID_REASON: &str = "invalid-provider-id";
@@ -69,6 +70,17 @@ async fn commit_local_agent_decision(
         Ok(text) => text,
         Err(error) => return Ok((state, Err(error))),
     };
+    let edits = match build_sensitive_edits(&context.store, &decision.settings).await {
+        Ok(edits) => edits,
+        Err(error) => return Ok((state, Err(error))),
+    };
+    let prepared = match prepare_value_changes(
+        context.store.state_home(),
+        &decision.value_record_changes,
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => return Ok((state, Err(CommandError::ValueRecord(error)))),
+    };
     let commit = match build_commit(
         context,
         command_id,
@@ -81,19 +93,24 @@ async fn commit_local_agent_decision(
         Ok(commit) => commit,
         Err(error) => return Ok((state, Err(error))),
     };
-    let result = match context.store.commit(commit).await {
+    let result = match context.store.commit_with_edits(commit, edits).await {
         Ok(result) => result,
         Err(error) => return Ok((state, Err(map_store_error(error)))),
     };
     if result.repeat {
+        drop(prepared);
         let settings = match stored_reply(&result) {
             Ok(settings) => settings,
             Err(error) => return Ok((state, Err(error))),
         };
         return Ok((state, Ok(SettingsSaveOutcome::Saved(settings))));
     }
+    let apply_result = apply_prepared(prepared);
     let next_state =
         apply_decision_events(state, command_id, std::slice::from_ref(&decision.event))?;
+    if let Err(error) = apply_result {
+        return Ok((next_state, Err(CommandError::ValueRecord(error))));
+    }
     if let Err(error) = broadcast_live(context, result.outcome_sequence, &result, &[decision.event])
     {
         return Ok((next_state, Err(error)));
@@ -102,6 +119,12 @@ async fn commit_local_agent_decision(
         next_state,
         Ok(SettingsSaveOutcome::Saved(decision.settings)),
     ))
+}
+
+fn apply_prepared(
+    prepared: PreparedValueChanges,
+) -> Result<(), crate::value_records::ValueRecordError> {
+    prepared.apply()
 }
 
 pub(super) async fn record_provider_check(

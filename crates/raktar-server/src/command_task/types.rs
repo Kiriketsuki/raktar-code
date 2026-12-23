@@ -6,6 +6,7 @@ use raktar_store::{StoreError, TargetKind};
 use super::super::store_task::StoreTaskError;
 use super::super::timestamp::ClockError;
 use crate::follow_up_task::FollowUpTaskError;
+use crate::value_records::ValueRecordError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandPayload {
@@ -100,6 +101,7 @@ pub enum CommandError {
     MissingStoredReply,
     UnknownStoredReply,
     Store(StoreTaskError),
+    ValueRecord(ValueRecordError),
     NumberRange,
     TaskClosed,
 }
@@ -114,6 +116,7 @@ impl CommandError {
             Self::MissingStoredReply => "stored-reply-missing",
             Self::UnknownStoredReply => "unknown-stored-reply",
             Self::Store(error) => error.tag(),
+            Self::ValueRecord(error) => error.tag(),
             Self::NumberRange => "value-out-of-range",
             Self::TaskClosed => "command-task-closed",
         }
@@ -128,6 +131,7 @@ impl CommandError {
             Self::MissingStoredReply => "stored command reply is missing",
             Self::UnknownStoredReply => "stored command reply is not a known variant",
             Self::Store(error) => error.message(),
+            Self::ValueRecord(error) => error.message(),
             Self::NumberRange => "a numeric value is out of range",
             Self::TaskClosed => "command task is closed",
         }

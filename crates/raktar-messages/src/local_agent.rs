@@ -7,14 +7,21 @@ pub struct LocalAgentEnvironmentVariable {
     pub name: String,
     pub value: String,
     pub sensitive: bool,
+    pub redacted: bool,
 }
 
 impl ToValue for LocalAgentEnvironmentVariable {
     fn to_value(&self) -> Value {
         let mut fields = Vec::new();
         push_text(&mut fields, "name", &self.name);
-        push_text(&mut fields, "value", &self.value);
+        // Spec 15 B196: a redacted value is replaced by the redacted flag.
+        if !self.redacted {
+            push_text(&mut fields, "value", &self.value);
+        }
         fields.push(("sensitive".to_string(), Value::Bool(self.sensitive)));
+        if self.redacted {
+            fields.push(("redacted".to_string(), Value::Bool(true)));
+        }
         Value::Record(fields)
     }
 }
@@ -25,6 +32,7 @@ impl FromValue for LocalAgentEnvironmentVariable {
             name: required(&value, "name")?,
             value: optional_text(&value, "value")?.unwrap_or_default(),
             sensitive: optional_bool(&value, "sensitive")?.unwrap_or(false),
+            redacted: optional_bool(&value, "redacted")?.unwrap_or(false),
         })
     }
 }

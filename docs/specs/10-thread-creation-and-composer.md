@@ -43,7 +43,6 @@ Waiting after Slice 1:
 - The automatic choice of an environment by load: a later part of this area and `18-environments-and-access.md`.
 - A draft with no project and thread groups in a draft: later parts of this area, `07-projects-workspaces.md` and `09-sidebar-and-threads.md`.
 - Project pin control and pin shortcut in the picker: `07-projects-workspaces.md` and `09-sidebar-and-threads.md`.
-- Adding a project on another environment from the picker: `07-projects-workspaces.md` and `18-environments-and-access.md`.
 - The setting that keeps the composer strip in active threads: a later part of `15-settings-and-preferences.md`.
 - The setting that shows the move of the composer as a motion: a later part of `15-settings-and-preferences.md`.
 - The choice among several enabled providers: a later part of this area and `06-provider-onboarding.md`.
@@ -146,7 +145,7 @@ It adds these local terms.
 
 ### Slice 1 clarification: Model of a new draft
 
-- B88. The new thread action gives its draft the agent and the model that the open thread or draft shows. With no such view open, the draft gets the choice that the person made last in a composer. With no choice yet, B7 holds. The app keeps the last choice after a restart. The same order holds for an empty draft that the action opens again, so an earlier choice in this draft does not count. An empty draft that is on the screen already keeps the model that the person chose in it. The home route of `08-desktop-shell-and-frame.md` B41 gives its draft the last choice. This is baseline behaviour. In the baseline a setting for a default model comes first, and it waits.
+- B88. The new thread action gives its draft the agent and the model that the open thread or draft shows. With no such view open, the draft gets the choice that the person made last in a composer. With no choice yet, B7 holds. The app keeps the last choice after a restart. This is one choice for the whole device, and B51 holds when the environment of the draft does not have it. The same order holds for an empty draft that the action opens again, so an earlier choice in this draft does not count. An empty draft that is on the screen already keeps the model that the person chose in it. The home route of `08-desktop-shell-and-frame.md` B41 gives its draft the last choice. This is baseline behaviour. In the baseline a setting for a default model comes first, and it waits.
 
 ### Slice 1 clarification: Place of the composer
 
@@ -187,8 +186,8 @@ It adds these local terms.
 - B44. The entry for the project of the draft starts highlighted when the picker opens. Up and Down move the highlight.
 - B45. Enter selects the highlighted entry. Escape closes the picker and clears the search text.
 - B46. Selecting an entry closes the picker and clears the search text. Selecting the current entry changes nothing.
-- B47. The picker ends with an add-project entry. The entry opens the add-project flow of `07-projects-workspaces.md` for a local folder.
-- B48. When no switched-on environment has a project, the draft heading shows an add-project control instead of the picker. The control opens the add-project flow of `07-projects-workspaces.md` for a local folder.
+- B47. The picker ends with an add-project entry. The entry opens the add step of `07-projects-workspaces.md`, and B56 there says how the person chooses the environment. The environment of the open draft does not count for this choice. This is baseline behaviour.
+- B48. When no switched-on environment has a project, the draft heading shows an add-project control instead of the picker. The control opens the add step of `07-projects-workspaces.md`.
 
 ### Slice 2: Move a draft to another project
 
@@ -210,7 +209,7 @@ It adds these local terms.
 
 - B59. The Create thread command goes to the environment of the draft. The Send message command goes to the environment of the thread.
 - B60. Send needs the connection of the environment of the draft or thread in the Connected state. A draft send also needs an available project and an enabled provider of that environment.
-- B61. Send needs the `state-operate` scope on the session of the environment of the draft or thread. Without it the app disables send and sends no command.
+- B61. Send needs the `state-operate` scope on the session of the environment of the draft or thread. Without it the app disables send and sends no command. The text field, the chooser of the model and the permission mode control stay usable. This is baseline behaviour.
 - B62. When the connection of the environment breaks before the reply to Create thread, the app repeats the same command id after reconnect. This follows the retry rule of area 14 B144. It repeats at most two more times. The draft stays in Promoting while the reply waits. The 60 second limit of B144 applies to Send message only in the baseline. Area 02 B11 returns the stored reply for the repeated command id and creates no second thread.
 - B63. B22 and B26 to B27 apply unchanged to a thread of another environment. Their commands go to the environment of the thread.
 
@@ -348,6 +347,7 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A22. (B10, B20, B81, B84, B85) Start with an app in which nobody chose a model. Set a path that leads to no program and open a draft. Check that the provider settings control shows. Check that Send is disabled. Clear the path. Check that Send is active with a text. Check the notice on the agent. Send. Check that the run fails and that its error shows. Set a good path and choose a model in a draft. Set the wrong path again. Check that Send is still active. Set the good path, and let the agent leave the chosen model out of its list. Check that the chooser shows the model as unavailable. Send. Check that the turn fails with an error that names the model.
 - A23. (B25, B62, B86, B87, E19) Send the first message of a draft, and keep the reply of the server back for 70 seconds. Check that the early row shows during this time. Check that no notice shows. Let the reply go out. Check that the draft becomes the thread. Check that the list has one new thread. Send the first message of another draft. End the connection after the server has the command and before its reply. Let the connection come back. Check that this draft becomes a thread. Check that the list has one more thread. Send a text in this thread. Keep the command from the server for 60 seconds. Check that the early row goes away. Check that the empty composer holds the text again. Check the notice. Press Send again. Check that the server gets another message id. Send one more text. Let the server take it, and keep its reply back for 60 seconds. Check that the timeline shows the message. Check that the composer holds the text again.
 - A24. (B7, B88) Choose a model in a draft that is not the default one, and send. Select the new thread action. Check that the draft shows this model. Choose another model in the draft and open the thread again. Select the new thread action. Check that the draft shows the model of the thread. Choose a third model in the draft. Quit the app and start it again. Check that the draft shows the third model.
+- A25. (B47, B61, B88) Use a session with no `state-operate` scope with a second environment. Open a draft there. Check that the person can type a text and choose a model and a permission mode. Check that send is disabled. Choose the add-project entry of the picker. Check that the question for the environment shows. Choose a model in a draft of the local environment. Open a draft in the second environment with no thread open before. Check that it shows this model, or that B51 gives the choice when the model is not there.
 
 ## Open questions
 

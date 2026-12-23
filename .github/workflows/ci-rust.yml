@@ -8,21 +8,25 @@ on:
       - opened
       - synchronize
       - reopened
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "blood/**"
-      - ".github/workflows/ci-blood.yml"
-      - ".github/workflows/blood-windows-build.yml"
+    paths:
+      - "**"
+      - "!docs/**"
+      - "docs/specs/cases/**"
+      - "!**/*.md"
+      - "!blood/**"
+      - "!.github/workflows/ci-blood.yml"
+      - "!.github/workflows/blood-windows-build.yml"
   push:
     branches:
       - main
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "blood/**"
-      - ".github/workflows/ci-blood.yml"
-      - ".github/workflows/blood-windows-build.yml"
+    paths:
+      - "**"
+      - "!docs/**"
+      - "docs/specs/cases/**"
+      - "!**/*.md"
+      - "!blood/**"
+      - "!.github/workflows/ci-blood.yml"
+      - "!.github/workflows/blood-windows-build.yml"
 
 permissions:
   contents: read

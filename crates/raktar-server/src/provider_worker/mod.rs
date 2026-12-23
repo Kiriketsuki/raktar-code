@@ -39,6 +39,17 @@ pub use data::{
     WorkerStatus,
 };
 
+#[cfg(feature = "test-support")]
+pub fn approval_outcome_for_case(
+    mode: raktar_messages::PermissionMode,
+    tool_kind: raktar_provider_acp::ApprovalToolKind,
+    changed_paths: &raktar_provider_acp::ChangedPaths,
+    against_paths: &raktar_provider_acp::ChangedPaths,
+    folder: &str,
+) -> raktar_core::ApprovalOutcome {
+    policy::outcome_for(mode, tool_kind, changed_paths, against_paths, folder, false)
+}
+
 const EVENT_CAPACITY: usize = 256;
 const WORKER_COMMAND_CAPACITY: usize = 32;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(6);

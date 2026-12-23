@@ -112,7 +112,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 
 - B30. The view renders one File diff record from [19-git-and-checkpoints.md](19-git-and-checkpoints.md). It adds no fields and computes no diff.
 - B31. The view shows loading while the File diff read waits.
-- B32. The file header shows path, change kind, line counts and copy path. A rename shows `previous path`. Copy path copies the file path.
+- B32. The file header shows path, change kind, line counts and copy path. A rename shows `previous path`. Copy path copies the file path. The copied path has the separators of the operating system of the environment, also when the app runs on another system. This is baseline behaviour.
 - B33. The view parses `patch` into hunks with old and new lines, context, added and removed lines and highlighting.
 - B34. The one-column layout is default. A control switches between one-column and split layouts.
 - B35. The diff has a word wrap toggle, on by default.
@@ -312,6 +312,7 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - A24. (B37, B65, B66, E24) Open the diff of a changed file from its row. Check that the body is open. Open the diff of another file from its row. Check that the same tab shows this file. Change the file again and press its control. Check that the tab shows the new change. Use a project whose workspace root is a link to a repository. Open the diff of a changed file there. Check the diff. Let an agent change a file outside the repository and open its diff. Check that the view shows the reason and no diff. Use a project whose workspace root is a subfolder of a repository. Let an agent name a changed file by a path from its folder. Open its diff. Check the diff.
 - A25. (B60, B61, B69, E7) On Windows, put a link to a file on a host of the network into a local project. Read it by its relative path, by its absolute path and by a home marker path. Check that each read fails with `path-resolves-outside-folder`. Check that the host got no connection from the server. Do the same with a link that leads to a second link with this target. Do the same with a directory junction. Do the same with a link to a folder of the machine that holds such a link. Read a file by a path that starts with the letter of a connected drive. Check that this read returns the text.
 - A26. (B63, B70, E19) On Linux outside WSL, read the file path `C:\notes\a.md`. Check that the read fails and returns no data. Read a file path of 4096 characters. Check that the read fails under E1 and not in the validation. Read one of 4097 characters. Check that it fails validation. On Windows, start the server from a folder on another drive than the project. Read a file of the project by its path with no drive letter, so from the first backslash on. Check that the read returns its text.
+- A27. (B32) Open a file diff of a thread on a Windows machine from an app on Linux or macOS. Copy the path. Check that it holds backslashes only. Do the same from Windows with a thread on a Linux machine. Check that it holds slashes only.
 
 ## Open questions
 

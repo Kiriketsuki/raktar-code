@@ -11,7 +11,7 @@ use super::*;
 const EPERM_ERRNO: i32 = 1;
 const EXIT_CODE: i32 = 7;
 const BOUND_MS: u64 = 100;
-const BOUND_TOLERANCE_MS: u64 = 1_000;
+const BOUND_TOLERANCE_MS: u64 = 500;
 const WAIT_TIMEOUT_MS: u64 = 2_000;
 const KILL_SIGNAL: i32 = 9;
 

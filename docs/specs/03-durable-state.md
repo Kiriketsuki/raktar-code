@@ -14,6 +14,10 @@ In scope for Slice 1:
 - The database file and the commit rules.
 - The one-time startup migration and readability of old events.
 
+In scope for Slice 2:
+
+- The stop maker and stop reason of a run record.
+
 Waiting after Slice 1, in this area:
 
 - Full text search, cleanup tasks, event log pruning and deleted thread purges wait for a later part of this area.
@@ -220,6 +224,8 @@ Area 09 derives latest activity time from run and activity item records.
 - queued message: object, optional, visible, message id, maker, text and created time of the message while the run waits.
 - status: text, required, visible, run status from area 04.
 - current attempt: text, optional, visible, attempt from area 04.
+- stopped by: text, optional, visible, `person` or `agent`, set when someone stopped the run.
+- stop reason: text, optional, visible, at most 2,000 characters, the reason that an agent gave with its stop.
 - configured provider: text, required, visible, configured provider.
 - model: text, required, visible, chosen model.
 - requested, started and completed at: timestamps, visible, required except started and completed.
@@ -318,6 +324,7 @@ This area uses no outside tool or outside protocol.
 - A21. (B7, B45) Let the server take a sensitive value out of an old event of a setting. Check that this event has the same id, event sequence, stream position, type and time as before. Check that the number of events is the same. Check that the payload of every other event is the same as before. Check that the stored reply of that save keeps its command id and its outcome sequence.
 - A22. (B19, B46) Save a server setting and repeat the command with its command id. Check that the reply is the same. Check that the event log has no new event. Send a check request and repeat it with its command id. Check that the server starts one check only. Send a Create project command with the command id of the setting. Check the conflict error.
 - A23. (B17, B47) Rename a thread. Send its command id again with the name of the command that retires this thread. Check the tag `conflict`. Check that the thread is still active. Send the first command again with its id. Check that the reply is the same as the first one.
+- A24. (B15) Let an agent stop a run with a reason. Read the run record in a client. Check that it names an agent and holds the reason. Restart the server and read it again. Check the same values. Let a person stop a run. Check that its record names a person and holds no reason.
 
 ## Open questions
 

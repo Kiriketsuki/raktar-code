@@ -15,6 +15,10 @@ In scope for Slice 1:
 - In-app unread state, last visit time and Mark thread unread.
 - The place of the stop states, the notice of a failed run and the edit of a queued message in the composer.
 
+In scope for Slice 2:
+
+- A stop by an agent and a queued message of an agent.
+
 Waiting after Slice 1, in this area:
 
 - Run status waiting: `19-git-and-checkpoints.md`.
@@ -143,6 +147,11 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 ### Slice 1 clarification: Visit of an open thread
 
 - B53. The app records a visit only while the thread is open in a visible window that has the focus. The visit time is the time of the last change of the thread record, as the server gave it. The app sends a visit when the thread opens. After this it sends one for a change that it has not reported yet, and never two for the same change. The end of a run that the person has not seen goes out at once. For other changes the app sends at most one visit every 60 seconds. An opening or a change without the focus goes out when the window gets the focus. The app sends none for a change that the last visit time covers already. So a thread that the person marked unread stays unread while it is open, until its next change. This is baseline behaviour.
+
+### Slice 2: Stops and messages of an agent
+
+- B54. A stop that an agent makes with the tool `halt_thread` shows in the app like a stop of the person. The pending stop state of B20, the notice of B22 and the line of B46 show in each open client. The control for Emergency stop is the same too. This is baseline behaviour.
+- B55. A message of an agent in the queue shows its sender under `11-conversation-timeline.md` B37 and B38. It shows one line, and it opens and closes under B39 to B43 there. The controls of B48 stay. This is baseline behaviour.
 
 ## States and transitions
 
@@ -280,6 +289,7 @@ Scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Rak
 - A17. (B20, B22, B46) Stop an agent that does not answer and wait ten seconds. Activate Stop again. Check that the line shows the pending stop state with a new time and no Emergency stop. Wait ten seconds. Check that Emergency stop is back.
 - A18. (B24, B25, B45, B51, B52) Use an agent that does not answer Stop and that advertises no session close. Let it work, and queue a message behind the run. Send Stop thread. Send Emergency stop with no run id. Check the outcome released. Check that the run in flight has the status interrupted. Check that the queued run stays held. Check that the timeline shows no error row. Repeat this with an agent that advertises a session close and never answers it. Check the outcome releasing.
 - A19. (B35, B39, B40, B53) Open a thread and let its run end. Check that the row shows no unread mark. Start the next run and give another window the focus. Let the run end. Check that the row shows the unread mark. Give the window the focus again. Check that the mark goes away. Check that the visit carries the time of the last change of the thread record. Let an agent write for three minutes in the open thread. Check that the server gets at most one visit in each minute. Let a test client send Mark thread unread for the open thread. Check that the row shows the unread mark. Give another window the focus and come back. Check that the mark is still there. Rename the thread. Check that the mark goes away.
+- A20. (B20, B22, B46, B48, B54, B55) Let an agent stop a run of another thread, and let the agent of that thread give no answer. Check the line with the time in two clients. Check that it offers Emergency stop after ten seconds. Let an agent send a message to a thread with a run at work. Check that the queue shows the title of its sender and one line. Open the message. Check that its whole text shows. Remove it. Check that it is gone.
 
 ## Open questions
 

@@ -28,16 +28,17 @@ fn outside_path(name: &str) -> String {
 }
 
 #[test]
+// Spec 05 B31 and A67.
 fn b31_maps_each_tool_kind_to_a_request_kind() {
     let cases = [
         (ToolKind::Execute, RequestKind::Command),
         (ToolKind::Read, RequestKind::FileRead),
         (ToolKind::Search, RequestKind::FileRead),
-        (ToolKind::Fetch, RequestKind::Command),
+        (ToolKind::Fetch, RequestKind::FileRead),
         (ToolKind::Edit, RequestKind::FileChange),
         (ToolKind::Delete, RequestKind::FileChange),
         (ToolKind::Move, RequestKind::FileChange),
-        (ToolKind::Think, RequestKind::FileRead),
+        (ToolKind::Think, RequestKind::Command),
         (ToolKind::SwitchMode, RequestKind::Command),
         (ToolKind::Other, RequestKind::Command),
     ];
@@ -47,6 +48,7 @@ fn b31_maps_each_tool_kind_to_a_request_kind() {
 }
 
 #[test]
+// Spec 05 B32, B188 and A67.
 fn b32_read_only_tool_call_needs_no_approval_request_in_each_mode() {
     let modes = [
         PermissionMode::AskFirst,
@@ -66,6 +68,7 @@ fn b32_read_only_tool_call_needs_no_approval_request_in_each_mode() {
 }
 
 #[test]
+// Spec 05 B188 and A67.
 fn b31_fetch_asks_under_ask_first_and_accept_edits() {
     let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);
     for mode in [PermissionMode::AskFirst, PermissionMode::AcceptEdits] {
@@ -79,6 +82,20 @@ fn b31_fetch_asks_under_ask_first_and_accept_edits() {
             approval_outcome(mode, ToolKind::Fetch, &paths, &workspace_folder(), false),
             ApprovalOutcome::ApproveWithoutPerson
         );
+    }
+}
+
+#[test]
+// Spec 05 B188 and A67.
+fn a67_unnamed_kind_asks_under_ask_first_and_accept_edits() {
+    let paths = ChangedPaths::Known(vec![inside_path("file.txt")]);
+    for mode in [PermissionMode::AskFirst, PermissionMode::AcceptEdits] {
+        for kind in [ToolKind::Other, ToolKind::SwitchMode] {
+            assert_eq!(
+                approval_outcome(mode, kind, &paths, &workspace_folder(), false),
+                ApprovalOutcome::Request
+            );
+        }
     }
 }
 

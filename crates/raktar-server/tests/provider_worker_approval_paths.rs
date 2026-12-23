@@ -19,6 +19,7 @@ struct ApprovalCase {
     expected_kind: RequestKind,
     answer: Option<ApprovalDecision>,
     expected: &'static str,
+    expected_prompt: Option<&'static str>,
     expect_pending: bool,
 }
 
@@ -38,8 +39,11 @@ fn tool_kind_flag(kind: ToolKind) -> &'static str {
 }
 
 fn case_args(case: &ApprovalCase) -> Vec<String> {
-    let mut full_args = args(&["--turn-script", "full", "--permission-kind"]);
-    full_args.push(tool_kind_flag(case.tool_kind).to_owned());
+    let mut full_args = args(&["--turn-script", "full"]);
+    if !case.args.iter().any(|arg| arg == "--permission-id-only") {
+        full_args.push("--permission-kind".to_owned());
+        full_args.push(tool_kind_flag(case.tool_kind).to_owned());
+    }
     if !case.locations.is_empty() {
         full_args.push("--permission-locations".to_owned());
         full_args.push(case.locations.join("|"));
@@ -63,6 +67,9 @@ async fn answer_card(
     };
     assert_eq!(record.kind, case.expected_kind, "case {index}");
     assert_eq!(record.tool_kind, case.tool_kind, "case {index}");
+    if let Some(expected_prompt) = case.expected_prompt {
+        assert_eq!(record.prompt, expected_prompt, "case {index}");
+    }
     let reply = rig
         .workers
         .answer_request(RequestAnswer {
@@ -135,11 +142,13 @@ fn accept_case(locations: Vec<String>, tool_kind: ToolKind, expect_pending: bool
         } else {
             "Permission choice: allow-once"
         },
+        expected_prompt: None,
         expect_pending,
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B31, B188 and A67.
 async fn b31_fetch_shows_approval_card_under_ask_first_and_accept_edits() {
     let rig = start_rig("worker-370-fetch", fast_config()).await;
     let inside = rig
@@ -153,9 +162,10 @@ async fn b31_fetch_shows_approval_card_under_ask_first_and_accept_edits() {
             mode: PermissionMode::AskFirst,
             locations: vec![inside.clone()],
             tool_kind: ToolKind::Fetch,
-            expected_kind: RequestKind::Command,
+            expected_kind: RequestKind::FileRead,
             answer: Some(ApprovalDecision::Approve),
             expected: "Permission choice: allow-once",
+            expected_prompt: None,
             expect_pending: true,
         },
         ApprovalCase {
@@ -163,9 +173,10 @@ async fn b31_fetch_shows_approval_card_under_ask_first_and_accept_edits() {
             mode: PermissionMode::AcceptEdits,
             locations: vec![inside],
             tool_kind: ToolKind::Fetch,
-            expected_kind: RequestKind::Command,
+            expected_kind: RequestKind::FileRead,
             answer: Some(ApprovalDecision::Decline),
             expected: "Permission choice: reject-once",
+            expected_prompt: None,
             expect_pending: true,
         },
     ];
@@ -233,6 +244,7 @@ fn link_or_skip(target: &Path, link: &Path) -> Option<DirLink> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B34, B189, B192 and A69.
 async fn b34_accept_edits_resolves_links() {
     let rig = start_rig("worker-370-links", fast_config()).await;
     let outside = rig.home.path.join("outside");
@@ -279,6 +291,7 @@ async fn b34_accept_edits_resolves_links() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B191, B192 and A68.
 async fn b34_accept_edits_checks_relative_and_unresolved_paths() {
     let rig = start_rig("worker-370-paths", fast_config()).await;
     let inside_file = rig.workspace.join("file.txt");
@@ -338,6 +351,7 @@ async fn b34_accept_edits_checks_relative_and_unresolved_paths() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B190, B191 and A68.
 async fn b34_accept_edits_collects_diffs_and_earlier_updates() {
     let rig = start_rig("worker-370-changed-paths", fast_config()).await;
     let inside = rig
@@ -387,5 +401,73 @@ async fn b34_accept_edits_reads_path_and_new_path_fields() {
         format!("{inside}|{outside}"),
     ];
     run_case(&rig, 0, case).await;
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B193 and A70.
+async fn b193_a70_earlier_tool_call_fields_fill_the_request() {
+    let rig = start_rig("worker-370-fields", fast_config()).await;
+    let inside = rig
+        .workspace
+        .join("inside.txt")
+        .to_string_lossy()
+        .into_owned();
+    let mut earlier_edit = accept_case(Vec::new(), ToolKind::Edit, false);
+    earlier_edit.args = vec![
+        "--tool-call-kind".to_owned(),
+        "edit".to_owned(),
+        "--tool-call-locations".to_owned(),
+        inside,
+        "--permission-id-only".to_owned(),
+    ];
+    run_case(&rig, 0, earlier_edit).await;
+    let earlier_title = ApprovalCase {
+        args: vec![
+            "--tool-call-title".to_owned(),
+            "Earlier edit title".to_owned(),
+            "--tool-call-no-kind".to_owned(),
+            "--permission-id-only".to_owned(),
+        ],
+        mode: PermissionMode::AcceptEdits,
+        locations: Vec::new(),
+        tool_kind: ToolKind::Other,
+        expected_kind: RequestKind::Command,
+        answer: Some(ApprovalDecision::Approve),
+        expected: "Permission choice: allow-once",
+        expected_prompt: Some("Earlier edit title"),
+        expect_pending: true,
+    };
+    run_case(&rig, 1, earlier_title).await;
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B191 and A68.
+async fn b191_unknown_changed_paths_ask_under_accept_edits() {
+    let rig = start_rig("worker-370-b191", fast_config()).await;
+    let inside = rig
+        .workspace
+        .join("inside.txt")
+        .to_string_lossy()
+        .into_owned();
+    let mut blank = accept_case(Vec::new(), ToolKind::Edit, true);
+    blank.args = vec!["--permission-blank-location".to_owned()];
+    let mut nul = accept_case(vec![inside.clone()], ToolKind::Edit, true);
+    nul.args = vec!["--permission-nul-location".to_owned()];
+    let mut unknown_content = accept_case(vec![inside.clone()], ToolKind::Edit, true);
+    unknown_content.args = vec!["--permission-unknown-content".to_owned()];
+    let mut earlier_unknown = accept_case(vec![inside], ToolKind::Edit, true);
+    earlier_unknown.args = vec!["--earlier-unknown-content".to_owned()];
+    let cases = vec![
+        accept_case(Vec::new(), ToolKind::Edit, true),
+        blank,
+        nul,
+        unknown_content,
+        earlier_unknown,
+    ];
+    for (index, case) in cases.into_iter().enumerate() {
+        run_case(&rig, index, case).await;
+    }
     stop_rig(rig).await;
 }

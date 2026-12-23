@@ -2,8 +2,8 @@ use std::sync::atomic::Ordering;
 
 use agent_client_protocol::v1::schema::{
     Diff, PermissionOption, PermissionOptionKind, PromptResponse, RequestPermissionOutcome,
-    RequestPermissionRequest, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallStatus,
-    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    RequestPermissionRequest, Terminal, ToolCallContent, ToolCallId, ToolCallLocation,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Result};
@@ -64,14 +64,26 @@ fn permission_request(
     options: &ScriptOptions,
     option_kinds: Vec<PermissionOptionKind>,
 ) -> RequestPermissionRequest {
-    let mut fields = ToolCallUpdateFields::new()
-        .title(title)
-        .kind(kind)
-        .status(ToolCallStatus::Pending);
-    if !locations.is_empty() {
+    let mut fields = if options.permission_id_only {
+        ToolCallUpdateFields::new()
+    } else {
+        ToolCallUpdateFields::new()
+            .title(title)
+            .kind(kind)
+            .status(ToolCallStatus::Pending)
+    };
+    if options.permission_blank_location {
+        fields = fields.locations(vec![ToolCallLocation::new("")]);
+    } else if !locations.is_empty() {
         let values = locations
             .iter()
-            .map(|path| ToolCallLocation::new(path.as_str()))
+            .map(|path| {
+                if options.permission_nul_location {
+                    ToolCallLocation::new(format!("{path}\0"))
+                } else {
+                    ToolCallLocation::new(path.as_str())
+                }
+            })
             .collect::<Vec<_>>();
         fields = fields.locations(values);
     }
@@ -98,6 +110,11 @@ fn permission_request(
             "path": path,
             "newPath": new_path,
         }));
+    }
+    if options.permission_unknown_content {
+        fields = fields.content(vec![ToolCallContent::Terminal(Terminal::new(
+            "scripted-terminal",
+        ))]);
     }
     let tool_call = ToolCallUpdate::new(ToolCallId::new(TOOL_CALL_ID), fields);
     let options = option_kinds

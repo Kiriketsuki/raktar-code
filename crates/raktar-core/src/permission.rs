@@ -127,11 +127,11 @@ mod tests {
             (ToolKind::Execute, RequestKind::Command),
             (ToolKind::Read, RequestKind::FileRead),
             (ToolKind::Search, RequestKind::FileRead),
-            (ToolKind::Fetch, RequestKind::Command),
+            (ToolKind::Fetch, RequestKind::FileRead),
             (ToolKind::Edit, RequestKind::FileChange),
             (ToolKind::Delete, RequestKind::FileChange),
             (ToolKind::Move, RequestKind::FileChange),
-            (ToolKind::Think, RequestKind::FileRead),
+            (ToolKind::Think, RequestKind::Command),
             (ToolKind::SwitchMode, RequestKind::Command),
             (ToolKind::Other, RequestKind::Command),
         ];

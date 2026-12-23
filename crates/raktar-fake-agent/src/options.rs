@@ -31,6 +31,15 @@ const PERMISSION_LOCATIONS_FLAG: &str = "--permission-locations";
 const PERMISSION_DIFF_PATHS_FLAG: &str = "--permission-diff-paths";
 const PERMISSION_INPUT_PATHS_FLAG: &str = "--permission-input-paths";
 const PERMISSION_EARLIER_PATHS_FLAG: &str = "--permission-earlier-paths";
+const PERMISSION_ID_ONLY_FLAG: &str = "--permission-id-only";
+const PERMISSION_BLANK_LOCATION_FLAG: &str = "--permission-blank-location";
+const PERMISSION_NUL_LOCATION_FLAG: &str = "--permission-nul-location";
+const PERMISSION_UNKNOWN_CONTENT_FLAG: &str = "--permission-unknown-content";
+const TOOL_CALL_KIND_FLAG: &str = "--tool-call-kind";
+const TOOL_CALL_NO_KIND_FLAG: &str = "--tool-call-no-kind";
+const TOOL_CALL_TITLE_FLAG: &str = "--tool-call-title";
+const TOOL_CALL_LOCATIONS_FLAG: &str = "--tool-call-locations";
+const EARLIER_UNKNOWN_CONTENT_FLAG: &str = "--earlier-unknown-content";
 const REQUIRE_ENV_FLAG: &str = "--require-env";
 const EXIT_ON_PROMPT_FLAG: &str = "--exit-on-prompt";
 const PROMPT_DELAY_FLAG: &str = "--prompt-delay-ms";
@@ -117,6 +126,15 @@ pub struct ScriptOptions {
     pub permission_diff_paths: Vec<String>,
     pub permission_input_paths: Vec<String>,
     pub permission_earlier_paths: Vec<String>,
+    pub permission_id_only: bool,
+    pub permission_blank_location: bool,
+    pub permission_nul_location: bool,
+    pub permission_unknown_content: bool,
+    pub tool_call_kind: Option<ToolKind>,
+    pub tool_call_no_kind: bool,
+    pub tool_call_title: Option<String>,
+    pub tool_call_locations: Vec<String>,
+    pub earlier_unknown_content: bool,
     pub require_env: Vec<(String, String)>,
     pub exit_on_prompt: Option<usize>,
     pub prompt_delay: Option<Duration>,
@@ -198,6 +216,24 @@ impl ScriptOptions {
                     let value = parse_text_arg(PERMISSION_EARLIER_PATHS_FLAG, args.next())?;
                     options.permission_earlier_paths = parse_locations(&value);
                 }
+                PERMISSION_ID_ONLY_FLAG => options.permission_id_only = true,
+                PERMISSION_BLANK_LOCATION_FLAG => options.permission_blank_location = true,
+                PERMISSION_NUL_LOCATION_FLAG => options.permission_nul_location = true,
+                PERMISSION_UNKNOWN_CONTENT_FLAG => options.permission_unknown_content = true,
+                TOOL_CALL_KIND_FLAG => {
+                    let value = parse_text_arg(TOOL_CALL_KIND_FLAG, args.next())?;
+                    options.tool_call_kind = Some(parse_tool_kind(&value)?);
+                }
+                TOOL_CALL_NO_KIND_FLAG => options.tool_call_no_kind = true,
+                TOOL_CALL_TITLE_FLAG => {
+                    options.tool_call_title =
+                        Some(parse_text_arg(TOOL_CALL_TITLE_FLAG, args.next())?);
+                }
+                TOOL_CALL_LOCATIONS_FLAG => {
+                    let value = parse_text_arg(TOOL_CALL_LOCATIONS_FLAG, args.next())?;
+                    options.tool_call_locations = parse_locations(&value);
+                }
+                EARLIER_UNKNOWN_CONTENT_FLAG => options.earlier_unknown_content = true,
                 REQUIRE_ENV_FLAG => {
                     let value = parse_text_arg(REQUIRE_ENV_FLAG, args.next())?;
                     options.require_env.push(parse_env_pair(&value)?);

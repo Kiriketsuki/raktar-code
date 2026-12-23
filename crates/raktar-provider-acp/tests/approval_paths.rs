@@ -211,3 +211,21 @@ fn b30_changed_paths_read_all_eight_input_path_fields() {
         assert!(paths.contains(path), "missing path {path}");
     }
 }
+
+#[test]
+// Spec 05 B191 and A68.
+fn b191_blank_or_nul_location_counts_as_unknown() {
+    let inside = absolute_path(&["workspace", "inside.txt"]);
+    let nul_path = format!("{inside}\0");
+    for location in [String::new(), nul_path] {
+        let script = permission_script(vec![location], Vec::new(), None, Vec::new());
+        let (events, _log) =
+            run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+                start_and_collect(connection).await
+            });
+        assert_eq!(
+            approval_request(&events).changed_paths,
+            ChangedPaths::Unknown
+        );
+    }
+}

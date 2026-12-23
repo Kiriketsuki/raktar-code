@@ -11,6 +11,20 @@ fn id_only_prompt(tracker: &mut ToolPathTracker) -> String {
     tracker.approval_request("r".to_owned(), "c").prompt
 }
 
+fn update_input(tracker: &mut ToolPathTracker, input: serde_json::Value) {
+    record_update(
+        tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "c",
+                "rawInput": input,
+            },
+        }),
+    );
+}
+
 #[test]
 // Spec 05 B202 and A76: the command field wins over the title.
 fn a76_title_with_another_command_shows_command() {
@@ -176,42 +190,17 @@ fn b202_command_input_replaces_earlier_command_text() {
         }),
     );
     assert_eq!(id_only_prompt(&mut tracker), "Run");
-    record_update(
-        &mut tracker,
-        &json!({"sessionId": "s", "update": {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "c",
-            "rawInput": {"command": "first"},
-        }}),
-    );
+    update_input(&mut tracker, json!({"command": "first"}));
     assert_eq!(id_only_prompt(&mut tracker), "first");
     for input in [json!({}), json!(null)] {
-        record_update(
-            &mut tracker,
-            &json!({"sessionId": "s", "update": {
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": "c",
-                "rawInput": input,
-            }}),
-        );
+        update_input(&mut tracker, input);
         assert_eq!(id_only_prompt(&mut tracker), "first");
     }
-    record_update(
-        &mut tracker,
-        &json!({"sessionId": "s", "update": {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "c",
-            "rawInput": {"path": "/tmp/inside.txt"},
-        }}),
-    );
+    update_input(&mut tracker, json!({"path": "/tmp/inside.txt"}));
     assert_eq!(id_only_prompt(&mut tracker), "Run");
-    record_update(
+    update_input(
         &mut tracker,
-        &json!({"sessionId": "s", "update": {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "c",
-            "rawInput": {"command": "second", "secret": "hidden"},
-        }}),
+        json!({"command": "second", "secret": "hidden"}),
     );
     assert_eq!(id_only_prompt(&mut tracker), "second");
 }
@@ -284,8 +273,8 @@ fn a1_file_change_without_command_shows_paths_not_title() {
 }
 
 #[test]
-// Spec 05 B193 and A77: a kind trims and a blank kind counts as left out.
-fn b193_kind_trims_white_space_and_blank_is_left_out() {
+// Spec 05 B193 and A77: a kind trims white space at both ends.
+fn b193_kind_trims_white_space() {
     let mut tracker = ToolPathTracker::default();
     record_update(
         &mut tracker,
@@ -301,27 +290,10 @@ fn b193_kind_trims_white_space_and_blank_is_left_out() {
             },
         }),
     );
-    record_permission(
-        &mut tracker,
-        &permission_call(json!({"toolCallId": "c", "kind": "   "})),
-    );
+    record_permission(&mut tracker, &permission_call(json!({"toolCallId": "c"})));
     let first = tracker.approval_request("r1".to_owned(), "c");
     assert_eq!(first.tool_kind, ApprovalToolKind::Execute);
     assert_eq!(first.prompt, "echo hi");
-    record_update(
-        &mut tracker,
-        &json!({
-            "sessionId": "s",
-            "update": {
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": "c",
-                "kind": "   ",
-            },
-        }),
-    );
-    record_permission(&mut tracker, &permission_call(json!({"toolCallId": "c"})));
-    let second = tracker.approval_request("r2".to_owned(), "c");
-    assert_eq!(second.tool_kind, ApprovalToolKind::Execute);
     record_update(
         &mut tracker,
         &json!({
@@ -334,8 +306,43 @@ fn b193_kind_trims_white_space_and_blank_is_left_out() {
         }),
     );
     record_permission(&mut tracker, &permission_call(json!({"toolCallId": "c"})));
-    let third = tracker.approval_request("r3".to_owned(), "c");
-    assert_eq!(third.tool_kind, ApprovalToolKind::Read);
+    let second = tracker.approval_request("r2".to_owned(), "c");
+    assert_eq!(second.tool_kind, ApprovalToolKind::Read);
+}
+
+#[test]
+// Spec 05 B193: a blank kind counts as left out in updates and requests.
+fn b193_blank_kind_counts_as_left_out() {
+    let mut tracker = ToolPathTracker::default();
+    record_update(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c",
+                "title": "Run",
+                "kind": "execute",
+            },
+        }),
+    );
+    record_update(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "c",
+                "kind": "   ",
+            },
+        }),
+    );
+    record_permission(
+        &mut tracker,
+        &permission_call(json!({"toolCallId": "c", "kind": "   "})),
+    );
+    let request = tracker.approval_request("r".to_owned(), "c");
+    assert_eq!(request.tool_kind, ApprovalToolKind::Execute);
 }
 
 #[test]

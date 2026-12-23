@@ -16,8 +16,7 @@ pub fn path_form_unknown(raw: &str) -> bool {
     if path.is_absolute() {
         return false;
     }
-    path.has_root()
-        || raw.starts_with('~')
+    raw.starts_with('~')
         || has_drive_letter(raw)
         || has_address_scheme(raw)
         || (!cfg!(windows) && raw.contains('\\'))

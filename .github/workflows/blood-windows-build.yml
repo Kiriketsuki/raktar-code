@@ -8,6 +8,11 @@ on:
         required: false
         default: ""
         type: string
+      compiler_digest:
+        description: "Digest of the compiler artifact. The default is the digest of run 51334940423. A new compiler run needs its own digest."
+        required: false
+        default: "sha256:df65a15dc419b2b846fd4268484d1d0f8c5cc33dd9d2e4c66c6080231887b09d"
+        type: string
 
 permissions:
   contents: read
@@ -21,7 +26,6 @@ env:
   LLVM_WINDOWS_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
   LLVM_WINDOWS_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
   BLOOD_WINDOWS_ARTIFACT: "blood-windows-x86_64-0.0.19"
-  BLOOD_WINDOWS_ARTIFACT_DIGEST: "sha256:df65a15dc419b2b846fd4268484d1d0f8c5cc33dd9d2e4c66c6080231887b09d"
 
 # The jobs stage the compiler bootstrap closure from tools/bootstrap-members.txt, not the full checkout, to stay under the seed package limit.
 jobs:
@@ -574,6 +578,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           COMPILER_RUN_ID: ${{ inputs.compiler_run_id }}
+          COMPILER_DIGEST: ${{ inputs.compiler_digest }}
         run: |
           $ErrorActionPreference = 'Stop'
           $runId = [string]$env:COMPILER_RUN_ID
@@ -588,8 +593,8 @@ jobs:
           $artifact = @($artifacts.artifacts | Where-Object { $_.name -eq $name }) | Select-Object -First 1
           if ($null -eq $artifact) { throw "artifact $name not found in run $runId" }
           if ($artifact.expired) { throw "artifact $name is expired" }
-          if ($artifact.digest -ne $env:BLOOD_WINDOWS_ARTIFACT_DIGEST) {
-            throw "artifact digest mismatch: expected $($env:BLOOD_WINDOWS_ARTIFACT_DIGEST), got $($artifact.digest)"
+          if ($artifact.digest -ne $env:COMPILER_DIGEST) {
+            throw "artifact digest mismatch: expected $($env:COMPILER_DIGEST), got $($artifact.digest)"
           }
           Write-Host "artifact $name digest $($artifact.digest)"
           & gh run download $runId --repo $env:GITHUB_REPOSITORY --name $name --dir $dest

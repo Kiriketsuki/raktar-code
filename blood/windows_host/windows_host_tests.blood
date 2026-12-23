@@ -84,9 +84,10 @@ priv fn exit_status(script: str) -> std.sys.Exit needs { std.sys.Process } fails
     std.sys.IoChild.wait(move child)?
 }
 
+/// cmd.exe does not use Windows quoting rules. Command.win_shell or raw_win_args avoids the escape.
 @target(os: "windows")
 @timeout(secs: 30)
-test "argument_with_space_and_quote_reaches_cmd" {
+test "cmd_exe_quote_limit_alters_argument" {
     provide { std.sys.SystemProcess } {
         let cmd: std.sys.Command = std.sys.command(CMD)
         std.sys.arg(mut cmd, "/d")
@@ -102,6 +103,21 @@ test "argument_with_space_and_quote_reaches_cmd" {
         assert status is std.sys.Exit.Code { code: 7u8 }
         assert std.text.from_utf8_lossy(out.view_of()).trim() == "\\\"a b\\\""
         assert std.text.from_utf8_lossy(err.view_of()).trim() == "err"
+    }
+}
+
+@target(os: "windows")
+@timeout(secs: 30)
+test "powershell_receives_windows_quoted_argument" {
+    provide { std.sys.SystemProcess } {
+        let cmd: std.sys.Command = powershell_command("Write-Output $args[0]")
+        std.sys.arg(mut cmd, r#"a b"c"#)
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        std.sys.IoChild.close_stdin(mut child)
+        let out: std.bytes.Bytes = read_all(mut child, false) ?? std.bytes.Bytes.new()
+        let status: std.sys.Exit = std.sys.IoChild.wait(move child)?
+        assert status is std.sys.Exit.Code { code: 0u8 }
+        assert std.text.from_utf8_lossy(out.view_of()).trim() == "a b\"c"
     }
 }
 

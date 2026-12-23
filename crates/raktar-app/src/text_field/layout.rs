@@ -1,0 +1,456 @@
+use std::sync::Arc;
+
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::model::TextModel;
+
+const TAB_WIDTH_IN_SPACES: usize = 4;
+
+pub trait TextMetrics {
+    fn grapheme_width(&self, grapheme: &str) -> f32;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutConfig {
+    pub width: f32,
+    pub line_height: f32,
+    pub min_height: f32,
+    pub max_height: f32,
+    pub multiline: bool,
+    pub caret_width: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VisibleRow {
+    pub line: usize,
+    pub visual: usize,
+    pub display_start: usize,
+    pub display_end: usize,
+    pub model_start: usize,
+    pub model_end: usize,
+}
+
+#[derive(Clone)]
+pub(crate) struct LineEntry {
+    pub display: Arc<str>,
+    pub breaks: Vec<usize>,
+    pub visual_count: usize,
+    pub width: f32,
+}
+
+pub struct FieldLayout {
+    config: LayoutConfig,
+    entries: Vec<LineEntry>,
+    total_visual_lines: usize,
+    scroll_anchor: (usize, usize),
+    scroll_x: f32,
+    height: f32,
+    synced_seq: Option<u64>,
+}
+
+impl FieldLayout {
+    pub fn new(config: LayoutConfig) -> Self {
+        Self {
+            config,
+            entries: Vec::new(),
+            total_visual_lines: 0,
+            scroll_anchor: (0, 0),
+            scroll_x: 0.0,
+            height: 0.0,
+            synced_seq: None,
+        }
+    }
+
+    pub fn config(&self) -> LayoutConfig {
+        self.config
+    }
+
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+
+    pub fn scroll_anchor(&self) -> (usize, usize) {
+        self.scroll_anchor
+    }
+
+    pub fn scroll_x(&self) -> f32 {
+        self.scroll_x
+    }
+
+    pub fn total_visual_lines(&self) -> usize {
+        self.total_visual_lines
+    }
+
+    pub(crate) fn entry(&self, line: usize) -> Option<&LineEntry> {
+        self.entries.get(line)
+    }
+
+    pub fn update(&mut self, model: &TextModel, config: LayoutConfig, metrics: &dyn TextMetrics) {
+        let wrap_changed =
+            config.width != self.config.width || config.multiline != self.config.multiline;
+        let structural_changed = self.synced_seq != Some(model.seq);
+        self.config = config;
+        if self.entries.is_empty() || wrap_changed || structural_changed {
+            if wrap_changed || self.entries.is_empty() || !self.apply_change(model, metrics) {
+                self.rebuild_all(model, metrics);
+            }
+        }
+        self.synced_seq = Some(model.seq);
+        self.update_height();
+        self.update_scroll(model, metrics);
+    }
+
+    fn rebuild_all(&mut self, model: &TextModel, metrics: &dyn TextMetrics) {
+        let mut entries = Vec::with_capacity(model.line_count());
+        let mut total = 0usize;
+        for line in 0..model.line_count() {
+            let entry = self.build_entry(model, line, metrics);
+            total = total.saturating_add(entry.visual_count);
+            entries.push(entry);
+        }
+        self.entries = entries;
+        self.total_visual_lines = total;
+    }
+
+    fn apply_change(&mut self, model: &TextModel, metrics: &dyn TextMetrics) -> bool {
+        let change = model.change;
+        let Some(expected_seq) = self.synced_seq.and_then(|seq| seq.checked_add(1)) else {
+            return false;
+        };
+        if expected_seq != model.seq {
+            return false;
+        }
+        let Some(old_end) = change.old_start.checked_add(change.old_len) else {
+            return false;
+        };
+        let Some(new_end) = change.new_start.checked_add(change.new_len) else {
+            return false;
+        };
+        if old_end > self.entries.len()
+            || change.old_start != change.new_start
+            || new_end > model.line_count()
+        {
+            return false;
+        }
+        let mut removed_visuals = 0usize;
+        for entry in self
+            .entries
+            .iter()
+            .skip(change.old_start)
+            .take(change.old_len)
+        {
+            removed_visuals = removed_visuals.saturating_add(entry.visual_count);
+        }
+        let mut new_entries = Vec::with_capacity(change.new_len);
+        let mut new_visuals = 0usize;
+        for line in change.new_start..new_end {
+            let entry = self.build_entry(model, line, metrics);
+            new_visuals = new_visuals.saturating_add(entry.visual_count);
+            new_entries.push(entry);
+        }
+        let _ = self.entries.splice(change.old_start..old_end, new_entries);
+        self.total_visual_lines = self
+            .total_visual_lines
+            .saturating_sub(removed_visuals)
+            .saturating_add(new_visuals);
+        true
+    }
+
+    fn build_entry(&self, model: &TextModel, line: usize, metrics: &dyn TextMetrics) -> LineEntry {
+        let display = model.display_text(line);
+        let (breaks, width) = if self.config.multiline {
+            wrap_breaks(display.as_ref(), self.config.width, metrics)
+        } else {
+            (vec![0], line_width(display.as_ref(), metrics))
+        };
+        let visual_count = breaks.len().max(1);
+        LineEntry {
+            display,
+            breaks,
+            visual_count,
+            width,
+        }
+    }
+
+    fn update_height(&mut self) {
+        let total = self.total_visual_lines as f32 * self.config.line_height;
+        let min_height = self.config.min_height.min(self.config.max_height);
+        self.height = total.min(self.config.max_height).max(min_height).max(0.0);
+    }
+
+    fn capacity_rows(&self) -> usize {
+        if self.config.line_height <= 0.0 {
+            return 1;
+        }
+        ((self.height / self.config.line_height).floor() as usize).max(1)
+    }
+
+    fn paint_rows(&self) -> usize {
+        if self.config.line_height <= 0.0 {
+            return 1;
+        }
+        ((self.height / self.config.line_height).ceil() as usize).max(1)
+    }
+
+    fn clamp_anchor(&mut self) {
+        let last_line = self.entries.len().saturating_sub(1);
+        let mut line = self.scroll_anchor.0.min(last_line);
+        let visual_max = self
+            .entries
+            .get(line)
+            .map(|entry| entry.visual_count.saturating_sub(1))
+            .unwrap_or(0);
+        let mut visual = self.scroll_anchor.1.min(visual_max);
+        if !self.config.multiline {
+            line = 0;
+            visual = 0;
+        }
+        self.scroll_anchor = (line, visual);
+    }
+
+    fn update_scroll(&mut self, model: &TextModel, metrics: &dyn TextMetrics) {
+        self.clamp_anchor();
+        if self.config.multiline {
+            self.update_vertical_scroll(model);
+        } else {
+            self.update_horizontal_scroll(model, metrics);
+        }
+    }
+
+    fn visual_for_offset(&self, line: usize, display_offset: usize) -> usize {
+        let Some(entry) = self.entries.get(line) else {
+            return 0;
+        };
+        if entry.visual_count <= 1 {
+            return 0;
+        }
+        let display_len = entry.display.len();
+        if display_offset >= display_len {
+            return entry.visual_count.saturating_sub(1);
+        }
+        let mut visual = 0usize;
+        for (index, start) in entry.breaks.iter().enumerate() {
+            if *start <= display_offset {
+                visual = index;
+            } else {
+                break;
+            }
+        }
+        visual.min(entry.visual_count.saturating_sub(1))
+    }
+
+    fn update_vertical_scroll(&mut self, model: &TextModel) {
+        let capacity = self.capacity_rows();
+        if self.total_visual_lines <= capacity {
+            self.scroll_anchor = (0, 0);
+            return;
+        }
+        let cursor = model.snap_position(model.cursor());
+        let display_offset = model.display_offset(cursor.line, cursor.byte);
+        let cursor_visual = self.visual_for_offset(cursor.line, display_offset);
+        let (mut anchor_line, mut anchor_visual) = self.scroll_anchor;
+        let cursor_before_anchor = cursor.line < anchor_line
+            || (cursor.line == anchor_line && cursor_visual < anchor_visual);
+        if cursor_before_anchor {
+            self.scroll_anchor = (cursor.line, cursor_visual);
+            return;
+        }
+        let mut line = anchor_line;
+        let mut visual = anchor_visual;
+        let mut visible = false;
+        for _ in 0..capacity {
+            if line == cursor.line && visual == cursor_visual {
+                visible = true;
+                break;
+            }
+            let count = self
+                .entries
+                .get(line)
+                .map(|entry| entry.visual_count)
+                .unwrap_or(0);
+            if visual.saturating_add(1) < count {
+                visual = visual.saturating_add(1);
+            } else if line.saturating_add(1) < self.entries.len() {
+                line = line.saturating_add(1);
+                visual = 0;
+            } else {
+                break;
+            }
+        }
+        if visible {
+            return;
+        }
+        let mut back_line = cursor.line;
+        let mut back_visual = cursor_visual;
+        for _ in 1..capacity {
+            if back_visual > 0 {
+                back_visual = back_visual.saturating_sub(1);
+            } else if back_line > 0 {
+                back_line = back_line.saturating_sub(1);
+                back_visual = self
+                    .entries
+                    .get(back_line)
+                    .map(|entry| entry.visual_count.saturating_sub(1))
+                    .unwrap_or(0);
+            } else {
+                break;
+            }
+        }
+        anchor_line = back_line;
+        anchor_visual = back_visual;
+        self.scroll_anchor = (anchor_line, anchor_visual);
+    }
+
+    fn update_horizontal_scroll(&mut self, model: &TextModel, metrics: &dyn TextMetrics) {
+        let Some(entry) = self.entries.get(0).cloned() else {
+            self.scroll_x = 0.0;
+            return;
+        };
+        let cursor = model.snap_position(model.cursor());
+        let display_offset = model.display_offset(0, cursor.byte);
+        let cursor_x = prefix_width(entry.display.as_ref(), display_offset, metrics);
+        let width = self.config.width.max(0.0);
+        let caret = self.config.caret_width;
+        let max_scroll = (entry.width + caret - width).max(0.0);
+        let mut scroll = self.scroll_x.clamp(0.0, max_scroll);
+        if cursor_x < scroll {
+            scroll = cursor_x;
+        } else if cursor_x + caret > scroll + width {
+            scroll = cursor_x + caret - width;
+        }
+        self.scroll_x = scroll.clamp(0.0, max_scroll);
+    }
+
+    pub fn visible_rows(&self, model: &TextModel) -> Vec<VisibleRow> {
+        let mut rows = Vec::new();
+        let capacity = self.paint_rows();
+        let mut line = self.scroll_anchor.0;
+        let mut first_visual = self.scroll_anchor.1;
+        while line < self.entries.len() && rows.len() < capacity {
+            let Some(entry) = self.entries.get(line) else {
+                break;
+            };
+            let mut visual = first_visual;
+            while visual < entry.visual_count && rows.len() < capacity {
+                let display_start = entry.breaks.get(visual).copied().unwrap_or(0);
+                let display_end = entry
+                    .breaks
+                    .get(visual.saturating_add(1))
+                    .copied()
+                    .unwrap_or(entry.display.len());
+                let model_start = model.model_offset(line, display_start);
+                let model_end = model.model_offset(line, display_end);
+                rows.push(VisibleRow {
+                    line,
+                    visual,
+                    display_start,
+                    display_end,
+                    model_start,
+                    model_end,
+                });
+                visual = visual.saturating_add(1);
+            }
+            line = line.saturating_add(1);
+            first_visual = 0;
+        }
+        rows
+    }
+
+    pub fn is_cursor_visible(&self, model: &TextModel) -> bool {
+        let cursor = model.snap_position(model.cursor());
+        let display_offset = model.display_offset(cursor.line, cursor.byte);
+        let display_len = self
+            .entries
+            .get(cursor.line)
+            .map(|entry| entry.display.len())
+            .unwrap_or(0);
+        let last_visual = self
+            .entries
+            .get(cursor.line)
+            .map(|entry| entry.visual_count.saturating_sub(1))
+            .unwrap_or(0);
+        self.visible_rows(model).iter().any(|row| {
+            row.line == cursor.line
+                && display_offset >= row.display_start
+                && (display_offset < row.display_end
+                    || (display_offset == row.display_end
+                        && (row.display_end == display_len || row.visual == last_visual)))
+        })
+    }
+}
+
+fn is_whitespace_grapheme(grapheme: &str) -> bool {
+    grapheme.chars().all(char::is_whitespace)
+}
+
+fn wrap_breaks(text: &str, max_width: f32, metrics: &dyn TextMetrics) -> (Vec<usize>, f32) {
+    let mut starts = vec![0usize];
+    let mut total_width = 0.0f32;
+    if text.is_empty() {
+        return (starts, total_width);
+    }
+    if max_width <= 0.0 {
+        return (starts, line_width(text, metrics));
+    }
+    let mut line_start = 0usize;
+    let mut line_width_value = 0.0f32;
+    let mut pending_break: Option<(usize, f32)> = None;
+    for (index, grapheme) in text.grapheme_indices(true) {
+        let width = grapheme_width(grapheme, metrics);
+        total_width += width;
+        let is_space = is_whitespace_grapheme(grapheme);
+        if !is_space && line_width_value > 0.0 && line_width_value + width > max_width {
+            while line_width_value > 0.0 && line_width_value + width > max_width {
+                let break_at = match pending_break {
+                    Some((byte, width_at_break)) if byte > line_start && byte <= index => {
+                        line_width_value = (line_width_value - width_at_break).max(0.0);
+                        pending_break = None;
+                        byte
+                    }
+                    _ => {
+                        line_width_value = 0.0;
+                        index
+                    }
+                };
+                if break_at <= line_start {
+                    line_width_value = 0.0;
+                    break;
+                }
+                starts.push(break_at);
+                line_start = break_at;
+            }
+        }
+        line_width_value += width;
+        if is_space {
+            pending_break = Some((index.saturating_add(grapheme.len()), line_width_value));
+        }
+    }
+    (starts, total_width)
+}
+
+fn grapheme_width(grapheme: &str, metrics: &dyn TextMetrics) -> f32 {
+    if grapheme == "\t" {
+        metrics.grapheme_width(" ").max(0.0) * TAB_WIDTH_IN_SPACES as f32
+    } else {
+        metrics.grapheme_width(grapheme)
+    }
+}
+
+fn line_width(text: &str, metrics: &dyn TextMetrics) -> f32 {
+    text.graphemes(true)
+        .map(|grapheme| grapheme_width(grapheme, metrics))
+        .sum()
+}
+
+fn prefix_width(text: &str, byte_offset: usize, metrics: &dyn TextMetrics) -> f32 {
+    let mut width = 0.0f32;
+    let mut bytes = 0usize;
+    for grapheme in text.graphemes(true) {
+        if bytes >= byte_offset {
+            break;
+        }
+        width += grapheme_width(grapheme, metrics);
+        bytes = bytes.saturating_add(grapheme.len());
+    }
+    width
+}

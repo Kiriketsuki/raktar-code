@@ -55,6 +55,18 @@ pub const NOTICE_MAX_WIDTH: f32 = 360.0;
 pub const NOTICE_TOP: f32 = TOP_BAR_HEIGHT + CONTENT_GAP;
 pub const PANEL_WIDTH: f32 = 240.0;
 pub const DIALOG_WIDTH: f32 = 360.0;
+pub const TEXT_FIELD_LINE_HEIGHT: f32 = 20.0;
+pub const TEXT_FIELD_PADDING_X: f32 = 8.0;
+pub const TEXT_FIELD_PADDING_Y: f32 = 6.0;
+pub const TEXT_FIELD_BORDER_WIDTH: f32 = 1.0;
+pub const TEXT_FIELD_MIN_LINES: usize = 2;
+pub const TEXT_FIELD_DEFAULT_WIDTH: f32 = 320.0;
+pub const TEXT_FIELD_MAX_HEIGHT: f32 = 208.0;
+pub const TEXT_FIELD_FONT_SIZE: f32 = 14.0;
+pub const TEXT_FIELD_CARET_WIDTH: f32 = 1.0;
+pub const TEXT_FIELD_MARK_THICKNESS: f32 = 1.0;
+pub const TEXT_FIELD_MIN_CONTENT_WIDTH: f32 = 1.0;
+pub const TEXT_FIELD_SELECTION_OPACITY: f32 = 0.25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SystemAppearance {

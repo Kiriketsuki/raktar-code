@@ -86,11 +86,15 @@ fn draw_window(visual: &mut VisualTestContext) {
 }
 
 fn catalog_with_thread_title(title: &str) -> CatalogData {
+    catalog_with_project_title("Work", title)
+}
+
+fn catalog_with_project_title(project_title: &str, title: &str) -> CatalogData {
     CatalogData {
         phase: raktar_client::CatalogPhase::Live,
         projects: vec![ProjectRow {
             project_id: "p1".to_string(),
-            title: "Work".to_string(),
+            title: project_title.to_string(),
         }],
         threads: vec![ThreadRow {
             thread_id: "t1".to_string(),
@@ -289,7 +293,7 @@ fn b34_b40_a17_r1_6_letter_tile_adds_no_screen_reader_text(cx: &mut TestAppConte
     let mut visual = VisualTestContext::from_window(windows[0], cx);
     with_main_view(&mut visual, windows[0], |view, _window, cx| {
         view.open_route(thread_route(), cx);
-        view.apply_catalog_data(catalog_with_thread_title("Alpha"), cx);
+        view.apply_catalog_data(catalog_with_project_title("Harbor", "Alpha"), cx);
     });
     draw_window(&mut visual);
     visual.simulate_accessibility_activation();
@@ -297,5 +301,7 @@ fn b34_b40_a17_r1_6_letter_tile_adds_no_screen_reader_text(cx: &mut TestAppConte
     let tree = visual
         .update(|window, _cx| window.debug_a11y_tree_json())
         .unwrap_or_default();
-    assert!(!tree.contains("HR"));
+    let signs = raktar_app::letter_tile::letter_tile("Harbor").signs;
+    assert_eq!(signs, "HR");
+    assert!(!tree.contains(&signs));
 }

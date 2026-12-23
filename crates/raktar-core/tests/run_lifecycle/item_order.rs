@@ -276,7 +276,7 @@ fn b18_b116_b117_a_new_message_on_a_held_queue_starts_first_and_older_runs_follo
     assert_eq!(
         ids,
         vec![
-            "message-run-1",
+            "message-1",
             "message-run-4",
             "message-run-2",
             "message-run-3"

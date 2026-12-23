@@ -122,7 +122,10 @@ impl SidebarFrame {
 
     pub fn set_has_sidebar(self, has_sidebar: bool) -> Self {
         if has_sidebar {
-            self
+            Self {
+                has_sidebar: true,
+                ..self
+            }
         } else {
             Self {
                 has_sidebar: false,
@@ -287,6 +290,7 @@ mod tests {
             }
         );
         let restored = no_sidebar.set_has_sidebar(true);
+        assert!(restored.has_sidebar());
         assert!(!restored.overlay_open());
         assert_eq!(restored.view().sidebar, SidebarMode::Nothing);
     }

@@ -62,6 +62,17 @@ pub fn timeline_time_hint(day: &str, clock: &str) -> String {
     format!("{day} at {clock}")
 }
 
+pub const SIDEBAR_SHOW_LABEL: &str = "Show sidebar";
+pub const SIDEBAR_HIDE_LABEL: &str = "Hide sidebar";
+pub const SIDEBAR_TOGGLE_SYMBOL: &str = "☰";
+pub const SIDEBAR_ARIA_LABEL: &str = "Sidebar";
+pub const SIDEBAR_LIST_ARIA_LABEL: &str = "Threads";
+pub const SIDEBAR_LIST_PLACEHOLDER: &str = "No threads";
+
+pub fn sidebar_tooltip_text(label: &str, shortcut: &str) -> String {
+    format!("{label} ({shortcut})")
+}
+
 pub const fn error_heading(origin: ErrorOrigin) -> &'static str {
     match origin {
         ErrorOrigin::Startup => ERROR_HEADING,
@@ -170,5 +181,25 @@ mod tests {
         assert_eq!(startup, "The app could not start");
         assert!(!running.is_empty());
         assert_ne!(startup, running);
+    }
+
+    #[test]
+    fn b21_b34_a19_sidebar_tooltip_names_purpose_and_effective_shortcut() {
+        let control = sidebar_tooltip_text(
+            SIDEBAR_SHOW_LABEL,
+            &crate::shortcuts::shortcut_label(
+                &crate::shortcuts::effective_sidebar_toggle_chord(),
+                crate::shortcuts::Platform::Other,
+            ),
+        );
+        assert_eq!(control, "Show sidebar (Control+B)");
+        let mac = sidebar_tooltip_text(
+            SIDEBAR_HIDE_LABEL,
+            &crate::shortcuts::shortcut_label(
+                &crate::shortcuts::effective_sidebar_toggle_chord(),
+                crate::shortcuts::Platform::MacOs,
+            ),
+        );
+        assert_eq!(mac, "Hide sidebar (Command+B)");
     }
 }

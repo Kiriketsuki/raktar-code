@@ -1,0 +1,402 @@
+use raktar_core::{
+    CoreError, DecisionState, DeliveryChoice, RunDecision, RunError, RunReply, SendMessage,
+    StopThread, decide_send_message, decide_stop_thread, thread_stream,
+};
+use raktar_messages::{
+    ErrorKind, FromValue, MessageError, VALUE_VERSION, Value, read, record_field, write,
+};
+use raktar_store::{CommandStatus as StoreCommandStatus, CommitRequest, CommitResult, TargetKind};
+
+use super::super::store_task::StoreTaskError;
+use super::super::timestamp::ServerTime;
+use super::commit::{
+    apply_events, broadcast_live_events, convert_read_model_change, encode_event,
+    hand_off_queued_actions, rejection_from_stored,
+};
+use super::system::CommandContext;
+use super::types::{CommandError, CommandTaskError, Rejection, RunCommandOutcome, RunCommandReply};
+
+const MESSAGE_SENT_REPLY_TAG: &str = "message_sent";
+const THREAD_STOPPED_REPLY_TAG: &str = "thread_stopped";
+const FIELD_THREAD_ID: &str = "thread_id";
+const FIELD_MESSAGE_ID: &str = "message_id";
+const FIELD_RUN_ID: &str = "run_id";
+const INVALID_REQUEST_TAG: &str = "invalid-request";
+const INVALID_REQUEST_MESSAGE: &str = "the message input is not valid";
+const CONFLICT_TAG: &str = "conflict";
+const MESSAGE_ID_CONFLICT_MESSAGE: &str = "the message id already exists";
+const NOT_FOUND_TAG: &str = "not-found";
+const RUN_NOT_FOUND_MESSAGE: &str = "the run was not found";
+const CANCEL_ACTION_REASON: &str = "turn start cancelled";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RunAction {
+    SendMessage {
+        message_id: String,
+        text: String,
+        delivery: DeliveryChoice,
+    },
+    StopThread,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RunCommandRequest {
+    pub(super) command_id: String,
+    pub(super) command_name: String,
+    pub(super) thread_id: String,
+    pub(super) action: RunAction,
+}
+
+pub(super) async fn handle_run_command(
+    state: DecisionState,
+    context: &CommandContext,
+    request: RunCommandRequest,
+) -> Result<(DecisionState, Result<RunCommandReply, CommandError>), CommandTaskError> {
+    let time = match context.clock.now() {
+        Ok(time) => time,
+        Err(error) => return Ok((state, Err(CommandError::Clock(error)))),
+    };
+    let decision = match decide_run_command(&state, &request, &time) {
+        Ok(decision) => decision,
+        Err(error) => {
+            return submit_run_rejection(state, context, &request, &error, &time).await;
+        }
+    };
+    commit_run_command(state, context, &request, decision, &time).await
+}
+
+fn decide_run_command(
+    state: &DecisionState,
+    request: &RunCommandRequest,
+    time: &ServerTime,
+) -> Result<RunDecision, CoreError> {
+    match &request.action {
+        RunAction::SendMessage {
+            message_id,
+            text,
+            delivery,
+        } => decide_send_message(
+            state,
+            &SendMessage {
+                command_id: request.command_id.clone(),
+                event_id: uuid::Uuid::new_v4().to_string(),
+                occurred_at: time.timestamp.clone(),
+                thread_id: request.thread_id.clone(),
+                message_id: message_id.clone(),
+                text: text.clone(),
+                delivery: *delivery,
+                run_id: uuid::Uuid::new_v4().to_string(),
+                attempt_id: uuid::Uuid::new_v4().to_string(),
+            },
+        ),
+        RunAction::StopThread => decide_stop_thread(
+            state,
+            &StopThread {
+                command_id: request.command_id.clone(),
+                event_id: uuid::Uuid::new_v4().to_string(),
+                occurred_at: time.timestamp.clone(),
+                thread_id: request.thread_id.clone(),
+            },
+        ),
+    }
+}
+
+async fn commit_run_command(
+    state: DecisionState,
+    context: &CommandContext,
+    request: &RunCommandRequest,
+    decision: RunDecision,
+    time: &ServerTime,
+) -> Result<(DecisionState, Result<RunCommandReply, CommandError>), CommandTaskError> {
+    let commit = match build_run_commit(
+        &request.command_id,
+        &request.command_name,
+        &request.thread_id,
+        &decision,
+        time,
+        true,
+    ) {
+        Ok(commit) => commit,
+        Err(error) => return Ok((state, Err(error))),
+    };
+    let result = match context.store.commit(commit).await {
+        Ok(result) => result,
+        Err(error) => return Ok((state, Err(map_store_error(error)))),
+    };
+    if result.repeat {
+        return Ok((state, repeat_run_reply(&result)));
+    }
+    let (next_state, broadcast_error) =
+        finish_new_run_commit(state, context, &request.command_id, &decision, &result)?;
+    if let Some(error) = broadcast_error {
+        return Ok((next_state, Err(error)));
+    }
+    let reply = RunCommandReply {
+        outcome: RunCommandOutcome::Accepted {
+            reply: decision.reply,
+            cursor: result.outcome_sequence,
+        },
+        repeat: false,
+    };
+    Ok((next_state, Ok(reply)))
+}
+
+async fn submit_run_rejection(
+    state: DecisionState,
+    context: &CommandContext,
+    request: &RunCommandRequest,
+    error: &CoreError,
+    time: &ServerTime,
+) -> Result<(DecisionState, Result<RunCommandReply, CommandError>), CommandTaskError> {
+    let rejection = run_rejection(error);
+    let commit = CommitRequest {
+        command_id: request.command_id.clone(),
+        target_kind: TargetKind::Thread,
+        target: request.thread_id.clone(),
+        target_stream: thread_stream(&request.thread_id),
+        command_name: request.command_name.clone(),
+        accepted_at: time.unix_seconds,
+        status: StoreCommandStatus::Rejected,
+        error: Some(rejection.tag.clone()),
+        reply_text: None,
+        events: Vec::new(),
+        read_model_changes: Vec::new(),
+        queued_actions: Vec::new(),
+    };
+    let result = match context.store.commit(commit).await {
+        Ok(result) => result,
+        Err(error) => return Ok((state, Err(map_store_error(error)))),
+    };
+    if result.repeat {
+        return Ok((state, repeat_run_reply(&result)));
+    }
+    Ok((
+        state,
+        Ok(RunCommandReply {
+            outcome: RunCommandOutcome::Rejected {
+                rejection,
+                cursor: result.outcome_sequence,
+            },
+            repeat: false,
+        }),
+    ))
+}
+
+pub(super) fn finish_new_run_commit(
+    state: DecisionState,
+    context: &CommandContext,
+    command_id: &str,
+    decision: &RunDecision,
+    result: &CommitResult,
+) -> Result<(DecisionState, Option<CommandError>), CommandTaskError> {
+    hand_off_queued_actions(context, &result.queued_actions);
+    let next_state = match apply_events(state, &decision.events) {
+        Ok(next) => next,
+        Err(error) => {
+            return Err(CommandTaskError::StateApply {
+                command_id: command_id.to_string(),
+                error,
+            });
+        }
+    };
+    cancel_action_ids(context, &decision.cancelled_action_ids);
+    let broadcast_error = broadcast_live_events(
+        context,
+        TargetKind::Thread,
+        result.outcome_sequence,
+        result,
+        &decision.events,
+    )
+    .err();
+    Ok((next_state, broadcast_error))
+}
+
+pub(super) fn build_run_commit(
+    command_id: &str,
+    command_name: &str,
+    thread_id: &str,
+    decision: &RunDecision,
+    time: &ServerTime,
+    store_reply: bool,
+) -> Result<CommitRequest, CommandError> {
+    let mut events = Vec::with_capacity(decision.events.len());
+    for event in &decision.events {
+        events.push(encode_event(event, time.unix_seconds)?);
+    }
+    let read_model_changes = decision
+        .read_model_changes
+        .iter()
+        .map(convert_read_model_change)
+        .collect::<Result<Vec<_>, _>>()?;
+    let reply_text = if store_reply {
+        Some(encode_run_reply(&decision.reply)?)
+    } else {
+        None
+    };
+    let queued_actions =
+        super::action_records::records_from_requests(&decision.queued_actions, time.unix_millis)?;
+    Ok(CommitRequest {
+        command_id: command_id.to_string(),
+        target_kind: TargetKind::Thread,
+        target: thread_id.to_string(),
+        target_stream: thread_stream(thread_id),
+        command_name: command_name.to_string(),
+        accepted_at: time.unix_seconds,
+        status: StoreCommandStatus::Accepted,
+        error: None,
+        reply_text,
+        events,
+        read_model_changes,
+        queued_actions,
+    })
+}
+
+fn cancel_action_ids(context: &CommandContext, action_ids: &[String]) {
+    for action_id in action_ids {
+        if let Err(error) = context.follow_up.cancel(action_id, CANCEL_ACTION_REASON) {
+            tracing::warn!(
+                component = super::super::logging::COMPONENT,
+                event = "follow_up_cancel_failed",
+                action_id = action_id.as_str(),
+                error_tag = error.tag(),
+                message = error.message()
+            );
+        }
+    }
+}
+
+fn run_rejection(error: &CoreError) -> Rejection {
+    match error {
+        CoreError::Thread(thread_error) => {
+            super::thread_commands::rejection_for_thread_error(thread_error)
+        }
+        CoreError::Run(RunError::MessageTooLong { .. }) => {
+            Rejection::new(INVALID_REQUEST_TAG, INVALID_REQUEST_MESSAGE)
+        }
+        CoreError::Run(RunError::MessageIdExists) => {
+            Rejection::new(CONFLICT_TAG, MESSAGE_ID_CONFLICT_MESSAGE)
+        }
+        CoreError::Run(
+            RunError::RunNotFound | RunError::AttemptNotFound | RunError::MessageNotFound,
+        ) => Rejection::new(NOT_FOUND_TAG, RUN_NOT_FOUND_MESSAGE),
+        _ => super::commit::rejection_for_core(error),
+    }
+}
+
+fn map_store_error(error: StoreTaskError) -> CommandError {
+    match error {
+        StoreTaskError::Store(store_error)
+            if store_error.kind() == raktar_store::ErrorKind::Conflict =>
+        {
+            CommandError::Conflict
+        }
+        other => CommandError::Store(other),
+    }
+}
+
+fn repeat_run_reply(result: &CommitResult) -> Result<RunCommandReply, CommandError> {
+    let cursor = result.outcome_sequence;
+    match result.command_record.status {
+        StoreCommandStatus::Accepted => {
+            let Some(text) = result.command_record.reply_text.as_deref() else {
+                return Err(CommandError::MissingStoredReply);
+            };
+            Ok(RunCommandReply {
+                outcome: RunCommandOutcome::Accepted {
+                    reply: decode_run_reply(text)?,
+                    cursor,
+                },
+                repeat: true,
+            })
+        }
+        StoreCommandStatus::Rejected => {
+            let tag = result
+                .command_record
+                .error
+                .as_deref()
+                .unwrap_or(super::DEFAULT_REJECTION_TAG);
+            Ok(RunCommandReply {
+                outcome: RunCommandOutcome::Rejected {
+                    rejection: rejection_from_stored(tag),
+                    cursor,
+                },
+                repeat: true,
+            })
+        }
+    }
+}
+
+fn encode_run_reply(reply: &RunReply) -> Result<String, CommandError> {
+    let value = match reply {
+        RunReply::MessageSent {
+            thread_id,
+            message_id,
+            run_id,
+        } => Value::Variant {
+            tag: MESSAGE_SENT_REPLY_TAG.to_string(),
+            value: Box::new(Value::Record(vec![
+                (FIELD_THREAD_ID.to_string(), Value::Text(thread_id.clone())),
+                (
+                    FIELD_MESSAGE_ID.to_string(),
+                    Value::Text(message_id.clone()),
+                ),
+                (FIELD_RUN_ID.to_string(), Value::Text(run_id.clone())),
+            ])),
+        },
+        RunReply::ThreadStopped { run_id } => {
+            let mut fields = Vec::new();
+            if let Some(run_id) = run_id {
+                fields.push((FIELD_RUN_ID.to_string(), Value::Text(run_id.clone())));
+            }
+            Value::Variant {
+                tag: THREAD_STOPPED_REPLY_TAG.to_string(),
+                value: Box::new(Value::Record(fields)),
+            }
+        }
+        _ => return Err(CommandError::UnknownStoredReply),
+    };
+    write(&value, VALUE_VERSION).map_err(|error| CommandError::Encode(MessageError::Write(error)))
+}
+
+fn decode_run_reply(text: &str) -> Result<RunReply, CommandError> {
+    let decoded = read(text).map_err(|error| CommandError::Decode(MessageError::Read(error)))?;
+    if decoded.value_version != VALUE_VERSION {
+        return Err(CommandError::Decode(
+            MessageError::UnsupportedValueVersion {
+                found: decoded.value_version,
+                expected: VALUE_VERSION,
+            },
+        ));
+    }
+    match &decoded.value {
+        Value::Variant { tag, value } => match tag.as_str() {
+            MESSAGE_SENT_REPLY_TAG => Ok(RunReply::MessageSent {
+                thread_id: text_field(value, FIELD_THREAD_ID)?,
+                message_id: text_field(value, FIELD_MESSAGE_ID)?,
+                run_id: text_field(value, FIELD_RUN_ID)?,
+            }),
+            THREAD_STOPPED_REPLY_TAG => Ok(RunReply::ThreadStopped {
+                run_id: optional_text_field(value, FIELD_RUN_ID)?,
+            }),
+            _ => Err(CommandError::UnknownStoredReply),
+        },
+        _ => Err(CommandError::UnknownStoredReply),
+    }
+}
+
+fn text_field(value: &Value, name: &str) -> Result<String, CommandError> {
+    let field = record_field(value, name)
+        .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
+    String::from_value(field.clone())
+        .map_err(|error| CommandError::Decode(MessageError::Value(error)))
+}
+
+fn optional_text_field(value: &Value, name: &str) -> Result<Option<String>, CommandError> {
+    match record_field(value, name) {
+        Ok(field) => String::from_value(field.clone())
+            .map(Some)
+            .map_err(|error| CommandError::Decode(MessageError::Value(error))),
+        Err(error) if error.kind == ErrorKind::MissingField => Ok(None),
+        Err(error) => Err(CommandError::Decode(MessageError::Value(error))),
+    }
+}

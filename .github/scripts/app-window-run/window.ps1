@@ -25,6 +25,10 @@ public static class AppWindowRunNative {
     public static extern uint GetDpiForWindow(IntPtr handle);
     [DllImport("user32.dll")]
     public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr handle);
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
 }
 "@
     [void][AppWindowRunNative]::SetProcessDpiAwarenessContext([IntPtr](-4))

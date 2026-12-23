@@ -17,6 +17,7 @@ pub mod command_task;
 pub mod environment_parts;
 pub mod error;
 pub mod follow_up_task;
+mod history_page;
 mod host_link;
 pub mod http;
 pub mod identity;

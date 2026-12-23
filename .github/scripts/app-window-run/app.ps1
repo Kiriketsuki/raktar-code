@@ -39,6 +39,7 @@ function Wait-AppWindow {
     }
     $started = [System.Diagnostics.Stopwatch]::StartNew()
     $limit = [double]$WaitSeconds
+    $seenTitle = ''
     while ($started.Elapsed.TotalSeconds -lt $limit) {
         try {
             if ($Process.HasExited) {
@@ -51,6 +52,9 @@ function Wait-AppWindow {
             # The process ended between the exit check and the window read.
             break
         }
+        if ($handle -ne [IntPtr]::Zero) {
+            $seenTitle = $title
+        }
         if ($handle -ne [IntPtr]::Zero -and $title -eq $WindowTitle) {
             return [pscustomobject]@{
                 Visible = $true
@@ -61,7 +65,15 @@ function Wait-AppWindow {
         }
         Start-Sleep -Milliseconds $PollMilliseconds
     }
-    return [pscustomobject]@{ Visible = $false; Handle = [IntPtr]::Zero; Title = ''; Seconds = $null }
+    return [pscustomobject]@{ Visible = $false; Handle = [IntPtr]::Zero; Title = $seenTitle; Seconds = $null }
+}
+
+function Get-TitleMismatchText {
+    param([string]$Title)
+    if ($Title -and $Title -ne $ExpectedTitle) {
+        return " The window title was '$Title'."
+    }
+    return ''
 }
 
 function Start-AppRun {
@@ -106,10 +118,11 @@ function Complete-FailedStart {
     if (Test-ProcessEnded $Run.Process) {
         $state = "the app process ended with exit code $(Get-ExitCode $Run.Process)."
     }
-    Add-SummaryLine "- ${Heading}: no visible window within $WindowWaitSeconds seconds. $state"
+    $titleMismatch = Get-TitleMismatchText -Title $Run.Title
+    Add-SummaryLine "- ${Heading}: no visible window within $WindowWaitSeconds seconds. $state$titleMismatch"
     Stop-AppRun -Run $Run -Reason $Heading
     $output = Complete-AppOutput -Run $Run
     Add-SummaryLine 'App output:'
     Add-OutputToSummary $output.Combined
-    Add-Failure "${Heading}: no visible window with title '$ExpectedTitle' within $WindowWaitSeconds seconds. $state"
+    Add-Failure "${Heading}: no visible window with title '$ExpectedTitle' within $WindowWaitSeconds seconds. $state$titleMismatch"
 }

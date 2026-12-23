@@ -1,5 +1,7 @@
 //! Pure route history, route results and top bar titles of spec 08 B14 to B20.
 
+use std::sync::Arc;
+
 use raktar_client::{CatalogPhase, ThreadPhase};
 
 pub use crate::thread_data::{ItemOverride, ThreadData, ThreadFailure};
@@ -107,16 +109,16 @@ pub struct ThreadRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogData {
     pub phase: CatalogPhase,
-    pub projects: Vec<ProjectRow>,
-    pub threads: Vec<ThreadRow>,
+    pub projects: Arc<Vec<ProjectRow>>,
+    pub threads: Arc<Vec<ThreadRow>>,
 }
 
 impl Default for CatalogData {
     fn default() -> Self {
         Self {
             phase: CatalogPhase::Empty,
-            projects: Vec::new(),
-            threads: Vec::new(),
+            projects: Arc::new(Vec::new()),
+            threads: Arc::new(Vec::new()),
         }
     }
 }
@@ -359,11 +361,12 @@ mod tests {
     fn catalog(phase: CatalogPhase) -> CatalogData {
         CatalogData {
             phase,
-            projects: vec![project("p1", "Work")],
+            projects: vec![project("p1", "Work")].into(),
             threads: vec![
                 thread_row("t1", "p1", "Alpha"),
                 thread_row("t2", "p1", "Beta"),
-            ],
+            ]
+            .into(),
         }
     }
 
@@ -454,10 +457,7 @@ mod tests {
             resolve_route(&route, &CatalogData::default(), None),
             RouteResult::Loading
         );
-        let held = CatalogData {
-            phase: CatalogPhase::Held,
-            ..catalog(CatalogPhase::Held)
-        };
+        let held = catalog(CatalogPhase::Held);
         assert_eq!(resolve_route(&route, &held, None), RouteResult::Loading);
         let live = catalog(CatalogPhase::Live);
         assert_eq!(resolve_route(&route, &live, None), RouteResult::Loading);
@@ -489,8 +489,8 @@ mod tests {
             .apply_catalog(catalog(CatalogPhase::Live));
         let removed = ready.apply_catalog(CatalogData {
             phase: CatalogPhase::Live,
-            projects: vec![project("p1", "Work")],
-            threads: Vec::new(),
+            projects: vec![project("p1", "Work")].into(),
+            threads: Vec::new().into(),
         });
         assert_eq!(removed.route(), &thread_route("t1"));
         assert_eq!(removed.result(), RouteResult::Loading);
@@ -510,8 +510,8 @@ mod tests {
         assert_eq!(deleted.route(), &route);
         let gone = deleted.apply_catalog(CatalogData {
             phase: CatalogPhase::Live,
-            projects: vec![project("p1", "Work")],
-            threads: Vec::new(),
+            projects: vec![project("p1", "Work")].into(),
+            threads: Vec::new().into(),
         });
         assert_eq!(gone.route(), &Route::Home);
         assert_eq!(gone.history().entries().len(), 2);
@@ -619,14 +619,14 @@ mod tests {
         );
         assert_eq!(view.window_title(), "Work / Alpha");
         let mut renamed = catalog(CatalogPhase::Live);
-        if let Some(row) = renamed.threads.get_mut(0) {
+        if let Some(row) = Arc::make_mut(&mut renamed.threads).get_mut(0) {
             row.title = "Gamma".to_string();
         }
         let view = view.apply_catalog(renamed);
         assert_eq!(view.top_bar().thread_title.as_deref(), Some("Gamma"));
         assert_eq!(view.window_title(), "Work / Gamma");
         let mut blank = catalog(CatalogPhase::Live);
-        if let Some(row) = blank.threads.get_mut(0) {
+        if let Some(row) = Arc::make_mut(&mut blank.threads).get_mut(0) {
             row.title = "   ".to_string();
         }
         let view = view.apply_catalog(blank);
@@ -658,8 +658,8 @@ mod tests {
         let route = thread_route("t9");
         let live = CatalogData {
             phase: CatalogPhase::Live,
-            projects: vec![project("p1", "Work")],
-            threads: Vec::new(),
+            projects: vec![project("p1", "Work")].into(),
+            threads: Vec::new().into(),
         };
         let loading = ThreadData {
             has_projection: false,
@@ -689,8 +689,8 @@ mod tests {
         ));
         let listed = CatalogData {
             phase: CatalogPhase::Live,
-            projects: vec![project("p1", "Work")],
-            threads: vec![thread_row("t9", "p1", "Nine")],
+            projects: vec![project("p1", "Work")].into(),
+            threads: vec![thread_row("t9", "p1", "Nine")].into(),
         };
         let result = resolve_route(&route, &listed, Some(&unknown));
         assert!(matches!(
@@ -744,8 +744,8 @@ mod tests {
         ));
         let live_without = CatalogData {
             phase: CatalogPhase::Live,
-            projects: vec![project("p1", "Work")],
-            threads: vec![thread_row("t2", "p1", "Beta")],
+            projects: vec![project("p1", "Work")].into(),
+            threads: vec![thread_row("t2", "p1", "Beta")].into(),
         };
         let stale = held.apply_catalog(live_without.clone());
         assert!(matches!(

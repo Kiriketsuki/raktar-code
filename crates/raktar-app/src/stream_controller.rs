@@ -381,14 +381,16 @@ impl StreamController {
                 .projects()
                 .iter()
                 .filter_map(project_row)
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
             threads: self
                 .catalog
                 .threads()
                 .iter()
                 .chain(self.catalog.retired_threads().iter())
                 .filter_map(thread_row)
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         }
     }
 

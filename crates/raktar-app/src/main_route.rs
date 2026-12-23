@@ -43,16 +43,18 @@ impl MainWindow {
         &self.root_focus
     }
 
-    pub fn open_route(&mut self, route: Route, cx: &mut Context<Self>) {
-        self.app_shown = true;
+    pub fn open_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_app_shown();
+        self.close_overlay_for_navigation(window, cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().open(route);
         self.sync_thread(before, cx);
         cx.notify();
     }
 
-    pub fn replace_route(&mut self, route: Route, cx: &mut Context<Self>) {
-        self.app_shown = true;
+    pub fn replace_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_app_shown();
+        self.close_overlay_for_navigation(window, cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().replace(route);
         self.sync_thread(before, cx);
@@ -60,14 +62,14 @@ impl MainWindow {
     }
 
     pub fn apply_catalog_data(&mut self, data: CatalogData, cx: &mut Context<Self>) {
-        self.app_shown = true;
+        self.set_app_shown();
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);
         self.sync_thread(before, cx);
     }
 
     pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
-        self.app_shown = true;
+        self.set_app_shown();
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_thread(data);
         self.sync_thread(before, cx);
@@ -78,8 +80,8 @@ impl MainWindow {
         timeline.update(cx, |timeline, cx| timeline.set_early(early, cx));
     }
 
-    pub(crate) fn go_home(&mut self, cx: &mut Context<Self>) {
-        self.replace_route(Route::Home, cx);
+    pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_route(Route::Home, window, cx);
     }
 
     pub(crate) fn refresh_connection_notice(&mut self, now: Duration, cx: &mut Context<Self>) {

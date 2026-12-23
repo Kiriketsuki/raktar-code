@@ -22,6 +22,8 @@ In scope for Slice 1:
 In scope for Slice 2:
 
 - The allowed workspace folders of a remote session.
+- The welcome gate over several environments, and the saved mark that the gate is done.
+- The add step for a project on another environment, with a typed path.
 
 Waiting after Slice 1 in this area:
 
@@ -34,10 +36,9 @@ Waiting after Slice 1 in this area:
 - Approved host commands wait for a later part of `07-projects-workspaces.md`.
 - Approval cards belong to `12-requests-and-approvals.md`.
 - Clone flows, full import, history scan, import selection and outside history import wait for a later part of `07-projects-workspaces.md`.
-- The welcome completion record waits for a later part of `07-projects-workspaces.md`.
 - Saved local interface state belongs to `14-interface-state-and-sync.md`.
 - Project rename, removal, pin and archive wait for a later part of this area and `09-sidebar-and-threads.md`.
-- More parts of the add step wait for a later part of `07-projects-workspaces.md`. They are the question for the environment, the list of sources and the list of folders with its call. A setting for the first folder of the path field waits for a later part of `15-settings-and-preferences.md`.
+- More parts of the add step wait for a later part of `07-projects-workspaces.md`. They are the list of sources and the list of folders with its call. A setting for the first folder of the path field waits for a later part of `15-settings-and-preferences.md`.
 - Seven more ways to add a project wait for a later part of `07-projects-workspaces.md`. They are the sidebar, the draft project picker, the command palette, the settings page, the import list, a dropped folder and the command line.
 - A thread with no project waits for a later part of `07-projects-workspaces.md`.
 - An icon that a person chooses and an icon from an image file wait for a later part of `07-projects-workspaces.md`. That part states where the file can be and its bounds.
@@ -109,7 +110,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 
 ### Welcome gate
 
-- B16. The desktop app shows the welcome gate before the home view when a workspace needs setup as B17 defines. It waits for local settings, the catalog, live environment data and the startup report. The four seconds of E14 start when the app has read its local settings.
+- B16. The desktop app shows the welcome gate before the home view when a workspace needs setup as B17 defines. In Slice 2 it does not show with the mark of B54. It waits for local settings, the catalog, live environment data and the startup report. The four seconds of E14 start when the app has read its local settings.
 - B17. A workspace needs setup when it holds no project and no thread. It also needs setup when it holds only the startup project, with no thread or the unused startup thread.
 - B18. The startup project counts only when the server created it on this start and its root matches the start folder. The startup thread counts only when the server created it on this start. The startup thread has no run, no user message and no active work.
 - B19. The welcome gate skips when the workspace holds any other project or thread. The app opens as normal.
@@ -148,13 +149,26 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B46. When the app or the server refuses a folder, the app shows an error notice. The notice says that the app added no project, and it gives the reason. The step stays open and keeps its path. E4, E6 to E10, E16 and the folder dialog case of E2 name the cases. One more case is a folder from the folder dialog in a session without the scope `state-operate`, when no project has this folder. E1, E3 and a typed text of E2 give no notice in this step, because B43 and B47 stop them before the add. This is baseline behaviour.
 - B47. The add button is disabled while the environment is not connected, and in a session without the scope `state-operate`. It is also disabled while the field holds an explicit relative path and no project is open. Enter has no effect while the button is disabled or does not show. Without the scope, the button says that this connection cannot add projects. For the relative path, a note in the step says that such a path needs an open project. This is baseline behaviour.
 - B48. In the baseline the add step is a part of the command palette. In Slice 1 it stands outside of the command palette, and its place is a build choice. The step moves into the command palette when that part of `08-desktop-shell-and-frame.md` comes. The person leaves the step with Escape, with a back control or with a press outside of the step. Nothing changes then. This is baseline behaviour. In the baseline, Escape and the back control lead to the list of sources, and an empty path field does so too. This part waits with the list of sources.
-- B49. Before the add, the step tells the person when the folder of a typed path does not exist yet. A note says that the app creates this folder, and the words of the add button say it too. Both show only while the add button is enabled. This is baseline behaviour. The app of the baseline knows it from the list of folders below the path field. In Slice 1 the way in which the app learns it is a build choice. The app can look at the local file system, because Slice 1 adds projects to the local environment only. This way ends when the list of folders comes.
+- B49. Before the add, the step tells the person when the folder of a typed path does not exist yet. A note says that the app creates this folder, and the words of the add button say it too. Both show only while the add button is enabled. This is baseline behaviour. The app of the baseline knows it from the list of folders below the path field. In this app the way in which the app learns it is a build choice. The app can look at the local file system, because this note shows for the local environment only, as B58 says. This way ends when the list of folders comes.
 - B50. After the first project, Slice 1 has no control that adds another project. It has no control that removes a project either. The reason is `09-sidebar-and-threads.md` B1, because its list shows the threads of one project.
 
 ### Slice 1 clarification: Parts of the welcome gate
 
 - B51. While the local agent is on and not ready, its row in the welcome gate has a control that opens the providers page. The page shows the form of `15-settings-and-preferences.md` B206. When the person closes the settings screen, the gate shows again. B26 then shows the new state of the agent. This is baseline behaviour. What stands behind the settings screen here is a build choice.
 - B52. The parts of the welcome gate stand in one column that scrolls. The headline comes first, then the agent row, then the start actions. The primary start action is the last one. While an agent is ready, the baseline also shows a part for projects and a part for the mobile app before the start actions. Both parts wait. An empty bar at the top holds the window buttons and moves the window, as `08-desktop-shell-and-frame.md` B10 and B11 say for the top bar. This is baseline behaviour. The width and the look of the column are build choices.
+
+### Slice 2: Welcome gate over several environments
+
+- B53. In Slice 2, the workspace of B17 holds the projects and threads of each environment that is on. The gate waits for the first catalog of each of them. An environment that is away after three failed attempts, or that has a blocking failure, does not hold it up. E14 holds for this wait too. The startup project and the startup thread of B18 count for the local environment only. With two or more projects or two or more threads, the gate skips at once and waits for no other data. This is baseline behaviour.
+- B54. The app saves a mark on the device that the welcome gate is done. It does so when the person leaves the gate with one of its start actions. It also does so after the gate skips under B19, once the data of B16 and B53 is there. The startup report is not needed when the workspace holds two or more projects or threads. With this mark the gate never shows again on this device, also when no environment holds a project. The app then waits for its local settings only. This is baseline behaviour.
+- B55. The save of the mark can fail. After a start action the gate then stays, and an error notice asks the person to try again. After a skip no notice shows, and the app opens as normal. The gate decides again at the next start of the app. This is baseline behaviour.
+
+### Slice 2: Add step over several environments
+
+- B56. In Slice 2 the add step can add a project to each connected environment. With more than one connected environment, the step starts with the question for the environment. It lists the connected ones by name. Pinned environments come first. The local environment comes before the others in its group. The other environments follow in the order of their names. The order stays while the list is open. An environment that loses its connection in the meantime goes out of the list. With one connected environment the step asks nothing. With none, its only control opens the Environments page. This is baseline behaviour.
+- B57. After the question the step works for the chosen environment. The home marker of B42 names the home folder there, and B43 takes the platform of that environment. The create command goes to the server of that environment. The scope of B47 counts on the session of the app there. The rules of B2 to B9 govern the path. An explicit relative path needs an open project of the chosen environment under B5. The server of that environment creates a missing folder on its own machine. The app then opens a draft in that environment under B45. This is baseline behaviour.
+- B58. The button for the folder dialog shows for the local environment only. This is baseline behaviour. The note of B49 shows for the local environment only too. For another environment it needs the list of folders of that server, so it waits there with this list.
+- B59. When the step started with the question, Escape and the back control lead back to the question. A second Escape leaves the step. This is baseline behaviour with one difference, because the list of sources waits. In the baseline this list stands between the two.
 
 ## States and transitions
 
@@ -174,8 +188,9 @@ Welcome gate states:
 
 Allowed transitions:
 
-- Pending to Welcome when the workspace is first-run.
+- Pending to Welcome when the workspace is first-run and the device holds no mark of B54.
 - Pending to App when the workspace holds any other project or thread.
+- Pending to App when the device holds the mark of B54.
 - Welcome to App when the person selects start or start without an agent.
 - Pending to Settings Recovery when the local settings read fails.
 - Pending to Connection Recovery after four seconds without startup evidence.
@@ -276,8 +291,12 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - A22. (B52) Open the welcome gate in a window of 400 by 360 logical pixels. Scroll the column. Check that the start actions come last. Check that the primary start action is the last one. Drag the window at the top edge of the gate. Check that the window moves.
 - A23. (E17) Create a project with the id of an active project. Check that the command gets `conflict` and that no project changes. Send this command again with the same command id. Check that it gets the same refusal. Delete a project in the store of the test. Create one with its id. Check that this command gets `conflict` too.
 - A24. (B16, E13, E14) Use a new state home, so that a workspace needs setup. Start with no file of local settings. Check that the welcome gate shows. Write a valid file of local settings and take the right to read it away. Start again. Check the recovery notice with Retry. Give the right back, hold back the live environment data and start again. Check the recovery notice with Reload after four seconds. Let the data arrive. Check that the notice goes away.
+- A25. (B17, B19, B53) Use a local environment with no project and a second environment with one project. Take the mark of B54 away before each start of this check. Start the app. Check that no gate shows. Delete this project in the store of the test and start again. Check that the gate shows. Stop the server of the second environment and start again. Check the recovery notice of E14 after four seconds. Check that the gate shows after the third failed attempt.
+- A26. (B54, B55) Use a new state home. Start the app and check the gate. Leave it with the start without an agent action. Start the app again. Check that no gate shows. Take the mark away and add a project. Start the app two times. Between the two starts, delete the project in the store of the test. Check that no gate shows at the second start. Take the mark away and start again with no project in the store of the test. Let the save of the local settings fail and select a start action. Check an error notice. Check that the gate stays. Let the save work and select the action again. Check that the gate goes away. Take the mark away and add a project. Let the save fail and start the app. Check that the app opens with no notice. Delete the project in the store of the test and start again. Check that the gate shows.
+- A27. (B56, B58, B59) Connect a second environment and open the add step from the project picker. Check a list with both environments and the local one first. Pin the second one. Check that the open list keeps its order. Open the step again. Check that the pinned one stands first. Choose the second environment. Check a path field and no button for the folder dialog. Press Escape. Check that the question shows. Choose the local environment. Check that the button for the folder dialog shows. End the connection of the second environment and open the step again. Check that the path field shows at once.
+- A28. (B43, B47, B57) Use a second environment on a machine with another platform. Choose it in the add step. Type a path under its home marker that does not exist there. Add it. Check that the folder exists on that machine and not on this one. Check that a draft in that environment opens. Use a session with no `state-operate` there. Check that the add button is disabled and says that this connection cannot add projects.
 
 ## Open questions
 
-- Q1. Does Slice 1 save a welcome completion record? Owner lane: spec, area 07. Blocking requirement: B16. Current default: no record. The gate shows again on a later start of a workspace that needs setup. Status: open.
+- Q1. Does Slice 1 save a welcome completion record? Owner lane: spec, area 07. Blocking requirement: B16. Current default: no record. The gate shows again on a later start of a workspace that needs setup. Status: answered. Answer: not in Slice 1. In Slice 2 the app saves the mark of B54.
 - Q2. What maximum length should a project title have? Owner lane: build, area 07. Blocking requirement: B2. Current default: no fixed limit in Slice 1. Status: answered. Answer: 1,000 characters under B33.

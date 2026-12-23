@@ -236,6 +236,8 @@ impl WorkerActor {
             tool_kind: policy::map_tool_kind(request.tool_kind),
             prompt: request.prompt,
             changed_paths: policy::map_changed_paths(&request.changed_paths),
+            against_paths: policy::map_changed_paths(&request.against_paths),
+            readable_paths: request.readable_paths,
             status: ApprovalStatus::Pending,
         };
         self.pending.insert(

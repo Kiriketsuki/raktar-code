@@ -60,6 +60,7 @@ pub struct ApprovalRequest {
     pub prompt: String,
     pub changed_paths: ChangedPaths,
     pub against_paths: ChangedPaths,
+    pub readable_paths: Vec<String>,
 }
 
 /// Answer to a pending approval request.
@@ -109,6 +110,7 @@ pub(crate) struct ChangedPathCollector {
 struct CollectedPaths {
     changed_paths: ChangedPaths,
     against_paths: ChangedPaths,
+    readable_paths: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -206,10 +208,12 @@ impl ChangedPathCollector {
     }
 
     fn into_paths(self) -> CollectedPaths {
+        let readable_paths = readable_union(&self.paths, &self.against);
         if self.unreadable {
             return CollectedPaths {
                 changed_paths: ChangedPaths::Unknown,
                 against_paths: ChangedPaths::Unknown,
+                readable_paths,
             };
         }
         let changed_paths = if self.paths.is_empty() || self.paths.len() > MAX_CHANGED_PATHS {
@@ -225,8 +229,19 @@ impl ChangedPathCollector {
         CollectedPaths {
             changed_paths,
             against_paths,
+            readable_paths,
         }
     }
+}
+
+fn readable_union(paths: &[String], against: &[String]) -> Vec<String> {
+    let mut readable = Vec::with_capacity(paths.len() + against.len());
+    for path in paths.iter().chain(against) {
+        if !readable.iter().any(|existing| existing == path) {
+            readable.push(path.clone());
+        }
+    }
+    readable
 }
 
 #[cfg(test)]
@@ -338,9 +353,11 @@ impl ToolPathTracker {
         let tool_kind = call.kind.unwrap_or(ToolKind::Other);
         let prompt = prompt_for_call(call.title.as_deref(), call.raw_input.as_ref(), call_id);
         let paths = if self.all_unknown {
+            let collected = call.paths.into_paths();
             CollectedPaths {
                 changed_paths: ChangedPaths::Unknown,
                 against_paths: ChangedPaths::Unknown,
+                readable_paths: collected.readable_paths,
             }
         } else {
             call.paths.into_paths()
@@ -352,6 +369,7 @@ impl ToolPathTracker {
             prompt,
             changed_paths: paths.changed_paths,
             against_paths: paths.against_paths,
+            readable_paths: paths.readable_paths,
         }
     }
 }

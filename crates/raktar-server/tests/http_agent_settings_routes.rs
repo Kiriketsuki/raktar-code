@@ -304,6 +304,35 @@ async fn check_request_runs_a_fresh_ready_check_and_returns_provider_records() {
         LOCAL_PROVIDER_ID
     );
 
+    let after_checks = count_log_lines(&request_log_text, "session/new");
+    let at_bound = "a".repeat(64);
+    let at_bound_response = command_response(
+        port,
+        &session,
+        "cmd-check-bound",
+        CHECK_REQUEST,
+        json!({"provider_id": at_bound}),
+    );
+    let at_bound_envelope = assert_error(&at_bound_response, 404, "not-found");
+    assert_eq!(
+        at_bound_envelope["payload"]["details"]["reason"],
+        "unknown-provider"
+    );
+    let over_bound = "a".repeat(65);
+    let over_bound_response = command_response(
+        port,
+        &session,
+        "cmd-check-over-bound",
+        CHECK_REQUEST,
+        json!({"provider_id": over_bound}),
+    );
+    assert_error(&over_bound_response, 400, "invalid-request");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(
+        count_log_lines(&request_log_text, "session/new"),
+        after_checks
+    );
+
     let bad = command_response(
         port,
         &session,

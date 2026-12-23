@@ -51,7 +51,7 @@ const NOT_FOUND_REASONS: &[&str] = &[
 ];
 
 /// Build the reply or rejection response for one command outcome.
-pub(super) fn outcome_response(
+pub(crate) fn outcome_response(
     id: Option<String>,
     name: &str,
     outcome: CommandOutcome,
@@ -140,7 +140,7 @@ fn project_created_response(
     )
 }
 
-pub(super) fn thread_create_response(
+pub(crate) fn thread_create_response(
     id: Option<String>,
     name: &str,
     reply: ThreadCreateReply,
@@ -175,7 +175,7 @@ pub(super) fn thread_create_response(
     }
 }
 
-pub(super) fn run_command_response(
+pub(crate) fn run_command_response(
     id: Option<String>,
     name: &str,
     outcome: RunCommandOutcome,
@@ -191,7 +191,7 @@ pub(super) fn run_command_response(
     }
 }
 
-pub(super) fn settings_save_response(
+pub(crate) fn settings_save_response(
     id: Option<String>,
     name: &str,
     outcome: SettingsSaveOutcome,
@@ -225,7 +225,7 @@ fn settings_saved_response(
     )
 }
 
-pub(super) fn check_request_records_response(
+pub(crate) fn check_request_records_response(
     id: Option<String>,
     name: &str,
     cursor: i64,
@@ -238,7 +238,7 @@ pub(super) fn check_request_records_response(
     )
 }
 
-pub(super) fn rejected_response(id: Option<String>, name: &str, rejection: Rejection) -> Response {
+pub(crate) fn rejected_response(id: Option<String>, name: &str, rejection: Rejection) -> Response {
     if rejection.tag == BINDING_LIST_FULL_REASON {
         return respond::conflict_with_reason(
             id,

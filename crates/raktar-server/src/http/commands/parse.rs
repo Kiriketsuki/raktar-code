@@ -1,10 +1,8 @@
 //! Command payload parsing at the HTTP boundary.
 
 use raktar_core::binding_rules::BindingRule;
-use raktar_core::{
-    DeliveryChoice, LocalAgentEnvironmentVariable, LocalAgentSettings, is_valid_provider_id,
-    trim_white_space,
-};
+use raktar_core::{DeliveryChoice, is_valid_provider_id, trim_white_space};
+use raktar_messages::{LocalAgentEnvironmentVariable, LocalAgentSettings};
 use raktar_wire::{
     CHECK_REQUEST, CREATE_THREAD, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE,
     LOCAL_AGENT_SETTINGS_UPDATE, PAYLOAD_FIELD_ACTION, PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD,
@@ -51,7 +49,7 @@ const FIELD_SENSITIVE: &str = "sensitive";
 const FIELD_REDACTED: &str = "redacted";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum CommandOperation {
+pub(crate) enum CommandOperation {
     SaveServerSettings {
         display_name: Option<String>,
     },
@@ -82,39 +80,39 @@ pub(super) enum CommandOperation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct CreateThreadOperation {
-    pub(super) thread_id: Option<String>,
-    pub(super) project_id: String,
-    pub(super) title: String,
-    pub(super) provider_id: String,
-    pub(super) model: String,
-    pub(super) permission_mode: String,
-    pub(super) work_style: String,
-    pub(super) first_message: Option<CreateThreadMessage>,
+pub(crate) struct CreateThreadOperation {
+    pub(crate) thread_id: Option<String>,
+    pub(crate) project_id: String,
+    pub(crate) title: String,
+    pub(crate) provider_id: String,
+    pub(crate) model: String,
+    pub(crate) permission_mode: String,
+    pub(crate) work_style: String,
+    pub(crate) first_message: Option<CreateThreadMessage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct CreateThreadMessage {
-    pub(super) message_id: Option<String>,
-    pub(super) text: String,
+pub(crate) struct CreateThreadMessage {
+    pub(crate) message_id: Option<String>,
+    pub(crate) text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SendMessageOperation {
-    pub(super) thread_id: String,
-    pub(super) message_id: String,
-    pub(super) text: String,
-    pub(super) delivery: DeliveryChoice,
+pub(crate) struct SendMessageOperation {
+    pub(crate) thread_id: String,
+    pub(crate) message_id: String,
+    pub(crate) text: String,
+    pub(crate) delivery: DeliveryChoice,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CommandParseError {
+pub(crate) enum CommandParseError {
     UnknownOperation,
     InvalidPayload,
 }
 
 /// Scopes that one command operation requires, in check order.
-pub(super) fn required_scopes(name: &str) -> Option<&'static [&'static str]> {
+pub(crate) fn required_scopes(name: &str) -> Option<&'static [&'static str]> {
     match name {
         SERVER_SETTINGS_SAVE | KEYBOARD_BINDING_SAVE | KEYBOARD_BINDING_RESET => {
             Some(SETTINGS_UPDATE_SCOPES)
@@ -128,7 +126,7 @@ pub(super) fn required_scopes(name: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Check the operation payload at the HTTP boundary.
-pub(super) fn parse_operation(
+pub(crate) fn parse_operation(
     name: &str,
     payload: &Value,
 ) -> Result<CommandOperation, CommandParseError> {

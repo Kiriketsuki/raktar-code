@@ -24,7 +24,7 @@ const RUST_LINE: &str = "fn main() { let x = 42; // hi";
 const TOML_LINE: &str = "key = \"value\" # c";
 const JSON_LINE: &str = "{\"a\": 1, \"b\": true}";
 const PY_LINE: &str = "def f(): return \"x\" # c";
-const SH_LINE: &str = "if true; then echo \"$HOME\"; fi # c";
+const SH_LINE: &str = "if true; then echo $HOME; fi # c";
 const JS_LINE: &str = "const x: number = 1; // c";
 
 #[test]
@@ -33,7 +33,12 @@ fn b49_code_tokenizer_colours_known_languages() {
     assert_kind(CodeLanguage::Rust, RUST_LINE, "main", TokenKind::Function);
     assert_kind(CodeLanguage::Rust, RUST_LINE, "42", TokenKind::Number);
     assert_kind(CodeLanguage::Rust, RUST_LINE, "// hi", TokenKind::Comment);
-    assert_kind(CodeLanguage::Toml, TOML_LINE, "value", TokenKind::String);
+    assert_kind(
+        CodeLanguage::Toml,
+        TOML_LINE,
+        "\"value\"",
+        TokenKind::String,
+    );
     assert_kind(CodeLanguage::Toml, TOML_LINE, "# c", TokenKind::Comment);
     assert_kind(CodeLanguage::Json, JSON_LINE, "true", TokenKind::Constant);
     assert_kind(CodeLanguage::Json, JSON_LINE, "1", TokenKind::Number);

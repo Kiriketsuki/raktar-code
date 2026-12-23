@@ -77,7 +77,15 @@ fn b49_b61_a14_wrap_copy_and_code_title(cx: &mut TestAppContext) {
     assert_eq!(clipboard, Some(line));
     assert!(support::a11y_tree(cx).contains("Copied"));
     cx.executor().advance_clock(COPY_CONFIRMATION_DURATION);
-    cx.run_until_parked();
+    for _ in 0..5 {
+        cx.run_until_parked();
+        let settled = view.read_with(cx, |view, _| {
+            view.model().generation() == view.model().applied_generation()
+        });
+        if settled {
+            break;
+        }
+    }
     support::draw(cx);
     assert!(!support::a11y_tree(cx).contains("Copied"));
 }

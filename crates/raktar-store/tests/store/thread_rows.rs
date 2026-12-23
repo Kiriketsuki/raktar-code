@@ -1,6 +1,6 @@
 use raktar_store::{
     CommandStatus, CommitRequest, EventFilter, NewEvent, ReadModelChange, Store, StreamPosition,
-    TargetKind,
+    TargetKind, ThreadPlace,
 };
 
 use crate::common::TempFolder;
@@ -8,6 +8,9 @@ use crate::common::TempFolder;
 const KIND: &str = "activity_item";
 const THREAD_ONE: &str = "thread-1";
 const THREAD_TWO: &str = "thread-2";
+const RUN_ORDINAL_STRIDE: i64 = 1 << 32;
+const FIRST_RUN: i64 = RUN_ORDINAL_STRIDE;
+const SECOND_RUN: i64 = 2 * RUN_ORDINAL_STRIDE;
 
 fn put(
     kind: &str,
@@ -133,6 +136,52 @@ fn ordered_thread_read_query_uses_the_thread_place_index() {
     assert!(
         details.iter().all(|detail| !detail.contains("TEMP B-TREE")),
         "plan must not sort in a temp b-tree: {details:?}"
+    );
+}
+
+#[test]
+fn max_places_groups_by_thread_and_run_ordinal() {
+    let folder = TempFolder::new("thread-run-places");
+    let mut store = Store::open(folder.db_path()).expect("open");
+    seed_commit(
+        &mut store,
+        "cmd-places",
+        vec![
+            put(KIND, "one-1", "r1", Some(THREAD_ONE), Some(FIRST_RUN + 1)),
+            put(KIND, "one-2", "r2", Some(THREAD_ONE), Some(FIRST_RUN + 4)),
+            put(KIND, "one-3", "r3", Some(THREAD_ONE), Some(FIRST_RUN + 2)),
+            put(KIND, "two-1", "r4", Some(THREAD_ONE), Some(SECOND_RUN + 7)),
+            put(KIND, "two-2", "r5", Some(THREAD_ONE), Some(SECOND_RUN + 3)),
+            put(KIND, "other-1", "r6", Some(THREAD_TWO), Some(FIRST_RUN + 5)),
+            put(
+                "message",
+                "message-1",
+                "m1",
+                Some(THREAD_ONE),
+                Some(SECOND_RUN + 9),
+            ),
+            put(KIND, "legacy", "old", None, None),
+        ],
+    );
+    let places = store
+        .read_max_places_by_thread(KIND, RUN_ORDINAL_STRIDE)
+        .expect("max places");
+    assert_eq!(
+        places,
+        vec![
+            ThreadPlace {
+                thread_id: THREAD_ONE.to_string(),
+                place: u64::try_from(FIRST_RUN + 4).expect("first place"),
+            },
+            ThreadPlace {
+                thread_id: THREAD_ONE.to_string(),
+                place: u64::try_from(SECOND_RUN + 7).expect("second place"),
+            },
+            ThreadPlace {
+                thread_id: THREAD_TWO.to_string(),
+                place: u64::try_from(FIRST_RUN + 5).expect("other place"),
+            },
+        ]
     );
 }
 

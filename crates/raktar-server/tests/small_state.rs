@@ -339,6 +339,53 @@ async fn b125_resolve_start_reads_message_row_and_new_thread_mode() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b116_start_reads_no_item_text_and_keeps_next_item_number() {
+    let home = TempHome::new("small-state-bad-item-text");
+    let path = state_home::database_path(&home.path);
+    let mut seeded = build_turn_events();
+    for number in 1..=ITEM_COUNT {
+        let item = item_record(number);
+        seeded.changes.push(MessageReadModelChange::Put {
+            kind: ACTIVITY_ITEM_RECORD_KIND.to_string(),
+            key: item.item_id.clone(),
+            record_text: "not a readable item record".to_string(),
+            thread_id: Some(THREAD_ID.to_string()),
+            place: Some(item.ordinal),
+        });
+    }
+    let mut store = Store::open(&path).expect("open store");
+    store
+        .commit(CommitRequest {
+            command_id: "cmd-seed-turn".to_string(),
+            target_kind: TargetKind::Thread,
+            target: THREAD_ID.to_string(),
+            target_stream: thread_stream(THREAD_ID),
+            command_name: "seed".to_string(),
+            accepted_at: 1,
+            status: CommandStatus::Accepted,
+            error: None,
+            reply_text: None,
+            events: seeded.events.iter().map(new_event).collect(),
+            read_model_changes: seeded.changes.iter().map(convert_change).collect(),
+            queued_actions: Vec::new(),
+        })
+        .expect("commit turn seed");
+    let identity = raktar_server::identity::load_or_create_environment_identity(&home.path)
+        .expect("load identity");
+    let mut system = CommandSystem::start(store, identity).expect("start command system");
+    let state = tokio::time::timeout(WAIT_TIMEOUT, system.handle().decision_state())
+        .await
+        .expect("state timeout")
+        .expect("decision state");
+    assert_eq!(state.highest_item_number(RUN_ID), Some(ITEM_COUNT));
+    assert_eq!(
+        state.next_item_number(RUN_ID).expect("next item number"),
+        ITEM_COUNT + 1
+    );
+    system.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b116_next_thread_event_uses_position_after_last_item_event() {
     let home = TempHome::new("small-state-item-position");
     let path = state_home::database_path(&home.path);

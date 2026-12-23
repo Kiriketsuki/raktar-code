@@ -128,7 +128,7 @@ impl HomeState {
         }
     }
 
-    pub fn reset(self) -> Self {
+    pub fn reset(&self) -> Self {
         Self {
             pending: None,
             failure: None,

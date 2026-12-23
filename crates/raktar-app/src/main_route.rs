@@ -12,7 +12,7 @@ use crate::client_ids::{new_draft_id, random_id_source};
 use crate::draft_view::{DraftViewContent, draft_content, render_draft_view};
 use crate::error_notice::ErrorOrigin;
 use crate::home_route::{HomeContent, HomeDraftRequest};
-use crate::home_view::{HomeActions, render_home_content};
+use crate::home_view::{ClickAction, HomeActions, render_home_content};
 use crate::local_state::open_or_create_project_draft;
 use crate::main_window::{AppRuntime, MainWindow, body_text, heading_text, open_error_window};
 use crate::notice_view::StandingNoticeView;
@@ -273,9 +273,9 @@ fn retry_click(_event: &ClickEvent, _window: &mut Window, cx: &mut App) {
 
 pub(crate) struct RouteRenderInput<'a> {
     pub home_focus: &'a FocusHandle,
-    pub home_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    pub add_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    pub retry_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+    pub home_click: ClickAction,
+    pub add_click: ClickAction,
+    pub retry_click: ClickAction,
     pub draft_content: DraftViewContent,
     pub home_note: Option<&'static str>,
 }
@@ -320,11 +320,7 @@ fn render_thread_failure(theme: &Theme, failure: crate::route_view::ThreadFailur
         .child(body_text(theme, failure.cause))
 }
 
-fn render_not_found(
-    theme: &Theme,
-    home_focus: &FocusHandle,
-    home_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-) -> Div {
+fn render_not_found(theme: &Theme, home_focus: &FocusHandle, home_click: ClickAction) -> Div {
     div()
         .flex()
         .flex_col()
@@ -343,11 +339,7 @@ fn plain_route_view(theme: &Theme, text: &'static str) -> Div {
         .child(body_text(theme, text))
 }
 
-fn home_button(
-    theme: &Theme,
-    focus: &FocusHandle,
-    home_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-) -> impl IntoElement {
+fn home_button(theme: &Theme, focus: &FocusHandle, home_click: ClickAction) -> impl IntoElement {
     div()
         .id("route-home-control")
         .track_focus(focus)

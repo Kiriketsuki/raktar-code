@@ -12,10 +12,12 @@ pub const HOME_ADD_CONTROL_ID: &str = "home-add-project";
 pub const HOME_RETRY_CONTROL_ID: &str = "home-draft-retry";
 pub const HOME_NOTE_ID: &str = "home-note";
 
+pub type ClickAction = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
 pub struct HomeActions<'a> {
     pub focus: &'a FocusHandle,
-    pub add_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    pub retry_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+    pub add_click: ClickAction,
+    pub retry_click: ClickAction,
     pub note: Option<&'static str>,
 }
 
@@ -104,7 +106,7 @@ fn control_button(
     label: &'static str,
     aria_label: &'static str,
     focus: &FocusHandle,
-    click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+    click: ClickAction,
 ) -> impl IntoElement {
     div()
         .id(id)

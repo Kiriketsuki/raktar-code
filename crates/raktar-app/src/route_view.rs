@@ -175,7 +175,7 @@ impl RouteView {
         let changed = route != *self.history.current();
         self.history = self.history.open(route.clone());
         if changed {
-            self.home = self.home.clone().reset();
+            self.home = self.home.reset();
         }
         self.keep_thread_for(&route);
         self.settle()
@@ -185,7 +185,7 @@ impl RouteView {
         let changed = route != *self.history.current();
         self.history = self.history.replace(route.clone());
         if changed {
-            self.home = self.home.clone().reset();
+            self.home = self.home.reset();
         }
         self.keep_thread_for(&route);
         self.settle()
@@ -291,7 +291,7 @@ impl RouteView {
         if matches!(self.result(), RouteResult::ReturnHome) {
             self.history = self.history.replace(Route::Home);
             self.thread = None;
-            self.home = self.home.clone().reset();
+            self.home = self.home.reset();
         }
         self
     }

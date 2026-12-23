@@ -91,7 +91,7 @@ fn thread_record() -> String {
     ];
     let mut fields: Vec<String> = text_fields
         .iter()
-        .map(|(name, value)| format!("\"{}\":\"{}\"", name, escape(value)))
+        .map(|(name, value)| format!("\"{name}\":\"{}\"", escape(value)))
         .collect();
     fields.push("\"retired\":false".to_string());
     fields.push(format!("\"created_at\":\"{}\"", escape(THREAD_TIME)));
@@ -102,7 +102,7 @@ fn thread_record() -> String {
 fn record_text(fields: &[(&str, &str)]) -> String {
     let encoded: Vec<String> = fields
         .iter()
-        .map(|(name, value)| format!("\"{}\":\"{}\"", name, escape(value)))
+        .map(|(name, value)| format!("\"{name}\":\"{}\"", escape(value)))
         .collect();
     format!("rkm1 1 {{{}}}", encoded.join(","))
 }

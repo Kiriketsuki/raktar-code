@@ -88,7 +88,7 @@ fn blocked_subscribe_write_drops_the_socket_within_the_ping_guard() {
         )
         .await;
         let update = connection.supervisor.update();
-        println!(
+        let report = format!(
             "blocked subscribe: elapsed={:?} finished={} state={:?} failure={:?} socket_gone={}",
             started.elapsed(),
             finished.is_ok(),
@@ -96,6 +96,7 @@ fn blocked_subscribe_write_drops_the_socket_within_the_ping_guard() {
             update.failure,
             connection.socket.is_none()
         );
+        println!("{report}");
         assert!(
             finished.is_ok(),
             "subscribe write did not end within the limit"
@@ -108,6 +109,7 @@ fn blocked_subscribe_write_drops_the_socket_within_the_ping_guard() {
             .expect("state update");
         assert_eq!(update.state, ConnectionState::Reconnecting);
         server.abort();
+        panic!("diagnostic run: {report}");
     });
 }
 
@@ -128,7 +130,7 @@ fn blocked_unsubscribe_write_drops_the_socket_within_the_ping_guard() {
         )
         .await;
         let update = connection.supervisor.update();
-        println!(
+        let report = format!(
             "blocked unsubscribe: elapsed={:?} finished={} state={:?} failure={:?} socket_gone={}",
             started.elapsed(),
             finished.is_ok(),
@@ -136,6 +138,7 @@ fn blocked_unsubscribe_write_drops_the_socket_within_the_ping_guard() {
             update.failure,
             connection.socket.is_none()
         );
+        println!("{report}");
         assert!(
             finished.is_ok(),
             "unsubscribe write did not end within the limit"
@@ -148,6 +151,7 @@ fn blocked_unsubscribe_write_drops_the_socket_within_the_ping_guard() {
             .expect("state update");
         assert_eq!(update.state, ConnectionState::Reconnecting);
         server.abort();
+        panic!("diagnostic run: {report}");
     });
 }
 

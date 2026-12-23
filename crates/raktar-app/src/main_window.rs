@@ -24,6 +24,7 @@ use crate::route_view::RouteView;
 use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle};
 use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
+use crate::system_clock::SystemClockFormat;
 use crate::texts;
 use crate::theme::{
     APP_ICON_FONT_SIZE, APP_ICON_SIZE, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y,
@@ -99,6 +100,7 @@ fn prepare_state(cx: &mut App) -> Option<(PathBuf, FileStateStore, Placement)> {
         Err(_) => DevicePreferences::default(),
     };
     cx.set_global(preferences);
+    cx.set_global(SystemClockFormat::load());
     apply_theme(cx, &preferences);
     let state_home = match state_home {
         Ok(folder) => folder,
@@ -311,6 +313,10 @@ impl MainWindow {
             view.restore_focus_after_loss(window, cx);
         });
         self._subscriptions.push(focus_lost);
+        let activation = cx.observe_window_activation(window, |view, window, cx| {
+            view.on_window_activation(window, cx);
+        });
+        self._subscriptions.push(activation);
         window.on_window_should_close(cx, |window, cx| {
             save_placement_on_close(window, cx);
             true
@@ -330,6 +336,24 @@ impl MainWindow {
         }
         self.applied_title = None;
         self.apply_window_title(window);
+    }
+
+    fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            return;
+        }
+        let next = match cx.try_global::<SystemClockFormat>() {
+            Some(current) => {
+                let mut next = current.clone();
+                next.refresh();
+                if next == *current { None } else { Some(next) }
+            }
+            None => None,
+        };
+        if let Some(next) = next {
+            cx.set_global(next);
+            cx.notify();
+        }
     }
 
     fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {

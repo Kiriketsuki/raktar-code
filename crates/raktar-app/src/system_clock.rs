@@ -1,0 +1,151 @@
+//! Read the operating system clock preference. Spec 15 B19, B220 and A8.
+
+use gpui::Global;
+
+use crate::local_time::{ClockStyle, resolve_style};
+use crate::preferences::ClockFormat;
+
+pub const SHORT_TIME_KEY: &str = "Control Panel\\International";
+pub const SHORT_TIME_VALUE: &str = "sShortTime";
+pub const CLOCK_FORMAT_UNAVAILABLE_TAG: &str = "clock-format-unavailable";
+pub const CLOCK_FORMAT_LOG_EVENT: &str = "clock-format-read-failed";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClockPatternRead {
+    Pattern(String),
+    Unavailable,
+}
+
+/// System short time pattern and the one log rule of each app start.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SystemClockFormat {
+    short_time: Option<String>,
+    logged_issue: bool,
+}
+
+impl Global for SystemClockFormat {}
+
+impl SystemClockFormat {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn load() -> Self {
+        let mut state = Self::new();
+        state.refresh();
+        state
+    }
+
+    pub fn refresh(&mut self) {
+        if let Some(line) = self.refresh_with(read_short_time_format) {
+            write_stderr_line(&line);
+        }
+    }
+
+    pub fn refresh_with<R: FnOnce() -> ClockPatternRead>(&mut self, read: R) -> Option<String> {
+        self.apply(read())
+    }
+
+    pub fn apply(&mut self, read: ClockPatternRead) -> Option<String> {
+        match read {
+            ClockPatternRead::Pattern(pattern) => {
+                self.short_time = Some(pattern);
+                None
+            }
+            ClockPatternRead::Unavailable => {
+                self.short_time = None;
+                self.issue_line()
+            }
+        }
+    }
+
+    pub fn style(&self, format: ClockFormat) -> ClockStyle {
+        resolve_style(format, self.short_time.as_deref())
+    }
+
+    pub fn short_time(&self) -> Option<&str> {
+        self.short_time.as_deref()
+    }
+
+    fn issue_line(&mut self) -> Option<String> {
+        if self.logged_issue {
+            return None;
+        }
+        self.logged_issue = true;
+        Some(clock_format_log_line(CLOCK_FORMAT_UNAVAILABLE_TAG))
+    }
+}
+
+pub fn clock_format_log_line(tag: &str) -> String {
+    format!("{CLOCK_FORMAT_LOG_EVENT} tag={tag}")
+}
+
+fn write_stderr_line(line: &str) {
+    use std::io::Write as _;
+    let mut stderr = std::io::stderr().lock();
+    if writeln!(stderr, "{line}").is_err() {
+        // A failed log write leaves the 24 hour fallback in place.
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_short_time_format() -> ClockPatternRead {
+    let Ok(key) = windows_registry::CURRENT_USER.open(SHORT_TIME_KEY) else {
+        return ClockPatternRead::Unavailable;
+    };
+    match key.get_string(SHORT_TIME_VALUE) {
+        Ok(value) if !value.trim().is_empty() => ClockPatternRead::Pattern(value),
+        Ok(_) | Err(_) => ClockPatternRead::Unavailable,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_short_time_format() -> ClockPatternRead {
+    // macOS and Linux show 24 hours for the system default until issue #425.
+    ClockPatternRead::Pattern("HH:mm".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b19_a8_missing_registry_value_falls_back_to_24_hours_once_per_start() {
+        let mut state = SystemClockFormat::new();
+        let first = state.apply(ClockPatternRead::Unavailable);
+        assert_eq!(
+            first.as_deref(),
+            Some("clock-format-read-failed tag=clock-format-unavailable")
+        );
+        assert_eq!(
+            state.style(ClockFormat::SystemDefault),
+            ClockStyle::TwentyFourHour
+        );
+        assert!(state.apply(ClockPatternRead::Unavailable).is_none());
+        let _ = state.apply(ClockPatternRead::Pattern("HH:mm".to_string()));
+        assert!(state.apply(ClockPatternRead::Unavailable).is_none());
+    }
+
+    #[test]
+    fn b19_a8_short_time_pattern_comes_from_the_registry_read() {
+        let mut state = SystemClockFormat::new();
+        let log = state.apply(ClockPatternRead::Pattern("h:mm tt".to_string()));
+        assert!(log.is_none());
+        assert_eq!(state.short_time(), Some("h:mm tt"));
+        assert_eq!(
+            state.style(ClockFormat::SystemDefault),
+            ClockStyle::TwelveHour
+        );
+    }
+
+    #[test]
+    fn b19_a8_log_line_holds_the_tag_and_no_personal_data() {
+        let line = clock_format_log_line(CLOCK_FORMAT_UNAVAILABLE_TAG);
+        assert_eq!(
+            line,
+            "clock-format-read-failed tag=clock-format-unavailable"
+        );
+        assert!(!line.contains("\\\\"));
+        assert!(!line.contains('/'));
+    }
+}

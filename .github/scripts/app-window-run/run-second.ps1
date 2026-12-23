@@ -29,6 +29,8 @@ function Save-DarkScreenshots {
     try {
         Save-Screenshots -WindowHandle $Run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-dark.png' -WindowName 'window-dark.png'
         Add-SummaryLine '- Dark pictures: screen-dark.png and window-dark.png.'
+        Save-Screenshots -WindowHandle $Run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-home-empty-dark.png' -WindowName 'home-empty-dark.png'
+        Add-SummaryLine '- Dark empty home pictures: home-empty-dark.png and screen-home-empty-dark.png.'
         return $true
     } catch {
         Add-Failure "Dark pictures failed: $($_.Exception.Message)"

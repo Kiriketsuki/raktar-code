@@ -143,12 +143,18 @@ impl MainWindow {
             maximize: &self.maximize_focus,
             close: &self.close_focus,
         };
+        let start_move = !self.frame.overlay_open();
         render_top_bar(
             theme,
             cfg!(not(target_os = "macos")),
             &focus,
             leading,
             render_top_bar_content(theme, &self.view.top_bar()),
+            move |window| {
+                if start_move {
+                    window.start_window_move();
+                }
+            },
         )
     }
 

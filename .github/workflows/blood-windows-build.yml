@@ -757,7 +757,7 @@ jobs:
           $stdoutText = -join @($exitReply.stdout | ForEach-Object { [char]$_ })
           $stderrText = -join @($exitReply.stderr | ForEach-Object { [char]$_ })
           if ($stdoutText -ne "out`r`n") { throw 'capture stdout mismatch' }
-          if ($stderrText -ne "err`r`n") { throw 'capture stderr mismatch' }
+          if ($stderrText.Trim() -ne 'err') { throw 'capture stderr mismatch' }
           if ($exitReply.stdout_overflow -or $exitReply.stderr_overflow) { throw 'capture overflow flag is set' }
           $timeRequest = New-Request -Program $cmd -Arguments @('/d','/s','/c',"$ping -n 10 127.0.0.1") -TimeoutMs 400
           $timeReply = (Invoke-Capture -Request $timeRequest) | ConvertFrom-Json

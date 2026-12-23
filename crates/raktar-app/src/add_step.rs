@@ -38,7 +38,7 @@ impl MainWindow {
     }
 
     pub(crate) fn sync_add_step_environment(&self, cx: &mut Context<Self>) {
-        let stamp = environment_stamp(self, cx);
+        let stamp = environment_stamp(self);
         let needed = self
             .add_step
             .update(cx, |step, _| step.environment_needs_refresh(stamp));
@@ -167,7 +167,7 @@ impl MainWindow {
     }
 }
 
-fn environment_stamp(view: &MainWindow, cx: &Context<MainWindow>) -> EnvironmentStamp {
+fn environment_stamp(view: &MainWindow) -> EnvironmentStamp {
     let catalog = view.view.catalog();
     EnvironmentStamp {
         catalog_pointer: std::sync::Arc::as_ptr(&catalog.projects) as usize,

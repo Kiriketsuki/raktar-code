@@ -299,4 +299,146 @@ mod tests {
         let request_null = tracker.approval_request("r2".to_owned(), "c");
         assert_eq!(request_null.tool_kind, ApprovalToolKind::Edit);
     }
+
+    fn tracker_with_edit_call() -> ToolPathTracker {
+        let mut tracker = ToolPathTracker::default();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": "Edit original",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        tracker
+    }
+
+    #[test]
+    // Spec 05 B191 and the differential run A2 and A4.
+    fn a4_strict_bad_fields_damage_the_update() {
+        let bad_fields = [
+            json!({"title": 5}),
+            json!({"status": 7}),
+            json!({"name": 8}),
+            json!({"content": [{
+                "type": "diff",
+                "path": "/tmp/inside.txt",
+                "newText": "new",
+                "oldText": 9,
+            }]}),
+            json!({"locations": [{"path": "/tmp/inside.txt", "line": -1}]}),
+            json!({"_meta": []}),
+        ];
+        for bad in bad_fields {
+            let mut tracker = tracker_with_edit_call();
+            let mut update = serde_json::Map::new();
+            update.insert("sessionUpdate".to_owned(), json!("tool_call_update"));
+            update.insert("toolCallId".to_owned(), json!("c"));
+            update.insert("title".to_owned(), json!("Bad title"));
+            update.insert("kind".to_owned(), json!("read"));
+            if let Some(fields) = bad.as_object() {
+                for (key, value) in fields {
+                    update.insert(key.clone(), value.clone());
+                }
+            }
+            record_update(
+                &mut tracker,
+                &json!({"sessionId": "s", "update": Value::Object(update)}),
+            );
+            record_permission(
+                &mut tracker,
+                &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+            );
+            let request = tracker.approval_request("r".to_owned(), "c");
+            assert_eq!(request.tool_kind, ApprovalToolKind::Edit, "{bad}");
+            assert_eq!(request.prompt, "Edit original", "{bad}");
+            assert_eq!(request.changed_paths, ChangedPaths::Unknown, "{bad}");
+            assert!(request.paths_unknown, "{bad}");
+        }
+    }
+
+    #[test]
+    // Spec 05 B191 and the differential run A4.
+    fn a4_unknown_status_text_is_no_damage() {
+        let mut tracker = tracker_with_edit_call();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "kind": "read",
+                    "status": "mystery",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Read);
+        assert_eq!(
+            request.changed_paths,
+            ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
+        );
+        assert!(!request.paths_unknown);
+    }
+
+    #[test]
+    // Spec 05 B191 and the differential run A4.
+    fn a4_first_message_without_title_is_readable() {
+        let mut tracker = ToolPathTracker::default();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
+        assert_eq!(
+            request.changed_paths,
+            ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
+        );
+        assert!(!request.paths_unknown);
+    }
+
+    #[test]
+    // Spec 05 B191 and the differential run A4.
+    fn a4_strict_bad_request_line_marks_paths_unknown() {
+        let mut tracker = tracker_with_edit_call();
+        record_permission(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "toolCall": {
+                    "toolCallId": "c",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt", "line": -1}],
+                },
+            }),
+        );
+        let request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+        assert!(request.paths_unknown);
+    }
 }

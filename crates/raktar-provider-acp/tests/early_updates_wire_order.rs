@@ -8,9 +8,7 @@ use raktar_provider_acp::{
     AcpConnection, AcpError, AcpOptions, PermissionMode, TurnRequest, TurnStatus, WorkStyle,
 };
 
-use support::scripted::{
-    ScriptOptions, SharedLog, flat_model_options, run_scripted_scenario,
-};
+use support::scripted::{ScriptOptions, SharedLog, flat_model_options, run_scripted_scenario};
 use support::turn::try_run_turn;
 
 const NATIVE_LOAD: &str = "native-load-wire";
@@ -36,11 +34,7 @@ fn normal_request(model: &str) -> TurnRequest {
     }
 }
 
-fn run_reactivate<F, T>(
-    script: ScriptOptions,
-    native: &'static str,
-    body: F,
-) -> (T, SharedLog)
+fn run_reactivate<F, T>(script: ScriptOptions, native: &'static str, body: F) -> (T, SharedLog)
 where
     F: AsyncFnOnce(&mut AcpConnection) -> T,
 {

@@ -8,6 +8,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::connection::{ClientControl, ConnectionClient};
 use crate::error::{ClientError, ClientErrorKind};
+use crate::failure::FailureReason;
 use crate::http::HttpClient;
 
 /// Time limit of one Send message try. Spec 14 B144.
@@ -132,21 +133,29 @@ async fn execute_command(
         match outcome {
             TryResult::Replied(value) => return Ok(value),
             TryResult::Failed(error) => return Err(error),
-            TryResult::TimedOut => return Err(ClientError::transport(SEND_NOT_CONFIRMED_MESSAGE)),
+            TryResult::TimedOut => return Err(command_time_limit()),
             TryResult::Dropped(error) => {
                 if is_send && retries_left > 0 {
                     retries_left = retries_left.saturating_sub(1);
                     continue;
                 }
-                if is_send {
-                    return Err(ClientError::transport(COMMAND_DROPPED_MESSAGE));
-                }
-                return Err(
-                    error.unwrap_or_else(|| ClientError::transport(COMMAND_DROPPED_MESSAGE))
-                );
+                return Err(dropped_command_error(is_send, error));
             }
         }
     }
+}
+
+fn command_time_limit() -> ClientError {
+    ClientError::transport(FailureReason::TimeLimit, SEND_NOT_CONFIRMED_MESSAGE)
+}
+
+fn dropped_command_error(is_send: bool, error: Option<ClientError>) -> ClientError {
+    if is_send {
+        return ClientError::transport(FailureReason::ConnectionBreak, COMMAND_DROPPED_MESSAGE);
+    }
+    error.unwrap_or_else(|| {
+        ClientError::transport(FailureReason::ConnectionBreak, COMMAND_DROPPED_MESSAGE)
+    })
 }
 
 struct CommandCall<'a> {

@@ -138,7 +138,7 @@ fn is_git_component(component: Component<'_>) -> bool {
         return false;
     };
     let trimmed = if cfg!(windows) {
-        text.trim_end_matches(|character| character == '.' || character == ' ')
+        text.trim_end_matches(['.', ' '])
     } else {
         text
     };

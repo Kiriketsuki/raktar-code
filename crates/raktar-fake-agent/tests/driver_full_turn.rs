@@ -223,20 +223,18 @@ fn assert_streamed_text(events: &[TurnEvent]) {
         .copied()
         .find(|change| text(change) == "Stream")
         .expect("first streamed text");
-    let message_growth = messages
-        .iter()
-        .copied()
-        .find(|change| text(change) == "Streaming text.")
-        .expect("grown streamed text");
-    assert_eq!(message_start.item_id, message_growth.item_id);
     assert!(message_start.streaming);
-    assert!(message_growth.streaming);
+    assert_eq!(
+        text_parts(&messages, &message_start.item_id),
+        "Streaming text."
+    );
     let message_end = messages
         .iter()
         .copied()
         .find(|change| change.item_id == message_start.item_id && !change.streaming)
         .expect("completed streamed text");
     assert_eq!(message_end.status, ActivityStatus::Completed);
+    assert_eq!(text(message_end), "");
     assert!(messages.iter().any(|change| text(change) == "Done."));
     assert!(
         messages
@@ -276,7 +274,16 @@ fn assert_tool(events: &[TurnEvent]) {
 
 fn text(change: &ActivityItemChange) -> &str {
     match &change.body {
-        ActivityBody::Text { text } => text,
+        ActivityBody::TextPart { text } => text,
         _ => "",
     }
+}
+
+fn text_parts(changes: &[&ActivityItemChange], item_id: &str) -> String {
+    changes
+        .iter()
+        .copied()
+        .filter(|change| change.item_id == item_id)
+        .map(text)
+        .collect()
 }

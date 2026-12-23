@@ -463,7 +463,7 @@ fn a31_app_end_with_agent_in_turn_ends_agent_and_server() {
     let home = TempHome::new("orphan-turn");
     let request_log = home.path.join(REQUEST_LOG_NAME);
     let request_log_text = request_log.to_string_lossy().into_owned();
-    let (parent, server_pid) = start_turn_server(&home, &request_log, &request_log_text);
+    let (parent, server_pid) = start_turn_server(&home, &request_log_text);
     wait_for_running_turn(&home, &request_log, &request_log_text);
     kill_desktop_parent(parent);
     assert!(
@@ -486,7 +486,7 @@ fn a31_next_start_cancels_the_in_flight_run_and_adds_its_notice() {
     let home = TempHome::new("orphan-turn-recovery");
     let request_log = home.path.join(REQUEST_LOG_NAME);
     let request_log_text = request_log.to_string_lossy().into_owned();
-    let (parent, server_pid) = start_turn_server(&home, &request_log, &request_log_text);
+    let (parent, server_pid) = start_turn_server(&home, &request_log_text);
     wait_for_running_turn(&home, &request_log, &request_log_text);
     kill_desktop_parent(parent);
     assert!(
@@ -522,7 +522,7 @@ fn a31_next_start_cancels_the_in_flight_run_and_adds_its_notice() {
     );
 }
 
-fn start_turn_server(home: &TempHome, request_log: &Path, request_log_text: &str) -> (Child, u32) {
+fn start_turn_server(home: &TempHome, request_log_text: &str) -> (Child, u32) {
     let workspace = home.path.join(WORKSPACE_FOLDER);
     fs::create_dir_all(&workspace).expect("create workspace");
     let identity = load_or_create_environment_identity(&home.path).expect("identity");

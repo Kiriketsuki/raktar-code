@@ -2,6 +2,8 @@
 
 mod commands;
 mod file_content;
+mod file_diff;
+mod file_paths;
 mod history;
 mod id_limit;
 mod respond;

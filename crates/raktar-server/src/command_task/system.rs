@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use raktar_core::binding_rules::BindingRule;
 use raktar_core::{
-    DecisionState, LOCAL_PROVIDER_ID, RecordProviderCheck, Reply, reject_settings_file,
-    trim_white_space,
+    DecisionState, LOCAL_PROVIDER_ID, RecordProviderCheck, Reply, THREAD_ID_NAMESPACE,
+    reject_settings_file, trim_white_space,
 };
 use raktar_messages::{LocalAgentSettings, ProviderRecord};
 #[cfg(feature = "test-support")]
@@ -368,7 +368,7 @@ impl CommandHandle {
     ) -> Result<ThreadCreateReply, CommandError> {
         let thread_id = match input.thread_id {
             Some(thread_id) => trim_white_space(thread_id).to_string(),
-            None => uuid::Uuid::new_v4().to_string(),
+            None => derived_thread_id(input.command_id),
         };
         let request = CommandRequest {
             command_id: input.command_id.to_string(),
@@ -571,4 +571,9 @@ fn thread_create_reply(reply: CommandReply) -> Result<ThreadCreateReply, Command
             repeat,
         }),
     }
+}
+
+fn derived_thread_id(command_id: &str) -> String {
+    let namespace = uuid::Uuid::from_bytes(THREAD_ID_NAMESPACE);
+    uuid::Uuid::new_v5(&namespace, command_id.as_bytes()).to_string()
 }

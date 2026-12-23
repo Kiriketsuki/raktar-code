@@ -395,6 +395,45 @@ async fn a10_e17_repeat_delete_and_conflict_keep_stored_result() {
 }
 
 #[tokio::test]
+async fn a10_e17_repeat_create_without_id_returns_stored_result() {
+    let (home, mut system, handle, _) = setup_ready("thread-a10-derived").await;
+    let first = create_thread(&handle, "cmd-derived", None, "project-1", "First").await;
+    let (thread_id, projection, cursor) = accepted_create(&first);
+    assert!(!first.repeat);
+    let events_before = stored_event_types(&home).len();
+    let rows_before = thread_rows(&home);
+    let repeated = create_thread(&handle, "cmd-derived", None, "project-1", "Changed").await;
+    assert!(repeated.repeat);
+    let (repeated_id, repeated_projection, repeated_cursor) = accepted_create(&repeated);
+    assert_eq!(repeated_id, thread_id);
+    assert_eq!(repeated_projection, projection);
+    assert_eq!(repeated_cursor, cursor);
+    assert_eq!(stored_event_types(&home).len(), events_before);
+    assert_eq!(thread_rows(&home), rows_before);
+    assert_eq!(rows_before.len(), 1);
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn a10_e17_repeat_rejected_create_without_id_returns_stored_rejection() {
+    let (home, mut system, handle, _) = setup_ready("thread-a10-rejected").await;
+    let first = create_thread(&handle, "cmd-rejected", None, "missing-project", "Title").await;
+    assert!(!first.repeat);
+    let first_rejection = rejected_create(&first);
+    assert_eq!(first_rejection.0, UNKNOWN_PROJECT_TAG);
+    assert_eq!(first_rejection.2, 0);
+    let events_before = stored_event_types(&home);
+    let repeated = create_thread(&handle, "cmd-rejected", None, "missing-project", "Other").await;
+    assert!(repeated.repeat);
+    assert_eq!(rejected_create(&repeated), first_rejection);
+    assert_eq!(stored_event_types(&home), events_before);
+    assert!(thread_rows(&home).is_empty());
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
 async fn e3_rename_thread_rejects_blank_and_long_title() {
     let (home, mut system, handle, _) = setup_ready("thread-e3-rename").await;
     let created = create_thread(

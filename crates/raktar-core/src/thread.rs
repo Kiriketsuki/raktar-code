@@ -21,6 +21,11 @@ pub const THREAD_EVENT_TYPES: [&str; 4] = [
 pub const THREAD_RECORD_KIND: &str = "thread";
 pub const THREAD_STREAM_PREFIX: &str = "thread:";
 pub const THREAD_STATUS_IDLE: &str = "idle";
+/// Fixed namespace for thread ids derived from a command id.
+/// A build choice of Raktar Code.
+pub const THREAD_ID_NAMESPACE: [u8; 16] = [
+    0x6f, 0x2a, 0x4f, 0x77, 0x2f, 0x7b, 0x4d, 0x7e, 0x9a, 0x1e, 0x0b, 0x5d, 0x7d, 0x2d, 0x6c, 0x3a,
+];
 pub const THREAD_TITLE_MAX_CHARS: usize = 1_000;
 pub const THREAD_MODEL_MAX_CHARS: usize = 128;
 /// Build choice of Raktar Code: default page size for thread history reads.

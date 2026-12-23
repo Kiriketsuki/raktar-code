@@ -2,7 +2,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::Store;
 use crate::error::{StoreError, corrupt};
-use crate::types::{ReadModelChange, ReadModelRow, ReadModelSnapshot};
+use crate::types::{ReadModelChange, ReadModelRow, ReadModelRowSnapshot};
 
 pub(crate) const PROJECTION_STATE_ROW_ID: i64 = 1;
 
@@ -33,14 +33,7 @@ impl Store {
 
     /// Read one read model record text.
     pub fn read_model_row(&self, kind: &str, key: &str) -> Result<Option<String>, StoreError> {
-        self.connection
-            .query_row(
-                "SELECT record_text FROM read_models WHERE kind = ?1 AND \"key\" = ?2",
-                params![kind, key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StoreError::from_rusqlite)
+        read_model_row_text_on(&self.connection, kind, key)
     }
 
     /// Stored projection position. Only thread commits advance it.
@@ -48,36 +41,41 @@ impl Store {
         projection_position_on(&self.connection)
     }
 
-    /// Read rows of the named kinds and the projection position in one transaction.
-    pub fn read_model_snapshot(&self, kinds: &[&str]) -> Result<ReadModelSnapshot, StoreError> {
+    /// Read one row by kind and key with the projection position in one transaction.
+    pub fn read_model_row_snapshot(
+        &self,
+        kind: &str,
+        key: &str,
+    ) -> Result<ReadModelRowSnapshot, StoreError> {
         let transaction = self
             .connection
             .unchecked_transaction()
             .map_err(StoreError::from_rusqlite)?;
         let position = projection_position_on(&transaction)?;
-        let mut rows = Vec::new();
-        for kind in kinds {
-            let mut statement = transaction
-                .prepare(
-                    "SELECT kind, \"key\", record_text FROM read_models WHERE kind = ?1 ORDER BY \"key\" ASC",
-                )
-                .map_err(StoreError::from_rusqlite)?;
-            let found = statement
-                .query_map(params![kind], |row| {
-                    Ok(ReadModelRow {
-                        kind: row.get(0)?,
-                        key: row.get(1)?,
-                        record_text: row.get(2)?,
-                    })
-                })
-                .map_err(StoreError::from_rusqlite)?;
-            for row in found {
-                rows.push(row.map_err(StoreError::from_rusqlite)?);
-            }
-        }
+        let row =
+            read_model_row_text_on(&transaction, kind, key)?.map(|record_text| ReadModelRow {
+                kind: kind.to_string(),
+                key: key.to_string(),
+                record_text,
+            });
         transaction.commit().map_err(StoreError::from_rusqlite)?;
-        Ok(ReadModelSnapshot { rows, position })
+        Ok(ReadModelRowSnapshot { row, position })
     }
+}
+
+fn read_model_row_text_on(
+    connection: &rusqlite::Connection,
+    kind: &str,
+    key: &str,
+) -> Result<Option<String>, StoreError> {
+    connection
+        .query_row(
+            "SELECT record_text FROM read_models WHERE kind = ?1 AND \"key\" = ?2",
+            params![kind, key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from_rusqlite)
 }
 
 fn projection_position_on(connection: &rusqlite::Connection) -> Result<i64, StoreError> {

@@ -31,7 +31,7 @@ pub use error::{ErrorKind, StoreError};
 pub use migrations::{MigrationEvent, MigrationStep};
 pub use types::{
     CommandRecord, CommandStatus, CommitRequest, CommitResult, EventFilter, NewEvent,
-    ReadModelChange, ReadModelRow, ReadModelSnapshot, StoreOptions, StoredEvent, TargetKind,
+    ReadModelChange, ReadModelRow, ReadModelRowSnapshot, StoreOptions, StoredEvent, TargetKind,
 };
 
 /// One open connection to the state database.

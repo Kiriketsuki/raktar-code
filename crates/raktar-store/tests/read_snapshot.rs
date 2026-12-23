@@ -9,13 +9,13 @@ fn temp_db(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
 }
 
 #[test]
-fn read_model_snapshot_reads_rows_and_projection_position_together() {
+fn read_model_row_snapshot_reads_one_row_and_projection_position_together() {
     let (folder, path) = temp_db("snapshot");
     let mut store = Store::open(&path).expect("open store");
     let empty = store
-        .read_model_snapshot(&["thread"])
+        .read_model_row_snapshot("thread", "thread-1")
         .expect("empty snapshot");
-    assert!(empty.rows.is_empty());
+    assert!(empty.row.is_none());
     assert_eq!(empty.position, 0);
     let first = store
         .commit(CommitRequest {
@@ -48,16 +48,23 @@ fn read_model_snapshot_reads_rows_and_projection_position_together() {
         })
         .expect("commit first");
     assert_eq!(first.outcome_sequence, 1);
-    let snapshot = store.read_model_snapshot(&["thread"]).expect("snapshot");
+    let snapshot = store
+        .read_model_row_snapshot("thread", "thread-1")
+        .expect("snapshot");
     assert_eq!(snapshot.position, 1);
-    assert_eq!(snapshot.rows.len(), 1);
-    assert_eq!(snapshot.rows[0].kind, "thread");
-    assert_eq!(snapshot.rows[0].key, "thread-1");
-    assert_eq!(snapshot.rows[0].record_text, "rkm1 1 \"record\"");
+    let row = snapshot.row.expect("row");
+    assert_eq!(row.kind, "thread");
+    assert_eq!(row.key, "thread-1");
+    assert_eq!(row.record_text, "rkm1 1 \"record\"");
+    let other_key = store
+        .read_model_row_snapshot("thread", "thread-2")
+        .expect("other key snapshot");
+    assert!(other_key.row.is_none());
+    assert_eq!(other_key.position, 1);
     let other_kind = store
-        .read_model_snapshot(&["request"])
+        .read_model_row_snapshot("request", "thread-1")
         .expect("other kind snapshot");
-    assert!(other_kind.rows.is_empty());
+    assert!(other_kind.row.is_none());
     assert_eq!(other_kind.position, 1);
     let _ = std::fs::remove_dir_all(&folder);
 }

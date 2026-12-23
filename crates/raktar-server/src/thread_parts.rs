@@ -153,14 +153,10 @@ pub async fn thread_projection(
     thread_id: &str,
 ) -> Result<Option<ThreadProjection>, ThreadPartsError> {
     let snapshot = store
-        .read_model_snapshot(&[THREAD_RECORD_KIND])
+        .read_model_row_snapshot(THREAD_RECORD_KIND, thread_id)
         .await
         .map_err(ThreadPartsError::Store)?;
-    let Some(row) = snapshot
-        .rows
-        .iter()
-        .find(|row| row.kind == THREAD_RECORD_KIND && row.key == thread_id)
-    else {
+    let Some(row) = snapshot.row else {
         return Ok(None);
     };
     let thread = read_thread_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?;
@@ -188,14 +184,10 @@ pub async fn thread_history_page(
 ) -> Result<HistoryPage, ThreadPartsError> {
     before.ordinal()?;
     let snapshot = store
-        .read_model_snapshot(&[THREAD_RECORD_KIND])
+        .read_model_row_snapshot(THREAD_RECORD_KIND, thread_id)
         .await
         .map_err(ThreadPartsError::Store)?;
-    let Some(row) = snapshot
-        .rows
-        .iter()
-        .find(|row| row.kind == THREAD_RECORD_KIND && row.key == thread_id)
-    else {
+    let Some(row) = snapshot.row else {
         return Err(ThreadPartsError::UnknownThread);
     };
     let thread = read_thread_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?;

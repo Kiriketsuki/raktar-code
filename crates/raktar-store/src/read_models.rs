@@ -1,34 +1,37 @@
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::Store;
 use crate::error::{StoreError, corrupt};
-use crate::types::{ReadModelChange, ReadModelRow, ReadModelRowSnapshot};
+use crate::events::latest_sequence_on;
+use crate::types::{ReadModelChange, ReadModelRow, ReadModelRowSnapshot, ReadModelRowsSnapshot};
 
 pub(crate) const PROJECTION_STATE_ROW_ID: i64 = 1;
 
 impl Store {
     /// Read all read model rows of one kind in ascending key order.
     pub fn read_model_rows(&self, kind: &str) -> Result<Vec<ReadModelRow>, StoreError> {
-        let mut statement = self
+        read_model_rows_on(&self.connection, kind)
+    }
+
+    /// Read rows of the given kinds and the latest event sequence in one transaction.
+    pub fn read_model_rows_snapshot(
+        &self,
+        kinds: &[&str],
+    ) -> Result<ReadModelRowsSnapshot, StoreError> {
+        let transaction = self
             .connection
-            .prepare(
-                "SELECT kind, \"key\", record_text FROM read_models WHERE kind = ?1 ORDER BY \"key\" ASC",
-            )
+            .unchecked_transaction()
             .map_err(StoreError::from_rusqlite)?;
-        let rows = statement
-            .query_map(params![kind], |row| {
-                Ok(ReadModelRow {
-                    kind: row.get(0)?,
-                    key: row.get(1)?,
-                    record_text: row.get(2)?,
-                })
-            })
-            .map_err(StoreError::from_rusqlite)?;
-        let mut result = Vec::new();
-        for row in rows {
-            result.push(row.map_err(StoreError::from_rusqlite)?);
+        let latest_sequence = latest_sequence_on(&transaction)?;
+        let mut rows = Vec::new();
+        for kind in kinds {
+            rows.extend(read_model_rows_on(&transaction, kind)?);
         }
-        Ok(result)
+        transaction.commit().map_err(StoreError::from_rusqlite)?;
+        Ok(ReadModelRowsSnapshot {
+            rows,
+            latest_sequence,
+        })
     }
 
     /// Read one read model record text.
@@ -61,6 +64,31 @@ impl Store {
         transaction.commit().map_err(StoreError::from_rusqlite)?;
         Ok(ReadModelRowSnapshot { row, position })
     }
+}
+
+fn read_model_rows_on(
+    connection: &Connection,
+    kind: &str,
+) -> Result<Vec<ReadModelRow>, StoreError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT kind, \"key\", record_text FROM read_models WHERE kind = ?1 ORDER BY \"key\" ASC",
+        )
+        .map_err(StoreError::from_rusqlite)?;
+    let rows = statement
+        .query_map(params![kind], |row| {
+            Ok(ReadModelRow {
+                kind: row.get(0)?,
+                key: row.get(1)?,
+                record_text: row.get(2)?,
+            })
+        })
+        .map_err(StoreError::from_rusqlite)?;
+    let mut result = Vec::new();
+    for row in rows {
+        result.push(row.map_err(StoreError::from_rusqlite)?);
+    }
+    Ok(result)
 }
 
 fn read_model_row_text_on(

@@ -138,15 +138,22 @@ impl DialogView {
         if self.dialog.is_none() {
             return;
         }
+        let restore_focus = self.is_top(cx);
         self.remove_part(cx);
-        self.finish_close(window, cx);
+        self.finish_close(window, cx, restore_focus);
     }
 
     fn close_from_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.as_ref().is_some_and(|dialog| !dialog.busy) {
             cx.emit(DialogEvent::Cancelled);
-            self.finish_close(window, cx);
+            self.finish_close(window, cx, true);
         }
+    }
+
+    fn is_top(&self, cx: &Context<Self>) -> bool {
+        let part_id = self.part_id.clone();
+        self.open_parts
+            .read_with(cx, |state, _| state.top() == Some(part_id.as_str()))
     }
 
     fn sync_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
@@ -160,9 +167,11 @@ impl DialogView {
         self.open_parts.update(cx, |state, _| state.close(&part_id));
     }
 
-    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>, restore_focus: bool) {
         self.dialog = None;
-        self.focus_return.restore(window, cx);
+        if restore_focus {
+            self.focus_return.restore(window, cx);
+        }
         cx.notify();
     }
 
@@ -205,9 +214,10 @@ impl DialogView {
 
     fn on_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.as_ref().is_some_and(|dialog| !dialog.busy) {
+            let restore_focus = self.is_top(cx);
             self.remove_part(cx);
             cx.emit(DialogEvent::Cancelled);
-            self.finish_close(window, cx);
+            self.finish_close(window, cx, restore_focus);
         }
     }
 

@@ -106,15 +106,22 @@ impl<M: PanelMode> ListPanelView<M> {
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
+            let restore_focus = self.is_top(cx);
             self.remove_part(cx);
-            self.finish_close(window, cx, true);
+            self.finish_close(window, cx, true, restore_focus);
         }
     }
 
     fn close_from_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
-            self.finish_close(window, cx, true);
+            self.finish_close(window, cx, true, true);
         }
+    }
+
+    fn is_top(&self, cx: &Context<Self>) -> bool {
+        let part_id = self.part_id.clone();
+        self.open_parts
+            .read_with(cx, |state, _| state.top() == Some(part_id.as_str()))
     }
 
     fn remove_part(&mut self, cx: &mut Context<Self>) {
@@ -122,9 +129,17 @@ impl<M: PanelMode> ListPanelView<M> {
         self.open_parts.update(cx, |state, _| state.close(&part_id));
     }
 
-    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>, dismissed: bool) {
+    fn finish_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        dismissed: bool,
+        restore_focus: bool,
+    ) {
         self.open = false;
-        self.focus_return.restore(window, cx);
+        if restore_focus {
+            self.focus_return.restore(window, cx);
+        }
         if dismissed {
             cx.emit(ListEvent::Dismissed);
         }
@@ -164,9 +179,12 @@ impl<M: PanelMode> ListPanelView<M> {
         if !self.open || self.model.select_at(index).is_none() {
             return;
         }
+        let restore_focus = self.is_top(cx);
         self.remove_part(cx);
         self.open = false;
-        self.focus_return.restore(window, cx);
+        if restore_focus {
+            self.focus_return.restore(window, cx);
+        }
         cx.emit(ListEvent::Selected(index));
         cx.notify();
     }

@@ -730,7 +730,7 @@ impl TimelineView {
                 return div().into_any_element();
             };
             let rows = rows.borrow();
-            render_row(&entry, &rows, &context, window, cx)
+            render_row(&entry, rows.as_slice(), &context, window, cx)
         })
         .flex_1()
         .w_full()

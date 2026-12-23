@@ -276,7 +276,8 @@ impl TimelineModel {
             data.item_overrides.as_deref(),
         );
         if changed.len() == 1
-            && let Some(change) = self.apply_one_override(&changed[0], data)
+            && let Some(id) = changed.first()
+            && let Some(change) = self.apply_one_override(id, data)
         {
             return change;
         }

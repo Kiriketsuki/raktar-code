@@ -120,21 +120,39 @@ fn r1_2_model_utf16_positions_cover_lines_and_newlines() {
 #[test]
 fn r1_3_moves_and_deletes_by_grapheme_word_line_and_both_ends() {
     let model = TextModel::new(TextConfig::multi_line()).set_value("one two three\nshort\nend", 0);
-    let start = model.move_doc_start(false).move_word_right(false);
+    let start = model.clone().move_doc_start(false).move_word_right(false);
     assert_eq!(start.cursor(), Position::new(0, 3));
-    assert_eq!(start.move_right(false).cursor(), Position::new(0, 4));
+    assert_eq!(
+        start.clone().move_right(false).cursor(),
+        Position::new(0, 4)
+    );
     let selected = start.move_right(true);
     assert_eq!(
         selected.selection(),
         Some((Position::new(0, 3), Position::new(0, 4)))
     );
-    assert_eq!(selected.move_left(false).cursor(), Position::new(0, 3));
+    assert_eq!(
+        selected.clone().move_left(false).cursor(),
+        Position::new(0, 3)
+    );
     assert_eq!(selected.move_right(false).cursor(), Position::new(0, 4));
     let middle = model.select_to(Position::new(0, 7), false);
-    assert_eq!(middle.move_home(false).cursor(), Position::new(0, 0));
-    assert_eq!(middle.move_end(false).cursor(), Position::new(0, 13));
-    assert_eq!(middle.move_doc_start(false).cursor(), Position::new(0, 0));
-    assert_eq!(middle.move_doc_end(false).cursor(), Position::new(2, 3));
+    assert_eq!(
+        middle.clone().move_home(false).cursor(),
+        Position::new(0, 0)
+    );
+    assert_eq!(
+        middle.clone().move_end(false).cursor(),
+        Position::new(0, 13)
+    );
+    assert_eq!(
+        middle.clone().move_doc_start(false).cursor(),
+        Position::new(0, 0)
+    );
+    assert_eq!(
+        middle.clone().move_doc_end(false).cursor(),
+        Position::new(2, 3)
+    );
     assert_eq!(
         middle.move_home(true).selection(),
         Some((Position::new(0, 0), Position::new(0, 7)))
@@ -249,7 +267,7 @@ fn r1_4_composition_start_change_end_is_one_undo_step() {
     assert!(!model.is_composing());
     assert_eq!(model.value(), "日本");
     assert_eq!(model.undo_depth(), 1);
-    assert_eq!(model.undo(4).value(), "");
+    assert_eq!(model.clone().undo(4).value(), "");
     assert_eq!(model.undo(4).redo_depth(), 1);
 }
 
@@ -257,11 +275,11 @@ fn r1_4_composition_start_change_end_is_one_undo_step() {
 fn r1_4_composition_cancel_and_owner_value_leave_clean_state() {
     let model = TextModel::new(TextConfig::single_line());
     let model = model.compose_text("あ", 1).compose_text("あい", 2);
-    let cancelled = model.cancel_composition();
+    let cancelled = model.clone().cancel_composition();
     assert!(!cancelled.is_composing());
     assert_eq!(cancelled.value(), "");
     assert_eq!(cancelled.undo_depth(), 0);
-    let replaced = model.set_value("new", 3);
+    let replaced = model.clone().set_value("new", 3);
     assert!(!replaced.is_composing());
     assert_eq!(replaced.value(), "new");
     let restored = model.restore_value("back", 4);
@@ -280,15 +298,18 @@ fn r1_5_typing_joins_until_pause_move_paste_or_other_edit() {
     assert_eq!(model.undo_depth(), 2);
     model = model.move_left(false).type_text("c", 300);
     assert_eq!(model.undo_depth(), 3);
-    assert_eq!(model.undo(400).value(), "abxy");
-    assert_eq!(model.undo(401).value(), "ab");
-    assert_eq!(model.undo(402).value(), "");
-    assert_eq!(model.redo(403).value(), "ab");
+    let undo1 = model.clone().undo(400);
+    assert_eq!(undo1.value(), "abxy");
+    let undo2 = undo1.clone().undo(401);
+    assert_eq!(undo2.value(), "ab");
+    let undo3 = undo2.undo(402);
+    assert_eq!(undo3.value(), "");
+    assert_eq!(undo3.redo(403).value(), "ab");
     let paused = TextModel::new(TextConfig::single_line())
         .type_text("a", 0)
         .type_text("b", TYPING_PAUSE_MS + 1);
     assert_eq!(paused.undo_depth(), 2);
-    let redo_cleared = paused.undo(1).type_text("z", 2);
+    let redo_cleared = paused.clone().undo(1).type_text("z", 2);
     assert_eq!(redo_cleared.redo_depth(), 0);
 }
 
@@ -316,13 +337,14 @@ fn r1_5_owner_value_set_and_restore_follow_doc_comment() {
     assert_eq!(set.cursor(), Position::new(0, 3));
     assert_eq!(set.undo_depth(), 0);
     assert_eq!(set.redo_depth(), 0);
-    assert_eq!(set.undo(3).value(), "new");
+    assert_eq!(set.clone().undo(3).value(), "new");
     let restored = set.type_text("!", 4).restore_value("back", 5);
     assert_eq!(restored.value(), "back");
     assert_eq!(restored.cursor(), Position::new(0, 4));
     assert_eq!(restored.undo_depth(), 2);
-    assert_eq!(restored.undo(6).value(), "new!");
-    assert_eq!(restored.undo(6).undo(7).value(), "new");
+    let undo_restored = restored.clone().undo(6);
+    assert_eq!(undo_restored.value(), "new!");
+    assert_eq!(undo_restored.undo(7).value(), "new");
 }
 
 #[test]
@@ -399,7 +421,7 @@ fn r1_11_disabled_and_read_only_models_block_every_edit() {
 fn r1_12_hidden_model_word_moves_do_not_reveal_words() {
     let model = TextModel::new(TextConfig::single_line().hidden()).type_text("secret word", 0);
     assert_eq!(model.cursor(), Position::new(0, 11));
-    let moved = model.move_word_left(false);
+    let moved = model.clone().move_word_left(false);
     assert_eq!(moved.cursor(), Position::new(0, 10));
     assert_eq!(model.select_word_at(Position::new(0, 0)).selection(), None);
     let normal = TextModel::new(TextConfig::single_line()).set_value("secret word", 0);

@@ -400,6 +400,11 @@ impl TextModel {
         )
     }
 
+    /// Replaces the whole value for a clean start.
+    ///
+    /// The cursor moves to the end and the selection clears.
+    /// The composition ends and the undo history clears.
+    /// Undo cannot return the old value after this call.
     pub fn set_value(self, text: &str, now_ms: u64) -> Self {
         let start = Position::new(0, 0);
         let end = self.doc_end();
@@ -412,6 +417,11 @@ impl TextModel {
         next
     }
 
+    /// Replaces the whole value with a text that comes back.
+    ///
+    /// The cursor moves to the end and the selection clears.
+    /// The composition ends and the undo history stays.
+    /// This change records as one undo step.
     pub fn restore_value(self, text: &str, now_ms: u64) -> Self {
         let start = Position::new(0, 0);
         let end = self.doc_end();

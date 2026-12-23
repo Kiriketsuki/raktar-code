@@ -308,6 +308,9 @@ impl TextFieldView {
         *self.stats.borrow()
     }
 
+    /// Sets a new value for a clean start.
+    ///
+    /// The cursor moves to the end and the undo history clears.
     pub fn set_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.now_ms(cx);
         let current = self.take_model();
@@ -315,6 +318,9 @@ impl TextFieldView {
         self.store_model(next, false, window, cx);
     }
 
+    /// Restores a value that comes back.
+    ///
+    /// The cursor moves to the end and the undo history keeps one new step.
     pub fn restore_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.now_ms(cx);
         let current = self.take_model();

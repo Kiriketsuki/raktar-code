@@ -2,7 +2,7 @@ mod support;
 
 use gpui::prelude::*;
 use gpui::{
-    AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, Modifiers,
+    Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, Modifiers,
     MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
     Window, div, point, px, size,
 };

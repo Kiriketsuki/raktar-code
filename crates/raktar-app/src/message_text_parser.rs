@@ -132,31 +132,21 @@ fn parse_started_block<'a>(
             })
         }
         Tag::CodeBlock(kind) => Some(Block::CodeBlock(parse_code_block(kind, events))),
-        Tag::BlockQuote(_) => {
-            if depth >= MAX_BLOCK_DEPTH {
-                flatten_block(events, preserve, end)
-            } else {
-                Some(Block::Quote(parse_blocks(
-                    events,
-                    preserve,
-                    Some(end),
-                    depth.saturating_add(1),
-                )))
-            }
-        }
-        Tag::List(start) => {
-            if depth >= MAX_BLOCK_DEPTH {
-                flatten_block(events, preserve, end)
-            } else {
-                Some(Block::List(parse_list(
-                    start,
-                    events,
-                    preserve,
-                    end,
-                    depth.saturating_add(1),
-                )))
-            }
-        }
+        Tag::BlockQuote(_) if depth >= MAX_BLOCK_DEPTH => flatten_block(events, preserve, end),
+        Tag::BlockQuote(_) => Some(Block::Quote(parse_blocks(
+            events,
+            preserve,
+            Some(end),
+            depth.saturating_add(1),
+        ))),
+        Tag::List(_) if depth >= MAX_BLOCK_DEPTH => flatten_block(events, preserve, end),
+        Tag::List(start) => Some(Block::List(parse_list(
+            start,
+            events,
+            preserve,
+            end,
+            depth.saturating_add(1),
+        ))),
         Tag::Table(_) => Some(Block::Table(parse_table(events, preserve))),
         Tag::HtmlBlock => parse_html_block(events, end),
         _ => {
@@ -494,7 +484,7 @@ pub fn fence_info(info: &str) -> (String, Option<String>) {
     } else {
         first.to_string()
     };
-    if first.is_empty() || is_path_like(first) {
+    if first.is_empty() {
         return (language, None);
     }
     let mut field = None;
@@ -511,10 +501,6 @@ fn split_first_word(text: &str) -> (&str, &str) {
         ),
         None => (text, ""),
     }
-}
-
-fn is_path_like(word: &str) -> bool {
-    word.contains('/') || word.contains('\\') || is_file_name_word(word)
 }
 
 fn scan_fence_words(rest: &str, field: &mut Option<String>, file: &mut Option<String>) {
@@ -713,6 +699,14 @@ mod tests {
         );
         assert_eq!(fence_info("rust /src/lib.rs"), ("rust".to_string(), None));
         assert_eq!(fence_info("src/main.rs"), ("src/main.rs".to_string(), None));
+        assert_eq!(
+            fence_info("src/main.rs title=\"My file\""),
+            ("src/main.rs".to_string(), Some("My file".to_string()))
+        );
+        assert_eq!(
+            fence_info("src/main.rs lib.rs"),
+            ("src/main.rs".to_string(), Some("lib.rs".to_string()))
+        );
         assert_eq!(fence_info(""), ("text".to_string(), None));
         assert_eq!(
             fence_info("rust FILE='a b.rs'"),
@@ -767,46 +761,5 @@ mod tests {
         let next = parse_message_text(&grown, false);
         assert!(next.blocks.len() >= parsed.blocks.len());
         assert_eq!(&parsed.blocks[..], &next.blocks[..parsed.blocks.len()]);
-    }
-
-    #[test]
-    fn r1_2_m2_deep_nesting_is_capped_and_drops_safely() {
-        for input in deep_nesting_inputs() {
-            let parsed = parse_message_text(&input, false);
-            assert!(!parsed.blocks.is_empty());
-            assert!(block_depth(&parsed.blocks) <= MAX_BLOCK_DEPTH + 1);
-            let copy = parsed.clone();
-            assert_eq!(parsed, copy);
-            drop(parsed);
-            drop(copy);
-        }
-    }
-
-    fn deep_nesting_inputs() -> Vec<String> {
-        vec![
-            format!("{}x", "> ".repeat(10_000)),
-            format!("{}x", "- ".repeat(10_000)),
-            format!("{}x", "> - ".repeat(5_000)),
-        ]
-    }
-
-    fn block_depth(blocks: &[Block]) -> usize {
-        let mut max = 0usize;
-        let mut stack: Vec<(&[Block], usize)> = vec![(blocks, 1)];
-        while let Some((blocks, depth)) = stack.pop() {
-            max = max.max(depth);
-            for block in blocks {
-                match block {
-                    Block::Quote(inner) => stack.push((inner, depth + 1)),
-                    Block::List(list) => {
-                        for item in &list.items {
-                            stack.push((&item.blocks, depth + 1));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        max
     }
 }

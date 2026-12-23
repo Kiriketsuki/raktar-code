@@ -32,6 +32,7 @@ const EXIT_ON_PROMPT_FLAG: &str = "--exit-on-prompt";
 const PROMPT_DELAY_FLAG: &str = "--prompt-delay-ms";
 const PROMPT_COUNTER_FLAG: &str = "--prompt-counter";
 const HANG_FIRST_SET_CONFIG_FLAG: &str = "--hang-first-set-config";
+const FAIL_SET_CONFIG_FLAG: &str = "--fail-set-config";
 const MODEL_CONFIG_ID: &str = "model";
 const MODEL_CONFIG_NAME: &str = "Model";
 
@@ -113,6 +114,7 @@ pub struct ScriptOptions {
     pub prompt_delay: Option<Duration>,
     pub prompt_counter: Option<String>,
     pub hang_first_set_config: bool,
+    pub fail_set_config: bool,
 }
 
 impl ScriptOptions {
@@ -195,6 +197,7 @@ impl ScriptOptions {
                         Some(parse_text_arg(PROMPT_COUNTER_FLAG, args.next())?);
                 }
                 HANG_FIRST_SET_CONFIG_FLAG => options.hang_first_set_config = true,
+                FAIL_SET_CONFIG_FLAG => options.fail_set_config = true,
                 other => return Err(format!("unknown argument: {other}")),
             }
         }

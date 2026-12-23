@@ -1420,6 +1420,52 @@ async fn b132_prompt_error_item_holds_cleaned_message_and_code_without_data() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e20_a38_refused_model_call_fails_with_model_error_and_no_prompt() {
+    let rig = start_rig("worker-e20", fast_config()).await;
+    let binary = fake_agent_path();
+    let request_log = rig.home.path.join("requests-e20.txt");
+    let log_text = request_log.to_string_lossy().into_owned();
+    save_agent(
+        &rig,
+        "cmd-e20",
+        agent_settings(
+            &binary,
+            &args(&[
+                "--turn-script",
+                "end-turn",
+                "--models",
+                "b=Beta,a=Alpha",
+                "--fail-set-config",
+                "--request-log",
+                &log_text,
+            ]),
+        ),
+    )
+    .await;
+    let mut request = turn_request(
+        "thread-e20",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
+    request.model = "a".to_string();
+    match rig.workers.start_turn(request).await {
+        TurnStartReply::Failed { error } => {
+            assert_eq!(error.tag, "model-not-advertised");
+            assert!(error.message.contains('a'));
+            assert!(error.message.contains("another model"));
+        }
+        other => panic!("refused model call must fail: {other:?}"),
+    }
+    let lines = log_lines(&request_log);
+    assert!(lines.iter().any(|line| line == "session/set_config_option"));
+    assert!(!lines.iter().any(|line| line == "session/prompt"));
+    let snapshot = rig.workers.snapshot();
+    assert_eq!(snapshot.workers[0].status, WorkerStatus::Ready);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e9_second_turn_on_active_conversation_fails() {
     let rig = start_rig("worker-e9", fast_config()).await;
     let binary = fake_agent_path();

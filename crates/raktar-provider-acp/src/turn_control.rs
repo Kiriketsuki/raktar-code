@@ -147,7 +147,15 @@ impl AcpConnection {
                 SessionConfigOptionValue::value_id(model.clone()),
             );
             let generation = self.shared.config_update_generation();
-            let response = self.send_setup_request(change).await?;
+            let response = match self.send_setup_request(change).await {
+                Ok(response) => response,
+                Err(error) if is_model_refusal(&error) => {
+                    return Err(AcpError::ModelNotAdvertised {
+                        model: model.clone(),
+                    });
+                }
+                Err(error) => return Err(error),
+            };
             self.shared
                 .apply_option_response_if_unchanged(generation, &response.config_options);
         }
@@ -371,4 +379,9 @@ fn activity_status(status: TurnStatus) -> ActivityStatus {
         TurnStatus::Interrupted => ActivityStatus::Interrupted,
         TurnStatus::Cancelled => ActivityStatus::Cancelled,
     }
+}
+
+/// Spec 05 E20: an error answer of a model call fails with the model error.
+fn is_model_refusal(error: &AcpError) -> bool {
+    matches!(error, AcpError::RejectedRequest | AcpError::ProtocolError)
 }

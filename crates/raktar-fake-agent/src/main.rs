@@ -145,6 +145,9 @@ async fn handle_set_config(
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/set_config_option");
+    if options.fail_set_config {
+        return responder.respond_with_error(Error::invalid_params().data("model refused"));
+    }
     if options.hang_first_set_config && SET_CONFIG_COUNT.fetch_add(1, Ordering::SeqCst) == 0 {
         tokio::time::sleep(Duration::from_millis(800)).await;
     }

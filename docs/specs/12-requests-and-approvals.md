@@ -103,6 +103,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 - B27. The check for a new request is a check of the app in its own view. A request can reach the server after this check, and then the message still goes out. In Slice 1 the message replaces the active attempt under `04-orchestration-core.md` B20. The provider engine then cancels each request of the old attempt that is still pending. This is baseline behaviour.
 - B28. A new approval request stays out of view while the person types. This holds while the composer has the keyboard focus and the last change of its text is less than 1.5 seconds old. The card and the words of B23 show after 1.5 seconds with no change. They show at once when the composer loses the focus and when a send starts. So a send declines no request that the person did not see. This is baseline behaviour.
 - B33. A message never approves a request. It declines each request whose card shows. The provider engine cancels each other pending request of the attempt that the message replaces. This is baseline behaviour.
+- B34. B31 also holds for each other text of the agent on a card, such as the reason of B4 or a title. This is a rule of Raktar Code, not baseline behaviour. The baseline shows the reason as the agent sent it. An agent can use characters that a screen does not draw to turn or to hide words there.
 
 ### Slice 1 clarification: Text of a request on the card
 
@@ -213,6 +214,7 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - A15. (B28) Type in the composer and let a request arrive. Check that no card shows while the keys follow each other in less than 1.5 seconds. Stop the typing. Check that the card shows after 1.5 seconds. Type again and let another request arrive. Send the text at once with the send shortcut. Check that the server gets no answer to this request.
 - A16. (B29, B30, B31, B32) Show a command of 50 lines. Check that the box is at most 160 logical pixels high. Check that a hint asks the person to scroll. Show a command of 100,001 code units. Check that the card shows the number of hidden code units. Check that it shows the last 4,000 code units. Show a command with a carriage return, a zero width space and the character U+202E. Check that the card shows the name of each one. Press each default shortcut except the stop shortcut while the card shows. Check that no key answers the request.
 - A17. (B33) Let two requests wait. Show the card of the first one, and keep the update with the second one from reaching the app. Send a message. Check that no request has the decision approve. Check that the agent ran the command of no request.
+- A18. (B34) Show a request whose reason holds the character `U+202E` and a zero width space. Check that the card shows the name of each one in the reason. Check that the words of the reason keep their order.
 
 ## Open questions
 

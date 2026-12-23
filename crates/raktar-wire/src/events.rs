@@ -12,6 +12,10 @@ pub const CATALOG_CHANGE_THREAD_REMOVED: &str = "thread-removed";
 pub const CATALOG_ROW_ID_FIELD: &str = "id";
 /// Thread event type that marks the thread deleted.
 pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
+/// Thread event type that marks the thread renamed.
+pub const THREAD_RENAMED_EVENT: &str = "thread.renamed";
+/// Thread event type that marks the thread retired.
+pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
 /// Thread event type that marks the thread active again.
 pub const THREAD_REACTIVATED_EVENT: &str = "thread.reactivated";
 /// Thread event type of one user message.
@@ -29,8 +33,10 @@ pub const APPROVAL_REQUEST_PENDING_EVENT: &str = "approval_request.pending";
 /// Thread event type of the end of an approval request.
 pub const APPROVAL_REQUEST_ENDED_EVENT: &str = "approval_request.ended";
 /// Thread event types that a client knows and keeps in order.
-pub const THREAD_EVENT_TYPES: [&str; 9] = [
+pub const THREAD_EVENT_TYPES: [&str; 11] = [
     THREAD_DELETED_EVENT,
+    THREAD_RENAMED_EVENT,
+    THREAD_RETIRED_EVENT,
     THREAD_REACTIVATED_EVENT,
     MESSAGE_SENT_EVENT,
     RUN_CREATED_EVENT,

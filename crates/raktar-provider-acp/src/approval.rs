@@ -11,6 +11,17 @@ use agent_client_protocol::v1::schema::{
 
 /// Spec 05 Data: at most this many changed paths are readable.
 pub const MAX_CHANGED_PATHS: usize = 256;
+/// Owner rule: the input path fields of a tool call.
+const INPUT_PATH_FIELDS: [&str; 8] = [
+    "path",
+    "filePath",
+    "file_path",
+    "relativePath",
+    "filename",
+    "fileName",
+    "newPath",
+    "oldPath",
+];
 
 /// Kind of operation that needs approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,17 +205,7 @@ impl ChangedPathCollector {
 }
 
 fn is_path_field(key: &str) -> bool {
-    let normalized: String = key
-        .chars()
-        .filter(|character| *character != '_' && *character != '-')
-        .map(|character| character.to_ascii_lowercase())
-        .collect();
-    normalized == "path"
-        || normalized == "paths"
-        || normalized.ends_with("path")
-        || normalized == "file"
-        || normalized == "files"
-        || normalized == "filename"
+    INPUT_PATH_FIELDS.contains(&key)
 }
 
 #[derive(Default)]

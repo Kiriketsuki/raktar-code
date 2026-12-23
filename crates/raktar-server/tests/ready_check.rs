@@ -12,6 +12,10 @@ const MODEL_UPDATE_WAIT_LIMIT: Duration = Duration::from_secs(3);
 const B47_DELETE_DELAY: Duration = Duration::from_secs(4);
 const B47_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 const B47_SESSION_DELETE_LIMIT: Duration = Duration::from_secs(6);
+const SHORT_MODEL_UPDATE_WAIT: Duration = Duration::from_millis(25);
+const MODEL_WAIT_LOAD_MARGIN: Duration = Duration::from_secs(3);
+const SLOW_MODEL_UPDATE_DELAY: Duration = Duration::from_secs(5);
+const SLOW_MODEL_UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a4_ready_check_uses_stdio_arguments_no_tool_server_and_no_capabilities() {
@@ -70,24 +74,35 @@ async fn a5_b15_slow_model_update_is_read_within_the_wait_limit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a5_b15_model_update_wait_stops_at_its_limit() {
     let clock = AdvanceClock::new();
+    let wait_limit = SHORT_MODEL_UPDATE_WAIT;
     let mut config = base_config(clock.clone());
-    config.model_update_wait = Duration::from_millis(25);
+    config.model_update_wait = wait_limit;
+    config.check_timeout = SLOW_MODEL_UPDATE_CHECK_TIMEOUT;
     let rig = start_rig("ready-a5-wait", clock, config).await;
     wait_initial_record(&rig).await;
     let binary = fake_agent_path();
+    let delay_text = SLOW_MODEL_UPDATE_DELAY.as_millis().to_string();
     let settings = agent_settings(
         &binary,
         &[
             "--update-models",
             "a=Alpha,b=Beta",
             "--model-update-delay-ms",
-            "1000",
+            &delay_text,
         ],
     );
     let started = Instant::now();
     save_agent(&rig, "cmd-a5-wait", settings).await;
     let record = wait_ready(&rig).await;
-    assert!(started.elapsed() < Duration::from_millis(600));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= wait_limit,
+        "model update wait ended before its limit: {elapsed:?}"
+    );
+    assert!(
+        elapsed < wait_limit + MODEL_WAIT_LOAD_MARGIN,
+        "model update wait went past its limit and margin: {elapsed:?}"
+    );
     assert_eq!(record.models.len(), 1);
     assert_eq!(record.models[0].id, "default");
     assert!(record.models[0].default_flag);

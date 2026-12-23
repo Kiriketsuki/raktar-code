@@ -27,6 +27,7 @@ const INITIAL_SCHEMA_VERSION: i64 = 1;
 const INDEXES_SCHEMA_VERSION: i64 = 2;
 const ACTIONS_SCHEMA_VERSION: i64 = 3;
 const DATA_MIGRATIONS_SCHEMA_VERSION: i64 = 4;
+const READ_MODEL_THREAD_SCHEMA_VERSION: i64 = 5;
 const NO_MIGRATION_VERSION: i64 = 0;
 
 const INITIAL_SCHEMA: &str = "\
@@ -54,6 +55,12 @@ const DATA_MIGRATIONS_SCHEMA: &str = "\
 CREATE TABLE data_migrations (name TEXT PRIMARY KEY);
 ";
 
+const READ_MODEL_THREAD_SCHEMA: &str = "\
+ALTER TABLE read_models ADD COLUMN thread_id TEXT;
+ALTER TABLE read_models ADD COLUMN place INTEGER;
+CREATE INDEX read_models_thread_place ON read_models (kind, thread_id, place DESC);
+";
+
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: INITIAL_SCHEMA_VERSION,
@@ -77,6 +84,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: DATA_MIGRATIONS_SCHEMA_VERSION,
         name: "data migrations",
         sql: DATA_MIGRATIONS_SCHEMA,
+        long_step: false,
+    },
+    Migration {
+        version: READ_MODEL_THREAD_SCHEMA_VERSION,
+        name: "read model thread and place",
+        sql: READ_MODEL_THREAD_SCHEMA,
         long_step: false,
     },
 ];

@@ -46,6 +46,7 @@
 //! The reader accepts either case in a hex escape.
 //! The nesting limit is 64 lists, records and variants.
 
+mod activity;
 mod codec;
 mod local_agent;
 mod messages;
@@ -55,6 +56,7 @@ mod provider_engine;
 mod thread;
 mod value;
 
+pub use activity::{ActivityItemChanged, ActivityItemRecord};
 pub use codec::{Decoded, FORMAT_VERSION, MAX_DEPTH, read, read_bytes, write};
 pub use local_agent::{LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved};
 pub use messages::{

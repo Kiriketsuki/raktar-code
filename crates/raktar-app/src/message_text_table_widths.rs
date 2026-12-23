@@ -5,9 +5,9 @@ pub fn column_widths(rows: &[Vec<f32>], extra: f32) -> Vec<f32> {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut widths = vec![0.0f32; columns];
     for row in rows {
-        for (index, width) in row.iter().enumerate() {
+        for (slot, width) in widths.iter_mut().zip(row.iter()) {
             let width = if width.is_finite() { *width } else { 0.0 };
-            widths[index] = widths[index].max(width);
+            *slot = slot.max(width);
         }
     }
     widths

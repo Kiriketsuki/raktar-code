@@ -37,6 +37,18 @@ fn assert_columns_aligned(cx: &mut VisualTestContext, rows: usize, cols: usize) 
             let next_left = table_cell(cx, 0, col + 1).origin.x.as_f32();
             assert!((first_right - next_left).abs() < 0.1);
         }
+        for row in 0..rows {
+            let text_id = 1 + row * cols + col;
+            let text_selector: &'static str =
+                Box::leak(format!("message-text-selectable-{text_id}").into_boxed_str());
+            if let Some(text) = cx.debug_bounds(text_selector) {
+                let cell_right = table_cell(cx, row, col).right().as_f32();
+                assert!(
+                    text.right().as_f32() <= cell_right + 0.1,
+                    "text leaves cell"
+                );
+            }
+        }
     }
 }
 

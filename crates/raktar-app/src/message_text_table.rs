@@ -8,7 +8,7 @@ use crate::message_text_prepared::{PreparedLeaf, PreparedText};
 use crate::message_text_table_widths::column_widths;
 use crate::message_text_texts as texts;
 use crate::message_text_view::{
-    MessageTextView, RenderState, leaf_highlights, render_selectable_inline,
+    MessageTextView, RenderState, render_selectable_inline, run_highlight,
 };
 use crate::theme::{self, Palette};
 
@@ -155,10 +155,18 @@ fn measure_cell(leaf: &PreparedLeaf, palette: Palette, window: &Window) -> f32 {
         return 0.0;
     }
     let base = window.text_style();
-    let runs: Vec<TextRun> = leaf_highlights(leaf, None, palette)
-        .into_iter()
-        .map(|(range, highlight)| base.clone().highlight(highlight).to_run(range.len()))
+    let mut runs: Vec<TextRun> = leaf
+        .runs
+        .iter()
+        .map(|run| {
+            base.clone()
+                .highlight(run_highlight(run.style, palette))
+                .to_run(run.range.len())
+        })
         .collect();
+    if runs.is_empty() {
+        runs.push(base.clone().to_run(leaf.text.len()));
+    }
     match window.text_system().shape_text(
         SharedString::from(leaf.text.clone()),
         px(theme::TEXT_SIZE_BODY),

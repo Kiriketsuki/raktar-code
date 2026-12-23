@@ -75,7 +75,7 @@
       "body": {
         "role": "user",
         "maker": "user",
-        "text": "Keep the notes short.\nCheck the archive size.\nCheck the tag name.\nRun the package step.\nKeep the old archive.\nKeep the log file.\nKeep the build notes.\nKeep the checks green.\nKeep the archive small.\nKeep the tag clear.\nKeep the logs neat.\nKeep the steps plain.\nKeep the plan short.\nKeep the archive safe.\nKeep the tag signed.\nKeep the build clean.\nKeep the notes short.\nCheck the archive size.\nCheck the tag name.\nRun the package step.\nKeep the old archive.\nKeep the log file.\nKeep the build notes.\nKeep the checks green.",
+        "text": "Keep the notes short.\nCheck the archive size.",
         "created_at": "2026-12-23T18:01:00Z"
       },
       "updated_at": "2026-12-23T18:01:00Z"

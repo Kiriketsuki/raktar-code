@@ -6,21 +6,35 @@ pub fn pad_table_headers(input: &str) -> String {
     let mut fence = None;
     let mut index = 0usize;
     while index < lines.len() {
-        if fence_line(&lines[index], &mut fence) {
+        let Some(line) = lines.get(index) else {
+            break;
+        };
+        if fence_line(line, &mut fence) {
             index += 1;
             continue;
         }
         if let Some(columns) = table_start(&lines, index) {
             let mut max = columns;
             let mut end = index + 2;
-            while end < lines.len() && is_body_line(&lines[end]) {
-                max = max.max(cell_count(&lines[end]));
+            while let Some(body) = lines.get(end) {
+                if !is_body_line(body) {
+                    break;
+                }
+                max = max.max(cell_count(body));
                 end += 1;
             }
             if max > columns {
                 let extra = max - columns;
-                lines[index] = append_cells(&lines[index], extra, "  ");
-                lines[index + 1] = append_cells(&lines[index + 1], extra, " --- ");
+                let header = append_cells(line, extra, "  ");
+                if let Some(slot) = lines.get_mut(index) {
+                    *slot = header;
+                }
+                if let Some(delimiter) = lines.get(index + 1) {
+                    let next = append_cells(delimiter, extra, " --- ");
+                    if let Some(slot) = lines.get_mut(index + 1) {
+                        *slot = next;
+                    }
+                }
             }
             index = end;
             continue;
@@ -56,11 +70,12 @@ fn fence_line(line: &str, fence: &mut Option<(char, usize)>) -> bool {
 }
 
 fn table_start(lines: &[String], index: usize) -> Option<usize> {
-    if index + 1 >= lines.len() || !lines[index].contains('|') {
+    let header = lines.get(index)?;
+    if !header.contains('|') {
         return None;
     }
-    let columns = delimiter_columns(&lines[index + 1])?;
-    if columns > 0 && cell_count(&lines[index]) == columns {
+    let columns = delimiter_columns(lines.get(index + 1)?)?;
+    if columns > 0 && cell_count(header) == columns {
         Some(columns)
     } else {
         None

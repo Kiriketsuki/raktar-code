@@ -610,7 +610,7 @@ pub(crate) fn leaf_highlights(
     runs
 }
 
-fn run_highlight(style: RunStyle, palette: Palette) -> HighlightStyle {
+pub(crate) fn run_highlight(style: RunStyle, palette: Palette) -> HighlightStyle {
     let mut highlight = HighlightStyle::default();
     if let Some(kind) = style.token {
         highlight.color = Some(rgb(theme::code_color(palette, kind)).into());

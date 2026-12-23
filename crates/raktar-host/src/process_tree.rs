@@ -199,9 +199,17 @@ fn read_exit_after_group_signal_error(
     error: IoError,
 ) -> Result<ExitStatus, IoError> {
     // Spec 05 B143, B144 and B151: after the exit, a failed group signal keeps the exit code.
-    match tree.leader_exited()? {
-        Some(status) => Ok(status),
-        None => Err(error),
+    match tree.leader_exited() {
+        Ok(Some(status)) => Ok(status),
+        Ok(None) => Err(error),
+        Err(_read_error) => {
+            // The caller needs the group-signal error, because the stop failed
+            // with it and keeps its EPERM code.
+            // raktar-host has no logger and joins no errors.
+            // The read error is kept as the failed exit read, so the stop reply
+            // stays ProcessStopFailed and the EPERM code reaches the caller.
+            Err(error)
+        }
     }
 }
 

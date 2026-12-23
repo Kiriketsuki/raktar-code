@@ -133,7 +133,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B47. A notice stands under the top bar of a thread while its presented run has the status failed. The notice gives the reason of the failure. The error row of `11-conversation-timeline.md` B22 stays in the timeline too. The person can close the notice, and it then stays away for this failure until the app quits. The notice goes away when the next run starts. This is baseline behaviour.
 - B48. Each message in the queue has a control that edits it and one that removes it. The edit control puts the text of the message into the composer and gives the composer the keyboard focus. During the edit the message stays in the queue. Its row says that the person edits it, and shows a cancel control in place of the two. This is baseline behaviour.
 - B49. During an edit, the main control of the composer and the send shortcut update the queued message with the command of B28. They send no new message, and a blank text updates nothing. After the update or the cancel, the composer shows the text that the person had there before the edit. This is baseline behaviour.
-- B50. When the queued message leaves the queue during an edit, the edit ends. A changed text goes into the composer when the person had no other text there before the edit. The app drops a blank text. In the other case the app drops the changed text. A notice says which of the two happened. An unchanged text gives no notice. This is baseline behaviour.
+- B50. When the queued message leaves the queue during an edit, the edit ends. When an update is on its way at this moment, the app waits for its result. After a successful update B49 holds. In the other cases the app looks at the changed text. It goes into the composer when it is not blank and the person had no other text there before the edit. Otherwise the app drops it. A notice says which of the two happened. An unchanged text gives no notice. This is baseline behaviour.
 
 ## States and transitions
 
@@ -248,7 +248,7 @@ Scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Rak
 - E16. A person edits or removes a held queued run. It succeeds and other held queued runs stay held.
 - E17. The client is offline. The app sends no command and shows connection state from `14-interface-state-and-sync.md`.
 - E18. A pending approval request ends without changing the thread status. The pending request mark clears only when no other approval request stays pending.
-- E19. The server refuses the update of a queued message. The app shows a notice under the top bar of the thread that the update failed. The edit stays open with its text. When the message left the queue, B50 holds. This is baseline behaviour.
+- E19. The server refuses the update of a queued message. The app shows a notice under the top bar of the thread that the update failed. The edit stays open with its text. The person can close the notice, and it then stays away until another update fails. When the message left the queue, B50 holds. This is baseline behaviour.
 
 ## Acceptance criteria
 

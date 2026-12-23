@@ -215,15 +215,17 @@ impl Drop for DirLink {
 
 #[cfg(windows)]
 fn create_dir_link(target: &Path, link: &Path) -> std::io::Result<()> {
+    let link_text = link.to_string_lossy().replace('/', "\\");
+    let target_text = target.to_string_lossy().replace('/', "\\");
     let status = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
+        .arg(&link_text)
+        .arg(&target_text)
         .status()?;
     if status.success() {
         return Ok(());
     }
-    std::os::windows::fs::symlink_dir(target, link)
+    std::os::windows::fs::symlink_dir(Path::new(&target_text), Path::new(&link_text))
 }
 
 #[cfg(unix)]

@@ -282,7 +282,7 @@ impl MainWindow {
             view.on_bounds_changed(window, cx);
         });
         self._subscriptions.push(subscription);
-        window.on_window_should_close(&**cx, |window, cx| {
+        window.on_window_should_close(cx, |window, cx| {
             save_placement_on_close(window, cx);
             true
         });
@@ -308,7 +308,7 @@ impl MainWindow {
         for event in events {
             changed |= self.apply_shell_event(event, now, cx);
         }
-        poll_placement(now, &mut **cx);
+        poll_placement(now, cx);
         let migrating = matches!(
             self.state.content(now),
             MainContent::Boot {
@@ -335,7 +335,7 @@ impl MainWindow {
             ShellEvent::Effects(effects) => {
                 self.state.apply_effects(&effects);
                 if let Some(message) = fatal_effect_message(&effects) {
-                    open_error_window(&mut **cx, message.to_string());
+                    open_error_window(cx, message.to_string());
                 }
                 true
             }
@@ -345,7 +345,7 @@ impl MainWindow {
                 true
             }
             ShellEvent::Error(error) => {
-                open_error_window(&mut **cx, error.message().to_string());
+                open_error_window(cx, error.message().to_string());
                 false
             }
         }
@@ -368,7 +368,7 @@ impl MainWindow {
             None => return,
         };
         if let Err(error) = result {
-            open_error_window(&mut **cx, error.message().to_string());
+            open_error_window(cx, error.message().to_string());
         }
     }
 
@@ -383,7 +383,7 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = current_theme(&**cx);
+        let theme = current_theme(cx);
         self.apply_window_title(window);
         let now = runtime_now(&*cx);
         let content = self.state.content(now);
@@ -575,18 +575,18 @@ impl ErrorDialog {
     }
 
     fn install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.on_window_should_close(&**cx, |_window, cx| {
+        window.on_window_should_close(cx, |_window, cx| {
             cx.quit();
             true
         });
         window.set_window_title(texts::APP_DISPLAY_NAME);
-        window.focus(&self.quit_focus, &mut **cx);
+        window.focus(&self.quit_focus, cx);
     }
 }
 
 impl Render for ErrorDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = current_theme(&**cx);
+        let theme = current_theme(cx);
         let quit_click =
             cx.listener(|_this: &mut ErrorDialog, _: &ClickEvent, _window, cx| cx.quit());
         div()

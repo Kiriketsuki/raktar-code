@@ -348,7 +348,7 @@ fn e5_e7_e8_readiness_clears_the_notice_and_b7_retry_waits_for_reconnecting_or_f
         )]);
     assert!(notified.startup_notice.is_some());
     assert!(!notified.retry_available());
-    let ready = notified.clone().apply_readiness(true);
+    let ready = notified.apply_readiness(true);
     assert!(ready.startup_notice.is_none());
     let reconnect = LocalConnectionView::initial().apply_update(update(
         ConnectionState::Reconnecting,

@@ -69,7 +69,7 @@ fn b2_b6_b14_main_window_opens_with_placement_and_title(cx: &mut TestAppContext)
         maximized: false,
     };
     install_runtime(cx, placement, Some(FileStateStore::new(dir.path())), false);
-    cx.update(|app| open_main_window(app));
+    cx.update(open_main_window);
     cx.run_until_parked();
     let windows = cx.windows();
     assert_eq!(windows.len(), 1);
@@ -94,7 +94,7 @@ fn b7_close_saves_the_current_placement_immediately(cx: &mut TestAppContext) {
         Some(FileStateStore::new(dir.path())),
         false,
     );
-    cx.update(|app| open_main_window(app));
+    cx.update(open_main_window);
     cx.run_until_parked();
     let windows = cx.windows();
     let mut visual = VisualTestContext::from_window(windows[0], cx);
@@ -115,10 +115,10 @@ fn b7_e15_a20_quit_flushes_a_pending_placement_save(cx: &mut TestAppContext) {
         Some(FileStateStore::new(dir.path())),
         true,
     );
-    cx.update(|app| open_main_window(app));
+    cx.update(open_main_window);
     cx.run_until_parked();
     let windows = cx.windows();
-    let mut visual = VisualTestContext::from_window(windows[0], cx);
+    let visual = VisualTestContext::from_window(windows[0], cx);
     visual.simulate_resize(size(px(880.), px(680.)));
     cx.update(|app| app.shutdown());
     let saved = FileStateStore::new(dir.path())

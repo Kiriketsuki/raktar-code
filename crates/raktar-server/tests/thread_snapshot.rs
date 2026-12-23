@@ -436,11 +436,12 @@ async fn run_queued_run(harness: &mut SnapshotHarness) {
         .expect("queued run");
     assert_eq!(queued["status"], "queued");
     assert_eq!(queued["queued_message"]["text"], "Queued message");
-    assert_eq!(projection["items"].as_array().expect("items").len(), 1);
+    // The two request rows of request-1 and request-2 stay in turn order (12 B13).
+    assert_eq!(projection["items"].as_array().expect("items").len(), 3);
     harness.turn_ended("1").await;
     let items = harness.projection()["items"].as_array().expect("items");
-    assert_eq!(items.len(), 2);
-    assert_eq!(items[1]["item_id"], "message-run-2");
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[3]["item_id"], "message-run-2");
     let runs = harness.projection()["runs"].as_array().expect("runs");
     let started = runs
         .iter()

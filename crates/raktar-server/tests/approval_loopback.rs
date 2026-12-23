@@ -399,6 +399,9 @@ fn loopback_start_after_crash_expires_pending_request() {
     let _ = process.finish();
     let (second, port2, startup2) = spawn_process(&home);
     let session2 = process_session(port2, &startup2);
+    let mut second_env = open_socket(port2, &session2);
+    subscribe(&mut second_env, "second-env-sub", "environment", json!({}));
+    wait_provider_ready(&mut second_env);
     let projection = final_snapshot(port2, &session2, "thread-1");
     assert_eq!(
         projection["pending_requests"]

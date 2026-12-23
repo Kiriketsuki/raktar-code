@@ -201,7 +201,19 @@ async fn route_answer_errors_missing_scope_stop_and_answered_turn() {
             .len(),
         1
     );
-    let stopped = rig.send("cmd-stop", STOP_THREAD, json!({"thread_id": "thread-1"}));
+    let session_response = start_session(rig.port, &token_for_seconds(BASE_SECONDS));
+    assert_eq!(session_response.status, 200);
+    let session = session_response.json()["payload"]["session_token"]
+        .as_str()
+        .expect("session token")
+        .to_string();
+    let stopped = send_command(
+        rig.port,
+        &session,
+        "cmd-stop",
+        STOP_THREAD,
+        json!({"thread_id": "thread-1"}),
+    );
     assert_eq!(stopped.status, 200);
     let projection = turn_support::wait_projection(&rig.workers, "thread-1", |projection| {
         projection.pending_requests.is_empty()

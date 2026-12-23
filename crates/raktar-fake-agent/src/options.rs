@@ -29,6 +29,7 @@ const PERMISSION_KIND_FLAG: &str = "--permission-kind";
 const PERMISSION_OPTIONS_FLAG: &str = "--permission-options";
 const PERMISSION_LOCATIONS_FLAG: &str = "--permission-locations";
 const PERMISSION_DIFF_PATHS_FLAG: &str = "--permission-diff-paths";
+const PERMISSION_INPUT_PATHS_FLAG: &str = "--permission-input-paths";
 const PERMISSION_EARLIER_PATHS_FLAG: &str = "--permission-earlier-paths";
 const REQUIRE_ENV_FLAG: &str = "--require-env";
 const EXIT_ON_PROMPT_FLAG: &str = "--exit-on-prompt";
@@ -114,6 +115,7 @@ pub struct ScriptOptions {
     pub permission_options: Option<Vec<PermissionOptionKind>>,
     pub permission_locations: Vec<String>,
     pub permission_diff_paths: Vec<String>,
+    pub permission_input_paths: Vec<String>,
     pub permission_earlier_paths: Vec<String>,
     pub require_env: Vec<(String, String)>,
     pub exit_on_prompt: Option<usize>,
@@ -187,6 +189,10 @@ impl ScriptOptions {
                 PERMISSION_DIFF_PATHS_FLAG => {
                     let value = parse_text_arg(PERMISSION_DIFF_PATHS_FLAG, args.next())?;
                     options.permission_diff_paths = parse_locations(&value);
+                }
+                PERMISSION_INPUT_PATHS_FLAG => {
+                    let value = parse_text_arg(PERMISSION_INPUT_PATHS_FLAG, args.next())?;
+                    options.permission_input_paths = parse_locations(&value);
                 }
                 PERMISSION_EARLIER_PATHS_FLAG => {
                     let value = parse_text_arg(PERMISSION_EARLIER_PATHS_FLAG, args.next())?;

@@ -366,3 +366,26 @@ async fn b34_accept_edits_collects_diffs_and_earlier_updates() {
     }
     stop_rig(rig).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b34_accept_edits_reads_path_and_new_path_fields() {
+    let rig = start_rig("worker-370-input-paths", fast_config()).await;
+    let inside = rig
+        .workspace
+        .join("inside.txt")
+        .to_string_lossy()
+        .into_owned();
+    let outside = rig
+        .home
+        .path
+        .join("outside.txt")
+        .to_string_lossy()
+        .into_owned();
+    let mut case = accept_case(vec![inside.clone()], ToolKind::Edit, true);
+    case.args = vec![
+        "--permission-input-paths".to_owned(),
+        format!("{inside}|{outside}"),
+    ];
+    run_case(&rig, 0, case).await;
+    stop_rig(rig).await;
+}

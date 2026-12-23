@@ -83,6 +83,22 @@ fn permission_request(
             .collect();
         fields = fields.content(content);
     }
+    if !options.permission_input_paths.is_empty() {
+        let path = options
+            .permission_input_paths
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        let new_path = options
+            .permission_input_paths
+            .get(1)
+            .cloned()
+            .unwrap_or_default();
+        fields = fields.raw_input(agent_client_protocol::__private::serde_json::json!({
+            "path": path,
+            "newPath": new_path,
+        }));
+    }
     let tool_call = ToolCallUpdate::new(ToolCallId::new(TOOL_CALL_ID), fields);
     let options = option_kinds
         .into_iter()

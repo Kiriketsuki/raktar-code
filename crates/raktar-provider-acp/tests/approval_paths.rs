@@ -169,3 +169,45 @@ fn b30_changed_paths_keep_relative_paths() {
     });
     assert_eq!(known_paths(&events), vec![relative]);
 }
+
+#[test]
+fn b30_changed_paths_read_all_eight_input_path_fields() {
+    let inside = absolute_path(&["workspace", "inside.txt"]);
+    let fields = [
+        "path",
+        "filePath",
+        "file_path",
+        "relativePath",
+        "filename",
+        "fileName",
+        "newPath",
+        "oldPath",
+    ];
+    let expected: Vec<String> = fields
+        .iter()
+        .map(|field| {
+            if *field == "path" {
+                inside.clone()
+            } else {
+                absolute_path(&["outside", &format!("{field}.txt")])
+            }
+        })
+        .collect();
+    let mut raw_input = serde_json::Map::new();
+    for (field, path) in fields.iter().zip(&expected) {
+        raw_input.insert((*field).to_owned(), serde_json::Value::String(path.clone()));
+    }
+    let script = permission_script(
+        Vec::new(),
+        Vec::new(),
+        Some(serde_json::Value::Object(raw_input)),
+        Vec::new(),
+    );
+    let (events, _log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+        start_and_collect(connection).await
+    });
+    let paths = known_paths(&events);
+    for path in &expected {
+        assert!(paths.contains(path), "missing path {path}");
+    }
+}

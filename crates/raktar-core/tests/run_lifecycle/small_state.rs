@@ -1,7 +1,7 @@
 use super::*;
 use raktar_core::{
-    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_TYPE_MESSAGE, FIRST_ITEM_NUMBER, RUN_ORDINAL_STRIDE,
-    rebuild_with_items,
+    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_TYPE_MESSAGE, FIRST_ITEM_NUMBER, FIRST_RUN_ORDINAL,
+    RUN_ORDINAL_STRIDE, rebuild_with_items,
 };
 use raktar_messages::{
     ActivityItemChanged, ActivityItemRecord, FromValue, ToValue, Value, from_text,

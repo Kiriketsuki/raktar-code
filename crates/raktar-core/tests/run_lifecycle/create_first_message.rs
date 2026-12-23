@@ -102,10 +102,10 @@ fn a2_b4_create_thread_with_first_message_commits_preparing_state() {
     assert_eq!(item.run_id.as_deref(), Some(RUN_ID));
     assert_eq!(item.item_type, ACTIVITY_ITEM_TYPE_MESSAGE);
     assert_eq!(item.status, ACTIVITY_ITEM_STATUS_COMPLETED);
-    assert_eq!(item_body_field(item, "role"), "user");
-    assert_eq!(item_body_field(item, "maker"), "user");
-    assert_eq!(item_body_field(item, "text"), "Hello world");
-    assert_eq!(item_body_field(item, "created_at"), TIME);
+    assert_eq!(item_body_field(&item, "role"), "user");
+    assert_eq!(item_body_field(&item, "maker"), "user");
+    assert_eq!(item_body_field(&item, "text"), "Hello world");
+    assert_eq!(item_body_field(&item, "created_at"), TIME);
     assert!(decision.queued_actions.is_empty());
 }
 

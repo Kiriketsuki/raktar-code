@@ -609,7 +609,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 
 ## Open questions
 
-- Q1. Keep the catalog stream open or close at 30 idle seconds? Owner lane: build. Blocking requirement: B11. Current default: close at 30 seconds. Status: open.
+- Q1. Keep the catalog stream open or close at 30 idle seconds? Owner lane: build. Blocking requirement: B11. Current default: close at 30 seconds. Status: answered.
 - Q2. Which permission modes can a draft save? Owner lane: spec, area 10. Blocking requirement: B26. Current default: area 10 basic mode. Status: answered. Answer: each of the four modes of `10-thread-creation-and-composer.md` B12. B15 there stores the mode of a draft.
-- Q3. How long does a closed thread view stay in memory? Owner lane: build. Blocking requirement: B18. Current default: five minutes. Status: open.
-- Q4. Which text does the failed note show without a server message? Owner lane: build. Blocking requirement: B23 and E9. Current default: generic sync note. Status: open.
+- Q3. How long does a closed thread view stay in memory? Owner lane: build. Blocking requirement: B18. Current default: five minutes. Status: answered.
+- Q4. Which text does the failed note show without a server message? Owner lane: build. Blocking requirement: B23 and E9. Current default: generic sync note. Status: answered. Answer: the words are a build choice.

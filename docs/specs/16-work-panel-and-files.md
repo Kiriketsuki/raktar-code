@@ -323,5 +323,5 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 
 - Q1. Should the File content read reject a folder outside the Allowed workspace folders? Owner lane: spec, areas 16 and 07. Blocking requirement: B26. Current default: no extra check. Status: answered. Answer: yes for a remote session, under B43 to B50. The local desktop session has no extra check, as in the baseline.
 - Q2. Which control opens a one-file diff tab in Slice 1? Owner lane: spec, areas 16 and 11. Blocking requirement: B30. Current default: a client action names one file path. Status: answered. Answer: the control for each changed file of `11-conversation-timeline.md` B65.
-- Q3. Should Slice 1 show the first 1 MiB with a limited notice for a truncated file? Owner lane: spec, area 16. Blocking requirement: B20. Current default: yes. Status: open.
+- Q3. Should Slice 1 show the first 1 MiB with a limited notice for a truncated file? Owner lane: spec, area 16. Blocking requirement: B20. Current default: yes. Status: answered. Answer: yes, as B20 says.
 - Q4. Should Slice 1 keep diff files collapsed by default? Owner lane: spec, area 16. Blocking requirement: B37. Current default: collapsed, as baseline. Status: answered. Answer: no, the body is open, as B37 says.

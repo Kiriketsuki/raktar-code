@@ -637,5 +637,5 @@ Model Context Protocol exchange:
 ## Open questions
 
 - Q1. What startup timeout should the ACP worker use? Owner lane: build. Blocking requirement: B8 and E3. Current default: 90 seconds for each startup call, as in B81. Status: answered.
-- Q2. What stop confirmation timeout should a turn use? Owner lane: build. Blocking requirement: B28 and E5. Current default: 10 seconds. Status: open.
+- Q2. What stop confirmation timeout should a turn use? Owner lane: build. Blocking requirement: B28 and E5. Current default: 10 seconds. Status: answered.
 - Q3. Should Slice 1 support a model change during an existing thread? Owner lane: spec lane for area 13. Blocking requirement: B19. Current default: no model change mid thread in Slice 1. Status: answered. Answer: a model change mid thread waits, as Q1 of `13-thread-operations-and-status.md` says.

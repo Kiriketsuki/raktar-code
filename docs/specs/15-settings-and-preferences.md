@@ -755,7 +755,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 
 ## Open questions
 
-- Q1. Which interface languages Slice 1 ships beyond English? Owner lane: build, area 15. Blocking requirements: B14 and B15. Current default: System default and English. Status: open.
-- Q2. Should the theme library appear on the look settings page in Slice 1? Owner lane: spec, area 15 later part. Blocking requirements: B9 and B11. Current default: no theme library in Slice 1. Status: open.
-- Q3. Does Slice 1 include condition editing for shortcut overrides? Owner lane: spec, area 15 later part and area 08. Blocking requirements: B33 and B37. Current default: no condition editor in Slice 1. Status: open.
-- Q4. Should the providers page list configured providers in Slice 1? Owner lane: spec, area 06. Blocking requirements: B7 and B8. Current default: entry only in Slice 1. Status: open.
+- Q1. Which interface languages Slice 1 ships beyond English? Owner lane: build, area 15. Blocking requirements: B14 and B15. Current default: System default and English. Status: answered.
+- Q2. Should the theme library appear on the look settings page in Slice 1? Owner lane: spec, area 15 later part. Blocking requirements: B9 and B11. Current default: no theme library in Slice 1. Status: answered. Answer: no. The theme library waits.
+- Q3. Does Slice 1 include condition editing for shortcut overrides? Owner lane: spec, area 15 later part and area 08. Blocking requirements: B33 and B37. Current default: no condition editor in Slice 1. Status: answered. Answer: no. The condition editor waits.
+- Q4. Should the providers page list configured providers in Slice 1? Owner lane: spec, area 06. Blocking requirements: B7 and B8. Current default: entry only in Slice 1. Status: answered. Answer: no. The page shows the form of B206 for the one local agent.

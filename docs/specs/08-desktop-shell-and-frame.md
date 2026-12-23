@@ -262,7 +262,7 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 
 ## Open questions
 
-- Q1. What does the new thread shortcut do when no project exists? Owner lane: spec, area 08 and area 09. Blocking requirement: B30 and E9. Current default: starts no thread. The baseline opens the command palette chooser. Status: open.
+- Q1. What does the new thread shortcut do when no project exists? Owner lane: spec, area 08 and area 09. Blocking requirement: B30 and E9. Current default: starts no thread. The baseline opens the command palette chooser. Status: answered. Answer: it starts no thread, as E9 says. The command palette waits.
 - Q2. Who owns the saved shown or hidden sidebar state? Owner lane: spec, area 14. Blocking requirement: B23. Current default: area 14 owns it. Status: answered.
-- Q3. Does Slice 1 include the thread status prefix in the window title? Owner lane: spec, area 15 and area 08. Blocking requirement: B14. Current default: off in Slice 1. Status: open.
+- Q3. Does Slice 1 include the thread status prefix in the window title? Owner lane: spec, area 15 and area 08. Blocking requirement: B14. Current default: off in Slice 1. Status: answered. Answer: no. B14 names the parts of the title.
 - Q4. What does the home route show in Slice 1? Owner lane: spec, area 08. Blocking requirement: B19, B35, B38 and E5. Current default: B41 to B47, and `07-projects-workspaces.md` B41 to B50 for the add step. Status: answered.

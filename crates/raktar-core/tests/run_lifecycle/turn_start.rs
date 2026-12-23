@@ -78,10 +78,9 @@ fn state_without_provider_record() -> DecisionState {
     let without_provider: Vec<String> = texts
         .into_iter()
         .filter(|text| {
-            raktar_messages::from_text(text)
-                .expect("decode event")
-                .event_type
-                != raktar_core::PROVIDER_RECORD_SAVED_EVENT
+            let event: raktar_messages::Event =
+                raktar_messages::from_text(text).expect("decode event");
+            event.event_type != raktar_core::PROVIDER_RECORD_SAVED_EVENT
         })
         .collect();
     let rebuilt = rebuild(&without_provider).expect("rebuild without provider");

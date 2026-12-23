@@ -102,6 +102,7 @@ pub enum RunError {
     RequestNotFound,
     MessageNotFound,
     MessageIdExists,
+    BlankEditText,
     OrdinalOverflow,
 }
 

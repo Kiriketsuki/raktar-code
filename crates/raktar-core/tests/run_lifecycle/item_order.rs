@@ -332,6 +332,35 @@ fn b18_b116_b117_a_new_message_on_a_held_queue_starts_first_and_older_runs_follo
     );
 }
 
+#[test]
+fn b30_e1_edit_of_queued_message_with_blank_text_fails_and_keeps_text() {
+    let state = queued_run_state();
+    for (index, blank) in ["", "   ", "\t\n"].into_iter().enumerate() {
+        let edit = EditQueuedMessage {
+            command_id: format!("cmd-edit-blank-{index}"),
+            event_id: format!("evt-edit-blank-{index}"),
+            occurred_at: TIME_3.to_string(),
+            thread_id: THREAD_ID.to_string(),
+            run_id: "run-2".to_string(),
+            text: blank.to_string(),
+        };
+        let error = decide_edit_queued_message(&state, &edit).expect_err("blank edit");
+        assert_eq!(error, CoreError::Run(RunError::BlankEditText));
+    }
+    let run = state.run("run-2").expect("queued run");
+    let message = run.queued_message.as_ref().expect("queued message");
+    assert_eq!(message.text, "Text for run-2");
+    let idle = idle_thread_state();
+    let mut send = send_command(
+        "cmd-blank-send",
+        "run-blank",
+        "attempt-run-blank",
+        DeliveryChoice::Automatic,
+    );
+    send.text = String::new();
+    assert!(decide_send_message(&idle, &send).is_ok());
+}
+
 fn action_permission_mode(action: &raktar_messages::ActionRequest) -> String {
     match record_field(&action.request_body, "permission_mode") {
         Ok(Value::Text(text)) => text.clone(),

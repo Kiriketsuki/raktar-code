@@ -34,6 +34,9 @@ pub fn decide_edit_queued_message(
         &command.thread_id,
         &command.run_id,
     )?;
+    if trim_white_space(&command.text).is_empty() {
+        return Err(CoreError::Run(RunError::BlankEditText));
+    }
     let run = require_queued_run(state, &thread_id, &run_id)?;
     let mut queued = run
         .queued_message

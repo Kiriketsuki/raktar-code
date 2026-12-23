@@ -20,7 +20,8 @@ use raktar_wire::{
 use serde_json::{Map, Value as JsonValue};
 
 use super::catalog::{
-    CatalogEventKind, catalog_event_kind, catalog_update_envelope, cursor_only_update_envelope,
+    CatalogEventKind, catalog_change, catalog_event_kind, catalog_update_envelope,
+    cursor_only_update_envelope,
 };
 use super::replay::{Replay, ReplayError, read_events_for_replay, replay_limits};
 use crate::command_task::{CatalogRowRef, CommandHandle};
@@ -402,19 +403,10 @@ pub(super) fn build_catalog_frames(
         let end = commit_end(events, start);
         let group = events.get(start..=end).ok_or(ReplayError::Internal)?;
         let refs = row_refs_for_group(group)?;
-        for index in start..=end {
-            let Some(stored) = events.get(index) else {
-                return Err(ReplayError::Internal);
-            };
+        for (local_index, stored) in group.iter().enumerate() {
             let cursor = u64::try_from(stored.seq).map_err(|_| ReplayError::Internal)?;
-            if index == end
-                && let Some(row_ref) = refs.first()
-            {
-                let change = change_for_row_ref(rows, row_ref)?;
-                frames.push(catalog_update_envelope(id, cursor, change)?);
-            } else {
-                frames.push(cursor_only_update_envelope(id, cursor)?);
-            }
+            let change = change_for_event(rows, stored, &refs, local_index)?;
+            frames.push(catalog_update_envelope(id, cursor, change)?);
         }
         start = end.saturating_add(1);
     }
@@ -438,21 +430,39 @@ fn commit_end(events: &[StoredEvent], start: usize) -> usize {
     end
 }
 
-fn row_refs_for_group(events: &[StoredEvent]) -> Result<Vec<CatalogRowRef>, ReplayError> {
-    let mut refs = Vec::new();
+fn row_refs_for_group(events: &[StoredEvent]) -> Result<Vec<Option<CatalogRowRef>>, ReplayError> {
+    let mut refs = Vec::with_capacity(events.len());
     for stored in events {
         if catalog_event_kind(&stored.event_type).is_none() {
+            refs.push(None);
             continue;
         }
         let event: raktar_messages::Event =
             from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
-        if let Some(row_ref) = catalog_row_ref_for_event(&event)?
-            && !refs.contains(&row_ref)
-        {
-            refs.push(row_ref);
-        }
+        refs.push(catalog_row_ref_for_event(&event)?);
     }
     Ok(refs)
+}
+
+fn change_for_event(
+    rows: &CatalogRowData,
+    stored: &StoredEvent,
+    refs: &[Option<CatalogRowRef>],
+    local_index: usize,
+) -> Result<Option<CatalogChange>, ReplayError> {
+    let Some(row_ref) = refs.get(local_index).and_then(Option::as_ref) else {
+        return Ok(None);
+    };
+    let last_index = refs.iter().rposition(|item| item.as_ref() == Some(row_ref));
+    if last_index != Some(local_index) {
+        return Ok(None);
+    }
+    if let Some(change) = change_for_row_ref(rows, row_ref)? {
+        return Ok(Some(change));
+    }
+    let event: raktar_messages::Event =
+        from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
+    catalog_change(&event)
 }
 
 pub(super) fn catalog_row_ref_for_event(

@@ -57,26 +57,23 @@ pub(super) async fn dispatch_live_event_with_commands(
 ) -> (StreamState, bool) {
     let mut hint = commands.catalog_row_hint(live.sequence);
     let mut resolved = None;
-    if let Some(refs) = &hint
-        && !refs.is_empty()
+    if let Some(refs) = &hint {
+        if !refs.is_empty() {
+            resolved = Some(catalog_row::resolve_live_changes(commands, refs).await);
+        }
+    } else if let Some(CatalogEventKind::ThreadRowChanged) =
+        catalog_event_kind(&live.event.event_type)
     {
-        resolved = Some(catalog_row::resolve_live_changes(commands, refs).await);
-    } else if let Some(kind) = catalog_event_kind(&live.event.event_type) {
         match catalog_row::catalog_row_ref_for_event(&live.event) {
             Ok(Some(row_ref)) => {
                 let refs = vec![row_ref];
                 let result = catalog_row::resolve_live_changes(commands, &refs).await;
-                let use_rows = matches!(kind, CatalogEventKind::ThreadRowChanged)
-                    || result.as_ref().is_ok_and(|changes| !changes.is_empty());
-                if use_rows {
-                    hint = Some(refs);
-                    resolved = Some(result);
-                }
+                hint = Some(refs);
+                resolved = Some(result);
             }
-            Ok(None) if matches!(kind, CatalogEventKind::ThreadRowChanged) => {
+            Ok(None) | Err(_) => {
                 hint = Some(Vec::new());
             }
-            _ => {}
         }
     }
     dispatch_live_event_inner(state, &live, hint.as_deref(), resolved.as_ref())

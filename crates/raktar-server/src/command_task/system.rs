@@ -23,7 +23,7 @@ use super::startup_clear::clear_begun_starts;
 use super::task_loop::{rebuild_decision_state, run_command_task};
 use super::thread_commands::{derived_thread_id, thread_create_reply};
 use super::types::{
-    CatalogRowHintMap, CatalogRowRef, CommandError, CommandPayload, CommandReply, CommandRequest,
+    CatalogRowHintMap, CommandError, CommandPayload, CommandReply, CommandRequest,
     CommandSystemError, CommandTaskError, CreateThreadInput, FirstMessageInput, FollowUpResult,
     LiveEvent, ProviderInputReply, RunCommandReply, SettingsSaveOutcome, ThreadCreateReply,
 };
@@ -49,7 +49,7 @@ struct EnvironmentTarget {
 pub struct CommandHandle {
     inbox: mpsc::Sender<CommandMessage>,
     live: broadcast::Sender<LiveEvent>,
-    catalog_hints: Arc<std::sync::Mutex<CatalogRowHintMap>>,
+    pub(super) catalog_hints: Arc<std::sync::Mutex<CatalogRowHintMap>>,
     environment_target: EnvironmentTarget,
     store: StoreHandle,
 }
@@ -744,14 +744,6 @@ impl CommandHandle {
 
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
         self.live.subscribe()
-    }
-
-    pub(crate) fn catalog_row_hint(&self, sequence: i64) -> Option<Vec<CatalogRowRef>> {
-        let map = match self.catalog_hints.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        map.get(&sequence).cloned()
     }
 
     #[cfg(feature = "test-support")]

@@ -5,7 +5,18 @@ use raktar_core::{
 use raktar_messages::{Event, ReadModelChange, from_text};
 use raktar_store::{StoredEvent, TargetKind};
 
+use super::system::CommandHandle;
 use super::types::{CatalogRowHintMap, CatalogRowRef, CommandError, LiveEvent};
+
+impl CommandHandle {
+    pub(crate) fn catalog_row_hint(&self, sequence: i64) -> Option<Vec<CatalogRowRef>> {
+        let map = match self.catalog_hints.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        map.get(&sequence).cloned()
+    }
+}
 
 const CATALOG_HINT_LIMIT: i64 = 65_536;
 

@@ -330,7 +330,7 @@ pub(super) fn catalog_event_kind(event_type: &str) -> Option<CatalogEventKind> {
     }
 }
 
-fn catalog_change(event: &Event) -> Result<Option<CatalogChange>, ReplayError> {
+pub(super) fn catalog_change(event: &Event) -> Result<Option<CatalogChange>, ReplayError> {
     if !is_catalog_event(&event.stream) {
         return Ok(None);
     }

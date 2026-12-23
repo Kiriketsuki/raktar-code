@@ -4,7 +4,7 @@ mod ready_check_support;
 use std::fs;
 use std::time::{Duration, Instant};
 
-use raktar_core::{PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_TIMEOUT_MESSAGE};
+use raktar_core::{LOCAL_PROVIDER_ID, PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_TIMEOUT_MESSAGE};
 use raktar_messages::{ProviderRecord, ProviderStatus, SignInStatus};
 use ready_check_support::*;
 
@@ -16,6 +16,7 @@ const SHORT_MODEL_UPDATE_WAIT: Duration = Duration::from_millis(25);
 const MODEL_WAIT_LOAD_MARGIN: Duration = Duration::from_secs(3);
 const SLOW_MODEL_UPDATE_DELAY: Duration = Duration::from_secs(5);
 const SLOW_MODEL_UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(8);
+const SECOND_CHECK_START_GAP: Duration = Duration::from_millis(300);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a4_ready_check_uses_stdio_arguments_no_tool_server_and_no_capabilities() {
@@ -455,4 +456,122 @@ fn assert_a20_update_models(record: &ProviderRecord) {
         entry(&pairs, "c"),
         &("c".to_string(), "Gamma".to_string(), false)
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a24_b34_three_requests_without_provider_id_share_one_check() {
+    let rig = start_default("ready-a24-shared").await;
+    let binary = fake_agent_path();
+    let counter = rig.home.path.join("a24-shared-runs.txt");
+    let counter_text = counter.to_string_lossy().into_owned();
+    let settings = agent_settings(
+        &binary,
+        &[
+            "--models",
+            "a=Alpha,b=Beta",
+            "--slow-handshake-ms",
+            SLOW_HANDSHAKE_MS,
+            "--run-counter",
+            &counter_text,
+        ],
+    );
+    save_agent(&rig, "cmd-a24-shared", settings).await;
+    wait_ready(&rig).await;
+    wait_counter(&counter, 1).await;
+    let checks_before = rig.handle.status().checks_run;
+    let (first, second, third) = tokio::join!(
+        rig.handle.request_check(None),
+        rig.handle.request_check(None),
+        rig.handle.request_check(None),
+    );
+    first.expect("first check request");
+    second.expect("second check request");
+    third.expect("third check request");
+    let checks_after = rig.handle.status().checks_run;
+    assert_eq!(
+        checks_after,
+        checks_before + 1,
+        "three check requests must run one check"
+    );
+    assert_eq!(
+        counter_lines(&counter),
+        2,
+        "three check requests must start one agent process"
+    );
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a24_b34_local_agent_id_request_starts_after_running_check() {
+    let rig = start_default("ready-a24-local").await;
+    let binary = fake_agent_path();
+    let counter = rig.home.path.join("a24-local-runs.txt");
+    let counter_text = counter.to_string_lossy().into_owned();
+    let settings = agent_settings(
+        &binary,
+        &[
+            "--models",
+            "a=Alpha,b=Beta",
+            "--slow-handshake-ms",
+            SLOW_HANDSHAKE_MS,
+            "--run-counter",
+            &counter_text,
+        ],
+    );
+    save_agent(&rig, "cmd-a24-local", settings).await;
+    wait_ready(&rig).await;
+    wait_counter(&counter, 1).await;
+    let first_handle = rig.handle.clone();
+    let first = tokio::spawn(async move { first_handle.request_check(None).await });
+    wait_counter(&counter, 2).await;
+    let first_start_seen = Instant::now();
+    let second_handle = rig.handle.clone();
+    let second = tokio::spawn(async move {
+        second_handle.request_check(Some(LOCAL_PROVIDER_ID)).await
+    });
+    wait_counter(&counter, 3).await;
+    let second_start_seen = Instant::now();
+    assert!(
+        second_start_seen.duration_since(first_start_seen) >= SECOND_CHECK_START_GAP,
+        "second check started before the first check ended"
+    );
+    first.await.expect("first task").expect("first check request");
+    second.await.expect("second task").expect("second check request");
+    assert_eq!(
+        counter_lines(&counter),
+        3,
+        "second check must start one agent process"
+    );
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a24_b34_request_after_check_ended_starts_new_check() {
+    let rig = start_default("ready-a24-after").await;
+    let binary = fake_agent_path();
+    let counter = rig.home.path.join("a24-after-runs.txt");
+    let counter_text = counter.to_string_lossy().into_owned();
+    let settings = agent_settings(
+        &binary,
+        &["--models", "a=Alpha,b=Beta", "--run-counter", &counter_text],
+    );
+    save_agent(&rig, "cmd-a24-after", settings).await;
+    wait_ready(&rig).await;
+    wait_counter(&counter, 1).await;
+    let checks_before = rig.handle.status().checks_run;
+    rig.handle.request_check(None).await.expect("first check request");
+    wait_counter(&counter, 2).await;
+    rig.handle.request_check(None).await.expect("second check request");
+    wait_counter(&counter, 3).await;
+    assert_eq!(
+        rig.handle.status().checks_run,
+        checks_before + 2,
+        "each request after the check ended must run a new check"
+    );
+    assert_eq!(
+        counter_lines(&counter),
+        3,
+        "each request after the check ended must start an agent process"
+    );
+    stop_rig(rig).await;
 }

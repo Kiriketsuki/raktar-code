@@ -11,7 +11,7 @@ In scope for Slice 1:
 - The settings screen as a modal with a close control, grouped left navigation and search.
 - The basic preferences page with interface language and clock format.
 - The look settings page with the System, Light and Dark appearance modes.
-- The environment display name setting.
+- The environment display name setting of the server. Its control waits.
 - The composer preferences page with the send shortcut.
 - The keyboard bindings page with the new thread shortcut override and its conflict warning.
 - The providers page with the form of the local agent and the control for a new check.
@@ -38,6 +38,8 @@ Waiting for later parts of this area:
 - Inheritance and the conflict display for scoped values wait with those scopes.
 - All other settings pages wait for a later part of this area.
 - More parts of the providers page wait for a later part of this area. They are the control that adds an agent, the choice of a registry agent, the accent color and the choices on the model list.
+- The control for the environment display name waits. In the baseline it stands on the environments page, which comes in Slice 2.
+- The reset control of a single setting and the extra search words of a setting wait for a later part of this area.
 - Project and worktree page content belongs to `07-projects-workspaces.md` and `19-git-and-checkpoints.md`.
 - File, terminal, preview, source control, pull request, tool and secret page content belongs to areas 16 to 22.
 - Environment sharing waits for a later part of this area. Partner environment links belong to `18-environments-and-access.md`.
@@ -114,11 +116,11 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 ## Behaviour
 
-- B1. Settings opens as a modal screen over the current thread.
-- B2. The settings screen has a close control.
-- B3. The settings screen has a left navigation of pages grouped under headings.
+- B1. Settings opens as a modal screen over the open view. This view is a thread, a draft, the empty home view or the welcome gate.
+- B2. The settings screen has a close control. B215 says how the person closes the screen.
+- B3. The settings screen has a left navigation of pages grouped under headings. B217 gives the order of the pages and the headings.
 - B4. The Slice 1 navigation includes basic preferences, look settings, composer preferences, keyboard bindings and providers.
-- B5. Settings search matches page names, setting names and setting descriptions.
+- B5. Settings search matches page names, setting names and setting descriptions. The key that moves the focus to the search is a build choice.
 - B6. Selecting a search result opens its page and moves to the matching setting.
 - B7. The providers page contains the provider onboarding entry. The entry is the form of the local agent under B206.
 - B8. The form of B206 sets the local agent of the local environment. The flows that install an agent or sign in wait for a later part of `06-provider-onboarding.md`.
@@ -378,6 +380,16 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B211. The header of the providers page has a control that sends the check request of `06-provider-onboarding.md` B34. The control shows the time since the last check. While its check runs, it says so and is disabled. It is disabled too in a session without the scope `state-read`. This is baseline behaviour. It is disabled too in a session without the scope `state-operate`. This is a rule of Raktar Code, not baseline behaviour.
 - B212. While the connection of the local environment is not Connected, the providers page shows a note in place of the form. The note names the environment and asks the person to reconnect it. The keyboard bindings page shows a note too, and its controls are off. The settings that the app saves on the device still work. This is baseline behaviour.
 
+### Slice 1 clarification: Frame of the settings screen
+
+- B213. The settings screen stands in the middle of the window, and the rest of the window gets dim. The screen is at most 1,280 logical pixels wide and 960 high. A margin of at least 24 logical pixels stays free on each side. In a window that is 1,024 logical pixels wide or wider, this margin is 40. The screen leaves the window buttons free. This is baseline behaviour.
+- B214. In a window less than 640 logical pixels wide, the settings screen fills the window below the strip of the window buttons. A drag on this strip still moves the window. This is baseline behaviour.
+- B215. The close control stands at the right end of the header of the screen. Escape closes the screen too. A press that starts and ends on the dim part of the window also closes it. An open menu, list or dialog takes Escape first, as `08-desktop-shell-and-frame.md` B48 says. A text field that the person edits saves before the screen closes. This is baseline behaviour.
+- B216. The settings screen opens on the basic preferences page, also when the person closed it on another page. The control of `07-projects-workspaces.md` B51 and the control of `10-thread-creation-and-composer.md` B10 open the providers page instead. This is baseline behaviour.
+- B217. The navigation has two groups. The first group holds basic preferences, look settings, composer preferences and keyboard bindings, in this order. It has no visible heading, and a screen reader gets one. The second group holds the providers page under a visible heading for agents. This is baseline behaviour. The baseline has more pages. They hold no setting of this slice, so they do not show. The form of the setting controls and of the page header is a build choice.
+- B218. The navigation is 240 logical pixels wide. In a window less than 768 logical pixels wide, it is a strip of 56 logical pixels with one icon for each page. The search is an icon there too. Selecting it opens the search over the page. This is baseline behaviour.
+- B219. Selecting the shortcut of a row on the keyboard bindings page starts a recording. The next key press fills the shortcut and ends the recording. A press of only a modifier key does not count. Escape with no modifier ends the recording, brings the old shortcut back and leaves the settings screen open. The Save control of B35 shows only after a change. This is baseline behaviour.
+
 ## States and transitions
 
 Settings screen:
@@ -631,7 +643,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 
 ## Acceptance criteria
 
-- A1. (B1, B2, B3, B4) Open settings from a thread. Check the modal, close control, grouped navigation and five pages.
+- A1. (B1, B2, B3, B4) Open settings from a thread, from a draft and from the empty home view. Check the modal, the close control, the grouped navigation and the five pages each time.
 - A2. (B5, B6, E7) Search by name and description. Check the result, the jump to the row and the empty message.
 - A3. (B7, B8, B206) Open the providers page. Check that it shows the form of the local agent with its switch and its fields. Check that it shows the provider record of this agent.
 - A4. (B9, B10, B11) Read the look settings page. Check the values, the System default and both palettes.
@@ -693,6 +705,10 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A60. (B206, B207, B208, B209, E28) Use a new state home and open the providers page. Type the path of a local agent into the executable field and press Enter. Check that the server has the value. Check that the provider record shows a ready agent after the check. Add two arguments with a text each. Remove the first one. Check that the agent gets only the second one. Add a variable with a name and a value. Check that the agent gets it. Add a variable with a value and no name. Change the first variable. Check that the server keeps the old variables. Check that the form marks the empty name field. Remove the row with no name. Check that the server gets the changed variable. Turn the agent off. Check that the provider record has status disabled. Make the server refuse the next save. Type another executable and leave the field. Check that an error notice gives the reason. Check that the field shows the stored value again.
 - A61. (B210, B211) Open the providers page and select the check control. Check that it is disabled while its check runs. Check that it then shows the time since this check. Use a session without `providers-configure`. Check that the form shows, that no part of it can change and that a note says so. Use a session without `state-read`. Check that the check control is disabled. Use a session without `state-operate`. Check that the check control is disabled.
 - A62. (B212) Open the providers page and end the connection. Check that a note in place of the form asks the person to reconnect the environment. Open the keyboard bindings page. Check that its controls are off. Change the appearance mode. Check that the app saves the change. Connect again. Check that the providers page shows the form.
+- A63. (B213, B214) Open the settings in a window of 1,600 by 1,200 logical pixels. Check that the screen is 1,280 by 960 logical pixels and stands in the middle. Make the window 1,100 by 780 logical pixels. Check a margin of 40 logical pixels at the left and at the right. Make the window 1,000 logical pixels wide. Check a margin of 24 there. Check that the window buttons work. Make the window 639 logical pixels wide. Check that the screen fills the window below the window buttons. Drag the strip of the window buttons. Check that the window moves.
+- A64. (B215) Open the settings and press the close control. Check that the screen is gone. Open it and press Escape. Check that it is gone. Open it and press the dim part. Check that it is gone. Open it, press inside the screen and end the press on the dim part. Check that it stays. Open a list on a page and press Escape. Check that only the list closes. Type a new executable on the providers page and press Escape. Open the page again. Check that the server has the new value.
+- A65. (B216, B217, B218) Open the settings, select the look settings and close the screen. Open it again. Check that the basic preferences show. Check the order of the five pages and the one visible heading. Make the window 767 logical pixels wide. Check a strip of five icons and the search icon. Select the search icon. Check that the search opens over the page.
+- A66. (B219) Select the shortcut of the new thread action. Press Shift alone. Check that the recording goes on. Press Escape. Check the old shortcut, the open settings screen and that Save does not show. Select the shortcut again and press another chord. Check that the row shows this chord and that Save shows.
 
 ## Open questions
 

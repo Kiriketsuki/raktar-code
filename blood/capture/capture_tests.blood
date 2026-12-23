@@ -1,15 +1,10 @@
 namespace capture
 
 @derive(std.Json)
-priv struct TestErrorBody {
-    tag: str,
-    message: str,
-}
+priv struct TestErrorBody { tag: str, message: str }
 
 @derive(std.Json)
-priv struct TestErrorReply {
-    error: TestErrorBody,
-}
+priv struct TestErrorReply { error: TestErrorBody }
 
 priv fn encode_request(
     program: str,
@@ -73,15 +68,10 @@ priv fn invoke(input: str) -> str needs {
     std.sys.Env,
     std.sys.Process,
 } {
+    std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.feed_text(input)
     let _ = serve()
     std.sys.Stdio.Capture.stdout_text() ?? ""
-}
-
-priv fn run_captured(input: str) -> str {
-    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
-        invoke(input)
-    }
 }
 
 priv fn text_of(bytes: Vec<u8>) -> str {
@@ -140,188 +130,223 @@ test "append_capped_allows_exact_limit_and_flags_extra_byte" {
 
 @target(os: "linux")
 test "process_spawns_with_environment_folder_arguments_and_exit_code" {
-    let script: str = r#"printf '%s\n' "$RAKTAR_HOST_TEST_VALUE"; printf '[%s]\n' "$RAKTAR_HOST_REMOVED"; pwd; exit 7"#
-    let environment: Vec<EnvironmentVariable> = Vec.with_capacity(2u64)
-    environment.push(EnvironmentVariable { name: "RAKTAR_HOST_TEST_VALUE", value: "hello-env" })
-    environment.push(EnvironmentVariable { name: "RAKTAR_HOST_REMOVED", value: "secret-value" })
-    let remove: Vec<str> = Vec.with_capacity(1u64)
-    remove.push("RAKTAR_HOST_REMOVED")
-    let input: str = encode_request(
-        "/bin/sh", shell_arguments(script), environment, remove, "/tmp",
-        5000u64, 4096u64, 4096u64, true, true,
-    )
-    let raw: str = run_captured(input)
-    let reply: CaptureReply = std.json.decode<CaptureReply>(raw)?
-    assert reply.exit_code == Option.Some { value: 7i64 }
-    assert text_of(reply.stdout) == "hello-env\n[]\n/tmp\n"
-    assert reply.stderr.len() == 0u64
-    assert !reply.stdout_overflow && !reply.stderr_overflow
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let script: str = r#"printf '%s\n' "$RAKTAR_HOST_TEST_VALUE"; printf '[%s]\n' "$RAKTAR_HOST_REMOVED"; pwd; exit 7"#
+        let environment: Vec<EnvironmentVariable> = Vec.with_capacity(2u64)
+        environment.push(EnvironmentVariable { name: "RAKTAR_HOST_TEST_VALUE", value: "hello-env" })
+        environment.push(EnvironmentVariable { name: "RAKTAR_HOST_REMOVED", value: "secret-value" })
+        let remove: Vec<str> = Vec.with_capacity(1u64)
+        remove.push("RAKTAR_HOST_REMOVED")
+        let input: str = encode_request(
+            "/bin/sh", shell_arguments(script), environment, remove, "/tmp",
+            5000u64, 4096u64, 4096u64, true, true,
+        )
+        let reply: CaptureReply = std.json.decode<CaptureReply>(invoke(input))?
+        assert reply.exit_code == Option.Some { value: 7i64 }
+        assert text_of(reply.stdout) == "hello-env\n[]\n/tmp\n"
+        assert reply.stderr.len() == 0u64
+        assert !reply.stdout_overflow && !reply.stderr_overflow
+    }
 }
 
 @target(os: "linux")
 test "process_pipes_write_input_close_and_read_stdout_stderr" {
-    let script: str = r"printf 'out\n'; printf 'err\n' >&2; cat"
-    let raw: str = run_captured(shell_request(script, "/tmp", 5000u64, 4096u64, 4096u64, true, true))
-    let reply: CaptureReply = std.json.decode<CaptureReply>(raw)?
-    assert reply.exit_code == Option.Some { value: 0i64 }
-    assert text_of(reply.stdout) == "out\n"
-    assert text_of(reply.stderr) == "err\n"
-    assert !reply.stdout_overflow && !reply.stderr_overflow
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let script: str = r"printf 'out\n'; printf 'err\n' >&2; cat"
+        let reply: CaptureReply = std.json.decode<CaptureReply>(
+            invoke(shell_request(script, "/tmp", 5000u64, 4096u64, 4096u64, true, true))
+        )?
+        assert reply.exit_code == Option.Some { value: 0i64 }
+        assert text_of(reply.stdout) == "out\n"
+        assert text_of(reply.stderr) == "err\n"
+        assert !reply.stdout_overflow && !reply.stderr_overflow
+    }
 }
 
 @target(os: "linux")
 test "a1_exit_report_waits_bounded_for_descendant_pipes" {
-    let started: u64 = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
-    let raw: str = run_captured(shell_request(r"sleep 2 &", "/tmp", 5000u64, 4096u64, 4096u64, true, true))
-    let elapsed: u64 = provide { std.sys.Clock.Live } { std.sys.Clock.now() - started }
-    let reply: CaptureReply = std.json.decode<CaptureReply>(raw)?
-    assert reply.exit_code == Option.Some { value: 0i64 }
-    assert reply.stdout.len() == 0u64 && reply.stderr.len() == 0u64
-    assert elapsed < 3_000_000_000u64
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let started: u64 = std.sys.Clock.now()
+        let raw: str = invoke(shell_request(r"sleep 2 &", "/tmp", 5000u64, 4096u64, 4096u64, true, true))
+        let elapsed: u64 = std.sys.Clock.now() - started
+        let reply: CaptureReply = std.json.decode<CaptureReply>(raw)?
+        assert reply.exit_code == Option.Some { value: 0i64 }
+        assert reply.stdout.len() == 0u64 && reply.stderr.len() == 0u64
+        assert elapsed < 3_000_000_000u64
+    }
 }
 
 @target(os: "linux")
 test "a3_start_accepts_absolute_program_and_working_folder_only" {
-    let relative_program: str = encode_request(
-        "sh", shell_arguments("exit 0"), Vec.new(), Vec.new(), "/tmp",
-        5000u64, 4096u64, 4096u64, true, true,
-    )
-    let raw_program: str = run_captured(relative_program)
-    let error_program: TestErrorReply = std.json.decode<TestErrorReply>(raw_program)?
-    assert error_program.error.tag == "invalid-program"
-    assert error_program.error.message == "program is not valid"
-    let relative_folder: str = encode_request(
-        "/bin/sh", shell_arguments("exit 0"), Vec.new(), Vec.new(), "relative-folder",
-        5000u64, 4096u64, 4096u64, true, true,
-    )
-    let raw_folder: str = run_captured(relative_folder)
-    let error_folder: TestErrorReply = std.json.decode<TestErrorReply>(raw_folder)?
-    assert error_folder.error.tag == "invalid-working-folder"
-    assert error_folder.error.message == "working folder is not valid"
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let relative_program: str = encode_request(
+            "sh", shell_arguments("exit 0"), Vec.new(), Vec.new(), "/tmp",
+            5000u64, 4096u64, 4096u64, true, true,
+        )
+        let error_program: TestErrorReply = std.json.decode<TestErrorReply>(invoke(relative_program))?
+        assert error_program.error.tag == "invalid-program"
+        assert error_program.error.message == "program is not valid"
+        let relative_folder: str = encode_request(
+            "/bin/sh", shell_arguments("exit 0"), Vec.new(), Vec.new(), "relative-folder",
+            5000u64, 4096u64, 4096u64, true, true,
+        )
+        let error_folder: TestErrorReply = std.json.decode<TestErrorReply>(invoke(relative_folder))?
+        assert error_folder.error.tag == "invalid-working-folder"
+        assert error_folder.error.message == "working folder is not valid"
+    }
 }
 
 @target(os: "linux")
 test "capture_stdout_exact_limit_and_one_over" {
-    let exact_raw: str = run_captured(shell_request("printf abcd", "/tmp", 5000u64, 4u64, 4u64, true, true))
-    let exact: CaptureReply = std.json.decode<CaptureReply>(exact_raw)?
-    assert exact.exit_code == Option.Some { value: 0i64 }
-    assert text_of(exact.stdout) == "abcd"
-    assert !exact.stdout_overflow
-    let over_raw: str = run_captured(shell_request("printf abcde", "/tmp", 5000u64, 4u64, 4u64, true, true))
-    let over: CaptureReply = std.json.decode<CaptureReply>(over_raw)?
-    assert over.exit_code == Option.None
-    assert text_of(over.stdout) == "abcd"
-    assert over.stdout_overflow
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let exact: CaptureReply = std.json.decode<CaptureReply>(
+            invoke(shell_request("printf abcd", "/tmp", 5000u64, 4u64, 4u64, true, true))
+        )?
+        assert exact.exit_code == Option.Some { value: 0i64 }
+        assert text_of(exact.stdout) == "abcd"
+        assert !exact.stdout_overflow
+        let over: CaptureReply = std.json.decode<CaptureReply>(
+            invoke(shell_request("printf abcde", "/tmp", 5000u64, 4u64, 4u64, true, true))
+        )?
+        assert over.exit_code == Option.None
+        assert text_of(over.stdout) == "abcd"
+        assert over.stdout_overflow
+    }
 }
 
 @target(os: "linux")
 test "capture_stderr_exact_limit_and_one_over" {
-    let exact_raw: str = run_captured(shell_request("printf abcd >&2", "/tmp", 5000u64, 4u64, 4u64, true, true))
-    let exact: CaptureReply = std.json.decode<CaptureReply>(exact_raw)?
-    assert exact.exit_code == Option.Some { value: 0i64 }
-    assert text_of(exact.stderr) == "abcd"
-    assert !exact.stderr_overflow
-    let over_raw: str = run_captured(shell_request("printf abcde >&2", "/tmp", 5000u64, 4u64, 4u64, true, true))
-    let over: CaptureReply = std.json.decode<CaptureReply>(over_raw)?
-    assert over.exit_code == Option.None
-    assert text_of(over.stderr) == "abcd"
-    assert over.stderr_overflow
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let exact: CaptureReply = std.json.decode<CaptureReply>(
+            invoke(shell_request("printf abcd >&2", "/tmp", 5000u64, 4u64, 4u64, true, true))
+        )?
+        assert exact.exit_code == Option.Some { value: 0i64 }
+        assert text_of(exact.stderr) == "abcd"
+        assert !exact.stderr_overflow
+        let over: CaptureReply = std.json.decode<CaptureReply>(
+            invoke(shell_request("printf abcde >&2", "/tmp", 5000u64, 4u64, 4u64, true, true))
+        )?
+        assert over.exit_code == Option.None
+        assert text_of(over.stderr) == "abcd"
+        assert over.stderr_overflow
+    }
 }
 
 @target(os: "linux")
 test "capture_stderr_overflow_without_stop" {
-    let raw: str = run_captured(shell_request("printf ok; printf abcde >&2", "/tmp", 5000u64, 4u64, 4u64, true, false))
-    let reply: CaptureReply = std.json.decode<CaptureReply>(raw)?
-    assert reply.exit_code == Option.Some { value: 0i64 }
-    assert text_of(reply.stdout) == "ok"
-    assert text_of(reply.stderr) == "abcd"
-    assert !reply.stdout_overflow
-    assert reply.stderr_overflow
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let reply: CaptureReply = std.json.decode<CaptureReply>(
+            invoke(shell_request("printf ok; printf abcde >&2", "/tmp", 5000u64, 4u64, 4u64, true, false))
+        )?
+        assert reply.exit_code == Option.Some { value: 0i64 }
+        assert text_of(reply.stdout) == "ok"
+        assert text_of(reply.stderr) == "abcd"
+        assert !reply.stdout_overflow
+        assert reply.stderr_overflow
+    }
 }
 
 @target(os: "linux")
 test "capture_time_limit" {
-    let raw: str = run_captured(shell_request("sleep 1", "/tmp", 150u64, 4096u64, 4096u64, true, true))
-    let error: TestErrorReply = std.json.decode<TestErrorReply>(raw)?
-    assert error.error.tag == "process-wait-timeout"
-    assert error.error.message == "process exit timed out"
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let error: TestErrorReply = std.json.decode<TestErrorReply>(
+            invoke(shell_request("sleep 1", "/tmp", 150u64, 4096u64, 4096u64, true, true))
+        )?
+        assert error.error.tag == "process-wait-timeout"
+        assert error.error.message == "process exit timed out"
+    }
 }
 
 @target(os: "linux")
 test "time_limit_ends_descendants" {
-    let path: str = "/tmp/raktar-capture-287-timeout.pid"
-    let script: str = "sleep 30 & echo $$$$ $! > ${path}; wait"
-    let raw: str = run_captured(shell_request(script, "/tmp", 250u64, 4096u64, 4096u64, true, true))
-    let error: TestErrorReply = std.json.decode<TestErrorReply>(raw)?
-    assert error.error.tag == "process-wait-timeout"
-    let text: str = provide { std.sys.SystemFs } { std.sys.Fs.read_text(path) ?? "" }
-    let leader: i32 = pid_part(text, 0u64)
-    let descendant: i32 = pid_part(text, 1u64)
-    assert leader > 0 && descendant > 1
-    assert provide { std.sys.SystemProcess, std.sys.Clock.Live } { gone(leader) }
-    assert provide { std.sys.SystemProcess, std.sys.Clock.Live } { gone(descendant) }
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemFs } {
+        let path: str = "/tmp/raktar-capture-287-timeout.pid"
+        let script: str = "sleep 30 & echo $$$$ $! > ${path}; wait"
+        let error: TestErrorReply = std.json.decode<TestErrorReply>(
+            invoke(shell_request(script, "/tmp", 250u64, 4096u64, 4096u64, true, true))
+        )?
+        assert error.error.tag == "process-wait-timeout"
+        let text: str = std.sys.Fs.read_text(path) ?? ""
+        let leader: i32 = pid_part(text, 0u64)
+        let descendant: i32 = pid_part(text, 1u64)
+        assert leader > 0 && descendant > 1
+        assert gone(leader) && gone(descendant)
+    }
 }
 
 @target(os: "linux")
 test "time_limit_ends_term_ignoring_descendant" {
-    let path: str = "/tmp/raktar-capture-287-term.pid"
-    let script: str = "sh -c \"trap '' TERM; exec sleep 30\" & echo $$$$ $! > ${path}; wait"
-    let raw: str = run_captured(shell_request(script, "/tmp", 250u64, 4096u64, 4096u64, true, true))
-    let error: TestErrorReply = std.json.decode<TestErrorReply>(raw)?
-    assert error.error.tag == "process-wait-timeout"
-    let text: str = provide { std.sys.SystemFs } { std.sys.Fs.read_text(path) ?? "" }
-    let leader: i32 = pid_part(text, 0u64)
-    let descendant: i32 = pid_part(text, 1u64)
-    assert leader > 0 && descendant > 1
-    assert provide { std.sys.SystemProcess, std.sys.Clock.Live } { gone(leader) }
-    assert provide { std.sys.SystemProcess, std.sys.Clock.Live } { gone(descendant) }
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemFs } {
+        let path: str = "/tmp/raktar-capture-287-term.pid"
+        let script: str = "sh -c \"trap '' TERM; exec sleep 30\" & echo $$$$ $! > ${path}; wait"
+        let error: TestErrorReply = std.json.decode<TestErrorReply>(
+            invoke(shell_request(script, "/tmp", 250u64, 4096u64, 4096u64, true, true))
+        )?
+        assert error.error.tag == "process-wait-timeout"
+        let text: str = std.sys.Fs.read_text(path) ?? ""
+        let leader: i32 = pid_part(text, 0u64)
+        let descendant: i32 = pid_part(text, 1u64)
+        assert leader > 0 && descendant > 1
+        assert gone(leader) && gone(descendant)
+    }
 }
 
 @target(os: "linux")
 test "leader_exit_ends_descendants" {
-    let script: str = "sleep 30 & echo $$$$ $!; exit 7"
-    let raw: str = run_captured(shell_request(script, "/tmp", 5000u64, 4096u64, 4096u64, true, true))
-    let reply: CaptureReply = std.json.decode<CaptureReply>(raw)?
-    assert reply.exit_code == Option.Some { value: 7i64 }
-    let text: str = text_of(reply.stdout)
-    let leader: i32 = pid_part(text, 0u64)
-    let descendant: i32 = pid_part(text, 1u64)
-    assert leader > 0 && descendant > 1
-    assert provide { std.sys.SystemProcess, std.sys.Clock.Live } { gone(leader) }
-    assert provide { std.sys.SystemProcess, std.sys.Clock.Live } { gone(descendant) }
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let reply: CaptureReply = std.json.decode<CaptureReply>(
+            invoke(shell_request("sleep 30 & echo $$$$ $!; exit 7", "/tmp", 5000u64, 4096u64, 4096u64, true, true))
+        )?
+        assert reply.exit_code == Option.Some { value: 7i64 }
+        let text: str = text_of(reply.stdout)
+        let leader: i32 = pid_part(text, 0u64)
+        let descendant: i32 = pid_part(text, 1u64)
+        assert leader > 0 && descendant > 1
+        assert gone(leader) && gone(descendant)
+    }
 }
 
 @target(os: "linux")
+@timeout(secs: 30)
 test "captures_large_stdout_and_stderr_together" {
-    let size: u64 = 1_100_000u64
-    let script: str = r"head -c 1100000 /dev/zero | tr '\000' 'e' >&2; head -c 1100000 /dev/zero | tr '\000' 'o'"
-    let raw: str = run_captured(shell_request(script, "/tmp", 10_000u64, size, size, false, false))
-    let reply: CaptureReply = std.json.decode<CaptureReply>(raw)?
-    assert reply.exit_code == Option.Some { value: 0i64 }
-    assert reply.stdout.len() == size && reply.stderr.len() == size
-    assert all_bytes(reply.stdout, 'o') && all_bytes(reply.stderr, 'e')
-    assert !reply.stdout_overflow && !reply.stderr_overflow
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let size: u64 = 1_100_000u64
+        let script: str = r"head -c 1100000 /dev/zero | tr '\000' 'e' >&2; head -c 1100000 /dev/zero | tr '\000' 'o'"
+        let reply: CaptureReply = std.json.decode<CaptureReply>(
+            invoke(shell_request(script, "/tmp", 10_000u64, size, size, false, false))
+        )?
+        assert reply.exit_code == Option.Some { value: 0i64 }
+        assert reply.stdout.len() == size && reply.stderr.len() == size
+        assert all_bytes(reply.stdout, 'o') && all_bytes(reply.stderr, 'e')
+        assert !reply.stdout_overflow && !reply.stderr_overflow
+    }
 }
 
 @target(os: "linux")
 test "time_limit_counts_from_start_across_reads" {
-    let script: str = r"for i in 1 2 3 4 5 6 7 8; do printf x; sleep 0.1; done; sleep 30"
-    let started: u64 = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
-    let raw: str = run_captured(shell_request(script, "/tmp", 300u64, 4096u64, 4096u64, true, true))
-    let elapsed: u64 = provide { std.sys.Clock.Live } { std.sys.Clock.now() - started }
-    let error: TestErrorReply = std.json.decode<TestErrorReply>(raw)?
-    assert error.error.tag == "process-wait-timeout"
-    assert elapsed < 700_000_000u64
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let script: str = r"for i in 1 2 3 4 5 6 7 8; do printf x; sleep 0.1; done; sleep 30"
+        let started: u64 = std.sys.Clock.now()
+        let error: TestErrorReply = std.json.decode<TestErrorReply>(
+            invoke(shell_request(script, "/tmp", 300u64, 4096u64, 4096u64, true, true))
+        )?
+        let elapsed: u64 = std.sys.Clock.now() - started
+        assert error.error.tag == "process-wait-timeout"
+        assert elapsed < 700_000_000u64
+    }
 }
 
 @target(os: "linux")
 test "captures_non_utf8_bytes_byte_for_byte" {
-    let script: str = r"printf '\377\200A'; printf '\376B' >&2"
-    let raw: str = run_captured(shell_request(script, "/tmp", 5000u64, 4u64, 4u64, true, true))
-    let reply: CaptureReply = std.json.decode<CaptureReply>(raw)?
-    assert reply.exit_code == Option.Some { value: 0i64 }
-    assert reply.stdout.len() == 3u64 && reply.stderr.len() == 2u64
-    assert reply.stdout[0u64] == 255u8 && reply.stdout[1u64] == 128u8 && reply.stdout[2u64] == 65u8
-    assert reply.stderr[0u64] == 254u8 && reply.stderr[1u64] == 66u8
-    assert !reply.stdout_overflow && !reply.stderr_overflow
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let script: str = r"printf '\377\200A'; printf '\376B' >&2"
+        let reply: CaptureReply = std.json.decode<CaptureReply>(
+            invoke(shell_request(script, "/tmp", 5000u64, 4u64, 4u64, true, true))
+        )?
+        assert reply.exit_code == Option.Some { value: 0i64 }
+        assert reply.stdout.len() == 3u64 && reply.stderr.len() == 2u64
+        assert reply.stdout[0u64] == 255u8 && reply.stdout[1u64] == 128u8 && reply.stdout[2u64] == 65u8
+        assert reply.stderr[0u64] == 254u8 && reply.stderr[1u64] == 66u8
+        assert !reply.stdout_overflow && !reply.stderr_overflow
+    }
 }

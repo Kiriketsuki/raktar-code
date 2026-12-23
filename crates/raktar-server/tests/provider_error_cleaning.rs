@@ -116,7 +116,8 @@ fn install_log_capture() {
             .with_ansi(false)
             .with_writer(CaptureWriter)
             .finish();
-        let _ = tracing::subscriber::set_global_default(subscriber);
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("the log capture subscriber must install");
     });
 }
 
@@ -520,7 +521,13 @@ async fn spec05_a39_a40_b129_b130_b131_agent_error_keeps_no_secret_or_data() {
     let error_item = find_error_item(&projection, &run_id);
     assert_error_item_body(error_item, &expected);
     rig.shutdown().await;
-    assert_forbidden_absent(&captured_logs(), "log");
+    let logs = captured_logs();
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("access_session_opened")),
+        "the log capture holds no line from this turn: {logs}"
+    );
+    assert_forbidden_absent(&logs, "log");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

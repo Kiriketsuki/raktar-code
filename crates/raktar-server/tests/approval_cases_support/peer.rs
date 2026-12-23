@@ -104,7 +104,34 @@ async fn handle_prompt(
         .recv()
         .await
         .ok_or_else(|| "client closed before the turn handshake".to_owned())?;
-    send_messages(peer, marks, &turn.after, instructions, request_counter).await
+    send_messages(peer, marks, &turn.after, instructions, request_counter).await?;
+    send_barrier(peer, marks, request_counter).await
+}
+
+async fn send_barrier(
+    peer: &mut PipeEnd,
+    marks: &Marks,
+    request_counter: &mut usize,
+) -> Result<(), String> {
+    let request_id = format!("case-barrier-{}", *request_counter);
+    *request_counter += 1;
+    let params = json!({
+        "sessionId": marks.session(),
+        "toolCall": {"toolCallId": "case-barrier", "title": "Barrier", "kind": "read"},
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+        ],
+    });
+    let line = json!({
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "session/request_permission",
+        "params": params.clone(),
+    });
+    write_json(peer, &line.to_string()).await?;
+    let response = read_response(&mut peer.reader, &request_id).await?;
+    check_response(&response, "cancelled", &params)
 }
 
 async fn send_messages(

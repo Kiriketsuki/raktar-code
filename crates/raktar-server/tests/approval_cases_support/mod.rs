@@ -91,9 +91,19 @@ async fn run_connection(case: &Case, marks: &Marks) -> Result<CaseOutcome, Strin
         close_tx,
     );
     let (peer_result, client_result) = tokio::join!(peer, client);
-    peer_result?;
-    client_result?;
-    Ok(CaseOutcome::Ran)
+    match (peer_result, client_result) {
+        (Ok(()), Ok(())) => Ok(CaseOutcome::Ran),
+        (peer_result, client_result) => {
+            let mut errors = Vec::new();
+            if let Err(error) = peer_result {
+                errors.push(format!("peer: {error}"));
+            }
+            if let Err(error) = client_result {
+                errors.push(format!("client: {error}"));
+            }
+            Err(errors.join(", "))
+        }
+    }
 }
 
 async fn run_client(

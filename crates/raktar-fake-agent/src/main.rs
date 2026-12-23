@@ -489,7 +489,7 @@ fn handle_full_prompt(
         tool_status_update(TOOL_CALL_ID, ToolCallStatus::InProgress),
     ];
     if !options.permission_earlier_paths.is_empty() {
-        let content = options
+        let content: Vec<ToolCallContent> = options
             .permission_earlier_paths
             .iter()
             .map(|path| ToolCallContent::Diff(Diff::new(path.as_str(), "scripted diff")))

@@ -149,7 +149,7 @@ fn run_permission(cx: &ConnectionTo<Client>, log: &SharedLog, run: PermissionRun
         None => fields,
     };
     if !permission.locations.is_empty() {
-        let locations = permission
+        let locations: Vec<ToolCallLocation> = permission
             .locations
             .iter()
             .map(|path| ToolCallLocation::new(path.as_str()))
@@ -157,7 +157,7 @@ fn run_permission(cx: &ConnectionTo<Client>, log: &SharedLog, run: PermissionRun
         fields = fields.locations(locations);
     }
     if !permission.diff_paths.is_empty() {
-        let content = permission
+        let content: Vec<ToolCallContent> = permission
             .diff_paths
             .iter()
             .map(|path| ToolCallContent::Diff(Diff::new(path.as_str(), "scripted diff")))

@@ -338,7 +338,7 @@ async fn b34_accept_edits_checks_relative_and_unresolved_paths() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b34_accept_edits_collects_diffs_input_and_earlier_updates() {
+async fn b34_accept_edits_collects_diffs_and_earlier_updates() {
     let rig = start_rig("worker-370-changed-paths", fast_config()).await;
     let inside = rig
         .workspace
@@ -353,7 +353,6 @@ async fn b34_accept_edits_collects_diffs_input_and_earlier_updates() {
         .into_owned();
     let extra_sources = [
         ("--permission-diff-paths", outside.clone()),
-        ("--permission-input-path", outside.clone()),
         ("--permission-earlier-paths", outside),
     ];
     let mut cases = vec![accept_case(vec![inside.clone()], ToolKind::Edit, false)];

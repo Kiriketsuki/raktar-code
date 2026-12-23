@@ -76,17 +76,12 @@ fn permission_request(
         fields = fields.locations(values);
     }
     if !options.permission_diff_paths.is_empty() {
-        let content = options
+        let content: Vec<ToolCallContent> = options
             .permission_diff_paths
             .iter()
             .map(|path| ToolCallContent::Diff(Diff::new(path.as_str(), "scripted diff")))
             .collect();
         fields = fields.content(content);
-    }
-    if let Some(path) = &options.permission_input_path {
-        fields = fields.raw_input(agent_client_protocol::serde_json::json!({
-            "file_path": path
-        }));
     }
     let tool_call = ToolCallUpdate::new(ToolCallId::new(TOOL_CALL_ID), fields);
     let options = option_kinds

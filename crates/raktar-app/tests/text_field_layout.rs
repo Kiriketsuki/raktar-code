@@ -49,8 +49,7 @@ fn r1_8_multiline_wraps_grows_and_scrolls_to_cursor() {
     let rows = layout.visible_rows(&model);
     assert!(!rows.is_empty() && rows.len() <= 4);
     assert_ne!(layout.scroll_anchor(), (0, 0));
-    let wider = layout.update(&model, config(500.0, 20.0, 40.0), &metrics);
-    let _ = wider;
+    layout.update(&model, config(500.0, 20.0, 40.0), &metrics);
     assert!(layout.is_cursor_visible(&model));
 }
 
@@ -91,7 +90,7 @@ fn r1_8_single_line_scrolls_sideways_to_cursor() {
 #[test]
 fn r1_9_layout_returns_only_visible_lines_for_long_text() {
     let metrics = UniformMetrics;
-    let text = vec!["ab"; 60_000].join("\n");
+    let text = "ab\n".repeat(59_999) + "ab";
     let model = TextModel::new(TextConfig::multi_line()).set_value(&text, 0);
     let mut layout = FieldLayout::new(config(1000.0, 20.0, 100.0));
     layout.update(&model, config(1000.0, 20.0, 100.0), &metrics);
@@ -123,16 +122,16 @@ fn r1_8_cursor_stays_visible_after_moves_and_width_changes() {
     let model = TextModel::new(TextConfig::multi_line()).set_value(&text, 0);
     layout.update(&model, config(80.0, 20.0, 60.0), &metrics);
     assert!(layout.is_cursor_visible(&model));
-    let top = model.move_doc_start(false);
+    let top = model.clone().move_doc_start(false);
     layout.update(&top, config(80.0, 20.0, 60.0), &metrics);
     assert_eq!(layout.scroll_anchor(), (0, 0));
     assert!(layout.is_cursor_visible(&top));
-    let middle = model.select_to(Position::new(20, 5), false);
+    let middle = model.clone().select_to(Position::new(20, 5), false);
     layout.update(&middle, config(80.0, 20.0, 60.0), &metrics);
     assert!(layout.is_cursor_visible(&middle));
     layout.update(&middle, config(300.0, 20.0, 60.0), &metrics);
     assert!(layout.is_cursor_visible(&middle));
-    let end = model.move_doc_end(false);
+    let end = model.clone().move_doc_end(false);
     layout.update(&end, config(80.0, 20.0, 60.0), &metrics);
     assert!(layout.is_cursor_visible(&end));
 }

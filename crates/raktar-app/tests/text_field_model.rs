@@ -30,7 +30,7 @@ fn assert_valid(model: &TextModel) {
 struct Lcg(u64);
 
 impl Lcg {
-    fn next(&mut self) -> u64 {
+    fn step(&mut self) -> u64 {
         self.0 = self
             .0
             .wrapping_mul(6364136223846793005)
@@ -46,8 +46,8 @@ fn r1_1_random_edits_keep_cursor_and_selection_on_grapheme_boundaries() {
     let pieces = ["a", "é", "👨‍👩‍👧", "日", "e\u{301}", " ", "\n"];
     for step in 0..160u64 {
         let now = step * 50;
-        let text = pieces[(random.next() as usize) % pieces.len()];
-        model = match random.next() % 20 {
+        let text = pieces[(random.step() as usize) % pieces.len()];
+        model = match random.step() % 20 {
             0 => model.type_text(text, now),
             1 => model.paste(text, now),
             2 => model.insert_line_break(now),
@@ -55,22 +55,22 @@ fn r1_1_random_edits_keep_cursor_and_selection_on_grapheme_boundaries() {
             4 => model.delete_forward(now),
             5 => model.delete_word_backward(now),
             6 => model.delete_word_forward(now),
-            7 => model.move_left(random.next() % 2 == 0),
-            8 => model.move_right(random.next() % 2 == 0),
-            9 => model.move_word_left(random.next() % 2 == 0),
-            10 => model.move_word_right(random.next() % 2 == 0),
-            11 => model.move_up(random.next() % 2 == 0),
-            12 => model.move_down(random.next() % 2 == 0),
-            13 => model.move_home(random.next() % 2 == 0),
-            14 => model.move_end(random.next() % 2 == 0),
-            15 => model.move_doc_start(random.next() % 2 == 0),
-            16 => model.move_doc_end(random.next() % 2 == 0),
+            7 => model.move_left(random.step() % 2 == 0),
+            8 => model.move_right(random.step() % 2 == 0),
+            9 => model.move_word_left(random.step() % 2 == 0),
+            10 => model.move_word_right(random.step() % 2 == 0),
+            11 => model.move_up(random.step() % 2 == 0),
+            12 => model.move_down(random.step() % 2 == 0),
+            13 => model.move_home(random.step() % 2 == 0),
+            14 => model.move_end(random.step() % 2 == 0),
+            15 => model.move_doc_start(random.step() % 2 == 0),
+            16 => model.move_doc_end(random.step() % 2 == 0),
             17 => model.undo(now),
             18 => model.redo(now),
             _ => model.compose_text(text, now),
         };
-        if random.next() % 7 == 0 {
-            model = if random.next() % 2 == 0 {
+        if random.step() % 7 == 0 {
+            model = if random.step() % 2 == 0 {
                 model.commit_composition(None, now)
             } else {
                 model.cancel_composition()
@@ -339,7 +339,7 @@ fn r1_6_single_line_paste_turns_each_line_break_into_a_space() {
 
 #[test]
 fn r1_9_model_edit_touches_one_line_in_long_text() {
-    let text = vec!["ab"; 60_000].join("\n");
+    let text = "ab\n".repeat(59_999) + "ab";
     let model = TextModel::new(TextConfig::multi_line()).set_value(&text, 0);
     let before: Vec<u64> = (0..model.line_count())
         .map(|line| model.line_revision(line).unwrap_or(0))

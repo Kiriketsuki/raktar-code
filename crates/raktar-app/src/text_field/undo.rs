@@ -95,7 +95,9 @@ impl UndoHistory {
                 }
                 MergeMode::PrependRemoved => {
                     self.undo_bytes = self.undo_bytes.saturating_add(entry.removed.len());
-                    last.removed = format!("{}{}", entry.removed, last.removed);
+                    let mut removed = entry.removed;
+                    removed.push_str(&last.removed);
+                    last.removed = removed;
                     last.start = entry.start;
                 }
                 MergeMode::Replace => {}

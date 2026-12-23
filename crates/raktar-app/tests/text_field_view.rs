@@ -119,8 +119,8 @@ fn type_chars(cx: &mut VisualTestContext, text: &str) {
     }
 }
 
-#[test]
-fn r1_2_input_hooks_handle_utf16_and_multi_unit_chars() {
+#[gpui::test]
+fn r1_2_input_hooks_handle_utf16_and_multi_unit_chars(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::single_line()),
@@ -146,8 +146,8 @@ fn r1_2_input_hooks_handle_utf16_and_multi_unit_chars() {
     assert!(selected.is_some_and(|value| value.range == (3..3)));
 }
 
-#[test]
-fn r1_4_composition_start_change_end_is_one_undo_step() {
+#[gpui::test]
+fn r1_4_composition_start_change_end_is_one_undo_step(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::single_line()),
@@ -181,8 +181,8 @@ fn r1_4_composition_start_change_end_is_one_undo_step() {
     assert_eq!(value(&fixture.field, cx), "日本");
 }
 
-#[test]
-fn r1_4_composition_escape_cancel_blur_and_owner_value() {
+#[gpui::test]
+fn r1_4_composition_escape_cancel_blur_and_owner_value(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::single_line()),
@@ -218,8 +218,8 @@ fn r1_4_composition_escape_cancel_blur_and_owner_value() {
     assert!(!fixture.field.read_with(cx, |view, _| view.is_composing()));
 }
 
-#[test]
-fn r1_6_copy_cut_paste_and_single_line_breaks() {
+#[gpui::test]
+fn r1_6_copy_cut_paste_and_single_line_breaks(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::single_line()).set_value("hello world", 0),
@@ -242,8 +242,8 @@ fn r1_6_copy_cut_paste_and_single_line_breaks() {
     assert_eq!(value(&fixture.field, cx), "a b c dx y");
 }
 
-#[test]
-fn r1_6_multiline_paste_keeps_lines() {
+#[gpui::test]
+fn r1_6_multiline_paste_keeps_lines(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::multi_line()),
@@ -254,10 +254,12 @@ fn r1_6_multiline_paste_keeps_lines() {
     });
     assert_eq!(value(&fixture.field, cx), "x\ny");
     assert_eq!(cursor(&fixture.field, cx), Position::new(1, 1));
+    let tree = support::a11y_tree(cx);
+    assert!(tree.contains("\"role\": \"MultilineTextInput\""));
 }
 
-#[test]
-fn r1_7_mouse_click_double_triple_shift_and_drag_outside() {
+#[gpui::test]
+fn r1_7_mouse_click_double_triple_shift_and_drag_outside(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::single_line()).set_value("hello world", 0),
@@ -338,8 +340,8 @@ fn shift_click(cx: &mut VisualTestContext, position: Point<Pixels>) {
     });
 }
 
-#[test]
-fn r1_10_enter_reports_modifiers_repeat_and_line_break() {
+#[gpui::test]
+fn r1_10_enter_reports_modifiers_repeat_and_line_break(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::multi_line()),
@@ -371,8 +373,8 @@ fn r1_10_enter_reports_modifiers_repeat_and_line_break() {
     assert_eq!(value(&fixture.field, cx), "\n");
 }
 
-#[test]
-fn r1_10_enter_during_composition_ends_it_only() {
+#[gpui::test]
+fn r1_10_enter_during_composition_ends_it_only(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::multi_line()),
@@ -389,8 +391,8 @@ fn r1_10_enter_during_composition_ends_it_only() {
     assert_eq!(value(&fixture.field, cx), "あ");
 }
 
-#[test]
-fn r1_10_tab_leaves_field_and_emits_event() {
+#[gpui::test]
+fn r1_10_tab_leaves_field_and_emits_event(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::single_line()),
@@ -407,8 +409,8 @@ fn r1_10_tab_leaves_field_and_emits_event() {
     assert_eq!(value(&fixture.field, cx), "");
 }
 
-#[test]
-fn r1_10_escape_uses_shared_open_parts() {
+#[gpui::test]
+fn r1_10_escape_uses_shared_open_parts(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::single_line()),
@@ -437,8 +439,8 @@ fn r1_10_escape_uses_shared_open_parts() {
     assert!(event.key == TextKey::Escape && !event.composition_open);
 }
 
-#[test]
-fn r1_10_escape_cancels_composition_before_open_parts() {
+#[gpui::test]
+fn r1_10_escape_cancels_composition_before_open_parts(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::single_line()),
@@ -468,8 +470,8 @@ fn r1_10_escape_cancels_composition_before_open_parts() {
     assert!(last_key(|| events.try_recv().ok()).is_none());
 }
 
-#[test]
-fn r1_10_focus_in_and_focus_out_events() {
+#[gpui::test]
+fn r1_10_focus_in_and_focus_out_events(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::single_line()),
@@ -495,8 +497,8 @@ fn r1_10_focus_in_and_focus_out_events() {
     assert!(saw_in);
 }
 
-#[test]
-fn r1_11_disabled_field_takes_no_edit_anywhere() {
+#[gpui::test]
+fn r1_11_disabled_field_takes_no_edit_anywhere(cx: &mut TestAppContext) {
     let model =
         TextModel::new(TextConfig::single_line().mode(FieldMode::Disabled)).set_value("secret", 0);
     let (fixture, cx) = setup(cx, model, TextFieldProps::new("Secret"));
@@ -514,8 +516,8 @@ fn r1_11_disabled_field_takes_no_edit_anywhere() {
     assert!(!accepts);
 }
 
-#[test]
-fn r1_11_read_only_and_invalid_forms_have_marks() {
+#[gpui::test]
+fn r1_11_read_only_and_invalid_forms_have_marks(cx: &mut TestAppContext) {
     let model =
         TextModel::new(TextConfig::single_line().mode(FieldMode::ReadOnly)).set_value("keep", 0);
     let (fixture, cx) = setup(cx, model, TextFieldProps::new("Read only").invalid(true));
@@ -529,13 +531,13 @@ fn r1_11_read_only_and_invalid_forms_have_marks() {
     assert!(tree.contains("\"label\": \"Read only\""));
     assert!(tree.contains("Read only"));
     assert!(tree.contains("Read only, Invalid value"));
+    assert!(tree.contains("\"value\": \"keep\""));
 }
 
-#[test]
-fn r1_11_disabled_form_has_description() {
+#[gpui::test]
+fn r1_11_disabled_form_has_description(cx: &mut TestAppContext) {
     let model = TextModel::new(TextConfig::single_line().mode(FieldMode::Disabled));
-    let (fixture, cx) = setup(cx, model, TextFieldProps::new("Disabled field"));
-    let _ = fixture;
+    let (_fixture, cx) = setup(cx, model, TextFieldProps::new("Disabled field"));
     let tree = support::a11y_tree(cx);
     assert!(tree.contains("\"role\": \"TextInput\""));
     assert!(tree.contains("\"label\": \"Disabled field\""));
@@ -566,8 +568,8 @@ fn hidden_hooks_are_none(field: &Entity<TextFieldView>, cx: &mut VisualTestConte
     })
 }
 
-#[test]
-fn r1_12_hidden_field_never_gives_value_out() {
+#[gpui::test]
+fn r1_12_hidden_field_never_gives_value_out(cx: &mut TestAppContext) {
     let model = TextModel::new(TextConfig::single_line().hidden()).set_value("secret word", 0);
     let (fixture, cx) = setup(cx, model, TextFieldProps::new("Password"));
     let tree = support::a11y_tree(cx);
@@ -585,9 +587,9 @@ fn r1_12_hidden_field_never_gives_value_out() {
     assert_eq!(cursor(&fixture.field, cx), Position::new(0, 10));
 }
 
-#[test]
-fn r1_9_key_press_shapes_one_line_and_draws_only_visible_lines() {
-    let text = vec!["ab"; 60_000].join("\n");
+#[gpui::test]
+fn r1_9_key_press_shapes_one_line_and_draws_only_visible_lines(cx: &mut TestAppContext) {
+    let text = "ab\n".repeat(59_999) + "ab";
     let model = TextModel::new(TextConfig::multi_line()).set_value(&text, 0);
     let (fixture, cx) = setup(
         cx,
@@ -619,8 +621,8 @@ fn r1_9_key_press_shapes_one_line_and_draws_only_visible_lines() {
     assert!(visible <= 12);
 }
 
-#[test]
-fn r1_8_growth_and_width_change_keep_cursor_visible() {
+#[gpui::test]
+fn r1_8_growth_and_width_change_keep_cursor_visible(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
         cx,
         TextModel::new(TextConfig::multi_line()),

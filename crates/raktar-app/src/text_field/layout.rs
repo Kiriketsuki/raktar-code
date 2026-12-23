@@ -90,9 +90,10 @@ impl FieldLayout {
             config.width != self.config.width || config.multiline != self.config.multiline;
         let structural_changed = self.synced_seq != Some(model.seq);
         self.config = config;
-        if self.entries.is_empty() || wrap_changed {
-            self.rebuild_all(model, metrics);
-        } else if structural_changed && !self.apply_change(model, metrics) {
+        let rebuild = self.entries.is_empty()
+            || wrap_changed
+            || (structural_changed && !self.apply_change(model, metrics));
+        if rebuild {
             self.rebuild_all(model, metrics);
         }
         self.synced_seq = Some(model.seq);
@@ -175,7 +176,13 @@ impl FieldLayout {
     fn update_height(&mut self) {
         let total = self.total_visual_lines as f32 * self.config.line_height;
         let min_height = self.config.min_height.min(self.config.max_height);
-        self.height = total.min(self.config.max_height).max(min_height).max(0.0);
+        let capped = total.min(self.config.max_height);
+        let height = if capped < min_height {
+            min_height
+        } else {
+            capped
+        };
+        self.height = if height < 0.0 { 0.0 } else { height };
     }
 
     fn capacity_rows(&self) -> usize {

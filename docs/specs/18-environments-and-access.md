@@ -133,9 +133,9 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 
 - B47. A caller with `sessions-manage` creates an access invitation through Access invitation create of `02-wire-protocol.md`. It needs no `sessions-read` scope.
 - B48. The caller may put only scopes it holds into the invitation.
-- B49. The caller may give the invitation an optional label.
+- B49. The caller may give the invitation an optional label. `02-wire-protocol.md` B218 and B219 give the form and the bound of this label.
 - B50. The standard grant holds `state-read`, `state-operate`, `settings-update`, `providers-configure`, `files-read`, `sessions-read` and `sessions-manage`.
-- B51. When the create call omits `scopes`, the invitation gets the standard grant.
+- B51. When the create call omits `scopes`, the server takes the standard grant as the list. `02-wire-protocol.md` B102 says what a caller gets that lacks one scope of this grant.
 - B52. The app offers two presets for the scopes of a new invitation: read only and standard.
 - B53. The read only preset selects `state-read` and `files-read` when the caller holds them.
 - B54. The standard preset selects every scope of the standard grant that the caller holds.
@@ -145,7 +145,7 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 - B58. A new invitation lasts five minutes from its creation.
 - B59. An invitation code is one-time. A successful Remote session start spends it.
 - B60. The code appears only in the create reply to the client that made the invitation.
-- B61. The creating client holds the code in memory only for the current access page view. It shows the link and code from that copy.
+- B61. The creating client holds the code in memory only for the current access page view. It shows the link and code from that copy. A client without `sessions-read` has no row for the new invitation, so it shows no link and no code. `15-settings-and-preferences.md` B102 says it too.
 - B62. Another client sees the invitation record without the code. It tells the person to create a new invitation to share from that client.
 - B63. A caller with `sessions-manage` revokes an open invitation through Access invitation revoke. A revoked invitation starts no session.
 - B64. Revoking an invitation ends no access session that was opened from it.
@@ -177,6 +177,10 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 - B155. The text of `sessions-manage` says that the holder can create and revoke access invitations and end other access sessions.
 - B156. The warning of B57 does not replace the text of B155. The text shows all the time. The warning shows in addition, only while `sessions-manage` is selected. This is baseline behaviour.
 - B157. The scope `files-read` has the text of B139, and the scope `providers-configure` has the text of B145. Neither scope has a second text. The text of B145 also says that the holder can change the settings of the local agent. The baseline names this work in its text too.
+
+### Slice 2: Warning beside the scope that starts agents
+
+- B158. The app also warns while `state-operate` is selected. The warning says that the holder can set each thread to Unrestricted. It says that an agent can then run commands with no question. It has the form and the place of the warning of B57, and it shows in addition to the text of B152. This is a rule of Raktar Code, not baseline behaviour. The baseline has no such warning.
 
 ### Invitation link and typed code
 
@@ -268,7 +272,7 @@ Access invitation states are Open, Spent, Revoked and Expired.
 - Expired to Revoked on Access invitation revoke of an expired unused invitation.
 - Spent and Revoked are final. An expired unused invitation can still move to Revoked.
 
-Access session states are Active, Revoked and Expired as in `02-wire-protocol.md`. The access session list holds only Active sessions. A revoked or expired session refuses its token and closes its sockets. A local desktop session also ends on replacement and expiry.
+Access session states are Active, Revoked and Expired as in `02-wire-protocol.md`. The access session list holds each Active session. It also holds an expired one while a socket of it is open, as `02-wire-protocol.md` B217 says. A revoked or expired session refuses its token and closes its sockets. A local desktop session also ends on replacement and expiry.
 
 Environment entry states are enabled or paused. A new entry is enabled. An enabled entry moves to paused on switch off. A paused entry moves to enabled on switch on and opens a connection. Removing the entry removes it and its local data. An entry is also pinned or unpinned. The connection state of an enabled entry follows `14-interface-state-and-sync.md`. The local environment has no entry state.
 
@@ -416,6 +420,7 @@ This area uses the wire protocol of `02-wire-protocol.md`. That spec owns every 
 - A33. (B144) A remote session with the standard preset adds a project for another folder that is no root. It then reads a file in that folder and gets the contents.
 - A34. (B145, B146, B147, B148, B149) Open the dialog in a session that holds every scope of the standard grant. Check the text beside the scope `providers-configure` and its meaning. Check that the text of the standard preset names the same ability. Check that the text of the read only preset does not name it. Clear the selection and check that these texts stay. Open the dialog in a session that holds only `state-read`, `state-operate` and `sessions-manage`. Check that the dialog has no check box for `providers-configure`. Check that the text of the standard preset names the start of an agent. Check that no text of the dialog names a program of the holder. Open a remote session that holds only `providers-configure`. Save another executable and the enabled flag of the local agent in this session. Check that the server accepts the save and that the ready check starts this executable.
 - A35. (B150, B151, B152, B153, B154, B155, B156, B157) Open the dialog in a session that holds every scope of the standard grant. Check that it has seven scope check boxes with one text each. Check the meaning of each text against B139, B145, B151 to B155 and B157. Clear the selection. Check that the seven texts stay and that the warning of B57 does not show. Select `sessions-manage`. Check that its text stays and that the warning shows too. Take this selection away. Check that the text stays and that the warning goes. Open the dialog in a session that holds only `state-read` and `sessions-manage`. Check that it has two scope check boxes with one text each.
+- A36. (B61, B158) Open the dialog in a session that holds every scope of the standard grant. Check that a warning on Unrestricted shows, because the dialog opens with the standard preset. Check that it says that an agent can then run commands with no question. Check that the text of the scope `state-operate` shows too. Take the selection of `state-operate` away. Check that this warning goes away and that the text of the scope stays. Create an invitation in a session with `sessions-manage` and without `sessions-read`. Check that the page shows no code and no link.
 
 ## Open questions
 

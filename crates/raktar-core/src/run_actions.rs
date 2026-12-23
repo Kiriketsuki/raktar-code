@@ -1,12 +1,11 @@
 use crate::run_types::{
     ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_TYPE_MESSAGE, ATTEMPT_STATUS_PENDING,
     FIRST_ATTEMPT_ORDINAL, MESSAGE_MAKER_USER, MESSAGE_ROLE_USER, RELEASE_WORKER_ACTION_KIND,
-    RunError, START_TURN_ACTION_KIND, THREAD_STATUS_QUEUED,
+    START_TURN_ACTION_KIND, THREAD_STATUS_QUEUED,
 };
-use crate::{CoreError, DecisionState};
 use raktar_messages::{
     ActionRequest, ActionStatus, ActionTimes, ActivityItemRecord, AttemptRecord, QueuedMessage,
-    RunRecord, ThreadRecord, Value, record_field,
+    RunRecord, ThreadRecord, Value,
 };
 
 const TURN_START_ACTION_PREFIX: &str = "turn-start:";
@@ -22,41 +21,20 @@ pub(crate) fn stop_turn_action_id(command_id: &str, attempt_id: &str) -> String 
 }
 
 pub(crate) fn start_turn_action(
-    state: &DecisionState,
     command_id: &str,
     occurred_at: &str,
-    thread: &ThreadRecord,
     run: &RunRecord,
     attempt: &AttemptRecord,
-) -> Result<ActionRequest, CoreError> {
-    let item = state
-        .activity_item(&run.user_message_id)
-        .ok_or(CoreError::Run(RunError::MessageNotFound))?;
-    let text = message_item_text(item)?;
-    let folder = state
-        .project(&thread.project_id)
-        .map(|project| project.workspace_root.as_str())
-        .unwrap_or_default();
-    let body = Value::Record(vec![
-        text_field("thread_id", &thread.thread_id),
-        text_field("run_id", &run.run_id),
-        text_field("attempt_id", &attempt.attempt_id),
-        text_field("user_message_id", &item.item_id),
-        text_field("message_text", text),
-        text_field("provider", &thread.provider),
-        text_field("model", &thread.model),
-        text_field("permission_mode", &thread.permission_mode),
-        text_field("work_style", &thread.work_style),
-        text_field("folder", folder),
-    ]);
-    Ok(action_request(
+) -> ActionRequest {
+    let ids = crate::run_turn_start::StartTurnIds::for_run(run, attempt);
+    action_request(
         command_id,
         occurred_at,
-        &thread.thread_id,
+        &run.thread_id,
         START_TURN_ACTION_KIND,
         turn_start_action_id(&attempt.attempt_id),
-        body,
-    ))
+        ids.to_body(),
+    )
 }
 
 pub(crate) fn stop_turn_action(
@@ -239,11 +217,4 @@ fn message_item_body(maker: &str, text: String, created_at: &str) -> Value {
         text_field("text", &text),
         text_field("created_at", created_at),
     ])
-}
-
-fn message_item_text(item: &ActivityItemRecord) -> Result<&str, CoreError> {
-    match record_field(&item.body, "text") {
-        Ok(Value::Text(text)) => Ok(text.as_str()),
-        _ => Err(CoreError::Run(RunError::MessageNotFound)),
-    }
 }

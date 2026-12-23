@@ -1,10 +1,10 @@
 use super::*;
 use raktar_core::{
-    ACTIVITY_ITEM_CHANGED_EVENT, ATTEMPT_STATUS_CANCELLED, EditQueuedMessage, FIRST_ITEM_NUMBER,
-    FIRST_RUN_ORDINAL, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_UNRESTRICTED, RUN_ORDINAL_STRIDE,
-    RemoveQueuedMessage, START_TURN_ACTION_KIND, THREAD_RENAMED_EVENT, THREAD_STATUS_CANCELLED,
-    THREAD_STATUS_COMPLETED, THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING,
-    decide_edit_queued_message, decide_remove_queued_message,
+    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, ATTEMPT_STATUS_CANCELLED,
+    EditQueuedMessage, FIRST_ITEM_NUMBER, FIRST_RUN_ORDINAL, PERMISSION_MODE_ASK_FIRST,
+    PERMISSION_MODE_UNRESTRICTED, RUN_ORDINAL_STRIDE, RemoveQueuedMessage, START_TURN_ACTION_KIND,
+    THREAD_RENAMED_EVENT, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED, THREAD_STATUS_QUEUED,
+    THREAD_STATUS_STARTING, decide_edit_queued_message, decide_remove_queued_message,
 };
 use raktar_messages::{
     ActivityItemChanged, ActivityItemRecord, FromValue, ToValue, Value, record_field,
@@ -29,6 +29,16 @@ fn has_item_event(decision: &RunDecision) -> bool {
         .any(|event| event.event_type == ACTIVITY_ITEM_CHANGED_EVENT)
 }
 
+fn has_item_change(decision: &RunDecision) -> bool {
+    decision
+        .read_model_changes
+        .iter()
+        .any(|change| match change {
+            raktar_messages::ReadModelChange::Put { kind, .. } => kind == ACTIVITY_ITEM_RECORD_KIND,
+            raktar_messages::ReadModelChange::Delete { .. } => false,
+        })
+}
+
 fn body_text(item: &ActivityItemRecord, name: &str) -> String {
     match record_field(&item.body, name) {
         Ok(Value::Text(text)) => text.clone(),
@@ -43,30 +53,41 @@ fn queued_run_state() -> DecisionState {
     state
 }
 
-fn complete_run(state: DecisionState, command_id: &str, run_id: &str) -> DecisionState {
+fn complete_run_collecting(
+    state: DecisionState,
+    command_id: &str,
+    run_id: &str,
+    items: &mut Vec<ActivityItemRecord>,
+) -> DecisionState {
     let attempt_id = attempt_for(run_id);
-    let (state, _) = turn_started(
+    let (state, started) = turn_started(
         state,
         &format!("cmd-start-{command_id}"),
         run_id,
         &attempt_id,
     );
-    let (state, _) = turn_ended(
+    collect_item_events(&started, items);
+    let (state, ended) = turn_ended(
         state,
         &format!("cmd-end-{command_id}"),
         run_id,
         &attempt_id,
         TurnEndState::Completed,
     );
+    collect_item_events(&ended, items);
     state
 }
 
 #[test]
 fn b116_b117_late_item_of_an_older_run_stands_above_the_message_of_the_next_run() {
     let state = idle_thread_state();
-    let (state, _) = send_message_state(state, "cmd-send-1", "run-1", DeliveryChoice::Automatic);
-    let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
-    let state = complete_run(state, "run-1", "run-1");
+    let (state, first) =
+        send_message_state(state, "cmd-send-1", "run-1", DeliveryChoice::Automatic);
+    let (state, second) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
+    let mut items = Vec::new();
+    collect_item_events(&first, &mut items);
+    collect_item_events(&second, &mut items);
+    let state = complete_run_collecting(state, "run-1", "run-1", &mut items);
     assert_eq!(
         state.run("run-1").expect("run 1").ordinal,
         FIRST_RUN_ORDINAL
@@ -94,16 +115,18 @@ fn b116_b117_late_item_of_an_older_run_stands_above_the_message_of_the_next_run(
         run_id: Some("run-1".to_string()),
         turn_step_id: None,
         payload: ActivityItemChanged {
-            item: late_item,
+            item: late_item.clone(),
             continues_from: None,
         }
         .to_value(),
     };
     let state = apply(state, &event).expect("apply late item");
-    let ordinals: Vec<(String, u64)> = state
-        .thread_items(THREAD_ID)
+    assert_eq!(state.next_item_number("run-1").expect("next number"), 3);
+    items.push(late_item);
+    let items = sorted_items(items);
+    let ordinals: Vec<(String, u64)> = items
         .into_iter()
-        .map(|item| (item.item_id.clone(), item.ordinal))
+        .map(|item| (item.item_id, item.ordinal))
         .collect();
     assert_eq!(
         ordinals,
@@ -124,12 +147,18 @@ fn b116_b117_late_item_of_an_older_run_stands_above_the_message_of_the_next_run(
 #[test]
 fn b18_b116_b117_two_runs_where_the_newer_run_starts_first_order_by_ordinal() {
     let state = idle_thread_state();
-    let (state, _) = send_message_state(state, "cmd-send-1", "run-1", DeliveryChoice::Automatic);
-    let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
+    let (state, first) =
+        send_message_state(state, "cmd-send-1", "run-1", DeliveryChoice::Automatic);
+    let (state, second) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
+    let mut items = Vec::new();
+    collect_item_events(&first, &mut items);
+    collect_item_events(&second, &mut items);
     let stop = stop_command("cmd-stop", TIME_2);
     let stopped = decide_stop_thread(&state, &stop).expect("stop starting");
     let state = apply_run(state, &stopped);
-    let (state, _) = send_message_state(state, "cmd-send-3", "run-3", DeliveryChoice::Automatic);
+    let (state, third) =
+        send_message_state(state, "cmd-send-3", "run-3", DeliveryChoice::Automatic);
+    collect_item_events(&third, &mut items);
     assert_eq!(state.run("run-2").expect("run 2").ordinal, 2);
     assert_eq!(state.run("run-3").expect("run 3").ordinal, 3);
     assert_eq!(
@@ -141,10 +170,10 @@ fn b18_b116_b117_two_runs_where_the_newer_run_starts_first_order_by_ordinal() {
         THREAD_STATUS_QUEUED
     );
     assert_eq!(thread_status(&state), THREAD_STATUS_STARTING);
-    let state = complete_run(state, "run-3", "run-3");
+    let state = complete_run_collecting(state, "run-3", "run-3", &mut items);
     assert_eq!(state.run("run-2").expect("run 2").ordinal, 4);
     assert_eq!(thread_status(&state), THREAD_STATUS_STARTING);
-    let items = state.thread_items(THREAD_ID);
+    let items = sorted_items(items);
     let ids: Vec<&str> = items.iter().map(|item| item.item_id.as_str()).collect();
     assert_eq!(ids, vec!["message-run-1", "message-run-3", "message-run-2"]);
     let ordinals: Vec<u64> = items.iter().map(|item| item.ordinal).collect();
@@ -164,7 +193,7 @@ fn b117_b119_a_queued_message_makes_no_item_until_its_run_starts() {
     let (state, _) = send_message_state(state, "cmd-send-1", "run-1", DeliveryChoice::Automatic);
     let (state, queued) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
     assert!(!has_item_event(&queued));
-    assert!(state.activity_item("message-run-2").is_none());
+    assert!(!has_item_change(&queued));
     let run = state.run("run-2").expect("queued run");
     let message = run.queued_message.as_ref().expect("queued message");
     assert_eq!(message.message_id, "message-run-2");
@@ -190,9 +219,9 @@ fn b117_b119_a_queued_message_makes_no_item_until_its_run_starts() {
     assert_eq!(run.status, THREAD_STATUS_STARTING);
     assert_eq!(run.ordinal, 2);
     assert!(run.queued_message.is_none());
-    let item = state.activity_item("message-run-2").expect("started item");
-    assert_eq!(item.ordinal, item_ordinal(2, FIRST_ITEM_NUMBER));
-    assert_eq!(body_text(item, "text"), "Text for run-2");
+    assert_eq!(payload.item.ordinal, item_ordinal(2, FIRST_ITEM_NUMBER));
+    assert_eq!(body_text(&payload.item, "text"), "Text for run-2");
+    assert_eq!(state.next_item_number("run-2").expect("next number"), 2);
 }
 
 #[test]
@@ -201,7 +230,8 @@ fn b117_b2_b6_queued_run_keeps_its_ordinal_when_no_newer_run_started() {
     let (state, _) = send_message_state(state, "cmd-send-1", RUN_ID, DeliveryChoice::Automatic);
     let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
     let (state, _) = send_message_state(state, "cmd-send-3", "run-3", DeliveryChoice::Queue);
-    let state = complete_run(state, "run-1", RUN_ID);
+    let mut items = Vec::new();
+    let state = complete_run_collecting(state, "run-1", RUN_ID, &mut items);
     assert_eq!(
         state.run(RUN_ID).expect("run 1").status,
         THREAD_STATUS_COMPLETED
@@ -232,6 +262,7 @@ fn b117_b29_b32_edit_and_removal_of_a_queued_message_keep_it_out_of_items() {
     };
     let edited = decide_edit_queued_message(&state, &edit).expect("edit queued message");
     assert!(!has_item_event(&edited));
+    assert!(!has_item_change(&edited));
     let state = apply_run(state, &edited);
     let run = state.run("run-2").expect("edited run");
     assert_eq!(run.status, THREAD_STATUS_QUEUED);
@@ -240,7 +271,6 @@ fn b117_b29_b32_edit_and_removal_of_a_queued_message_keep_it_out_of_items() {
     assert_eq!(message.message_id, "message-run-2");
     assert_eq!(message.maker, "user");
     assert_eq!(message.created_at, TIME_2);
-    assert!(state.activity_item("message-run-2").is_none());
     let remove = RemoveQueuedMessage {
         command_id: "cmd-remove".to_string(),
         event_id: "evt-remove".to_string(),
@@ -250,6 +280,7 @@ fn b117_b29_b32_edit_and_removal_of_a_queued_message_keep_it_out_of_items() {
     };
     let removed = decide_remove_queued_message(&state, &remove).expect("remove queued message");
     assert!(!has_item_event(&removed));
+    assert!(!has_item_change(&removed));
     let state = apply_run(state, &removed);
     let run = state.run("run-2").expect("cancelled run");
     assert_eq!(run.status, THREAD_STATUS_CANCELLED);
@@ -258,32 +289,34 @@ fn b117_b29_b32_edit_and_removal_of_a_queued_message_keep_it_out_of_items() {
     let attempt = state.attempt("attempt-run-2").expect("attempt");
     assert_eq!(attempt.status, ATTEMPT_STATUS_CANCELLED);
     assert_eq!(attempt.completed_at.as_deref(), Some(TIME_3));
-    assert!(state.activity_item("message-run-2").is_none());
-    assert!(
-        !state
-            .activity_items()
-            .any(|item| item.item_id == "message-run-2")
-    );
+    assert_eq!(state.highest_item_number("run-2"), None);
 }
 
 #[test]
 fn b18_b116_b117_a_new_message_on_a_held_queue_starts_first_and_older_runs_follow_in_order() {
     let state = running_state();
-    let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
-    let (state, _) = send_message_state(state, "cmd-send-3", "run-3", DeliveryChoice::Queue);
+    let (state, second) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
+    let (state, third) = send_message_state(state, "cmd-send-3", "run-3", DeliveryChoice::Queue);
+    let mut items = Vec::new();
+    collect_item_events(&second, &mut items);
+    collect_item_events(&third, &mut items);
+    items.push(message_item_record());
     let stop = stop_command("cmd-stop", TIME_3);
     let stopped = decide_stop_thread(&state, &stop).expect("stop");
     let state = apply_run(state, &stopped);
-    let (state, _) = turn_ended(
+    let (state, ended) = turn_ended(
         state,
         "cmd-end-1",
         "run-1",
         ATTEMPT_ID,
         TurnEndState::Interrupted,
     );
+    collect_item_events(&ended, &mut items);
     assert!(state.run("run-2").expect("run 2").on_hold);
     assert!(state.run("run-3").expect("run 3").on_hold);
-    let (state, _) = send_message_state(state, "cmd-send-4", "run-4", DeliveryChoice::Automatic);
+    let (state, fourth) =
+        send_message_state(state, "cmd-send-4", "run-4", DeliveryChoice::Automatic);
+    collect_item_events(&fourth, &mut items);
     assert_eq!(state.run("run-4").expect("run 4").ordinal, 4);
     assert_eq!(
         state.run("run-4").expect("run 4").status,
@@ -300,16 +333,16 @@ fn b18_b116_b117_a_new_message_on_a_held_queue_starts_first_and_older_runs_follo
     );
     assert!(!state.run("run-2").expect("run 2").on_hold);
     assert!(!state.run("run-3").expect("run 3").on_hold);
-    assert!(state.activity_item("message-run-2").is_none());
-    assert!(state.activity_item("message-run-3").is_none());
-    let state = complete_run(state, "run-4", "run-4");
+    assert_eq!(state.next_item_number("run-2").expect("run 2 next"), 1);
+    assert_eq!(state.next_item_number("run-3").expect("run 3 next"), 1);
+    let state = complete_run_collecting(state, "run-4", "run-4", &mut items);
     assert_eq!(state.run("run-2").expect("run 2").ordinal, 5);
     assert_eq!(state.run("run-3").expect("run 3").ordinal, 3);
     assert_eq!(thread_status(&state), THREAD_STATUS_STARTING);
-    let state = complete_run(state, "run-2", "run-2");
+    let state = complete_run_collecting(state, "run-2", "run-2", &mut items);
     assert_eq!(state.run("run-3").expect("run 3").ordinal, 6);
     assert_eq!(thread_status(&state), THREAD_STATUS_STARTING);
-    let items = state.thread_items(THREAD_ID);
+    let items = sorted_items(items);
     let ids: Vec<&str> = items.iter().map(|item| item.item_id.as_str()).collect();
     assert_eq!(
         ids,
@@ -330,6 +363,24 @@ fn b18_b116_b117_a_new_message_on_a_held_queue_starts_first_and_older_runs_follo
             item_ordinal(6, FIRST_ITEM_NUMBER),
         ]
     );
+}
+
+fn message_item_record() -> ActivityItemRecord {
+    ActivityItemRecord {
+        item_id: MESSAGE_ID.to_string(),
+        thread_id: THREAD_ID.to_string(),
+        run_id: Some(RUN_ID.to_string()),
+        ordinal: item_ordinal(FIRST_RUN_ORDINAL, FIRST_ITEM_NUMBER),
+        item_type: raktar_core::ACTIVITY_ITEM_TYPE_MESSAGE.to_string(),
+        status: raktar_core::ACTIVITY_ITEM_STATUS_COMPLETED.to_string(),
+        body: Value::Record(vec![
+            ("role".to_string(), Value::Text("user".to_string())),
+            ("maker".to_string(), Value::Text("user".to_string())),
+            ("text".to_string(), Value::Text("Hello world".to_string())),
+            ("created_at".to_string(), Value::Text(TIME.to_string())),
+        ]),
+        updated_at: TIME.to_string(),
+    }
 }
 
 #[test]
@@ -361,15 +412,8 @@ fn b30_e1_edit_of_queued_message_with_blank_text_fails_and_keeps_text() {
     assert!(decide_send_message(&idle, &send).is_ok());
 }
 
-fn action_permission_mode(action: &raktar_messages::ActionRequest) -> String {
-    match record_field(&action.request_body, "permission_mode") {
-        Ok(Value::Text(text)) => text.clone(),
-        other => panic!("missing permission mode: {other:?}"),
-    }
-}
-
 #[test]
-fn b10_queued_run_uses_the_thread_permission_mode_at_its_start() {
+fn b10_queued_run_start_action_holds_ids_only() {
     let state = idle_thread_state();
     let (state, _) = send_message_state(state, "cmd-send-1", "run-1", DeliveryChoice::Automatic);
     let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
@@ -402,11 +446,32 @@ fn b10_queued_run_uses_the_thread_permission_mode_at_its_start() {
         TurnEndState::Completed,
     );
     assert_eq!(ended.queued_actions.len(), 1);
-    assert_eq!(ended.queued_actions[0].kind, START_TURN_ACTION_KIND);
-    assert_eq!(
-        action_permission_mode(&ended.queued_actions[0]),
-        PERMISSION_MODE_ASK_FIRST
-    );
+    let action = &ended.queued_actions[0];
+    assert_eq!(action.kind, START_TURN_ACTION_KIND);
+    for (name, expected) in [
+        ("thread_id", THREAD_ID),
+        ("run_id", "run-2"),
+        ("attempt_id", "attempt-run-2"),
+        ("user_message_id", "message-run-2"),
+    ] {
+        match record_field(&action.request_body, name) {
+            Ok(Value::Text(text)) => assert_eq!(text, expected),
+            other => panic!("missing text field {name}: {other:?}"),
+        }
+    }
+    for field in [
+        "message_text",
+        "provider",
+        "model",
+        "permission_mode",
+        "work_style",
+        "folder",
+    ] {
+        assert!(
+            record_field(&action.request_body, field).is_err(),
+            "start action must not hold {field}"
+        );
+    }
     assert_eq!(
         state.run("run-2").expect("run 2").status,
         THREAD_STATUS_STARTING

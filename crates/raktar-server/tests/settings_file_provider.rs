@@ -61,6 +61,7 @@ fn good_provider_record() -> ProviderRecord {
         message: None,
         checked_at: "2027-01-01T00:00:00Z".to_string(),
         models: vec![raktar_core::default_model_entry()],
+        permission_modes: Vec::new(),
     }
 }
 

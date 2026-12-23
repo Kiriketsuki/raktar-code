@@ -71,13 +71,11 @@ pub fn decide_workspace_ready(
         updated.to_value(),
     )?;
     let action = start_turn_action(
-        &builder.state,
         &builder.command_id,
         &builder.occurred_at,
-        &thread,
         &updated,
         &attempt,
-    )?;
+    );
     builder.queued_actions.push(action);
     builder.finish(RunReply::RunReady {
         run_id: updated.run_id,

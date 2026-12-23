@@ -4,7 +4,7 @@ use crate::run_actions::{
 };
 use crate::run_state::{
     RunBuilder, advance_queue, item_ordinal, latest_in_flight, next_run_ordinal, queued_runs,
-    require_ids,
+    require_ids, require_new_user_message_id,
 };
 use crate::run_types::*;
 use crate::text::{trim_white_space, utf16_length};
@@ -101,6 +101,7 @@ fn validate_send_message(
     let run_id = trim_white_space(&command.run_id).to_string();
     let attempt_id = trim_white_space(&command.attempt_id).to_string();
     let thread = require_thread(state, &thread_id)?.clone();
+    require_new_user_message_id(state, &message_id)?;
     let ids = SendMessageIds {
         thread_id,
         message_id,

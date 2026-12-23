@@ -101,6 +101,7 @@ pub enum RunError {
     InvalidRunState { status: String },
     RequestNotFound,
     MessageNotFound,
+    MessageIdExists,
     OrdinalOverflow,
 }
 

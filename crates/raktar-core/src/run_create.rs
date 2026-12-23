@@ -1,5 +1,5 @@
 use crate::run_actions::{new_attempt, new_queued_run, new_user_message_item};
-use crate::run_state::{RunBuilder, item_ordinal, require_ids};
+use crate::run_state::{RunBuilder, item_ordinal, require_ids, require_new_user_message_id};
 use crate::run_types::*;
 use crate::text::{trim_white_space, utf16_length};
 use crate::thread::{
@@ -102,6 +102,7 @@ fn validate_first_message(
     if state.thread(&thread_id).is_some() {
         return Err(CoreError::Thread(crate::ThreadError::ThreadExists));
     }
+    require_new_user_message_id(state, &message_id)?;
     let provider = validate_provider_available(state, &command.provider)?;
     let thread_record =
         first_message_thread_record(command, &thread_id, &project_id, title, provider);

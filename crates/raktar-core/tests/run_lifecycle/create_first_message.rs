@@ -26,6 +26,14 @@ fn create_with_text(state: &DecisionState, text: String) -> Result<RunDecision, 
     decide_create_thread_with_first_message(state, &command)
 }
 
+fn create_conflicting_message(thread_id: &str, message_id: &str) -> CreateThreadWithFirstMessage {
+    let mut command = create_first_message_command("cmd-first-new", "evt-first-new", thread_id);
+    command.message_id = message_id.to_string();
+    command.run_id = "run-new".to_string();
+    command.attempt_id = "attempt-new".to_string();
+    command
+}
+
 #[test]
 fn a2_b4_create_thread_with_first_message_commits_preparing_state() {
     let state = ready_state();
@@ -175,6 +183,30 @@ fn a2_e2_e3_create_with_first_message_validates_thread_fields() {
         decide_create_thread_with_first_message(&state, &command).expect_err("duplicate"),
         CoreError::Thread(raktar_core::ThreadError::ThreadExists)
     );
+}
+
+#[test]
+fn a2_b4_b7_b126_message_id_conflict_create_first_message_refuses_in_flight_and_queued_runs() {
+    let state = create_first_message_state(THREAD_ID);
+    let error = decide_create_thread_with_first_message(
+        &state,
+        &create_conflicting_message("thread-2", MESSAGE_ID),
+    )
+    .expect_err("in flight run message id");
+    assert_eq!(error, CoreError::Run(RunError::MessageIdExists));
+    assert!(state.thread("thread-2").is_none());
+    assert!(state.run("run-new").is_none());
+    let state = idle_thread_state();
+    let (state, _) = send_message_state(state, "cmd-send-1", RUN_ID, DeliveryChoice::Automatic);
+    let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
+    let error = decide_create_thread_with_first_message(
+        &state,
+        &create_conflicting_message("thread-2", "message-run-2"),
+    )
+    .expect_err("queued run message id");
+    assert_eq!(error, CoreError::Run(RunError::MessageIdExists));
+    assert!(state.thread("thread-2").is_none());
+    assert!(state.run("run-new").is_none());
 }
 
 #[test]

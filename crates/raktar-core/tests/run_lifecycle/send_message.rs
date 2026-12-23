@@ -194,6 +194,50 @@ fn a3_b9_e5_send_message_refuses_unknown_and_deleted_thread() {
 }
 
 #[test]
+fn b7_b126_message_id_conflict_send_message_refuses_in_flight_and_queued_runs() {
+    let state = idle_thread_state();
+    let (state, _) = send_message_state(state, "cmd-send-1", RUN_ID, DeliveryChoice::Automatic);
+    let mut duplicate_in_flight = send_command(
+        "cmd-dup-flight",
+        "run-2",
+        "attempt-run-2",
+        DeliveryChoice::Queue,
+    );
+    duplicate_in_flight.message_id = format!("message-{RUN_ID}");
+    let before = state.clone();
+    let error = decide_send_message(&state, &duplicate_in_flight).expect_err("in flight");
+    assert_eq!(error, CoreError::Run(RunError::MessageIdExists));
+    assert_eq!(state, before);
+    let (state, _) = send_message_state(state, "cmd-send-2", "run-3", DeliveryChoice::Queue);
+    let mut duplicate_queued = send_command(
+        "cmd-dup-queued",
+        "run-4",
+        "attempt-run-4",
+        DeliveryChoice::Queue,
+    );
+    duplicate_queued.message_id = "message-run-3".to_string();
+    let before = state.clone();
+    let error = decide_send_message(&state, &duplicate_queued).expect_err("queued run");
+    assert_eq!(error, CoreError::Run(RunError::MessageIdExists));
+    assert_eq!(state, before);
+}
+
+#[test]
+fn b126_message_id_conflict_covers_other_threads() {
+    let state = idle_thread_state();
+    let command = create_first_message_command("cmd-first-2", "evt-first-2", "thread-2");
+    let decision =
+        decide_create_thread_with_first_message(&state, &command).expect("second thread");
+    let state = apply_run(state, &decision);
+    let mut duplicate = send_command("cmd-dup", "run-2", "attempt-run-2", DeliveryChoice::Queue);
+    duplicate.message_id = MESSAGE_ID.to_string();
+    let before = state.clone();
+    let error = decide_send_message(&state, &duplicate).expect_err("message id in other thread");
+    assert_eq!(error, CoreError::Run(RunError::MessageIdExists));
+    assert_eq!(state, before);
+}
+
+#[test]
 fn a3_b7_b10_b22_every_delivery_choice_starts_a_run_on_an_idle_thread() {
     for (index, delivery) in [
         DeliveryChoice::Automatic,

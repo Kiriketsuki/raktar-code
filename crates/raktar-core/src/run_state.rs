@@ -211,6 +211,16 @@ pub(crate) fn require_ids(ids: &[&str]) -> Result<(), CoreError> {
     Ok(())
 }
 
+pub(crate) fn require_new_user_message_id(
+    state: &DecisionState,
+    message_id: &str,
+) -> Result<(), CoreError> {
+    if state.runs().any(|run| run.user_message_id == message_id) {
+        return Err(CoreError::Run(RunError::MessageIdExists));
+    }
+    Ok(())
+}
+
 fn newest_summary(requests: &[PendingApprovalRequest]) -> Option<&PendingRequestSummary> {
     requests
         .iter()

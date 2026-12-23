@@ -137,16 +137,8 @@ fn is_git_component(component: Component<'_>) -> bool {
     let Some(text) = name.to_str() else {
         return false;
     };
-    let trimmed = if cfg!(windows) {
-        text.trim_end_matches(['.', ' '])
-    } else {
-        text
-    };
-    if cfg!(any(windows, target_os = "macos")) {
-        trimmed.eq_ignore_ascii_case(".git") || trimmed.eq_ignore_ascii_case("git~1")
-    } else {
-        trimmed == ".git" || trimmed.eq_ignore_ascii_case("git~1")
-    }
+    let trimmed = text.trim_end_matches(['.', ' ']);
+    trimmed.eq_ignore_ascii_case(".git") || trimmed.eq_ignore_ascii_case("git~1")
 }
 
 fn has_parent_dir(path: &Path) -> bool {

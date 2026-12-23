@@ -244,13 +244,14 @@ mod tests {
         ];
         for (mode, kind, denied, expected) in no_resolve {
             probe::reset();
-            let outcome =
-                super::policy::outcome_for(mode, kind, &changed, &against, &folder, denied);
+            let outcome = crate::provider_worker::policy::outcome_for(
+                mode, kind, &changed, &against, &folder, denied,
+            );
             assert_eq!(outcome, expected);
             assert_eq!(probe::count(), 0, "{mode:?} {kind:?} {denied}");
         }
         probe::reset();
-        let allowed = super::policy::outcome_for(
+        let allowed = crate::provider_worker::policy::outcome_for(
             PermissionMode::AcceptEdits,
             ApprovalToolKind::Edit,
             &changed,

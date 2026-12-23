@@ -139,6 +139,7 @@ mod tests {
         let line = log_folder_line();
         let state_home = crate::storage::app_data_dir().expect("app state home");
         let expected = crate::app_log::log_folder(&state_home);
-        assert!(line.contains(&expected.display().to_string()));
+        let expected_text = expected.display().to_string();
+        assert!(line.contains(expected_text.as_str()));
     }
 }

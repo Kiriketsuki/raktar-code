@@ -110,10 +110,8 @@ mod tests {
 
     #[test]
     fn b56_log_folder_is_named_logs() {
-        assert_eq!(
-            log_folder(Path::new("/tmp/state")),
-            Path::new("/tmp/state/logs")
-        );
+        let state_home = Path::new("state");
+        assert_eq!(log_folder(state_home), state_home.join("logs"));
     }
 
     #[test]

@@ -150,7 +150,7 @@ fn projection_has_folder_error(projection: &Value, folder: &str) -> bool {
 }
 
 fn item_has_folder_error(item: &Value, folder: &str) -> bool {
-    item["item_type"] == "error"
+    item["type"] == "error"
         && item["body"]["message"]
             .as_str()
             .is_some_and(|message| message.contains(folder))

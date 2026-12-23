@@ -15,8 +15,8 @@ use agent_client_protocol::v1::schema::{
     ResumeSessionResponse, SessionCapabilities, SessionCloseCapabilities,
     SessionDeleteCapabilities, SessionNotification, SessionResumeCapabilities, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
-    SetSessionModeResponse, StopReason, TextContent, ToolCall, ToolCallContent, ToolCallId,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    SetSessionModeResponse, StopReason, Terminal, TextContent, ToolCall, ToolCallContent,
+    ToolCallId, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, ConnectTo, Error, ErrorCode, Result, Stdio};
@@ -477,15 +477,28 @@ fn handle_full_prompt(
     cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
+    let title = options
+        .tool_call_title
+        .clone()
+        .unwrap_or_else(|| FULL_TOOL_TITLE.to_owned());
+    let mut tool_call = ToolCall::new(TOOL_CALL_ID, title)
+        .status(ToolCallStatus::Pending)
+        .raw_input(FULL_TOOL_INPUT);
+    if !options.tool_call_no_kind {
+        tool_call = tool_call.kind(options.tool_call_kind.unwrap_or(ToolKind::Execute));
+    }
+    if !options.tool_call_locations.is_empty() {
+        let locations: Vec<ToolCallLocation> = options
+            .tool_call_locations
+            .iter()
+            .map(|path| ToolCallLocation::new(path.as_str()))
+            .collect();
+        tool_call = tool_call.locations(locations);
+    }
     let mut updates = vec![
         message_chunk(FULL_FIRST_CHUNK),
         message_chunk(FULL_SECOND_CHUNK),
-        SessionUpdate::ToolCall(
-            ToolCall::new(TOOL_CALL_ID, FULL_TOOL_TITLE)
-                .kind(ToolKind::Execute)
-                .status(ToolCallStatus::Pending)
-                .raw_input(FULL_TOOL_INPUT),
-        ),
+        SessionUpdate::ToolCall(tool_call),
         tool_status_update(TOOL_CALL_ID, ToolCallStatus::InProgress),
     ];
     if !options.permission_earlier_paths.is_empty() {
@@ -497,6 +510,14 @@ fn handle_full_prompt(
         updates.push(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
             ToolCallId::new(TOOL_CALL_ID),
             ToolCallUpdateFields::new().content(content),
+        )));
+    }
+    if options.earlier_unknown_content {
+        updates.push(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            ToolCallId::new(TOOL_CALL_ID),
+            ToolCallUpdateFields::new().content(vec![ToolCallContent::Terminal(Terminal::new(
+                "scripted-terminal",
+            ))]),
         )));
     }
     send_updates(&cx, &updates)?;

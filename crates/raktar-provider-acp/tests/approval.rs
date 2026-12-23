@@ -213,16 +213,17 @@ fn a10_b39_no_matching_option_returns_cancelled() {
 }
 
 #[test]
+// Spec 05 B31 and A67.
 fn a10_b31_maps_each_tool_kind_to_request_kind() {
     let cases = [
         (ToolKind::Execute, ApprovalKind::Command),
         (ToolKind::Read, ApprovalKind::FileRead),
         (ToolKind::Search, ApprovalKind::FileRead),
-        (ToolKind::Fetch, ApprovalKind::Command),
+        (ToolKind::Fetch, ApprovalKind::FileRead),
         (ToolKind::Edit, ApprovalKind::FileChange),
         (ToolKind::Delete, ApprovalKind::FileChange),
         (ToolKind::Move, ApprovalKind::FileChange),
-        (ToolKind::Think, ApprovalKind::FileRead),
+        (ToolKind::Think, ApprovalKind::Command),
         (ToolKind::SwitchMode, ApprovalKind::Command),
         (ToolKind::Other, ApprovalKind::Command),
     ];

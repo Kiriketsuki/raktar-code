@@ -55,15 +55,16 @@ pub fn value_record_path(state_home: &Path, provider_id: &str, variable: &str) -
     state_home
         .join(VALUE_RECORDS_FOLDER)
         .join(provider_id)
-        .join(format!(
-            "v-{}{VALUE_FILE_SUFFIX}",
-            base32_lower(variable.as_bytes())
-        ))
+        .join(value_file_name(variable))
+}
+
+fn value_file_name(variable: &str) -> String {
+    format!("v-{}{VALUE_FILE_SUFFIX}", base32_lower(variable.as_bytes()))
 }
 
 fn base32_lower(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
-    let mut out = String::with_capacity((bytes.len() * 8 + 4) / 5);
+    let mut out = String::with_capacity((bytes.len() * 8).div_ceil(5));
     let mut buffer: u64 = 0;
     let mut bits: u32 = 0;
     for &byte in bytes {
@@ -72,12 +73,12 @@ fn base32_lower(bytes: &[u8]) -> String {
         while bits >= 5 {
             bits -= 5;
             let index = ((buffer >> bits) & 31) as usize;
-            out.push(char::from(ALPHABET[index]));
+            out.push(ALPHABET.get(index).map_or('a', |byte| char::from(*byte)));
         }
     }
     if bits > 0 {
         let index = ((buffer << (5 - bits)) & 31) as usize;
-        out.push(char::from(ALPHABET[index]));
+        out.push(ALPHABET.get(index).map_or('a', |byte| char::from(*byte)));
     }
     out
 }
@@ -417,12 +418,12 @@ pub fn fail_value_record_delete(variable: &str, times: u32) {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    guard.insert(variable.to_string(), times);
+    guard.insert(value_file_name(variable), times);
 }
 
 #[cfg(feature = "test-support")]
 fn injected_delete_failure(path: &Path) -> bool {
-    let Some(variable) = path.file_stem().and_then(|stem| stem.to_str()) else {
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
     let map =
@@ -431,7 +432,7 @@ fn injected_delete_failure(path: &Path) -> bool {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    match guard.get_mut(variable) {
+    match guard.get_mut(file_name) {
         Some(count) if *count > 0 => {
             *count -= 1;
             true

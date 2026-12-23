@@ -13,7 +13,7 @@ In scope for Slice 2:
 - Access invitations, the invitation link and the typed invitation code.
 - The access session list and the revoke actions.
 - Adding an environment on a second machine.
-- The limit texts that the invitation dialog shows for file reads and both presets.
+- The texts that the invitation dialog shows beside the scopes `files-read` and `providers-configure` and beside both presets.
 
 Waiting for later parts and areas:
 
@@ -160,10 +160,15 @@ Use the terms in `00-overview.md` and `14-interface-state-and-sync.md`. This spe
 - B73. The invitation code never appears in stored state, a log, an error reply, an access stream record or another read reply. Storing only the digest is a rule of Raktar Code, not baseline behaviour.
 - B139. Beside the scope `files-read`, the app shows a text. It says that the holder can read files inside the project folders of this environment. It says that this scope opens no other file.
 - B140. Beside the read only preset, the app shows a text. It says that the holder can read the threads, and files inside the project folders only. It says that the holder can start no agent.
-- B141. Beside the standard preset, the app shows a text. It says that the holder can start an agent. It says that an agent can read each file that the account of the server can read, also outside the project folders.
+- B141. Beside the standard preset, the app shows a text. It says that the holder can start an agent. It says that an agent can read each file that the account of the server can read, also outside the project folders. B146 adds one ability to this text.
 - B142. The dialog of `15-settings-and-preferences.md` for a new invitation shows these texts all the time, whatever the selection is. When the caller does not hold a scope of a preset, the text of the preset leaves out what this scope allows. The exact words are a build choice.
 - B143. The texts of B139 to B141 are rules of Raktar Code, not baseline behaviour. The baseline shows a short text beside each scope and none beside a preset. Its text for file reads names no limit, because the baseline has none.
 - B144. A holder of `state-operate` can also add a project with another folder. This folder then counts as an Allowed workspace folder, unless it is a root under `07-projects-workspaces.md` B29. So the limit of `16-work-panel-and-files.md` B43 does not stop a holder of `state-operate`.
+- B145. Beside the scope `providers-configure`, the app shows a text. It says that the holder can make the server run a program of their choice. It says that this program runs under the account of the server. The reason is that the holder can save another executable, its arguments and the enabled flag of the local agent. The ready check after the save then starts this executable, as `06-provider-onboarding.md` B11 and B50 say.
+- B146. The standard preset selects `providers-configure` when the caller holds it. Then the text of B141 also says that the holder can make the server run a program of their choice. It says that this program runs under the account of the server. The preset names this ability on its own, because such a program needs no agent and no permission mode limits it. The read only preset never selects this scope, so its text stays as B140 says.
+- B147. B142 holds for the texts of B145 and B146 too. When the caller does not hold `providers-configure`, the dialog has no check box for it under B55. Then no text of the dialog names this ability.
+- B148. The texts of B145 and B146 are rules of Raktar Code, not baseline behaviour. Beside this scope, the baseline shows a short text about the work with providers and with sources of usage data. It does not say that the holder can run a program.
+- B149. The texts of B145 and B146 change no right of a session. A save of a local agent setting needs only `providers-configure`, as in the baseline. The ready check after the save needs no scope, as `06-provider-onboarding.md` B50 says.
 
 ### Invitation link and typed code
 
@@ -401,6 +406,7 @@ This area uses the wire protocol of `02-wire-protocol.md`. That spec owns every 
 - A31. (B135, B136, B137, B138, E15, E16) Revoke and expire a remote session. Confirm the second machine sees Failed reason and next call tag, reads the advice and gets access again with a new invitation.
 - A32. (B139, B140, B141, B142, B143) Open the dialog. Check the three texts and their meaning. Clear the selection and check that the texts stay. Open the dialog in a session that holds only `state-read` and `sessions-manage`. Check that the text of the read only preset names no files. Check that the text of the standard preset names no agent.
 - A33. (B144) A remote session with the standard preset adds a project for another folder that is no root. It then reads a file in that folder and gets the contents.
+- A34. (B145, B146, B147, B148, B149) Open the dialog in a session that holds every scope of the standard grant. Check the text beside the scope `providers-configure` and its meaning. Check that the text of the standard preset names the same ability. Check that the text of the read only preset does not name it. Clear the selection and check that these texts stay. Open the dialog in a session that holds only `state-read`, `state-operate` and `sessions-manage`. Check that the dialog has no check box for `providers-configure`. Check that the text of the standard preset names the start of an agent. Check that no text of the dialog names a program of the holder. Open a remote session that holds only `providers-configure`. Save another executable and the enabled flag of the local agent in this session. Check that the server accepts the save and that the ready check starts this executable.
 
 ## Open questions
 

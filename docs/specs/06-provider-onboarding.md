@@ -116,7 +116,7 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 ### Slice 1 clarification: Scope of a check request
 
 - B49. A check request needs the scopes `state-read` and `state-operate`. The server checks `state-read` first and then `state-operate`. The baseline needs only `state-read`. The need for `state-operate` is a rule of Raktar Code, not baseline behaviour. The reason for it is that a ready check starts an agent process. `18-environments-and-access.md` B140 tells the person that a holder of the read only preset can start no agent.
-- B50. The server also starts ready checks on its own, as B31 says. These are the check after the server start, the periodic check and the check after a change to configured provider settings. They need no scope, because no client asks for them. The save of a local agent setting needs its own scope. This scope is `providers-configure`, as in the baseline.
+- B50. The server also starts ready checks on its own, as B31 says. These are the check after the server start, the periodic check and the check after a change to configured provider settings. They need no scope, because no client asks for them. The save of a local agent setting needs its own scope. This scope is `providers-configure`, as in the baseline. `18-environments-and-access.md` B145 gives the text that the app shows beside this scope.
 - B51. A session with `state-read` and without `state-operate` still gets the provider record with its last result. It also gets each later update of the record. This includes the result of a check that the server started on its own or that another client asked for.
 
 ## States and transitions

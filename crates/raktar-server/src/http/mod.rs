@@ -1,6 +1,7 @@
 //! HTTP routes of the wire protocol for the local environment server.
 
 mod commands;
+mod file_diff;
 mod history;
 mod id_limit;
 mod respond;

@@ -31,6 +31,7 @@ const SESSION_PASS_PATH: &str = "/v1/session/pass";
 const COMMANDS_PATH: &str = "/v1/commands";
 const SOCKET_PATH: &str = "/v1/socket";
 const HISTORY_PATH: &str = "/v1/threads/{thread_id}/history";
+const FILE_DIFF_PATH: &str = "/v1/files/diff";
 const UNAUTHENTICATED_SESSION: &str = "the session token is not valid";
 const UNAUTHENTICATED_STARTUP: &str = "the startup token is not valid";
 const INVALID_ENVELOPE_MESSAGE: &str = "the request envelope is not valid";
@@ -56,6 +57,7 @@ pub(super) fn router(state: HttpState) -> Router {
         .route(COMMANDS_PATH, post(commands_route))
         .route(SOCKET_PATH, get(super::socket::socket_route))
         .route(HISTORY_PATH, get(super::history::history_route))
+        .route(FILE_DIFF_PATH, post(super::file_diff::file_diff_route))
         .fallback(not_found)
         .with_state(state)
 }
@@ -234,7 +236,7 @@ async fn commands_route(
     execute_command(&state, commands, id, &name, &command_id, operation).await
 }
 
-async fn authenticate_request(
+pub(super) async fn authenticate_request(
     state: &HttpState,
     headers: &HeaderMap,
     id: Option<String>,
@@ -331,7 +333,7 @@ fn decode_envelope(bytes: &[u8], route_name: &str) -> Result<Envelope, Response>
     }
 }
 
-async fn read_envelope(
+pub(super) async fn read_envelope(
     headers: &HeaderMap,
     body: Body,
     route_name: &str,

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -27,6 +27,7 @@ pub struct HttpState {
     pub(super) ready: Arc<AtomicBool>,
     pub(super) sessions: Arc<SessionHandle>,
     pub(super) commands: Arc<StdMutex<Option<CommandHandle>>>,
+    pub(super) host: Arc<OnceLock<raktar_host::HostHandle>>,
     pub(super) socket_timing: SocketTiming,
 }
 
@@ -45,8 +46,19 @@ impl HttpState {
             ready: Arc::new(AtomicBool::new(false)),
             sessions: Arc::new(SessionHandle::new(SessionRegistry::default())),
             commands: Arc::new(StdMutex::new(None)),
+            host: Arc::new(OnceLock::new()),
             socket_timing: SocketTiming::default(),
         }
+    }
+
+    pub(super) fn host_handle(&self) -> raktar_host::HostHandle {
+        self.host
+            .get_or_init(|| {
+                let raktar_host::HostTask { handle, .. } =
+                    raktar_host::spawn_host(raktar_host::HostConfig::default());
+                handle
+            })
+            .clone()
     }
 
     #[cfg(feature = "test-support")]

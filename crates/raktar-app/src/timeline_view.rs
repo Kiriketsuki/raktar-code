@@ -11,6 +11,7 @@ use gpui::{
     App, AppContext, Context, Entity, IntoElement, ListAlignment, ListOffset, ListState,
     ParentElement, Render, Styled, Subscription, Window, div, list, px,
 };
+use raktar_client::ThreadNote;
 
 use crate::local_time::PresentTime;
 use crate::main_window::current_theme;

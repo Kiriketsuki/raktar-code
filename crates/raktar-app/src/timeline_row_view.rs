@@ -193,8 +193,8 @@ fn user_footer(
     expanded: bool,
 ) -> Div {
     let id = message.item_id.as_str();
-    let copy_focus = focus_handle(context, &format!("copy:{id}"));
-    let fold_focus = focus_handle(context, &format!("fold:{id}"));
+    let copy_focus = focus_handle(&context.focus, &format!("copy:{id}"));
+    let fold_focus = focus_handle(&context.focus, &format!("fold:{id}"));
     let selector = id.to_string();
     let mut footer =
         footer_bar().debug_selector(move || format!("timeline-user-footer-{selector}"));

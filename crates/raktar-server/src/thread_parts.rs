@@ -1,9 +1,10 @@
 //! Read functions for one thread projection and its history pages. Issue #176 interface.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use raktar_core::{THREAD_RECORD_KIND, ThreadRecord, read_thread_record};
-use raktar_messages::{ActivityItemRecord, ToValue, Value as CoreValue, record_field};
+use raktar_messages::{ActivityItemRecord, ToValue, Value as CoreValue, from_text, record_field};
+use raktar_store::ReadModelRow;
 use serde::ser::{Error as SerdeError, SerializeStruct};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Number, Value as JsonValue};
@@ -204,7 +205,7 @@ pub fn core_value_json(value: &CoreValue) -> Result<JsonValue, ThreadPartsError>
 pub struct HistoryPage {
     pub items: Vec<ActivityItemRecord>,
     pub has_older_items: bool,
-    pub older_page_token: Option<PageToken>,
+    pub next_cursor: Option<PageToken>,
 }
 
 impl Serialize for HistoryPage {
@@ -216,10 +217,8 @@ impl Serialize for HistoryPage {
             .map_err(|_| <S::Error as SerdeError>::custom("history items encode failed"))?;
         let mut state = serializer.serialize_struct("HistoryPage", 3)?;
         state.serialize_field("items", &items)?;
+        state.serialize_field("next_cursor", &self.next_cursor)?;
         state.serialize_field("has_older_items", &self.has_older_items)?;
-        if self.older_page_token.is_some() {
-            state.serialize_field("older_page_token", &self.older_page_token)?;
-        }
         state.end()
     }
 }
@@ -229,9 +228,16 @@ const FIRST_PAGE_MAX_ITEMS: usize = 500;
 const FIRST_PAGE_MAX_PERSON_RUNS: usize = 10;
 const FIRST_PAGE_MAX_RUNS: usize = 150;
 const FIRST_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE: usize = 75;
+const FIRST_PAGE_ROW_READ_LIMIT: u32 = 501;
+const ACTIVITY_ITEM_KIND: &str = "activity_item";
+const HISTORY_PAGE_MAX_ITEMS_B198: usize = 1_000;
+const HISTORY_PAGE_MAX_PERSON_RUNS_B198: usize = 40;
+const HISTORY_PAGE_MAX_RUNS_B198: usize = 300;
+const HISTORY_PAGE_MAX_BYTES_B200: usize = 2 * 1024 * 1024;
+const HISTORY_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE_B202: usize = 150;
+const THREAD_ROW_READ_BATCH: u32 = 1_000;
 const MAKER_FIELD: &str = "maker";
-const MAKER_AGENT: &str = "agent";
-const MAKER_SYSTEM: &str = "system";
+const MAKER_USER: &str = "user";
 
 /// Fill the first page of a thread snapshot. Spec 02 B191 and B204 to B208.
 pub fn fill_first_page(
@@ -297,11 +303,148 @@ fn run_start_people(projection: &ThreadProjection) -> HashMap<String, bool> {
 }
 
 fn is_person_message(item: &ActivityItemRecord) -> bool {
-    let maker = match record_field(&item.body, MAKER_FIELD) {
-        Ok(CoreValue::Text(text)) => Some(text.as_str()),
-        _ => None,
+    matches!(
+        record_field(&item.body, MAKER_FIELD),
+        Ok(CoreValue::Text(text)) if text.as_str() == MAKER_USER
+    )
+}
+
+/// Fill one older history page from all items of a thread. Spec 02 B36 and B197 to B203.
+pub fn fill_history_page(
+    mut items: Vec<ActivityItemRecord>,
+    before: &PageToken,
+) -> Result<HistoryPage, ThreadPartsError> {
+    let cursor = before.ordinal()?;
+    items.retain(|item| item.ordinal < cursor);
+    items.sort_by_key(|item| item.ordinal);
+    let run_starts = item_run_starts(&items);
+    fill_older_page(items, &run_starts)
+}
+
+fn item_run_starts(items: &[ActivityItemRecord]) -> Vec<Option<bool>> {
+    let mut seen_runs = HashSet::new();
+    let mut starts = Vec::with_capacity(items.len());
+    for item in items {
+        let start = match item.run_id.as_deref() {
+            Some(run_id) if seen_runs.insert(run_id) => Some(is_person_message(item)),
+            _ => None,
+        };
+        starts.push(start);
+    }
+    starts
+}
+
+fn fill_older_page(
+    items: Vec<ActivityItemRecord>,
+    run_starts: &[Option<bool>],
+) -> Result<HistoryPage, ThreadPartsError> {
+    let has_person_start = run_starts.iter().any(|start| *start == Some(true));
+    let item_limit = history_item_limit(has_person_start);
+    let mut kept = Vec::new();
+    let mut bytes = 0_usize;
+    let mut runs = 0_usize;
+    let mut person_runs = 0_usize;
+    for (item, run_start) in items.iter().zip(run_starts.iter()).rev() {
+        let size = serialized_size(item)?;
+        let fits = kept.is_empty() || bytes.saturating_add(size) <= HISTORY_PAGE_MAX_BYTES_B200;
+        if !fits || kept.len() >= item_limit {
+            break;
+        }
+        kept.push(item.clone());
+        bytes = bytes.saturating_add(size);
+        if let Some(person) = run_start {
+            runs += 1;
+            if *person {
+                person_runs += 1;
+            }
+        }
+        let run_bound = has_person_start
+            && (runs >= HISTORY_PAGE_MAX_RUNS_B198
+                || person_runs >= HISTORY_PAGE_MAX_PERSON_RUNS_B198);
+        if run_bound {
+            break;
+        }
+    }
+    let has_older_items = kept.len() < items.len();
+    let next_cursor = if has_older_items {
+        kept.last().map(|item| PageToken::from_ordinal(item.ordinal))
+    } else {
+        None
     };
-    !matches!(maker, Some(MAKER_AGENT | MAKER_SYSTEM))
+    kept.reverse();
+    Ok(HistoryPage {
+        items: kept,
+        has_older_items,
+        next_cursor,
+    })
+}
+
+fn history_item_limit(has_person_start: bool) -> usize {
+    if has_person_start {
+        HISTORY_PAGE_MAX_ITEMS_B198
+    } else {
+        HISTORY_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE_B202
+    }
+}
+
+fn decode_activity_items(
+    rows: Vec<ReadModelRow>,
+) -> Result<Vec<ActivityItemRecord>, ThreadPartsError> {
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let item: ActivityItemRecord =
+            from_text(&row.record_text).map_err(|_| ThreadPartsError::Decode)?;
+        items.push(item);
+    }
+    Ok(items)
+}
+
+async fn read_newest_items(
+    store: &StoreHandle,
+    thread_id: &str,
+) -> Result<Vec<ActivityItemRecord>, ThreadPartsError> {
+    let snapshot = store
+        .read_model_thread_rows_snapshot(
+            ACTIVITY_ITEM_KIND,
+            thread_id,
+            None,
+            FIRST_PAGE_ROW_READ_LIMIT,
+        )
+        .await
+        .map_err(ThreadPartsError::Store)?;
+    decode_activity_items(snapshot.rows)
+}
+
+async fn read_older_items(
+    store: &StoreHandle,
+    thread_id: &str,
+    cursor: u64,
+) -> Result<Vec<ActivityItemRecord>, ThreadPartsError> {
+    let batch = usize::try_from(THREAD_ROW_READ_BATCH).map_err(|_| ThreadPartsError::Decode)?;
+    let mut below_place = i64::try_from(cursor).ok();
+    let mut items = Vec::new();
+    loop {
+        let snapshot = store
+            .read_model_thread_rows_snapshot(
+                ACTIVITY_ITEM_KIND,
+                thread_id,
+                below_place,
+                THREAD_ROW_READ_BATCH,
+            )
+            .await
+            .map_err(ThreadPartsError::Store)?;
+        let count = snapshot.rows.len();
+        let next_below = snapshot.rows.last().and_then(|row| row.place);
+        items.extend(decode_activity_items(snapshot.rows)?);
+        if count < batch {
+            break;
+        }
+        let Some(place) = next_below else {
+            return Err(ThreadPartsError::Decode);
+        };
+        below_place = Some(place);
+    }
+    Ok(items)
 }
 
 fn serialized_size(item: &ActivityItemRecord) -> Result<usize, ThreadPartsError> {
@@ -328,11 +471,12 @@ pub async fn thread_projection(
         return Ok(None);
     }
     let position = u64::try_from(snapshot.position).map_err(|_| ThreadPartsError::Decode)?;
+    let items = read_newest_items(store, thread_id).await?;
     let projection = ThreadProjection {
         thread,
         runs: Vec::new(),
         pending_requests: Vec::new(),
-        items: Vec::new(),
+        items,
         has_older_items: false,
         older_page_token: None,
         position,
@@ -344,10 +488,9 @@ pub async fn thread_projection(
 pub async fn thread_history_page(
     store: &StoreHandle,
     thread_id: &str,
-    before: &PageToken,
+    before: Option<&PageToken>,
     _limit: u32,
 ) -> Result<HistoryPage, ThreadPartsError> {
-    before.ordinal()?;
     let snapshot = store
         .read_model_row_snapshot(THREAD_RECORD_KIND, thread_id)
         .await
@@ -359,9 +502,8 @@ pub async fn thread_history_page(
     if thread.deleted_at.is_some() {
         return Err(ThreadPartsError::UnknownThread);
     }
-    Ok(HistoryPage {
-        items: Vec::new(),
-        has_older_items: false,
-        older_page_token: None,
-    })
+    let before = before.ok_or(ThreadPartsError::InvalidPageToken)?;
+    let cursor = before.ordinal()?;
+    let items = read_older_items(store, thread_id, cursor).await?;
+    fill_history_page(items, before)
 }

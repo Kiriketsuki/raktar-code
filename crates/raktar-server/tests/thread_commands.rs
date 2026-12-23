@@ -80,7 +80,7 @@ async fn history_page(
     let store = system.store_handle();
     tokio::time::timeout(
         WAIT_TIMEOUT,
-        thread_history_page(&store, thread_id, token, DEFAULT_THREAD_PAGE_SIZE),
+        thread_history_page(&store, thread_id, Some(token), DEFAULT_THREAD_PAGE_SIZE),
     )
     .await
     .expect("history timeout")
@@ -278,7 +278,7 @@ async fn a8_e14_retire_thread_sets_fields_and_stays_readable() {
         .expect("history result");
     assert!(history.items.is_empty());
     assert!(!history.has_older_items);
-    assert_eq!(history.older_page_token, None);
+    assert_eq!(history.next_cursor, None);
     drop(handle);
     system.shutdown().await;
 }
@@ -634,7 +634,7 @@ async fn thread_parts_history_page_rejects_invalid_token_and_unknown_thread() {
         thread_history_page(
             &store,
             "missing",
-            &PageToken::from_ordinal(0),
+            Some(&PageToken::from_ordinal(0)),
             DEFAULT_THREAD_PAGE_SIZE,
         ),
     )
@@ -655,7 +655,7 @@ async fn thread_parts_history_page_rejects_invalid_token_and_unknown_thread() {
     let token = PageToken::from_text("0").expect("valid token");
     let page = tokio::time::timeout(
         WAIT_TIMEOUT,
-        thread_history_page(&store, "thread-1", &token, DEFAULT_THREAD_PAGE_SIZE),
+        thread_history_page(&store, "thread-1", Some(&token), DEFAULT_THREAD_PAGE_SIZE),
     )
     .await
     .expect("history timeout")

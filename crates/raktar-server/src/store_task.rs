@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use raktar_store::{
     ActionRecord, CommandRecord, CommitRequest, CommitResult, EventFilter, ReadModelRow,
-    ReadModelRowSnapshot, ReadModelRowsSnapshot, Store, StoreError, StoredEdit, StoredEvent,
+    ReadModelRowSnapshot, ReadModelRowsSnapshot, ReadModelThreadRowsSnapshot, Store, StoreError,
+    StoredEdit, StoredEvent,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -81,6 +82,13 @@ enum StoreRequest {
         kind: String,
         key: String,
         reply: oneshot::Sender<Result<ReadModelRowSnapshot, StoreError>>,
+    },
+    ReadModelThreadRowsSnapshot {
+        kind: String,
+        thread_id: String,
+        below_place: Option<i64>,
+        limit: u32,
+        reply: oneshot::Sender<Result<ReadModelThreadRowsSnapshot, StoreError>>,
     },
     CommandRecords {
         reply: oneshot::Sender<Result<Vec<CommandRecord>, StoreError>>,
@@ -313,6 +321,30 @@ impl StoreHandle {
         }
     }
 
+    pub async fn read_model_thread_rows_snapshot(
+        &self,
+        kind: &str,
+        thread_id: &str,
+        below_place: Option<i64>,
+        limit: u32,
+    ) -> Result<ReadModelThreadRowsSnapshot, StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.requests
+            .send(StoreRequest::ReadModelThreadRowsSnapshot {
+                kind: kind.to_string(),
+                thread_id: thread_id.to_string(),
+                below_place,
+                limit,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
     pub async fn shutdown(&self) {
         if self.requests.send(StoreRequest::Shutdown).await.is_err() {
             tracing::debug!(
@@ -340,7 +372,8 @@ fn handle_store_request(store: &mut Store, request: StoreRequest) -> bool {
         | StoreRequest::ReadModelRow { .. }
         | StoreRequest::ReadModelRows { .. }
         | StoreRequest::ReadModelRowsSnapshot { .. }
-        | StoreRequest::ReadModelRowSnapshot { .. } => handle_read_request(store, request),
+        | StoreRequest::ReadModelRowSnapshot { .. }
+        | StoreRequest::ReadModelThreadRowsSnapshot { .. } => handle_read_request(store, request),
         _ => handle_state_request(store, request),
     }
     true
@@ -388,6 +421,7 @@ fn handle_state_request(store: &mut Store, request: StoreRequest) {
         | StoreRequest::ReadModelRows { .. }
         | StoreRequest::ReadModelRowsSnapshot { .. }
         | StoreRequest::ReadModelRowSnapshot { .. }
+        | StoreRequest::ReadModelThreadRowsSnapshot { .. }
         | StoreRequest::Shutdown => {}
     }
 }
@@ -419,6 +453,19 @@ fn handle_read_request(store: &mut Store, request: StoreRequest) {
                 reply,
                 store.read_model_row_snapshot(&kind, &key),
                 "read model row snapshot",
+            );
+        }
+        StoreRequest::ReadModelThreadRowsSnapshot {
+            kind,
+            thread_id,
+            below_place,
+            limit,
+            reply,
+        } => {
+            send_store_reply(
+                reply,
+                store.read_model_thread_rows_snapshot(&kind, &thread_id, below_place, limit),
+                "read model thread rows snapshot",
             );
         }
         _ => {}

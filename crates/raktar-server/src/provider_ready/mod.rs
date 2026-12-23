@@ -176,11 +176,10 @@ struct ReadyState {
     cache_lifetime_ms: i64,
     consecutive_periodic_failures: u32,
     retry_at: Option<Instant>,
-    settings_file_rejected: bool,
 }
 
 impl ReadyState {
-    fn new(config: ReadyCheckConfig, status: Arc<Mutex<ReadyCheckStatus>>, rejected: bool) -> Self {
+    fn new(config: ReadyCheckConfig, status: Arc<Mutex<ReadyCheckStatus>>) -> Self {
         Self {
             config,
             status,
@@ -189,7 +188,6 @@ impl ReadyState {
             cache_lifetime_ms: 0,
             consecutive_periodic_failures: 0,
             retry_at: None,
-            settings_file_rejected: rejected,
         }
     }
 
@@ -214,7 +212,7 @@ async fn run_ready_task(
     status: Arc<Mutex<ReadyCheckStatus>>,
     mut shutdown: oneshot::Receiver<()>,
 ) {
-    let mut state = ReadyState::new(config.clone(), status, store.settings_file_rejected());
+    let mut state = ReadyState::new(config.clone(), status);
     let mut live = commands.subscribe();
     let mut live_open = true;
     run_initial_check(&mut state, &commands, &store, &links).await;
@@ -326,7 +324,7 @@ async fn handle_trigger(
 }
 
 async fn load_start_record(state: &mut ReadyState, commands: &CommandHandle, store: &StoreHandle) {
-    if state.settings_file_rejected {
+    if store.settings_file_rejected() {
         return;
     }
     let row = match store
@@ -385,8 +383,8 @@ fn record_input(time: &ServerTime, result: ProviderCheckResult) -> RecordProvide
     }
 }
 
-async fn load_local_settings(state: &ReadyState, store: &StoreHandle) -> LocalAgentSettings {
-    if state.settings_file_rejected {
+async fn load_local_settings(store: &StoreHandle) -> LocalAgentSettings {
+    if store.settings_file_rejected() {
         return LocalAgentSettings::default();
     }
     match store
@@ -418,7 +416,7 @@ async fn perform_check(
     if kind == CheckKind::Periodic && cache_is_fresh(state) {
         return None;
     }
-    let settings = load_local_settings(state, store).await;
+    let settings = load_local_settings(store).await;
     update_status(&state.status, |status| {
         status.checks_run = status.checks_run.saturating_add(1);
     });

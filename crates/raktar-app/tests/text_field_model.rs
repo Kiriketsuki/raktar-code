@@ -55,22 +55,22 @@ fn r1_1_random_edits_keep_cursor_and_selection_on_grapheme_boundaries() {
             4 => model.delete_forward(now),
             5 => model.delete_word_backward(now),
             6 => model.delete_word_forward(now),
-            7 => model.move_left(random.step() % 2 == 0),
-            8 => model.move_right(random.step() % 2 == 0),
-            9 => model.move_word_left(random.step() % 2 == 0),
-            10 => model.move_word_right(random.step() % 2 == 0),
-            11 => model.move_up(random.step() % 2 == 0),
-            12 => model.move_down(random.step() % 2 == 0),
-            13 => model.move_home(random.step() % 2 == 0),
-            14 => model.move_end(random.step() % 2 == 0),
-            15 => model.move_doc_start(random.step() % 2 == 0),
-            16 => model.move_doc_end(random.step() % 2 == 0),
+            7 => model.move_left(random.step().is_multiple_of(2)),
+            8 => model.move_right(random.step().is_multiple_of(2)),
+            9 => model.move_word_left(random.step().is_multiple_of(2)),
+            10 => model.move_word_right(random.step().is_multiple_of(2)),
+            11 => model.move_up(random.step().is_multiple_of(2)),
+            12 => model.move_down(random.step().is_multiple_of(2)),
+            13 => model.move_home(random.step().is_multiple_of(2)),
+            14 => model.move_end(random.step().is_multiple_of(2)),
+            15 => model.move_doc_start(random.step().is_multiple_of(2)),
+            16 => model.move_doc_end(random.step().is_multiple_of(2)),
             17 => model.undo(now),
             18 => model.redo(now),
             _ => model.compose_text(text, now),
         };
-        if random.step() % 7 == 0 {
-            model = if random.step() % 2 == 0 {
+        if random.step().is_multiple_of(7) {
+            model = if random.step().is_multiple_of(2) {
                 model.commit_composition(None, now)
             } else {
                 model.cancel_composition()

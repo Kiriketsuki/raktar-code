@@ -50,6 +50,12 @@ const WAIT_CANCEL_CHUNK: &str = "Working.";
 const EXIT_PERMISSION_CHUNK: &str = "Working before exit.";
 const ANSWER_THEN_EXIT_CHUNK: &str = "Done before exit.";
 const STREAM_FIRST_BLOCK: &str = "Start.\n\n";
+const OPEN_ITEMS_TEXT: &str = "Growing text.\n\n";
+const OPEN_ITEMS_TOOL_ID: &str = "open-tool";
+const OPEN_ITEMS_TOOL_TITLE: &str = "Open tool call";
+const OPEN_ITEMS_TOOL_INPUT: &str = "echo open";
+const OPEN_ITEMS_TOOL_OUTPUT: &str = "partial output";
+const OPEN_ITEMS_PLAN_ID: &str = "open-plan";
 
 static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
 static PROMPT_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -429,6 +435,7 @@ async fn handle_prompt(
         TurnScript::PromptError => responder
             .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, PROMPT_ERROR_MESSAGE)),
         TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
+        TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
     }
 }
 
@@ -644,6 +651,53 @@ fn handle_plan_prompt(
         SessionUpdate::PlanRemoved(PlanRemoved::new("proposed-plan")),
     ];
     handle_simple_prompt(responder, cx, &updates, StopReason::EndTurn)
+}
+
+fn handle_open_items_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+) -> Result<()> {
+    let updates = [
+        message_chunk(OPEN_ITEMS_TEXT),
+        SessionUpdate::ToolCall(
+            ToolCall::new(OPEN_ITEMS_TOOL_ID, OPEN_ITEMS_TOOL_TITLE)
+                .kind(ToolKind::Execute)
+                .status(ToolCallStatus::InProgress)
+                .raw_input(OPEN_ITEMS_TOOL_INPUT),
+        ),
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            ToolCallId::new(OPEN_ITEMS_TOOL_ID),
+            ToolCallUpdateFields::new().content(vec![ToolCallContent::Content(Content::new(
+                ContentBlock::Text(TextContent::new(OPEN_ITEMS_TOOL_OUTPUT)),
+            ))]),
+        )),
+        SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
+            OPEN_ITEMS_PLAN_ID,
+            vec![
+                PlanEntry::new(
+                    "Pending step",
+                    PlanEntryPriority::High,
+                    PlanEntryStatus::Pending,
+                ),
+                PlanEntry::new(
+                    "Running step",
+                    PlanEntryPriority::Medium,
+                    PlanEntryStatus::InProgress,
+                ),
+                PlanEntry::new(
+                    "Done step",
+                    PlanEntryPriority::Low,
+                    PlanEntryStatus::Completed,
+                ),
+            ],
+        ))),
+    ];
+    send_updates(&cx, &updates)?;
+    cx.spawn(async move {
+        let _pending = responder;
+        std::future::pending::<()>().await;
+        Ok(())
+    })
 }
 
 fn handle_tool_failure_prompt(

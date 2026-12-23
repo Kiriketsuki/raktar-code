@@ -47,8 +47,10 @@ pub const NOTICE_MARK_WARNING: &str = "warning";
 pub const RESTART_NOTICE_TEXT: &str = "The server restarted before the work was done.";
 pub const ACTIVITY_ITEM_STATUS_PENDING: &str = "pending";
 pub const ACTIVITY_ITEM_STATUS_RUNNING: &str = "running";
+pub const ACTIVITY_ITEM_STATUS_WAITING: &str = "waiting";
 pub const ACTIVITY_ITEM_STATUS_COMPLETED: &str = "completed";
 pub const ACTIVITY_ITEM_STATUS_FAILED: &str = "failed";
+pub const ACTIVITY_ITEM_STATUS_CANCELLED: &str = "cancelled";
 
 pub const START_TURN_ACTION_KIND: &str = "turn.start";
 pub const RELEASE_WORKER_ACTION_KIND: &str = "worker.release";

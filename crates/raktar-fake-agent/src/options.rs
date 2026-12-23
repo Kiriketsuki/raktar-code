@@ -75,6 +75,7 @@ pub enum TurnScript {
     ExitPermission,
     AnswerThenExit,
     StreamText,
+    OpenItems,
 }
 
 impl TurnScript {
@@ -96,6 +97,7 @@ impl TurnScript {
             "exit-permission" => Ok(Self::ExitPermission),
             "answer-then-exit" => Ok(Self::AnswerThenExit),
             "stream-text" => Ok(Self::StreamText),
+            "open-items" => Ok(Self::OpenItems),
             other => Err(format!("unknown turn script: {other}")),
         }
     }

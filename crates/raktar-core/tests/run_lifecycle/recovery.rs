@@ -21,6 +21,7 @@ fn recovery_input(occurred_at: &str) -> StartupRecovery {
         occurred_at: occurred_at.to_string(),
         begun_start_run_ids: Vec::new(),
         queued_messages: Vec::new(),
+        open_items: Vec::new(),
     }
 }
 

@@ -11,13 +11,14 @@ use raktar_core::{
     LOCAL_PROVIDER_ID, ProviderCheckResult, RecordProviderCheck, STARTUP_REPORT_CHANGED_EVENT,
     STARTUP_REPORT_KEY, STARTUP_REPORT_KIND, StartupReportRecord,
 };
+use raktar_messages::{Event, VALUE_VERSION, Value, to_text};
 use raktar_server::command_task::{CommandHandle, CommandSystem};
 use raktar_server::environment_parts::{StartupReportView, startup_report};
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::startup_paths::record_startup_paths;
 use raktar_server::state_home;
 use raktar_server::thread_parts::thread_projection;
-use raktar_store::{EventFilter, Store};
+use raktar_store::{CommandStatus, CommitRequest, EventFilter, NewEvent, Store, TargetKind};
 
 const FIXED_TIME: &str = "2027-01-15T08:00:00Z";
 
@@ -299,6 +300,66 @@ fn default_state_home_env_key() -> &'static str {
     } else {
         "XDG_DATA_HOME"
     }
+}
+
+fn seed_bad_startup_report(home: &TempHome) {
+    let mut store = Store::open(state_home::database_path(&home.path)).expect("open seed store");
+    let request = CommitRequest {
+        command_id: "cmd-bad-report".to_string(),
+        target_kind: TargetKind::Project,
+        target: "seed".to_string(),
+        target_stream: "environment:seed".to_string(),
+        command_name: "seed-bad-report".to_string(),
+        accepted_at: 1,
+        status: CommandStatus::Accepted,
+        error: None,
+        reply_text: None,
+        events: vec![bad_report_event()],
+        read_model_changes: Vec::new(),
+        queued_actions: Vec::new(),
+    };
+    store.commit(request).expect("seed bad startup report");
+}
+
+fn bad_report_event() -> NewEvent {
+    let event = Event {
+        event_sequence: 0,
+        event_id: "evt-bad-report".to_string(),
+        command_id: Some("cmd-bad-report".to_string()),
+        stream: "environment:seed".to_string(),
+        stream_position: 1,
+        event_type: STARTUP_REPORT_CHANGED_EVENT.to_string(),
+        occurred_at: FIXED_TIME.to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload: Value::Text("not a report".to_string()),
+    };
+    let payload = to_text(&event).expect("encode bad report event");
+    NewEvent {
+        event_id: "evt-bad-report".to_string(),
+        stream: "environment:seed".to_string(),
+        stream_position: 1,
+        event_type: STARTUP_REPORT_CHANGED_EVENT.to_string(),
+        occurred_at: 1,
+        run_id: None,
+        turn_step_id: None,
+        payload,
+        schema_version: i64::try_from(VALUE_VERSION).expect("version"),
+    }
+}
+
+#[test]
+fn b166_startup_report_that_does_not_decode_does_not_stop_server_start() {
+    let home = TempHome::new("startup-bad-report");
+    let start = home.path.join("start");
+    fs::create_dir_all(&start).expect("create start folder");
+    seed_bad_startup_report(&home);
+    let port = free_loopback_port("127.0.0.1");
+    let secret = unique_secret("startup-bad-report");
+    let token = derive_token(&secret);
+    let (process, _, _) =
+        spawn_ready_reports_in_folder(&home.path, Some(&start), "127.0.0.1", port, &secret, &token);
+    let _ = process.finish();
 }
 
 #[cfg(unix)]

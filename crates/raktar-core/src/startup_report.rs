@@ -2,8 +2,7 @@
 
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
-    Event, FromValue, MessageError, ReadModelChange, StartupReportRecord, ToValue, from_text,
-    to_text,
+    Event, MessageError, ReadModelChange, StartupReportRecord, ToValue, from_text, to_text,
 };
 
 /// Spec 02 B166 and issue #127 interface: the startup report change event.
@@ -68,8 +67,6 @@ pub(crate) fn apply_startup_report_changed(
     state: DecisionState,
     event: &Event,
 ) -> Result<DecisionState, CoreError> {
-    let _report = StartupReportRecord::from_value(event.payload.clone())
-        .map_err(|error| CoreError::Message(MessageError::Value(error)))?;
     Ok(state.with_stream_position(event.stream_position))
 }
 

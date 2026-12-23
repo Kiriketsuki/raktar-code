@@ -8,23 +8,35 @@ use serde_json::Value;
 use crate::approval::{ToolCallData, ToolPathTracker};
 
 pub(crate) fn record_update(tracker: &mut ToolPathTracker, params: &Value) {
+    record_update_with(tracker, params, true);
+}
+
+pub(crate) fn record_update_between_turns(tracker: &mut ToolPathTracker, params: &Value) {
+    record_update_with(tracker, params, false);
+}
+
+fn record_update_with(tracker: &mut ToolPathTracker, params: &Value, mark_unnamed: bool) {
     let Some(update) = params.get("update").and_then(Value::as_object) else {
-        mark_whole_update_unknown(tracker, params);
+        mark_whole_update_unknown(tracker, params, mark_unnamed);
         return;
     };
     match update.get("sessionUpdate") {
         Some(Value::String(kind)) if kind == "tool_call" || kind == "tool_call_update" => {
-            record_tool_update(tracker, update);
+            record_tool_update(tracker, update, mark_unnamed);
         }
         Some(Value::String(kind)) if kind == "tool_call_content_chunk" => {
-            mark_whole_update_unknown(tracker, params);
+            mark_whole_update_unknown(tracker, params, mark_unnamed);
         }
         Some(Value::String(_)) => {}
-        _ => mark_whole_update_unknown(tracker, params),
+        _ => mark_whole_update_unknown(tracker, params, mark_unnamed),
     }
 }
 
-pub(crate) fn record_bad_session_update(tracker: &mut ToolPathTracker, params: &Value) {
+pub(crate) fn record_bad_session_update(
+    tracker: &mut ToolPathTracker,
+    params: &Value,
+    mark_unnamed: bool,
+) {
     let kind = params
         .get("update")
         .and_then(Value::as_object)
@@ -34,7 +46,7 @@ pub(crate) fn record_bad_session_update(tracker: &mut ToolPathTracker, params: &
             if text != "tool_call"
                 && text != "tool_call_update"
                 && text != "tool_call_content_chunk" => {}
-        _ => mark_whole_update_unknown(tracker, params),
+        _ => mark_whole_update_unknown(tracker, params, mark_unnamed),
     }
 }
 
@@ -54,7 +66,7 @@ pub(crate) fn record_permission(tracker: &mut ToolPathTracker, params: &Value) {
     tracker.set_pending_request(Some(overlay), damaged);
 }
 
-fn mark_whole_update_unknown(tracker: &mut ToolPathTracker, params: &Value) {
+fn mark_whole_update_unknown(tracker: &mut ToolPathTracker, params: &Value, mark_unnamed: bool) {
     let id = params
         .get("update")
         .and_then(Value::as_object)
@@ -63,17 +75,24 @@ fn mark_whole_update_unknown(tracker: &mut ToolPathTracker, params: &Value) {
         .filter(|id| !id.trim().is_empty());
     match id {
         Some(id) => tracker.mark_call_unknown(id),
-        None => tracker.mark_all_unknown(),
+        None if mark_unnamed => tracker.mark_all_unknown(),
+        None => {}
     }
 }
 
-fn record_tool_update(tracker: &mut ToolPathTracker, fields: &serde_json::Map<String, Value>) {
+fn record_tool_update(
+    tracker: &mut ToolPathTracker,
+    fields: &serde_json::Map<String, Value>,
+    mark_unnamed: bool,
+) {
     let Some(id) = fields
         .get("toolCallId")
         .and_then(Value::as_str)
         .filter(|id| !id.trim().is_empty())
     else {
-        tracker.mark_all_unknown();
+        if mark_unnamed {
+            tracker.mark_all_unknown();
+        }
         return;
     };
     let mut overlay = ToolCallData::default();
@@ -100,7 +119,11 @@ fn parse_call_fields(
     let mut damaged = false;
     if let Some(title) = fields.get("title") {
         match title {
-            Value::Null => {}
+            Value::Null => {
+                if mode == ParseMode::Update {
+                    call.clear_title();
+                }
+            }
             Value::String(text) => call.record_title(text),
             _ => damaged = true,
         }
@@ -1085,7 +1108,7 @@ mod tests {
             &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
         );
         let request = tracker.approval_request("r".to_owned(), "c");
-        assert_eq!(request.tool_kind, ApprovalToolKind::Read);
+        assert_eq!(request.tool_kind, ApprovalToolKind::Other);
         assert_eq!(request.changed_paths, ChangedPaths::Unknown);
         assert!(request.paths_unknown);
         assert!(

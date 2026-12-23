@@ -11,6 +11,8 @@ use crate::path_form::path_form_unknown;
 
 /// Spec 05 Data: at most this many changed paths are readable.
 pub const MAX_CHANGED_PATHS: usize = 256;
+/// Spec 05 B201: with more marked tool calls, every call of the worker counts as marked.
+const MAX_MARKED_CALLS: usize = 4_096;
 /// Spec 05 B190 and B194: path fields of a tool call input.
 const INPUT_PATH_FIELDS: [&str; 8] = [
     "path",
@@ -134,6 +136,10 @@ impl ChangedPathCollector {
 
     pub(crate) fn mark_unreadable(&mut self) {
         self.unreadable = true;
+    }
+
+    pub(crate) fn is_unreadable(&self) -> bool {
+        self.unreadable
     }
 
     pub(crate) fn merge_from(&mut self, other: &ChangedPathCollector) {
@@ -317,6 +323,7 @@ fn is_primary_input_field(key: &str) -> bool {
 pub(crate) struct ToolCallData {
     paths: ChangedPathCollector,
     title: Option<String>,
+    title_clear: bool,
     kind: Option<ToolKind>,
     kind_clear: bool,
     kind_other_on_damage: bool,
@@ -328,7 +335,13 @@ impl ToolCallData {
     pub(crate) fn record_title(&mut self, title: &str) {
         if !title.is_empty() {
             self.title = Some(title.to_owned());
+            self.title_clear = false;
         }
+    }
+
+    pub(crate) fn clear_title(&mut self) {
+        self.title = None;
+        self.title_clear = true;
     }
 
     pub(crate) fn record_kind(&mut self, kind: ToolKind) {
@@ -378,6 +391,10 @@ impl ToolCallData {
         }
         if let Some(title) = &overlay.title {
             self.title = Some(title.clone());
+            self.title_clear = false;
+        } else if overlay.title_clear {
+            self.title = None;
+            self.title_clear = true;
         }
         if !self.ended
             && let Some(input) = &overlay.raw_input
@@ -396,7 +413,6 @@ impl ToolCallData {
 
     pub(crate) fn apply_damaged(&mut self, overlay: &ToolCallData) {
         self.paths.mark_unreadable();
-        self.paths.merge_from(&overlay.paths);
         if overlay.kind_other_on_damage {
             self.kind = Some(ToolKind::Other);
             self.kind_clear = false;
@@ -447,14 +463,16 @@ impl ToolPathTracker {
         if let Some((overlay, damaged)) = &self.pending_request {
             if *damaged {
                 call.mark_unreadable();
-                call.paths.merge_from(&overlay.paths);
-                if overlay.kind_other_on_damage {
-                    call.kind = Some(ToolKind::Other);
-                    call.kind_clear = false;
-                }
-            } else {
-                call.merge_request(overlay);
             }
+            call.merge_request(overlay);
+        }
+        let marked = self
+            .calls
+            .values()
+            .filter(|entry| entry.paths.is_unreadable())
+            .count();
+        if marked > MAX_MARKED_CALLS {
+            call.paths.mark_unreadable();
         }
         let tool_kind = call.kind.unwrap_or(ToolKind::Other);
         let prompt = prompt_for_call(call.title.as_deref(), call.raw_input.as_ref(), call_id);

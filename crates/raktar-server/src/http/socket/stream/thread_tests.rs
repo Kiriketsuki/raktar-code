@@ -329,6 +329,36 @@ fn b32_b141_thread_update_sends_whole_item_without_continues_from() {
 }
 
 #[test]
+fn b32_stopped_item_status_sends_the_whole_item_in_place_of_a_chunk() {
+    for status in ["interrupted", "failed", "cancelled"] {
+        let event = activity_event(9, item("item-1", "Hello", status), Some(3));
+        let frame = thread_update_envelope("sub", 9, &event, true).expect("frame");
+        assert!(frame.payload.get("text_chunk").is_none(), "status {status}");
+        assert_eq!(frame.payload["event"]["type"], ACTIVITY_ITEM_CHANGED_EVENT);
+        assert_eq!(frame.payload["event"]["payload"]["item"]["status"], status);
+        assert_eq!(
+            frame.payload["event"]["payload"]["item"]["body"]["text"],
+            "Hello"
+        );
+    }
+}
+
+#[test]
+fn b32_b141_running_and_completed_steps_still_send_text_parts() {
+    for (status, is_final) in [("running", None), ("completed", Some(true))] {
+        let event = activity_event(10, item("item-1", "Hello", status), Some(3));
+        let frame = thread_update_envelope("sub", 10, &event, true).expect("frame");
+        assert!(frame.payload.get("event").is_none(), "status {status}");
+        let chunk = &frame.payload["text_chunk"];
+        assert_eq!(chunk["chunk"], "lo");
+        match is_final {
+            Some(value) => assert_eq!(chunk["final"], value),
+            None => assert!(chunk.get("final").is_none()),
+        }
+    }
+}
+
+#[test]
 fn b33_b188_thread_chunk_frame_is_the_same_for_live_and_replay() {
     let event = activity_event(6, item("item-1", "Hello world", "completed"), Some(5));
     let mut state = StreamState::new();

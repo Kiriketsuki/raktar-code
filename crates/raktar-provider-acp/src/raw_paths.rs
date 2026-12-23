@@ -521,4 +521,56 @@ mod tests {
         assert_eq!(request.changed_paths, ChangedPaths::Unknown);
         assert!(request.paths_unknown);
     }
+
+    #[cfg(windows)]
+    #[test]
+    // Spec 05 B191 and the differential run A5.
+    fn a5_windows_trailing_dot_or_space_part_marks_paths_unknown() {
+        let mut tracker = tracker_with_edit_call();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "locations": [{"path": "out.\\x"}, {"path": "out \\x"}],
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+        assert!(request.paths_unknown);
+        assert!(request.readable_paths.contains(&"out.\\x".to_owned()));
+        assert!(request.readable_paths.contains(&"out \\x".to_owned()));
+
+        let mut dot_tracker = ToolPathTracker::default();
+        record_update(
+            &mut dot_tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": "Edit",
+                    "kind": "edit",
+                    "locations": [{"path": "./x"}],
+                },
+            }),
+        );
+        record_permission(
+            &mut dot_tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let dot_request = dot_tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(
+            dot_request.changed_paths,
+            ChangedPaths::Known(vec!["./x".to_owned()])
+        );
+        assert!(!dot_request.paths_unknown);
+    }
 }

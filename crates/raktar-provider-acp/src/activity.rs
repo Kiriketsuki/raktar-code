@@ -1,13 +1,16 @@
 //! Plain activity item changes mapped from ACP session updates.
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, PlanEntry, PlanEntryStatus, PlanUpdate, PlanUpdateContent,
-    SessionUpdate, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
+    PlanEntry, PlanEntryStatus, PlanUpdate, PlanUpdateContent, SessionUpdate, ToolCall,
+    ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 
-use crate::content::render_content_block;
-use crate::limits::{MAX_MESSAGE_CHUNK_CODE_UNITS, cut_utf16, trim_white_space};
+use crate::limits::trim_white_space;
 use crate::tool_output::{build_tool_input, build_tool_output};
+
+mod text;
+
+use self::text::{OpenText, TextSource};
 
 const LEGACY_PLAN_KEY: &str = "legacy-plan";
 
@@ -40,6 +43,10 @@ pub enum ActivityStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActivityBody {
     Text {
+        text: String,
+    },
+    /// New part of a streamed text item. The server step rule holds the full text.
+    TextPart {
         text: String,
     },
     Tool {
@@ -81,22 +88,6 @@ pub struct ActivityItemChange {
     pub status: ActivityStatus,
     pub streaming: bool,
     pub body: ActivityBody,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TextSource {
-    AgentMessage,
-    UserMessage,
-    Reasoning,
-}
-
-#[derive(Debug, Clone)]
-struct OpenText {
-    item_id: String,
-    kind: ActivityKind,
-    source: TextSource,
-    message_id: Option<String>,
-    text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -241,78 +232,6 @@ impl ActivityMapper {
             out.push(change);
         }
         out
-    }
-
-    fn text_chunk(&mut self, source: TextSource, chunk: &ContentChunk) -> Vec<ActivityItemChange> {
-        let text = match source {
-            TextSource::AgentMessage => {
-                let rendered = render_content_block(&chunk.content);
-                let cut = cut_utf16(&rendered, MAX_MESSAGE_CHUNK_CODE_UNITS);
-                if cut.is_empty() {
-                    return Vec::new();
-                }
-                cut.to_owned()
-            }
-            TextSource::Reasoning | TextSource::UserMessage => {
-                let Some(text) = text_content(&chunk.content) else {
-                    return Vec::new();
-                };
-                if source == TextSource::Reasoning && text.is_empty() {
-                    return Vec::new();
-                }
-                text.to_owned()
-            }
-        };
-        let mut out = self.close_other_texts(source);
-        let message_id = chunk.message_id.as_ref().map(|id| id.to_string());
-        if let Some(index) = self
-            .open_texts
-            .iter()
-            .position(|open| open.source == source)
-        {
-            if same_message(&self.open_texts[index].message_id, &message_id) {
-                let open = &mut self.open_texts[index];
-                open.text.push_str(&text);
-                out.push(text_change(open, ActivityStatus::Running, true));
-                return out;
-            }
-            let closed = self.open_texts.remove(index);
-            out.push(text_change(&closed, ActivityStatus::Completed, false));
-        }
-        let kind = match source {
-            TextSource::Reasoning => ActivityKind::Reasoning,
-            _ => ActivityKind::Message,
-        };
-        let open = OpenText {
-            item_id: self.allocate_id(),
-            kind,
-            source,
-            message_id,
-            text,
-        };
-        out.push(text_change(&open, ActivityStatus::Running, true));
-        self.open_texts.push(open);
-        out
-    }
-
-    fn close_other_texts(&mut self, keep: TextSource) -> Vec<ActivityItemChange> {
-        let open_texts = std::mem::take(&mut self.open_texts);
-        let mut changes = Vec::new();
-        for open in open_texts {
-            if open.source == keep {
-                self.open_texts.push(open);
-            } else {
-                changes.push(text_change(&open, ActivityStatus::Completed, false));
-            }
-        }
-        changes
-    }
-
-    fn close_texts(&mut self, status: ActivityStatus) -> Vec<ActivityItemChange> {
-        std::mem::take(&mut self.open_texts)
-            .iter()
-            .map(|open| text_change(open, status, false))
-            .collect()
     }
 
     fn upsert_tool(&mut self, call_id: String, call: &ToolCall) -> Option<ActivityItemChange> {
@@ -518,12 +437,6 @@ fn drop_tool_sources(tool: &mut TrackedTool) {
     }
 }
 
-fn text_content(content: &ContentBlock) -> Option<&str> {
-    match content {
-        ContentBlock::Text(text) => Some(&text.text),
-        _ => None,
-    }
-}
 fn normalized_id(value: &str) -> Option<String> {
     let trimmed = trim_white_space(value);
     if trimmed.is_empty() {
@@ -538,25 +451,6 @@ fn plan_update_id(update: &PlanUpdate) -> Option<String> {
         PlanUpdateContent::Items(items) => Some(items.plan_id.to_string()),
         PlanUpdateContent::Markdown(markdown) => Some(markdown.plan_id.to_string()),
         _ => None,
-    }
-}
-
-fn same_message(left: &Option<String>, right: &Option<String>) -> bool {
-    match (left, right) {
-        (Some(left), Some(right)) => left == right,
-        _ => true,
-    }
-}
-
-fn text_change(open: &OpenText, status: ActivityStatus, streaming: bool) -> ActivityItemChange {
-    ActivityItemChange {
-        item_id: open.item_id.clone(),
-        kind: open.kind,
-        status,
-        streaming,
-        body: ActivityBody::Text {
-            text: open.text.clone(),
-        },
     }
 }
 
@@ -628,7 +522,7 @@ fn plan_steps(entries: &[PlanEntry]) -> Vec<PlanStep> {
 #[cfg(test)]
 mod tests {
     use agent_client_protocol::v1::schema::{
-        Content, TextContent, ToolCallId, ToolCallUpdateFields,
+        Content, ContentBlock, ContentChunk, TextContent, ToolCallId, ToolCallUpdateFields,
     };
 
     use super::*;
@@ -661,5 +555,34 @@ mod tests {
         }
         assert!(mapper.tools[0].raw_output.is_none());
         assert!(mapper.tools[0].content.is_empty());
+    }
+
+    #[test]
+    // Owner note on the #431 review: 40,000 parts wait as new parts only.
+    // Spec 05 B133 and B140: the driver gives the new part of a text.
+    fn owner_431_driver_streams_40000_small_parts_without_full_text_copies() {
+        let mut mapper = ActivityMapper::new(1);
+        let mut queued = Vec::new();
+        for _ in 0..40_000usize {
+            let update = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                TextContent::new("a"),
+            )));
+            queued.extend(mapper.apply_update(&update));
+        }
+        assert_eq!(queued.len(), 40_000);
+        let queued_bytes: usize = queued
+            .iter()
+            .filter_map(|change| match &change.body {
+                ActivityBody::TextPart { text } => Some(text.len()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(queued_bytes, 40_000);
+        let finished = mapper.finish(ActivityStatus::Completed);
+        assert_eq!(finished.len(), 1);
+        assert!(matches!(
+            &finished[0].body,
+            ActivityBody::TextPart { text } if text.is_empty()
+        ));
     }
 }

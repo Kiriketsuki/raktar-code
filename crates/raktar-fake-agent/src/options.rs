@@ -50,6 +50,9 @@ const PROMPT_DELAY_FLAG: &str = "--prompt-delay-ms";
 const PROMPT_COUNTER_FLAG: &str = "--prompt-counter";
 const HANG_FIRST_SET_CONFIG_FLAG: &str = "--hang-first-set-config";
 const FAIL_SET_CONFIG_FLAG: &str = "--fail-set-config";
+const STREAM_PARTS_FLAG: &str = "--stream-parts";
+const STREAM_PART_BYTES_FLAG: &str = "--stream-part-bytes";
+const STREAM_FIRST_BLOCK_FLAG: &str = "--stream-first-block";
 const MODEL_CONFIG_ID: &str = "model";
 const MODEL_CONFIG_NAME: &str = "Model";
 
@@ -71,6 +74,7 @@ pub enum TurnScript {
     WaitCancel,
     ExitPermission,
     AnswerThenExit,
+    StreamText,
 }
 
 impl TurnScript {
@@ -91,6 +95,7 @@ impl TurnScript {
             "wait-cancel" => Ok(Self::WaitCancel),
             "exit-permission" => Ok(Self::ExitPermission),
             "answer-then-exit" => Ok(Self::AnswerThenExit),
+            "stream-text" => Ok(Self::StreamText),
             other => Err(format!("unknown turn script: {other}")),
         }
     }
@@ -149,6 +154,9 @@ pub struct ScriptOptions {
     pub prompt_counter: Option<String>,
     pub hang_first_set_config: bool,
     pub fail_set_config: bool,
+    pub stream_parts: usize,
+    pub stream_part_bytes: usize,
+    pub stream_first_block: bool,
 }
 
 impl ScriptOptions {
@@ -280,6 +288,14 @@ impl ScriptOptions {
                 }
                 HANG_FIRST_SET_CONFIG_FLAG => options.hang_first_set_config = true,
                 FAIL_SET_CONFIG_FLAG => options.fail_set_config = true,
+                STREAM_PARTS_FLAG => {
+                    options.stream_parts = parse_count_arg(STREAM_PARTS_FLAG, args.next())?;
+                }
+                STREAM_PART_BYTES_FLAG => {
+                    options.stream_part_bytes =
+                        parse_count_arg(STREAM_PART_BYTES_FLAG, args.next())?;
+                }
+                STREAM_FIRST_BLOCK_FLAG => options.stream_first_block = true,
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
@@ -401,6 +417,13 @@ fn parse_millis_arg(value: Option<String>) -> Result<Duration, String> {
         .parse::<u64>()
         .map_err(|_| format!("invalid millisecond value: {value}"))?;
     Ok(Duration::from_millis(millis))
+}
+
+fn parse_count_arg(flag: &str, value: Option<String>) -> Result<usize, String> {
+    let value = value.ok_or_else(|| format!("missing value for {flag}"))?;
+    value
+        .parse::<usize>()
+        .map_err(|_| format!("invalid count value: {value}"))
 }
 
 fn parse_text_arg(flag: &str, value: Option<String>) -> Result<String, String> {

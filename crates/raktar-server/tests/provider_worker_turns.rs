@@ -642,3 +642,68 @@ async fn b26_b127_stop_during_a_slow_agent_start_ends_the_turn_with_no_prompt() 
     );
     stop_rig(rig).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b26_b127_close_during_a_slow_agent_start_ends_the_start_with_no_prompt() {
+    let mut config = fast_config();
+    config.startup_timeout = Duration::from_secs(10);
+    let rig = start_rig("worker-b127-close", config).await;
+    let binary = fake_agent_path();
+    let request_log = rig.home.path.join("requests-b127-close.txt");
+    let missing = rig.workspace.join("missing-agent.exe");
+    save_agent(
+        &rig,
+        "cmd-b127-close-missing",
+        agent_settings(&missing, &args(&[])),
+    )
+    .await;
+    let request = turn_request(
+        "thread-b127-close",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
+    match rig.workers.start_turn(request.clone()).await {
+        TurnStartReply::Failed { error } => assert_eq!(error.tag, "agent-start-failed"),
+        other => panic!("missing program must fail: {other:?}"),
+    }
+    let worker_id = rig.workers.snapshot().workers[0].id.clone();
+    let log_text = request_log.to_string_lossy().into_owned();
+    save_agent(
+        &rig,
+        "cmd-b127-close-slow",
+        agent_settings(
+            &binary,
+            &args(&[
+                "--turn-script",
+                "end-turn",
+                "--slow-handshake-ms",
+                "5000",
+                "--request-log",
+                &log_text,
+            ]),
+        ),
+    )
+    .await;
+    let handle = rig.workers.clone();
+    let worker = worker_id.clone();
+    let first_start = tokio::spawn(async move {
+        handle
+            .start_turn_on_worker_for_test(&worker, request)
+            .await
+    });
+    wait_log_line(&request_log, "initialize").await;
+    let started = Instant::now();
+    assert!(rig.workers.close_worker(&worker_id).await);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    match first_start.await.expect("start task") {
+        TurnStartReply::Failed { error } => assert_eq!(error.tag, "worker-closed"),
+        other => panic!("closed slow start must fail: {other:?}"),
+    }
+    assert!(
+        !log_lines(&request_log)
+            .iter()
+            .any(|line| line == "session/prompt")
+    );
+    stop_rig(rig).await;
+}

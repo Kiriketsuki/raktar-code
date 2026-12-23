@@ -30,7 +30,7 @@ pub(super) async fn handle_create_thread_with_first_message(
         Err(rejection) => {
             let result =
                 submit_rejection(state, context, &request, rejection, time.unix_seconds).await;
-            return finish_with_workspace_ready(result?, context, &request, time).await;
+            return finish_with_workspace_ready(result, context, &request, time).await;
         }
     };
     let outcome = match decide_create_thread_with_first_message(&state, &command) {
@@ -39,7 +39,7 @@ pub(super) async fn handle_create_thread_with_first_message(
         }
         Err(error) => {
             let rejection = run_rejection(&error);
-            submit_rejection(state, context, &request, rejection, time.unix_seconds).await?
+            submit_rejection(state, context, &request, rejection, time.unix_seconds).await
         }
     };
     finish_with_workspace_ready(outcome, context, &request, time).await

@@ -51,7 +51,9 @@ async fn a7_b12_b13_e11_missing_workspace_root_fails_with_folder_name() {
     let snapshot = rig.workers.snapshot();
     let folder = rig.workspace.to_string_lossy().into_owned();
     assert_eq!(snapshot.workers[0].folder, folder);
+    let worker_id = snapshot.workers[0].id.clone();
     assert_eq!(turn_support::counter_lines(&run_counter), 1);
+    assert!(rig.workers.close_worker(&worker_id).await);
     fs::remove_dir_all(&rig.workspace).expect("remove workspace");
     let second_run = turn_support::send_run_id(
         &handle,

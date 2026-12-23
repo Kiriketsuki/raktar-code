@@ -163,21 +163,19 @@ impl Socket {
     }
 
     #[cfg(test)]
-    pub(crate) fn fill_send_buffer(&mut self) {
+    pub(crate) async fn fill_send_buffer(&mut self) {
         use std::time::Duration;
 
         const CHUNK_BYTES: usize = 16 * 1024;
         const SINGLE_BYTE: [u8; 1] = [0_u8; 1];
-        const FILL_POLL: Duration = Duration::from_millis(10);
-        const QUIET_POLLS: usize = 10;
+        const FILL_SETTLE: Duration = Duration::from_millis(250);
         let MaybeTlsStream::Plain(stream) = self.stream.get_mut() else {
             panic!("the test socket is a plain loopback stream");
         };
         let chunk = [0_u8; CHUNK_BYTES];
-        // A short fill can block before the peer receive window closes.
-        // Keep topping up until the socket stays full across several polls.
-        let mut quiet_polls = 0;
-        while quiet_polls < QUIET_POLLS {
+        // The runtime clears writable readiness on each blocked write.
+        // Yield to it so each freed slot is filled before the test runs.
+        loop {
             let mut wrote = false;
             while stream.try_write(&chunk).is_ok() {
                 wrote = true;
@@ -185,8 +183,13 @@ impl Socket {
             while stream.try_write(&SINGLE_BYTE).is_ok() {
                 wrote = true;
             }
-            quiet_polls = if wrote { 0 } else { quiet_polls + 1 };
-            std::thread::sleep(FILL_POLL);
+            if wrote {
+                continue;
+            }
+            match tokio::time::timeout(FILL_SETTLE, stream.writable()).await {
+                Ok(Ok(())) => continue,
+                Ok(Err(_)) | Err(_) => return,
+            }
         }
     }
 

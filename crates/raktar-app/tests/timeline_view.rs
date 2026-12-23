@@ -155,6 +155,11 @@ fn copy_flow(
     );
     draw(visual);
     let button = visual.debug_bounds(button_selector)?;
+    let row_after = visual.debug_bounds(row_selector);
+    let text_after = visual.debug_bounds("timeline-assistant-text-a2");
+    eprintln!(
+        "copy_flow {button_selector} row={row_after:?} text={text_after:?} button={button:?}"
+    );
     visual.simulate_click(center(button), Modifiers::default());
     draw(visual);
     visual.read_from_clipboard().and_then(|item| item.text())

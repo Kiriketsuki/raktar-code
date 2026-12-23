@@ -10,6 +10,7 @@ use super::catalog::{
     CatalogEventKind, catalog_event_kind, catalog_update_envelope, cursor_only_update_envelope,
 };
 use super::catalog_row;
+use super::catalog_row_resolve::{resolve_legacy_live_changes, resolve_live_changes};
 use super::environment::{self, parts_for_event, read_part_value, update_envelope};
 use super::replay::{ReplayError, live_envelope, stored_envelope};
 use super::{
@@ -59,15 +60,17 @@ pub(super) async fn dispatch_live_event_with_commands(
     let mut resolved = None;
     if let Some(refs) = &hint {
         if !refs.is_empty() {
-            resolved = Some(catalog_row::resolve_live_changes(commands, refs).await);
+            resolved = Some(resolve_live_changes(commands, refs).await);
         }
-    } else if let Some(CatalogEventKind::ThreadRowChanged) =
-        catalog_event_kind(&live.event.event_type)
-    {
+    } else if let Some(kind) = catalog_event_kind(&live.event.event_type) {
         match catalog_row::catalog_row_ref_for_event(&live.event) {
             Ok(Some(row_ref)) => {
                 let refs = vec![row_ref];
-                let result = catalog_row::resolve_live_changes(commands, &refs).await;
+                let result = if matches!(kind, CatalogEventKind::ThreadRowChanged) {
+                    resolve_live_changes(commands, &refs).await
+                } else {
+                    resolve_legacy_live_changes(commands, &refs, &live.event).await
+                };
                 hint = Some(refs);
                 resolved = Some(result);
             }

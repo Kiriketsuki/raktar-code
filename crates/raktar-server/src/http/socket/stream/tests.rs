@@ -4,46 +4,24 @@ use super::catalog::{
     build_catalog_snapshot, catalog_snapshot_envelope, cursor_only_update_envelope,
 };
 use super::live::dispatch_live_event;
-use super::replay::{ReplayError, build_replay};
-use super::{CatalogSubscription, StreamState, SubscriptionKind};
+use super::{CatalogSubscription, StreamState};
 use crate::command_task::LiveEvent;
 use raktar_core::{
-    LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
-    THREAD_RENAMED_EVENT, THREAD_STATUS_IDLE, WORK_STYLE_NORMAL,
+    LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, THREAD_STATUS_IDLE, WORK_STYLE_NORMAL,
 };
 use raktar_messages::{Event, ProjectRecord, ThreadRecord, ToValue, Value, to_text};
-use raktar_store::{ReadModelRow, StoredEvent};
+use raktar_store::ReadModelRow;
 use raktar_wire::{
-    CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED, CATALOG_REPLAY_MAX_BYTES,
     CatalogSnapshot, Envelope, EnvelopeKind, MAX_SOCKET_FRAME_BYTES, SnapshotJoin, SnapshotJoiner,
     encode_socket, snapshot_part_from_payload,
 };
 use serde_json::{Value as JsonValue, json};
 
-const NON_CATALOG_STREAM: &str = "environment:test";
-const CATALOG_STREAM: &str = "thread:test";
-const NON_CATALOG_TYPE: &str = "setting.display_name_set";
-const BIG_TITLE_BYTES: usize = 4_500_000;
 const A41_ROW_COUNT: usize = 50;
 const A41_TITLE_BYTES: usize = 100 * 1024;
 const A42_64_MIB_TITLE_BYTES: usize = 65 * 1024 * 1024;
 const FIXED_TIME: &str = "2027-01-15T08:00:00Z";
-
-fn stored(seq: i64, stream: &str, event_type: String) -> StoredEvent {
-    StoredEvent {
-        seq,
-        event_id: format!("event-{seq}"),
-        command_id: None,
-        stream: stream.to_string(),
-        stream_position: 1,
-        event_type,
-        occurred_at: 0,
-        run_id: None,
-        turn_step_id: None,
-        payload: String::new(),
-        schema_version: 1,
-    }
-}
+const CATALOG_STREAM: &str = "thread:test";
 
 fn thread_record(thread_id: &str, title: &str, retired: bool) -> ThreadRecord {
     ThreadRecord {
@@ -60,34 +38,6 @@ fn thread_record(thread_id: &str, title: &str, retired: bool) -> ThreadRecord {
         created_at: FIXED_TIME.to_string(),
         updated_at: FIXED_TIME.to_string(),
         deleted_at: None,
-    }
-}
-
-fn stored_thread(seq: i64, event_type: &str, record: &ThreadRecord) -> StoredEvent {
-    let event = Event {
-        event_sequence: 0,
-        event_id: format!("event-{seq}"),
-        command_id: None,
-        stream: format!("thread:{}", record.thread_id),
-        stream_position: 1,
-        event_type: event_type.to_string(),
-        occurred_at: FIXED_TIME.to_string(),
-        run_id: None,
-        turn_step_id: None,
-        payload: record.to_value(),
-    };
-    StoredEvent {
-        seq,
-        event_id: event.event_id.clone(),
-        command_id: None,
-        stream: event.stream.clone(),
-        stream_position: 1,
-        event_type: event.event_type.clone(),
-        occurred_at: 0,
-        run_id: None,
-        turn_step_id: None,
-        payload: to_text(&event).expect("event text"),
-        schema_version: 1,
     }
 }
 
@@ -248,82 +198,6 @@ fn split_subscription(id: &str, cursor: u64, envelope: Envelope) -> CatalogSubsc
     let marker = frames::marker_frame(id, frames::CATALOG_STREAM, None).expect("marker");
     subscription.first.push(marker);
     subscription
-}
-
-#[test]
-fn non_catalog_event_replays_as_a_cursor_only_update() {
-    let events = [stored(4, NON_CATALOG_STREAM, NON_CATALOG_TYPE.to_string())];
-    let replay = build_replay(SubscriptionKind::Catalog, "sub", 3, &events, false).expect("replay");
-    assert_eq!(replay.cursor, 4);
-    assert_eq!(replay.frames.len(), 1);
-    let frame = &replay.frames[0];
-    assert_eq!(frame.kind, EnvelopeKind::Update);
-    assert_eq!(frame.payload, json!({"cursor": 4}));
-}
-
-#[test]
-fn catalog_replay_over_the_byte_bound_falls_back_to_a_snapshot() {
-    let big_title = "a".repeat(BIG_TITLE_BYTES);
-    let record = thread_record("thread-big", &big_title, false);
-    let events = [
-        stored_thread(1, THREAD_CREATED_EVENT, &record),
-        stored_thread(2, THREAD_CREATED_EVENT, &record),
-    ];
-    assert!(BIG_TITLE_BYTES * events.len() > CATALOG_REPLAY_MAX_BYTES);
-    assert!(matches!(
-        build_replay(SubscriptionKind::Catalog, "sub", 0, &events, false),
-        Err(ReplayError::SnapshotFallback)
-    ));
-}
-
-#[test]
-fn b30_catalog_replay_carries_stored_thread_record_and_id() {
-    let active = stored_thread(
-        5,
-        THREAD_RENAMED_EVENT,
-        &thread_record("thread-1", "First", false),
-    );
-    let deleted = stored_thread(
-        6,
-        THREAD_DELETED_EVENT,
-        &thread_record("thread-1", "First", true),
-    );
-    let replay = build_replay(
-        SubscriptionKind::Catalog,
-        "sub",
-        4,
-        &[active, deleted],
-        false,
-    )
-    .expect("replay");
-    assert_eq!(replay.cursor, 6);
-    let changed = &replay.frames[0].payload["change"];
-    assert_eq!(changed["type"], CATALOG_CHANGE_THREAD_CHANGED);
-    assert_eq!(changed["location"], "active");
-    assert_eq!(changed["record"]["id"], "thread-1");
-    assert_eq!(changed["record"]["title"], "First");
-    assert!(changed.get("id").is_none());
-    let removed = &replay.frames[1].payload["change"];
-    assert_eq!(removed["type"], CATALOG_CHANGE_THREAD_REMOVED);
-    assert_eq!(removed["location"], "retired");
-    assert_eq!(removed["id"], "thread-1");
-    assert!(removed.get("record").is_none());
-    let active_deleted = stored_thread(
-        7,
-        THREAD_DELETED_EVENT,
-        &thread_record("thread-2", "Gone", false),
-    );
-    let replay = build_replay(
-        SubscriptionKind::Catalog,
-        "sub",
-        6,
-        &[active_deleted],
-        false,
-    )
-    .expect("replay");
-    let change = &replay.frames[0].payload["change"];
-    assert_eq!(change["type"], CATALOG_CHANGE_THREAD_REMOVED);
-    assert_eq!(change["location"], "active");
 }
 
 #[test]

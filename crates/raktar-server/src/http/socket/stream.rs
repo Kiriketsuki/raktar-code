@@ -17,6 +17,7 @@ use crate::logging::COMPONENT;
 
 mod catalog;
 mod catalog_row;
+mod catalog_row_resolve;
 mod environment;
 pub(super) mod first;
 mod live;
@@ -589,6 +590,8 @@ pub(super) fn queue_error(
     true
 }
 
+#[cfg(test)]
+mod catalog_replay_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

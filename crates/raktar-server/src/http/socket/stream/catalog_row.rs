@@ -19,9 +19,7 @@ use raktar_wire::{
 };
 use serde_json::{Map, Value as JsonValue};
 
-use super::catalog::{
-    CatalogEventKind, catalog_change, catalog_event_kind, catalog_update_envelope,
-};
+use super::catalog::{CatalogEventKind, catalog_event_kind, catalog_update_envelope};
 use super::replay::{Replay, ReplayError, read_events_for_replay, replay_limits};
 use crate::command_task::{CatalogRowRef, CommandHandle};
 
@@ -31,7 +29,7 @@ pub(super) const CATALOG_ROW_KINDS: [&str; 4] = [
     THREAD_CATALOG_RECORD_KIND,
     PENDING_REQUEST_MARK_RECORD_KIND,
 ];
-const THREAD_ROW_PARTS: [(&str, Option<u32>); 2] = [
+pub(super) const THREAD_ROW_PARTS: [(&str, Option<u32>); 2] = [
     (THREAD_CATALOG_RECORD_KIND, Some(1)),
     (PENDING_REQUEST_MARK_RECORD_KIND, Some(1)),
 ];
@@ -129,13 +127,9 @@ impl CatalogRowData {
         }
         let summary = self.summary_for(thread_id);
         let pending = self.pending_for(thread_id);
-        let row = thread_row(record, &summary, pending);
-        Ok(Some(CatalogChange {
-            change_type: CATALOG_CHANGE_THREAD_CHANGED.to_string(),
-            location: Some(row.location),
-            record: Some(row.record),
-            id: None,
-        }))
+        Ok(Some(thread_changed_change(thread_row(
+            record, &summary, pending,
+        ))))
     }
 }
 
@@ -150,80 +144,27 @@ pub(super) async fn read_catalog_rows(
     CatalogRowData::from_rows(snapshot.rows)
 }
 
-pub(super) async fn resolve_live_changes(
-    commands: &CommandHandle,
-    refs: &[CatalogRowRef],
-) -> Result<Vec<CatalogChange>, ReplayError> {
-    let mut changes = Vec::with_capacity(refs.len());
-    for row_ref in refs {
-        match row_ref {
-            CatalogRowRef::Project(project_id) => {
-                let snapshot = commands
-                    .store_handle()
-                    .read_model_row_snapshot(PROJECT_RECORD_KIND, project_id)
-                    .await
-                    .map_err(|_| ReplayError::Internal)?;
-                let Some(row) = snapshot.row else {
-                    continue;
-                };
-                let record: ProjectRecord =
-                    from_text(&row.record_text).map_err(|_| ReplayError::Parse)?;
-                changes.push(project_changed_change(&record));
-            }
-            CatalogRowRef::Thread(thread_id) => {
-                let snapshot = commands
-                    .store_handle()
-                    .read_model_thread_snapshot(
-                        THREAD_RECORD_KIND,
-                        thread_id,
-                        thread_id,
-                        &THREAD_ROW_PARTS,
-                    )
-                    .await
-                    .map_err(|_| ReplayError::Internal)?;
-                let Some(row) = snapshot.row else {
-                    continue;
-                };
-                if let Some(change) = thread_change_from_parts(&row, &snapshot.parts)? {
-                    changes.push(change);
-                }
-            }
-        }
+pub(super) fn fallback_thread_record(
+    event: &raktar_messages::Event,
+) -> Result<Option<ThreadRecord>, ReplayError> {
+    if !matches!(
+        catalog_event_kind(&event.event_type),
+        Some(CatalogEventKind::ThreadChanged | CatalogEventKind::ThreadRemoved)
+    ) {
+        return Ok(None);
     }
-    Ok(changes)
+    let record: ThreadRecord =
+        FromValue::from_value(event.payload.clone()).map_err(|_| ReplayError::Parse)?;
+    Ok(Some(record))
 }
 
-fn thread_change_from_parts(
-    row: &ReadModelRow,
-    parts: &[ReadModelRow],
-) -> Result<Option<CatalogChange>, ReplayError> {
-    let record: ThreadRecord = from_text(&row.record_text).map_err(|_| ReplayError::Parse)?;
-    if record.deleted_at.is_some() {
-        return Ok(Some(thread_removed_change(&record)));
-    }
-    let mut summary = ThreadCatalogSummary::default();
-    let mut pending = None;
-    for part in parts {
-        match part.kind.as_str() {
-            THREAD_CATALOG_RECORD_KIND => {
-                summary = read_thread_catalog_summary(&part.record_text)
-                    .map_err(|_| ReplayError::Parse)?;
-            }
-            PENDING_REQUEST_MARK_RECORD_KIND => {
-                pending = Some(
-                    read_pending_request_mark(&part.record_text).map_err(|_| ReplayError::Parse)?,
-                );
-            }
-            _ => {}
-        }
-    }
-    let row = thread_row(&record, &summary, pending.as_ref());
-    Ok(Some(CatalogChange {
+pub(super) fn thread_changed_change(row: CatalogRow) -> CatalogChange {
+    CatalogChange {
         change_type: CATALOG_CHANGE_THREAD_CHANGED.to_string(),
         location: Some(row.location),
         record: Some(row.record),
         id: None,
-    }))
+    }
 }
 
 pub(super) fn project_row(record: &ProjectRecord) -> CatalogRow {
@@ -355,7 +296,6 @@ pub(super) async fn read_catalog_replay(
     cursor: u64,
     latest: u64,
 ) -> Result<Replay, ReplayError> {
-    let (max_events, max_bytes) = replay_limits(super::SubscriptionKind::Catalog)?;
     let events = read_events_for_replay(
         commands,
         super::SubscriptionKind::Catalog,
@@ -364,13 +304,35 @@ pub(super) async fn read_catalog_replay(
         None,
     )
     .await?;
+    let rows = read_catalog_rows(commands).await?;
+    build_catalog_replay(id, cursor, &events, &rows)
+}
+
+pub(super) fn build_catalog_replay(
+    id: &str,
+    cursor: u64,
+    events: &[StoredEvent],
+    rows: &CatalogRowData,
+) -> Result<Replay, ReplayError> {
+    let (max_events, max_bytes) = replay_limits(super::SubscriptionKind::Catalog)?;
     if events.len() > max_events {
         return Err(ReplayError::SnapshotFallback);
     }
-    let rows = read_catalog_rows(commands).await?;
-    let frames = build_catalog_frames(id, &events, &rows)?;
+    let frames = build_catalog_frames(id, events, rows)?;
+    check_replay_bytes(&frames, max_bytes)?;
+    let last_cursor = match events.last() {
+        Some(last) => u64::try_from(last.seq).map_err(|_| ReplayError::Internal)?,
+        None => cursor,
+    };
+    Ok(Replay {
+        frames,
+        cursor: last_cursor,
+    })
+}
+
+fn check_replay_bytes(frames: &[Envelope], max_bytes: usize) -> Result<(), ReplayError> {
     let mut total_bytes = 0_usize;
-    for frame in &frames {
+    for frame in frames {
         let bytes = encode_socket(frame)
             .map_err(|_| ReplayError::Internal)?
             .len();
@@ -381,14 +343,7 @@ pub(super) async fn read_catalog_replay(
             return Err(ReplayError::SnapshotFallback);
         }
     }
-    let last_cursor = match events.last() {
-        Some(last) => u64::try_from(last.seq).map_err(|_| ReplayError::Internal)?,
-        None => cursor,
-    };
-    Ok(Replay {
-        frames,
-        cursor: last_cursor,
-    })
+    Ok(())
 }
 
 pub(super) fn build_catalog_frames(
@@ -461,7 +416,46 @@ fn change_for_event(
     }
     let event: raktar_messages::Event =
         from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
-    catalog_change(&event)
+    fallback_change_for_event(rows, &event, row_ref)
+}
+
+fn fallback_change_for_event(
+    rows: &CatalogRowData,
+    event: &raktar_messages::Event,
+    row_ref: &CatalogRowRef,
+) -> Result<Option<CatalogChange>, ReplayError> {
+    match row_ref {
+        CatalogRowRef::Project(project_id) => {
+            if !matches!(
+                catalog_event_kind(&event.event_type),
+                Some(CatalogEventKind::ProjectChanged)
+            ) {
+                return Ok(None);
+            }
+            let record: ProjectRecord =
+                FromValue::from_value(event.payload.clone()).map_err(|_| ReplayError::Parse)?;
+            if record.project_id.as_str() != project_id.as_str() {
+                return Ok(None);
+            }
+            Ok(Some(project_changed_change(&record)))
+        }
+        CatalogRowRef::Thread(thread_id) => {
+            let Some(record) = fallback_thread_record(event)? else {
+                return Ok(None);
+            };
+            if record.thread_id.as_str() != thread_id.as_str() {
+                return Ok(None);
+            }
+            if record.deleted_at.is_some() {
+                return Ok(Some(thread_removed_change(&record)));
+            }
+            let summary = rows.summary_for(thread_id);
+            let pending = rows.pending_for(thread_id);
+            Ok(Some(thread_changed_change(thread_row(
+                &record, &summary, pending,
+            ))))
+        }
+    }
 }
 
 pub(super) fn catalog_row_ref_for_event(

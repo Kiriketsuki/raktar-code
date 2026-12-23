@@ -6,25 +6,20 @@ use raktar_core::{
     THREAD_CATALOG_RECORD_KIND, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
     THREAD_REACTIVATED_EVENT, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
 };
-use raktar_messages::{Event, FromValue, ProjectRecord, ThreadRecord, from_text};
+use raktar_messages::Event;
 use raktar_store::{ReadModelRow, StoredEvent};
-use raktar_wire::{
-    CATALOG_CHANGE_THREAD_CHANGED, CatalogChange, CatalogSnapshot, CatalogUpdate, Envelope,
-    EnvelopeKind,
-};
+use raktar_wire::{CatalogChange, CatalogSnapshot, CatalogUpdate, Envelope, EnvelopeKind};
 use serde_json::Value as JsonValue;
 
 use super::super::frames::{self, CATALOG_STREAM};
-use super::catalog_row::{
-    CatalogRowData, project_changed_change, project_row, thread_removed_change, thread_row,
-};
+use super::catalog_row::{CatalogRowData, project_row, thread_row};
 use super::live::internal_error;
 use super::replay::{Replay, ReplayError, read_replay};
 use super::{
     CatalogSubscription, ERROR_EVENT_DECODE, ERROR_STORE_READ, ERROR_UPDATE_ENCODE, StreamState,
     SubscriptionKind, queue_error,
 };
-use crate::command_task::{CommandHandle, ENVIRONMENT_STREAM_PREFIX};
+use crate::command_task::CommandHandle;
 use crate::logging::COMPONENT;
 
 const CATALOG_SNAPSHOT_KINDS: [&str; 4] = [
@@ -257,38 +252,22 @@ pub(super) fn catalog_marker_frame(id: &str, cursor: Option<u64>) -> Option<Enve
 
 pub(super) fn stored_update_envelope(
     id: &str,
-    stored: &StoredEvent,
+    _stored: &StoredEvent,
     cursor: u64,
 ) -> Result<Envelope, ReplayError> {
-    if !is_catalog_event(&stored.stream) || catalog_event_kind(&stored.event_type).is_none() {
-        return cursor_only_update_envelope(id, cursor);
-    }
-    let event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
-    live_update_envelope(id, cursor, &event)
-}
-
-pub(super) fn is_catalog_event(stream: &str) -> bool {
-    !stream.starts_with(ENVIRONMENT_STREAM_PREFIX)
+    cursor_only_update_envelope(id, cursor)
 }
 
 pub(super) fn cursor_only_update_envelope(id: &str, cursor: u64) -> Result<Envelope, ReplayError> {
     catalog_update_envelope(id, cursor, None)
 }
 
-pub(super) fn catalog_change_envelope(
-    id: &str,
-    cursor: u64,
-    event: &Event,
-) -> Result<Envelope, ReplayError> {
-    catalog_update_envelope(id, cursor, catalog_change(event)?)
-}
-
 pub(super) fn live_update_envelope(
     id: &str,
     cursor: u64,
-    event: &Event,
+    _event: &Event,
 ) -> Result<Envelope, ReplayError> {
-    catalog_change_envelope(id, cursor, event)
+    cursor_only_update_envelope(id, cursor)
 }
 
 pub(super) fn catalog_update_envelope(
@@ -328,43 +307,6 @@ pub(super) fn catalog_event_kind(event_type: &str) -> Option<CatalogEventKind> {
         | APPROVAL_REQUEST_ENDED_EVENT => Some(CatalogEventKind::ThreadRowChanged),
         _ => None,
     }
-}
-
-pub(super) fn catalog_change(event: &Event) -> Result<Option<CatalogChange>, ReplayError> {
-    if !is_catalog_event(&event.stream) {
-        return Ok(None);
-    }
-    match catalog_event_kind(&event.event_type) {
-        Some(CatalogEventKind::ProjectChanged) => project_change(&event.payload).map(Some),
-        Some(CatalogEventKind::ThreadChanged) => thread_change(&event.payload).map(Some),
-        Some(CatalogEventKind::ThreadRemoved) => thread_removed(&event.payload).map(Some),
-        Some(CatalogEventKind::ThreadRowChanged) | None => Ok(None),
-    }
-}
-
-fn project_change(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
-    let record = ProjectRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
-    Ok(project_changed_change(&record))
-}
-
-fn thread_change(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
-    let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
-    let row = thread_row(
-        &record,
-        &raktar_messages::ThreadCatalogSummary::default(),
-        None,
-    );
-    Ok(CatalogChange {
-        change_type: CATALOG_CHANGE_THREAD_CHANGED.to_string(),
-        location: Some(row.location),
-        record: Some(row.record),
-        id: None,
-    })
-}
-
-fn thread_removed(payload: &raktar_messages::Value) -> Result<CatalogChange, ReplayError> {
-    let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
-    Ok(thread_removed_change(&record))
 }
 
 fn fail_subscribe(mut state: StreamState, id: &str, message: &'static str) -> (StreamState, bool) {

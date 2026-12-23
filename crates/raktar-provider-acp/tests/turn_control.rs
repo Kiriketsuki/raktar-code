@@ -327,7 +327,7 @@ fn b84_load_replay_makes_no_activity_item() {
             let mut connection = connection.expect("connection");
             let _initialize = connection.initialize().await.expect("initialize");
             let session = connection
-                .reactivate_session("native-load", &folder)
+                .reactivate_session("native-load", &folder, true)
                 .await
                 .expect("reactivate");
             assert_eq!(session.native_conversation_id, "native-load");

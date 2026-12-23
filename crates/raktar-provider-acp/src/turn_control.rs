@@ -135,10 +135,10 @@ impl AcpConnection {
                 config_id.clone(),
                 SessionConfigOptionValue::value_id(model.clone()),
             );
+            let generation = self.shared.config_update_generation();
             let response = self.send_setup_request(change).await?;
-            if !response.config_options.is_empty() {
-                self.shared.apply_option_response(&response.config_options);
-            }
+            self.shared
+                .apply_option_response_if_unchanged(generation, &response.config_options);
         }
         if let Some(mode) = &plan.mode {
             self.apply_mode_selection(session_id, mode).await?;
@@ -158,11 +158,10 @@ impl AcpConnection {
                     option_id.clone(),
                     SessionConfigOptionValue::value_id(mode_id.clone()),
                 );
+                let generation = self.shared.config_update_generation();
                 let response = self.send_setup_request(change).await?;
-                if !response.config_options.is_empty() {
-                    self.shared.apply_option_response(&response.config_options);
-                }
-                self.shared.set_current_mode(mode_id);
+                self.shared
+                    .apply_option_response_if_unchanged(generation, &response.config_options);
             }
             ModeSelection::SessionMode { mode_id } => {
                 let change = SetSessionModeRequest::new(session_id.clone(), mode_id.clone());

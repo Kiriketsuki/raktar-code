@@ -11,14 +11,13 @@ use common::rig::Rig;
 use common::ws::WebSocketClient;
 use raktar_client::{ThreadAction, ThreadEvent, ThreadPhase, ThreadView};
 use raktar_core::{
-    ApprovalRequestEnded, ApprovalRequestPending, Command, DecisionState, DeleteThread,
-    DeliveryChoice, RenameThread, RetireThread, SendMessage, StopThread, TurnEndState, TurnEnded,
-    TurnStarted, apply, decide, decide_approval_request_ended, decide_approval_request_pending,
-    decide_send_message, decide_stop_thread, decide_turn_ended, decide_turn_started, thread_stream,
+    ApprovalRequestEndReason, ApprovalRequestEnded, ApprovalRequestPending, Command, DecisionState,
+    DeleteThread, DeliveryChoice, RenameThread, RetireThread, SendMessage, StopThread,
+    TurnEndState, TurnEnded, TurnStarted, apply, decide, decide_approval_request_ended,
+    decide_approval_request_pending, decide_send_message, decide_stop_thread, decide_turn_ended,
+    decide_turn_started, thread_stream,
 };
-use raktar_messages::{
-    ApprovalRequestOutcome, Event, ReadModelChange as CoreChange, VALUE_VERSION, to_text,
-};
+use raktar_messages::{Event, ReadModelChange as CoreChange, VALUE_VERSION, to_text};
 use raktar_server::command_task::{CommandHandle, LiveEvent};
 use raktar_server::store_task::StoreHandle;
 use raktar_store::{
@@ -305,8 +304,7 @@ impl SnapshotHarness {
             occurred_at: TIME.to_string(),
             thread_id: THREAD_ID.to_string(),
             request_id: request_id.to_string(),
-            outcome: ApprovalRequestOutcome::Resolved,
-            reason: None,
+            reason: ApprovalRequestEndReason::Approved,
             previous_row: None,
         };
         let decision = decide_approval_request_ended(&self.state, &input).expect("request ended");

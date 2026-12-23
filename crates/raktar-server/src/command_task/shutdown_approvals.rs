@@ -3,7 +3,6 @@
 use raktar_core::{
     ApprovalRequestEndReason, ApprovalRequestEnded, DecisionState, decide_approval_request_ended,
 };
-use raktar_messages::ApprovalRequestOutcome;
 
 use super::commit::apply_events;
 use super::run_commands::build_run_commit;
@@ -91,8 +90,7 @@ fn end_input(
         occurred_at: time.timestamp.clone(),
         thread_id: thread_id.to_string(),
         request_id,
-        outcome: ApprovalRequestOutcome::Cancelled,
-        reason: Some(ApprovalRequestEndReason::OrderlyClose),
+        reason: ApprovalRequestEndReason::OrderlyClose,
         previous_row: None,
     }
 }

@@ -82,6 +82,14 @@ pub(crate) fn bind_work_panel_shortcuts(cx: &mut App) -> Result<(), String> {
 }
 
 fn dispatch_work_panel_toggle(cx: &mut App) {
+    cx.defer(apply_work_panel_toggle);
+}
+
+fn dispatch_close_panel_tab(cx: &mut App) {
+    cx.defer(apply_close_panel_tab);
+}
+
+fn apply_work_panel_toggle(cx: &mut App) {
     let windows = cx.windows();
     for window in windows {
         if let Some(handle) = window.downcast::<MainWindow>() {
@@ -94,7 +102,7 @@ fn dispatch_work_panel_toggle(cx: &mut App) {
     }
 }
 
-fn dispatch_close_panel_tab(cx: &mut App) {
+fn apply_close_panel_tab(cx: &mut App) {
     let windows = cx.windows();
     for window in windows {
         if let Some(handle) = window.downcast::<MainWindow>() {

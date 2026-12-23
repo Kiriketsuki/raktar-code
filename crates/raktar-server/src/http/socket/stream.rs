@@ -8,7 +8,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::super::id_limit::{ID_TOO_LONG_MESSAGE, id_within_limit};
-use super::super::respond::{self, REASON_INVALID_CURSOR, REASON_UNKNOWN_THREAD};
+use super::super::respond::{self, REASON_INVALID_CURSOR};
 use super::super::session::{SCOPE_STATE_READ, SessionAccess};
 use super::frames::{self, CATALOG_STREAM, ENVIRONMENT_STREAM, THREAD_STREAM};
 use super::window::OutputWindow;
@@ -19,18 +19,20 @@ mod catalog;
 mod environment;
 pub(super) mod first;
 mod live;
+mod replay;
+mod thread;
 
 use catalog::subscribe_catalog;
 use environment::subscribe_environment;
 use first::FirstQueue;
 use live::{dispatch_environment_event, dispatch_live_event, fill_lag, internal_error, log_lagged};
+use thread::subscribe_thread;
 
 const ERROR_STORE_READ: &str = "the subscription could not read the event log";
 const ERROR_EVENT_DECODE: &str = "the subscription could not decode a stored event";
 const ERROR_UPDATE_ENCODE: &str = "could not encode a subscription update";
 const ERROR_OUTPUT_WINDOW_FULL: &str = "the subscription output window is full";
 const ERROR_SNAPSHOT_PART: &str = "could not build the next snapshot part";
-const UNKNOWN_THREAD_MESSAGE: &str = "the thread was not found";
 const UNSUPPORTED_KIND_MESSAGE: &str = "the socket frame kind is not supported";
 const ERROR_FRAME_ENCODE_MESSAGE: &str = "could not encode an error frame";
 const REPLAY_COUNT_EXTRA: usize = 1;
@@ -66,12 +68,14 @@ pub(super) struct CatalogSubscription {
     pub(super) first: FirstQueue,
     pub(super) window: OutputWindow,
     pub(super) kind: SubscriptionKind,
+    pub(super) event_stream: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SubscriptionKind {
     Catalog,
     Environment,
+    Thread,
 }
 
 impl SubscriptionKind {
@@ -79,6 +83,7 @@ impl SubscriptionKind {
         match self {
             Self::Catalog => CATALOG_STREAM,
             Self::Environment => ENVIRONMENT_STREAM,
+            Self::Thread => THREAD_STREAM,
         }
     }
 }
@@ -91,6 +96,7 @@ impl CatalogSubscription {
             first: FirstQueue::new(),
             window: OutputWindow::new(),
             kind: SubscriptionKind::Catalog,
+            event_stream: None,
         }
     }
 
@@ -101,6 +107,18 @@ impl CatalogSubscription {
             first: FirstQueue::new(),
             window: OutputWindow::new(),
             kind: SubscriptionKind::Environment,
+            event_stream: None,
+        }
+    }
+
+    pub(super) fn new_thread(id: String, cursor: u64, event_stream: String) -> Self {
+        Self {
+            id,
+            cursor,
+            first: FirstQueue::new(),
+            window: OutputWindow::new(),
+            kind: SubscriptionKind::Thread,
+            event_stream: Some(event_stream),
         }
     }
 
@@ -338,15 +356,6 @@ async fn handle_subscribe(
         }
     };
     match plan {
-        SubscriptionPlan::UnknownThread => {
-            let payload = respond::reason_payload(
-                ErrorTag::NotFound,
-                UNKNOWN_THREAD_MESSAGE,
-                REASON_UNKNOWN_THREAD,
-            );
-            let alive = queue_error(&mut state, request.id, &request.name, payload);
-            (state, alive)
-        }
         SubscriptionPlan::Catalog {
             id,
             cursor,
@@ -355,6 +364,12 @@ async fn handle_subscribe(
         SubscriptionPlan::Environment { id } => {
             subscribe_environment(commands, state, id, environment_identity).await
         }
+        SubscriptionPlan::Thread {
+            id,
+            thread_id,
+            cursor,
+            wait_for_marker,
+        } => subscribe_thread(commands, state, id, thread_id, cursor, wait_for_marker).await,
     }
 }
 
@@ -367,19 +382,46 @@ enum SubscriptionPlan {
     Environment {
         id: String,
     },
-    UnknownThread,
+    Thread {
+        id: String,
+        thread_id: String,
+        cursor: Option<u64>,
+        wait_for_marker: bool,
+    },
 }
 
 fn plan_subscription(
     request: &SubscribeRequest,
     subscriptions: &[CatalogSubscription],
 ) -> Result<SubscriptionPlan, ErrorPayload> {
+    let id = require_subscription_id(request)?;
+    validate_stream_name(request)?;
+    validate_scope(request)?;
+    let cursor = parse_subscribe_cursor(&request.payload)?;
+    parse_optional_bool(&request.payload, "stream_text")?;
+    let wait_for_marker = parse_optional_bool(&request.payload, WAIT_FOR_MARKER_FIELD)?;
+    let thread_id = thread_id_for_request(request)?;
+    require_unique_id(id, subscriptions)?;
+    Ok(build_subscription_plan(
+        request,
+        id,
+        thread_id,
+        cursor,
+        wait_for_marker,
+    ))
+}
+
+fn require_subscription_id(request: &SubscribeRequest) -> Result<&str, ErrorPayload> {
     let Some(id) = request.id.as_deref().filter(|id| !id.is_empty()) else {
         return Err(ErrorPayload::new(
             ErrorTag::InvalidRequest,
             "the subscription id is missing",
         ));
     };
+    Ok(id)
+}
+
+fn validate_stream_name(request: &SubscribeRequest) -> Result<(), ErrorPayload> {
     if !matches!(
         request.name.as_str(),
         CATALOG_STREAM | THREAD_STREAM | ENVIRONMENT_STREAM
@@ -389,15 +431,25 @@ fn plan_subscription(
             "unknown subscription stream",
         ));
     }
+    Ok(())
+}
+
+fn validate_scope(request: &SubscribeRequest) -> Result<(), ErrorPayload> {
     if !request.access.has_scope(SCOPE_STATE_READ) {
         return Err(respond::scope_denied_payload(SCOPE_STATE_READ));
     }
-    let cursor = parse_subscribe_cursor(&request.payload)?;
-    parse_optional_bool(&request.payload, "stream_text")?;
-    let wait_for_marker = parse_optional_bool(&request.payload, WAIT_FOR_MARKER_FIELD)?;
+    Ok(())
+}
+
+fn thread_id_for_request(request: &SubscribeRequest) -> Result<Option<String>, ErrorPayload> {
     if request.name == THREAD_STREAM {
-        parse_thread_id(&request.payload)?;
+        Ok(Some(parse_thread_id(&request.payload)?))
+    } else {
+        Ok(None)
     }
+}
+
+fn require_unique_id(id: &str, subscriptions: &[CatalogSubscription]) -> Result<(), ErrorPayload> {
     if subscriptions
         .iter()
         .any(|subscription| subscription.id == id)
@@ -407,17 +459,32 @@ fn plan_subscription(
             "the subscription id is already in use",
         ));
     }
-    if request.name == THREAD_STREAM {
-        return Ok(SubscriptionPlan::UnknownThread);
+    Ok(())
+}
+
+fn build_subscription_plan(
+    request: &SubscribeRequest,
+    id: &str,
+    thread_id: Option<String>,
+    cursor: Option<u64>,
+    wait_for_marker: bool,
+) -> SubscriptionPlan {
+    if let Some(thread_id) = thread_id {
+        return SubscriptionPlan::Thread {
+            id: id.to_string(),
+            thread_id,
+            cursor,
+            wait_for_marker,
+        };
     }
     if request.name == ENVIRONMENT_STREAM {
-        return Ok(SubscriptionPlan::Environment { id: id.to_string() });
+        return SubscriptionPlan::Environment { id: id.to_string() };
     }
-    Ok(SubscriptionPlan::Catalog {
+    SubscriptionPlan::Catalog {
         id: id.to_string(),
         cursor,
         wait_for_marker,
-    })
+    }
 }
 
 fn parse_subscribe_cursor(payload: &Value) -> Result<Option<u64>, ErrorPayload> {
@@ -448,9 +515,9 @@ fn parse_optional_bool(payload: &Value, field: &str) -> Result<bool, ErrorPayloa
     }
 }
 
-fn parse_thread_id(payload: &Value) -> Result<(), ErrorPayload> {
+fn parse_thread_id(payload: &Value) -> Result<String, ErrorPayload> {
     match payload.get("thread_id") {
-        Some(Value::String(thread_id)) if id_within_limit(thread_id) => Ok(()),
+        Some(Value::String(thread_id)) if id_within_limit(thread_id) => Ok(thread_id.clone()),
         Some(Value::String(_)) => Err(ErrorPayload::new(
             ErrorTag::InvalidRequest,
             ID_TOO_LONG_MESSAGE,
@@ -494,3 +561,5 @@ pub(super) fn queue_error(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod thread_tests;

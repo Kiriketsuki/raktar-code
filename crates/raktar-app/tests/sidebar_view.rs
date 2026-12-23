@@ -363,7 +363,7 @@ fn b53_b48_a25_a28_overlay_escape_dialog_takes_priority_and_focus_returns(cx: &m
     focus(&mut visual, window, &overlay);
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
-    assert!(!dialog.read_with(&mut visual, |dialog, _| dialog.is_open()));
+    assert!(!dialog.read_with(&visual, |dialog, _| dialog.is_open()));
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
     support::press(&mut visual, "escape");
     support::draw(&mut visual);

@@ -12,7 +12,8 @@ use raktar_core::{decode_local_agent_settings, is_valid_environment_name, is_val
 use raktar_store::ReadModelRow;
 
 use crate::value_records::{
-    VALUE_RECORDS_FOLDER, ValueRecordError, remove_value_path, value_record_path,
+    VALUE_RECORDS_FOLDER, ValueRecordError, record_first_error, remove_value_path,
+    value_record_path,
 };
 
 type ExpectedRecords = BTreeSet<(String, String)>;
@@ -29,16 +30,28 @@ pub(crate) fn reconcile_rows(
         Err(_) => return Err(ValueRecordError::DeleteFailed),
     };
     let mut deleted = 0;
+    let mut first_error = None;
     for provider in providers {
-        let provider = provider.map_err(|_| ValueRecordError::DeleteFailed)?;
-        let folder = provider.path();
+        let folder = match provider {
+            Ok(provider) => provider.path(),
+            Err(_) => {
+                record_first_error(&mut first_error, ValueRecordError::DeleteFailed);
+                continue;
+            }
+        };
         if folder.is_dir() {
-            deleted += reconcile_provider_folder(state_home, &folder, &expected)?;
+            match reconcile_provider_folder(state_home, &folder, &expected) {
+                Ok(count) => deleted += count,
+                Err(error) => record_first_error(&mut first_error, error),
+            }
             remove_empty_dir(&folder);
         }
     }
     remove_empty_dir(&root);
-    Ok(deleted)
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(deleted),
+    }
 }
 
 fn expected_records(rows: &[ReadModelRow]) -> ExpectedRecords {
@@ -77,18 +90,28 @@ fn reconcile_provider_folder(
         .collect();
     let entries = fs::read_dir(folder).map_err(|_| ValueRecordError::DeleteFailed)?;
     let mut deleted = 0;
+    let mut first_error = None;
     for entry in entries {
-        let entry = entry.map_err(|_| ValueRecordError::DeleteFailed)?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                record_first_error(&mut first_error, ValueRecordError::DeleteFailed);
+                continue;
+            }
+        };
         let path = entry.path();
-        if !path.is_file() {
+        if !path.is_file() || expected_paths.contains(&path) {
             continue;
         }
-        if !expected_paths.contains(&path) {
-            remove_value_path(&path)?;
-            deleted += 1;
+        match remove_value_path(&path) {
+            Ok(()) => deleted += 1,
+            Err(error) => record_first_error(&mut first_error, error),
         }
     }
-    Ok(deleted)
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(deleted),
+    }
 }
 
 fn remove_empty_dir(path: &Path) {

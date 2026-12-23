@@ -237,7 +237,7 @@ const HISTORY_PAGE_MAX_PERSON_RUNS_B198: usize = 40;
 const HISTORY_PAGE_MAX_RUNS_B198: usize = 300;
 const HISTORY_PAGE_MAX_BYTES_B200: usize = 2 * 1024 * 1024;
 const HISTORY_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE_B202: usize = 150;
-const THREAD_ROW_READ_BATCH: u32 = 1_000;
+pub const THREAD_ROW_READ_BATCH: u32 = 1_000;
 const MAKER_FIELD: &str = "maker";
 const PART_QUERIES: [(&str, Option<u32>); 4] = [
     (RUN_RECORD_KIND, None),

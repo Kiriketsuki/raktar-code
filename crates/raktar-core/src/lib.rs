@@ -499,8 +499,19 @@ pub fn rebuild_with_item_places_and_stream_positions(
         }
     }
     let mut seeded = state;
+    let run_by_ordinal: std::collections::HashMap<(String, u64), String> = seeded
+        .runs
+        .values()
+        .map(|run| ((run.thread_id.clone(), run.ordinal), run.run_id.clone()))
+        .collect();
     for (thread_id, place) in item_places {
-        run_state::record_item_place(&mut seeded, thread_id, *place)?;
+        let run_ordinal = place
+            .checked_div(RUN_ORDINAL_STRIDE)
+            .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
+        let Some(run_id) = run_by_ordinal.get(&(thread_id.clone(), run_ordinal)) else {
+            continue;
+        };
+        run_state::record_item_place(&mut seeded, run_id, *place)?;
     }
     for (stream, stream_position) in excluded_stream_positions {
         run_state::seed_thread_stream_position(&mut seeded, stream, *stream_position)?;

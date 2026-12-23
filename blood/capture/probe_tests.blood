@@ -1,5 +1,18 @@
 namespace capture
 
+/// True when `pid` exists and this run can signal it.
+priv fn probe_alive(pid: i32) -> bool needs { std.sys.Process } {
+    if pid <= 0i32 {
+        return false
+    };
+    try {
+        std.sys.Process.kill(pid.to_u64(), 0)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
 /// True when `pid` is gone within about two seconds.
 priv fn probe_gone(pid: i32) -> bool needs { std.sys.Process, std.sys.Clock } {
     if pid <= 0i32 {
@@ -39,10 +52,6 @@ test "probe_abort_ends_process_group" {
         let out: std.bytes.Bytes = std.bytes.Bytes.new()
         let failure: Option<std.sys.IoError> = try {
             let _ = std.sys.IoChild.read_stdout_within(mut child, mut out, 2_000_000_000u64)?
-            let text: str = std.text.from_utf8_slice(out.view_of())?
-            grandchild = (std.num.parse_u64(text.trim()) ?? 0u64).to_i32()
-            std.sys.Process.kill(leader.to_u64(), 0)?
-            std.sys.Process.kill(grandchild.to_u64(), 0)?
             Option.None
         } catch {
             e => Option.Some(e),
@@ -52,11 +61,23 @@ test "probe_abort_ends_process_group" {
                 std.sys.IoChild.abort(move child)
                 fail value
             },
-            Option.None => std.sys.IoChild.abort(move child),
+            Option.None => (),
         };
+        let parsed: Option<str> = try {
+            Option.Some(std.text.from_utf8_slice(out.view_of())?)
+        } catch {
+            std.Malformed { .. } => Option.None,
+        };
+        let text: str = parsed ?? ""
+        grandchild = (std.num.parse_u64(text.trim()) ?? 0u64).to_i32()
+        let leader_alive: bool = leader > 0 && probe_alive(leader)
+        let grandchild_alive: bool = grandchild > 1 && probe_alive(grandchild)
+        std.sys.IoChild.abort(move child)
         assert leader > 0
         assert grandchild > 1
         assert grandchild != leader
+        assert leader_alive
+        assert grandchild_alive
         assert probe_gone(leader)
         assert probe_gone(grandchild)
     };

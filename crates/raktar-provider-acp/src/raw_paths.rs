@@ -319,7 +319,8 @@ mod tests {
                     "toolCallId": "c",
                     "title": "Damaged title",
                     "kind": "read",
-                    "rawInput": {"path": ["/tmp/inside.txt"]},
+                    "rawInput": {"path": "/tmp/other.txt"},
+                    "locations": [{"line": 4}],
                 },
             }),
         );
@@ -611,7 +612,7 @@ mod tests {
             &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
         );
         let request = tracker.approval_request("r".to_owned(), "c");
-        assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
+        assert_eq!(request.tool_kind, ApprovalToolKind::Read);
         assert_eq!(request.changed_paths, ChangedPaths::Unknown);
         assert!(request.paths_unknown);
         assert!(
@@ -731,5 +732,202 @@ mod tests {
             ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
         );
         assert!(!request.paths_unknown);
+    }
+
+    #[test]
+    // Spec 05 B191 and the differential run A4 exact readable forms.
+    fn a4_exact_readable_forms_keep_kind_and_mark_paths() {
+        let cases = [
+            (
+                json!({
+                    "title": "List title",
+                    "kind": "read",
+                    "rawInput": {"path": ["/tmp/inside.txt"]},
+                }),
+                "List title",
+            ),
+            (
+                json!({
+                    "title": "Unknown content",
+                    "kind": "read",
+                    "content": [{"type": "future_content"}],
+                }),
+                "Unknown content",
+            ),
+            (
+                json!({
+                    "title": "Terminal",
+                    "kind": "read",
+                    "content": [{"type": "terminal", "terminalId": "t"}],
+                }),
+                "Terminal",
+            ),
+            (
+                json!({
+                    "title": "Session",
+                    "kind": "read",
+                    "content": [{"type": "session", "sessionId": "other"}],
+                }),
+                "Session",
+            ),
+            (
+                json!({
+                    "title": "Changes",
+                    "kind": "read",
+                    "content": [{
+                        "type": "diff",
+                        "path": "/tmp/inside.txt",
+                        "newText": "new",
+                        "changes": [{"path": "/tmp/outside.txt"}],
+                    }],
+                }),
+                "Changes",
+            ),
+        ];
+        for (fields, title) in cases {
+            let mut tracker = tracker_with_edit_call();
+            let mut update = serde_json::Map::new();
+            update.insert("sessionUpdate".to_owned(), json!("tool_call_update"));
+            update.insert("toolCallId".to_owned(), json!("c"));
+            if let Some(fields) = fields.as_object() {
+                for (key, value) in fields {
+                    update.insert(key.clone(), value.clone());
+                }
+            }
+            record_update(
+                &mut tracker,
+                &json!({"sessionId": "s", "update": Value::Object(update)}),
+            );
+            record_permission(
+                &mut tracker,
+                &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+            );
+            let request = tracker.approval_request("r".to_owned(), "c");
+            assert_eq!(request.tool_kind, ApprovalToolKind::Read, "{title}");
+            assert_eq!(request.prompt, title, "{title}");
+            assert_eq!(request.changed_paths, ChangedPaths::Unknown, "{title}");
+            assert!(request.paths_unknown, "{title}");
+        }
+    }
+
+    #[test]
+    // Spec 05 B191 and the differential run A4 exact nothing forms.
+    fn a4_exact_nothing_forms_keep_state() {
+        let mut tracker = tracker_with_edit_call();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "title": null,
+                    "status": null,
+                    "name": null,
+                    "locations": null,
+                    "content": null,
+                    "_meta": null,
+                    "rawInput": null,
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let null_request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(null_request.tool_kind, ApprovalToolKind::Edit);
+        assert_eq!(null_request.prompt, "Edit original");
+        assert_eq!(
+            null_request.changed_paths,
+            ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
+        );
+        assert!(!null_request.paths_unknown);
+
+        let mut tracker = tracker_with_edit_call();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "kind": "read",
+                    "content": [{
+                        "type": "diff",
+                        "path": "/tmp/inside.txt",
+                        "newText": "new",
+                        "oldText": null,
+                    }],
+                    "locations": [{"path": "/tmp/inside.txt", "line": null}],
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let diff_request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(diff_request.tool_kind, ApprovalToolKind::Read);
+        assert_eq!(
+            diff_request.changed_paths,
+            ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
+        );
+        assert!(!diff_request.paths_unknown);
+
+        let mut tracker = tracker_with_edit_call();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "kind": "read",
+                    "content": [{
+                        "type": "content",
+                        "content": {"type": "future_block"},
+                    }],
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let block_request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(block_request.tool_kind, ApprovalToolKind::Read);
+        assert_eq!(
+            block_request.changed_paths,
+            ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
+        );
+        assert!(!block_request.paths_unknown);
+    }
+
+    #[test]
+    // Spec 05 B191 and the differential run A4 exact non-text kind.
+    fn a4_exact_non_text_kind_damages_and_marks_other() {
+        let mut tracker = tracker_with_edit_call();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "kind": 42,
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Other);
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+        assert!(request.paths_unknown);
     }
 }

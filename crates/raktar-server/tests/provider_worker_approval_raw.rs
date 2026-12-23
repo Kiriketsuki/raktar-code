@@ -36,6 +36,8 @@ fn raw_early_update(update: Value) -> Value {
 async fn run_raw_ask_case(rig: &WorkerRig, thread_id: &str, early: Vec<Value>, tool_call: Value) {
     let binary = fake_agent_path();
     let mut full_args = args(&["--turn-script", "full"]);
+    full_args.push("--tool-call-kind".to_owned());
+    full_args.push("edit".to_owned());
     for update in early {
         full_args.push("--raw-early-update".to_owned());
         full_args.push(update.to_string());

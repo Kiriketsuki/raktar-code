@@ -147,6 +147,8 @@ fn thread_part_changes() -> Vec<ReadModelChange> {
         put("run", "r1", "r1", Some("thread-1"), Some(1)),
         put("attempt", "a1", "a1", Some("thread-1"), Some(1)),
         put("activity_item", "i1", "i1", Some("thread-1"), Some(1)),
+        put("activity_item", "i2", "i2", Some("thread-1"), Some(2)),
+        put("activity_item", "i3", "i3", Some("thread-1"), Some(3)),
         put(
             "pending_request_mark",
             "m1",
@@ -216,14 +218,26 @@ fn read_model_thread_snapshot_reads_one_thread_parts_and_position() {
     let mut store = Store::open(&path).expect("open store");
     let position = commit_thread_parts(&mut store);
     assert_eq!(position, 1);
-    let part_kinds = ["run", "attempt", "activity_item", "pending_request_mark"];
+    let part_kinds = [
+        ("run", None),
+        ("attempt", None),
+        ("activity_item", Some(2)),
+        ("pending_request_mark", None),
+    ];
     let snapshot = store
         .read_model_thread_snapshot("thread", "thread-1", "thread-1", &part_kinds)
         .expect("thread snapshot");
     assert_eq!(snapshot.position, position);
     let mut keys: Vec<&str> = snapshot.parts.iter().map(|row| row.key.as_str()).collect();
     keys.sort_unstable();
-    assert_eq!(keys, vec!["a1", "i1", "m1", "r1"]);
+    assert_eq!(keys, vec!["a1", "i2", "i3", "m1", "r1"]);
+    let item_keys: Vec<&str> = snapshot
+        .parts
+        .iter()
+        .filter(|row| row.kind == "activity_item")
+        .map(|row| row.key.as_str())
+        .collect();
+    assert_eq!(item_keys, vec!["i3", "i2"]);
     assert!(
         snapshot
             .parts

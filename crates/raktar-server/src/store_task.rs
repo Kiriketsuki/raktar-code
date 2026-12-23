@@ -87,7 +87,7 @@ enum StoreRequest {
         kind: String,
         key: String,
         thread_id: String,
-        part_kinds: Vec<String>,
+        part_kinds: Vec<(String, Option<u32>)>,
         reply: oneshot::Sender<Result<ReadModelThreadSnapshot, StoreError>>,
     },
     ReadModelThreadRowsSnapshot {
@@ -333,10 +333,13 @@ impl StoreHandle {
         kind: &str,
         key: &str,
         thread_id: &str,
-        part_kinds: &[&str],
+        part_kinds: &[(&str, Option<u32>)],
     ) -> Result<ReadModelThreadSnapshot, StoreTaskError> {
         let (reply, reply_rx) = oneshot::channel();
-        let part_kinds = part_kinds.iter().map(|kind| (*kind).to_string()).collect();
+        let part_kinds = part_kinds
+            .iter()
+            .map(|(kind, limit)| ((*kind).to_string(), *limit))
+            .collect();
         self.requests
             .send(StoreRequest::ReadModelThreadSnapshot {
                 kind: kind.to_string(),
@@ -508,7 +511,10 @@ fn handle_thread_read_request(store: &mut Store, request: StoreRequest) {
             part_kinds,
             reply,
         } => {
-            let part_kinds: Vec<&str> = part_kinds.iter().map(String::as_str).collect();
+            let part_kinds: Vec<(&str, Option<u32>)> = part_kinds
+                .iter()
+                .map(|(kind, limit)| (kind.as_str(), *limit))
+                .collect();
             send_store_reply(
                 reply,
                 store.read_model_thread_snapshot(&kind, &key, &thread_id, &part_kinds),

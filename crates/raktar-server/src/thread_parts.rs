@@ -227,6 +227,8 @@ impl Serialize for HistoryPage {
 
 const FIRST_PAGE_MAX_BYTES: usize = 512 * 1024;
 const FIRST_PAGE_MAX_ITEMS: usize = 500;
+/// One more item than the first page holds shows that older items exist.
+pub const FIRST_PAGE_ROW_READ_LIMIT: u32 = 501;
 const FIRST_PAGE_MAX_PERSON_RUNS: usize = 10;
 const FIRST_PAGE_MAX_RUNS: usize = 150;
 const FIRST_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE: usize = 75;
@@ -237,11 +239,11 @@ const HISTORY_PAGE_MAX_BYTES_B200: usize = 2 * 1024 * 1024;
 const HISTORY_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE_B202: usize = 150;
 const THREAD_ROW_READ_BATCH: u32 = 1_000;
 const MAKER_FIELD: &str = "maker";
-const PART_RECORD_KINDS: [&str; 4] = [
-    RUN_RECORD_KIND,
-    ATTEMPT_RECORD_KIND,
-    ACTIVITY_ITEM_RECORD_KIND,
-    PENDING_REQUEST_MARK_RECORD_KIND,
+const PART_QUERIES: [(&str, Option<u32>); 4] = [
+    (RUN_RECORD_KIND, None),
+    (ATTEMPT_RECORD_KIND, None),
+    (PENDING_REQUEST_MARK_RECORD_KIND, None),
+    (ACTIVITY_ITEM_RECORD_KIND, Some(FIRST_PAGE_ROW_READ_LIMIT)),
 ];
 
 /// Fill the first page of a thread snapshot. Spec 02 B191 and B204 to B208.
@@ -452,7 +454,7 @@ pub async fn thread_projection(
     thread_id: &str,
 ) -> Result<Option<ThreadProjection>, ThreadPartsError> {
     let snapshot = store
-        .read_model_thread_snapshot(THREAD_RECORD_KIND, thread_id, thread_id, &PART_RECORD_KINDS)
+        .read_model_thread_snapshot(THREAD_RECORD_KIND, thread_id, thread_id, &PART_QUERIES)
         .await
         .map_err(ThreadPartsError::Store)?;
     let Some(row) = snapshot.row else {

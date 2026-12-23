@@ -56,13 +56,13 @@ impl Store {
         Ok(ReadModelThreadRowsSnapshot { rows, position })
     }
 
-    /// Read one row, all part rows of its thread and the projection position in one transaction.
+    /// Read one row, its thread part rows and the projection position in one transaction.
     pub fn read_model_thread_snapshot(
         &self,
         kind: &str,
         key: &str,
         thread_id: &str,
-        part_kinds: &[&str],
+        part_kinds: &[(&str, Option<u32>)],
     ) -> Result<ReadModelThreadSnapshot, StoreError> {
         let transaction = self
             .connection
@@ -71,11 +71,12 @@ impl Store {
         let position = projection_position_on(&transaction)?;
         let row = read_model_row_on(&transaction, kind, key)?;
         let mut parts = Vec::new();
-        for part_kind in part_kinds {
+        for (part_kind, limit) in part_kinds {
             parts.extend(read_thread_part_rows_on(
                 &transaction,
                 part_kind,
                 thread_id,
+                *limit,
             )?);
         }
         transaction.commit().map_err(StoreError::from_rusqlite)?;
@@ -174,15 +175,29 @@ fn read_thread_part_rows_on(
     connection: &Connection,
     kind: &str,
     thread_id: &str,
+    limit: Option<u32>,
 ) -> Result<Vec<ReadModelRow>, StoreError> {
+    if let Some(limit) = limit {
+        let sql = format!(
+            "SELECT {ROW_COLUMNS} FROM read_models WHERE kind = ?1 AND thread_id = ?2 ORDER BY place DESC LIMIT ?3"
+        );
+        let limit = i64::from(limit);
+        return query_thread_part_rows(connection, &sql, params![kind, thread_id, limit]);
+    }
     let sql = format!(
         "SELECT {ROW_COLUMNS} FROM read_models WHERE kind = ?1 AND thread_id = ?2 ORDER BY place DESC"
     );
-    let mut statement = connection
-        .prepare(&sql)
-        .map_err(StoreError::from_rusqlite)?;
+    query_thread_part_rows(connection, &sql, params![kind, thread_id])
+}
+
+fn query_thread_part_rows<P: rusqlite::Params>(
+    connection: &Connection,
+    sql: &str,
+    parameters: P,
+) -> Result<Vec<ReadModelRow>, StoreError> {
+    let mut statement = connection.prepare(sql).map_err(StoreError::from_rusqlite)?;
     let rows = statement
-        .query_map(params![kind, thread_id], map_read_model_row)
+        .query_map(parameters, map_read_model_row)
         .map_err(StoreError::from_rusqlite)?;
     let mut result = Vec::new();
     for row in rows {

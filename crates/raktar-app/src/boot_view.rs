@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn b3_b4_boot_screen_starts_with_icon_and_no_progress() {
-        let mut state = MainViewState::new();
+        let state = MainViewState::new();
         assert_eq!(
             state.content(Duration::ZERO),
             MainContent::Boot {

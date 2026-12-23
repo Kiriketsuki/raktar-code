@@ -110,9 +110,8 @@ impl ShellHandle {
     /// Stop the local server and the client thread, and wait for the worker.
     pub fn shutdown(mut self) -> Result<(), ShellWorkerError> {
         self.quit_sent = true;
-        if let Err(_closed) = self.commands.send(ShellCommand::Quit) {
-            // The worker ended before the quit request. Joining still waits for cleanup.
-        }
+        // A closed receiver only means the worker already ended.
+        let _ = self.commands.send(ShellCommand::Quit);
         match self.join.take() {
             Some(join) => join.join().map_err(|_| ShellWorkerError::ShutdownFailed),
             None => Ok(()),
@@ -193,7 +192,6 @@ fn snapshot(shell: &LocalConnectionShell) -> ShellSnapshot {
 }
 
 fn emit(events: &Sender<ShellEvent>, event: ShellEvent) {
-    if let Err(_closed) = events.send(event) {
-        // The app dropped its handle. The worker still stops the server below.
-    }
+    // A closed receiver only means the app dropped its handle.
+    let _ = events.send(event);
 }

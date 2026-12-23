@@ -73,12 +73,17 @@ pub fn start_app(cx: &mut App) {
         origin,
     ));
     install_quit_observer(cx);
-    let _ = cx.on_reopen(|cx| {
-        if cx.windows().is_empty() {
-            open_main_window(cx);
-        }
-    });
     open_main_window(cx);
+}
+
+/// Reopen the main window on app activation when no window is open. Spec 08 B12 and E2.
+pub fn reopen_main_window(cx: &mut App) {
+    let fatal = cx
+        .try_global::<AppRuntime>()
+        .is_some_and(|runtime| runtime.fatal_shown);
+    if !fatal && cx.windows().is_empty() {
+        open_main_window(cx);
+    }
 }
 
 fn prepare_state(cx: &mut App) -> Option<(PathBuf, FileStateStore, Placement)> {
@@ -148,15 +153,14 @@ fn shutdown_app(cx: &mut App) {
             Some(store) => store.save_window_placement(&record),
             None => Ok(()),
         };
-        match saved {
-            Ok(()) => runtime.placement.mark_saved(),
-            Err(_error) => {
-                // No window remains to report a failed placement write during quit.
-            }
+        if let Err(_error) = saved {
+            // No window remains to report a failed placement write during quit.
+        } else {
+            runtime.placement.mark_saved();
         }
     }
     if let Some(shell) = runtime.shell.take()
-        && let Err(_error) = shell.shutdown()
+        && shell.shutdown().is_err()
     {
         // Quit cannot report a failed worker join to the person.
     }
@@ -710,19 +714,19 @@ fn primary_display(cx: &App) -> Option<Rect> {
 fn display_rect(display: &dyn PlatformDisplay) -> Rect {
     let bounds = display.bounds();
     Rect {
-        x: bounds.origin.x.0.round() as i32,
-        y: bounds.origin.y.0.round() as i32,
-        width: bounds.size.width.0.round() as i32,
-        height: bounds.size.height.0.round() as i32,
+        x: bounds.origin.x.as_f32().round() as i32,
+        y: bounds.origin.y.as_f32().round() as i32,
+        width: bounds.size.width.as_f32().round() as i32,
+        height: bounds.size.height.as_f32().round() as i32,
     }
 }
 
 fn window_rect(bounds: Bounds<Pixels>) -> Rect {
     Rect {
-        x: bounds.origin.x.0.round() as i32,
-        y: bounds.origin.y.0.round() as i32,
-        width: bounds.size.width.0.round() as i32,
-        height: bounds.size.height.0.round() as i32,
+        x: bounds.origin.x.as_f32().round() as i32,
+        y: bounds.origin.y.as_f32().round() as i32,
+        width: bounds.size.width.as_f32().round() as i32,
+        height: bounds.size.height.as_f32().round() as i32,
     }
 }
 

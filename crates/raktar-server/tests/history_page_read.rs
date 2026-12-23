@@ -19,6 +19,8 @@ const BIG_TEXT_BYTES: usize = 2_500_000;
 const LONG_RUN_ITEMS: u64 = 1_200;
 const MANY_RUNS: u64 = 100;
 const ITEMS_PER_RUN: u64 = 50;
+const BYTE_BOUND_RUN_TEXT_BYTES: usize = 50 * 1024;
+const BYTE_BOUND_NO_RUN_TEXT_BYTES: usize = 16 * 1024;
 
 fn ordinal(run: u64, index: u64) -> u64 {
     run * RUN_GAP + index
@@ -192,6 +194,83 @@ fn run_bound_items() -> Vec<ActivityItemRecord> {
     push_run(&mut items, 0, 1, "user", 0);
     for run in 1..=304_u64 {
         push_run(&mut items, run, 1, "agent", 0);
+    }
+    items
+}
+
+fn b198_open_run_items() -> Vec<ActivityItemRecord> {
+    let mut items = Vec::new();
+    let s_run_id = "run-1".to_string();
+    items.push(item(
+        "s-start",
+        ordinal(1, 0),
+        Some(&s_run_id),
+        "message",
+        "agent",
+        0,
+    ));
+    for index in 0..5_u64 {
+        let id = format!("no-open-{index}");
+        items.push(item(&id, ordinal(2, index), None, "message", "agent", 0));
+    }
+    let r_run_id = "run-3".to_string();
+    items.push(item(
+        "r-start",
+        ordinal(3, 0),
+        Some(&r_run_id),
+        "message",
+        "user",
+        0,
+    ));
+    for (offset, run) in (4..=42_u64).enumerate() {
+        let count = if offset == 0 { 45 } else { 25 };
+        push_run(&mut items, run, count, "user", SMALL_TEXT_BYTES);
+    }
+    items
+}
+
+fn b200_open_run_items() -> Vec<ActivityItemRecord> {
+    let mut items = Vec::new();
+    let s_run_id = "run-1".to_string();
+    items.push(item(
+        "s-start",
+        ordinal(1, 0),
+        Some(&s_run_id),
+        "message",
+        "agent",
+        0,
+    ));
+    for index in 0..12_u64 {
+        let id = format!("no-byte-{index}");
+        items.push(item(
+            &id,
+            ordinal(2, index),
+            None,
+            "message",
+            "agent",
+            BYTE_BOUND_NO_RUN_TEXT_BYTES,
+        ));
+    }
+    let r_run_id = "run-3".to_string();
+    items.push(item(
+        "r-start",
+        ordinal(3, 0),
+        Some(&r_run_id),
+        "message",
+        "user",
+        0,
+    ));
+    for run in 4..=42_u64 {
+        let id = format!("run-{run}-item-0");
+        let run_id = format!("run-{run}");
+        items.push(item(
+            &id,
+            ordinal(run, 0),
+            Some(&run_id),
+            "message",
+            "user",
+            BYTE_BOUND_RUN_TEXT_BYTES,
+        ));
     }
     items
 }
@@ -379,6 +458,49 @@ async fn b198_300_run_bound_matches_oracle() {
             .iter()
             .all(|item| item.run_id.as_deref() != Some("run-0"))
     );
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn b198_b199_open_run_waits_for_run_start() {
+    let (_home, mut system, handle, _) = setup_ready("history-reader-open-run").await;
+    let created = create_thread(&handle, "cmd-create", Some(THREAD_ID), "project-1", "Open").await;
+    accepted_create(&created);
+    let store = system.store_handle();
+    let items = b198_open_run_items();
+    seed_items(&store, &items).await;
+    let page = page_at(&store, &items, ordinal(43, 0)).await;
+    assert_eq!(page.items.len(), 996);
+    assert!(page.has_older_items);
+    assert_eq!(page.items.first().expect("first").item_id, "r-start");
+    assert_eq!(
+        page.next_cursor,
+        Some(PageToken::from_ordinal(ordinal(3, 0)))
+    );
+    drop(handle);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn b198_b199_b200_byte_bound_open_run_waits_for_run_start() {
+    let (_home, mut system, handle, _) = setup_ready("history-reader-open-byte").await;
+    let created = create_thread(
+        &handle,
+        "cmd-create",
+        Some(THREAD_ID),
+        "project-1",
+        "OpenByte",
+    )
+    .await;
+    accepted_create(&created);
+    let store = system.store_handle();
+    let items = b200_open_run_items();
+    seed_items(&store, &items).await;
+    let page = page_at(&store, &items, ordinal(43, 0)).await;
+    assert_eq!(page.items.len(), 40);
+    assert!(page.has_older_items);
+    assert_eq!(page.items.first().expect("first").item_id, "r-start");
     drop(handle);
     system.shutdown().await;
 }

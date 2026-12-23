@@ -163,6 +163,9 @@ impl PageBuilder {
         if self.thread_ended {
             return true;
         }
+        if self.current_run.is_some() && self.run_oldest_index < len {
+            return false;
+        }
         self.read_count > len
     }
 

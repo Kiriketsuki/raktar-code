@@ -208,8 +208,9 @@ fn assert_removed_replay(location: &str, retired: bool, seq: i64, thread_id: &st
     let mut record = thread_record(thread_id, "Gone", retired);
     record.deleted_at = Some(FIXED_TIME.to_string());
     let rows = replay_catalog_rows(vec![thread_model_row(&record)]);
+    let cursor = u64::try_from(seq - 1).expect("cursor");
     let frame = replay_with_row(
-        seq - 1,
+        cursor,
         stored_thread(seq, THREAD_DELETED_EVENT, &record),
         rows,
     );

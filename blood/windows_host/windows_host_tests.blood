@@ -110,7 +110,7 @@ test "cmd_exe_quote_limit_alters_argument" {
 @timeout(secs: 30)
 test "powershell_receives_windows_quoted_argument" {
     provide { std.sys.SystemProcess } {
-        let cmd: std.sys.Command = powershell_command(r"Write-Output $args[0]")
+        let cmd: std.sys.Command = powershell_command(r"& { Write-Output $args[0] }")
         std.sys.arg(mut cmd, r#"a b"c"#)
         let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
         std.sys.IoChild.close_stdin(mut child)
@@ -189,7 +189,7 @@ test "exit_codes_map_to_code_values" {
         assert c is std.sys.Exit.Code { code: 1u8 }
         let d: std.sys.Exit = exit_status("[Environment]::Exit(300)")?
         assert d is std.sys.Exit.Code { code: 44u8 }
-        let e: std.sys.Exit = exit_status("[Environment]::Exit(-1073741830)")?
+        let e: std.sys.Exit = exit_status("[Environment]::Exit(-1073741510)")?
         assert e is std.sys.Exit.Signal { number: 2u8 }
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,15 +14,18 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 const PENDING_EVENT_LIMIT: usize = 256;
+const RETIRED_ROUTE_LIMIT: usize = 256;
 const EVENT_HOST_EVENT_DROPPED: &str = "provider_worker_host_event_dropped";
 const DROP_PENDING_LIMIT: &str = "pending-event-limit";
 const DROP_ROUTE_CLOSED: &str = "route-closed";
+const DROP_ROUTE_RETIRED: &str = "route-retired";
 
 #[derive(Default)]
 struct RoutesInner {
     active: HashMap<ProcessId, mpsc::UnboundedSender<HostEvent>>,
     pending: HashMap<ProcessId, Vec<HostEvent>>,
     retired: HashSet<ProcessId>,
+    retired_order: VecDeque<ProcessId>,
 }
 
 type Routes = Arc<Mutex<RoutesInner>>;
@@ -70,7 +73,14 @@ fn route_event(routes: &Routes, event: HostEvent) {
         }
         return;
     }
-    if inner.retired.contains(&process_id) {
+    if inner.retired.contains(&process_id)
+        || inner
+            .retired_order
+            .back()
+            .is_some_and(|newest| process_id.0 <= newest.0)
+    {
+        drop(inner);
+        log_dropped_event(DROP_ROUTE_RETIRED);
         return;
     }
     let at_limit = inner
@@ -129,7 +139,7 @@ impl HostProcess {
                 let (sender, receiver) = mpsc::unbounded_channel();
                 {
                     let mut inner = lock_routes(&links.routes);
-                    inner.retired.remove(&process_id);
+                    unretire(&mut inner, process_id);
                     let buffered = inner.pending.remove(&process_id).unwrap_or_default();
                     for event in buffered {
                         if sender.send(event).is_err() {
@@ -216,7 +226,26 @@ fn remove_route(routes: &Routes, process_id: ProcessId) {
     let mut inner = lock_routes(routes);
     inner.active.remove(&process_id);
     inner.pending.remove(&process_id);
-    inner.retired.insert(process_id);
+    mark_retired(&mut inner, process_id);
+}
+
+fn unretire(inner: &mut RoutesInner, process_id: ProcessId) {
+    if inner.retired.remove(&process_id) {
+        inner.retired_order.retain(|id| *id != process_id);
+    }
+}
+
+fn mark_retired(inner: &mut RoutesInner, process_id: ProcessId) {
+    if !inner.retired.insert(process_id) {
+        return;
+    }
+    inner.retired_order.push_back(process_id);
+    while inner.retired.len() > RETIRED_ROUTE_LIMIT {
+        let Some(oldest) = inner.retired_order.pop_front() else {
+            break;
+        };
+        inner.retired.remove(&oldest);
+    }
 }
 
 async fn run_writer(
@@ -375,8 +404,8 @@ mod tests {
     use tracing_subscriber::fmt::MakeWriter;
 
     use super::{
-        EVENT_HOST_EVENT_DROPPED, HostOutputReader, PENDING_EVENT_LIMIT, Routes, lock_routes,
-        remove_route, route_event,
+        EVENT_HOST_EVENT_DROPPED, HostOutputReader, PENDING_EVENT_LIMIT, RETIRED_ROUTE_LIMIT,
+        Routes, lock_routes, remove_route, route_event,
     };
 
     #[derive(Clone)]
@@ -523,5 +552,28 @@ mod tests {
         let inner = lock_routes(&routes);
         assert!(inner.active.is_empty());
         assert!(inner.pending.is_empty());
+    }
+
+    #[test]
+    fn retired_routes_are_bounded_and_a_late_event_for_the_oldest_leaves_no_pending_entry() {
+        let routes = Routes::default();
+        let limit = u64::try_from(RETIRED_ROUTE_LIMIT).expect("limit fits");
+        for raw in 1..=limit + 1 {
+            remove_route(&routes, ProcessId(raw));
+        }
+        {
+            let inner = lock_routes(&routes);
+            assert_eq!(inner.retired.len(), RETIRED_ROUTE_LIMIT);
+            assert_eq!(inner.retired_order.len(), RETIRED_ROUTE_LIMIT);
+            assert!(!inner.retired.contains(&ProcessId(1)));
+        }
+        let oldest = ProcessId(1);
+        let logs = capture_logs(|| {
+            route_event(&routes, output_event(oldest, b"late\n".to_vec()));
+        });
+        assert_eq!(logs.matches(EVENT_HOST_EVENT_DROPPED).count(), 1);
+        let inner = lock_routes(&routes);
+        assert_eq!(inner.retired.len(), RETIRED_ROUTE_LIMIT);
+        assert!(!inner.pending.contains_key(&oldest));
     }
 }

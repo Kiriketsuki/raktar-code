@@ -22,7 +22,6 @@ const IDENTITY_FILE: &str = "environment-identity";
 const STATE_DB_FILE: &str = "state.db";
 const EXAMPLE_EXE_STEM: &str = "launcher_probe_server";
 const WORKING_FOLDER_FILE: &str = "probe-working-folder.txt";
-const INCOMPATIBLE_SCHEMA_VERSIONS: [i64; 4] = [1, 2, 3, 4];
 #[cfg(windows)]
 const HOME_FOLDER_VAR: &str = "USERPROFILE";
 #[cfg(not(windows))]
@@ -466,11 +465,9 @@ fn a16_owned_state_home_refuses_and_keeps_the_owner_running() {
 fn a16_incompatible_database_refuses_and_stops_restarts() {
     let _guard = test_lock();
     let home = TempHome::new("a16-incompatible");
-    raktar_store::test_support::write_schema_history(
-        &home.path.join(STATE_DB_FILE),
-        &INCOMPATIBLE_SCHEMA_VERSIONS,
-    )
-    .expect("write incompatible database");
+    let versions = raktar_store::test_support::newer_schema_history();
+    raktar_store::test_support::write_schema_history(&home.path.join(STATE_DB_FILE), &versions)
+        .expect("write incompatible database");
     let mut item = launcher(&home, find_server_binary().expect("real server"));
     let started = Instant::now();
     item.start(Duration::ZERO).expect("start launcher");

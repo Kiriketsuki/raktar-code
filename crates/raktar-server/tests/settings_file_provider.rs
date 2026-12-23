@@ -73,6 +73,7 @@ fn good_settings() -> LocalAgentSettings {
             name: "PLAIN".to_string(),
             value: "value".to_string(),
             sensitive: false,
+            redacted: false,
         }],
     }
 }

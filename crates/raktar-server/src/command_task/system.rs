@@ -105,9 +105,12 @@ impl CommandSystem {
         environment_identity: String,
         follow_up_config: FollowUpConfig,
     ) -> Result<Self, CommandSystemError> {
+        crate::sensitive_migration::migrate_sensitive_values(&mut store, &environment_identity)
+            .map_err(CommandSystemError::Store)?;
         let state = rebuild_decision_state(&store)?;
         let (state, settings_file_rejected) =
             prepare_start_state(&store, state, &environment_identity)?;
+        super::value_lifecycle::start_value_records(&mut store, settings_file_rejected)?;
         let queue = prepare_follow_up(&mut store, &follow_up_config)?;
         let (store_handle, store_join) = StoreHandle::spawn(store, settings_file_rejected);
         let (live, _) = broadcast::channel(LIVE_SUBSCRIBER_CAPACITY);
@@ -213,6 +216,7 @@ impl CommandSystem {
                 }
             }
         }
+        super::value_lifecycle::stop_value_records(&self.store_handle).await;
         self.store_handle.shutdown().await;
         if let Some(join) = self.store_join.take() {
             log_store_join(join.await);

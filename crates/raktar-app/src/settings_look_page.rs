@@ -29,7 +29,6 @@ pub(crate) fn render(
         options.push(render_radio_option(
             theme,
             format!("settings-appearance-{}", appearance_key(mode)),
-            appearance_debug_id(mode),
             texts::appearance_label(mode).to_string(),
             preferences.appearance_mode == mode,
             focus,
@@ -58,13 +57,5 @@ const fn appearance_key(mode: AppearanceMode) -> &'static str {
         AppearanceMode::System => "system",
         AppearanceMode::Light => "light",
         AppearanceMode::Dark => "dark",
-    }
-}
-
-const fn appearance_debug_id(mode: AppearanceMode) -> &'static str {
-    match mode {
-        AppearanceMode::System => "settings-appearance-system",
-        AppearanceMode::Light => "settings-appearance-light",
-        AppearanceMode::Dark => "settings-appearance-dark",
     }
 }

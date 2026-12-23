@@ -55,7 +55,6 @@ fn render_language_section(
         options.push(render_radio_option(
             theme,
             format!("settings-language-{}", language_key(language)),
-            language_debug_id(language),
             texts::language_label(language).to_string(),
             preferences.interface_language == language,
             focus,
@@ -81,7 +80,6 @@ fn render_clock_section(
         options.push(render_radio_option(
             theme,
             format!("settings-clock-{}", clock_key(format)),
-            clock_debug_id(format),
             texts::clock_format_label(format).to_string(),
             preferences.clock_format == format,
             focus,
@@ -129,25 +127,10 @@ const fn language_key(language: InterfaceLanguage) -> &'static str {
     }
 }
 
-const fn language_debug_id(language: InterfaceLanguage) -> &'static str {
-    match language {
-        InterfaceLanguage::SystemDefault => "settings-language-system",
-        InterfaceLanguage::English => "settings-language-en",
-    }
-}
-
 const fn clock_key(format: ClockFormat) -> &'static str {
     match format {
         ClockFormat::SystemDefault => "system",
         ClockFormat::TwelveHour => "12",
         ClockFormat::TwentyFourHour => "24",
-    }
-}
-
-const fn clock_debug_id(format: ClockFormat) -> &'static str {
-    match format {
-        ClockFormat::SystemDefault => "settings-clock-system",
-        ClockFormat::TwelveHour => "settings-clock-12",
-        ClockFormat::TwentyFourHour => "settings-clock-24",
     }
 }

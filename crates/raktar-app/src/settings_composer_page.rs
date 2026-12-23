@@ -27,7 +27,6 @@ pub(crate) fn render(
         options.push(render_radio_option(
             theme,
             format!("settings-send-{}", send_key(shortcut)),
-            send_debug_id(shortcut),
             texts::send_shortcut_label(shortcut, platform),
             preferences.send_shortcut == shortcut,
             focus,
@@ -52,13 +51,5 @@ const fn send_key(shortcut: SendShortcut) -> &'static str {
         SendShortcut::Enter => "enter",
         SendShortcut::PrimaryModifierEnterMultiline => "multiline",
         SendShortcut::PrimaryModifierEnterAlways => "always",
-    }
-}
-
-const fn send_debug_id(shortcut: SendShortcut) -> &'static str {
-    match shortcut {
-        SendShortcut::Enter => "settings-send-enter",
-        SendShortcut::PrimaryModifierEnterMultiline => "settings-send-multiline",
-        SendShortcut::PrimaryModifierEnterAlways => "settings-send-always",
     }
 }

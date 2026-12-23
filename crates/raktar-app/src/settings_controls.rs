@@ -9,7 +9,6 @@ use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_
 pub(crate) fn render_radio_option(
     theme: &Theme,
     id: String,
-    debug_id: &'static str,
     label: String,
     selected: bool,
     focus: &FocusHandle,
@@ -25,9 +24,10 @@ pub(crate) fn render_radio_option(
     } else {
         texts::UNSELECTED_MARK
     };
+    let selector = id.clone();
     div()
         .id(id)
-        .debug_selector(move || debug_id.to_string())
+        .debug_selector(move || selector)
         .track_focus(focus)
         .tab_stop(true)
         .role(Role::RadioButton)

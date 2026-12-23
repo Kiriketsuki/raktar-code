@@ -33,6 +33,7 @@ function Invoke-FourthRun {
         try {
             Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-narrow-open.png' -WindowName 'window-narrow-open.png'
             Add-SummaryLine '- Narrow open overlay pictures: screen-narrow-open.png and window-narrow-open.png.'
+            Save-SettingsScreenshots -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Stem 'settings-strip-narrow' -Clicks @(@(40, ($NarrowPlacement.Height - 20)))
         } catch {
             Add-Failure "Narrow open overlay pictures failed: $($_.Exception.Message)"
         }

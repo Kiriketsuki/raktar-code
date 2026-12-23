@@ -100,6 +100,7 @@ function Invoke-SecondRun {
     $shotsSaved = Save-DarkScreenshots -Run $run -ArtifactRoot $ArtifactRoot
     if ($shotsSaved -and $null -ne $metrics) {
         Test-DarkButtons -Metrics $metrics -ArtifactRoot $ArtifactRoot
+        Save-SettingsScreenshots -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Stem 'settings-look-dark' -Clicks @(@(40, ($metrics.LogicalHeight - 20)), @(144, 168))
     }
     Update-ServerProcesses -Run $run
     Report-ServerBeforeClose -Run $run -Label 'Second close'

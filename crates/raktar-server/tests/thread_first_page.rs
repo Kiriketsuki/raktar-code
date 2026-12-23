@@ -203,3 +203,13 @@ fn b191_b207_first_page_always_holds_the_newest_item_above_512_kib() {
     );
     assert_eq!(token_text(&projection), Some("1"));
 }
+
+#[test]
+fn a45_first_page_reads_the_same_items_in_a_second_session() {
+    let (items, runs) = series(20, 4, |_| "user");
+    let first = first_page(items.clone(), runs.clone()).expect("first page");
+    let second = first_page(items, runs).expect("second read");
+    assert_eq!(first.items, second.items);
+    assert_eq!(first.has_older_items, second.has_older_items);
+    assert_eq!(token_text(&first), token_text(&second));
+}

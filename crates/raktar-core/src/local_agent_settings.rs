@@ -36,7 +36,7 @@ pub struct LocalAgentSettingsDecision {
 }
 
 /// Spec 15 B192, B193, B195 and B196: one value record change for a save.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ValueRecordChange {
     Put {
         provider_id: String,
@@ -47,6 +47,31 @@ pub enum ValueRecordChange {
         provider_id: String,
         variable: String,
     },
+}
+
+impl std::fmt::Debug for ValueRecordChange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Put {
+                provider_id,
+                variable,
+                value: _,
+            } => formatter
+                .debug_struct("Put")
+                .field("provider_id", provider_id)
+                .field("variable", variable)
+                .field("value", &"[redacted]")
+                .finish(),
+            Self::Delete {
+                provider_id,
+                variable,
+            } => formatter
+                .debug_struct("Delete")
+                .field("provider_id", provider_id)
+                .field("variable", variable)
+                .finish(),
+        }
+    }
 }
 
 /// Spec 06 B40 to B43, B168 and E11: decode one stored local agent settings row.
@@ -181,7 +206,7 @@ fn plan_sensitive_values(
     let mut new_names: BTreeSet<String> = BTreeSet::new();
     for variable in incoming.environment {
         new_names.insert(variable.name.clone());
-        let sanitized = plan_environment_variable(provider_id, &variable, &mut changes);
+        let sanitized = plan_environment_variable(provider_id, previous, &variable, &mut changes);
         environment.push(sanitized);
     }
     if let Some(previous) = previous {
@@ -210,6 +235,7 @@ fn plan_sensitive_values(
 
 fn plan_environment_variable(
     provider_id: &str,
+    previous: Option<&LocalAgentSettings>,
     variable: &LocalAgentEnvironmentVariable,
     changes: &mut BTreeMap<String, ValueRecordChange>,
 ) -> LocalAgentEnvironmentVariable {
@@ -217,7 +243,7 @@ fn plan_environment_variable(
         return plan_plain_variable(provider_id, variable, changes);
     }
     if variable.redacted {
-        return plan_redacted_variable(variable, changes);
+        return plan_redacted_variable(provider_id, previous, variable, changes);
     }
     if variable.value.is_empty() {
         return plan_empty_sensitive_variable(provider_id, variable, changes);
@@ -240,16 +266,31 @@ fn plan_plain_variable(
 }
 
 fn plan_redacted_variable(
+    provider_id: &str,
+    previous: Option<&LocalAgentSettings>,
     variable: &LocalAgentEnvironmentVariable,
     changes: &mut BTreeMap<String, ValueRecordChange>,
 ) -> LocalAgentEnvironmentVariable {
-    changes.remove(&variable.name);
+    if was_redacted_sensitive(previous, &variable.name) {
+        changes.remove(&variable.name);
+    } else {
+        put_delete_record(provider_id, &variable.name, changes);
+    }
     LocalAgentEnvironmentVariable {
         name: variable.name.clone(),
         value: String::new(),
         sensitive: true,
         redacted: true,
     }
+}
+
+fn was_redacted_sensitive(previous: Option<&LocalAgentSettings>, name: &str) -> bool {
+    previous.is_some_and(|settings| {
+        settings
+            .environment
+            .iter()
+            .any(|variable| variable.name == name && variable.sensitive && variable.redacted)
+    })
 }
 
 fn plan_empty_sensitive_variable(

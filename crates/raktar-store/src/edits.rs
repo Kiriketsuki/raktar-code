@@ -67,15 +67,6 @@ impl Store {
             )
             .map_err(StoreError::from_rusqlite)?;
         transaction.commit().map_err(StoreError::from_rusqlite)?;
-        if let Err(error) = self.scrub_free_space() {
-            self.connection
-                .execute(
-                    "DELETE FROM data_migrations WHERE name = ?1",
-                    params![marker],
-                )
-                .map_err(StoreError::from_rusqlite)?;
-            return Err(error);
-        }
         Ok(())
     }
 

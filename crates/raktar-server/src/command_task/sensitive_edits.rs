@@ -25,7 +25,7 @@ pub(super) async fn build_sensitive_edits(
     let names: BTreeSet<String> = settings
         .environment
         .iter()
-        .filter(|variable| variable.sensitive && had_plain_value(previous, &variable.name))
+        .filter(|variable| variable.sensitive && !was_sensitive(previous, &variable.name))
         .map(|variable| variable.name.clone())
         .collect();
     if names.is_empty() {
@@ -38,12 +38,12 @@ pub(super) async fn build_sensitive_edits(
     Ok(edits)
 }
 
-fn had_plain_value(previous: Option<&LocalAgentSettings>, name: &str) -> bool {
+fn was_sensitive(previous: Option<&LocalAgentSettings>, name: &str) -> bool {
     previous.is_some_and(|settings| {
         settings
             .environment
             .iter()
-            .any(|variable| variable.name == name && !variable.sensitive)
+            .any(|variable| variable.name == name && variable.sensitive)
     })
 }
 

@@ -16,8 +16,8 @@ use raktar_store::{EventFilter, Store, StoreOptions};
 
 use super::support::{
     digest_hex, files_containing, helper_settings, plain_settings, ready_rig_on_home,
-    save_settings, seed_old_store, settings_with_secret, stored_events, stored_replies,
-    stored_settings_row, wait_check_finished, wait_report_digest,
+    save_settings, seed_old_store, settings_with_named_secret, settings_with_secret, stored_events,
+    stored_replies, stored_settings_row, wait_check_finished, wait_report_digest,
 };
 use super::{TARGET_ENV, WARNING_EVENT};
 
@@ -53,6 +53,85 @@ async fn a54_b192_agent_receives_replaced_and_kept_sensitive_values() {
     let outcome = save_settings(&rig, "cmd-remove", helper_settings(&report)).await;
     assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
     wait_report_digest(&report, &digest_hex(b""));
+    rig.system.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn f1_case_rename_pair_and_nul_values_reach_agent_and_records() {
+    let clock = AdvanceClock::new();
+    let mut rig = start_rig(
+        "sensitive-f1-names",
+        clock.clone(),
+        base_config(clock.clone()),
+    )
+    .await;
+    let report = rig.home.path.join("agent-report.txt");
+    let outcome = save_settings(
+        &rig,
+        "cmd-f1-token",
+        settings_with_named_secret(&report, "Token", "case-old"),
+    )
+    .await;
+    assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
+    wait_report_digest(&report, &digest_hex(b"case-old"));
+    let outcome = save_settings(
+        &rig,
+        "cmd-f1-upper",
+        settings_with_named_secret(&report, "TOKEN", "case-new"),
+    )
+    .await;
+    assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
+    wait_report_digest(&report, &digest_hex(b"case-new"));
+    assert_eq!(
+        read_value_record(&rig.home.path, LOCAL_PROVIDER_ID, "Token").expect("Token"),
+        None
+    );
+    assert_eq!(
+        read_value_record(&rig.home.path, LOCAL_PROVIDER_ID, "TOKEN").expect("TOKEN"),
+        Some("case-new".to_string())
+    );
+    let mut pair = helper_settings(&report);
+    pair.environment.push(LocalAgentEnvironmentVariable {
+        name: crate::TARGET_NAME_ENV.to_string(),
+        value: "Token".to_string(),
+        sensitive: false,
+        redacted: false,
+    });
+    pair.environment.push(LocalAgentEnvironmentVariable {
+        name: "Token".to_string(),
+        value: "pair-lower".to_string(),
+        sensitive: true,
+        redacted: false,
+    });
+    pair.environment.push(LocalAgentEnvironmentVariable {
+        name: "TOKEN".to_string(),
+        value: "pair-upper".to_string(),
+        sensitive: true,
+        redacted: false,
+    });
+    let outcome = save_settings(&rig, "cmd-f1-pair", pair).await;
+    assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
+    wait_report_digest(&report, &digest_hex(b"pair-lower"));
+    assert_eq!(
+        read_value_record(&rig.home.path, LOCAL_PROVIDER_ID, "Token").expect("Token"),
+        Some("pair-lower".to_string())
+    );
+    assert_eq!(
+        read_value_record(&rig.home.path, LOCAL_PROVIDER_ID, "TOKEN").expect("TOKEN"),
+        Some("pair-upper".to_string())
+    );
+    let outcome = save_settings(
+        &rig,
+        "cmd-f1-nul",
+        settings_with_named_secret(&report, "NUL", "nul-secret"),
+    )
+    .await;
+    assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
+    wait_report_digest(&report, &digest_hex(b"nul-secret"));
+    assert_eq!(
+        read_value_record(&rig.home.path, LOCAL_PROVIDER_ID, "NUL").expect("NUL"),
+        Some("nul-secret".to_string())
+    );
     rig.system.shutdown().await;
 }
 

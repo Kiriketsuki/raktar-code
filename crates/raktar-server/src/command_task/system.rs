@@ -109,8 +109,14 @@ impl CommandSystem {
             let rows = store
                 .read_model_rows(LOCAL_AGENT_SETTINGS_KIND)
                 .map_err(CommandSystemError::Store)?;
-            crate::value_reconcile::reconcile_rows(store.state_home(), &rows)
-                .map_err(CommandSystemError::ValueRecord)?;
+            if let Err(error) = crate::value_reconcile::reconcile_rows(store.state_home(), &rows) {
+                tracing::warn!(
+                    component = COMPONENT,
+                    event = "value_record_reconcile_failed",
+                    error_tag = error.tag(),
+                    message = error.message()
+                );
+            }
         }
         if let Err(error) =
             store.finish_pending_scrub(crate::sensitive_migration::SCRUB_PENDING_MARKER)

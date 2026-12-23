@@ -225,6 +225,60 @@ fn b192_b193_b196_save_sanitizes_settings_and_plans_value_records() {
     assert!(!empty.settings.environment[0].redacted);
 }
 
+#[test]
+fn f4_b193_redacted_flag_without_previous_record_plans_delete() {
+    let state = DecisionState::default();
+    let request = LocalAgentEnvironmentVariable {
+        name: "SECRET".to_string(),
+        value: String::new(),
+        sensitive: true,
+        redacted: true,
+    };
+    let first = decide_save_local_agent_settings(&state, &save_input(1, settings(vec![request])))
+        .expect("redacted on absent record");
+    assert_eq!(
+        first.value_record_changes,
+        vec![ValueRecordChange::Delete {
+            provider_id: LOCAL_PROVIDER_ID.to_string(),
+            variable: "SECRET".to_string(),
+        }]
+    );
+    assert!(first.settings.environment[0].redacted);
+    let next = apply(state, &first.event).expect("apply");
+    let second = decide_save_local_agent_settings(
+        &next,
+        &save_input(
+            2,
+            settings(vec![LocalAgentEnvironmentVariable {
+                name: "SECRET".to_string(),
+                value: String::new(),
+                sensitive: true,
+                redacted: true,
+            }]),
+        ),
+    )
+    .expect("second redacted save");
+    assert!(second.value_record_changes.is_empty());
+}
+
+#[test]
+fn f6_debug_forms_hide_sensitive_values() {
+    let variable = LocalAgentEnvironmentVariable {
+        name: "SECRET".to_string(),
+        value: "clear-secret-value".to_string(),
+        sensitive: true,
+        redacted: false,
+    };
+    assert!(!format!("{variable:?}").contains("clear-secret-value"));
+    assert!(!format!("{:?}", settings(vec![variable])).contains("clear-secret-value"));
+    let change = ValueRecordChange::Put {
+        provider_id: LOCAL_PROVIDER_ID.to_string(),
+        variable: "SECRET".to_string(),
+        value: "clear-secret-value".to_string(),
+    };
+    assert!(!format!("{change:?}").contains("clear-secret-value"));
+}
+
 fn bad_settings_event(position: u64) -> String {
     let payload = LocalAgentSettingsSaved {
         provider_id: LOCAL_PROVIDER_ID.to_string(),

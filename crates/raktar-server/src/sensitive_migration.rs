@@ -51,7 +51,39 @@ pub(crate) fn migrate_sensitive_values(
     )?;
     rewrite_replies(&records, &sensitive_names, environment_identity, &mut edits)?;
     let row_changes = rewrite_rows(&settings_rows, &sensitive_names)?;
-    store.apply_data_migration(SENSITIVE_VALUE_MIGRATION_NAME, &edits, &row_changes)
+    store.apply_data_migration(SENSITIVE_VALUE_MIGRATION_NAME, &edits, &row_changes)?;
+    finish_migration_scrub(store, environment_identity);
+    Ok(())
+}
+
+fn finish_migration_scrub(store: &mut Store, environment_identity: &str) {
+    match store.scrub_free_space() {
+        Ok(()) => match store.data_migration_done(SCRUB_PENDING_MARKER) {
+            Ok(true) => {
+                if let Err(error) = store.set_data_migration_done(SCRUB_PENDING_MARKER, false) {
+                    log_scrub_failure(environment_identity, error);
+                }
+            }
+            Ok(false) => {}
+            Err(error) => log_scrub_failure(environment_identity, error),
+        },
+        Err(error) => {
+            if let Err(marker_error) = store.set_data_migration_done(SCRUB_PENDING_MARKER, true) {
+                log_scrub_failure(environment_identity, marker_error);
+            }
+            log_scrub_failure(environment_identity, error);
+        }
+    }
+}
+
+fn log_scrub_failure(environment_identity: &str, error: StoreError) {
+    tracing::warn!(
+        component = COMPONENT,
+        event = "sensitive_value_migration_scrub_failed",
+        environment_identity = environment_identity,
+        error_tag = error.kind().as_str(),
+        message = error.message()
+    );
 }
 
 fn current_settings(

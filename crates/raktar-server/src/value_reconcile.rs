@@ -70,6 +70,11 @@ fn reconcile_provider_folder(
         .and_then(|name| name.to_str())
         .unwrap_or_default()
         .to_string();
+    let expected_paths: BTreeSet<std::path::PathBuf> = expected
+        .iter()
+        .filter(|(provider, _)| provider == &provider_name)
+        .map(|(provider, variable)| value_record_path(state_home, provider, variable))
+        .collect();
     let entries = fs::read_dir(folder).map_err(|_| ValueRecordError::DeleteFailed)?;
     let mut deleted = 0;
     for entry in entries {
@@ -78,31 +83,12 @@ fn reconcile_provider_folder(
         if !path.is_file() {
             continue;
         }
-        let keep = keep_value_file(state_home, &provider_name, &path, expected);
-        if !keep {
+        if !expected_paths.contains(&path) {
             remove_value_path(&path)?;
             deleted += 1;
         }
     }
     Ok(deleted)
-}
-
-fn keep_value_file(
-    state_home: &Path,
-    provider_name: &str,
-    path: &Path,
-    expected: &ExpectedRecords,
-) -> bool {
-    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    let Some(variable) = file_name.strip_suffix(".value") else {
-        return false;
-    };
-    if !expected.contains(&(provider_name.to_string(), variable.to_string())) {
-        return false;
-    }
-    path == value_record_path(state_home, provider_name, variable)
 }
 
 fn remove_empty_dir(path: &Path) {

@@ -22,7 +22,10 @@ use raktar_store::{
 };
 use serde_json::json;
 
-use super::{BASE_SECONDS, FRAME_TIMEOUT, HELPER_TEST, REPORT_ENV, SUBSCRIPTION_ID, TARGET_ENV};
+use super::{
+    BASE_SECONDS, FRAME_TIMEOUT, HELPER_TEST, REPORT_ENV, SUBSCRIPTION_ID, TARGET_ENV,
+    TARGET_NAME_ENV,
+};
 
 pub(crate) fn digest_hex(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -69,6 +72,27 @@ pub(crate) fn settings_with_secret(
         value: secret.to_string(),
         sensitive: true,
         redacted,
+    });
+    settings
+}
+
+pub(crate) fn settings_with_named_secret(
+    report: &Path,
+    target_name: &str,
+    secret: &str,
+) -> LocalAgentSettings {
+    let mut settings = helper_settings(report);
+    settings.environment.push(LocalAgentEnvironmentVariable {
+        name: TARGET_NAME_ENV.to_string(),
+        value: target_name.to_string(),
+        sensitive: false,
+        redacted: false,
+    });
+    settings.environment.push(LocalAgentEnvironmentVariable {
+        name: target_name.to_string(),
+        value: secret.to_string(),
+        sensitive: true,
+        redacted: false,
     });
     settings
 }

@@ -126,6 +126,69 @@ fn scrub_marker_count(db_path: &std::path::Path) -> i64 {
         .expect("marker count")
 }
 
+#[test]
+fn f1_value_record_paths_are_case_unique_and_never_device_names() {
+    let home = TempHome::new("sensitive-f1-paths");
+    let token = value_record_path(&home.path, LOCAL_PROVIDER_ID, "Token");
+    let upper = value_record_path(&home.path, LOCAL_PROVIDER_ID, "TOKEN");
+    let token_name = token
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("Token file name")
+        .to_lowercase();
+    let upper_name = upper
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("TOKEN file name")
+        .to_lowercase();
+    assert_ne!(token, upper);
+    assert_ne!(token_name, upper_name);
+    let mut devices: Vec<String> = ["con", "prn", "aux", "nul"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    for number in 1..=9 {
+        devices.push(format!("com{number}"));
+        devices.push(format!("lpt{number}"));
+    }
+    for variable in ["NUL", "CON", "AUX", "PRN", "COM1", "LPT9"] {
+        let path = value_record_path(&home.path, LOCAL_PROVIDER_ID, variable);
+        let stem = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .expect("record stem")
+            .to_lowercase();
+        assert!(!devices.contains(&stem), "device name for {variable}");
+    }
+    let long = "A".repeat(128);
+    let file_name = value_record_path(&home.path, LOCAL_PROVIDER_ID, &long)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("long file name")
+        .len();
+    assert!(file_name <= 255, "file name too long: {file_name}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn f2_reconcile_start_failure_does_not_stop_start() {
+    let home = TempHome::new("sensitive-f2-reconcile");
+    raktar_server::value_records::write_value_record(
+        &home.path,
+        LOCAL_PROVIDER_ID,
+        "ORPHAN_START_VAR",
+        "orphan-start-value",
+    )
+    .expect("seed orphan");
+    raktar_server::value_records::fail_value_record_delete("ORPHAN_START_VAR", 1);
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&home.path)).expect("store");
+    let mut system = CommandSystem::start(store, identity).expect("start must continue");
+    let path = value_record_path(&home.path, LOCAL_PROVIDER_ID, "ORPHAN_START_VAR");
+    assert!(path.exists(), "orphan delete failed at start");
+    system.shutdown().await;
+    assert!(!path.exists(), "clean stop must remove the orphan");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn f1_b195_apply_failure_after_commit_retries_and_matches_state() {
     let home = TempHome::new("sensitive-f1-apply");

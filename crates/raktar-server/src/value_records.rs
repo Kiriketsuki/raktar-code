@@ -55,7 +55,31 @@ pub fn value_record_path(state_home: &Path, provider_id: &str, variable: &str) -
     state_home
         .join(VALUE_RECORDS_FOLDER)
         .join(provider_id)
-        .join(format!("{variable}{VALUE_FILE_SUFFIX}"))
+        .join(format!(
+            "v-{}{VALUE_FILE_SUFFIX}",
+            base32_lower(variable.as_bytes())
+        ))
+}
+
+fn base32_lower(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut out = String::with_capacity((bytes.len() * 8 + 4) / 5);
+    let mut buffer: u64 = 0;
+    let mut bits: u32 = 0;
+    for &byte in bytes {
+        buffer = (buffer << 8) | u64::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            let index = ((buffer >> bits) & 31) as usize;
+            out.push(char::from(ALPHABET[index]));
+        }
+    }
+    if bits > 0 {
+        let index = ((buffer << (5 - bits)) & 31) as usize;
+        out.push(char::from(ALPHABET[index]));
+    }
+    out
 }
 
 /// Read one value record. An absent record returns `Ok(None)`.
@@ -335,11 +359,6 @@ fn create_dir(path: &Path) -> Result<(), ValueRecordError> {
 }
 
 fn replace_temp_file(temp: &Path, path: &Path) -> Result<(), ValueRecordError> {
-    #[cfg(windows)]
-    if path.exists() && fs::remove_file(path).is_err() {
-        let _ = fs::remove_file(temp);
-        return Err(ValueRecordError::WriteFailed);
-    }
     if fs::rename(temp, path).is_err() {
         let _ = fs::remove_file(temp);
         return Err(ValueRecordError::WriteFailed);

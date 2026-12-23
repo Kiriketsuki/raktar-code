@@ -392,3 +392,55 @@ async fn a56_b197_save_plain_then_sensitive_redacts_older_event_and_reply() {
     );
     rig.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn f3_b197_three_save_plain_remove_sensitive_redacts_old_copies() {
+    let clock = TestClock::new(BASE_SECONDS);
+    let rig = Rig::spawn("sensitive-f3-b197", Arc::clone(&clock))
+        .await
+        .ready()
+        .await;
+    let handle = rig.system.handle();
+    let mut plain = plain_settings("agent", &[]);
+    plain.environment.push(LocalAgentEnvironmentVariable {
+        name: "PLAIN".to_string(),
+        value: "old-plain-value".to_string(),
+        sensitive: false,
+        redacted: false,
+    });
+    handle
+        .save_local_agent_settings("cmd-f3-plain", plain)
+        .await
+        .expect("plain save");
+    handle
+        .save_local_agent_settings("cmd-f3-remove", plain_settings("agent", &[]))
+        .await
+        .expect("remove plain save");
+    let mut sensitive = plain_settings("agent", &[]);
+    sensitive.environment.push(LocalAgentEnvironmentVariable {
+        name: "PLAIN".to_string(),
+        value: "new-sensitive-value".to_string(),
+        sensitive: true,
+        redacted: false,
+    });
+    handle
+        .save_local_agent_settings("cmd-f3-sensitive", sensitive)
+        .await
+        .expect("sensitive save");
+    let store = Store::open(state_home::database_path(&rig.home.path)).expect("store");
+    for event in store.read_events(&EventFilter::default()).expect("events") {
+        assert!(!event.payload.contains("old-plain-value"));
+        assert!(!event.payload.contains("new-sensitive-value"));
+    }
+    for record in store.command_records().expect("records") {
+        if let Some(reply) = &record.reply_text {
+            assert!(!reply.contains("old-plain-value"));
+            assert!(!reply.contains("new-sensitive-value"));
+        }
+    }
+    assert_eq!(
+        read_value_record(&rig.home.path, LOCAL_PROVIDER_ID, "PLAIN").expect("read"),
+        Some("new-sensitive-value".to_string())
+    );
+    rig.shutdown().await;
+}

@@ -57,6 +57,58 @@ pub async fn raw_initialize_peer<F>(
     }
 }
 
+/// Failure that the peer injects in place of a session call reply.
+pub enum SessionCallFailure {
+    Line(String),
+    Close,
+}
+
+/// Peer that answers initialize and then fails the named session call.
+pub async fn raw_failing_session_call_peer(
+    mut peer: PipeEnd,
+    load_session: bool,
+    failure: SessionCallFailure,
+) {
+    let capabilities = if load_session {
+        r#"{"loadSession":true}"#
+    } else {
+        "{}"
+    };
+    let initialize = format!(
+        r#"{{"jsonrpc":"2.0","id":"__ID__","result":{{"protocolVersion":1,"agentCapabilities":{capabilities},"agentInfo":{{"name":"raw-agent","version":"1.0.0"}}}}}}"#
+    );
+    let session_method = if load_session {
+        "session/load"
+    } else {
+        "session/new"
+    };
+    while let Some(line) = peer.reader.next_line().await {
+        let (Some(method), Some(id)) = (extract_method(&line), extract_id(&line)) else {
+            continue;
+        };
+        if method == "initialize" {
+            let reply = initialize.replace("__ID__", id);
+            write_line(&mut peer.writer, &reply)
+                .await
+                .expect("write initialize reply");
+            continue;
+        }
+        if method != session_method {
+            continue;
+        }
+        match &failure {
+            SessionCallFailure::Line(line) => {
+                write_line(&mut peer.writer, line)
+                    .await
+                    .expect("write session failure line");
+            }
+            SessionCallFailure::Close => peer.writer.close(),
+        }
+        while peer.reader.next_line().await.is_some() {}
+        return;
+    }
+}
+
 pub async fn raw_oversize_update_peer(mut peer: PipeEnd, update_line: String) {
     const INITIALIZE: &str = r#"{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"raw-agent","version":"1.0.0"}}"#;
     while let Some(line) = peer.reader.next_line().await {

@@ -319,8 +319,8 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - B197. A history page of B36 holds the newest items that are older than its cursor, with no gap. The reply lists them in timeline order, with the oldest first. This is baseline behaviour.
 - B198. The server fills a page from the newest of these items to the oldest, and it stops at the first bound. A page holds at most 1,000 items, 40 runs that a message of a person started, and 300 runs in all. B200 gives the bound in bytes. This is baseline behaviour.
-- B199. A run counts on the page that holds the message that started it. So a page that stops at a bound for runs begins with such a message. A steer message that joins a run does not count. This is baseline behaviour.
-- B200. The items of a page take at most 2 MiB (2,097,152 bytes) of serialized JSON. An item that would pass this bound goes to the next page. This is baseline behaviour.
+- B199. A run counts on the page that holds the message that started it. So a page that stops at a bound for runs begins with such a message. A steer message that joins a run does not count. This is baseline behaviour. In Slice 1 and Slice 2 a message starts every run. The baseline also counts a run that starts with no message, and such runs wait for a later part.
+- B200. The items of a page take at most 2 MiB (2,097,152 bytes) of serialized JSON. An item that would pass this bound goes to the next page. B201 gives the one exception, for an item that is larger than the bound. This is baseline behaviour.
 - B201. A page holds at least one item while an older item exists. An item that is larger than the bound of B200 is alone on its page. This is baseline behaviour.
 - B202. When no item older than the cursor is a message of a person that started a run, a page holds at most 150 items. The bounds for runs do not hold then. This is baseline behaviour.
 - B203. A client cannot ask for a page size. The bounds are the same for every client. This is baseline behaviour.

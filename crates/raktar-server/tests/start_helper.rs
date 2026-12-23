@@ -22,7 +22,10 @@ fn start_helper_panic_holds_exit_status_and_stderr_lines() {
     let message = panic_message(payload.as_ref());
     assert!(message.contains("exit status"), "message: {message}");
     assert!(message.contains(&format!("exit code {}", i32::from(EXIT_STARTUP_FAILURE))));
-    assert!(message.contains("identity-unreadable"), "message: {message}");
+    assert!(
+        message.contains("identity-unreadable"),
+        "message: {message}"
+    );
     assert!(message.contains("startup_failed"), "message: {message}");
 }
 
@@ -43,15 +46,28 @@ fn start_helper_retries_after_listener_bind_failure() {
 fn exit_helper_retries_after_listener_bind_failure() {
     let home = TempHome::new("exit-helper-retry");
     let db_path = state_home::database_path(&home.path);
-    raktar_store::test_support::write_schema_history(&db_path, &[1, 2, 3, 4])
+    let versions = raktar_store::test_support::newer_schema_history();
+    raktar_store::test_support::write_schema_history(&db_path, &versions)
         .expect("write schema history");
     let occupied = TcpListener::bind("127.0.0.1:0").expect("occupy port");
     let port = occupied.local_addr().expect("occupied addr").port();
     let (code, output) = spawn_exit(&home.path, "127.0.0.1", port);
-    assert_eq!(code, Some(i32::from(EXIT_INCOMPATIBLE_DATABASE)));
+    assert_eq!(
+        code,
+        Some(i32::from(EXIT_INCOMPATIBLE_DATABASE)),
+        "stderr: {:?}",
+        output.stderr
+    );
     let logs = parse_logs(&output.stderr);
-    assert!(logs.iter().any(|log| log["error_tag"] == "incompatible-database"));
-    assert!(!logs.iter().any(|log| log["error_tag"] == "listener-bind-failed"));
+    assert!(
+        logs.iter()
+            .any(|log| log["error_tag"] == "incompatible-database")
+    );
+    assert!(
+        !logs
+            .iter()
+            .any(|log| log["error_tag"] == "listener-bind-failed")
+    );
     drop(occupied);
 }
 

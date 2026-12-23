@@ -290,7 +290,9 @@ impl ServerProcess {
                     ));
                 }
                 Err(error) => {
-                    return Err(ReadyWaitError::BadReport(format!("bad stdout report: {error:?}")));
+                    return Err(ReadyWaitError::BadReport(format!(
+                        "bad stdout report: {error:?}"
+                    )));
                 }
             }
         }

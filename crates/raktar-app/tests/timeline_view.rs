@@ -44,13 +44,15 @@ fn with_main(
     window: AnyWindowHandle,
     change: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>),
 ) {
-    visual.update_window(window, |root, window, cx| {
-        let view = root
-            .downcast::<MainWindow>()
-            .map_err(|_| ())
-            .expect("main window");
-        view.update(cx, |view, cx| change(view, window, cx));
-    });
+    visual
+        .update_window(window, |root, window, cx| {
+            let view = root
+                .downcast::<MainWindow>()
+                .map_err(|_| ())
+                .expect("main window");
+            view.update(cx, |view, cx| change(view, window, cx));
+        })
+        .expect("update main window");
 }
 
 fn thread_route() -> Route {
@@ -131,6 +133,7 @@ fn center(bounds: Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
 
 fn hover_at(visual: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
     visual.simulate_mouse_move(at, None::<gpui::MouseButton>, Modifiers::default());
+    draw(visual);
     draw(visual);
 }
 

@@ -77,7 +77,8 @@ impl SystemClockFormat {
 }
 
 pub fn clock_format_log_line(tag: &str) -> String {
-    format!("{} tag={tag}", CLOCK_FORMAT_LOG_EVENT)
+    let event = CLOCK_FORMAT_LOG_EVENT;
+    format!("{event} tag={tag}")
 }
 
 fn write_stderr_line(line: &str) {

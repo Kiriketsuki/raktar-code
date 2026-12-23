@@ -312,7 +312,7 @@ fn run_start_people(projection: &ThreadProjection) -> HashMap<String, bool> {
 pub fn is_person_message(item: &ActivityItemRecord) -> bool {
     matches!(
         record_field(&item.body, MAKER_FIELD),
-        Ok(CoreValue::Text(text)) if text == MESSAGE_MAKER_USER
+        Ok(CoreValue::Text(text)) if text.as_str() == MESSAGE_MAKER_USER
     )
 }
 

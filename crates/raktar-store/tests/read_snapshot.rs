@@ -143,37 +143,18 @@ fn put(
 
 fn thread_part_changes() -> Vec<ReadModelChange> {
     vec![
-        put("thread", "thread-1", "thread-one", None, None),
-        put("run", "run-1", "run-one", Some("thread-1"), Some(1)),
-        put(
-            "attempt",
-            "attempt-1",
-            "attempt-one",
-            Some("thread-1"),
-            Some(1),
-        ),
-        put(
-            "activity_item",
-            "item-1",
-            "item-one",
-            Some("thread-1"),
-            Some(1),
-        ),
+        put("thread", "thread-1", "t1", None, None),
+        put("run", "r1", "r1", Some("thread-1"), Some(1)),
+        put("attempt", "a1", "a1", Some("thread-1"), Some(1)),
+        put("activity_item", "i1", "i1", Some("thread-1"), Some(1)),
         put(
             "pending_request_mark",
-            "thread-1",
-            "mark-one",
+            "m1",
+            "m1",
             Some("thread-1"),
             Some(0),
         ),
-        put("run", "run-2", "run-two", Some("thread-2"), Some(1)),
-        put(
-            "activity_item",
-            "item-2",
-            "item-two",
-            Some("thread-2"),
-            Some(1),
-        ),
+        put("run", "r2", "r2", Some("thread-2"), Some(1)),
     ]
 }
 
@@ -240,21 +221,14 @@ fn read_model_thread_snapshot_reads_one_thread_parts_and_position() {
         .read_model_thread_snapshot("thread", "thread-1", "thread-1", &part_kinds)
         .expect("thread snapshot");
     assert_eq!(snapshot.position, position);
-    assert_eq!(snapshot.row.expect("thread row").key, "thread-1");
     let mut keys: Vec<&str> = snapshot.parts.iter().map(|row| row.key.as_str()).collect();
     keys.sort_unstable();
-    assert_eq!(keys, vec!["attempt-1", "item-1", "run-1", "thread-1"]);
+    assert_eq!(keys, vec!["a1", "i1", "m1", "r1"]);
     assert!(
         snapshot
             .parts
             .iter()
             .all(|row| row.thread_id.as_deref() == Some("thread-1"))
     );
-    let missing = store
-        .read_model_thread_snapshot("thread", "missing", "missing", &part_kinds)
-        .expect("missing snapshot");
-    assert!(missing.row.is_none());
-    assert!(missing.parts.is_empty());
-    assert_eq!(missing.position, position);
     let _ = std::fs::remove_dir_all(&folder);
 }

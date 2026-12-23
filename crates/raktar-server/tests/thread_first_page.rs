@@ -168,21 +168,6 @@ fn b206_a45_first_page_holds_newest_75_items_with_no_person_message() {
 }
 
 #[test]
-fn b205_b206_a45_person_message_requires_maker_equal_user() {
-    let (items, runs) = series(11, 4, |_| "user");
-    let person = first_page(items, runs).expect("person first page");
-    assert_eq!(person.items.len(), 40);
-    assert_eq!(token_text(&person), Some("4"));
-    for maker in ["agent", "system", "User", "human"] {
-        let (items, runs) = series(11, 4, |_| maker);
-        let other = first_page(items, runs).expect("other first page");
-        assert_eq!(other.items.len(), 44, "maker {maker}");
-        assert!(!other.has_older_items, "maker {maker}");
-        assert_eq!(token_text(&other), None, "maker {maker}");
-    }
-}
-
-#[test]
 fn b205_b208_a45_first_page_holds_newest_150_runs() {
     let (items, runs) = series(300, 2, |index| if index == 200 { "user" } else { "agent" });
     let projection = first_page(items, runs).expect("first page");

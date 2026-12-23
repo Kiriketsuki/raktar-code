@@ -80,10 +80,10 @@ fn upsert_run(projection: &mut Value, mut record: Value) {
         let attempts = existing.get(ATTEMPTS_FIELD).cloned();
         *existing = record;
         if let Some(attempts) = attempts {
-            ensure_field(existing, ATTEMPTS_FIELD, attempts);
+            insert_missing(existing, ATTEMPTS_FIELD, attempts);
         }
     } else {
-        ensure_field(&mut record, ATTEMPTS_FIELD, Value::Array(Vec::new()));
+        insert_missing(&mut record, ATTEMPTS_FIELD, Value::Array(Vec::new()));
         rows.push(record);
     }
     sort_rows(rows, ORDINAL_FIELD);
@@ -96,10 +96,14 @@ fn upsert_attempt(projection: &mut Value, record: Value) {
     let Some(attempt_id) = text_field(&record, ATTEMPT_ID_FIELD) else {
         return;
     };
-    let Some(run) = runs_mut(projection).and_then(|rows| {
-        rows.iter_mut()
-            .find(|row| text_field(row, RUN_ID_FIELD).as_deref() == Some(run_id.as_str()))
-    }) else {
+    let Some(run) = projection
+        .get_mut(RUNS_FIELD)
+        .and_then(Value::as_array_mut)
+        .and_then(|rows| {
+            rows.iter_mut()
+                .find(|row| text_field(row, RUN_ID_FIELD).as_deref() == Some(run_id.as_str()))
+        })
+    else {
         return;
     };
     let Some(attempts) = array_field(run, ATTEMPTS_FIELD) else {
@@ -214,19 +218,19 @@ fn update_thread_status(projection: &mut Value, event: &Value) {
 fn presented_status(runs: &[Value]) -> String {
     let mut ordered: Vec<&Value> = runs.iter().collect();
     ordered.sort_by_key(|run| ordinal_of(run).unwrap_or(MISSING_ORDINAL));
-    let mut presented = None;
-    for run in &ordered {
-        if !run_excluded(run, &ordered) {
-            presented = Some(*run);
+    let mut status = THREAD_STATUS_IDLE;
+    for (index, run) in ordered.iter().enumerate() {
+        let Some(current) = run.get(STATUS_FIELD).and_then(Value::as_str) else {
+            continue;
+        };
+        if !run_excluded(run, &ordered[..index]) {
+            status = current;
         }
     }
-    presented
-        .and_then(|run| run.get(STATUS_FIELD).and_then(Value::as_str))
-        .unwrap_or(THREAD_STATUS_IDLE)
-        .to_string()
+    status.to_string()
 }
 
-fn run_excluded(run: &Value, ordered: &[&Value]) -> bool {
+fn run_excluded(run: &Value, earlier: &[&Value]) -> bool {
     let status = run.get(STATUS_FIELD).and_then(Value::as_str).unwrap_or("");
     let on_hold = run
         .get(ON_HOLD_FIELD)
@@ -240,17 +244,13 @@ fn run_excluded(run: &Value, ordered: &[&Value]) -> bool {
     {
         return false;
     }
-    outlived_by_earlier_run(run, ordered)
-}
-
-fn outlived_by_earlier_run(cancelled: &Value, ordered: &[&Value]) -> bool {
-    let Some(cancelled_ordinal) = ordinal_of(cancelled) else {
+    let Some(cancelled_ordinal) = ordinal_of(run) else {
         return false;
     };
-    ordered.iter().any(|earlier| {
-        ordinal_of(earlier).is_some_and(|ordinal| ordinal < cancelled_ordinal)
-            && earlier.get(STATUS_FIELD).and_then(Value::as_str) != Some(THREAD_STATUS_QUEUED)
-            && outlives(earlier, cancelled)
+    earlier.iter().any(|other| {
+        ordinal_of(other).is_some_and(|ordinal| ordinal < cancelled_ordinal)
+            && other.get(STATUS_FIELD).and_then(Value::as_str) != Some(THREAD_STATUS_QUEUED)
+            && outlives(other, run)
     })
 }
 
@@ -280,16 +280,12 @@ fn text_field(value: &Value, name: &str) -> Option<String> {
     value.get(name).and_then(Value::as_str).map(str::to_string)
 }
 
-fn ensure_field(record: &mut Value, field: &str, value: Value) {
+fn insert_missing(record: &mut Value, field: &str, value: Value) {
     if let Some(object) = record.as_object_mut()
         && !object.contains_key(field)
     {
         object.insert(field.to_string(), value);
     }
-}
-
-fn runs_mut(projection: &mut Value) -> Option<&mut Vec<Value>> {
-    projection.get_mut(RUNS_FIELD)?.as_array_mut()
 }
 
 fn array_field<'a>(value: &'a mut Value, field: &str) -> Option<&'a mut Vec<Value>> {

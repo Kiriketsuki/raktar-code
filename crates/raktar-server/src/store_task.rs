@@ -474,6 +474,12 @@ fn handle_read_request(store: &mut Store, request: StoreRequest) {
         StoreRequest::ReadModelRows { kind, reply } => {
             send_store_reply(reply, store.read_model_rows(&kind), "read model rows");
         }
+        other => handle_snapshot_read_request(store, other),
+    }
+}
+
+fn handle_snapshot_read_request(store: &mut Store, request: StoreRequest) {
+    match request {
         StoreRequest::ReadModelRowsSnapshot { kinds, reply } => {
             let kind_refs: Vec<&str> = kinds.iter().map(String::as_str).collect();
             send_store_reply(
@@ -489,6 +495,12 @@ fn handle_read_request(store: &mut Store, request: StoreRequest) {
                 "read model row snapshot",
             );
         }
+        other => handle_thread_read_request(store, other),
+    }
+}
+
+fn handle_thread_read_request(store: &mut Store, request: StoreRequest) {
+    match request {
         StoreRequest::ReadModelThreadSnapshot {
             kind,
             key,

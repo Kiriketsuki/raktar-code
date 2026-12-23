@@ -10,16 +10,23 @@ use gpui::{
     VisualTestContext, Window, point, px, size,
 };
 use raktar_app::dialog::{Dialog, DialogView};
+use raktar_app::environment_bindings::{KeyboardBindingRule, KeyboardBindings};
+use raktar_app::environment_data::{
+    EnvironmentAction, EnvironmentDataController, EnvironmentEvent, EnvironmentViewData,
+};
 use raktar_app::local_state::SidebarState;
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::route_view::{CatalogData, Route};
-use raktar_app::shell_runner::ShellHandle;
+use raktar_app::shell_runner::{ShellEvent, ShellHandle};
 use raktar_app::shortcuts::{Platform, effective_sidebar_toggle_chord, shortcut_label};
 use raktar_app::sidebar_view::{
     SIDEBAR_OVERLAY_DIM_ID, SIDEBAR_PANEL_ID, SIDEBAR_TOGGLE_ID, sidebar_control_tooltip,
 };
 use raktar_app::storage::{FileStateStore, LocalStateStore};
+use raktar_app::texts;
 use raktar_app::window_placement::{Placement, PlacementTracker};
+use raktar_wire::EnvironmentSnapshot;
+use serde_json::json;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
@@ -57,6 +64,47 @@ fn toggle_key() -> &'static str {
     } else {
         "ctrl-b"
     }
+}
+
+fn binding_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    }
+}
+
+fn environment_data(chord: &str) -> EnvironmentViewData {
+    let now = Instant::now();
+    let (controller, actions) =
+        EnvironmentDataController::new().apply(EnvironmentEvent::Connected, now);
+    let token = match actions.as_slice() {
+        [EnvironmentAction::Subscribe(token)] => *token,
+        other => panic!("expected subscribe, got {other:?}"),
+    };
+    let snapshot = EnvironmentSnapshot {
+        environment_profile: json!({"environment_identity": "env-1", "display_name": "Workstation", "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": "0.1.0", "protocol_version": 1}),
+        server_settings: json!({"display_name": "Workstation"}),
+        keyboard_bindings: json!({"effective": [{"action": "sidebar_show_hide", "chord": chord}], "problems": []}),
+        provider_records: json!([]),
+        local_agent_settings: json!([]),
+        startup_report: None,
+    };
+    let event = EnvironmentEvent::Snapshot(token, Box::new(snapshot));
+    controller.apply(event, now).0.view().clone()
+}
+
+fn binding_tooltip(label: &str, chord: &str) -> String {
+    let bindings = KeyboardBindings {
+        effective: vec![KeyboardBindingRule {
+            action: "sidebar_show_hide".to_string(),
+            chord: chord.to_string(),
+            condition: None,
+        }],
+        problems: Vec::new(),
+    };
+    let chord = effective_sidebar_toggle_chord(Some(&bindings));
+    format!("{label} ({})", shortcut_label(&chord, Platform::current()))
 }
 
 fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
@@ -226,11 +274,10 @@ fn b21_b34_b51_b52_b65_a19_a27_wide_sidebar_control_tooltip_and_parts(cx: &mut T
     let view_model = with_main_view(&mut visual, window, |view, _window, _cx| {
         view.sidebar_frame().view()
     });
-    let tooltip = sidebar_control_tooltip(&view_model, Platform::current());
-    let expected = format!(
-        "Hide sidebar ({})",
-        shortcut_label(&effective_sidebar_toggle_chord(), Platform::current())
-    );
+    let chord = effective_sidebar_toggle_chord(None);
+    let tooltip = sidebar_control_tooltip(&view_model, Platform::current(), &chord);
+    let shortcut = shortcut_label(&chord, Platform::current());
+    let expected = format!("Hide sidebar ({shortcut})");
     assert_eq!(tooltip, expected);
     assert!(tree.contains(&expected));
     press_toggle(&mut visual);
@@ -459,4 +506,30 @@ fn spec14_b27_quit_flushes_the_pending_sidebar_write(cx: &mut TestAppContext) {
     cx.update(|app| app.shutdown());
     let store = FileStateStore::new(dir.path());
     assert_eq!(store.load_state().sidebar.sidebar_open, Some(false));
+}
+
+#[gpui::test]
+fn b30_b236_binding_change_updates_open_window_keys_and_labels(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "binding-change", 1100, 700, |_, _| {});
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            ShellEvent::Environment(environment_data("primary+k")),
+            Duration::ZERO,
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    let hidden = binding_tooltip(texts::SIDEBAR_HIDE_LABEL, "primary+k");
+    assert!(support::a11y_tree(&mut visual).contains(&hidden));
+    support::press(&mut visual, toggle_key());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    support::press(&mut visual, binding_key());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    let shown = binding_tooltip(texts::SIDEBAR_SHOW_LABEL, "primary+k");
+    assert!(support::a11y_tree(&mut visual).contains(&shown));
+    support::press(&mut visual, toggle_key());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
 }

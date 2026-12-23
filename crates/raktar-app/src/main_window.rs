@@ -15,6 +15,7 @@ use crate::boot_view::{
     BootContent, ConnectionContent, MainContent, MainViewState, fatal_effect_message,
 };
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
+use crate::environment_data::EnvironmentViewData;
 use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
@@ -269,6 +270,8 @@ pub struct MainWindow {
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
+    pub(crate) environment: EnvironmentViewData,
+    pub(crate) applied_sidebar_shortcut: Option<String>,
     applied_title: Option<String>,
     pub(crate) minimize_focus: FocusHandle,
     pub(crate) maximize_focus: FocusHandle,
@@ -304,9 +307,7 @@ impl MainWindow {
         } else {
             Task::ready(())
         };
-        let saved_open = cx
-            .try_global::<AppRuntime>()
-            .is_none_or(|runtime| runtime.state_writer.state().sidebar.is_sidebar_open());
+        let saved_open = saved_sidebar_open(cx);
         Self {
             state: MainViewState::new(),
             view: RouteView::new(),
@@ -319,6 +320,8 @@ impl MainWindow {
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
             notice_view: None,
+            environment: EnvironmentViewData::NotReadYet,
+            applied_sidebar_shortcut: Some(crate::environment_view::default_sidebar_shortcut_text()),
             applied_title: None,
             minimize_focus: cx.focus_handle(),
             maximize_focus: cx.focus_handle(),
@@ -435,6 +438,10 @@ impl MainWindow {
             }
             ShellEvent::Thread(data) => {
                 self.apply_thread_data(data, cx);
+                true
+            }
+            ShellEvent::Environment(data) => {
+                self.apply_environment_data(data, cx);
                 true
             }
             ShellEvent::Error(error) => {
@@ -727,6 +734,11 @@ pub(crate) fn current_theme(cx: &App) -> Theme {
     cx.try_global::<Theme>()
         .copied()
         .unwrap_or_else(Theme::light)
+}
+
+fn saved_sidebar_open(cx: &Context<MainWindow>) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_none_or(|runtime| runtime.state_writer.state().sidebar.is_sidebar_open())
 }
 
 fn current_displays(cx: &App) -> Vec<Rect> {

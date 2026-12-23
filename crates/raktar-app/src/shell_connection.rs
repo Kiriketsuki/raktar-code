@@ -12,6 +12,8 @@ use raktar_client::{
 };
 use raktar_wire::StartupToken;
 
+use crate::environment_data::EnvironmentViewData;
+use crate::environment_link::EnvironmentLink;
 use crate::launcher::{LauncherError, LocalServerLauncher, MigrationReport};
 use crate::local_connection::LocalConnectionView;
 use crate::route_view::{CatalogData, ThreadData};
@@ -27,6 +29,7 @@ const TOKEN_DERIVE_MESSAGE: &str = "the startup token could not be derived";
 pub enum StreamNotice {
     Catalog(CatalogData),
     Thread(Option<ThreadData>),
+    Environment(EnvironmentViewData),
 }
 
 /// Error from the shell connection wiring.
@@ -81,6 +84,7 @@ pub struct LocalConnectionShell {
     last_thread: Option<ThreadData>,
     desired_thread_id: Option<String>,
     stream_notices: Vec<StreamNotice>,
+    environment: Option<EnvironmentLink>,
 }
 
 impl LocalConnectionShell {
@@ -101,6 +105,7 @@ impl LocalConnectionShell {
             last_thread: None,
             desired_thread_id: None,
             stream_notices: Vec::new(),
+            environment: Some(EnvironmentLink::new()),
         }
     }
 
@@ -153,6 +158,7 @@ impl LocalConnectionShell {
     pub fn quit(&mut self, now: Duration) -> Result<Vec<SupervisionEffect>, ShellConnectionError> {
         let effects = self.launcher.quit(now)?;
         self.streams = None;
+        self.environment = None;
         self.catalog_subscription = None;
         self.thread_subscription = None;
         self.last_catalog = None;
@@ -271,6 +277,7 @@ impl LocalConnectionShell {
     fn poll_streams(&mut self, now: Instant) {
         self.drain_catalog_events(now);
         self.drain_thread_events(now);
+        self.poll_environment_events(now);
         let state = self.view.state;
         if self.last_connection != state {
             let previous = self.last_connection;
@@ -282,8 +289,49 @@ impl LocalConnectionShell {
             } else if state == ConnectionState::Connected {
                 self.apply_to_controller(|controller| controller.connection_ready(now));
             }
+            self.change_environment_connection(previous, state, now);
         }
         self.apply_to_controller(|controller| controller.tick(now));
+        self.tick_environment(now);
+    }
+
+    fn poll_environment_events(&mut self, now: Instant) {
+        let Some(link) = self.environment.as_mut() else {
+            return;
+        };
+        link.poll(self.client.as_ref(), now);
+        self.push_environment_notice();
+    }
+
+    fn change_environment_connection(
+        &mut self,
+        previous: ConnectionState,
+        state: ConnectionState,
+        now: Instant,
+    ) {
+        let Some(link) = self.environment.as_mut() else {
+            return;
+        };
+        link.connection_changed(previous, state, self.client.as_ref(), now);
+        self.push_environment_notice();
+    }
+
+    fn tick_environment(&mut self, now: Instant) {
+        let Some(link) = self.environment.as_mut() else {
+            return;
+        };
+        link.tick(self.client.as_ref(), now);
+        self.push_environment_notice();
+    }
+
+    fn push_environment_notice(&mut self) {
+        let Some(link) = self.environment.as_mut() else {
+            return;
+        };
+        let Some(data) = link.take_notice() else {
+            return;
+        };
+        self.stream_notices.push(StreamNotice::Environment(data));
     }
 
     fn drain_catalog_events(&mut self, now: Instant) {

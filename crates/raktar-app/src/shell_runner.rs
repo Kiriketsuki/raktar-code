@@ -4,6 +4,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::environment_data::EnvironmentViewData;
 use crate::launcher::MigrationReport;
 use crate::local_connection::LocalConnectionView;
 use crate::route_view::{CatalogData, ThreadData};
@@ -28,6 +29,7 @@ pub enum ShellEvent {
     Snapshot(ShellSnapshot),
     Catalog(CatalogData),
     Thread(Option<ThreadData>),
+    Environment(EnvironmentViewData),
     Error(ShellConnectionError),
 }
 
@@ -206,6 +208,7 @@ fn emit_step_outcome(
         match notice {
             StreamNotice::Catalog(data) => emit(events, ShellEvent::Catalog(data)),
             StreamNotice::Thread(data) => emit(events, ShellEvent::Thread(data)),
+            StreamNotice::Environment(data) => emit(events, ShellEvent::Environment(data)),
         }
     }
     let next = snapshot(shell);

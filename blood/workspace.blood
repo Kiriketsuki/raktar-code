@@ -1,4 +1,4 @@
 Workspace {
-    members: ["trial"]
+    members: ["trial", "capture"]
     toolchain: "0.0.19"
 }

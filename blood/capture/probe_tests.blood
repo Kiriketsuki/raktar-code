@@ -1,0 +1,95 @@
+namespace capture
+
+/// True when `pid` is gone within about two seconds.
+priv fn probe_gone(pid: i32) -> bool needs { std.os.Libc } {
+    if pid <= 0i32 {
+        return true
+    };
+    loop (turn: u64 = 0) {
+        let alive: bool = try {
+            provide { std.sys.SystemProcess } {
+                std.sys.Process.kill(pid.to_u64(), 0)?
+            };
+            true
+        } catch {
+            std.os.Errno { code } => code != std.os.ESRCH,
+        };
+        if !alive {
+            break true
+        };
+        if turn >= 200u64 {
+            break false
+        };
+        provide { std.sys.SleepSys } {
+            std.sys.SleepSys.usleep(10000)
+        };
+        continue(turn + 1)
+    }
+}
+
+test "probe_abort_ends_process_group" {
+    if std.os.target_os() == 2u8 {
+        return
+    };
+    let leader: i32 = 0
+    let grandchild: i32 = 0
+    provide { std.os.Libc, std.sys.SystemProcess } {
+        let cmd: std.sys.Command = std.sys.command("/bin/sh")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, "sleep 30 & echo $!; wait")
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        std.sys.IoChild.close_stdin(mut child)
+        leader = std.sys.IoChild.pid(child).to_i32()
+        assert leader > 0
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let got: u64 = std.sys.IoChild.read_stdout_within(mut child, mut out, 2_000_000_000u64)?
+        assert got > 0u64
+        let text: str = std.text.from_utf8_slice(out.view_of())?
+        grandchild = (std.num.parse_u64(text.trim()) ?? 0u64).to_i32()
+        assert grandchild > 1
+        assert grandchild != leader
+        std.sys.Process.kill(leader.to_u64(), 0)?
+        std.sys.Process.kill(grandchild.to_u64(), 0)?
+        std.sys.IoChild.abort(move child)
+    };
+    assert provide { std.os.Libc } { probe_gone(leader) }
+    assert provide { std.os.Libc } { probe_gone(grandchild) }
+}
+
+test "probe_raw_output_bytes_kept" {
+    if std.os.target_os() == 2u8 {
+        return
+    };
+    provide { std.os.Libc, std.sys.SystemProcess } {
+        let cmd: std.sys.Command = std.sys.command("/bin/sh")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, r"printf '\377\200A'; printf '\376B' >&2")
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        std.sys.IoChild.close_stdin(mut child)
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let err: std.bytes.Bytes = std.bytes.Bytes.new()
+        loop (more: bool = true) {
+            if !more {
+                break
+            };
+            let n: u64 = std.sys.IoChild.read_stdout_within(mut child, mut out, 2_000_000_000u64)?
+            continue(n > 0u64)
+        };
+        loop (more: bool = true) {
+            if !more {
+                break
+            };
+            let n: u64 = std.sys.IoChild.read_stderr_within(mut child, mut err, 2_000_000_000u64)?
+            continue(n > 0u64)
+        };
+        let status: std.sys.Exit = std.sys.IoChild.wait(move child)?
+        assert status is std.sys.Exit.Code { code: 0u8 }
+        assert out.view_of().len == 3u64
+        assert out.view_of()[0u64] == 255u8
+        assert out.view_of()[1u64] == 128u8
+        assert out.view_of()[2u64] == 65u8
+        assert err.view_of().len == 2u64
+        assert err.view_of()[0u64] == 254u8
+        assert err.view_of()[1u64] == 66u8
+    }
+}

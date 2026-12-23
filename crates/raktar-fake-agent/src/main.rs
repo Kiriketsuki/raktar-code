@@ -658,7 +658,6 @@ fn handle_open_items_prompt(
     cx: ConnectionTo<Client>,
 ) -> Result<()> {
     let updates = [
-        message_chunk(OPEN_ITEMS_TEXT),
         SessionUpdate::ToolCall(
             ToolCall::new(OPEN_ITEMS_TOOL_ID, OPEN_ITEMS_TOOL_TITLE)
                 .kind(ToolKind::Execute)
@@ -691,6 +690,7 @@ fn handle_open_items_prompt(
                 ),
             ],
         ))),
+        message_chunk(OPEN_ITEMS_TEXT),
     ];
     send_updates(&cx, &updates)?;
     cx.spawn(async move {

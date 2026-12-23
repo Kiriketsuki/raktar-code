@@ -1,4 +1,4 @@
-use gpui::Global;
+use gpui::{App, Global};
 
 use crate::preferences::AppearanceMode;
 
@@ -9,6 +9,7 @@ const LIGHT_BORDER: u32 = 0xD8DADF;
 const LIGHT_FOREGROUND: u32 = 0x1F2328;
 const LIGHT_MUTED_FOREGROUND: u32 = 0x6E7781;
 const LIGHT_ACCENT: u32 = 0x2A63D9;
+const LIGHT_DANGER: u32 = 0xB42318;
 
 const DARK_BACKGROUND: u32 = 0x16181D;
 const DARK_PANEL: u32 = 0x1F2229;
@@ -17,6 +18,7 @@ const DARK_BORDER: u32 = 0x343842;
 const DARK_FOREGROUND: u32 = 0xE6E8EB;
 const DARK_MUTED_FOREGROUND: u32 = 0x9AA0AA;
 const DARK_ACCENT: u32 = 0x6E9BFF;
+const DARK_DANGER: u32 = 0xFF7B72;
 
 pub const WINDOW_DEFAULT_WIDTH: i32 = 1100;
 pub const WINDOW_DEFAULT_HEIGHT: i32 = 780;
@@ -38,6 +40,11 @@ pub const CONTROL_PADDING_Y: f32 = 6.0;
 pub const ERROR_DIALOG_WIDTH: f32 = 420.0;
 pub const ERROR_DIALOG_HEIGHT: f32 = 180.0;
 pub const ERROR_DIALOG_PADDING: f32 = 20.0;
+pub const NOTICE_RIGHT_GAP: f32 = 12.0;
+pub const NOTICE_MAX_WIDTH: f32 = 360.0;
+pub const NOTICE_TOP: f32 = TOP_BAR_HEIGHT + CONTENT_GAP;
+pub const PANEL_WIDTH: f32 = 240.0;
+pub const DIALOG_WIDTH: f32 = 360.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SystemAppearance {
@@ -66,6 +73,7 @@ pub struct Palette {
     pub foreground: u32,
     pub muted_foreground: u32,
     pub accent: u32,
+    pub danger: u32,
 }
 
 pub const LIGHT_PALETTE: Palette = Palette {
@@ -76,6 +84,7 @@ pub const LIGHT_PALETTE: Palette = Palette {
     foreground: LIGHT_FOREGROUND,
     muted_foreground: LIGHT_MUTED_FOREGROUND,
     accent: LIGHT_ACCENT,
+    danger: LIGHT_DANGER,
 };
 
 pub const DARK_PALETTE: Palette = Palette {
@@ -86,6 +95,7 @@ pub const DARK_PALETTE: Palette = Palette {
     foreground: DARK_FOREGROUND,
     muted_foreground: DARK_MUTED_FOREGROUND,
     accent: DARK_ACCENT,
+    danger: DARK_DANGER,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +137,13 @@ impl Theme {
         source: &S,
     ) -> Self {
         Self::resolve(mode, source.current())
+    }
+}
+
+pub fn palette_for(cx: &App) -> Palette {
+    match cx.try_global::<Theme>() {
+        Some(theme) => theme.palette,
+        None => LIGHT_PALETTE,
     }
 }
 

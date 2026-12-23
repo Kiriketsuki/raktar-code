@@ -74,7 +74,11 @@ async fn open_catalog_with_snapshot(
     id: String,
     wait_for_marker: bool,
 ) -> (StreamState, bool) {
-    let snapshot = match read_catalog_snapshot(commands, &id).await {
+    #[cfg(feature = "test-support")]
+    let snapshot_read = read_catalog_snapshot(commands, &id).await;
+    #[cfg(not(feature = "test-support"))]
+    let snapshot_read = read_catalog_snapshot(commands).await;
+    let snapshot = match snapshot_read {
         Ok(snapshot) => snapshot,
         Err(ReplayError::Parse) => return fail_subscribe(state, &id, ERROR_EVENT_DECODE),
         Err(_) => return fail_subscribe(state, &id, ERROR_STORE_READ),
@@ -84,7 +88,7 @@ async fn open_catalog_with_snapshot(
 
 async fn read_catalog_snapshot(
     commands: &CommandHandle,
-    id: &str,
+    #[cfg(feature = "test-support")] id: &str,
 ) -> Result<CatalogSnapshot, ReplayError> {
     #[cfg(feature = "test-support")]
     crate::test_gates::pause_catalog_snapshot(crate::test_gates::CatalogPausePoint::BeforeRead, id)

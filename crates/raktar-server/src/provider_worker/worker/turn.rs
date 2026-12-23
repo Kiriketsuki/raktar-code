@@ -1,0 +1,465 @@
+use raktar_messages::{
+    FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply, TurnStopReply, TurnStopRequest,
+};
+use raktar_provider_acp::{
+    AcpError, ActivityBody, ActivityItemChange, ApprovalRequest, TurnEnd, TurnEvent, TurnStatus,
+};
+use tokio::sync::{mpsc, oneshot};
+
+use super::super::data::{
+    ApprovalRequestRecord, ApprovalStatus, ConversationStatus, ProviderEvent, ProviderTurnStatus,
+    TurnContext, TurnRecord, WorkerStatus,
+};
+use super::super::policy;
+use super::state::{failure, lock_state, timestamp, update_approval_status, upsert_turn};
+use super::{
+    AgentRuntime, EVENT_AUTO_APPROVAL_FAILED, EVENT_PENDING_CANCEL_FAILED, FinishedTurn,
+    MSG_NO_ACTIVE_TURN, MSG_REQUEST_NOT_FOUND, MSG_TURN_ALREADY_ACTIVE, TAG_NO_ACTIVE_TURN,
+    TAG_PROMPT_ERROR, TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT, TAG_TRANSPORT_CLOSED,
+    TAG_TURN_ALREADY_ACTIVE, TurnExit, TurnStep, WorkerActor, WorkerCommand,
+};
+
+impl WorkerActor {
+    pub(super) async fn run_turn(
+        &mut self,
+        mut runtime: AgentRuntime,
+        turn: TurnContext,
+        inbox: &mut mpsc::Receiver<WorkerCommand>,
+    ) -> bool {
+        loop {
+            let step = {
+                let next = runtime.connection.next_turn_event();
+                tokio::pin!(next);
+                tokio::select! {
+                    result = &mut next => TurnStep::Event(result),
+                    command = inbox.recv() => TurnStep::Command(command),
+                }
+            };
+            let exit = match step {
+                TurnStep::Event(Ok(event)) => {
+                    self.handle_turn_event(&mut runtime, &turn, event).await
+                }
+                TurnStep::Event(Err(error)) => {
+                    self.fail_transport_turn(&turn, &error);
+                    TurnExit::Ended {
+                        close_connection: true,
+                    }
+                }
+                TurnStep::Command(Some(command)) => {
+                    self.handle_turn_command(&mut runtime, &turn, command).await
+                }
+                TurnStep::Command(None) => {
+                    self.cancel_pending(ApprovalStatus::Cancelled);
+                    self.finish_cancelled_turn(&turn);
+                    self.close_runtime_idle(runtime).await;
+                    return true;
+                }
+            };
+            match exit {
+                TurnExit::Continue => {}
+                TurnExit::Ended { close_connection } => {
+                    let closed = close_connection || runtime.connection.is_transport_closed();
+                    if closed {
+                        self.close_runtime(runtime).await;
+                    } else {
+                        self.agent = Some(runtime);
+                    }
+                    return false;
+                }
+                TurnExit::Closed => {
+                    self.close_runtime(runtime).await;
+                    return true;
+                }
+            }
+        }
+    }
+
+    async fn handle_turn_event(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        turn: &TurnContext,
+        event: TurnEvent,
+    ) -> TurnExit {
+        match event {
+            TurnEvent::Activity(change) => {
+                self.emit_activity(turn, change);
+                TurnExit::Continue
+            }
+            TurnEvent::ApprovalRequest(request) => {
+                self.handle_approval(runtime, turn, request).await;
+                TurnExit::Continue
+            }
+            TurnEvent::End(end) => {
+                let finished = self.finish_turn(turn, end);
+                TurnExit::Ended {
+                    close_connection: finished.transport_closed,
+                }
+            }
+        }
+    }
+
+    async fn handle_turn_command(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        turn: &TurnContext,
+        command: WorkerCommand,
+    ) -> TurnExit {
+        match command {
+            WorkerCommand::StartTurn { reply, .. } => {
+                let _ = reply.send(TurnStartReply::Failed {
+                    error: failure(TAG_TURN_ALREADY_ACTIVE, MSG_TURN_ALREADY_ACTIVE),
+                });
+                TurnExit::Continue
+            }
+            WorkerCommand::Answer { answer, reply } => {
+                let result = self.answer_pending(runtime, answer);
+                let _ = reply.send(result);
+                TurnExit::Continue
+            }
+            WorkerCommand::StopTurn { request, reply } => {
+                self.stop_active_turn(runtime, turn, &request, reply).await
+            }
+            WorkerCommand::Close { reply } => {
+                self.cancel_pending(ApprovalStatus::Cancelled);
+                self.finish_cancelled_turn(turn);
+                self.finish_worker_close().await;
+                let _ = reply.send(());
+                TurnExit::Closed
+            }
+        }
+    }
+
+    async fn stop_active_turn(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        turn: &TurnContext,
+        request: &TurnStopRequest,
+        reply: oneshot::Sender<TurnStopReply>,
+    ) -> TurnExit {
+        if request.thread_id != self.thread_id
+            || request.conversation_id != self.conversation_id
+            || request.turn_id != turn.turn_id
+        {
+            let _ = reply.send(TurnStopReply::Failed {
+                error: failure(TAG_NO_ACTIVE_TURN, MSG_NO_ACTIVE_TURN),
+            });
+            return TurnExit::Continue;
+        }
+        self.cancel_pending(ApprovalStatus::Cancelled);
+        match runtime.connection.stop_turn().await {
+            Ok(()) => {
+                let exit = self.drain_until_end(runtime, turn).await;
+                let _ = reply.send(TurnStopReply::Stopped);
+                exit
+            }
+            Err(AcpError::StopTimeout) => {
+                let error = failure(TAG_STOP_TIMEOUT, &AcpError::StopTimeout.message());
+                let _ = reply.send(TurnStopReply::Failed { error });
+                TurnExit::Continue
+            }
+            Err(error) => {
+                let _ = reply.send(TurnStopReply::Failed {
+                    error: acp_failure(&error),
+                });
+                if error == AcpError::TransportClosed {
+                    self.fail_transport_turn(turn, &error);
+                    TurnExit::Ended {
+                        close_connection: true,
+                    }
+                } else {
+                    TurnExit::Continue
+                }
+            }
+        }
+    }
+
+    async fn drain_until_end(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        turn: &TurnContext,
+    ) -> TurnExit {
+        loop {
+            match runtime.connection.next_turn_event().await {
+                Ok(TurnEvent::Activity(change)) => self.emit_activity(turn, change),
+                Ok(TurnEvent::ApprovalRequest(request)) => {
+                    self.handle_approval(runtime, turn, request).await;
+                }
+                Ok(TurnEvent::End(end)) => {
+                    let finished = self.finish_turn(turn, end);
+                    return TurnExit::Ended {
+                        close_connection: finished.transport_closed,
+                    };
+                }
+                Err(error) => {
+                    self.fail_transport_turn(turn, &error);
+                    return TurnExit::Ended {
+                        close_connection: true,
+                    };
+                }
+            }
+        }
+    }
+
+    async fn handle_approval(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        turn: &TurnContext,
+        request: ApprovalRequest,
+    ) {
+        let outcome = policy::outcome_for(
+            turn.request.permission_mode,
+            request.tool_kind,
+            &request.changed_paths,
+            &turn.request.folder,
+            self.policy_denies(),
+        );
+        if let Some(answer) = policy::automatic_answer(outcome) {
+            if let Err(error) = runtime
+                .connection
+                .answer_approval_automatic(&request.request_id, answer)
+            {
+                self.log_event(EVENT_AUTO_APPROVAL_FAILED, error.tag());
+            }
+            return;
+        }
+        self.next_request_seq = self.next_request_seq.saturating_add(1);
+        let unique_id = format!("{}-request-{}", self.worker_id, self.next_request_seq);
+        let record = ApprovalRequestRecord {
+            request_id: unique_id.clone(),
+            thread_id: self.thread_id.clone(),
+            worker_id: self.worker_id.clone(),
+            turn_id: turn.turn_id.clone(),
+            kind: policy::request_kind_for(request.tool_kind),
+            tool_kind: policy::map_tool_kind(request.tool_kind),
+            prompt: request.prompt,
+            changed_paths: policy::map_changed_paths(&request.changed_paths),
+            status: ApprovalStatus::Pending,
+        };
+        self.pending.insert(
+            unique_id,
+            PendingEntry {
+                driver_request_id: request.request_id,
+            },
+        );
+        self.publish_approval(record);
+    }
+
+    fn answer_pending(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        answer: RequestAnswer,
+    ) -> RequestAnswerReply {
+        let Some(entry) = self.pending.remove(&answer.request_id) else {
+            return RequestAnswerReply::Failed {
+                error: failure(TAG_REQUEST_NOT_FOUND, MSG_REQUEST_NOT_FOUND),
+            };
+        };
+        let decision = policy::map_decision(answer.decision);
+        match runtime
+            .connection
+            .answer_approval(&entry.driver_request_id, decision)
+        {
+            Ok(()) => {
+                self.set_approval_status(&answer.request_id, ApprovalStatus::Resolved);
+                RequestAnswerReply::Answered
+            }
+            Err(error) => {
+                self.set_approval_status(&answer.request_id, ApprovalStatus::Cancelled);
+                RequestAnswerReply::Failed {
+                    error: acp_failure(&error),
+                }
+            }
+        }
+    }
+
+    fn set_approval_status(&self, request_id: &str, status: ApprovalStatus) {
+        let Some(updated) = update_approval_status(&self.state, request_id, status) else {
+            return;
+        };
+        match status {
+            ApprovalStatus::Resolved => self.publish(ProviderEvent::ApprovalResolved {
+                request_id: updated.request_id,
+            }),
+            ApprovalStatus::Cancelled => self.publish(ProviderEvent::ApprovalCancelled {
+                request_id: updated.request_id,
+            }),
+            ApprovalStatus::Expired => self.publish(ProviderEvent::ApprovalExpired {
+                request_id: updated.request_id,
+            }),
+            ApprovalStatus::Pending => {}
+        }
+    }
+
+    pub(super) fn cancel_pending(&mut self, status: ApprovalStatus) {
+        let ids: Vec<String> = self.pending.drain().map(|(id, _)| id).collect();
+        for request_id in ids {
+            self.set_approval_status(&request_id, status);
+        }
+    }
+
+    fn emit_activity(&self, turn: &TurnContext, change: ActivityItemChange) {
+        self.publish(ProviderEvent::Activity {
+            thread_id: self.thread_id.clone(),
+            conversation_id: self.conversation_id.clone(),
+            turn_id: turn.turn_id.clone(),
+            item: change,
+        });
+    }
+
+    fn finish_turn(&mut self, turn: &TurnContext, end: TurnEnd) -> FinishedTurn {
+        self.cancel_pending(ApprovalStatus::Cancelled);
+        if let Some(error) = end.pending_cancel_error {
+            self.log_event(EVENT_PENDING_CANCEL_FAILED, error.tag());
+        }
+        let status = map_turn_status(end.status);
+        let failure_item = match end.error_item {
+            Some(change) => {
+                let (change, failure_item) = clean_error_item(change);
+                self.emit_activity(turn, change);
+                failure_item
+            }
+            None => None,
+        };
+        let transport_closed = failure_item
+            .as_ref()
+            .is_some_and(|item| item.tag == TAG_TRANSPORT_CLOSED);
+        self.complete_turn(turn, status, failure_item);
+        FinishedTurn { transport_closed }
+    }
+
+    fn fail_transport_turn(&mut self, turn: &TurnContext, error: &AcpError) {
+        self.cancel_pending(ApprovalStatus::Cancelled);
+        let failure_item = FailureItem {
+            tag: if error.tag() == TAG_TRANSPORT_CLOSED {
+                TAG_TRANSPORT_CLOSED.to_string()
+            } else {
+                error.tag().to_string()
+            },
+            code: None,
+            message: error.message(),
+        };
+        let change = ActivityItemChange {
+            item_id: format!("{}-error", turn.turn_id),
+            kind: super::data::ActivityKind::Error,
+            status: super::data::ActivityStatus::Failed,
+            streaming: false,
+            body: ActivityBody::Error {
+                tag: failure_item.tag.clone(),
+                code: None,
+                message: failure_item.message.clone(),
+            },
+        };
+        self.emit_activity(turn, change);
+        self.complete_turn(turn, ProviderTurnStatus::Failed, Some(failure_item));
+    }
+
+    pub(super) fn finish_cancelled_turn(&mut self, turn: &TurnContext) {
+        self.complete_turn(turn, ProviderTurnStatus::Cancelled, None);
+    }
+
+    fn complete_turn(
+        &mut self,
+        turn: &TurnContext,
+        status: ProviderTurnStatus,
+        error: Option<FailureItem>,
+    ) {
+        let completed_at = timestamp(&self.config);
+        let record = TurnRecord {
+            id: turn.turn_id.clone(),
+            conversation_id: self.conversation_id.clone(),
+            ordinal: turn.ordinal,
+            status,
+            started_at: self.find_turn_started_at(&turn.turn_id, &completed_at),
+            completed_at: Some(completed_at),
+        };
+        upsert_turn(&self.state, &record);
+        self.publish(ProviderEvent::TurnChanged(record));
+        if self.conversation.status == ConversationStatus::Active {
+            self.conversation.status = ConversationStatus::Idle;
+        }
+        self.conversation.worker_id = Some(self.worker_id.clone());
+        self.publish_conversation();
+        if self.record.status == WorkerStatus::Ready {
+            self.publish_worker();
+        }
+        self.active_turn = None;
+        self.publish(ProviderEvent::TurnEnded {
+            thread_id: self.thread_id.clone(),
+            conversation_id: self.conversation_id.clone(),
+            turn_id: turn.turn_id.clone(),
+            status,
+            error,
+        });
+    }
+
+    fn find_turn_started_at(&self, turn_id: &str, fallback: &str) -> String {
+        let state = lock_state(&self.state);
+        state
+            .turns
+            .iter()
+            .find(|turn| turn.id == turn_id)
+            .map(|turn| turn.started_at.clone())
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+}
+
+fn map_turn_status(status: TurnStatus) -> ProviderTurnStatus {
+    match status {
+        TurnStatus::Running => ProviderTurnStatus::Running,
+        TurnStatus::Completed => ProviderTurnStatus::Completed,
+        TurnStatus::Failed => ProviderTurnStatus::Failed,
+        TurnStatus::Interrupted => ProviderTurnStatus::Interrupted,
+        TurnStatus::Cancelled => ProviderTurnStatus::Cancelled,
+    }
+}
+
+fn clean_error_item(change: ActivityItemChange) -> (ActivityItemChange, Option<FailureItem>) {
+    let ActivityItemChange {
+        item_id,
+        kind,
+        status,
+        streaming,
+        body,
+    } = change;
+    match body {
+        ActivityBody::Error { tag, code, message } => {
+            let cleaned = if tag == TAG_PROMPT_ERROR || code.is_some() {
+                (
+                    tag.clone(),
+                    code.as_deref().map(policy::clean_error_code),
+                    policy::clean_error_message(&message),
+                )
+            } else {
+                (tag, code, message)
+            };
+            let failure_item = FailureItem {
+                tag: cleaned.0.clone(),
+                code: cleaned.1.clone(),
+                message: cleaned.2.clone(),
+            };
+            let mapped = ActivityItemChange {
+                item_id,
+                kind,
+                status,
+                streaming,
+                body: ActivityBody::Error {
+                    tag: cleaned.0,
+                    code: cleaned.1,
+                    message: cleaned.2,
+                },
+            };
+            (mapped, Some(failure_item))
+        }
+        other => (
+            ActivityItemChange {
+                item_id,
+                kind,
+                status,
+                streaming,
+                body: other,
+            },
+            None,
+        ),
+    }
+}

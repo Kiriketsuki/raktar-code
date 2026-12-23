@@ -44,9 +44,9 @@ priv fn check_case(script: str, ignores: bool) -> () needs { std.sys.Process, st
     let failure: Option<std.sys.IoError> = try {
         waited = std.sys.IoChild.wait_within(mut child, WAIT_NS)?.is_some()
         let ready: bool = read_until(mut child, mut out, "ready\n", false)?
-        sent = ready && (try { send_group(leader, SIGTERM) } catch { BadGroup { .. } => false })
+        sent = ready && (try { send_group(leader, SIGTERM)? } catch { BadGroup { .. } => false })
         if ignores {
-            alive = try { send_group(leader, 0) } catch { BadGroup { .. } => false }
+            alive = try { send_group(leader, 0)? } catch { BadGroup { .. } => false }
         } else {
             late = read_until(mut child, mut out, "late\n", true)?
         };
@@ -60,7 +60,7 @@ priv fn check_case(script: str, ignores: bool) -> () needs { std.sys.Process, st
         Option.None => (),
     };
     let gone: bool = loop (turn: u64 = 0) {
-        let present: bool = try { send_group(leader, 0) } catch { BadGroup { .. } => true }
+        let present: bool = try { send_group(leader, 0)? } catch { BadGroup { .. } => true }
         if !present { break true }
         if turn >= 200u64 { break false }
         std.sys.Clock.sleep(std.time.Duration { ns: POLL_NS });
@@ -73,7 +73,7 @@ priv fn check_case(script: str, ignores: bool) -> () needs { std.sys.Process, st
 
 priv fn check_guard() -> () needs { std.sys.ProcSys } {
     for id in [1i32, 0i32, -1i32] {
-        let refused: bool = try { send_group(id, 0) && false } catch { BadGroup { .. } => true }
+        let refused: bool = try { send_group(id, 0)? && false } catch { BadGroup { .. } => true }
         assert refused
     }
 }

@@ -64,6 +64,70 @@ pub const PAYLOAD_FIELD_ACTION: &str = "action";
 pub const PAYLOAD_FIELD_CHORD: &str = "chord";
 /// Payload field name for the optional condition of a keyboard binding rule in spec 15.
 pub const PAYLOAD_FIELD_CONDITION: &str = "condition";
+/// Payload field name for a project id in spec 07.
+pub const PAYLOAD_FIELD_PROJECT_ID: &str = "project_id";
+/// Payload field name for a workspace root in spec 07.
+pub const PAYLOAD_FIELD_WORKSPACE_ROOT: &str = "workspace_root";
+/// Payload field name for the create folder choice in spec 07.
+pub const PAYLOAD_FIELD_CREATE_FOLDER: &str = "create_folder";
+/// Payload field name for a thread id in spec 04.
+pub const PAYLOAD_FIELD_THREAD_ID: &str = "thread_id";
+/// Payload field name for a title in spec 04.
+pub const PAYLOAD_FIELD_TITLE: &str = "title";
+/// Payload field name for a configured provider id in spec 04 and spec 06.
+pub const PAYLOAD_FIELD_PROVIDER_ID: &str = "provider_id";
+/// Payload field name for a model in spec 04.
+pub const PAYLOAD_FIELD_MODEL: &str = "model";
+/// Payload field name for a permission mode in spec 04.
+pub const PAYLOAD_FIELD_PERMISSION_MODE: &str = "permission_mode";
+/// Payload field name for a work style in spec 04.
+pub const PAYLOAD_FIELD_WORK_STYLE: &str = "work_style";
+/// Payload field name for a first message in spec 04.
+pub const PAYLOAD_FIELD_FIRST_MESSAGE: &str = "first_message";
+/// Payload field name for a message id in spec 04.
+pub const PAYLOAD_FIELD_MESSAGE_ID: &str = "message_id";
+/// Payload field name for a message text in spec 04.
+pub const PAYLOAD_FIELD_TEXT: &str = "text";
+/// Payload field name for a delivery choice in spec 04.
+pub const PAYLOAD_FIELD_DELIVERY: &str = "delivery";
+/// Delivery value for an automatic message in spec 04.
+pub const DELIVERY_AUTOMATIC: &str = "automatic";
+/// Delivery value for a queued message in spec 04.
+pub const DELIVERY_QUEUE: &str = "queue";
+/// Delivery value for a steer message in spec 04.
+pub const DELIVERY_STEER: &str = "steer";
+/// Payload field name for the enabled flag of the local agent in spec 06.
+pub const PAYLOAD_FIELD_ENABLED: &str = "enabled";
+/// Payload field name for the executable of the local agent in spec 06.
+pub const PAYLOAD_FIELD_EXECUTABLE: &str = "executable";
+/// Payload field name for the arguments of the local agent in spec 06.
+pub const PAYLOAD_FIELD_ARGUMENTS: &str = "arguments";
+/// Payload field name for the environment variables of the local agent in spec 06.
+pub const PAYLOAD_FIELD_ENVIRONMENT_VARIABLES: &str = "environment_variables";
+/// Payload field name for an environment variable name in spec 06.
+pub const PAYLOAD_FIELD_NAME: &str = "name";
+/// Payload field name for an environment variable value in spec 06.
+pub const PAYLOAD_FIELD_VALUE: &str = "value";
+/// Payload field name for an environment variable sensitive flag in spec 06.
+pub const PAYLOAD_FIELD_SENSITIVE: &str = "sensitive";
+/// Payload field name for an environment variable redacted flag in spec 06.
+pub const PAYLOAD_FIELD_REDACTED: &str = "redacted";
+/// Payload field name for a reply cursor in spec 02.
+pub const PAYLOAD_FIELD_CURSOR: &str = "cursor";
+/// Payload field name for a created project record in spec 07.
+pub const PAYLOAD_FIELD_PROJECT: &str = "project";
+/// Payload field name for a thread projection in spec 04.
+pub const PAYLOAD_FIELD_PROJECTION: &str = "projection";
+/// Payload field name for a repeat flag in spec 04.
+pub const PAYLOAD_FIELD_REPEAT: &str = "repeat";
+/// Payload field name for saved settings in spec 06 and spec 15.
+pub const PAYLOAD_FIELD_SETTINGS: &str = "settings";
+/// Payload field name for provider records in spec 06.
+pub const PAYLOAD_FIELD_PROVIDER_RECORDS: &str = "provider_records";
+/// Payload detail field name for an error reason in spec 02.
+pub const PAYLOAD_FIELD_REASON: &str = "reason";
+/// Payload detail field name for a required scope in spec 02.
+pub const PAYLOAD_FIELD_REQUIRED_SCOPE: &str = "required_scope";
 /// Reason and problem kind for a rejected settings file in spec 15.
 pub const SETTINGS_FILE_REJECTED: &str = "settings-file-rejected";
 /// Reason for a reset while the server holds no rejected settings file in spec 15.

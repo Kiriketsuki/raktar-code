@@ -3,8 +3,8 @@ mod engine_support;
 
 use engine_support::{
     BASE_SECONDS, FRAME_TIMEOUT, assert_error, command_payload, command_response, count_log_lines,
-    expect_frame, fake_agent_path, open_socket, process_session, spawn_process, spawn_rig,
-    subscribe, wait_for_update, wait_until,
+    expect_frame, fake_agent_path, open_socket, process_session, rig_session, spawn_process,
+    spawn_rig, subscribe, wait_for_update, wait_until,
 };
 use raktar_core::LOCAL_PROVIDER_ID;
 use raktar_server::value_records::read_value_record;
@@ -121,6 +121,33 @@ async fn local_agent_settings_update_needs_providers_configure_and_maps_errors()
             .as_str()
             .is_some_and(|reason| !reason.is_empty())
     );
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_agent_settings_update_takes_environment_variables_only() {
+    let rig = spawn_rig("engine-settings-renamed-field").await;
+    let session = rig_session(rig.port);
+    let payload = json!({
+        "enabled": true,
+        "executable": "",
+        "arguments": [],
+        "environment": [{
+            "name": "OLD_FIELD",
+            "value": "plain",
+            "sensitive": false,
+        }],
+    });
+    let reply = command_payload(
+        rig.port,
+        &session,
+        "cmd-old-environment-field",
+        LOCAL_AGENT_SETTINGS_UPDATE,
+        payload,
+    );
+    assert!(reply["cursor"].as_i64().is_some());
+    assert_eq!(reply["settings"]["environment_variables"], json!([]));
+    assert!(!reply.to_string().contains("OLD_FIELD"));
     rig.shutdown().await;
 }
 

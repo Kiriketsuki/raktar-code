@@ -240,8 +240,8 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 ### Slice 1 clarification: Place of a message in the timeline
 
 - B116. Each timeline item has one place in the order of its thread. Runs stand in the order in which they started. Inside a run, a new item comes after each item that the run already has. It keeps this place when its text or its status changes. A late item of an older run stays with its run, so it comes before the message of the next run. This is baseline behaviour.
-- B117. A queued message has no timeline item while it waits. A client reads its text from the user message record. `10-thread-creation-and-composer.md` B23 says where the app shows it. When its run starts, the server writes the item of the message as the first item of the run. So the message comes after all items of each run that started before. This holds also for a newer run that started while the message was on hold. This is baseline behaviour.
-- B118. A run that goes back to the queue under B35 keeps the item of its message. The timeline leaves this item out while the run waits. The item shows again when the run starts, and B116 gives its place then. After a removal under `13-thread-operations-and-status.md` B32 it stays out of the timeline. This is baseline behaviour.
+- B117. A queued message has no timeline item while it waits. A client reads its text from the queued message of the run record in `03-durable-state.md`. `10-thread-creation-and-composer.md` B23 says where the app shows it. When its run starts, the server writes the item of the message as the first item of the run. So the message comes after all items of each run that started before. This holds also for a newer run that started while the message was on hold. Such a queued run gets a new ordinal at its start, the next one of the thread. So the ordinals keep the order of the starts. This is baseline behaviour.
+- B118. A run that goes back to the queue under B35 keeps the item of its message, and its run record has the queued message again. The timeline leaves the item out while the run waits. An edit of the message changes the item too. When the run starts again, the item stands at this new start, after all items of each run that started before. After a removal under `13-thread-operations-and-status.md` B32 it stays out of the timeline. This is baseline behaviour.
 - B119. A steer under B20 gets its item in the same commit as the new attempt. The item belongs to the run that goes on. It comes after each item that the run has then, so an answer that the agent had begun stays above it. The items of the new attempt come after it. A message that waits under B21 gets its item when it joins the run. This is baseline behaviour.
 
 ## States and transitions
@@ -291,7 +291,7 @@ Turn:
 
 ## Data
 
-Record fields in `03-durable-state.md` stay there. This area defines the Thread retirement fields, the Attempt record and the User message record. All fields below are visible to clients.
+Record fields in `03-durable-state.md` stay there. This area defines the Thread retirement fields and the Attempt record. All fields below are visible to clients.
 
 ### Thread
 
@@ -308,15 +308,6 @@ Record fields in `03-durable-state.md` stay there. This area defines the Thread 
 - Reason. Text, required. Initial or steer restart.
 - Provider conversation id. Text, required. Provider conversation from `05-provider-engine.md` bound to the attempt.
 - Started at and completed at. Timestamps, optional. Start and end time.
-
-### Slice 1 clarification: User message
-
-The server keeps one record for each user message from the send on. The thread snapshot holds the record of each queued message. The thread updates carry each change of it. This is baseline behaviour.
-
-- Message id. Text, required. Unique id.
-- Run id. Text, required. The run that the message started. A steer has the run that it joined.
-- Text. Text, required. The text as sent. An edit under `13-thread-operations-and-status.md` B29 replaces it.
-- Created at. Timestamp, required. Time of the send. A message that waited under B21 gets the time at which it joins the run.
 
 ### Slice 2: Tool caller mark
 
@@ -423,9 +414,9 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A27. (B112, B113) For each row with a size, a length, a count or a character set, send two values. Send one at the bound and one a step outside it. Check that the first one passes. Check that the second one has the result of its row and that nothing else changes.
 - A28. (B114) Add many queued messages to one thread and many threads to one project. Check that the server takes them.
 - A29. (B115) Create a thread with a title of 1,000 characters and of 1,001 characters. Do the same with a model of 128 characters and of 129 characters. Check that the bound itself passes this check. Check that each longer value gets `invalid-request` and creates no thread.
-- A30. (B21, B116, B117, B119) Let an agent write two items in a run and send a message with the queue choice. Read the thread snapshot. Check that no item holds the text of this message. Check that its user message record holds the text. Let the agent write one more item and end the run. Check that the item of the message comes after this last one. Let the agent begin an answer in the second run and steer it. Check that the item of the steer comes after this answer. Let the agent write more text into an older item. Check that this item keeps its place. Let the new attempt write. Check that its items come after the steer.
-- A31. (B18, B21, B116, B117, B119) Queue a message and stop the run. Wait until the run has ended. Send another message. Check that its run starts at once. Let an item of the stopped run arrive now. Check that it stands before the new message. Let the new run end. Check that the queued run starts then. Check that its message comes after all items of the newer run. Send a message, and steer before its provider turn starts. Let the turn start. Check that the item of the steer stands in this run. Check that the queued run of the steer has the status cancelled.
-- A32. (B35, B118) Send a message and end the server by force before the provider turn starts. Start the server again. Check that the timeline shows no row for the message and that the list of the queue shows it. Send a second message and let both runs end. Check that the first message comes after all items of the second run. Do the first three steps again and remove the message from the queue. Check that the timeline shows no row for it.
+- A30. (B21, B116, B117, B119) Let an agent write two items in a run and send a message with the queue choice. Read the thread snapshot. Check that no item holds the text of this message. Check that the run record holds the text in its queued message. Let the agent write one more item and end the run. Check that the item of the message comes after this last one. Check that the run record has no queued message now. Let the agent begin an answer in the second run and steer it. Check that the item of the steer comes after this answer. Let the agent write more text into an older item. Check that this item keeps its place. Let the new attempt write. Check that its items come after the steer.
+- A31. (B18, B21, B116, B117, B119) Queue a message and stop the run. Wait until the run has ended. Send another message. Check that its run starts at once. Let an item of the stopped run arrive now. Check that it stands before the new message. Let the new run end. Check that the queued run starts then. Check that its ordinal is now higher than the one of the newer run. Check that its message comes after all items of the newer run. Send a message, and steer before its provider turn starts. Let the turn start. Check that the item of the steer stands in this run. Check that the queued run of the steer has the status cancelled.
+- A32. (B35, B118) Send a message and end the server by force before the provider turn starts. Start the server again. Check that the timeline shows no row for the message and that the list of the queue shows it. Edit the message in the queue. Send a second message and let both runs end. Check that the first message comes after all items of the second run. Check that it has the edited text. Do the first three steps again and remove the message from the queue. Check that the timeline shows no row for it.
 
 ## Open questions
 

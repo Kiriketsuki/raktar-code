@@ -48,6 +48,7 @@ impl ChildWrapper for FailingGroupChild {
     }
 }
 
+#[derive(Debug)]
 struct ExitAfterSignalErrorChild {
     status: ExitStatus,
     looks_before_exit: usize,
@@ -100,6 +101,7 @@ impl ChildWrapper for ExitAfterSignalErrorChild {
     }
 }
 
+#[derive(Debug)]
 struct RunningGroupErrorChild;
 
 impl ChildWrapper for RunningGroupErrorChild {
@@ -207,13 +209,16 @@ async fn stop_keeps_the_error_when_the_agent_still_runs() {
         })
         .await
         .expect("send stop");
-    let error = timeout(
+    let result = timeout(
         Duration::from_millis(WAIT_TIMEOUT_MS),
         wait_for_child(&mut tree, &mut control, &input_close, BOUND_MS),
     )
     .await
-    .expect("wait ended")
-    .expect_err("stop error stays");
+    .expect("wait ended");
+    let error = match result {
+        Ok(_) => panic!("stop error stays"),
+        Err(error) => error,
+    };
     assert_eq!(error.raw_os_error(), Some(EPERM_ERRNO));
     assert_eq!(
         reply_rx.await.expect("stop reply"),

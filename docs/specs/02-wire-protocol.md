@@ -87,7 +87,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B18. A local desktop session lasts 30 days.
 - B19. A new session replaces the active session. The old token fails with `unauthenticated` and old sockets close. This rule covers only the local desktop session in Slice 2.
 - B20. Pass request is HTTP POST `/v1/session/pass` with `Authorization: Bearer`. The reply has `pass` and `expires_at`. A pass lasts five minutes. A remote session pass request uses its session token and a proof token under B85.
-- B21. WebSocket `/v1/socket` needs a valid pass for a valid session. A bad pass or session gets HTTP 401 `unauthenticated`. A remote session socket open also needs a proof token under B88.
+- B21. WebSocket `/v1/socket` needs a valid pass for a valid session. A bad pass or session gets HTTP 401 `unauthenticated`. A remote session socket open also needs a proof token under B88. The refusal of a socket open is an error envelope, as on each other HTTP route. Its name is `socket` and its id is null. This form is a build choice of Raktar Code.
 - B22. A pass binds the socket to its session and scopes. One pass can open more than one socket until it expires or its session ends. The handshake adds no scope. A remote session pass also binds its possession key under B87. An expired pass opens no new socket, and an open socket stays open. B23 says when a socket closes.
 - B23. Session expiry or replacement closes its sockets and refuses its token with `unauthenticated`. The close follows B3.
 
@@ -189,9 +189,9 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B99. The Access invitation create payload may carry `label` and `scopes`.
 - B100. The Access invitation create reply carries `invitation_id`, `invitation_code`, `expires_at` and optional `label`.
 - B101. The caller may put only scopes it holds into a new invitation.
-- B102. When the caller omits `scopes`, the invitation gets the default grant of `18-environments-and-access.md`.
-- B103. Access invitation create with a scope the caller does not hold gets HTTP 403 `scope-denied` with `details.required_scope`.
-- B104. An empty scope list, a duplicate scope or an unknown scope gets HTTP 400 `invalid-request` with `details.reason` of `bad-scope`.
+- B102. When the caller omits `scopes`, the server takes the standard grant of `18-environments-and-access.md` B50 as the list. B103 holds for this list too. So the call fails when the caller lacks one scope of the grant. This is baseline behaviour.
+- B103. Access invitation create with a scope the caller does not hold gets HTTP 403 `scope-denied` with `details.required_scope`. The field names the first scope of the list that the caller does not hold. When the call names no list, the order is that of the standard grant.
+- B104. An empty scope list, a duplicate scope or an unknown scope gets HTTP 400 `invalid-request` with `details.reason` of `bad-scope`. The server makes this check before the check of B103.
 - B105. Access invitation revoke is HTTP POST `/v1/access/invitations/revoke` with operation name `access-invitation-revoke` and scope `sessions-manage`.
 - B106. The Access invitation revoke payload carries `invitation_id` and its reply carries a `revoked` boolean.
 - B107. Access invitation revoke of an unknown, used or revoked invitation returns `revoked` false.
@@ -200,14 +200,14 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B110. The access stream removes an invitation when a caller revokes it and when Remote session start spends its code.
 - B111. Access session revoke is HTTP POST `/v1/access/sessions/revoke` with operation name `access-session-revoke` and scope `sessions-manage`.
 - B112. The Access session revoke payload carries `access_session_id` and its reply carries a `revoked` boolean.
-- B113. Access session revoke replies `revoked` true when the call revokes at least one session that was not revoked before. An expired session that nobody revoked counts. Otherwise it replies `revoked` false, for example for an unknown session.
+- B113. Access session revoke replies `revoked` true when the call revokes at least one session that was not revoked before. An expired session that nobody revoked counts. It becomes Revoked, and B125 holds for it. Otherwise it replies `revoked` false, for example for an unknown session.
 - B114. A caller cannot revoke its own session. That call gets HTTP 409 `conflict` with `details.reason` of `own-session` and the session stays active.
 - B115. A caller with `sessions-manage` can revoke the local desktop session.
 - B116. Access session revoke with the same possession key as the session of the caller ends only the target session.
 - B117. Access session revoke with another possession key ends every access session with that possession key.
 - B118. Access session revoke of a session with no possession key, such as the local desktop session, ends only that session.
 - B119. Other access sessions revoke is HTTP POST `/v1/access/sessions/revoke-others` with operation name `other-access-sessions-revoke` and scope `sessions-manage`.
-- B120. The Other access sessions revoke payload is empty and its reply carries `ended_count`, the number of sessions that the call revokes.
+- B120. The Other access sessions revoke payload is empty and its reply carries `ended_count`, the number of sessions that the call revokes. An expired session that nobody revoked counts too.
 - B121. Other access sessions revoke ends every access session except the session of the caller, including sessions with the same possession key.
 - B122. Other access sessions revoke revokes every open invitation.
 - B123. A revoke closes the sockets of each revoked session at once.
@@ -223,7 +223,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B133. The access stream has no cursor and starts with a snapshot.
 - B134. The access snapshot carries `revision`, `invitations` and `sessions` for open invitations and active sessions.
 - B135. A session record in the access snapshot carries `current`, true for the session of the caller.
-- B136. Access updates carry `revision`, `kind` of `invitation` or `session`, `type` of `added`, `changed` or `removed`, and the record or id.
+- B136. Access updates carry `revision`, `kind` of `invitation` or `session`, `type` of `added`, `changed` or `removed`, and the record or id. An update of the type `added` or `changed` holds the whole record in `record`. An update of the type `removed` holds no record, and its `id` is the invitation id or the access session id.
 - B137. Access updates report an invitation added or removed, and an access session added, changed or removed.
 - B138. No access snapshot, update or record carries an invitation code, session token, pass, proof token or possession key.
 
@@ -342,6 +342,20 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - B211. Repository state read, File diff read and File content read are no commands, because they change nothing. Each one has a route of its own, and its operation name follows the rule for `name` in Data. The method, the path and the place of the request fields are a build choice. The reply is an envelope of the kind `reply` or `error`, as on the other routes.
 
+### Slice 2: Form and use of a proof token
+
+- B212. The possession key is a key pair on the elliptic curve P-256. A proof token is a compact JSON Web Token with the type `dpop+jwt` and a signature with ES256. Its header holds the public key as a JSON Web Key and never the private part. The server refuses each other key type, signature or type with `wrong-proof`. This is baseline behaviour. Docs: https://www.rfc-editor.org/rfc/rfc9449.
+- B213. The payload of a proof token holds the claims of RFC 9449 with their published names. These are `htm` for the method, `htu` for the address, `jti` for the proof id and `iat` for the time in seconds. B63 says that the address has no query and no fragment. Under B66 and B67 the payload also holds `ath`. This is the SHA-256 digest of the session token or of the pass, in base64url with no padding. The server ignores each other claim. This is baseline behaviour.
+- B214. The server knows a possession key by its thumbprint. This is the SHA-256 digest of RFC 7638, in base64url with no padding. The server keeps the thumbprint with the session and compares it with the key of each proof token. It asks for no nonce, so B65 is the only time limit of a proof token. This is baseline behaviour. Docs: https://www.rfc-editor.org/rfc/rfc7638.
+- B215. A remote HTTP call uses up its proof id after the checks of the session token and of the proof token. The check of the scope and the check of the payload come later. A socket open uses up its proof id after the checks of the pass, of the session and of the proof token. A call that fails in one of these first checks uses up nothing. So a new try needs a new proof token when the call failed later, such as for a missing scope. B51 and B83 say it for Remote session start and for Session renewal. This is baseline behaviour.
+
+### Slice 2: Lost replies, end times and client details
+
+- B216. The connection can end before the reply of Remote session start arrives. The code is then spent, and the new access session stays Active until its end or a revoke. No client holds its token, so nobody can use it. The app waits for the time of `14-interface-state-and-sync.md` B142 and shows an error. It sends no second call on its own. A new try with the same code fails with `invalid-invitation`, so the person needs a new invitation. This is baseline behaviour.
+- B217. The server sends no update at the moment when an invitation or an access session reaches its end. The next access snapshot leaves it out. The app hides an expired invitation on its own under `18-environments-and-access.md` B68. The row of an expired access session stays until the next snapshot or a revoke. One case is different. When the last socket of an expired session closes, the server sends a removal update for this session. This is baseline behaviour.
+- B218. The server trims white space at both ends of `label` and `operating_system`. A blank value, or a `device_kind` that is none of its five values, gets HTTP 400 `invalid-request` and changes nothing. A call can leave out each of the three fields. The desktop app sends the product name as the label, the kind `desktop` and the name of its operating system. This is baseline behaviour. In the baseline the server fills a missing kind and system from the header `User-Agent` of the call. This part waits, and a missing kind counts as `unknown`.
+- B219. A `label` and an `operating_system` have at most 256 characters after the trim, in the count of `04-orchestration-core.md` B112. A longer one gets HTTP 400 `invalid-request` and changes nothing. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for these texts.
+
 ## States and transitions
 
 Local desktop session states are Active, Replaced and Expired. Active works. Replaced and Expired revoke the session. New to Active on a successful start. Active to Replaced on a new session. Active to Expired at expiry. Replaced or Expired ends bound sockets.
@@ -399,9 +413,9 @@ All fields below are visible and required unless marked optional.
 - `proof_token`: string, secret. Request proof, never stored or returned.
 - `access_session_id`: string. Access session id.
 - `token_expires_at`: timestamp. Session token end.
-- `label`: string, optional. Invitation or client label.
-- `device_kind`: string, optional. Client device kind.
-- `operating_system`: string, optional. Client operating system.
+- `label`: string, optional, at most 256 characters under B219. Invitation or client label.
+- `device_kind`: string, optional. One of `desktop`, `mobile`, `tablet`, `bot` and `unknown`.
+- `operating_system`: string, optional, at most 256 characters under B219. Client operating system.
 - `revoked`: boolean. True when the call ended the record.
 - `ended_count`: integer. Ended session count.
 - `authenticated`: boolean. True when Own session read finds a valid session.
@@ -439,7 +453,7 @@ Raktar Code names every envelope, stream and error field. Domain areas name comm
 | Other access sessions revoke (`other-access-sessions-revoke`) | HTTP POST `/v1/access/sessions/revoke-others` | Yes | `sessions-manage` | Empty | `ended_count` |
 | Access stream (`access`) | WebSocket `/v1/socket` subscribe | Yes | `sessions-read` | Empty, no cursor | Access snapshot then updates |
 
-Every reply also carries an error envelope on failure. Proof tokens follow DPoP (RFC 9449) at https://www.rfc-editor.org/rfc/rfc9449. Raktar Code uses its own field names and paths. Proof token transport is a build choice of Raktar Code.
+Every reply also carries an error envelope on failure. Proof tokens follow DPoP (RFC 9449) at https://www.rfc-editor.org/rfc/rfc9449. B212 to B214 give the form of a proof token. The paths are those of Raktar Code. Proof token transport is a build choice of Raktar Code.
 
 Outside the DPoP proof token standard, this area uses no outside protocol. The Agent Client Protocol belongs to areas 05 and 06.
 
@@ -474,7 +488,7 @@ Edges:
 - E18. An idle disconnect keeps the session. Reconnect belongs to area 14.
 - E19. A pass request above the session limit gets `conflict` with `details.reason` of `too-many-passes`. The server issues no pass.
 - E20. A protected call with an expired session token returns HTTP 401 `unauthenticated` with `details.reason` of `expired-session`. A revoked token gets `revoked-access`. A missing or other bad token gets `invalid-session`.
-- E21. A missing proof token gives `proof-required` on Remote session start, `wrong-proof` on a remote HTTP call or a socket open, and `invalid-session` on Session renewal. A malformed proof, wrong signature, wrong possession key, wrong method, wrong address or wrong token digest gets `wrong-proof`. A time outside 300 seconds gets `proof-time-window`. A repeated proof id gets `proof-replayed`. Every proof failure returns HTTP 401 `unauthenticated`. A failed scope name check leaves a usable invitation code usable. So does a proof check that fails before the server spends the code. A failed code check spends nothing. B59 states the one exception.
+- E21. A missing proof token gives `proof-required` on Remote session start, `wrong-proof` on a remote HTTP call or a socket open, and `invalid-session` on Session renewal. A malformed proof, wrong signature, wrong possession key, wrong method, wrong address or wrong token digest gets `wrong-proof`. A time outside 300 seconds gets `proof-time-window`. A repeated proof id gets `proof-replayed`. Every proof failure returns HTTP 401 `unauthenticated`, with two exceptions. On Session renewal, the proof token of another possession key gets `invalid-session` under E23. Own session read answers each proof failure with HTTP 200 and `authenticated` false, as B131 says. A failed scope name check leaves a usable invitation code usable. So does a proof check that fails before the server spends the code. A failed code check spends nothing. B59 states the one exception.
 - E22. Remote session start with a present empty scope list or no valid scope name gets 400 `invalid-request` with `details.reason` of `bad-scope`. A request naming only scopes the invitation lacks gets 400 `invalid-request` with `details.reason` of `scope-outside-grant`. Both leave the code usable. An unknown, expired, used or revoked code gets 401 `unauthenticated` with `details.reason` of `invalid-invitation`.
 - E23. Session renewal with `scopes` gets 400 `invalid-request` with `details.reason` of `bad-scope`. An unknown token, wrong possession key or local desktop session token gets 401 `unauthenticated` with `details.reason` of `invalid-session`. A revoked session gets `revoked-access`. An expired session gets `expired-session`. A repeated proof gets `proof-replayed` and no extension. B83 and B84 cover the proof id cases.
 - E24. Access invitation create with a scope the caller lacks gets 403 `scope-denied` with `details.required_scope`. An empty, duplicate or unknown scope gets 400 `invalid-request` with `details.reason` of `bad-scope`. Revoking an unknown, used or revoked invitation returns HTTP 200 with `revoked` false. Revoking an expired invitation that nobody used returns HTTP 200 with `revoked` true.
@@ -535,6 +549,13 @@ Edges:
 - A46. (B30, B209) Retire 27 threads, each one at another time. Load a catalog snapshot. Check that `retired_threads` holds the 25 newest ones. Check that `threads` holds none of the 27 threads.
 - A47. (B30, B210) Retire a thread. Check that the update has the location `retired` and the row of this thread. Rename the thread. Check that this update has the location `retired` too. Send a message to this thread. Check that the next update of its row has the location `active`.
 - A48. (B22, B211) Open a socket and wait until its pass has expired. Rename a thread. Check that the socket gets this update. Open another socket with this pass. Check HTTP 401. Read the content of a file, a file diff and the repository state. Check that each reply names its operation.
+- A49. (B63, B64, B65, B66, B212, B213, B214) Make each proof token of this check with a library that follows RFC 9449. Start a remote session. Check that the start works. Send a call with a proof token that has another signature algorithm. Check `wrong-proof`. Send one with the private part of the key in its header. Check `wrong-proof`. Send one with another type in its header. Check `wrong-proof`. Send one with one more claim that no rule names. Check that the call works.
+- A50. (B21, B83, B131, B215, E21, E23) Send a call for which the session lacks the scope. Check `scope-denied`. Send the same proof token again. Check `proof-replayed`. Renew a session with the proof token of another key. Check `invalid-session`. Read the own session with a proof token that the server has seen before. Check HTTP 200 with `authenticated` false. Open a socket with a bad pass. Check HTTP 401 with an error envelope that has the name `socket`.
+- A51. (B102, B103, B104) Use a session that holds only `state-read` and `sessions-manage`. Create an invitation with no `scopes`. Check HTTP 403 `scope-denied` and `state-operate` in `details.required_scope`. Check that no invitation exists. Name `files-read` and then `sessions-read` in the list. Check that the failure names `files-read`. Name `files-read` and a scope that does not exist. Check HTTP 400 `bad-scope`.
+- A52. (B216) Start a remote session from the app and drop the reply on its way. Check that the app shows an error after 10 seconds and sends no second call. Read the access session list in another client. Check that it shows the new session. Try the same code again. Check `invalid-invitation`.
+- A53. (B113, B120, B125, B217) Keep an access stream open. Let an invitation and an access session with no socket reach their end. Check that no update arrives. Subscribe again. Check that the snapshot holds neither of them. Let a session with one open socket reach its end. Check that a removal update arrives. Let one more session expire. Call Other access sessions revoke. Check that `ended_count` counts this session.
+- A54. (B136, B137) Keep an access stream open. Create an invitation. Check that the update holds the whole record. Revoke it. Check that the update holds its id and no record.
+- A55. (B218, B219) Start a remote session with white space around its label. Check that the record holds the label with no white space at its ends. Send a blank label. Check HTTP 400. Send the device kind `watch`. Check HTTP 400. Send a label of 256 characters. Check that the start works. Send one of 257 characters. Check HTTP 400. Check that the refused calls spent no code.
 
 ## Open questions
 

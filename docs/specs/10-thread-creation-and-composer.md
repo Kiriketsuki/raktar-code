@@ -80,6 +80,7 @@ It adds these local terms.
 - Provider and model chooser. Composer control that shows the configured provider and selects a model from its provider record.
 - Permission mode control. Composer control that selects the permission mode for a draft or thread.
 - Draft project picker. Draft heading control that lists the projects of switched-on environments.
+- Empty draft. A draft with no nonblank text. A chosen model or permission mode does not make it nonempty.
 
 ## Behaviour
 
@@ -132,6 +133,16 @@ It adds these local terms.
 - B30. The app moves to the new thread route. The composer keeps the focus and the text that the person typed after the send. The thread route replaces history under `08-desktop-shell-and-frame.md` B37.
 - B31. First send moves the draft to Promoting. The app removes the saved record when the thread shows the message or a run.
 - B32. On a first send failure before server ownership, the draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action. This notice stays until the person closes it.
+
+### Slice 1 clarification: Agent and model that cannot run
+
+- B84. An agent counts as available under B10 and B20 while the person has it turned on. With no program or a wrong one, the chooser and Send stay active, and the notice of B81 names the problem. A run then fails at its start. This is baseline behaviour.
+- B85. The chosen model of a draft can leave the model list. The draft keeps the choice, and the chooser shows this model as unavailable. The first send uses it, and `05-provider-engine.md` E20 says how the turn fails. A choice of the default model entry takes a model by B7 instead. This is baseline behaviour.
+
+### Slice 1 clarification: Send without a reply
+
+- B86. B62 and E19 hold in Slice 1 for the local connection too. The Create thread call has no time limit of its own. So the draft stays in Promoting while the app waits for the reply. This is baseline behaviour.
+- B87. A try of Send message can reach the limit of `14-interface-state-and-sync.md` B144. The send then counts as failed. The early row of `11-conversation-timeline.md` B8 goes away, and B25 says what happens to the text. A notice says that the server did not confirm the message. A new press of Send makes a new message with a new id. When the server took the first message all the same, the timeline shows it when it arrives. This is baseline behaviour.
 
 ### Slice 1 clarification: Place of the composer
 
@@ -330,6 +341,8 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A19. (B77) Open a thread, end the connection and wait three seconds. Check that the banner shows directly above the composer. Open a draft, end the connection and wait three seconds. Check that the banner shows directly below the composer. Check that the composer keeps its place.
 - A20. (B9, B78, B79, B80) Open a draft. Check the text field at the top and the row below it with Send at the right and the chooser beside it. Check that the control below the composer names the mode Unrestricted. Choose Ask first in this control. Open the chooser. Check that it shows Ask first too. Send a first message. Check that the control shows beside the chooser of the thread. Choose Unrestricted. Check that the control shows in the chooser only. Open the chooser. Check that it shows the model of the thread. Check that each other model is disabled and gives a reason.
 - A21. (B81, B82, B83) Give the local agent a path with no program and open a draft. Check that the notice under the top bar names the agent and gives its message. Press the check control. Check that it is disabled while the check runs. Press the settings control. Check that the providers page shows the form of the agent. Close the settings screen and close the notice. Open a thread. Check that no such notice shows. Clear the path of the agent. Check that the notice shows again with the new message. Turn the agent off. Check that the notice goes away.
+- A22. (B10, B20, B84, B85) Clear the path of the agent and open a draft. Check that Send is active with a text. Check the notice on the agent. Send. Check that the run fails and that its error shows. Set the path again and choose a model in a draft. Let the agent leave this model out of its list. Check that the chooser shows the model as unavailable. Send. Check that the turn fails with an error that names the model.
+- A23. (B25, B62, B86, B87, E19) End the connection after the server has the first message of a draft and before its reply. Let the connection come back. Check that the draft becomes the thread. Check that the list has one new thread. Keep the server from a reply to a message in this thread for 60 seconds. Check that the early row goes away. Check that the composer holds the text again. Check the notice. Press Send again. Check that the server gets another message id.
 
 ## Open questions
 

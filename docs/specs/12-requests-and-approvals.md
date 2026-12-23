@@ -105,6 +105,11 @@ This spec uses the terms of [00-overview.md](00-overview.md) and the terms Appro
 - B33. A message never approves a request. It declines each request whose card shows. The provider engine cancels each other pending request of the attempt that the message replaces. This is baseline behaviour.
 - B34. B31 also holds for each other text of the agent on a card, such as the reason of B4 or a title. This is a rule of Raktar Code, not baseline behaviour. The baseline shows the reason as the agent sent it. An agent can use characters that a screen does not draw to turn or to hide words there.
 
+### Slice 1 clarification: Answer that fails and second send
+
+- B35. An answer can fail, for example because the connection is not ready. The thread then shows an error notice with the reason. The card stays, and both actions work again. The app does not repeat the answer on its own. The call has no time limit, so both actions stay disabled while no reply comes. This is baseline behaviour.
+- B36. While the app declines requests under B24, another press of Send sends nothing and declines nothing. A notice says that the app still sends the message before. This is baseline behaviour.
+
 ### Slice 1 clarification: Text of a request on the card
 
 - B29. The text of a command, of file paths or of a file read stands in a box of at most 160 logical pixels in height. A longer text scrolls inside the box. A hint says so while a part of the text is out of view. This is baseline behaviour.
@@ -191,7 +196,7 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - E7. A run stops while an approval request is pending. Area 05 cancels the request. The pending card goes away and the request row stays as a normal activity row with its prompt.
 - E8. The agent exits during a turn or the provider worker closes in order. Area 05 cancels pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt. An orderly stop of the server closes the worker in order too.
 - E9. The provider worker connection fails, or the server starts after a stop that was not orderly. Area 05 expires pending approval requests. The pending card goes away and each request row stays as a normal activity row with its prompt.
-- E10. Offline: no case. Area 14 owns a missing local connection.
+- E10. The connection to the server is not ready while a card shows. The card and its actions stay. An answer then fails under B35.
 - E11. Answer approval request omits the approval decision. The server refuses it with `invalid-request` and changes nothing. The card stays with both actions. This is a rule of Raktar Code, not baseline behaviour. The baseline takes such an answer. The card then goes away, and the agent waits with no answer.
 - E12. An answer of B24 fails, for example because another client answered the request. The app sends no message and shows the reason. The text stays in the draft.
 
@@ -215,6 +220,7 @@ The Agent Client Protocol drives the permission ask. Its method names, request f
 - A16. (B29, B30, B31, B32) Show a command of 50 lines. Check that the box is at most 160 logical pixels high. Check that a hint asks the person to scroll. Show a command of 100,001 code units. Check that the card shows the number of hidden code units. Check that it shows the last 4,000 code units. Show a command with a carriage return, a zero width space and the character U+202E. Check that the card shows the name of each one. Press each default shortcut except the stop shortcut while the card shows. Check that no key answers the request.
 - A17. (B33) Let two requests wait. Show the card of the first one, and keep the update with the second one from reaching the app. Send a message. Check that no request has the decision approve. Check that the agent ran the command of no request.
 - A18. (B34) Show a request whose reason holds the character `U+202E` and a zero width space. Check that the card shows the name of each one in the reason. Check that the words of the reason keep their order.
+- A19. (B6, B24, B35, B36, E10) End the connection while a card shows. Check that both actions are active. Activate Approve. Check the error notice. Check that the card stays with both actions. Let the connection come back and activate Approve. Check that the agent goes on. Let another request wait, and keep the server from a reply. Type a text and press Send two times. Check that the server gets one answer. Check the notice of the second press.
 
 ## Open questions
 

@@ -116,8 +116,8 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B36. When a thread with no last visit time receives its first message, the server sets last visit time. It sets that time to one millisecond before it records the message.
 - B37. A thread has completion unread when the presented run has status completed. Its finish time must be later than a present last visit time. A missing last visit time gives no completion unread. Interrupted, cancelled and hidden runs give none.
 - B38. A thread has failure unread when the presented run has status failed. Last visit time must be missing or earlier than the failure finish time.
-- B39. A visit at or after a run finish time clears unread. The desktop app records a visit while the thread is open in a focused window.
-- B40. A person can mark a thread unread when the presented run ended completed or failed. Mark thread unread sets last visit time to one millisecond before the presented run finish time.
+- B39. A visit at or after a run finish time clears unread. B53 says when the desktop app records a visit.
+- B40. A person can mark a thread unread when the presented run ended completed or failed. Mark thread unread sets last visit time to one millisecond before the presented run finish time. In Slice 1 no control of the app sends this command, as `09-sidebar-and-threads.md` B74 says.
 
 ### Slice 1 clarification: Limits of the inputs
 
@@ -131,7 +131,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 
 - B46. The pending stop state and the notice of B22 show as one line at the end of the timeline. The line gives the time since the stop. After ten seconds it says that the agent did not answer Stop, and it holds the control for Emergency stop. The line goes away when the run ends. This is baseline behaviour.
 - B47. A notice stands under the top bar of a thread while its presented run has the status failed. The notice gives the reason of the failure. The error row of `11-conversation-timeline.md` B22 stays in the timeline too. The person can close the notice, and it then stays away for this failure until the app quits. The notice goes away when the next run starts. This is baseline behaviour.
-- B48. Each message in the queue has a control that edits it and one that removes it. The edit control puts the text of the message into the composer and gives the composer the keyboard focus. During the edit the message stays in the queue. Its row says that the person edits it, and shows a cancel control in place of the two. This is baseline behaviour.
+- B48. Each message in the queue has a control that edits it and one that removes it. The edit control puts the text of the message into the composer and gives the composer the keyboard focus. During the edit the message stays in the queue. Its row says that the person edits it, and shows a cancel control in place of the two. A message on hold shows no mark. The next message of the person releases the hold under `04-orchestration-core.md` B18. This is baseline behaviour. The baseline has two more controls that start a message on hold, and they wait.
 - B49. During an edit, the main control of the composer and the send shortcut update the queued message with the command of B28. They send no new message, and a blank text updates nothing. After the update or the cancel, the composer shows the text that the person had there before the edit. This is baseline behaviour.
 - B50. When the queued message leaves the queue during an edit, the edit ends. When an update is on its way at this moment, the app waits for its result. After a successful update B49 holds. In the other cases the app looks at the changed text. It goes into the composer when it is not blank and the person had no other text there before the edit. Otherwise the app drops it. A notice says which of the two happened. An unchanged text gives no notice. This is baseline behaviour.
 
@@ -139,6 +139,10 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 
 - B51. When Emergency stop names no run id, the server takes the run in flight. Without one, it takes the newest run that is not queued. A run with the status cancelled that never started counts too. This is baseline behaviour.
 - B52. The outcome of B25 has the value releasing when the wait of B45 ended before the provider worker of the thread. In each other case it has the value released. This includes a forced end of the agent process and a thread with no worker. This is baseline behaviour.
+
+### Slice 1 clarification: Visit of an open thread
+
+- B53. The app records a visit only while the thread is open in a visible window that has the focus. It sends one when the thread opens and one when the window gets the focus again. It sends one at once when a run of the thread ends. While other changes arrive, it sends at most one every 60 seconds. The visit time is the time of the last change of the thread record, as the server gave it. The app sends no visit when the last visit time is not older. So a thread that the person marked unread stays unread while it is open. This is baseline behaviour.
 
 ## States and transitions
 
@@ -275,6 +279,7 @@ Scopes and error tags belong to `02-wire-protocol.md`. Field names belong to Rak
 - A16. (B28, B48, B49, B50, E19) Hold the start of a run and send two more messages. Check that both wait in the queue. Type a text in the composer. Edit the first message. Check its text and the focus in the composer, and the cancel control in its row. Change the text and press the send shortcut. Check that the queue holds the new text and that the composer shows the typed text again. Edit the second message and cancel. Check that it has its old text. Let the server refuse the next update. Edit the second message, change its text and update it. Check the notice that the update failed and the open edit. Remove this message in a second client. Check that the edit ends and that a notice says that the app dropped the changed text. Clear the composer. Edit the first message and change its text. Remove this message in the second client. Check that the changed text is in the composer and that a notice says so.
 - A17. (B20, B22, B46) Stop an agent that does not answer and wait ten seconds. Activate Stop again. Check that the line shows the pending stop state with a new time and no Emergency stop. Wait ten seconds. Check that Emergency stop is back.
 - A18. (B24, B25, B45, B51, B52) Use an agent that does not answer Stop and that advertises no session close. Let it work, and queue a message behind the run. Send Stop thread. Send Emergency stop with no run id. Check the outcome released. Check that the run in flight has the status interrupted. Check that the queued run stays held. Check that the timeline shows no error row. Repeat this with an agent that advertises a session close and never answers it. Check the outcome releasing.
+- A19. (B35, B39, B53) Open a thread and let its run end. Check that the row shows no unread mark. Give another window the focus and let the next run end. Check that the row shows the unread mark. Give the window the focus again. Check that the mark goes away. Let an agent write for three minutes in the open thread. Check that the server gets at most one visit in each minute.
 
 ## Open questions
 

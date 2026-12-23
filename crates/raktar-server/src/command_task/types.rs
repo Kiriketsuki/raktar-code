@@ -12,6 +12,7 @@ pub enum CommandPayload {
     SaveServerSettings {
         display_name: Option<String>,
     },
+    ResetServerSettings,
     SaveBindingRule {
         binding: BindingRule,
         replaced_binding: Option<BindingRule>,
@@ -190,6 +191,7 @@ impl CommandTaskError {
             Self::StateApply { error, .. } => match error {
                 CoreError::DisplayNameTooLong { .. } => "display-name-too-long",
                 CoreError::SettingsFileRejected(_) => raktar_wire::SETTINGS_FILE_REJECTED,
+                CoreError::SettingsFileNotRejected => raktar_wire::SETTINGS_FILE_NOT_REJECTED,
                 CoreError::UnreadableProviderRecord => "unreadable-provider-record",
                 CoreError::InvalidLocalAgentSettings => "invalid-local-agent-settings",
                 CoreError::InvalidProviderId => "invalid-provider-id",

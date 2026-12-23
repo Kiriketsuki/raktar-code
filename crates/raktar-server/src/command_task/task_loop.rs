@@ -1,5 +1,7 @@
 use raktar_core::binding_rules::{ResetBindingRule, SaveBindingRule};
-use raktar_core::{Command as CoreCommand, DecisionState, SaveServerSettings, decide, rebuild};
+use raktar_core::{
+    Command as CoreCommand, DecisionState, ResetServerSettings, SaveServerSettings, decide, rebuild,
+};
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
 use raktar_store::{EventFilter, Store};
@@ -328,6 +330,14 @@ fn build_core_command(
                 stream,
                 occurred_at,
                 display_name: display_name.clone(),
+            })
+        }
+        CommandPayload::ResetServerSettings => {
+            CoreCommand::ResetServerSettings(ResetServerSettings {
+                command_id,
+                event_id,
+                stream,
+                occurred_at,
             })
         }
         CommandPayload::SaveBindingRule {

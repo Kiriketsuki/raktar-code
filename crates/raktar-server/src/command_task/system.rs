@@ -7,7 +7,8 @@ use raktar_messages::{LocalAgentSettings, ProviderRecord};
 use raktar_store::{ActionRecord, CommitResult};
 use raktar_store::{EventFilter, Store, StoredEvent, TargetKind};
 use raktar_wire::{
-    KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, PROJECT_CREATE, SERVER_SETTINGS_SAVE,
+    KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, PROJECT_CREATE, SERVER_SETTINGS_RESET,
+    SERVER_SETTINGS_SAVE,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -265,6 +266,18 @@ impl CommandHandle {
             CommandPayload::SaveServerSettings {
                 display_name: display_name.map(str::to_string),
             },
+        );
+        self.submit(request).await
+    }
+
+    pub async fn reset_server_settings(
+        &self,
+        command_id: &str,
+    ) -> Result<CommandReply, CommandError> {
+        let request = self.environment_request(
+            command_id,
+            SERVER_SETTINGS_RESET,
+            CommandPayload::ResetServerSettings,
         );
         self.submit(request).await
     }

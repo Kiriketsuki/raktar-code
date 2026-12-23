@@ -67,8 +67,8 @@ pub use server_settings::{
     SaveServerSettings,
 };
 pub use settings_file::{
-    SETTING_EVENT_PREFIX, SettingsFileRejected, reject_settings_file, replay_setting_event,
-    settings_file_guard,
+    ResetServerSettings, SETTING_EVENT_PREFIX, SETTINGS_FILE_RESET_EVENT, SettingsFileRejected,
+    reject_settings_file, replay_setting_event, reset_settings_file, settings_file_guard,
 };
 pub use text::{ID_MAX_LENGTH, cut_utf16, id_within_limit, trim_white_space, utf16_length};
 
@@ -80,6 +80,7 @@ use raktar_messages::{
 pub enum CoreError {
     DisplayNameTooLong { units: usize, limit: usize },
     SettingsFileRejected(SettingsFileRejected),
+    SettingsFileNotRejected,
     UnreadableProviderRecord,
     InvalidLocalAgentSettings,
     InvalidProviderId,
@@ -93,6 +94,7 @@ pub enum CoreError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     SaveServerSettings(SaveServerSettings),
+    ResetServerSettings(ResetServerSettings),
     SaveBindingRule(SaveBindingRule),
     ResetBindingRule(ResetBindingRule),
     CreateProject(CreateProject),
@@ -267,6 +269,9 @@ pub fn decide(state: &DecisionState, command: &Command) -> Result<Decision, Core
         Command::SaveServerSettings(command) => {
             server_settings::decide_save_server_settings(state, command)
         }
+        Command::ResetServerSettings(command) => {
+            settings_file::decide_reset_server_settings(state, command)
+        }
         Command::SaveBindingRule(command) => {
             decide_binding_rule(state, &BindingCommand::Save(command.clone()))
         }
@@ -314,6 +319,7 @@ fn decide_binding_rule(
 pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreError> {
     match event.event_type.as_str() {
         DISPLAY_NAME_SET_EVENT => server_settings::apply_display_name_set(state, event),
+        SETTINGS_FILE_RESET_EVENT => Ok(settings_file::apply_settings_file_reset(state, event)),
         LOCAL_AGENT_SETTINGS_SAVED_EVENT => {
             local_agent_settings::apply_local_agent_settings_saved(state, event)
         }
@@ -336,8 +342,13 @@ pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
         events.push(from_text(text).map_err(CoreError::Message)?);
     }
     let last_settings = last_setting_event_indexes(&events);
+    let last_reset = settings_file::last_reset_event_index(&events);
     let mut state = DecisionState::default();
     for (index, event) in events.iter().enumerate() {
+        // Spec 15 B180: settings events before the last reset event do not count.
+        if settings_file::is_before_last_reset(index, last_reset, &event.event_type) {
+            continue;
+        }
         // Spec 15 B171 to B174: setting events use the replay hook.
         // Spec 03 E12: every other unknown event type keeps the stop.
         if settings_file::is_setting_event_type(&event.event_type) {

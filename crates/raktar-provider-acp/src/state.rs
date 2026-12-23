@@ -113,7 +113,8 @@ impl SharedState {
         self.lock().setup.update_mode(mode_id);
     }
 
-    pub(crate) fn apply_response(
+    /// Apply the session/new reply. Spec 06 B46: an earlier config update counts first.
+    pub(crate) fn apply_new_session_response(
         &self,
         modes: Option<&SessionModeState>,
         config_options: Option<&[SessionConfigOption]>,
@@ -127,6 +128,12 @@ impl SharedState {
         {
             apply_config_options(&mut inner, options);
         }
+    }
+
+    /// Apply the agent answer to a changed option (spec 05 B166).
+    pub(crate) fn apply_option_response(&self, config_options: &[SessionConfigOption]) {
+        let mut inner = self.lock();
+        apply_config_options(&mut inner, config_options);
     }
 
     pub(crate) fn apply_load_response(

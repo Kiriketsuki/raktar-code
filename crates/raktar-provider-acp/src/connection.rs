@@ -195,8 +195,10 @@ impl AcpConnection {
         let native_id = validated_session_id(&session_id)?;
         self.session_id = Some(session_id);
         self.shared.set_session_id(native_id.clone());
-        self.shared
-            .apply_response(response.modes.as_ref(), response.config_options.as_deref());
+        self.shared.apply_new_session_response(
+            response.modes.as_ref(),
+            response.config_options.as_deref(),
+        );
         self.turn_setup.reset_turn_setup();
         Ok(self.session_start(native_id, support))
     }

@@ -242,6 +242,7 @@ fn script_new_session(
         cx,
         options.new_session_id.clone(),
         options.post_new_session_updates.clone(),
+        log,
     )?;
     Ok(())
 }
@@ -250,17 +251,25 @@ fn schedule_post_new_session_updates(
     cx: ConnectionTo<Client>,
     session_id: String,
     updates: Vec<(Duration, SessionUpdate)>,
+    log: &SharedLog,
 ) -> Result<()> {
     if updates.is_empty() {
         return Ok(());
     }
     let task_cx = cx.clone();
+    let task_log = Arc::clone(log);
     cx.spawn(async move {
         let mut at = Duration::ZERO;
         for (delay, update) in updates {
             if delay > at {
                 super::turn::wait_delay(delay - at).await?;
                 at = delay;
+            }
+            if let SessionUpdate::ConfigOptionUpdate(update) = &update {
+                task_log
+                    .lock()
+                    .expect("script log lock")
+                    .agent_config_options = Some(update.config_options.clone());
             }
             task_cx.send_notification(SessionNotification::new(session_id.clone(), update))?;
         }

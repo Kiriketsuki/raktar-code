@@ -280,6 +280,11 @@ pub async fn start_accepted(
     _events: &mut broadcast::Receiver<ProviderEvent>,
     request: TurnStartRequest,
 ) -> (String, String) {
+    rig.system
+        .handle()
+        .seed_test_turn(&request.thread_id, &request.run_id, &request.attempt_id)
+        .await
+        .expect("seed test turn");
     match rig.workers.start_turn(request).await {
         TurnStartReply::Accepted {
             turn_id,

@@ -135,6 +135,11 @@ async fn run_permission_case(rig: &WorkerRig, index: usize, case: PermissionCase
     let request = turn_request(&thread_id, &rig.workspace, case.mode, WorkStyle::Normal);
     let mut events = rig.workers.subscribe();
     let approvals_before = rig.workers.snapshot().approvals.len();
+    rig.system
+        .handle()
+        .seed_test_turn(&request.thread_id, &request.run_id, &request.attempt_id)
+        .await
+        .expect("seed test turn");
     let reply = rig.workers.start_turn(request).await;
     let (turn_id, _) = match reply {
         TurnStartReply::Accepted {

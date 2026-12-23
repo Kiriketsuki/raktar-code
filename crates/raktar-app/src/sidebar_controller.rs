@@ -17,6 +17,11 @@ use crate::top_bar::{TopBarFocus, render_top_bar, render_top_bar_content};
 
 const OVERLAY_PART_ID: &str = "sidebar-overlay";
 
+pub(crate) fn saved_sidebar_open(cx: &Context<MainWindow>) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_none_or(|runtime| runtime.state_writer.state().sidebar.is_sidebar_open())
+}
+
 pub(crate) fn bind_sidebar_shortcut(cx: &mut App) -> Result<(), String> {
     let already_bound = cx
         .key_bindings()
@@ -150,12 +155,18 @@ impl MainWindow {
             maximize: &self.maximize_focus,
             close: &self.close_focus,
         };
+        let start_move = !self.frame.overlay_open();
         render_top_bar(
             theme,
             cfg!(not(target_os = "macos")),
             &focus,
             leading,
             render_top_bar_content(theme, &self.view.top_bar()),
+            move |window| {
+                if start_move {
+                    window.start_window_move();
+                }
+            },
         )
     }
 

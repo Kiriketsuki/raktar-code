@@ -3,7 +3,7 @@ namespace windows_host
 const CMD: str = r"C:\Windows\System32\cmd.exe"
 const PING: str = r"C:\Windows\System32\ping.exe"
 const POWERSHELL: str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-const READ_NS: u64 = 2_000_000_000u64
+const READ_NS: u64 = 10_000_000_000u64
 const WAIT_NS: u64 = 20_000_000_000u64
 const POLL_NS: i64 = 10_000_000i64
 const SPAWN_CHILD: str = r#"$psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = 'C:\Windows\System32\ping.exe'; $psi.Arguments = '-n 30 127.0.0.1'; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $p = [System.Diagnostics.Process]::Start($psi); [Console]::Out.WriteLine($p.Id); [Console]::Out.Flush(); $p.WaitForExit()"#

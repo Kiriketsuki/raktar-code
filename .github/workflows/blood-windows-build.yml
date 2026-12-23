@@ -623,27 +623,6 @@ jobs:
           }
           Write-Host "Verified $($listed.Count) artifact files against SHA256SUMS.txt"
 
-      - name: Debug the PowerShell child script
-        run: |
-          $script = @'
-          $psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = 'C:\Windows\System32\ping.exe'; $psi.Arguments = '-n 30 127.0.0.1'; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $p = [System.Diagnostics.Process]::Start($psi); [Console]::Out.WriteLine($p.Id); [Console]::Out.Flush(); $p.WaitForExit()
-          '@
-          $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-          $psi = New-Object System.Diagnostics.ProcessStartInfo
-          $psi.FileName = $exe
-          $psi.Arguments = '-NoProfile -NonInteractive -Command "' + $script + '"'
-          $psi.UseShellExecute = $false
-          $psi.RedirectStandardOutput = $true
-          $psi.RedirectStandardError = $true
-          $psi.CreateNoWindow = $true
-          $p = [System.Diagnostics.Process]::Start($psi)
-          Start-Sleep -Seconds 3
-          if (-not $p.HasExited) { $p.Kill() }
-          $p.WaitForExit()
-          Write-Host "DEBUG_STDOUT=[$($p.StandardOutput.ReadToEnd())]"
-          Write-Host "DEBUG_STDERR=[$($p.StandardError.ReadToEnd())]"
-          exit 1
-
       - name: Set up the Windows test toolchain
         uses: ./.github/actions/windows-build-toolchain
         with:

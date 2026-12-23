@@ -46,6 +46,10 @@ pub struct StoreHandle {
     state_home: PathBuf,
     #[cfg(feature = "test-support")]
     thread_rows_read: Arc<AtomicUsize>,
+    #[cfg(feature = "test-support")]
+    commit_writes: Arc<AtomicUsize>,
+    #[cfg(feature = "test-support")]
+    commit_bytes: Arc<AtomicUsize>,
 }
 
 enum StoreRequest {
@@ -129,6 +133,10 @@ impl StoreHandle {
                 state_home,
                 #[cfg(feature = "test-support")]
                 thread_rows_read: Arc::new(AtomicUsize::new(0)),
+                #[cfg(feature = "test-support")]
+                commit_writes: Arc::new(AtomicUsize::new(0)),
+                #[cfg(feature = "test-support")]
+                commit_bytes: Arc::new(AtomicUsize::new(0)),
             },
             join,
         )
@@ -160,16 +168,45 @@ impl StoreHandle {
         self.thread_rows_read.store(0, Ordering::Relaxed);
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn commit_write_count(&self) -> usize {
+        self.commit_writes.load(Ordering::Relaxed)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn commit_write_bytes(&self) -> usize {
+        self.commit_bytes.load(Ordering::Relaxed)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn reset_commit_write_stats(&self) {
+        self.commit_writes.store(0, Ordering::Relaxed);
+        self.commit_bytes.store(0, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "test-support")]
+    fn record_commit_write(&self, result: &Result<CommitResult, StoreTaskError>, bytes: usize) {
+        if result.as_ref().is_ok_and(|result| !result.repeat) {
+            self.commit_writes.fetch_add(1, Ordering::Relaxed);
+            self.commit_bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
     pub async fn commit(&self, request: CommitRequest) -> Result<CommitResult, StoreTaskError> {
+        #[cfg(feature = "test-support")]
+        let write_bytes = commit_write_bytes(&request);
         let (reply, reply_rx) = oneshot::channel();
         self.requests
             .send(StoreRequest::Commit { request, reply })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
+        let result = match reply_rx.await {
             Ok(result) => result.map_err(StoreTaskError::Store),
             Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        };
+        #[cfg(feature = "test-support")]
+        self.record_commit_write(&result, write_bytes);
+        result
     }
 
     pub async fn commit_with_edits(
@@ -177,6 +214,8 @@ impl StoreHandle {
         request: CommitRequest,
         edits: Vec<StoredEdit>,
     ) -> Result<CommitResult, StoreTaskError> {
+        #[cfg(feature = "test-support")]
+        let write_bytes = commit_write_bytes(&request);
         let (reply, reply_rx) = oneshot::channel();
         self.requests
             .send(StoreRequest::CommitWithEdits {
@@ -186,10 +225,13 @@ impl StoreHandle {
             })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
+        let result = match reply_rx.await {
             Ok(result) => result.map_err(StoreTaskError::Store),
             Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        };
+        #[cfg(feature = "test-support")]
+        self.record_commit_write(&result, write_bytes);
+        result
     }
 
     pub async fn save_action(&self, action: ActionRecord) -> Result<(), StoreTaskError> {
@@ -608,4 +650,18 @@ fn scrub_with_pending(store: &mut Store, marker: &str) -> Result<(), StoreError>
             Err(error)
         }
     }
+}
+
+#[cfg(feature = "test-support")]
+fn commit_write_bytes(request: &CommitRequest) -> usize {
+    let mut bytes = request.reply_text.as_deref().map_or(0, str::len);
+    for event in &request.events {
+        bytes = bytes.saturating_add(event.payload.len());
+    }
+    for change in &request.read_model_changes {
+        if let raktar_store::ReadModelChange::Put { record_text, .. } = change {
+            bytes = bytes.saturating_add(record_text.len());
+        }
+    }
+    bytes
 }

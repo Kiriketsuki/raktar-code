@@ -73,7 +73,7 @@ fn assert_later_turn_delivered(events: &[TurnEvent]) {
     let delivered = events.iter().any(|event| match event {
         TurnEvent::Activity(change) => matches!(
             &change.body,
-            ActivityBody::Text { text } if text == LATER_TURN_TEXT
+            ActivityBody::TextPart { text } if text == LATER_TURN_TEXT
         ),
         _ => false,
     });

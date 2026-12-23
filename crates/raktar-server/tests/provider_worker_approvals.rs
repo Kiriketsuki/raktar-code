@@ -76,8 +76,8 @@ async fn one_turn_through_internal_exchanges_streams_activity_answers_one_approv
     assert_eq!(status, ProviderTurnStatus::Completed);
     assert!(error.is_none());
     let texts = activity_texts(&items);
-    assert!(texts.iter().any(|text| text == "Stream"));
     assert!(texts.iter().any(|text| text == "Streaming text."));
+    assert!(!texts.iter().any(|text| text == "Stream"));
     assert!(
         texts
             .iter()

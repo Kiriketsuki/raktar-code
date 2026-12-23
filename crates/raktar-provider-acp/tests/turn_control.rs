@@ -64,8 +64,8 @@ fn turn_end(events: &[TurnEvent]) -> &TurnEnd {
 
 fn text_of(change: &ActivityItemChange) -> &str {
     match &change.body {
-        ActivityBody::Text { text } => text,
-        other => panic!("expected text body, got {other:?}"),
+        ActivityBody::TextPart { text } => text,
+        other => panic!("expected text part body, got {other:?}"),
     }
 }
 
@@ -193,7 +193,8 @@ fn a11_e11_bad_session_update_is_ignored() {
         .into_iter()
         .filter(|change| change.kind == ActivityKind::Message)
         .collect();
-    assert_eq!(text_of(messages.last().expect("message")), "continued");
+    let text: String = messages.iter().map(|change| text_of(change)).collect();
+    assert_eq!(text, "continued");
 }
 
 #[test]
@@ -343,7 +344,8 @@ fn b84_load_replay_makes_no_activity_item() {
         .filter(|change| change.kind == ActivityKind::Message)
         .collect();
     assert!(!messages.is_empty());
-    assert!(messages.iter().all(|change| text_of(change) == "new"));
+    let text: String = messages.iter().map(|change| text_of(change)).collect();
+    assert_eq!(text, "new");
     assert!(
         messages
             .iter()

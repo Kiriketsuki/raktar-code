@@ -6,7 +6,9 @@ use raktar_messages::{LocalAgentSettings, ProviderRecord};
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
 use raktar_store::{EventFilter, Store, StoredEvent, TargetKind};
-use raktar_wire::{KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, SERVER_SETTINGS_SAVE};
+use raktar_wire::{
+    KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, PROJECT_CREATE, SERVER_SETTINGS_SAVE,
+};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -330,6 +332,28 @@ impl CommandHandle {
             .await
             .map_err(|_| CommandError::TaskClosed)?;
         reply_rx.await.map_err(|_| CommandError::TaskClosed)?
+    }
+
+    pub async fn create_project(
+        &self,
+        command_id: &str,
+        project_id: &str,
+        title: &str,
+        workspace_root: &str,
+        create_folder: bool,
+    ) -> Result<CommandReply, CommandError> {
+        let request = CommandRequest {
+            command_id: command_id.to_string(),
+            command_name: PROJECT_CREATE.to_string(),
+            target_kind: TargetKind::Project,
+            target: project_id.to_string(),
+            payload: CommandPayload::CreateProject {
+                title: title.to_string(),
+                workspace_root: workspace_root.to_string(),
+                create_folder,
+            },
+        };
+        self.submit(request).await
     }
 
     fn environment_request(

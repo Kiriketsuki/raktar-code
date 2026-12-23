@@ -33,7 +33,6 @@ Waiting after Slice 1:
 - Composer banners: later parts of this area and areas 05, 06, 12, 13, 21 and 24. The connection banner belongs to `14-interface-state-and-sync.md`.
 - Model change in an existing thread: `13-thread-operations-and-status.md` and `05-provider-engine.md`.
 - Default permission mode setting and project overrides: a later part of `15-settings-and-preferences.md`.
-- Draft discard action: later parts of this area and `09-sidebar-and-threads.md`.
 - Draft workspace and branch pickers, and the reset of their choices on a draft move: `07-projects-workspaces.md` and `19-git-and-checkpoints.md`.
 - Permission mode limits per provider or folder, and the policy cap: `05-provider-engine.md` and `25-observability-and-policy.md`.
 - Provider and model chooser extras such as search and favorites: later parts of this area, `06-provider-onboarding.md` and `15-settings-and-preferences.md`.
@@ -52,6 +51,7 @@ Outside this area:
 - Server commands and run rules for create, send, queue, steer and stop: `04-orchestration-core.md`.
 - Model list, default model entry, provider record and onboarding: `06-provider-onboarding.md`.
 - Draft storage, saved draft record and promotion target: `14-interface-state-and-sync.md`.
+- Rows of unsent drafts and the discard of a draft: `09-sidebar-and-threads.md` B66 to B72.
 - Send shortcut setting and providers settings page: `15-settings-and-preferences.md`.
 - Stop control, pending stop state, unanswered stop, Emergency stop, queue edit and remove: `13-thread-operations-and-status.md`.
 - Approval cards, request rows and answers: `12-requests-and-approvals.md`.
@@ -111,7 +111,7 @@ It adds these local terms.
 - B18. The send shortcut in the composer starts a send when text is nonblank. Area 08 owns shortcut and line break keys. Area 15 owns the send shortcut setting.
 - B19. With no in-flight run, send sends one message with automatic choice through area 04.
 - B20. Send needs an enabled provider and a ready local connection. A draft send also needs an available project. B60 gives the connection rule for the environment of the draft or thread in Slice 2.
-- B21. The app clears the composer text after a send starts.
+- B21. The app clears the composer text after a send starts. `14-interface-state-and-sync.md` B167 says how long the app keeps a copy of this text.
 - B22. While a thread has an in-flight run, send uses the steer choice through area 04. Area 04 B16 and B22 own the steer and queue fallback rules. While an approval request waits, `12-requests-and-approvals.md` B24 to B28 say what the send does first.
 - B23. Queued messages show above the composer with the queued count. Area 13 owns edit and remove of a queued message.
 - B24. Text over 120,000 characters shows a notice with the excess count and sends nothing. The app trims outer white space first and then counts UTF-16 code units. The excess count uses the same unit. The baseline counts the larger of two lengths. They are the trimmed text, and the trimmed text with each citation written out in full. Citations wait for `11-conversation-timeline.md`.

@@ -199,7 +199,7 @@ fn b62_a14_selection_over_two_table_cells(cx: &mut TestAppContext) {
         })
         .expect("second cell selection");
     assert!(!second.is_empty() && second.contains("gamma"));
-    cx.simulate_keystrokes("ctrl-c");
+    cx.simulate_keystrokes("secondary-c");
     let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(clipboard, Some(second));
 }

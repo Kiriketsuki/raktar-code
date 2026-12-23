@@ -149,6 +149,10 @@ impl StateWriteRunner {
         self.schedule = schedule_draft_write(self.schedule, now_ms);
     }
 
+    pub fn replace_drafts(&mut self, drafts: BTreeMap<String, Draft>) {
+        self.state.drafts = drafts;
+    }
+
     pub fn set_thread_texts(&mut self, thread_texts: SavedThreadTexts, now_ms: i64) {
         self.state.thread_texts = thread_texts;
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);

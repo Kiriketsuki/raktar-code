@@ -10,6 +10,7 @@ use raktar_client::{
 use raktar_wire::{CATALOG_ROW_ID_FIELD, ErrorPayload, ErrorTag};
 use serde_json::Value;
 
+use crate::catalog_data::{CREATED_AT_FIELD, LAST_PERSON_MESSAGE_AT_FIELD, UPDATED_AT_FIELD};
 use crate::route_view::{CatalogData, ProjectRow, ThreadData, ThreadFailure, ThreadRow};
 
 // The local server binary keeps its version and migration head for one app run.
@@ -543,31 +544,33 @@ fn failure_from_client(error: &ClientError) -> ThreadFailure {
 
 fn project_row(value: &Value) -> Option<ProjectRow> {
     let project_id = value.get(ID_FIELD)?.as_str()?.to_string();
-    let title = value
-        .get(TITLE_FIELD)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    Some(ProjectRow { project_id, title })
+    Some(ProjectRow {
+        project_id,
+        title: text_field(value, TITLE_FIELD),
+        updated_at: text_field(value, UPDATED_AT_FIELD),
+    })
 }
 
 fn thread_row(value: &Value) -> Option<ThreadRow> {
     let thread_id = value.get(ID_FIELD)?.as_str()?.to_string();
-    let project_id = value
-        .get(PROJECT_ID_FIELD)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let title = value
-        .get(TITLE_FIELD)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
     Some(ThreadRow {
         thread_id,
-        project_id,
-        title,
+        project_id: text_field(value, PROJECT_ID_FIELD),
+        title: text_field(value, TITLE_FIELD),
+        created_at: text_field(value, CREATED_AT_FIELD),
+        last_person_message_at: value
+            .get(LAST_PERSON_MESSAGE_AT_FIELD)
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
+}
+
+fn text_field(value: &Value, name: &str) -> String {
+    value
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn thread_title(projection: Option<&Value>) -> Option<String> {
@@ -733,11 +736,29 @@ mod tests {
 
     #[test]
     fn b16_catalog_rows_and_projection_title_are_plain_data() {
-        let value = json!({"id": "t9", "project_id": "p9", "title": "Nine"});
+        let value = json!({
+            "id": "t9",
+            "project_id": "p9",
+            "title": "Nine",
+            "created_at": "2027-01-01T00:00:00Z",
+            "last_person_message_at": "2027-01-01T00:05:00Z",
+        });
         let row = thread_row(&value).expect("thread row");
         assert_eq!(row.thread_id, "t9");
         assert_eq!(row.project_id, "p9");
         assert_eq!(row.title, "Nine");
+        assert_eq!(row.created_at, "2027-01-01T00:00:00Z");
+        assert_eq!(
+            row.last_person_message_at.as_deref(),
+            Some("2027-01-01T00:05:00Z")
+        );
+        let without_time =
+            thread_row(&json!({"id": "t8", "project_id": "p9"})).expect("thread row without time");
+        assert_eq!(without_time.last_person_message_at, None);
+        assert_eq!(without_time.created_at, "");
+        let project = project_row(&json!({"id": "p9", "title": "Nine", "updated_at": "t"}))
+            .expect("project row");
+        assert_eq!(project.updated_at, "t");
         assert!(thread_row(&json!({"title": "No id"})).is_none());
         let title = thread_title(Some(&json!({"thread": {"title": "Renamed"}})));
         assert_eq!(title.as_deref(), Some("Renamed"));

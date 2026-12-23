@@ -20,7 +20,6 @@ use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
 use crate::local_state::LocalState;
-use crate::main_route::render_route_content;
 use crate::notice_view::StandingNoticeView;
 use crate::open_parts_state::OpenPartsState;
 use crate::preferences::DevicePreferences;
@@ -46,7 +45,7 @@ use crate::window_title::window_title;
 pub struct AppRuntime {
     pub(crate) shell: Option<ShellHandle>,
     placement: PlacementTracker,
-    store: Option<FileStateStore>,
+    pub(crate) store: Option<FileStateStore>,
     started: Instant,
     pub(crate) fatal_shown: bool,
     pub(crate) state_writer: StateWriteRunner,
@@ -262,6 +261,7 @@ pub struct MainWindow {
     pub(crate) state: MainViewState,
     pub(crate) view: RouteView,
     pub(crate) app_shown: bool,
+    pub(crate) home_note: Option<&'static str>,
     pub(crate) frame: SidebarFrame,
     pub(crate) open_parts: Entity<OpenPartsState>,
     pub(crate) sidebar_toggle_focus: FocusHandle,
@@ -312,6 +312,7 @@ impl MainWindow {
             state: MainViewState::new(),
             view: RouteView::new(),
             app_shown: false,
+            home_note: None,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_open, false),
             open_parts: cx.new(|_| OpenPartsState::new()),
             sidebar_toggle_focus: cx.focus_handle(),
@@ -484,10 +485,8 @@ impl Render for MainWindow {
         let content = self.state.content(now);
         let retry_click =
             cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.retry(cx));
-        let home_click = cx
-            .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
         let main_area = if self.app_shown {
-            render_route_content(&theme, self.view.result(), &self.home_focus, home_click)
+            self.render_route_area(&theme, cx)
         } else {
             render_main_content(&theme, content, &self.retry_focus, retry_click)
         };

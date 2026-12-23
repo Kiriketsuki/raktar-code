@@ -31,6 +31,7 @@ use binding_rules::{
     BINDING_RULE_RESET_EVENT, BINDING_RULE_SAVED_EVENT, BindingCommand, BindingProblem,
     BindingReply, BindingRule, BindingRuleError, BindingState, ResetBindingRule, SaveBindingRule,
 };
+use std::collections::BTreeMap;
 
 pub use action_queue::{
     ActionQueue, ActionQueueError, MAX_ACTION_ATTEMPTS, PROCESS_ENDED_REASON, QueueKinds,
@@ -155,8 +156,8 @@ pub struct DecisionState {
     provider_records: Vec<(String, ProviderRecord)>,
     local_agent_settings: Vec<(String, LocalAgentSettings)>,
     projects: Vec<ProjectRecord>,
-    threads: Vec<ThreadRecord>,
-    thread_stream_positions: Vec<(String, u64)>,
+    threads: BTreeMap<String, ThreadRecord>,
+    thread_stream_positions: BTreeMap<String, u64>,
     settings_file_rejected: bool,
 }
 
@@ -204,14 +205,12 @@ impl DecisionState {
         })
     }
 
-    pub fn threads(&self) -> &[ThreadRecord] {
-        &self.threads
+    pub fn threads(&self) -> Vec<&ThreadRecord> {
+        self.threads.values().collect()
     }
 
     pub fn thread(&self, thread_id: &str) -> Option<&ThreadRecord> {
-        self.threads
-            .iter()
-            .find(|thread| thread.thread_id == thread_id)
+        self.threads.get(thread_id)
     }
 
     pub fn settings_file_rejected(&self) -> bool {
@@ -291,45 +290,17 @@ impl DecisionState {
 
     pub(crate) fn replace_thread(mut self, record: ThreadRecord, stream_position: u64) -> Self {
         let thread_id = record.thread_id.clone();
-        let mut threads = Vec::with_capacity(self.threads.len().saturating_add(1));
-        let mut incoming = Some(record);
-        for stored in self.threads {
-            if stored.thread_id == thread_id {
-                if let Some(next_record) = incoming.take() {
-                    threads.push(next_record);
-                }
-            } else {
-                threads.push(stored);
-            }
-        }
-        if let Some(next_record) = incoming {
-            threads.push(next_record);
-        }
-        self.threads = threads;
-        let mut positions =
-            Vec::with_capacity(self.thread_stream_positions.len().saturating_add(1));
-        let mut updated = false;
-        for (stored_id, stored_position) in self.thread_stream_positions {
-            if stored_id == thread_id {
-                positions.push((stored_id, stream_position));
-                updated = true;
-            } else {
-                positions.push((stored_id, stored_position));
-            }
-        }
-        if !updated {
-            positions.push((thread_id, stream_position));
-        }
-        self.thread_stream_positions = positions;
+        self.threads.insert(thread_id.clone(), record);
+        self.thread_stream_positions.insert(thread_id, stream_position);
         self
     }
 
     pub(crate) fn next_thread_stream_position(&self, thread_id: &str) -> Result<u64, CoreError> {
         let current = self
             .thread_stream_positions
-            .iter()
-            .find(|(stored_id, _)| stored_id == thread_id)
-            .map_or(0, |(_, position)| *position);
+            .get(thread_id)
+            .copied()
+            .unwrap_or(0);
         current
             .checked_add(1)
             .ok_or(CoreError::StreamPositionOverflow)

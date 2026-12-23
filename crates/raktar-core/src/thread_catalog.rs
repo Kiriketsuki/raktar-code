@@ -2,8 +2,7 @@ use crate::run_state::presented_run;
 use crate::run_types::{MESSAGE_MAKER_USER, THREAD_CATALOG_RECORD_KIND};
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
-    MessageError, PresentedRunSummary, ReadModelChange, RunRecord, ThreadCatalogSummary, ToValue,
-    to_text,
+    MessageError, PresentedRunSummary, ReadModelChange, RunRecord, ThreadCatalogSummary, to_text,
 };
 
 const THREAD_CATALOG_PLACE: u64 = 0;

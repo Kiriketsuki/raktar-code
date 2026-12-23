@@ -6,7 +6,7 @@ use raktar_core::{
     THREAD_CATALOG_RECORD_KIND, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
     THREAD_REACTIVATED_EVENT, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
 };
-use raktar_messages::{Event, FromValue, ProjectRecord, ThreadRecord};
+use raktar_messages::{Event, FromValue, ProjectRecord, ThreadRecord, from_text};
 use raktar_store::{ReadModelRow, StoredEvent};
 use raktar_wire::{
     CATALOG_CHANGE_THREAD_CHANGED, CatalogChange, CatalogSnapshot, CatalogUpdate, Envelope,

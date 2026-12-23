@@ -1,6 +1,6 @@
 use raktar_store::{
-    ActionRecord, CommitRequest, CommitResult, EventFilter, ReadModelRow, Store, StoreError,
-    StoredEvent,
+    ActionRecord, CommitRequest, CommitResult, EventFilter, ReadModelRow, ReadModelSnapshot, Store,
+    StoreError, StoredEvent,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -62,6 +62,10 @@ enum StoreRequest {
     ReadModelRows {
         kind: String,
         reply: oneshot::Sender<Result<Vec<ReadModelRow>, StoreError>>,
+    },
+    ReadModelSnapshot {
+        kinds: Vec<String>,
+        reply: oneshot::Sender<Result<ReadModelSnapshot, StoreError>>,
     },
     Shutdown,
 }
@@ -175,6 +179,24 @@ impl StoreHandle {
         }
     }
 
+    pub async fn read_model_snapshot(
+        &self,
+        kinds: &[&str],
+    ) -> Result<ReadModelSnapshot, StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.requests
+            .send(StoreRequest::ReadModelSnapshot {
+                kinds: kinds.iter().map(|kind| kind.to_string()).collect(),
+                reply,
+            })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
     pub async fn shutdown(&self) {
         if self.requests.send(StoreRequest::Shutdown).await.is_err() {
             tracing::debug!(
@@ -206,6 +228,14 @@ async fn run_store_task(mut store: Store, mut inbox: mpsc::Receiver<StoreRequest
             }
             StoreRequest::ReadModelRows { kind, reply } => {
                 send_store_reply(reply, store.read_model_rows(&kind), "read model rows");
+            }
+            StoreRequest::ReadModelSnapshot { kinds, reply } => {
+                let refs: Vec<&str> = kinds.iter().map(String::as_str).collect();
+                send_store_reply(
+                    reply,
+                    store.read_model_snapshot(&refs),
+                    "read model snapshot",
+                );
             }
             StoreRequest::Shutdown => return,
         }

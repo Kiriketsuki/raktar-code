@@ -158,3 +158,10 @@ pub struct ReadModelRow {
     pub key: String,
     pub record_text: String,
 }
+
+/// Read model rows and the projection position from one store read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadModelSnapshot {
+    pub rows: Vec<ReadModelRow>,
+    pub position: i64,
+}

@@ -25,6 +25,7 @@ mod provider;
 mod server_settings;
 mod settings_file;
 pub mod text;
+mod thread;
 
 use binding_rules::{
     BINDING_RULE_RESET_EVENT, BINDING_RULE_SAVED_EVENT, BindingCommand, BindingProblem,
@@ -61,7 +62,7 @@ pub use provider::{
     ProviderCheckResult, ProviderDecision, RecordProviderCheck, check_cache_lifetime_ms,
     decode_stored_provider_record, record_provider_check,
 };
-pub use raktar_messages::ProjectRecord;
+pub use raktar_messages::{ProjectRecord, ThreadRecord};
 pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
     SaveServerSettings,
@@ -71,6 +72,15 @@ pub use settings_file::{
     settings_file_guard,
 };
 pub use text::{ID_MAX_LENGTH, cut_utf16, id_within_limit, trim_white_space, utf16_length};
+pub use thread::{
+    CreateThread, DEFAULT_THREAD_PAGE_SIZE, DeleteThread, PERMISSION_MODE_ACCEPT_EDITS,
+    PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_ROUTINE_ACTIONS, PERMISSION_MODE_UNRESTRICTED,
+    PERMISSION_MODES, RenameThread, RetireThread, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
+    THREAD_EVENT_TYPES, THREAD_MODEL_MAX_CHARS, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT,
+    THREAD_RETIRED_EVENT, THREAD_STATUS_IDLE, THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS,
+    ThreadError, WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES, read_thread_record,
+    thread_stream,
+};
 
 use raktar_messages::{
     Event, LocalAgentSettings, MessageError, ProviderRecord, ReadModelChange, from_text,
@@ -85,6 +95,7 @@ pub enum CoreError {
     InvalidProviderId,
     BindingRule(BindingRuleError),
     Project(ProjectError),
+    Thread(ThreadError),
     StreamPositionOverflow,
     UnknownEventType(String),
     Message(MessageError),
@@ -96,6 +107,10 @@ pub enum Command {
     SaveBindingRule(SaveBindingRule),
     ResetBindingRule(ResetBindingRule),
     CreateProject(CreateProject),
+    CreateThread(CreateThread),
+    RenameThread(RenameThread),
+    DeleteThread(DeleteThread),
+    RetireThread(RetireThread),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +137,12 @@ pub enum Reply {
     ProjectCreated {
         project: ProjectRecord,
     },
+    ThreadCreated {
+        thread: ThreadRecord,
+    },
+    ThreadRenamed,
+    ThreadDeleted,
+    ThreadRetired,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -132,6 +153,8 @@ pub struct DecisionState {
     provider_records: Vec<(String, ProviderRecord)>,
     local_agent_settings: Vec<(String, LocalAgentSettings)>,
     projects: Vec<ProjectRecord>,
+    threads: Vec<ThreadRecord>,
+    thread_stream_positions: Vec<(String, u64)>,
     settings_file_rejected: bool,
 }
 
@@ -177,6 +200,16 @@ impl DecisionState {
             project.deleted_at.is_none()
                 && workspace_roots_equal(&project.workspace_root, workspace_root)
         })
+    }
+
+    pub fn threads(&self) -> &[ThreadRecord] {
+        &self.threads
+    }
+
+    pub fn thread(&self, thread_id: &str) -> Option<&ThreadRecord> {
+        self.threads
+            .iter()
+            .find(|thread| thread.thread_id == thread_id)
     }
 
     pub fn settings_file_rejected(&self) -> bool {
@@ -253,6 +286,52 @@ impl DecisionState {
         self.projects = projects;
         self
     }
+
+    pub(crate) fn replace_thread(mut self, record: ThreadRecord, stream_position: u64) -> Self {
+        let thread_id = record.thread_id.clone();
+        let mut threads = Vec::with_capacity(self.threads.len().saturating_add(1));
+        let mut incoming = Some(record);
+        for stored in self.threads {
+            if stored.thread_id == thread_id {
+                if let Some(next_record) = incoming.take() {
+                    threads.push(next_record);
+                }
+            } else {
+                threads.push(stored);
+            }
+        }
+        if let Some(next_record) = incoming {
+            threads.push(next_record);
+        }
+        self.threads = threads;
+        let mut positions =
+            Vec::with_capacity(self.thread_stream_positions.len().saturating_add(1));
+        let mut updated = false;
+        for (stored_id, stored_position) in self.thread_stream_positions {
+            if stored_id == thread_id {
+                positions.push((stored_id, stream_position));
+                updated = true;
+            } else {
+                positions.push((stored_id, stored_position));
+            }
+        }
+        if !updated {
+            positions.push((thread_id, stream_position));
+        }
+        self.thread_stream_positions = positions;
+        self
+    }
+
+    pub(crate) fn next_thread_stream_position(&self, thread_id: &str) -> Result<u64, CoreError> {
+        let current = self
+            .thread_stream_positions
+            .iter()
+            .find(|(stored_id, _)| stored_id == thread_id)
+            .map_or(0, |(_, position)| *position);
+        current
+            .checked_add(1)
+            .ok_or(CoreError::StreamPositionOverflow)
+    }
 }
 
 pub fn decide_save_local_agent_settings(
@@ -274,6 +353,10 @@ pub fn decide(state: &DecisionState, command: &Command) -> Result<Decision, Core
             decide_binding_rule(state, &BindingCommand::Reset(command.clone()))
         }
         Command::CreateProject(command) => project::decide_create_project(state, command),
+        Command::CreateThread(command) => thread::decide_create_thread(state, command),
+        Command::RenameThread(command) => thread::decide_rename_thread(state, command),
+        Command::DeleteThread(command) => thread::decide_delete_thread(state, command),
+        Command::RetireThread(command) => thread::decide_retire_thread(state, command),
     }
 }
 
@@ -326,6 +409,8 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
         }
         PROVIDER_RECORD_SAVED_EVENT => provider::apply_provider_record_changed(state, event),
         PROJECT_CREATED_EVENT => project::apply_project_created(state, event),
+        THREAD_CREATED_EVENT | THREAD_RENAMED_EVENT | THREAD_RETIRED_EVENT
+        | THREAD_DELETED_EVENT => thread::apply_thread_event(state, event),
         _ => Err(CoreError::UnknownEventType(event.event_type.clone())),
     }
 }

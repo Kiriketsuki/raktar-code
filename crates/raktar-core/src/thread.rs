@@ -1,0 +1,415 @@
+//! Pure rules for threads and their lifecycle commands.
+
+use crate::local_agent_settings::is_valid_provider_id;
+use crate::text::{id_within_limit, trim_white_space, utf16_length};
+use crate::{CoreError, Decision, DecisionState, Reply};
+use raktar_messages::{
+    Event, FromValue, MessageError, ProviderStatus, ReadModelChange, ThreadRecord, ToValue,
+    from_text, to_text,
+};
+
+pub const THREAD_CREATED_EVENT: &str = "thread.created";
+pub const THREAD_RENAMED_EVENT: &str = "thread.renamed";
+pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
+pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
+pub const THREAD_EVENT_TYPES: [&str; 4] = [
+    THREAD_CREATED_EVENT,
+    THREAD_RENAMED_EVENT,
+    THREAD_RETIRED_EVENT,
+    THREAD_DELETED_EVENT,
+];
+pub const THREAD_RECORD_KIND: &str = "thread";
+pub const THREAD_STREAM_PREFIX: &str = "thread:";
+pub const THREAD_STATUS_IDLE: &str = "idle";
+pub const THREAD_TITLE_MAX_CHARS: usize = 1_000;
+pub const THREAD_MODEL_MAX_CHARS: usize = 128;
+/// Build choice of Raktar Code: default page size for thread history reads.
+pub const DEFAULT_THREAD_PAGE_SIZE: u32 = 50;
+
+pub const PERMISSION_MODE_ASK_FIRST: &str = "ask_first";
+pub const PERMISSION_MODE_ACCEPT_EDITS: &str = "accept_edits";
+pub const PERMISSION_MODE_ROUTINE_ACTIONS: &str = "routine_actions";
+pub const PERMISSION_MODE_UNRESTRICTED: &str = "unrestricted";
+pub const PERMISSION_MODES: [&str; 4] = [
+    PERMISSION_MODE_ASK_FIRST,
+    PERMISSION_MODE_ACCEPT_EDITS,
+    PERMISSION_MODE_ROUTINE_ACTIONS,
+    PERMISSION_MODE_UNRESTRICTED,
+];
+pub const WORK_STYLE_PLAN_ONLY: &str = "plan_only";
+pub const WORK_STYLE_NORMAL: &str = "normal_work";
+pub const WORK_STYLES: [&str; 2] = [WORK_STYLE_PLAN_ONLY, WORK_STYLE_NORMAL];
+const FIRST_THREAD_STREAM_POSITION: u64 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateThread {
+    pub command_id: String,
+    pub event_id: String,
+    pub occurred_at: String,
+    pub thread_id: String,
+    pub project_id: String,
+    pub title: String,
+    pub provider: String,
+    pub model: String,
+    pub permission_mode: String,
+    pub work_style: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenameThread {
+    pub command_id: String,
+    pub event_id: String,
+    pub occurred_at: String,
+    pub thread_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetireThread {
+    pub command_id: String,
+    pub event_id: String,
+    pub occurred_at: String,
+    pub thread_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteThread {
+    pub command_id: String,
+    pub event_id: String,
+    pub occurred_at: String,
+    pub thread_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadError {
+    InvalidId,
+    InvalidTitle { units: usize, limit: usize },
+    InvalidModel { units: usize, limit: usize },
+    InvalidProvider,
+    InvalidPermissionMode,
+    InvalidWorkStyle,
+    ProjectNotFound,
+    ThreadExists,
+    ThreadNotFound,
+    ProviderUnknown,
+    ProviderDisabled,
+    MalformedEventPayload,
+    Message(MessageError),
+}
+
+/// Stream name of one thread event stream. Issue #176 interface.
+pub fn thread_stream(thread_id: &str) -> String {
+    format!("{THREAD_STREAM_PREFIX}{thread_id}")
+}
+
+/// Read one stored thread record row text. Spec 03 B15.
+pub fn read_thread_record(record_text: &str) -> Result<ThreadRecord, CoreError> {
+    from_text(record_text).map_err(CoreError::Message)
+}
+
+pub(crate) fn decide_create_thread(
+    state: &DecisionState,
+    command: &CreateThread,
+) -> Result<Decision, CoreError> {
+    validate_create_ids(command)?;
+    validate_provider_id_text(&command.provider)?;
+    validate_model(&command.model)?;
+    validate_permission_mode(&command.permission_mode)?;
+    validate_work_style(&command.work_style)?;
+    let title = validated_title(&command.title)?;
+    let project_id = trim_white_space(&command.project_id).to_string();
+    let thread_id = trim_white_space(&command.thread_id).to_string();
+    require_active_project(state, &project_id)?;
+    if state.thread(&thread_id).is_some() {
+        return Err(CoreError::Thread(ThreadError::ThreadExists));
+    }
+    let provider = validate_provider_available(state, &command.provider)?;
+    let record = new_thread_record(command, thread_id, project_id, title, provider);
+    let event = thread_event(
+        &EventInput {
+            command_id: &command.command_id,
+            event_id: &command.event_id,
+            occurred_at: &command.occurred_at,
+            event_type: THREAD_CREATED_EVENT,
+        },
+        &record,
+        FIRST_THREAD_STREAM_POSITION,
+    );
+    let change = thread_read_model_change(&record)?;
+    Ok(Decision {
+        events: vec![event],
+        read_model_changes: vec![change],
+        reply: Reply::ThreadCreated { thread: record },
+        dropped_rule_count: 0,
+    })
+}
+
+pub(crate) fn decide_rename_thread(
+    state: &DecisionState,
+    command: &RenameThread,
+) -> Result<Decision, CoreError> {
+    validate_common_ids(&command.command_id, &command.thread_id)?;
+    let title = validated_title(&command.title)?;
+    let current = require_thread(state, &command.thread_id)?;
+    let record = ThreadRecord {
+        title,
+        updated_at: command.occurred_at.clone(),
+        ..current.clone()
+    };
+    let position = state.next_thread_stream_position(&current.thread_id)?;
+    let event = thread_event(
+        &EventInput {
+            command_id: &command.command_id,
+            event_id: &command.event_id,
+            occurred_at: &command.occurred_at,
+            event_type: THREAD_RENAMED_EVENT,
+        },
+        &record,
+        position,
+    );
+    let change = thread_read_model_change(&record)?;
+    Ok(Decision {
+        events: vec![event],
+        read_model_changes: vec![change],
+        reply: Reply::ThreadRenamed,
+        dropped_rule_count: 0,
+    })
+}
+
+pub(crate) fn decide_delete_thread(
+    state: &DecisionState,
+    command: &DeleteThread,
+) -> Result<Decision, CoreError> {
+    validate_common_ids(&command.command_id, &command.thread_id)?;
+    let current = require_thread(state, &command.thread_id)?;
+    let record = ThreadRecord {
+        deleted_at: Some(command.occurred_at.clone()),
+        updated_at: command.occurred_at.clone(),
+        ..current.clone()
+    };
+    let position = state.next_thread_stream_position(&current.thread_id)?;
+    let event = thread_event(
+        &EventInput {
+            command_id: &command.command_id,
+            event_id: &command.event_id,
+            occurred_at: &command.occurred_at,
+            event_type: THREAD_DELETED_EVENT,
+        },
+        &record,
+        position,
+    );
+    let change = thread_read_model_change(&record)?;
+    Ok(Decision {
+        events: vec![event],
+        read_model_changes: vec![change],
+        reply: Reply::ThreadDeleted,
+        dropped_rule_count: 0,
+    })
+}
+
+pub(crate) fn decide_retire_thread(
+    state: &DecisionState,
+    command: &RetireThread,
+) -> Result<Decision, CoreError> {
+    validate_common_ids(&command.command_id, &command.thread_id)?;
+    let current = require_thread(state, &command.thread_id)?;
+    if current.retired {
+        return Ok(Decision {
+            events: Vec::new(),
+            read_model_changes: Vec::new(),
+            reply: Reply::ThreadRetired,
+            dropped_rule_count: 0,
+        });
+    }
+    let record = ThreadRecord {
+        retired: true,
+        retired_at: Some(command.occurred_at.clone()),
+        updated_at: command.occurred_at.clone(),
+        ..current.clone()
+    };
+    let position = state.next_thread_stream_position(&current.thread_id)?;
+    let event = thread_event(
+        &EventInput {
+            command_id: &command.command_id,
+            event_id: &command.event_id,
+            occurred_at: &command.occurred_at,
+            event_type: THREAD_RETIRED_EVENT,
+        },
+        &record,
+        position,
+    );
+    let change = thread_read_model_change(&record)?;
+    Ok(Decision {
+        events: vec![event],
+        read_model_changes: vec![change],
+        reply: Reply::ThreadRetired,
+        dropped_rule_count: 0,
+    })
+}
+
+pub(crate) fn apply_thread_event(
+    state: DecisionState,
+    event: &Event,
+) -> Result<DecisionState, CoreError> {
+    let record = ThreadRecord::from_value(event.payload.clone())
+        .map_err(|error| CoreError::Thread(ThreadError::Message(MessageError::Value(error))))?;
+    if event.stream != thread_stream(&record.thread_id) {
+        return Err(CoreError::Thread(ThreadError::MalformedEventPayload));
+    }
+    Ok(state.replace_thread(record, event.stream_position))
+}
+
+struct EventInput<'a> {
+    command_id: &'a str,
+    event_id: &'a str,
+    occurred_at: &'a str,
+    event_type: &'a str,
+}
+
+fn thread_event(input: &EventInput<'_>, record: &ThreadRecord, position: u64) -> Event {
+    Event {
+        event_sequence: 0,
+        event_id: input.event_id.to_string(),
+        command_id: Some(input.command_id.to_string()),
+        stream: thread_stream(&record.thread_id),
+        stream_position: position,
+        event_type: input.event_type.to_string(),
+        occurred_at: input.occurred_at.to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload: record.to_value(),
+    }
+}
+
+fn validate_create_ids(command: &CreateThread) -> Result<(), CoreError> {
+    if !id_within_limit(&command.command_id)
+        || !id_within_limit(&command.thread_id)
+        || !id_within_limit(&command.project_id)
+    {
+        return Err(CoreError::Thread(ThreadError::InvalidId));
+    }
+    Ok(())
+}
+
+fn validate_common_ids(command_id: &str, thread_id: &str) -> Result<(), CoreError> {
+    if !id_within_limit(command_id) || !id_within_limit(thread_id) {
+        return Err(CoreError::Thread(ThreadError::InvalidId));
+    }
+    Ok(())
+}
+
+fn validated_title(raw_title: &str) -> Result<String, CoreError> {
+    let trimmed = trim_white_space(raw_title);
+    let units = utf16_length(trimmed);
+    if !(1..=THREAD_TITLE_MAX_CHARS).contains(&units) {
+        return Err(CoreError::Thread(ThreadError::InvalidTitle {
+            units,
+            limit: THREAD_TITLE_MAX_CHARS,
+        }));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_model(raw_model: &str) -> Result<String, CoreError> {
+    let trimmed = trim_white_space(raw_model);
+    let units = utf16_length(trimmed);
+    if !(1..=THREAD_MODEL_MAX_CHARS).contains(&units) {
+        return Err(CoreError::Thread(ThreadError::InvalidModel {
+            units,
+            limit: THREAD_MODEL_MAX_CHARS,
+        }));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_provider_id_text(raw_provider: &str) -> Result<String, CoreError> {
+    let trimmed = trim_white_space(raw_provider);
+    if !is_valid_provider_id(trimmed) {
+        return Err(CoreError::Thread(ThreadError::InvalidProvider));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_provider_available(
+    state: &DecisionState,
+    provider_id: &str,
+) -> Result<String, CoreError> {
+    let provider = validate_provider_id_text(provider_id)?;
+    match state.provider_record(&provider) {
+        None => Err(CoreError::Thread(ThreadError::ProviderUnknown)),
+        Some(record) if record.status == ProviderStatus::Disabled => {
+            Err(CoreError::Thread(ThreadError::ProviderDisabled))
+        }
+        Some(_) => Ok(provider),
+    }
+}
+
+fn validate_permission_mode(raw_mode: &str) -> Result<String, CoreError> {
+    let trimmed = trim_white_space(raw_mode);
+    if !PERMISSION_MODES.contains(&trimmed) {
+        return Err(CoreError::Thread(ThreadError::InvalidPermissionMode));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_work_style(raw_style: &str) -> Result<String, CoreError> {
+    let trimmed = trim_white_space(raw_style);
+    if !WORK_STYLES.contains(&trimmed) {
+        return Err(CoreError::Thread(ThreadError::InvalidWorkStyle));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn require_active_project(state: &DecisionState, project_id: &str) -> Result<(), CoreError> {
+    match state.project(project_id) {
+        Some(project) if project.deleted_at.is_none() => Ok(()),
+        _ => Err(CoreError::Thread(ThreadError::ProjectNotFound)),
+    }
+}
+
+fn require_thread<'a>(
+    state: &'a DecisionState,
+    thread_id: &str,
+) -> Result<&'a ThreadRecord, CoreError> {
+    match state.thread(trim_white_space(thread_id)) {
+        Some(record) if record.deleted_at.is_none() => Ok(record),
+        _ => Err(CoreError::Thread(ThreadError::ThreadNotFound)),
+    }
+}
+
+fn new_thread_record(
+    command: &CreateThread,
+    thread_id: String,
+    project_id: String,
+    title: String,
+    provider: String,
+) -> ThreadRecord {
+    let model = trim_white_space(&command.model).to_string();
+    let permission_mode = trim_white_space(&command.permission_mode).to_string();
+    let work_style = trim_white_space(&command.work_style).to_string();
+    ThreadRecord {
+        thread_id,
+        project_id,
+        title,
+        status: THREAD_STATUS_IDLE.to_string(),
+        provider,
+        model,
+        permission_mode,
+        work_style,
+        retired: false,
+        retired_at: None,
+        created_at: command.occurred_at.clone(),
+        updated_at: command.occurred_at.clone(),
+        deleted_at: None,
+    }
+}
+
+fn thread_read_model_change(record: &ThreadRecord) -> Result<ReadModelChange, CoreError> {
+    let record_text = to_text(record)
+        .map_err(|error| CoreError::Thread(ThreadError::Message(MessageError::Write(error))))?;
+    Ok(ReadModelChange::Put {
+        kind: THREAD_RECORD_KIND.to_string(),
+        key: record.thread_id.clone(),
+        record_text,
+    })
+}

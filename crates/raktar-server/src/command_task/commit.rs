@@ -17,13 +17,15 @@ use super::{
     DEFAULT_REJECTION_MESSAGE, DEFAULT_REJECTION_TAG, DISPLAY_NAME_FIELD,
     DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG, PROJECT_CREATED_REPLY_TAG,
     SERVER_SETTINGS_SAVED_REPLY_TAG, SETTINGS_FILE_REJECTED_MESSAGE, SETTINGS_FILE_REJECTED_TAG,
+    THREAD_CREATED_REPLY_TAG, THREAD_DELETED_REPLY_TAG, THREAD_RENAMED_REPLY_TAG,
+    THREAD_RETIRED_REPLY_TAG,
 };
 use raktar_core::binding_rules::{BindingProblem, BindingRule, BindingRuleError};
-use raktar_core::{CoreError, Decision, DecisionState, Reply, apply};
+use raktar_core::{CoreError, Decision, DecisionState, Reply, apply, thread_stream};
 use raktar_messages::{
     ErrorKind, Event, FromValue, MessageError, ProjectRecord,
-    ReadModelChange as MessageReadModelChange, ToValue, VALUE_VERSION, Value, read, record_field,
-    to_text, write,
+    ReadModelChange as MessageReadModelChange, ThreadRecord, ToValue, VALUE_VERSION, Value, read,
+    record_field, to_text, write,
 };
 #[cfg(feature = "test-support")]
 use raktar_store::TargetKind;
@@ -234,7 +236,7 @@ fn build_accepted_commit(
         command_id: request.command_id.clone(),
         target_kind: request.target_kind,
         target: request.target.clone(),
-        target_stream: environment_stream(&request.target),
+        target_stream: target_stream_for(request),
         command_name: request.command_name.clone(),
         accepted_at: occurred_at,
         status: StoreCommandStatus::Accepted,
@@ -259,7 +261,7 @@ fn build_rejected_commit(
         command_id: request.command_id.clone(),
         target_kind: request.target_kind,
         target: request.target.clone(),
-        target_stream: environment_stream(&request.target),
+        target_stream: target_stream_for(request),
         command_name: request.command_name.clone(),
         accepted_at: occurred_at,
         status: StoreCommandStatus::Rejected,
@@ -268,6 +270,14 @@ fn build_rejected_commit(
         events: Vec::new(),
         read_model_changes: Vec::new(),
         queued_actions: Vec::new(),
+    }
+}
+
+fn target_stream_for(request: &CommandRequest) -> String {
+    if request.target_kind == raktar_store::TargetKind::Thread {
+        thread_stream(&request.target)
+    } else {
+        environment_stream(&request.target)
     }
 }
 
@@ -335,8 +345,22 @@ fn encode_reply(reply: &Reply) -> Result<String, CommandError> {
             tag: PROJECT_CREATED_REPLY_TAG.to_string(),
             value: Box::new(project.to_value()),
         },
+        Reply::ThreadCreated { thread } => Value::Variant {
+            tag: THREAD_CREATED_REPLY_TAG.to_string(),
+            value: Box::new(thread.to_value()),
+        },
+        Reply::ThreadRenamed => empty_thread_reply(THREAD_RENAMED_REPLY_TAG),
+        Reply::ThreadDeleted => empty_thread_reply(THREAD_DELETED_REPLY_TAG),
+        Reply::ThreadRetired => empty_thread_reply(THREAD_RETIRED_REPLY_TAG),
     };
     write(&value, VALUE_VERSION).map_err(|error| CommandError::Encode(MessageError::Write(error)))
+}
+
+fn empty_thread_reply(tag: &str) -> Value {
+    Value::Variant {
+        tag: tag.to_string(),
+        value: Box::new(Value::Record(Vec::new())),
+    }
 }
 
 fn encode_binding_lists(effective: &[BindingRule], problems: &[BindingProblem]) -> Value {
@@ -402,6 +426,10 @@ fn decode_reply(text: &str) -> Result<Reply, CommandError> {
             BINDING_RULE_SAVED_REPLY_TAG => decode_binding_reply(value, false),
             BINDING_RULE_RESET_REPLY_TAG => decode_binding_reply(value, true),
             PROJECT_CREATED_REPLY_TAG => decode_project_reply(value),
+            THREAD_CREATED_REPLY_TAG => decode_thread_created_reply(value),
+            THREAD_RENAMED_REPLY_TAG => Ok(Reply::ThreadRenamed),
+            THREAD_DELETED_REPLY_TAG => Ok(Reply::ThreadDeleted),
+            THREAD_RETIRED_REPLY_TAG => Ok(Reply::ThreadRetired),
             _ => Err(CommandError::UnknownStoredReply),
         },
         _ => Err(CommandError::UnknownStoredReply),
@@ -420,6 +448,12 @@ fn decode_project_reply(payload: &Value) -> Result<Reply, CommandError> {
     let project = ProjectRecord::from_value(payload.clone())
         .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
     Ok(Reply::ProjectCreated { project })
+}
+
+fn decode_thread_created_reply(payload: &Value) -> Result<Reply, CommandError> {
+    let thread = ThreadRecord::from_value(payload.clone())
+        .map_err(|error| CommandError::Decode(MessageError::Value(error)))?;
+    Ok(Reply::ThreadCreated { thread })
 }
 
 fn decode_binding_reply(payload: &Value, is_reset: bool) -> Result<Reply, CommandError> {
@@ -521,13 +555,21 @@ fn log_decision_warnings(decision: &Decision) {
                 );
             }
         }
-        Reply::ServerSettingsSaved { .. } | Reply::ProjectCreated { .. } => {}
+        Reply::ServerSettingsSaved { .. }
+        | Reply::ProjectCreated { .. }
+        | Reply::ThreadCreated { .. }
+        | Reply::ThreadRenamed
+        | Reply::ThreadDeleted
+        | Reply::ThreadRetired => {}
     }
 }
 
 pub(super) fn rejection_for_core(error: &CoreError) -> Rejection {
     if let CoreError::Project(error) = error {
         return super::project_create::rejection_for_project_error(error);
+    }
+    if let CoreError::Thread(error) = error {
+        return super::thread_commands::rejection_for_thread_error(error);
     }
     let (tag, message) = match error {
         CoreError::DisplayNameTooLong { .. } => {
@@ -556,6 +598,9 @@ fn binding_rejection(error: &BindingRuleError) -> (&'static str, &'static str) {
 
 fn rejection_from_stored(tag: &str) -> Rejection {
     if let Some(rejection) = super::project_create::rejection_from_tag(tag) {
+        return rejection;
+    }
+    if let Some(rejection) = super::thread_commands::rejection_from_tag(tag) {
         return rejection;
     }
     match tag {

@@ -341,3 +341,25 @@ fn checker_allows_only_listed_path_dependencies() {
     let findings = check_manifest(dev, &["raktar-messages"]);
     assert!(!findings.is_empty(), "dev dependency passed");
 }
+
+#[test]
+fn wire_thread_event_types_match_the_core_thread_event_types() {
+    assert_eq!(
+        raktar_wire::THREAD_DELETED_EVENT,
+        raktar_core::THREAD_DELETED_EVENT
+    );
+    for wire_type in raktar_wire::THREAD_EVENT_TYPES {
+        assert!(
+            raktar_core::THREAD_EVENT_TYPES.contains(&wire_type),
+            "wire thread event type is missing from the core list: {wire_type}"
+        );
+    }
+    let mut seen = Vec::new();
+    for core_type in raktar_core::THREAD_EVENT_TYPES {
+        assert!(
+            !seen.contains(&core_type),
+            "duplicate core thread event type: {core_type}"
+        );
+        seen.push(core_type);
+    }
+}

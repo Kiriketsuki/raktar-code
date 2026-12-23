@@ -8,6 +8,7 @@ use gpui::{
 };
 use raktar_app::OpenPartsState;
 use raktar_app::dialog::{Dialog, DialogView};
+use raktar_app::shortcuts::{GPUI_PRIMARY_MACOS, GPUI_PRIMARY_OTHER, Platform};
 use raktar_app::text_field::{
     FieldMode, Position, TextConfig, TextEvent, TextFieldProps, TextFieldView, TextKey,
     TextKeyEvent, TextModel,
@@ -119,6 +120,21 @@ fn type_chars(cx: &mut VisualTestContext, text: &str) {
     }
 }
 
+fn primary_key(key: &str) -> String {
+    let primary = match Platform::current() {
+        Platform::MacOs => GPUI_PRIMARY_MACOS,
+        Platform::Other => GPUI_PRIMARY_OTHER,
+    };
+    format!("{primary}-{key}")
+}
+
+fn primary_keys(keys: &[&str]) -> String {
+    keys.iter()
+        .map(|key| primary_key(key))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[gpui::test]
 fn r1_2_input_hooks_handle_utf16_and_multi_unit_chars(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(
@@ -175,9 +191,9 @@ fn r1_4_composition_start_change_end_is_one_undo_step(cx: &mut TestAppContext) {
     assert_eq!(value(&fixture.field, cx), "日本");
     assert!(!fixture.field.read_with(cx, |view, _| view.is_composing()));
     assert_eq!(fixture.field.read_with(cx, |view, _| view.undo_depth()), 1);
-    cx.simulate_keystrokes("ctrl-z");
+    cx.simulate_keystrokes(&primary_key("z"));
     assert_eq!(value(&fixture.field, cx), "");
-    cx.simulate_keystrokes("ctrl-y");
+    cx.simulate_keystrokes(&primary_key("y"));
     assert_eq!(value(&fixture.field, cx), "日本");
 }
 
@@ -226,13 +242,13 @@ fn r1_6_copy_cut_paste_and_single_line_breaks(cx: &mut TestAppContext) {
         TextFieldProps::new("Name"),
     );
     focus(&fixture.field, cx);
-    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    cx.simulate_keystrokes(&primary_keys(&["a", "c"]));
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("hello world"));
-    cx.simulate_keystrokes("ctrl-x");
+    cx.simulate_keystrokes(&primary_key("x"));
     assert_eq!(value(&fixture.field, cx), "");
     cx.write_to_clipboard(ClipboardItem::new_string("a\nb\r\nc\rd".to_string()));
-    cx.simulate_keystrokes("ctrl-v");
+    cx.simulate_keystrokes(&primary_key("v"));
     assert_eq!(value(&fixture.field, cx), "a b c d");
     cx.write_to_clipboard(ClipboardItem::new_string("x\ny".to_string()));
     fixture.field.update_in(cx, |view, window, cx| {
@@ -360,7 +376,7 @@ fn r1_10_enter_reports_modifiers_repeat_and_line_break(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("alt-enter");
     let alt = last_key(|| events.try_recv().ok()).expect("alt enter");
     assert!(alt.alt && alt.key == TextKey::Enter);
-    cx.simulate_keystrokes("ctrl-enter");
+    cx.simulate_keystrokes(&primary_key("enter"));
     let primary = last_key(|| events.try_recv().ok()).expect("primary enter");
     assert!(primary.primary && primary.key == TextKey::Enter);
     support::key_down(cx, "enter", true);
@@ -504,7 +520,7 @@ fn r1_11_disabled_field_takes_no_edit_anywhere(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(cx, model, TextFieldProps::new("Secret"));
     cx.write_to_clipboard(ClipboardItem::new_string("paste".to_string()));
     cx.simulate_keystrokes("x");
-    cx.simulate_keystrokes("ctrl-v ctrl-z backspace");
+    cx.simulate_keystrokes(&format!("{} backspace", primary_keys(&["v", "z"])));
     fixture.field.update_in(cx, |view, window, cx| {
         view.replace_text_in_range(None, "y", window, cx);
         view.paste(ClipboardItem::new_string("z".to_string()), window, cx);
@@ -522,9 +538,9 @@ fn r1_11_read_only_and_invalid_forms_have_marks(cx: &mut TestAppContext) {
         TextModel::new(TextConfig::single_line().mode(FieldMode::ReadOnly)).set_value("keep", 0);
     let (fixture, cx) = setup(cx, model, TextFieldProps::new("Read only").invalid(true));
     cx.simulate_keystrokes("x");
-    cx.simulate_keystrokes("ctrl-v ctrl-x backspace");
+    cx.simulate_keystrokes(&format!("{} backspace", primary_keys(&["v", "x"])));
     assert_eq!(value(&fixture.field, cx), "keep");
-    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    cx.simulate_keystrokes(&primary_keys(&["a", "c"]));
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("keep"));
     let tree = support::a11y_tree(cx);
@@ -626,12 +642,12 @@ fn r1_12_hidden_field_never_gives_value_out(cx: &mut TestAppContext) {
     assert!(!tree.contains("secret"));
     assert!(!tree.contains("\"value\""));
     cx.write_to_clipboard(ClipboardItem::new_string("sentinel".to_string()));
-    cx.simulate_keystrokes("ctrl-a ctrl-c ctrl-x");
+    cx.simulate_keystrokes(&primary_keys(&["a", "c", "x"]));
     let clip = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(clip.as_deref(), Some("sentinel"));
     assert_eq!(value(&fixture.field, cx), "secret word");
     assert!(hidden_hooks_are_none(&fixture.field, cx));
-    cx.simulate_keystrokes("right ctrl-left");
+    cx.simulate_keystrokes(&format!("right {}", primary_key("left")));
     assert_eq!(cursor(&fixture.field, cx), Position::new(0, 10));
 }
 

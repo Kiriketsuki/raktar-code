@@ -393,3 +393,6 @@ fn annotations_damaged(value: Option<&Value>) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod card_tests;

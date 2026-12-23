@@ -77,7 +77,7 @@ fn a2_damaged_update_gives_only_the_mark() {
     );
     let request = tracker.approval_request("r1".to_owned(), "c");
     assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
-    assert_eq!(request.prompt, "Edit original");
+    assert_eq!(request.prompt, "/tmp/inside.txt");
     assert_eq!(request.changed_paths, ChangedPaths::Unknown);
     assert!(request.paths_unknown);
 }
@@ -195,7 +195,7 @@ fn a4_strict_bad_fields_damage_the_update() {
         );
         let request = tracker.approval_request("r".to_owned(), "c");
         assert_eq!(request.tool_kind, ApprovalToolKind::Edit, "{bad}");
-        assert_eq!(request.prompt, "Edit original", "{bad}");
+        assert_eq!(request.prompt, "/tmp/inside.txt", "{bad}");
         assert_eq!(request.changed_paths, ChangedPaths::Unknown, "{bad}");
         assert!(request.paths_unknown, "{bad}");
     }
@@ -426,8 +426,8 @@ fn b_unreadable_update_without_call_marks_only_known_calls() {
 }
 
 #[test]
-// Spec 05 B191, B193 and B201.
-fn b_input_stays_after_call_status_end() {
+// Spec 05 B193, B201 and B202.
+fn b_command_text_stays_after_call_status_end() {
     let mut tracker = ToolPathTracker::default();
     record_update(
         &mut tracker,
@@ -437,7 +437,7 @@ fn b_input_stays_after_call_status_end() {
                 "sessionUpdate": "tool_call",
                 "toolCallId": "c",
                 "kind": "edit",
-                "rawInput": {"path": "/tmp/inside.txt", "secret": "dropped"},
+                "rawInput": {"path": "/tmp/inside.txt", "command": "echo first"},
             },
         }),
     );
@@ -458,7 +458,7 @@ fn b_input_stays_after_call_status_end() {
     );
     let request = tracker.approval_request("r".to_owned(), "c");
     assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
-    assert!(request.prompt.contains("dropped"));
+    assert_eq!(request.prompt, "/tmp/inside.txt\necho first");
     assert_eq!(
         request.changed_paths,
         ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
@@ -472,7 +472,7 @@ fn b_input_stays_after_call_status_end() {
             "update": {
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": "c",
-                "rawInput": {"path": "/tmp/inside.txt", "secret": "kept"},
+                "rawInput": {"path": "/tmp/inside.txt"},
             },
         }),
     );
@@ -481,7 +481,7 @@ fn b_input_stays_after_call_status_end() {
         &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
     );
     let later = tracker.approval_request("r2".to_owned(), "c");
-    assert!(later.prompt.contains("kept"));
+    assert_eq!(later.prompt, "/tmp/inside.txt");
 }
 
 #[test]
@@ -587,7 +587,7 @@ fn a4_exact_nothing_forms_keep_state() {
     );
     let null_request = tracker.approval_request("r".to_owned(), "c");
     assert_eq!(null_request.tool_kind, ApprovalToolKind::Edit);
-    assert_eq!(null_request.prompt, "c");
+    assert_eq!(null_request.prompt, "/tmp/inside.txt");
     assert_eq!(
         null_request.changed_paths,
         ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
@@ -702,7 +702,7 @@ fn comparison_content_chunk_update_marks_the_named_call() {
     );
     let request = tracker.approval_request("r".to_owned(), "c");
     assert_eq!(request.tool_kind, ApprovalToolKind::Edit);
-    assert_eq!(request.prompt, "Edit original");
+    assert_eq!(request.prompt, "/tmp/inside.txt");
     assert_eq!(request.changed_paths, ChangedPaths::Unknown);
     assert!(request.paths_unknown);
 }
@@ -800,7 +800,20 @@ fn b200_damaged_first_message_gives_only_the_mark() {
 #[test]
 // Spec 05 B193: a null title in an update clears the earlier title.
 fn b193_null_title_in_update_clears_the_title() {
-    let mut tracker = tracker_with_edit_call();
+    let mut tracker = ToolPathTracker::default();
+    record_update(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c",
+                "title": "Old title",
+                "kind": "read",
+                "locations": [{"path": "/tmp/inside.txt"}],
+            },
+        }),
+    );
     record_update(
         &mut tracker,
         &json!({
@@ -888,7 +901,7 @@ fn third_inside_content_block_forms_are_damage() {
         );
         let request = tracker.approval_request("r".to_owned(), "c");
         assert_eq!(request.tool_kind, ApprovalToolKind::Edit, "{content}");
-        assert_eq!(request.prompt, "Edit original", "{content}");
+        assert_eq!(request.prompt, "/tmp/inside.txt", "{content}");
         assert_eq!(request.changed_paths, ChangedPaths::Unknown, "{content}");
         assert!(request.paths_unknown, "{content}");
     }
@@ -934,8 +947,8 @@ fn third_changes_non_list_marks_paths_unknown() {
 }
 
 #[test]
-// Spec 05 B188: white space around a kind.
-fn third_kind_with_white_space_stays_other() {
+// Spec 05 B193 and A77: white space around a kind is trimmed.
+fn b193_kind_with_white_space_is_trimmed() {
     let mut tracker = ToolPathTracker::default();
     record_update(
         &mut tracker,
@@ -955,5 +968,5 @@ fn third_kind_with_white_space_stays_other() {
         &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
     );
     let request = tracker.approval_request("r".to_owned(), "c");
-    assert_eq!(request.tool_kind, ApprovalToolKind::Other);
+    assert_eq!(request.tool_kind, ApprovalToolKind::Read);
 }

@@ -14,6 +14,12 @@ on:
       - "blood/**"
       - ".github/workflows/ci-blood.yml"
   workflow_dispatch:
+    inputs:
+      test_filter:
+        description: "Run only blood test -k with this value"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -59,11 +65,20 @@ jobs:
       - name: Show the Blood version
         run: blood --version
       - name: Check Blood sources
+        if: inputs.test_filter == ''
         working-directory: blood
         run: blood check
       - name: Lint Blood sources
+        if: inputs.test_filter == ''
         working-directory: blood
         run: blood lint
       - name: Run Blood tests
+        if: inputs.test_filter == ''
         working-directory: blood
         run: blood test
+      - name: Run filtered Blood tests
+        if: inputs.test_filter != ''
+        working-directory: blood
+        env:
+          BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
+        run: blood test -k "$BLOOD_TEST_FILTER"

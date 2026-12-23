@@ -155,6 +155,31 @@ async fn scripted_turn_returns_prompt_error() {
 }
 
 #[tokio::test]
+async fn scripted_turn_returns_custom_prompt_error_fields() {
+    let log = tokio::time::timeout(
+        TEST_TIMEOUT,
+        run_script(&[
+            "--turn-script",
+            "prompt-error",
+            "--prompt-error-message",
+            "Custom scripted failure.",
+            "--prompt-error-code",
+            "-32099",
+            "--prompt-error-data",
+            "{\"detail\":\"scripted-data\"}",
+        ]),
+    )
+    .await
+    .expect("timeout")
+    .expect("agent run");
+    let error = log.prompt_error.expect("prompt error");
+    assert_eq!(error.code, ErrorCode::new(-32099));
+    assert_eq!(error.message, "Custom scripted failure.");
+    let data = error.data.expect("error data");
+    assert_eq!(data["detail"].as_str(), Some("scripted-data"));
+}
+
+#[tokio::test]
 async fn scripted_turn_exits_during_turn() {
     let result = tokio::time::timeout(
         TEST_TIMEOUT,

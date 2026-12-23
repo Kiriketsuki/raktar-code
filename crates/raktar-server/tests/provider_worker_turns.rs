@@ -7,7 +7,7 @@ use provider_worker_support::*;
 use raktar_core::LOCAL_PROVIDER_ID;
 use raktar_messages::{PermissionMode, TurnStartReply, TurnStopReply, TurnStopRequest, WorkStyle};
 use raktar_server::provider_worker::{
-    ActivityBody, ConversationStatus, ProviderTurnStatus, WorkerStatus,
+    ActivityBody, ConversationStatus, ProviderActivityItem, ProviderTurnStatus, WorkerStatus,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -337,13 +337,23 @@ async fn b103_shutdown_closes_all_workers_and_advertised_session_close_runs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b132_prompt_error_item_holds_cleaned_message_and_code_without_data() {
+async fn spec05_a39_e6_b129_prompt_error_item_holds_message_and_code_without_data() {
     let rig = start_rig("worker-b132", fast_config()).await;
     let binary = fake_agent_path();
+    let data_marker = "prompt-error-data-marker-463";
+    let data = format!("{{\"detail\":\"{data_marker}\"}}");
     save_agent(
         &rig,
         "cmd-b132",
-        agent_settings(&binary, &args(&["--turn-script", "prompt-error"])),
+        agent_settings(
+            &binary,
+            &args(&[
+                "--turn-script",
+                "prompt-error",
+                "--prompt-error-data",
+                data.as_str(),
+            ]),
+        ),
     )
     .await;
     let (status, error, items) = simple_turn(
@@ -361,10 +371,26 @@ async fn b132_prompt_error_item_holds_cleaned_message_and_code_without_data() {
     assert_eq!(error.tag, "prompt-error");
     assert_eq!(error.code.as_deref(), Some("-32603"));
     assert_eq!(error.message, "The scripted prompt failed.");
-    assert!(items
-        .iter()
-        .any(|item| matches!(&item.body, ActivityBody::Error { code: Some(code), .. } if code == "-32603")));
+    assert!(!error.message.contains(data_marker));
+    assert!(!format!("{error:?}").contains(data_marker));
+    assert_prompt_error_activity_item(&items, data_marker);
     stop_rig(rig).await;
+}
+
+fn assert_prompt_error_activity_item(items: &[ProviderActivityItem], data_marker: &str) {
+    let item = items
+        .iter()
+        .find(
+            |item| matches!(&item.body, ActivityBody::Error { code: Some(code), .. } if code == "-32603"),
+        )
+        .expect("prompt error activity item");
+    let ActivityBody::Error { tag, code, message } = &item.body else {
+        panic!("expected error body");
+    };
+    assert_eq!(tag, "prompt-error");
+    assert_eq!(code.as_deref(), Some("-32603"));
+    assert_eq!(message, "The scripted prompt failed.");
+    assert!(!format!("{item:?}").contains(data_marker));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

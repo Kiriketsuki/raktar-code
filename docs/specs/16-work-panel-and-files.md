@@ -21,7 +21,7 @@ In scope for Slice 2:
 
 Waiting for a later part of `16-work-panel-and-files.md`:
 
-- Other panel tabs and actions: reorder, close others, reopen, move to main view, maximize, resize, narrow sheet, tab chooser and empty panel actions.
+- Other panel tabs and actions: reorder, close others, reopen, move to main view, maximize, resize, tab chooser and empty panel actions.
 - Thread, turn, tool call, branch, commit and multi-file diffs. Full file text, hunk loading, large-file viewer, large-file copy and save actions. Slice 1 shows the first 1 MiB with a limit notice.
 - File edit, save, editor controls, open in editor, reveal, file tree, folder browser, search, picker and breadcrumbs. Restoring the saved scroll position when a file preview opens again waits for a later part of this area.
 - Review comments, annotations and line selection.
@@ -31,7 +31,7 @@ Waiting for a later part of `16-work-panel-and-files.md`:
 
 Waiting for another spec or area:
 
-- Saved work panel local state: `14-interface-state-and-sync.md`. Path reference parsing and timeline links: `11-conversation-timeline.md`.
+- Saved work panel local state: `14-interface-state-and-sync.md`.
 - Thread, turn and checkpoint views, branch, commit and multi-file diff data: `19-git-and-checkpoints.md` and `21-conversation-context.md`.
 - Pull request review comments: `20-pull-requests-and-issues.md`. Composer attachments: `10-thread-creation-and-composer.md`.
 - Diff settings: `15-settings-and-preferences.md`. Preview tabs: `17-terminals-and-previews.md`. File pickers: `08-desktop-shell-and-frame.md`.
@@ -44,6 +44,7 @@ Outside this area:
 - Wire envelopes, scopes, error tags and `files-read`: `02-wire-protocol.md`.
 - Main window, route, top bar and sidebar frame: `08-desktop-shell-and-frame.md`.
 - Saved local interface state: `14-interface-state-and-sync.md`.
+- Which text is a path reference: `11-conversation-timeline.md` B53 to B59.
 - No outside protocol runs in this area.
 
 ## Actors
@@ -76,7 +77,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B7. Hiding the panel keeps its tabs and active tab. Showing it restores both.
 - B8. Slice 1 tab kinds are the file preview tab and the one-file diff tab.
 - B9. With no tabs the panel shows an empty state and no file content. The tab chooser waits.
-- B10. A tab shows title and close control. A preview title is the last path segment. A diff title names the diff view.
+- B10. A tab shows title and close control. A preview title is the last path segment. A diff title names the diff view. The look of the tabs, of the empty panel and of the headers is a build choice.
 - B11. Closing a tab removes it. Closing the active tab selects its neighbor or the last remaining tab.
 - B12. Closing the last tab hides the panel and keeps no tabs.
 - B13. With focus outside a terminal, the close window shortcut closes the active panel tab.
@@ -130,6 +131,11 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B49. The reply to a refused path does not tell if the file exists. It names no resolved path and no target of a link. An absolute host path or a home marker path that is outside the folders as written gets the reply of E21. This holds with or without a link in it, unless the link leads to a file inside the folders. It also holds when the server cannot resolve the path. A link inside a folder that leads outside gets the reply of E22, with or without a target.
 - B50. The kind of the session counts, not the address of the client. A remote session on the server machine has the same limit.
 - B51. The local desktop session keeps B24 to B29 without a change.
+
+### Slice 1 clarification: Place and size of the work panel
+
+- B52. The work panel stands at the right side of the thread view, beside the chat. It is 540 logical pixels wide. When the chat would then get less than 360 logical pixels, the panel gives way and gets narrower. This is baseline behaviour.
+- B53. In a window of 980 logical pixels or less, the panel lies over the chat at the right side of the window. The rest of the window gets dim. The panel takes 42 percent of the window, but at least 320 and at most 448 logical pixels. In a window less than 760 logical pixels wide, it takes 88 percent and at most 384 logical pixels. On Windows and Linux it starts below the top bar, so the window buttons stay free. Escape and a press outside the panel hide it under B7. The panel keeps its tabs and its open state when the window crosses 980 logical pixels. This is baseline behaviour.
 
 ## States and transitions
 
@@ -251,10 +257,12 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 - A12. (B45, B48, E6, E22) A link inside a project to a text file outside every project gets the error. On Windows, a directory junction to a folder outside gives the same error. A link to a file of another project returns the contents with `is read only` true. A relative path that leaves the project and leads into another project fails with `path-outside-folder`. Outside the folders, name a link to a file of a project and check that the read returns the contents. Change a link during the read and check that no content from outside arrives. Use a project whose workspace root is a link and check that a remote session reads its files.
 - A13. (B46) The home marker form of the path of A10 gets the same error as the full path.
 - A14. (B47, B49, E21, E22, E23) A `folder` outside the folders gets `folder-not-allowed`, also with a `file path` outside the folders. Outside the folders, name a file that exists, a missing file and a link. Check that all three get equal replies with `path-outside-folder`. Inside a project, name a link to a file outside and a link to a missing file outside. Check that both get equal replies with `path-resolves-outside-folder`.
+- A15. (B52) Open the panel in a window 1,600 logical pixels wide. Check that the panel is 540 logical pixels wide and stands beside the chat. Make the window 1,000 logical pixels wide with the sidebar shown. Check that the chat is 360 and the panel 384 logical pixels wide.
+- A16. (B53) Open the panel with two tabs and make the window 950 logical pixels wide. Check that the panel lies over the chat and is 399 logical pixels wide. Check that the window buttons work. Make the window 759 logical pixels wide. Check that the panel is 384 logical pixels wide. Press Escape. Check that the panel is gone. Open it again and check both tabs. Press outside the panel. Check that it is gone. Make the window 1,600 logical pixels wide and open the panel. Check that it stands beside the chat with both tabs.
 
 ## Open questions
 
 - Q1. Should the File content read reject a folder outside the Allowed workspace folders? Owner lane: spec, areas 16 and 07. Blocking requirement: B26. Current default: no extra check. Status: answered. Answer: yes for a remote session, under B43 to B50. The local desktop session has no extra check, as in the baseline.
-- Q2. Which control opens a one-file diff tab in Slice 1? Owner lane: spec, areas 16 and 11. Blocking requirement: B30. Current default: a client action names one file path. Status: open.
+- Q2. Which control opens a one-file diff tab in Slice 1? Owner lane: spec, areas 16 and 11. Blocking requirement: B30. Current default: a client action names one file path. Status: answered. Answer: the control for each changed file of `11-conversation-timeline.md` B65.
 - Q3. Should Slice 1 show the first 1 MiB with a limited notice for a truncated file? Owner lane: spec, area 16. Blocking requirement: B20. Current default: yes. Status: open.
 - Q4. Should Slice 1 keep diff files collapsed by default? Owner lane: spec, area 16. Blocking requirement: B37. Current default: collapsed, as baseline. Status: open.

@@ -147,6 +147,8 @@ fn has_address_scheme(raw: &str) -> bool {
 }
 
 fn resolve_existing_or_new(candidate: &Path) -> Option<PathBuf> {
+    #[cfg(test)]
+    probe::note();
     for ancestor in candidate.ancestors() {
         match fs::canonicalize(ancestor) {
             Ok(resolved) => {
@@ -170,4 +172,104 @@ fn resolve_existing_or_new(candidate: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod probe {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static RESOLVE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn reset() {
+        RESOLVE_CALLS.store(0, Ordering::SeqCst);
+    }
+
+    pub(super) fn count() -> usize {
+        RESOLVE_CALLS.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn note() {
+        RESOLVE_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use raktar_core::ApprovalOutcome;
+    use raktar_messages::PermissionMode;
+    use raktar_provider_acp::{ApprovalToolKind, ChangedPaths as DriverChangedPaths};
+
+    #[test]
+    // Spec 05 B34 and B189: resolve only for Accept edits file changes without policy denial.
+    fn resolves_paths_only_for_accept_edits_file_change_without_policy_denial() {
+        let folder = std::env::temp_dir().to_string_lossy().into_owned();
+        let inside = std::env::temp_dir()
+            .join("raktar-agent-file.txt")
+            .to_string_lossy()
+            .into_owned();
+        let changed = DriverChangedPaths::Known(vec![inside]);
+        let against = DriverChangedPaths::Known(Vec::new());
+        let no_resolve = [
+            (
+                PermissionMode::AskFirst,
+                ApprovalToolKind::Edit,
+                false,
+                ApprovalOutcome::Request,
+            ),
+            (
+                PermissionMode::AcceptEdits,
+                ApprovalToolKind::Edit,
+                true,
+                ApprovalOutcome::DeclineByPolicy,
+            ),
+            (
+                PermissionMode::AcceptEdits,
+                ApprovalToolKind::Execute,
+                false,
+                ApprovalOutcome::Request,
+            ),
+            (
+                PermissionMode::AcceptEdits,
+                ApprovalToolKind::Read,
+                false,
+                ApprovalOutcome::ApproveWithoutPerson,
+            ),
+            (
+                PermissionMode::RoutineActions,
+                ApprovalToolKind::Edit,
+                false,
+                ApprovalOutcome::Request,
+            ),
+        ];
+        for (mode, kind, denied, expected) in no_resolve {
+            probe::reset();
+            let outcome =
+                super::policy::outcome_for(mode, kind, &changed, &against, &folder, denied);
+            assert_eq!(outcome, expected);
+            assert_eq!(probe::count(), 0, "{mode:?} {kind:?} {denied}");
+        }
+        probe::reset();
+        let allowed = super::policy::outcome_for(
+            PermissionMode::AcceptEdits,
+            ApprovalToolKind::Edit,
+            &changed,
+            &against,
+            &folder,
+            false,
+        );
+        assert_eq!(allowed, ApprovalOutcome::ApproveWithoutPerson);
+        assert!(probe::count() > 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    // Spec 05 B192: a different network or device prefix counts as outside without access.
+    fn windows_different_prefix_counts_as_outside_without_access() {
+        probe::reset();
+        let folder = Path::new(r"C:\work\project");
+        let external = r"\\?\GLOBALROOT\Device\Null\file.txt";
+        assert!(resolve_changed_path(external, folder).is_none());
+        assert_eq!(probe::count(), 0);
+    }
 }

@@ -108,15 +108,7 @@ pub(super) async fn outcome_for_offloaded(
     let against = against_paths.clone();
     let folder = folder.to_owned();
     tokio::task::spawn_blocking(move || {
-        let (resolved_folder, core_paths) =
-            super::paths::resolved_inputs(&changed, &against, &folder);
-        approval_outcome(
-            mode,
-            core_kind,
-            &core_paths,
-            &resolved_folder,
-            policy_denied,
-        )
+        outcome_for(mode, tool_kind, &changed, &against, &folder, policy_denied)
     })
     .await
     .unwrap_or_else(|_| {

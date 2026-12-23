@@ -461,6 +461,8 @@ mod tests {
             kind: "thread".to_string(),
             key: thread_id.to_string(),
             record_text: to_text(&record).expect("thread text"),
+            thread_id: None,
+            place: None,
         }
     }
 

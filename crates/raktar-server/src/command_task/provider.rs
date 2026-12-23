@@ -227,8 +227,10 @@ fn build_commit(
     for event in events {
         stored_events.push(encode_event(event, occurred_at)?);
     }
-    let stored_changes: Vec<StoreReadModelChange> =
-        changes.iter().map(convert_read_model_change).collect();
+    let stored_changes: Vec<StoreReadModelChange> = changes
+        .iter()
+        .map(convert_read_model_change)
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(CommitRequest {
         command_id: command_id.to_string(),
         target_kind: COMMAND_TARGET_KIND,

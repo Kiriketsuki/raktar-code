@@ -41,7 +41,7 @@ fn a12_launch_secrets_never_appear_in_output_or_profile() {
     assert_eq!(profile.platform.architecture, std::env::consts::ARCH);
     assert_eq!(profile.server_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(profile.protocol_version, 1);
-    assert_eq!(profile.migration_head, Some(4));
+    assert_eq!(profile.migration_head, Some(5));
     assert!(!profile_json.contains(&secret));
     assert!(!profile_json.contains(&token));
 
@@ -116,7 +116,7 @@ fn a21_pending_migrations_send_start_step_and_finish_reports() {
         Store::open(&db_path)
             .expect("create schema")
             .schema_version(),
-        4
+        5
     );
     rollback_database_to_schema_one(&db_path);
     let port = free_loopback_port("127.0.0.1");
@@ -125,12 +125,13 @@ fn a21_pending_migrations_send_start_step_and_finish_reports() {
     let (process, reports, readiness) =
         common::spawn_ready_reports(&home.path, "127.0.0.1", port, &secret, &token);
     common::assert_ready_line(&readiness);
-    assert_eq!(reports.len(), 5, "unexpected reports: {reports:?}");
+    assert_eq!(reports.len(), 6, "unexpected reports: {reports:?}");
     assert_migration_start(&reports[0]);
-    assert_migration_step(&reports[1], 1, 3, false);
-    assert_migration_step(&reports[2], 2, 3, false);
-    assert_migration_step(&reports[3], 3, 3, false);
-    assert_migration_finish(&reports[4]);
+    assert_migration_step(&reports[1], 1, 4, false);
+    assert_migration_step(&reports[2], 2, 4, false);
+    assert_migration_step(&reports[3], 3, 4, false);
+    assert_migration_step(&reports[4], 4, 4, false);
+    assert_migration_finish(&reports[5]);
     let extra = process.wait_for_stdout_line(QUIET_WAIT);
     assert!(extra.is_err(), "unexpected extra stdout line: {extra:?}");
     let output = process.finish();
@@ -183,7 +184,7 @@ fn rollback_database_to_schema_one(db_path: &Path) {
     let connection = rusqlite::Connection::open(db_path).expect("raw open");
     connection
         .execute_batch(
-            "DROP INDEX events_stream_seq; DROP INDEX events_type_seq; DROP INDEX events_command_id_seq; DROP INDEX command_records_target; DROP TABLE follow_up_actions; DROP TABLE data_migrations; DELETE FROM schema_migrations WHERE version >= 2;",
+            "DROP INDEX events_stream_seq; DROP INDEX events_type_seq; DROP INDEX events_command_id_seq; DROP INDEX command_records_target; DROP INDEX read_models_thread_place; ALTER TABLE read_models DROP COLUMN place; ALTER TABLE read_models DROP COLUMN thread_id; DROP TABLE follow_up_actions; DROP TABLE data_migrations; DELETE FROM schema_migrations WHERE version >= 2;",
         )
         .expect("roll back to schema one");
 }
@@ -199,7 +200,7 @@ fn profile_reflects_current_settings_each_read() {
         let first =
             build_environment_profile_with_display_name(&home.path, None).expect("first profile");
         assert_eq!(first.environment_identity, identity);
-        assert_eq!(first.migration_head, Some(4));
+        assert_eq!(first.migration_head, Some(5));
         assert_ne!(first.display_name, "First name");
         set_display_name(&mut store, "cmd-1", "First name");
         let second = build_environment_profile_with_display_name(&home.path, Some("First name"))
@@ -240,6 +241,8 @@ fn set_display_name(store: &mut Store, command_id: &str, display_name: &str) {
             kind: raktar_core::ENVIRONMENT_SETTING_KIND.to_string(),
             key: raktar_core::DISPLAY_NAME_KEY.to_string(),
             record_text,
+            thread_id: None,
+            place: None,
         }],
         queued_actions: Vec::new(),
     };

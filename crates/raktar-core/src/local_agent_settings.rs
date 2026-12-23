@@ -187,6 +187,8 @@ pub(crate) fn decide_save_local_agent_settings(
         kind: LOCAL_AGENT_SETTINGS_KIND.to_string(),
         key: command.provider_id.clone(),
         record_text,
+        thread_id: None,
+        place: None,
     };
     Ok(LocalAgentSettingsDecision {
         settings,

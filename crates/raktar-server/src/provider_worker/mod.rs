@@ -2,7 +2,6 @@
 
 mod config;
 mod data;
-mod host_link;
 mod policy;
 mod worker;
 
@@ -20,10 +19,10 @@ use raktar_messages::{
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::timeout;
 
+use crate::host_link::{HostLink, HostLinkTasks, spawn_host_link};
 use crate::store_task::StoreHandle;
 use crate::value_records::read_value_record;
 
-use host_link::{HostLinkTasks, spawn_host_link};
 use worker::{SharedState, WorkerCommand, WorkerInit, run_worker};
 
 pub use config::{
@@ -71,7 +70,7 @@ struct RouterState {
 pub struct ProviderWorkerHandle {
     store: StoreHandle,
     config: ProviderWorkerConfig,
-    links: Arc<Mutex<Option<host_link::HostLink>>>,
+    links: Arc<Mutex<Option<HostLink>>>,
     state: SharedState,
     events: broadcast::Sender<ProviderEvent>,
     router: Arc<tokio::sync::Mutex<RouterState>>,
@@ -553,7 +552,7 @@ fn lock_state(state: &SharedState) -> std::sync::MutexGuard<'_, ProviderSnapshot
     }
 }
 
-fn lock_links(links: &Arc<Mutex<Option<host_link::HostLink>>>) -> Option<host_link::HostLink> {
+fn lock_links(links: &Arc<Mutex<Option<HostLink>>>) -> Option<HostLink> {
     match links.lock() {
         Ok(guard) => guard.clone(),
         Err(poisoned) => poisoned.into_inner().clone(),

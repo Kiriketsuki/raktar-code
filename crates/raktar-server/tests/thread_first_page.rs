@@ -1,9 +1,8 @@
 use raktar_core::ThreadRecord;
+use raktar_messages::{ActivityItemRecord, Value};
 use raktar_server::thread_parts::{
-    ActivityItemProjection, PageToken, RunProjection, ThreadPartsError, ThreadProjection,
-    fill_first_page,
+    PageToken, RunProjection, ThreadPartsError, ThreadProjection, fill_first_page,
 };
-use serde_json::json;
 
 const LARGE_TEXT_BYTES: usize = 150 * 1024;
 const HUGE_TEXT_BYTES: usize = 600 * 1024;
@@ -26,15 +25,27 @@ fn thread_record() -> ThreadRecord {
     }
 }
 
-fn item(item_id: &str, ordinal: u64, maker: &str, text_bytes: usize) -> ActivityItemProjection {
-    ActivityItemProjection {
+fn body(maker: &str, text_bytes: usize) -> Value {
+    Value::Record(vec![
+        ("role".to_string(), Value::Text("assistant".to_string())),
+        ("maker".to_string(), Value::Text(maker.to_string())),
+        ("text".to_string(), Value::Text("x".repeat(text_bytes))),
+        (
+            "created_at".to_string(),
+            Value::Text("2027-01-01T00:00:00Z".to_string()),
+        ),
+    ])
+}
+
+fn item(item_id: &str, ordinal: u64, maker: &str, text_bytes: usize) -> ActivityItemRecord {
+    ActivityItemRecord {
         item_id: item_id.to_string(),
         thread_id: "thread-1".to_string(),
         run_id: None,
         ordinal,
         item_type: "message".to_string(),
         status: "completed".to_string(),
-        body: json!({"maker": maker, "text": "x".repeat(text_bytes)}),
+        body: body(maker, text_bytes),
         updated_at: "2027-01-01T00:00:00Z".to_string(),
     }
 }
@@ -61,7 +72,7 @@ fn series(
     run_count: usize,
     items_per_run: usize,
     start_maker: impl Fn(usize) -> &'static str,
-) -> (Vec<ActivityItemProjection>, Vec<RunProjection>) {
+) -> (Vec<ActivityItemRecord>, Vec<RunProjection>) {
     let mut items = Vec::with_capacity(run_count * items_per_run);
     let mut runs = Vec::with_capacity(run_count);
     let mut ordinal = 0_u64;
@@ -80,7 +91,7 @@ fn series(
 }
 
 fn first_page(
-    items: Vec<ActivityItemProjection>,
+    items: Vec<ActivityItemRecord>,
     runs: Vec<RunProjection>,
 ) -> Result<ThreadProjection, ThreadPartsError> {
     fill_first_page(ThreadProjection {
@@ -139,7 +150,7 @@ fn b205_b206_b208_a45_first_page_holds_newest_75_items_of_501_item_person_run() 
 
 #[test]
 fn b206_a45_first_page_holds_newest_75_items_with_no_person_message() {
-    let items: Vec<ActivityItemProjection> = (0..2_000_u64)
+    let items: Vec<ActivityItemRecord> = (0..2_000_u64)
         .map(|ordinal| item(&format!("item-{ordinal}"), ordinal, "agent", 0))
         .collect();
     let projection = first_page(items, Vec::new()).expect("first page");

@@ -415,18 +415,6 @@ pub(super) async fn handle_provider_input(
     context: &CommandContext,
     input: ProviderInput,
 ) -> Result<DecisionState, CommandTaskError> {
-    let time = match context.clock.now() {
-        Ok(time) => time,
-        Err(error) => {
-            log_provider_clock_error(error.tag());
-            return Ok(state);
-        }
-    };
-    let stamp = ProviderStamp {
-        command_id: uuid::Uuid::new_v4().to_string(),
-        event_id: uuid::Uuid::new_v4().to_string(),
-        time,
-    };
     match input {
         ProviderInput::TurnStarted {
             thread_id: _,
@@ -434,15 +422,7 @@ pub(super) async fn handle_provider_input(
             attempt_id,
             provider_conversation_id,
         } => {
-            handle_turn_started(
-                state,
-                context,
-                &stamp,
-                run_id,
-                attempt_id,
-                provider_conversation_id,
-            )
-            .await
+            handle_turn_started(state, context, run_id, attempt_id, provider_conversation_id).await
         }
         ProviderInput::Activity {
             thread_id,
@@ -450,18 +430,18 @@ pub(super) async fn handle_provider_input(
             attempt_id: _,
             turn_id,
             item,
-        } => handle_activity(state, context, &stamp, thread_id, run_id, turn_id, item).await,
+        } => handle_activity(state, context, thread_id, run_id, turn_id, item).await,
         ProviderInput::TurnEnded {
             thread_id: _,
             run_id,
             attempt_id,
             status,
-        } => handle_turn_ended(state, context, &stamp, run_id, attempt_id, status).await,
+        } => handle_turn_ended(state, context, run_id, attempt_id, status).await,
         ProviderInput::TurnStartFailed {
             run_id,
             attempt_id,
             error,
-        } => handle_turn_start_failed(state, context, &stamp, run_id, attempt_id, error).await,
+        } => handle_turn_start_failed(state, context, run_id, attempt_id, error).await,
     }
 }
 
@@ -471,14 +451,30 @@ struct ProviderStamp {
     time: ServerTime,
 }
 
+fn stamp_provider_input(context: &CommandContext) -> Option<ProviderStamp> {
+    match context.clock.now() {
+        Ok(time) => Some(ProviderStamp {
+            command_id: uuid::Uuid::new_v4().to_string(),
+            event_id: uuid::Uuid::new_v4().to_string(),
+            time,
+        }),
+        Err(error) => {
+            log_provider_clock_error(error.tag());
+            None
+        }
+    }
+}
+
 async fn handle_turn_started(
     state: DecisionState,
     context: &CommandContext,
-    stamp: &ProviderStamp,
     run_id: String,
     attempt_id: String,
     provider_conversation_id: String,
 ) -> Result<DecisionState, CommandTaskError> {
+    let Some(stamp) = stamp_provider_input(context) else {
+        return Ok(state);
+    };
     let Some(thread_id) = run_thread(&state, &run_id) else {
         log_provider_skipped(TURN_STARTED_COMMAND_NAME);
         return Ok(state);
@@ -509,12 +505,14 @@ async fn handle_turn_started(
 async fn handle_activity(
     state: DecisionState,
     context: &CommandContext,
-    stamp: &ProviderStamp,
     thread_id: String,
     run_id: String,
     turn_id: String,
     item: crate::provider_worker::ProviderActivityItem,
 ) -> Result<DecisionState, CommandTaskError> {
+    let Some(stamp) = stamp_provider_input(context) else {
+        return Ok(state);
+    };
     let item_id = namespaced_item_id(&turn_id, &item.item_id);
     let previous = match previous_item(context, &item_id).await {
         Ok(previous) => previous,
@@ -549,11 +547,13 @@ async fn handle_activity(
 async fn handle_turn_ended(
     state: DecisionState,
     context: &CommandContext,
-    stamp: &ProviderStamp,
     run_id: String,
     attempt_id: String,
     status: ProviderTurnStatus,
 ) -> Result<DecisionState, CommandTaskError> {
+    let Some(stamp) = stamp_provider_input(context) else {
+        return Ok(state);
+    };
     let Some(end_state) = turn_end_state(status) else {
         log_provider_skipped(TURN_ENDED_COMMAND_NAME);
         return Ok(state);
@@ -588,11 +588,13 @@ async fn handle_turn_ended(
 async fn handle_turn_start_failed(
     state: DecisionState,
     context: &CommandContext,
-    stamp: &ProviderStamp,
     run_id: String,
     attempt_id: String,
     error: raktar_messages::FailureItem,
 ) -> Result<DecisionState, CommandTaskError> {
+    let Some(stamp) = stamp_provider_input(context) else {
+        return Ok(state);
+    };
     let Some(thread_id) = run_thread(&state, &run_id) else {
         log_provider_skipped(TURN_START_FAILED_COMMAND_NAME);
         return Ok(state);

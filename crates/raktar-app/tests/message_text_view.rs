@@ -157,12 +157,10 @@ fn b24_512_kib_growing_text_parses_off_the_frame_path(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn r1_2_m2_deep_nesting_renders_without_stack_overflow(cx: &mut TestAppContext) {
-    let text = format!(
-        "{}\n\n{}\n\n{}\n",
-        format!("{}x", "> ".repeat(10_000)),
-        format!("{}x", "- ".repeat(10_000)),
-        format!("{}x", "> - ".repeat(5_000)),
-    );
+    let quotes = format!("{}x", "> ".repeat(10_000));
+    let lists = format!("{}x", "- ".repeat(10_000));
+    let mixed = format!("{}x", "> - ".repeat(5_000));
+    let text = format!("{quotes}\n\n{lists}\n\n{mixed}\n");
     let (view, cx) = cx.add_window_view(|_, cx| MessageTextView::new(text, false, cx));
     support::activate(cx);
     support::draw(cx);

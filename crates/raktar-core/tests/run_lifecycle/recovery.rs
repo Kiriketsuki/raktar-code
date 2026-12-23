@@ -74,11 +74,12 @@ fn a9_b34_b35_b36_b37_restart_recovery_cancels_run_expires_request_holds_queue()
         decide_startup_recovery(&state, &recovery_input(TIME_3)).expect("startup recovery");
     assert_eq!(decision.reply, RunReply::ServerRecovered);
     let items = item_events(&decision);
-    let notice = items
+    let notices: Vec<&ActivityItemRecord> = items
         .iter()
-        .find(|item| item.item_type == ACTIVITY_ITEM_TYPE_NOTICE)
-        .copied()
-        .expect("restart notice");
+        .filter(|item| item.item_type == ACTIVITY_ITEM_TYPE_NOTICE)
+        .collect();
+    assert_eq!(notices.len(), 1, "only the cancelled run gets a notice");
+    let notice = notices[0];
     assert_eq!(notice.item_id, recovery_notice_item_id(RUN_ID));
     assert_eq!(notice.item_type, ACTIVITY_ITEM_TYPE_NOTICE);
     assert_eq!(notice.ordinal, item_ordinal(FIRST_RUN_ORDINAL, 3));

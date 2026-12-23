@@ -64,6 +64,7 @@ pub struct StateWriteRunner {
     outcomes: Receiver<DueWrites>,
     preference_outcomes: Receiver<PreferenceWriteOutcome>,
     preferences: PreferenceWrites,
+    saved_preferences: DevicePreferences,
     join: Option<JoinHandle<()>>,
     done: Option<Receiver<()>>,
     inline_store: Option<SharedStore>,
@@ -75,6 +76,7 @@ impl StateWriteRunner {
     where
         S: LocalStateStore + Send + 'static,
     {
+        let saved_preferences = store.load_preferences();
         let store = shared_store(store);
         let (command_sender, command_receiver) = mpsc::channel();
         let (outcome_sender, outcomes) = mpsc::channel();
@@ -93,31 +95,22 @@ impl StateWriteRunner {
                 // A closed done receiver only means the runner let the thread go.
                 let _ = done_sender.send(());
             });
-        match spawned {
-            Ok(join) => Self {
-                state,
-                schedule: WriteSchedule::default(),
-                commands: Some(command_sender),
-                outcomes,
-                preference_outcomes,
-                preferences: PreferenceWrites::default(),
-                join: Some(join),
-                done: Some(done),
-                inline_store: None,
-                memory_only: false,
-            },
-            Err(_error) => Self {
-                state,
-                schedule: WriteSchedule::default(),
-                commands: None,
-                outcomes,
-                preference_outcomes,
-                preferences: PreferenceWrites::default(),
-                join: None,
-                done: None,
-                inline_store: Some(store),
-                memory_only: false,
-            },
+        let (commands, join, done, inline_store) = match spawned {
+            Ok(join) => (Some(command_sender), Some(join), Some(done), None),
+            Err(_error) => (None, None, None, Some(store)),
+        };
+        Self {
+            state,
+            schedule: WriteSchedule::default(),
+            commands,
+            outcomes,
+            preference_outcomes,
+            preferences: PreferenceWrites::default(),
+            saved_preferences,
+            join,
+            done,
+            inline_store,
+            memory_only: false,
         }
     }
 
@@ -132,6 +125,7 @@ impl StateWriteRunner {
             outcomes,
             preference_outcomes,
             preferences: PreferenceWrites::default(),
+            saved_preferences: DevicePreferences::default(),
             join: None,
             done: None,
             inline_store: None,
@@ -144,6 +138,7 @@ impl StateWriteRunner {
     where
         S: LocalStateStore + Send + 'static,
     {
+        let saved_preferences = store.load_preferences();
         let store = shared_store(store);
         let (_command_sender, _command_receiver) = mpsc::channel::<WriteCommand>();
         let (_outcome_sender, outcomes) = mpsc::channel::<DueWrites>();
@@ -155,6 +150,7 @@ impl StateWriteRunner {
             outcomes,
             preference_outcomes,
             preferences: PreferenceWrites::default(),
+            saved_preferences,
             join: None,
             done: None,
             inline_store: Some(store),
@@ -198,19 +194,15 @@ impl StateWriteRunner {
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);
     }
 
-    pub fn save_preferences_now(
-        &mut self,
-        previous: DevicePreferences,
-        preferences: DevicePreferences,
-        changed: DeviceSetting,
-    ) {
+    pub fn save_preferences_now(&mut self, preferences: DevicePreferences, changed: DeviceSetting) {
         if self.memory_only {
             return;
         }
         let outcome = PreferenceWriteOutcome {
             changed,
-            previous_appearance: previous.appearance_mode,
-            attempted_appearance: preferences.appearance_mode,
+            preferences,
+            file_preferences: self.saved_preferences,
+            has_newer_write: false,
             succeeded: false,
         };
         if let Some(commands) = self.commands.as_ref() {
@@ -343,9 +335,14 @@ impl StateWriteRunner {
     }
 
     fn drain_preference_outcomes(&mut self) {
-        while let Ok(outcome) = self.preference_outcomes.try_recv() {
-            self.preferences.outcomes.push(outcome);
+        while let Ok(mut outcome) = self.preference_outcomes.try_recv() {
+            if outcome.succeeded {
+                self.saved_preferences = outcome.preferences;
+            }
+            outcome.file_preferences = self.saved_preferences;
             self.preferences.pending = self.preferences.pending.saturating_sub(1);
+            outcome.has_newer_write = self.preferences.pending > 0;
+            self.preferences.outcomes.push(outcome);
         }
     }
 
@@ -361,8 +358,13 @@ impl StateWriteRunner {
                 _ => false,
             };
             entry.outcome.succeeded = succeeded;
-            self.preferences.outcomes.push(entry.outcome);
+            if succeeded {
+                self.saved_preferences = entry.preferences;
+            }
+            entry.outcome.file_preferences = self.saved_preferences;
             self.preferences.pending = self.preferences.pending.saturating_sub(1);
+            entry.outcome.has_newer_write = self.preferences.pending > 0;
+            self.preferences.outcomes.push(entry.outcome);
         }
     }
 

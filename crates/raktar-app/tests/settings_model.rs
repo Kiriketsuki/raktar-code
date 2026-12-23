@@ -15,6 +15,22 @@ fn near(first: f32, second: f32) -> bool {
     (first - second).abs() < 0.01
 }
 
+fn outcome(
+    changed: DeviceSetting,
+    preferences: DevicePreferences,
+    file_preferences: DevicePreferences,
+    has_newer_write: bool,
+    succeeded: bool,
+) -> PreferenceWriteOutcome {
+    PreferenceWriteOutcome {
+        changed,
+        preferences,
+        file_preferences,
+        has_newer_write,
+        succeeded,
+    }
+}
+
 #[test]
 fn b213_b214_a63_frame_geometry_matches_window_cases_and_edges() {
     let big = SettingsFrame::for_window(1600.0, 1200.0);
@@ -173,39 +189,91 @@ fn b26_b27_b28_a10_preference_choices_apply_at_once_and_keep_the_input() {
 
 #[test]
 fn e1_e2_preference_write_failure_has_per_setting_results() {
+    let file = DevicePreferences::defaults();
     let attempt = DevicePreferences::defaults().with_appearance_mode(AppearanceMode::Dark);
-    let outcome = PreferenceWriteOutcome {
-        changed: DeviceSetting::AppearanceMode,
-        previous_appearance: AppearanceMode::System,
-        attempted_appearance: AppearanceMode::Dark,
-        succeeded: false,
-    };
-    let result = resolve_preference_write(attempt, outcome);
+    let result = resolve_preference_write(
+        attempt,
+        outcome(DeviceSetting::AppearanceMode, attempt, file, false, false),
+    );
     assert!(result.show_theme_notice);
     assert_eq!(result.preferences.appearance_mode, AppearanceMode::System);
     let language =
         DevicePreferences::defaults().with_interface_language(InterfaceLanguage::SystemDefault);
-    let outcome = PreferenceWriteOutcome {
-        changed: DeviceSetting::InterfaceLanguage,
-        previous_appearance: AppearanceMode::System,
-        attempted_appearance: AppearanceMode::System,
-        succeeded: false,
-    };
-    let result = resolve_preference_write(language, outcome);
-    assert!(!result.show_theme_notice);
-    assert_eq!(
-        result.preferences.interface_language,
-        InterfaceLanguage::SystemDefault
+    let result = resolve_preference_write(
+        language,
+        outcome(
+            DeviceSetting::InterfaceLanguage,
+            language,
+            file,
+            false,
+            false,
+        ),
     );
-    let outcome = PreferenceWriteOutcome {
-        changed: DeviceSetting::AppearanceMode,
-        previous_appearance: AppearanceMode::System,
-        attempted_appearance: AppearanceMode::Dark,
-        succeeded: true,
-    };
-    let result = resolve_preference_write(attempt, outcome);
+    assert!(!result.show_theme_notice);
+    assert_eq!(result.preferences, language);
+    let result = resolve_preference_write(
+        attempt,
+        outcome(DeviceSetting::AppearanceMode, attempt, attempt, false, true),
+    );
     assert!(!result.show_theme_notice);
     assert_eq!(result.preferences, attempt);
+}
+
+#[test]
+fn s2_last_failed_write_returns_the_appearance_of_the_file_only_at_the_end() {
+    let file = DevicePreferences::defaults();
+    let light = file.with_appearance_mode(AppearanceMode::Light);
+    let dark = file.with_appearance_mode(AppearanceMode::Dark);
+    let mut current = dark;
+    let first = resolve_preference_write(
+        current,
+        outcome(DeviceSetting::AppearanceMode, light, file, true, false),
+    );
+    assert!(!first.show_theme_notice && first.preferences == current);
+    current = first.preferences;
+    let last = resolve_preference_write(
+        current,
+        outcome(DeviceSetting::AppearanceMode, dark, file, false, false),
+    );
+    assert!(last.show_theme_notice);
+    assert_eq!(last.preferences.appearance_mode, AppearanceMode::System);
+    assert_eq!(current.appearance_mode, AppearanceMode::Dark);
+}
+
+#[test]
+fn s2_newer_good_write_keeps_the_new_appearance_and_old_failure_is_ignored() {
+    let file = DevicePreferences::defaults();
+    let dark = file
+        .with_appearance_mode(AppearanceMode::Dark)
+        .with_clock_format(ClockFormat::TwentyFourHour);
+    let first = resolve_preference_write(
+        dark,
+        outcome(DeviceSetting::AppearanceMode, dark, file, true, false),
+    );
+    assert!(!first.show_theme_notice && first.preferences == dark);
+    let last = resolve_preference_write(
+        first.preferences,
+        outcome(DeviceSetting::ClockFormat, dark, dark, false, true),
+    );
+    assert!(!last.show_theme_notice && last.preferences == dark);
+}
+
+#[test]
+fn s2_good_first_write_then_failed_second_write_returns_to_the_saved_value() {
+    let file = DevicePreferences::defaults();
+    let light = file.with_appearance_mode(AppearanceMode::Light);
+    let dark = file.with_appearance_mode(AppearanceMode::Dark);
+    let first = resolve_preference_write(
+        dark,
+        outcome(DeviceSetting::AppearanceMode, light, light, false, true),
+    );
+    assert!(!first.show_theme_notice && first.preferences == dark);
+    let last = resolve_preference_write(
+        first.preferences,
+        outcome(DeviceSetting::AppearanceMode, dark, light, false, false),
+    );
+    assert!(last.show_theme_notice);
+    assert_eq!(last.preferences.appearance_mode, AppearanceMode::Light);
 }
 
 #[test]

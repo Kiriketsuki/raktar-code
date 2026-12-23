@@ -3,8 +3,8 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseUpEvent, Render, Role, Subscription, Window, div, px, rgb,
-    rgba,
+    MouseButton, MouseDownEvent, MouseUpEvent, Render, Role, ScrollHandle, Subscription, Window,
+    div, px, rgb, rgba,
 };
 
 use crate::appearance::apply_theme;
@@ -41,6 +41,17 @@ type PageDraw =
 struct SettingsPageEntry {
     def: SettingsPageDef,
     draw: PageDraw,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollTarget {
+    Nav(usize),
+    Page(usize),
+}
+
+struct FocusEntry<'a> {
+    handle: &'a FocusHandle,
+    scroll: Option<ScrollTarget>,
 }
 
 fn page_entries() -> Vec<SettingsPageEntry> {
@@ -83,11 +94,12 @@ pub struct SettingsScreen {
     pub(crate) clock_focus: Vec<FocusHandle>,
     pub(crate) send_focus: Vec<FocusHandle>,
     pub(crate) restore_focus: FocusHandle,
+    pub(crate) page_scroll: ScrollHandle,
+    nav_scroll: ScrollHandle,
     fallback_focus: FocusHandle,
     focus_return: FocusReturn,
     open_parts: Entity<OpenPartsState>,
     press_on_dim: bool,
-    restore_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -99,15 +111,6 @@ impl SettingsScreen {
     ) -> Self {
         let dialog_parts = open_parts.clone();
         let dialog = cx.new(move |cx| DialogView::new(cx, dialog_parts));
-        let subscription = cx.subscribe(
-            &dialog,
-            |this: &mut SettingsScreen, _dialog: Entity<DialogView>, event: &DialogEvent, cx| {
-                if matches!(event, DialogEvent::Confirmed) {
-                    this.restore_pending = true;
-                    cx.notify();
-                }
-            },
-        );
         Self {
             model: SettingsModel::new(),
             dialog,
@@ -125,12 +128,13 @@ impl SettingsScreen {
             clock_focus: CLOCK_FORMATS.iter().map(|_| cx.focus_handle()).collect(),
             send_focus: SEND_SHORTCUTS.iter().map(|_| cx.focus_handle()).collect(),
             restore_focus: cx.focus_handle(),
+            page_scroll: ScrollHandle::new(),
+            nav_scroll: ScrollHandle::new(),
             fallback_focus,
             focus_return: FocusReturn::new(),
             open_parts,
             press_on_dim: false,
-            restore_pending: false,
-            _subscriptions: vec![subscription],
+            _subscriptions: Vec::new(),
         }
     }
 
@@ -153,7 +157,7 @@ impl SettingsScreen {
         }
         self.model = SettingsModel::new().open(entry);
         self.press_on_dim = false;
-        self.restore_pending = false;
+        self.ensure_subscription(window, cx);
         self.open_part(cx);
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -169,22 +173,13 @@ impl SettingsScreen {
         self.finish_close(window, cx, restore_focus);
     }
 
-    pub(crate) fn check_pending_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.restore_pending {
-            return;
-        }
-        self.restore_pending = false;
-        self.restore_defaults(cx);
-        self.close_dialog(window, cx);
-    }
-
     pub(crate) fn change_preference(&mut self, choice: PreferenceChoice, cx: &mut Context<Self>) {
         let previous = current_preferences(cx);
         let next = choice.apply(previous);
         if next == previous {
             return;
         }
-        apply_preferences(previous, next, choice.setting(), cx);
+        apply_preferences(next, choice.setting(), cx);
         cx.notify();
     }
 
@@ -217,7 +212,7 @@ impl SettingsScreen {
                 .copied()
                 .unwrap_or(DeviceSetting::AppearanceMode)
         };
-        apply_preferences(previous, next, changed, cx);
+        apply_preferences(next, changed, cx);
         cx.notify();
     }
 
@@ -252,12 +247,33 @@ impl SettingsScreen {
     fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>, restore: bool) {
         self.model = self.model.close();
         self.press_on_dim = false;
-        self.restore_pending = false;
         if restore {
             self.focus_return
                 .restore_visible_or(&self.fallback_focus, window, cx);
         }
         cx.notify();
+    }
+
+    fn ensure_subscription(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self._subscriptions.is_empty() {
+            return;
+        }
+        let dialog = self.dialog.clone();
+        let subscription = cx.subscribe_in(
+            &dialog,
+            window,
+            |this: &mut SettingsScreen,
+             _dialog: &Entity<DialogView>,
+             event: &DialogEvent,
+             window: &mut Window,
+             cx: &mut Context<SettingsScreen>| {
+                if matches!(event, DialogEvent::Confirmed) {
+                    this.restore_defaults(cx);
+                    this.close_dialog(window, cx);
+                }
+            },
+        );
+        self._subscriptions.push(subscription);
     }
 
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -283,37 +299,93 @@ impl SettingsScreen {
 
     fn cycle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>, backwards: bool) {
         let preferences = current_preferences(cx);
-        let order = self.focus_order(&preferences);
-        if order.is_empty() {
+        let entries = self.focus_entries(&preferences);
+        if entries.is_empty() {
             return;
         }
-        let current = order.iter().position(|handle| handle.is_focused(window));
+        let current = entries
+            .iter()
+            .position(|entry| entry.handle.is_focused(window));
         let next = match current {
-            Some(index) if backwards => (index + order.len() - 1) % order.len(),
-            Some(index) => (index + 1) % order.len(),
+            Some(index) if backwards => (index + entries.len() - 1) % entries.len(),
+            Some(index) => (index + 1) % entries.len(),
             None => 0,
         };
-        if let Some(handle) = order.get(next) {
-            window.focus(handle, cx);
+        if let Some(entry) = entries.get(next) {
+            window.focus(entry.handle, cx);
+            match entry.scroll {
+                Some(ScrollTarget::Nav(index)) => self.nav_scroll.scroll_to_item(index),
+                Some(ScrollTarget::Page(index)) => self.page_scroll.scroll_to_item(index),
+                None => {}
+            }
+            cx.notify();
         }
     }
 
-    fn focus_order(&self, preferences: &DevicePreferences) -> Vec<&FocusHandle> {
-        let mut order = vec![&self.focus_handle, &self.close_focus];
-        order.extend(self.nav_focus.iter());
+    fn focus_entries(&self, preferences: &DevicePreferences) -> Vec<FocusEntry<'_>> {
+        let mut entries = vec![
+            FocusEntry {
+                handle: &self.focus_handle,
+                scroll: None,
+            },
+            FocusEntry {
+                handle: &self.close_focus,
+                scroll: None,
+            },
+        ];
+        let mut nav_child = 0;
+        for group in SettingsGroup::ALL {
+            let pages = pages_in_group(group);
+            if pages.is_empty() {
+                continue;
+            }
+            nav_child += 1;
+            for page in pages {
+                entries.push(FocusEntry {
+                    handle: self.nav_focus_for(page.id),
+                    scroll: Some(ScrollTarget::Nav(nav_child)),
+                });
+                nav_child += 1;
+            }
+        }
+        entries.extend(self.page_focus_entries(preferences));
+        entries
+    }
+
+    fn page_focus_entries(&self, preferences: &DevicePreferences) -> Vec<FocusEntry<'_>> {
+        let mut entries = Vec::new();
         match self.model.page() {
             SettingsPageId::BasicPreferences => {
-                order.extend(self.language_focus.iter());
-                order.extend(self.clock_focus.iter());
+                entries.extend(self.language_focus.iter().map(|handle| FocusEntry {
+                    handle,
+                    scroll: Some(ScrollTarget::Page(1)),
+                }));
+                entries.extend(self.clock_focus.iter().map(|handle| FocusEntry {
+                    handle,
+                    scroll: Some(ScrollTarget::Page(2)),
+                }));
                 if preferences.can_restore_defaults() {
-                    order.push(&self.restore_focus);
+                    entries.push(FocusEntry {
+                        handle: &self.restore_focus,
+                        scroll: Some(ScrollTarget::Page(3)),
+                    });
                 }
             }
-            SettingsPageId::LookSettings => order.extend(self.look_focus.iter()),
-            SettingsPageId::ComposerPreferences => order.extend(self.send_focus.iter()),
+            SettingsPageId::LookSettings => {
+                entries.extend(self.look_focus.iter().map(|handle| FocusEntry {
+                    handle,
+                    scroll: Some(ScrollTarget::Page(1)),
+                }));
+            }
+            SettingsPageId::ComposerPreferences => {
+                entries.extend(self.send_focus.iter().map(|handle| FocusEntry {
+                    handle,
+                    scroll: Some(ScrollTarget::Page(1)),
+                }));
+            }
             SettingsPageId::KeyboardBindings | SettingsPageId::Providers => {}
         }
-        order
+        entries
     }
 
     fn nav_focus_for(&self, id: SettingsPageId) -> &FocusHandle {
@@ -341,7 +413,10 @@ impl SettingsScreen {
             .flex_none()
             .w(px(width))
             .h_full()
+            .min_h(px(0.0))
             .py(px(SETTINGS_CONTENT_PADDING))
+            .overflow_y_scroll()
+            .track_scroll(&self.nav_scroll)
             .border_r_1()
             .border_color(rgb(theme.palette.border));
         for group in SettingsGroup::ALL {
@@ -550,7 +625,6 @@ impl SettingsScreen {
 
 impl Render for SettingsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.check_pending_restore(window, cx);
         if !self.model.is_open() {
             return div().into_any_element();
         }
@@ -606,7 +680,6 @@ pub(crate) fn current_preferences(cx: &App) -> DevicePreferences {
 }
 
 fn apply_preferences(
-    previous: DevicePreferences,
     next: DevicePreferences,
     changed: DeviceSetting,
     cx: &mut Context<SettingsScreen>,
@@ -616,6 +689,6 @@ fn apply_preferences(
     if cx.has_global::<AppRuntime>() {
         cx.global_mut::<AppRuntime>()
             .state_writer
-            .save_preferences_now(previous, next, changed);
+            .save_preferences_now(next, changed);
     }
 }

@@ -251,20 +251,23 @@ pub fn resolve_preference_write(
     current: DevicePreferences,
     outcome: PreferenceWriteOutcome,
 ) -> PreferenceResolution {
-    if outcome.succeeded || outcome.changed != DeviceSetting::AppearanceMode {
+    if outcome.succeeded || outcome.has_newer_write {
         return PreferenceResolution {
             preferences: current,
             show_theme_notice: false,
         };
     }
-    let preferences = if current.appearance_mode == outcome.attempted_appearance {
-        current.with_appearance_mode(outcome.previous_appearance)
-    } else {
+    let file_appearance = outcome.file_preferences.appearance_mode;
+    let preferences = if current.appearance_mode == file_appearance {
         current
+    } else {
+        current.with_appearance_mode(file_appearance)
     };
+    let show_theme_notice =
+        outcome.changed == DeviceSetting::AppearanceMode || preferences != current;
     PreferenceResolution {
         preferences,
-        show_theme_notice: true,
+        show_theme_notice,
     }
 }
 

@@ -357,6 +357,9 @@ fn b9_b11_a4_a6_look_page_offers_modes_and_applies_theme(cx: &mut TestAppContext
     assert!(tree.contains(texts::APPEARANCE_SYSTEM));
     assert!(tree.contains(texts::APPEARANCE_LIGHT));
     assert!(tree.contains(texts::APPEARANCE_DARK));
+    assert!(tree.contains("\"role\": \"RadioGroup\""));
+    assert!(tree.contains("\"toggled\": \"On\""));
+    assert!(tree.contains("\"toggled\": \"Off\""));
     assert_eq!(
         preferences(&mut visual).appearance_mode,
         AppearanceMode::System
@@ -563,4 +566,40 @@ fn b49_s3_notice_layer_shows_above_settings_and_takes_no_press_outside(cx: &mut 
     click(&mut visual, "settings-close");
     assert!(visual.debug_bounds("settings-screen").is_none());
     assert!(visual.debug_bounds("notice-item-0").is_some());
+}
+
+#[gpui::test]
+fn s1_low_window_scrolls_page_and_keyboard_focus_comes_into_view(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "scroll-low", 640, 400, |_, _| {});
+    visual.update(|_, app| {
+        app.set_global(DevicePreferences::defaults().with_appearance_mode(AppearanceMode::Dark));
+    });
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_settings(None, window, cx);
+    });
+    support::draw(&mut visual);
+    let screen = visual
+        .debug_bounds("settings-screen")
+        .expect("settings screen");
+    for _ in 0..10 {
+        support::press(&mut visual, "tab");
+        support::draw(&mut visual);
+    }
+    let restore = visual
+        .debug_bounds("settings-restore-defaults")
+        .expect("restore control");
+    let screen_top = screen.origin.y.as_f32();
+    let screen_bottom = screen_top + screen.size.height.as_f32();
+    let screen_left = screen.origin.x.as_f32();
+    let screen_right = screen_left + screen.size.width.as_f32();
+    let top = restore.origin.y.as_f32();
+    let left = restore.origin.x.as_f32();
+    assert!(
+        top >= screen_top - TOLERANCE
+            && top + restore.size.height.as_f32() <= screen_bottom + TOLERANCE
+    );
+    assert!(
+        left >= screen_left - TOLERANCE
+            && left + restore.size.width.as_f32() <= screen_right + TOLERANCE
+    );
 }

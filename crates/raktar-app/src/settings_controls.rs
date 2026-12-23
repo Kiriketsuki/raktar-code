@@ -1,7 +1,7 @@
 //! Shared controls of the settings pages.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, FocusHandle, Role, Window, div, px, rgb};
+use gpui::{AnyElement, App, ClickEvent, FocusHandle, Role, Toggled, Window, div, px, rgb};
 
 use crate::settings_texts as texts;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
@@ -32,7 +32,7 @@ pub(crate) fn render_radio_option(
         .tab_stop(true)
         .role(Role::RadioButton)
         .aria_label(label.clone())
-        .aria_selected(selected)
+        .aria_toggled(if selected { Toggled::On } else { Toggled::Off })
         .flex()
         .items_center()
         .gap(px(CONTENT_GAP))
@@ -78,6 +78,15 @@ pub(crate) fn render_setting_section(
                 .text_color(rgb(theme.palette.foreground))
                 .child(label),
         )
-        .children(options)
+        .child(
+            div()
+                .id(format!("settings-radio-group-{label}"))
+                .role(Role::RadioGroup)
+                .aria_label(label)
+                .flex()
+                .flex_col()
+                .gap(px(CONTENT_GAP))
+                .children(options),
+        )
         .into_any_element()
 }

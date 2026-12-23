@@ -55,8 +55,9 @@ pub enum DeviceSetting {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreferenceWriteOutcome {
     pub changed: DeviceSetting,
-    pub previous_appearance: AppearanceMode,
-    pub attempted_appearance: AppearanceMode,
+    pub preferences: DevicePreferences,
+    pub file_preferences: DevicePreferences,
+    pub has_newer_write: bool,
     pub succeeded: bool,
 }
 

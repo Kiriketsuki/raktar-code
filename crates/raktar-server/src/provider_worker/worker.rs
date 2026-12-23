@@ -1106,6 +1106,9 @@ impl WorkerActor {
     }
 
     async fn close_connection(&self, connection: AcpConnection) {
+        // The blocking task owns the connection and its driver thread until the thread ends.
+        // When the limit passes, this call returns and the caller stops the agent process next.
+        // Stopping the process closes its pipes, so the driver thread ends under that task.
         let joined = tokio::task::spawn_blocking(move || connection.close());
         match tokio::time::timeout(CONNECTION_CLOSE_TIMEOUT, joined).await {
             Ok(Ok(Ok(()))) => {}

@@ -4,7 +4,7 @@ mod provider_worker_support;
 use std::time::{Duration, Instant};
 
 use provider_worker_support::*;
-use raktar_core::RequestKind;
+use raktar_core::{LOCAL_PROVIDER_ID, RequestKind};
 use raktar_messages::{
     ApprovalDecision, FailureItem, PermissionMode, RequestAnswer, RequestAnswerReply,
     TurnStartReply, TurnStartRequest, TurnStopReply, TurnStopRequest, WorkStyle,
@@ -1462,6 +1462,63 @@ async fn e20_a38_refused_model_call_fails_with_model_error_and_no_prompt() {
     assert!(!lines.iter().any(|line| line == "session/prompt"));
     let snapshot = rig.workers.snapshot();
     assert_eq!(snapshot.workers[0].status, WorkerStatus::Ready);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e27_b190_unreadable_value_record_fails_before_agent_and_retries_after_repair() {
+    let rig = start_rig("worker-e27", fast_config()).await;
+    let binary = fake_agent_path();
+    let counter = rig.home.path.join("runs-e27.txt");
+    let counter_text = counter.to_string_lossy().into_owned();
+    let secret = "secret-e27-value";
+    let expected_env = format!("RAKTAR_E27_SECRET={secret}");
+    let mut settings = agent_settings(
+        &binary,
+        &args(&[
+            "--turn-script",
+            "end-turn",
+            "--require-env",
+            &expected_env,
+            "--run-counter",
+            &counter_text,
+        ]),
+    );
+    settings.environment = vec![env_var("RAKTAR_E27_SECRET", secret, true)];
+    save_agent(&rig, "cmd-e27", settings).await;
+    let record_path =
+        raktar_server::value_records::value_record_path(&rig.home.path, LOCAL_PROVIDER_ID, "RAKTAR_E27_SECRET");
+    std::fs::write(&record_path, [0xff, 0xfe]).expect("corrupt value record");
+
+    let request = turn_request(
+        "thread-e27",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
+    let started = Instant::now();
+    match rig.workers.start_turn(request.clone()).await {
+        TurnStartReply::Failed { error } => {
+            assert_eq!(error.tag, "provider-unavailable");
+            assert!(error.message.contains("RAKTAR_E27_SECRET"));
+            assert!(!error.message.contains(secret));
+            let home_text = rig.home.path.to_string_lossy();
+            assert!(!error.message.contains(home_text.as_ref()));
+            assert!(!error.message.contains("UTF"));
+        }
+        other => panic!("unreadable value record must fail the turn: {other:?}"),
+    }
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(counter_lines(&counter), 0);
+    let snapshot = rig.workers.snapshot();
+    assert!(snapshot.workers.is_empty());
+    assert!(snapshot.turns.is_empty());
+
+    std::fs::write(&record_path, secret.as_bytes()).expect("repair value record");
+    let (status, error, _) = simple_turn(&rig, request).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
+    assert!(error.is_none());
+    assert_eq!(counter_lines(&counter), 1);
     stop_rig(rig).await;
 }
 

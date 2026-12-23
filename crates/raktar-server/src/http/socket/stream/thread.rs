@@ -27,6 +27,7 @@ use crate::thread_parts::{self, ThreadPartsError, ThreadProjection};
 const UNKNOWN_THREAD_MESSAGE: &str = "the thread was not found";
 const ERROR_THREAD_READ: &str = "the thread projection could not be read";
 const ACTIVITY_ITEM_TEXT_FIELD: &str = "text";
+const ACTIVITY_ITEM_STATUS_RUNNING: &str = "running";
 const ACTIVITY_ITEM_STATUS_COMPLETED: &str = "completed";
 
 #[derive(Clone, Copy)]
@@ -266,6 +267,9 @@ fn activity_item_chunk(event: &Event) -> Option<TextChunk> {
         return None;
     }
     let payload = ActivityItemChanged::from_value(event.payload.clone()).ok()?;
+    if !status_allows_text_chunk(&payload.item.status) {
+        return None;
+    }
     let offset = payload.continues_from?;
     let text = item_body_text(&payload.item)?;
     let chunk = text_from_utf16(text, offset)?;
@@ -282,6 +286,10 @@ fn activity_item_chunk(event: &Event) -> Option<TextChunk> {
         updated_at: Some(updated_at),
         pair_updated_at: None,
     })
+}
+
+fn status_allows_text_chunk(status: &str) -> bool {
+    status == ACTIVITY_ITEM_STATUS_RUNNING || status == ACTIVITY_ITEM_STATUS_COMPLETED
 }
 
 fn item_body_text(item: &ActivityItemRecord) -> Option<&str> {

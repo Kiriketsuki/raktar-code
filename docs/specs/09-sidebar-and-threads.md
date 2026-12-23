@@ -78,7 +78,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 
 - B1. The sidebar list shows the active threads of the one project in the connected environment. In Slice 2 the list shows the active threads of every project of every switched-on environment.
 - B2. The sidebar reads rows from the catalog view of area 14. Snapshots replace rows. Updates add, change or remove rows at once, with no action of the person.
-- B3. Rows sort newest first by the later of thread creation time and revival time.
+- B3. Rows sort newest first by the later of thread creation time and revival time. B36 says which row comes first for equal times, and it holds in Slice 1 too.
 - B4. A row shows the thread title. The cut of a long title is a build choice.
 - B5. A row shows the thread status from area 13. It is the presented run status or idle. Values are idle and the area 04 run state names.
 - B6. While the thread status takes queued, preparing, starting or running, the row shows an active run label. It shows Setting up while the presented run prepares. Otherwise it shows Working.
@@ -92,7 +92,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B14. A title change updates the title and thread update time. It does not change row order. The latest activity time changes only when it uses the thread update time.
 - B15. Every active thread row shows the area 14 connection state instead of work status while the connection is not ready. An idle row shows none.
 - B16. The sidebar header has a new thread action. Its label names its purpose and its tooltip gives the area 08 new thread shortcut.
-- B17. Selecting it opens the project draft through area 10. It reuses an empty project draft. Otherwise it creates one. It opens the draft route. In Slice 2 the draft gets its project from B52 to B54. A draft with text stays, and B66 gives its row.
+- B17. Selecting it opens the project draft through area 10. It reuses an empty project draft. Such a draft keeps its permission mode. `10-thread-creation-and-composer.md` B88 says which model it shows then. Otherwise it creates one. It opens the draft route. In Slice 2 the draft gets its project from B52 to B54. A draft with text stays, and B66 gives its row.
 - B18. The new thread action is disabled when no project exists. In Slice 2 a project of any switched-on environment counts, including a held project of an away environment.
 - B19. A row menu offers Rename. Double click and F2 on a focused row also start rename. Rename needs the `state-operate` scope. Without it the menu entry disables and other triggers do nothing. B73 says how the person opens the menu.
 - B20. Rename puts the title into a rename field with the title selected. Enter or focus loss commits. Escape cancels and keeps the old title.
@@ -170,7 +170,7 @@ This spec uses the terms of [00-overview.md](00-overview.md) and [13-thread-oper
 - B68. The row of the open draft keeps the text that the draft had when the person opened it. A draft with no text at that moment has no row while it is open. This is baseline behaviour.
 - B69. Selecting a draft row opens its draft. Enter or Space on a focused row also opens it. This is baseline behaviour.
 - B70. Each draft row has a control that discards the draft. The control shows while the pointer is over the row and while it has the keyboard focus. The app removes the draft at once and asks no question. When this draft is open, the app opens the home route under `08-desktop-shell-and-frame.md` B38. This is baseline behaviour.
-- B71. After a discard, the sidebar footer shows an undo control for 5 seconds. It brings the text back, and for a draft also its choices. After this time the text is gone. Another discard starts the 5 seconds again, and the undo then brings back each discarded text of this time. A second discard in the same composer takes the place of the first one there. When a composer holds new text by then, the app keeps the new text and shows the reason in an error notice. This is baseline behaviour.
+- B71. After a discard, the sidebar footer shows an undo control for 5 seconds. It brings the text back, and for a draft also its choices. A draft comes back with its own row, and the open view stays as it is. After this time the text is gone. Another discard starts the 5 seconds again, and the undo then brings back each discarded text of this time. A second discard in the same composer takes the place of the first one there. When the composer of a discarded text holds new text by then, the app keeps the new text. An error notice gives the reason. New text in another draft does not stop the undo. This is baseline behaviour.
 - B72. A thread row shows a draft mark while the composer of the thread holds unsent text under `14-interface-state-and-sync.md` B166. The row of the open thread shows no such mark. The row with the mark has a control that discards this text, and B71 holds for it. This is baseline behaviour.
 
 ### Slice 1 clarification: Menu of a thread row
@@ -330,6 +330,7 @@ All fields below are visible to the client.
 - A36. (B70, B71, B72) Discard a draft that is not open. Check that its row goes away with no question. Use the undo control within 5 seconds. Check that the row and the text are back. Discard two drafts one after the other and undo. Check that both are back. Discard a draft and wait 5 seconds. Check that the undo control is gone. Discard the open draft. Check that the home route opens. Type a text into the composer of a thread and open another thread. Check the draft mark on the first row. Discard this text from the row. Check that the mark goes away. Open the thread, type a new text and undo. Check that the new text stays and that an error notice shows.
 - A37. (B73, B74) Click with the right button on a thread row. Check that the menu opens at the pointer with Rename and Delete. Press Escape. On Windows or Linux, focus the row and press the menu key. Check that the menu opens. Check that the row shows no button for the menu.
 - A38. (B26) Let an agent work and queue a message behind the run. Delete the thread. Check that the agent process ends. Check that no agent process starts for the queued message, also after a restart of the server.
+- A39. (B3, B17, B36, B71) Choose another permission mode in an empty draft and open a thread. Select the new thread action. Check that the same draft opens with the chosen mode. Type a text into it and open the thread again. Open the draft from its row and discard it there. Check that the home route opens an empty draft. Type a text into this empty draft. Use the undo control. Check that the discarded draft has its row again. Check that the other draft is still open with its text. Create two threads with the same creation time. Check that the thread with the lower id comes first.
 
 ## Open questions
 

@@ -4,14 +4,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use raktar_app::local_state::{
-    Draft, LocalState, PromotionTarget, SidebarState, put_draft, set_sidebar,
+    Draft, LocalState, PromotionTarget, SidebarState, ThreadTextKey, put_draft, set_sidebar,
 };
 use raktar_app::preferences::{
     AppearanceMode, ClockFormat, DevicePreferences, InterfaceLanguage, SendShortcut,
 };
+use raktar_app::saved_text::{
+    LiveDataFacts, SaveBeforeSendError, SendSave, resolve_saved_text_on_start, save_before_send,
+    set_thread_text,
+};
 use raktar_app::storage::{
     APP_FOLDER_NAME, DRAFTS_FILE, FileStateStore, LocalStateStore, PREFERENCES_FILE, SIDEBAR_FILE,
-    TEMP_FILE_SUFFIX, WINDOW_PLACEMENT_FILE, app_data_dir,
+    TEMP_FILE_SUFFIX, THREAD_TEXTS_FILE, WINDOW_PLACEMENT_FILE, app_data_dir,
 };
 use raktar_app::window_placement::Placement;
 
@@ -57,6 +61,8 @@ fn bare_draft(id: &str, text: &str) -> Draft {
         model: None,
         permission_mode: None,
         promotion_target: None,
+        first_message_id: None,
+        promotion_started_this_run: false,
     }
 }
 
@@ -85,7 +91,12 @@ fn saved_state() -> LocalState {
         .record_thread_visit("thread-1", VISITED_AT_MS);
     let state = set_sidebar(LocalState::default(), sidebar);
     let state = put_draft(state, full_draft("draft-1", "hello"));
-    put_draft(state, full_draft("draft-2", "world"))
+    let state = put_draft(state, full_draft("draft-2", "world"));
+    set_thread_text(
+        state,
+        &ThreadTextKey::new("env-1", "thread-1"),
+        "unsent thread text",
+    )
 }
 
 fn saved_preferences() -> DevicePreferences {
@@ -104,6 +115,9 @@ fn saved_state_survives_a_reload_from_disk() {
     let preferences = saved_preferences();
     store.save_sidebar(&state.sidebar).expect("save sidebar");
     store.save_drafts(&state.drafts).expect("save drafts");
+    store
+        .save_thread_texts(&state.thread_texts)
+        .expect("save thread texts");
     store.save_preferences(&preferences).expect("save prefs");
     let reloaded = FileStateStore::new(dir.path());
     assert_eq!(reloaded.load_state(), state);
@@ -185,6 +199,7 @@ fn a_draft_without_optional_fields_loads() {
     assert_eq!(loaded.text, "hello");
     assert_eq!(loaded.configured_provider, None);
     assert_eq!(loaded.promotion_target, None);
+    assert_eq!(loaded.first_message_id, None);
 }
 
 #[test]
@@ -248,6 +263,192 @@ fn app_data_dir_uses_the_device_local_folder() {
         .expect("platform data root")
         .join(APP_FOLDER_NAME);
     assert_eq!(app_data_dir().expect("app data dir"), expected);
+}
+
+#[test]
+fn e11_missing_and_corrupt_thread_text_files_load_defaults() {
+    let missing = TempDir::new("thread-texts-missing");
+    let store = FileStateStore::new(missing.path());
+    assert_eq!(store.load_state().thread_texts, Default::default());
+    let dir = TempDir::new("thread-texts-corrupt");
+    let path = dir.path().join(THREAD_TEXTS_FILE);
+    fs::write(&path, b"{not json").expect("write corrupt thread texts");
+    assert_eq!(
+        FileStateStore::new(dir.path()).load_state().thread_texts,
+        Default::default()
+    );
+    let two_unsent = r#"{"environments":{"env-1":{"thread-1":[{"text":"one"},{"text":"two"}]}}}"#;
+    fs::write(&path, two_unsent).expect("write invalid thread texts");
+    assert_eq!(
+        FileStateStore::new(dir.path()).load_state().thread_texts,
+        Default::default()
+    );
+}
+
+#[test]
+fn e11_a_corrupt_thread_text_file_keeps_sidebar_and_drafts() {
+    let dir = TempDir::new("thread-texts-keeps-other-state");
+    let store = FileStateStore::new(dir.path());
+    let state = saved_state();
+    store.save_sidebar(&state.sidebar).expect("save sidebar");
+    store.save_drafts(&state.drafts).expect("save drafts");
+    fs::write(dir.path().join(THREAD_TEXTS_FILE), b"{not json").expect("write corrupt");
+    let loaded = FileStateStore::new(dir.path()).load_state();
+    assert_eq!(loaded.sidebar, state.sidebar);
+    assert_eq!(loaded.drafts, state.drafts);
+    assert_eq!(loaded.thread_texts, Default::default());
+}
+
+#[test]
+fn e12_b28_failed_thread_text_save_keeps_change_in_memory_without_text_in_error() {
+    let dir = TempDir::new("thread-text-failure");
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, b"not a folder").expect("write blocker");
+    let store = FileStateStore::new(&blocker);
+    let key = ThreadTextKey::new("env-1", "thread-1");
+    let state = set_thread_text(LocalState::default(), &key, SECRET_TEXT);
+    let error = store
+        .save_thread_texts(&state.thread_texts)
+        .expect_err("save must fail");
+    assert!(!error.message().contains(SECRET_TEXT));
+    assert!(!error.to_string().contains(SECRET_TEXT));
+    assert_eq!(state.thread_texts.unsent_text(&key), Some(SECRET_TEXT));
+}
+
+#[test]
+fn b167_save_before_send_writes_the_thread_copy_to_disk() {
+    let dir = TempDir::new("save-before-send-thread");
+    let store = FileStateStore::new(dir.path());
+    let key = ThreadTextKey::new("env-1", "thread-1");
+    let state = set_thread_text(LocalState::default(), &key, "hello");
+    let next = save_before_send(
+        &store,
+        &state,
+        SendSave::Thread {
+            key: key.clone(),
+            message_id: "message-1".to_string(),
+            text: "hello".to_string(),
+        },
+    )
+    .expect("thread send saved");
+    let copy = next.thread_texts.entries(&key).first().expect("saved copy");
+    assert!(copy.sent_this_run);
+    let reloaded = FileStateStore::new(dir.path()).load_state();
+    assert_eq!(reloaded.thread_texts.unsent_text(&key), None);
+    assert_eq!(
+        reloaded.thread_texts.send_copy(&key, "message-1"),
+        Some("hello")
+    );
+    let facts = LiveDataFacts::live("env-1").with_thread_messages("thread-1", Vec::<String>::new());
+    let (resolved, effects) = resolve_saved_text_on_start(reloaded, &facts);
+    assert_eq!(resolved.thread_texts.unsent_text(&key), Some("hello"));
+    assert_eq!(resolved.thread_texts.send_copy(&key, "message-1"), None);
+    assert_eq!(effects.len(), 1);
+}
+
+#[test]
+fn b167_save_before_send_writes_the_draft_promotion_and_id_to_disk() {
+    let dir = TempDir::new("save-before-send-draft");
+    let store = FileStateStore::new(dir.path());
+    let state = put_draft(LocalState::default(), bare_draft("draft-1", "hello"));
+    let target = PromotionTarget {
+        environment_id: "env-1".to_string(),
+        thread_id: "thread-new".to_string(),
+    };
+    save_before_send(
+        &store,
+        &state,
+        SendSave::Draft {
+            draft_id: "draft-1".to_string(),
+            target: target.clone(),
+            message_id: "message-1".to_string(),
+        },
+    )
+    .expect("draft send saved");
+    let reloaded = FileStateStore::new(dir.path()).load_state();
+    let draft = reloaded.drafts.get("draft-1").expect("reloaded draft");
+    assert_eq!(draft.text, "hello");
+    assert_eq!(draft.promotion_target, Some(target));
+    assert_eq!(draft.first_message_id.as_deref(), Some("message-1"));
+}
+
+#[test]
+fn e12_failed_save_before_send_returns_error_without_text() {
+    let dir = TempDir::new("save-before-send-failure");
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, b"not a folder").expect("write blocker");
+    let store = FileStateStore::new(&blocker);
+    let key = ThreadTextKey::new("env-1", "thread-1");
+    let state = set_thread_text(LocalState::default(), &key, SECRET_TEXT);
+    let error = save_before_send(
+        &store,
+        &state,
+        SendSave::Thread {
+            key: key.clone(),
+            message_id: "message-1".to_string(),
+            text: SECRET_TEXT.to_string(),
+        },
+    )
+    .expect_err("save before send must fail");
+    assert!(!error.message().contains(SECRET_TEXT));
+    assert!(!error.to_string().contains(SECRET_TEXT));
+    assert_eq!(state.thread_texts.unsent_text(&key), Some(SECRET_TEXT));
+}
+
+#[test]
+fn b167_o4_save_before_send_rejects_an_unknown_draft_without_a_write() {
+    let dir = TempDir::new("save-before-send-unknown-draft");
+    let store = FileStateStore::new(dir.path());
+    let target = PromotionTarget {
+        environment_id: "env-1".to_string(),
+        thread_id: "thread-new".to_string(),
+    };
+    let error = save_before_send(
+        &store,
+        &LocalState::default(),
+        SendSave::Draft {
+            draft_id: "missing-draft".to_string(),
+            target,
+            message_id: "message-1".to_string(),
+        },
+    )
+    .expect_err("unknown draft must fail");
+    assert_eq!(error, SaveBeforeSendError::DraftNotFound);
+    assert_eq!(error.tag(), "draft-not-found");
+    assert!(!dir.path().join(DRAFTS_FILE).exists());
+}
+
+#[test]
+fn b168_a55_reloaded_promoting_draft_resolves_from_live_data() {
+    let dir = TempDir::new("promoting-draft-reload");
+    let store = FileStateStore::new(dir.path());
+    let state = put_draft(LocalState::default(), bare_draft("draft-1", "hello"));
+    let target = PromotionTarget {
+        environment_id: "env-1".to_string(),
+        thread_id: "thread-new".to_string(),
+    };
+    save_before_send(
+        &store,
+        &state,
+        SendSave::Draft {
+            draft_id: "draft-1".to_string(),
+            target,
+            message_id: "message-1".to_string(),
+        },
+    )
+    .expect("draft send saved");
+    let reloaded = FileStateStore::new(dir.path()).load_state();
+    let unknown = LiveDataFacts::live("env-1").with_unknown_threads(vec!["thread-new".to_string()]);
+    let (saved, saved_effects) = resolve_saved_text_on_start(reloaded.clone(), &unknown);
+    let draft = saved.drafts.get("draft-1").expect("draft returns to Saved");
+    assert_eq!(draft.text, "hello");
+    assert!(draft.promotion_target.is_none());
+    assert!(saved_effects.is_empty());
+    let live_threads =
+        LiveDataFacts::live("env-1").with_held_threads(vec!["thread-new".to_string()]);
+    let (accepted, accepted_effects) = resolve_saved_text_on_start(reloaded, &live_threads);
+    assert!(accepted.drafts.is_empty());
+    assert!(accepted_effects.is_empty());
 }
 
 #[test]

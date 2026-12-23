@@ -15,6 +15,7 @@ In scope for Slice 1:
 - The composer preferences page with the send shortcut.
 - The keyboard bindings page with the new thread shortcut override and its conflict warning.
 - The providers page with the form of the local agent and the control for a new check.
+- The note in this form while a run of the agent is in flight.
 - Saving device preferences and reporting a save failure.
 - The restore device defaults action on the basic preferences page.
 - The reset action for a rejected settings file.
@@ -423,6 +424,10 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B235. When the chosen environment is not connected, a note takes the place of the page. The note names the environment and asks the person to reconnect it. The line with its menu stays, so the person can choose another environment. This is baseline behaviour.
 - B236. The app uses the keyboard bindings of the local environment in each view, also in a thread of another environment. Until the app has read them, the default bindings apply. The keyboard bindings of another environment change nothing on this device. This is baseline behaviour.
 
+### Slice 1 clarification: Note while a run is in flight
+
+- B237. While a run of the local agent is in flight in the environment of the page, the form shows a note. The note says that a change here ends this run, and it names the number of such runs. The app takes this number from the thread rows of the catalog. The note stands there the whole time, and not only after a change, because B207 and B208 save at once. A change of the display name ends no run, as `05-provider-engine.md` B206 says. This is a rule of Raktar Code, not baseline behaviour.
+
 ## States and transitions
 
 Settings screen:
@@ -752,10 +757,11 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A74. (B8, B230, B231, B232, B234) Connect a second environment. Open the settings. Check that basic preferences, look settings, composer preferences, Environments and Access show no line for the environment. Open the providers page. Check that the line names the local environment and that its menu has no entry for all. Choose the second environment and turn its local agent off. Check that the agent of the local environment stays on. Open the keyboard bindings page. Check that the line names the second environment. Close the settings and open the providers page again. Check that the line names the local environment.
 - A75. (B29, B30, B233, B236) Connect a second environment with another binding for the new thread action. Check that a new thread opens with the binding of the local environment, also from a thread of the second one. Open the keyboard bindings page and save a new binding for all environments. Check that both servers hold it. Take `settings-update` away on the second one. Check that the page is read only and says why. Choose the local environment. Check that a save works and that the second server keeps its bindings.
 - A76. (B212, B235) Choose the second environment on the providers page and end its connection. Check a note with its name in place of the form. Check that the menu still shows. Choose the local environment. Check that the form shows.
+- A77. (B237) Open the form of the local agent while no run is in flight. Check that it shows no note. Start a run in two threads. Check that the note shows and names two runs. Change nothing. Check that the note stays. Save another argument. Check that both runs end as failed and that the note goes away.
 
 ## Open questions
 
-- Q1. Which interface languages Slice 1 ships beyond English? Owner lane: build, area 15. Blocking requirements: B14 and B15. Current default: System default and English. Status: open.
-- Q2. Should the theme library appear on the look settings page in Slice 1? Owner lane: spec, area 15 later part. Blocking requirements: B9 and B11. Current default: no theme library in Slice 1. Status: open.
-- Q3. Does Slice 1 include condition editing for shortcut overrides? Owner lane: spec, area 15 later part and area 08. Blocking requirements: B33 and B37. Current default: no condition editor in Slice 1. Status: open.
-- Q4. Should the providers page list configured providers in Slice 1? Owner lane: spec, area 06. Blocking requirements: B7 and B8. Current default: entry only in Slice 1. Status: open.
+- Q1. Which interface languages Slice 1 ships beyond English? Owner lane: build, area 15. Blocking requirements: B14 and B15. Current default: System default and English. Status: answered.
+- Q2. Should the theme library appear on the look settings page in Slice 1? Owner lane: spec, area 15 later part. Blocking requirements: B9 and B11. Current default: no theme library in Slice 1. Status: answered. Answer: no. The theme library waits.
+- Q3. Does Slice 1 include condition editing for shortcut overrides? Owner lane: spec, area 15 later part and area 08. Blocking requirements: B33 and B37. Current default: no condition editor in Slice 1. Status: answered. Answer: no. The condition editor waits.
+- Q4. Should the providers page list configured providers in Slice 1? Owner lane: spec, area 06. Blocking requirements: B7 and B8. Current default: entry only in Slice 1. Status: answered. Answer: no. The page shows the form of B206 for the one local agent.

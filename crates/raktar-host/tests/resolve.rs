@@ -240,6 +240,40 @@ fn a5_empty_path_entry_searches_current_folder_in_order() {
     same_file(&resolved, &other_executable);
 }
 
+#[cfg(unix)]
+#[test]
+fn a14_b5_empty_path_entry_between_others_searches_current_folder() {
+    let dir = TempDir::new("empty-path-between");
+    let before = dir.path.join("before");
+    let after = dir.path.join("after");
+    fs::create_dir_all(&before).expect("create before folder");
+    fs::create_dir_all(&after).expect("create after folder");
+    let executable = dir.path.join("agent");
+    write_runnable(&executable);
+    let path_value = format!("{}::{}", before.display(), after.display());
+    let resolved = resolve_executable("agent", &path_value, &[], &dir.path, &dir.path)
+        .expect("empty middle entry finds current folder");
+    same_file(&resolved, &executable);
+}
+
+#[test]
+fn a14_b5_empty_whole_path_searches_no_folder() {
+    let dir = TempDir::new("empty-whole-path");
+    let file_name = if cfg!(windows) { "agent.exe" } else { "agent" };
+    let executable = dir.path.join(file_name);
+    write_runnable(&executable);
+    let error = resolve_executable("agent", "", &[], &dir.path, &dir.path)
+        .expect_err("empty PATH searches no folder");
+    assert_eq!(error.tag(), HostErrorTag::ExecutableNotFound);
+    let environment = vec![EnvironmentVariable {
+        name: "PATH".to_string(),
+        value: String::new(),
+    }];
+    let error = resolve_executable("agent", "missing-path", &environment, &dir.path, &dir.path)
+        .expect_err("empty provider PATH searches no folder");
+    assert_eq!(error.tag(), HostErrorTag::ExecutableNotFound);
+}
+
 #[cfg(windows)]
 #[test]
 fn a5_empty_path_entry_skips_current_folder_on_windows() {

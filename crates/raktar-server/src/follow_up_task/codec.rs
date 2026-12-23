@@ -93,7 +93,7 @@ pub(crate) fn decode_action(row: &ActionRecord) -> Result<QueuedAction, FollowUp
     })
 }
 
-pub(super) fn encode_action(action: &QueuedAction) -> Result<ActionRecord, FollowUpTaskError> {
+pub(crate) fn encode_action(action: &QueuedAction) -> Result<ActionRecord, FollowUpTaskError> {
     let request_body = write(&action.request_body, VALUE_VERSION)
         .map_err(|error| FollowUpTaskError::Message(MessageError::Write(error)))?;
     let attempt_count =

@@ -4,8 +4,7 @@ use std::collections::VecDeque;
 
 use tokio::sync::{mpsc, oneshot};
 
-use super::{CheckKind, ReadyState, perform_check};
-use crate::command_task::CommandHandle;
+use super::{CheckKind, ReadyState, start_check};
 use crate::host_link::HostLink;
 use crate::store_task::StoreHandle;
 
@@ -18,12 +17,6 @@ pub(super) enum CheckRequestSource {
 pub(super) struct ReadyTrigger {
     pub(super) source: CheckRequestSource,
     pub(super) reply: oneshot::Sender<()>,
-}
-
-#[derive(Clone, Copy)]
-struct CheckSpec {
-    kind: CheckKind,
-    share_shared: bool,
 }
 
 pub(super) struct TriggerInbox {
@@ -41,11 +34,14 @@ impl TriggerInbox {
         }
     }
 
-    pub(super) async fn next_trigger(&mut self) -> Option<ReadyTrigger> {
-        if let Some(trigger) = self.deferred.pop_front() {
+    pub(super) async fn next_trigger(&mut self, allow_deferred: bool) -> Option<ReadyTrigger> {
+        if allow_deferred && let Some(trigger) = self.deferred.pop_front() {
             return Some(trigger);
         }
         if !self.open {
+            if !allow_deferred {
+                std::future::pending::<()>().await;
+            }
             return None;
         }
         let trigger = self.triggers.recv().await;
@@ -55,85 +51,33 @@ impl TriggerInbox {
         trigger
     }
 
-    pub(super) async fn run_scheduled_check(
+    pub(super) fn handle_trigger(
         &mut self,
-        state: &mut ReadyState,
-        commands: &CommandHandle,
-        store: &StoreHandle,
-        links: &HostLink,
-        kind: CheckKind,
-    ) {
-        let mut replies = Vec::new();
-        let spec = CheckSpec {
-            kind,
-            share_shared: false,
-        };
-        self.run_check(state, commands, store, links, spec, &mut replies)
-            .await;
-    }
-
-    pub(super) async fn run_request_check(
-        &mut self,
-        state: &mut ReadyState,
-        commands: &CommandHandle,
-        store: &StoreHandle,
-        links: &HostLink,
         trigger: ReadyTrigger,
-    ) {
-        let source = trigger.source;
-        let mut replies = vec![trigger.reply];
-        let spec = CheckSpec {
-            kind: CheckKind::Fresh,
-            share_shared: source == CheckRequestSource::Shared,
-        };
-        self.run_check(state, commands, store, links, spec, &mut replies)
-            .await;
-        for reply in replies {
-            // The requester may have dropped its reply receiver.
-            let _ = reply.send(());
-        }
-    }
-
-    async fn run_check(
-        &mut self,
         state: &mut ReadyState,
-        commands: &CommandHandle,
         store: &StoreHandle,
         links: &HostLink,
-        spec: CheckSpec,
-        replies: &mut Vec<oneshot::Sender<()>>,
     ) {
-        let TriggerInbox {
-            triggers,
-            deferred,
-            open,
-        } = self;
-        let check = perform_check(state, commands, store, links, spec.kind);
-        tokio::pin!(check);
-        loop {
-            tokio::select! {
-                biased;
-                trigger = triggers.recv(), if *open => {
-                    match trigger {
-                        Some(trigger) => route_trigger(trigger, spec, replies, deferred),
-                        None => *open = false,
-                    }
-                }
-                _ = &mut check => break,
-            }
+        if !state.agent_enabled {
+            let _ = trigger.reply.send(());
+            return;
         }
-    }
-}
-
-fn route_trigger(
-    trigger: ReadyTrigger,
-    spec: CheckSpec,
-    replies: &mut Vec<oneshot::Sender<()>>,
-    deferred: &mut VecDeque<ReadyTrigger>,
-) {
-    if spec.share_shared && trigger.source == CheckRequestSource::Shared {
-        replies.push(trigger.reply);
-    } else {
-        deferred.push_back(trigger);
+        if let Some(running) = &mut state.running_check {
+            if running.share_shared && trigger.source == CheckRequestSource::Shared {
+                running.replies.push(trigger.reply);
+            } else {
+                self.deferred.push_back(trigger);
+            }
+            return;
+        }
+        let share_shared = trigger.source == CheckRequestSource::Shared;
+        start_check(
+            state,
+            store,
+            links,
+            CheckKind::Fresh,
+            share_shared,
+            vec![trigger.reply],
+        );
     }
 }

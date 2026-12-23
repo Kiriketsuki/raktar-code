@@ -2,6 +2,7 @@
 
 mod config;
 mod data;
+mod paths;
 mod policy;
 mod worker;
 

@@ -97,9 +97,6 @@ pub(crate) fn changed_paths_for_update(update: &ToolCallUpdate) -> ChangedPaths 
         let Some(text) = location.path.to_str() else {
             return ChangedPaths::Unknown;
         };
-        if !location.path.is_absolute() {
-            return ChangedPaths::Unknown;
-        }
         paths.push(text.to_owned());
     }
     ChangedPaths::Known(paths)

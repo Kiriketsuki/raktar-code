@@ -9,6 +9,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::http::{send_command, start_session};
 use common::process::{
     processes_with_marker, wait_child_exit, wait_no_processes_with_marker, wait_process_gone,
 };
@@ -19,30 +20,25 @@ use common::{
 use provider_worker_support::{agent_settings, args, fake_agent_path};
 use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_NOTICE, Command as CoreCommand, CreateProject,
-    CreateThread, DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED,
+    CreateThread, DecisionState, LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED,
     ProviderCheckResult, RESTART_NOTICE_TEXT, RUN_RECORD_KIND, RecordProviderCheck,
-    SaveLocalAgentSettings, SendMessage, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED,
+    SaveLocalAgentSettings, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED,
     THREAD_STATUS_RUNNING, WORK_STYLE_NORMAL, apply, decide, decide_save_local_agent_settings,
-    decide_send_message, read_activity_item_record, read_run_record, record_provider_check,
-    thread_stream,
+    read_activity_item_record, read_run_record, record_provider_check, thread_stream,
 };
 use raktar_messages::{
-    ActivityItemRecord, Event, LocalAgentSettings, ReadModelChange as MessageChange, VALUE_VERSION,
-    Value as MessageValue, record_field, to_text, write,
+    ActivityItemRecord, Event, LocalAgentSettings, ReadModelChange as MessageChange,
+    Value as MessageValue, record_field, to_text,
 };
 use raktar_server::error::EXIT_STARTUP_FAILURE;
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::state_home;
-use raktar_store::{
-    ActionRecord, ActionStatus, CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store,
-    TargetKind,
-};
+use raktar_store::{CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store, TargetKind};
+use raktar_wire::SEND_MESSAGE;
 use serde_json::Value as JsonValue;
 
 const PROJECT_ID: &str = "project-1";
 const THREAD_ID: &str = "thread-1";
-const RUN_ID: &str = "run-thread-1";
-const ATTEMPT_ID: &str = "attempt-thread-1";
 const MESSAGE_ID: &str = "message-1";
 const TIME: &str = "2027-01-01T00:00:00Z";
 const WORKSPACE_FOLDER: &str = "workspace";
@@ -75,7 +71,7 @@ fn desktop_parent_binary() -> PathBuf {
     helper
 }
 
-fn spawn_desktop_parent(home: &TempHome) -> (Child, u32) {
+fn spawn_desktop_parent(home: &TempHome) -> (Child, u32, u16, String) {
     let port = free_loopback_port("127.0.0.1");
     let secret = unique_secret("orphan-secret");
     let token = derive_token(&secret);
@@ -112,7 +108,12 @@ fn spawn_desktop_parent(home: &TempHome) -> (Child, u32) {
         .expect("owner process id")
         .try_into()
         .expect("process id fits u32");
-    (child, server_pid)
+    let port = record["port"]
+        .as_u64()
+        .expect("owner port")
+        .try_into()
+        .expect("port fits u16");
+    (child, server_pid, port, token)
 }
 
 fn kill_desktop_parent(mut parent: Child) {
@@ -176,24 +177,6 @@ fn convert_change(change: &MessageChange) -> ReadModelChange {
     }
 }
 
-fn action_record(request: &raktar_messages::ActionRequest) -> ActionRecord {
-    ActionRecord {
-        action_id: request.action_id.clone(),
-        command_id: request.command_id.clone(),
-        thread_id: request.thread_id.clone(),
-        kind: request.kind.clone(),
-        request_body: write(&request.request_body, VALUE_VERSION).expect("encode action"),
-        status: ActionStatus::Pending,
-        attempt_count: 0,
-        available_at: 1,
-        owner: None,
-        created_at: 1,
-        updated_at: 1,
-        completed_at: None,
-        last_error: None,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn commit_events(
     store: &mut Store,
@@ -204,7 +187,6 @@ fn commit_events(
     target_stream: &str,
     events: &[Event],
     changes: &[MessageChange],
-    actions: Vec<ActionRecord>,
 ) {
     let request = CommitRequest {
         command_id: command_id.to_string(),
@@ -218,7 +200,7 @@ fn commit_events(
         reply_text: None,
         events: events.iter().map(new_event).collect(),
         read_model_changes: changes.iter().map(convert_change).collect(),
-        queued_actions: actions,
+        queued_actions: Vec::new(),
     };
     store.commit(request).expect("commit seed");
 }
@@ -252,7 +234,6 @@ fn seed_project(store: &mut Store, state: DecisionState, workspace_root: &str) -
         &format!("project:{PROJECT_ID}"),
         &project.events,
         &project.read_model_changes,
-        Vec::new(),
     );
     apply_events(state, &project.events)
 }
@@ -283,7 +264,6 @@ fn seed_provider_record(store: &mut Store, state: DecisionState, identity: &str)
         &format!("environment:{identity}"),
         std::slice::from_ref(&provider.event),
         std::slice::from_ref(&provider.read_model_change),
-        Vec::new(),
     );
     apply_events(state, std::slice::from_ref(&provider.event))
 }
@@ -315,7 +295,6 @@ fn seed_agent_settings(
         &format!("environment:{identity}"),
         std::slice::from_ref(&saved.event),
         std::slice::from_ref(&saved.read_model_change),
-        Vec::new(),
     );
     apply_events(state, std::slice::from_ref(&saved.event))
 }
@@ -346,42 +325,11 @@ fn seed_thread(store: &mut Store, state: DecisionState) -> DecisionState {
         &thread_stream(THREAD_ID),
         &thread.events,
         &thread.read_model_changes,
-        Vec::new(),
     );
     apply_events(state, &thread.events)
 }
 
-fn seed_pending_send(store: &mut Store, state: DecisionState) {
-    let sent = decide_send_message(
-        &state,
-        &SendMessage {
-            command_id: "cmd-send".to_string(),
-            event_id: "evt-send".to_string(),
-            occurred_at: TIME.to_string(),
-            thread_id: THREAD_ID.to_string(),
-            message_id: MESSAGE_ID.to_string(),
-            text: "Hello".to_string(),
-            delivery: DeliveryChoice::Automatic,
-            run_id: RUN_ID.to_string(),
-            attempt_id: ATTEMPT_ID.to_string(),
-        },
-    )
-    .expect("send message");
-    let action = action_record(&sent.queued_actions[0]);
-    commit_events(
-        store,
-        "cmd-send",
-        "send-message",
-        TargetKind::Thread,
-        THREAD_ID,
-        &thread_stream(THREAD_ID),
-        &sent.events,
-        &sent.read_model_changes,
-        vec![action],
-    );
-}
-
-fn seed_pending_turn(
+fn seed_turn_state(
     home: &TempHome,
     identity: &str,
     workspace_root: &str,
@@ -393,8 +341,7 @@ fn seed_pending_turn(
     let state = seed_project(&mut store, state, workspace_root);
     let state = seed_provider_record(&mut store, state, identity);
     let state = seed_agent_settings(&mut store, state, identity, settings);
-    let state = seed_thread(&mut store, state);
-    seed_pending_send(&mut store, state);
+    seed_thread(&mut store, state);
 }
 
 fn turn_agent_settings(request_log: &str) -> LocalAgentSettings {
@@ -425,13 +372,16 @@ fn assert_second_start_works(home: &TempHome) {
 }
 
 fn run_status_is(home: &TempHome, status: &str) -> bool {
-    let Ok(store) = Store::open(&state_home::database_path(&home.path)) else {
+    let Ok(store) = Store::open(state_home::database_path(&home.path)) else {
         return false;
     };
-    let Ok(Some(text)) = store.read_model_row(RUN_RECORD_KIND, RUN_ID) else {
+    let Ok(rows) = store.read_model_rows(RUN_RECORD_KIND) else {
         return false;
     };
-    read_run_record(&text).is_ok_and(|run| run.status == status)
+    rows.into_iter().any(|row| {
+        read_run_record(&row.record_text)
+            .is_ok_and(|run| run.thread_id == THREAD_ID && run.status == status)
+    })
 }
 
 fn wait_run_status(home: &TempHome, status: &str, timeout: Duration) -> bool {
@@ -455,7 +405,7 @@ fn restart_notice_text(item: &ActivityItemRecord) -> Option<String> {
 }
 
 fn restart_notice_exists(home: &TempHome) -> bool {
-    let Ok(store) = Store::open(&state_home::database_path(&home.path)) else {
+    let Ok(store) = Store::open(state_home::database_path(&home.path)) else {
         return false;
     };
     let Ok(rows) = store.read_model_rows(ACTIVITY_ITEM_RECORD_KIND) else {
@@ -463,17 +413,42 @@ fn restart_notice_exists(home: &TempHome) -> bool {
     };
     rows.into_iter().any(|row| {
         read_activity_item_record(&row.record_text).is_ok_and(|item| {
-            item.run_id.as_deref() == Some(RUN_ID)
+            item.thread_id == THREAD_ID
                 && item.item_type == ACTIVITY_ITEM_TYPE_NOTICE
                 && restart_notice_text(&item).as_deref() == Some(RESTART_NOTICE_TEXT)
         })
     })
 }
 
+fn start_session_token(port: u16, startup_token: &str) -> String {
+    let response = start_session(port, startup_token);
+    assert_eq!(response.status, 200);
+    response.json()["payload"]["session_token"]
+        .as_str()
+        .expect("session token")
+        .to_string()
+}
+
+fn send_message_command(port: u16, session: &str, command_id: &str) {
+    let response = send_command(
+        port,
+        session,
+        command_id,
+        SEND_MESSAGE,
+        serde_json::json!({
+            "thread_id": THREAD_ID,
+            "message_id": MESSAGE_ID,
+            "text": "Hello",
+            "delivery": "automatic",
+        }),
+    );
+    assert_eq!(response.status, 200, "send message failed");
+}
+
 #[test]
 fn a31_app_end_stops_ready_server_and_second_start_works() {
     let home = TempHome::new("orphan-ready");
-    let (parent, server_pid) = spawn_desktop_parent(&home);
+    let (parent, server_pid, _port, _token) = spawn_desktop_parent(&home);
     kill_desktop_parent(parent);
     assert!(
         wait_process_gone(server_pid, STOP_WAIT),
@@ -493,8 +468,10 @@ fn a31_app_end_with_agent_in_turn_ends_agent_and_server() {
     let request_log_text = request_log.to_string_lossy().into_owned();
     let settings = turn_agent_settings(&request_log_text);
     let workspace_text = workspace.to_string_lossy().into_owned();
-    seed_pending_turn(&home, &identity, &workspace_text, settings);
-    let (parent, server_pid) = spawn_desktop_parent(&home);
+    seed_turn_state(&home, &identity, &workspace_text, settings);
+    let (parent, server_pid, port, token) = spawn_desktop_parent(&home);
+    let session = start_session_token(port, &token);
+    send_message_command(port, &session, "cmd-send-1");
     assert!(
         wait_log_line(&request_log, "session/prompt", AGENT_WAIT),
         "the agent did not enter a turn"
@@ -521,7 +498,7 @@ fn a31_app_end_with_agent_in_turn_ends_agent_and_server() {
         "the in-flight run changed during the orderly stop"
     );
     assert!(!owner_record_path(&home).exists(), "owner record stayed");
-    let (second_parent, second_pid) = spawn_desktop_parent(&home);
+    let (second_parent, second_pid, _port, _token) = spawn_desktop_parent(&home);
     assert!(
         run_status_is(&home, THREAD_STATUS_CANCELLED),
         "the next start did not cancel the in-flight run"
@@ -551,8 +528,10 @@ fn a31_delayed_close_force_ends_server_and_agent_after_the_limit() {
     let request_log_text = request_log.to_string_lossy().into_owned();
     let settings = idle_close_agent_settings(&request_log_text);
     let workspace_text = workspace.to_string_lossy().into_owned();
-    seed_pending_turn(&home, &identity, &workspace_text, settings);
-    let (parent, server_pid) = spawn_desktop_parent(&home);
+    seed_turn_state(&home, &identity, &workspace_text, settings);
+    let (parent, server_pid, port, token) = spawn_desktop_parent(&home);
+    let session = start_session_token(port, &token);
+    send_message_command(port, &session, "cmd-send-1");
     assert!(
         wait_run_status(&home, THREAD_STATUS_COMPLETED, AGENT_WAIT),
         "the agent did not finish its turn"

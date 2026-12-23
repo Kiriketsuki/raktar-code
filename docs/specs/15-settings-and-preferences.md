@@ -148,7 +148,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B30. The server shares keyboard bindings and overrides with every client of that environment.
 - B31. The new thread action has default bindings primary modifier plus N and primary modifier plus Shift plus O.
 - B32. The default new thread bindings apply only when a terminal does not have focus.
-- B33. Saving an edit to a new thread binding replaces that binding with the saved chord. The new binding keeps the condition of the binding that it replaces. A binding that the person adds has no condition. This is baseline behaviour.
+- B33. Saving an edit to a new thread binding replaces that binding with the saved chord. The new binding keeps the condition of the binding that it replaces. A binding that the person adds has no condition. This is baseline behaviour. The baseline can also take the shortcut of an action away. A new shortcut for this action then gets the default condition again. This part waits.
 - B34. A separate default binding of the new thread action stays after the person replaces one binding.
 - B35. A keyboard binding edit saves when the person selects Save.
 - B36. A reset action restores the default binding for the new thread action.
@@ -393,7 +393,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 ### Slice 1 clarification: Clock format and keyboard focus
 
 - B220. The clock format of B17 holds for each time of day in the timeline, such as the time of a message and its hint. The sidebar shows relative times, and the format does not change them. This is baseline behaviour.
-- B221. The settings screen takes the keyboard focus when it opens, and no key reaches the composer behind it. After a close with the keyboard, the focus goes back to the control that opened the screen. When this control is gone, the focus goes to the composer. A confirm dialog gives the focus back to the element that had it before. This is baseline behaviour.
+- B221. The settings screen takes the keyboard focus when it opens, and no key reaches the composer behind it. After a close with the keyboard, the focus goes back to the control that opened the screen. When this control is gone, the focus goes to the main area, to the composer when there is one. When a hidden sidebar holds this control by then, the place of the focus is a build choice. A confirm dialog gives the focus back to the element that had it before. This is baseline behaviour.
 - B222. While the settings screen is open, the shortcut of `08-desktop-shell-and-frame.md` B22 still shows and hides the sidebar behind it. The shortcuts for the work panel, a new thread, the close of a tab and Stop do nothing. This is baseline behaviour.
 
 ## States and transitions
@@ -411,7 +411,7 @@ Allowed transitions:
 - Open to Searching when the person types a query.
 - Searching to Open when the person clears the search text or presses Escape. Escape clears the text first, and the next Escape closes the settings screen. Where the search opens over the page, the second Escape closes the search and a third one closes the screen.
 
-Selecting a result opens the page and keeps the query and results.
+Selecting a result opens the page and keeps the search text and the results. Where the search opens over the page, it closes and its text goes away.
 
 Appearance mode:
 
@@ -555,7 +555,7 @@ Raktar Code provides the default bindings. Saved rules replace or add to them. T
 | `sidebar_show_hide` | Show and hide the sidebar | primary modifier plus B | None | 08 |
 | `work_panel_show_hide` | Show and hide the work panel | primary modifier plus Alt plus B | None | 16 |
 | `close_panel_tab` | Close the active panel tab | primary modifier plus W | No terminal has focus | 16 |
-| `stop_work` | Stop | Escape | Neither a terminal nor a preview has focus. Focus is outside an editable field, or it is in the empty composer. | 08 |
+| `stop_work` | Stop | Escape | Neither a terminal nor the work panel has focus. Focus is outside an editable field, or it is in the empty composer. | 08 |
 | `new_thread` | New thread | primary modifier plus N, primary modifier plus Shift plus O | No terminal has focus | 08 |
 
 The send shortcut is a device preference and is not an action of this list.
@@ -645,7 +645,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - E25. A client sends a reset while the server holds no rejected settings file. The server replies with HTTP 409 `conflict` with `details.reason` of `settings-file-not-rejected` and changes nothing. The app closes the dialog and tells the person that the server does not reject the settings any more.
 - E26. A reset fails for another reason, such as a missing scope, a failed commit or a lost connection. The app shows an error notice with the cause. The dialog stays open, and its controls work again. After a lost connection, the next snapshot shows if the reset worked. When it worked, B187 closes the dialog.
 - E27. The server cannot read a value record. An absent value record is no such case, and B192 holds for it. The start of the server goes on, and the server does not reject the settings file. It starts no agent without the value. The detection fails under `06-provider-onboarding.md` B22, and the message names the variable. A save with a new value replaces the record. In the baseline no provider shows in this case and a save of a new value fails, so this is a rule of Raktar Code.
-- E28. The server refuses a save of the form of the local agent. The app shows an error notice with the reason. Each field, switch, row and flag of the form shows its stored value again. For a text field and the switch this is baseline behaviour. For a removed row and a changed flag it is a rule of Raktar Code. The baseline keeps these two changed on the screen.
+- E28. The server refuses a save of the form of the local agent. The app shows an error notice with the reason. Each field, switch, row and flag of the form shows its stored value again. For a single text field and the switch this is baseline behaviour. For each row and each flag it is a rule of Raktar Code. The baseline keeps a changed, an added and a removed row and a changed flag on the screen.
 
 ## Acceptance criteria
 
@@ -715,10 +715,10 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A64. (B215) Open the settings and press the close control. Check that the screen is gone. Open it and press Escape. Check that it is gone. Open it and press the dim part. Check that it is gone. Open it, press inside the screen and end the press on the dim part. Check that it stays. Open a list on a page and press Escape. Check that only the list closes. Type a new executable on the providers page and press Escape. Open the page again. Check that the server has the new value. Record another shortcut and close the screen without Save. Open the page again. Check that the old shortcut shows.
 - A65. (B216, B217, B218) Open the settings, select the look settings and close the screen. Open it again. Check that the basic preferences show. Check the order of the five pages and the one visible heading. Make the window 767 logical pixels wide. Check a strip of five icons and the search icon. Select the search icon. Check that the search opens over the page.
 - A66. (B219) Select the shortcut of the new thread action. Press Shift alone. Check that the recording goes on. Press Escape. Check the old shortcut, the open settings screen and that Save does not show. Select the shortcut again and press another chord. Check that the row shows this chord and that Save shows.
-- A67. (B6, B215, B218) Type a text into the search of the settings. Press Escape. Check that the text is gone. Press Escape again. Check that the screen is gone. Make the window 767 logical pixels wide, open the search and select a result. Check that the search is closed. Open it again. Check that it holds no text.
-- A68. (B221, B222) Let an agent work and open the settings from the sidebar. Type a letter. Check that the composer holds no new text. Press the shortcut of the sidebar. Check that the sidebar behind the screen hides. Press the shortcut of the work panel. Check that the panel does not change. Close the screen with Escape. Check that the run goes on.
-- A69. (B17, B19, B220) Send a message in the afternoon. Select the 24 hour format. Check the time of the message. Select the 12 hour format. Check the time again. Check that the row in the sidebar shows the same relative time.
-- A70. (B185, B212, B215, E28) Let the server refuse each save of the form of the agent. Change the switch. Check that it shows its stored value. Remove an environment variable. Check that its row is back. Change a sensitive flag. Check that it shows its stored value. Type a new executable and close the screen with Escape. Check that an error notice shows over the view. Reject the settings file and end the connection. Check that the providers page shows only the note on the connection.
+- A67. (B6, B215, B218) Open the settings screen and type a text into its search. Press Escape. Check that the text is gone. Press Escape again. Check that the screen is gone. Open the settings screen again and make the window 767 logical pixels wide. Select the icon of the search and type a text. Select a result. Check that the search is closed. Select the icon again. Check that the search holds no text.
+- A68. (B221, B222) Let an agent work and open the work panel with one tab. Open the settings from the sidebar. Type a letter. Check that the composer holds no new text. Press the shortcut of the sidebar. Check that the sidebar behind the screen hides. Press the shortcut of the work panel. Check that the panel does not change. Press the shortcut of a new thread. Check that no draft opens. Press the shortcut that closes a tab. Check that the tab stays. Press the shortcut of the sidebar again. Close the screen with Escape. Check that the run goes on. Check that the settings control has the focus.
+- A69. (B17, B220) Send a message in the afternoon. Check that the thread row in the sidebar shows a relative time. Open the settings screen, select the 24 hour format and close the screen. Check that the time of the message has the 24 hour form. Check that its hint has this form too. Open the settings screen, select the 12 hour format and close the screen. Check that the time of the message has the 12 hour form. Check that the thread row still shows a relative time.
+- A70. (B185, B212, B215, E28) Give the local agent one environment variable and open the providers page. Let the server refuse each save of the form. Change the switch. Check that it shows its stored value. Change an argument. Check that it shows its stored value. Add an environment variable. Check that its row is gone. Change a sensitive flag. Check that it shows its stored value. Remove the stored environment variable. Check that its row is back. Type a new executable and close the screen with Escape. Check that an error notice shows over the view. Reject the settings file and end the connection. Open the providers page. Check that it shows only the note on the connection.
 
 ## Open questions
 

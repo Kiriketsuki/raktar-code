@@ -55,8 +55,15 @@ impl ValueRecordError {
 pub fn value_record_path(state_home: &Path, provider_id: &str, variable: &str) -> PathBuf {
     state_home
         .join(VALUE_RECORDS_FOLDER)
-        .join(provider_id)
+        .join(value_provider_folder(provider_id))
         .join(value_file_name(variable))
+}
+
+pub(crate) fn value_provider_folder(provider_id: &str) -> String {
+    format!(
+        "{VALUE_FILE_PREFIX}{}",
+        base32_lower(provider_id.as_bytes())
+    )
 }
 
 fn value_file_name(variable: &str) -> String {
@@ -131,31 +138,70 @@ pub fn delete_value_record(
 /// Delete every value record under the state home.
 pub fn delete_all_value_records(state_home: &Path) -> Result<usize, ValueRecordError> {
     let root = state_home.join(VALUE_RECORDS_FOLDER);
-    let mut deleted = 0;
     let providers = match fs::read_dir(&root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(_) => return Err(ValueRecordError::DeleteFailed),
     };
+    let mut deleted = 0;
+    let mut first_error = None;
     for provider in providers {
-        let provider = provider.map_err(|_| ValueRecordError::DeleteFailed)?;
-        let folder = provider.path();
+        let folder = match provider {
+            Ok(provider) => provider.path(),
+            Err(_) => {
+                record_first_error(&mut first_error, ValueRecordError::DeleteFailed);
+                continue;
+            }
+        };
         if !folder.is_dir() {
             continue;
         }
-        let files = fs::read_dir(&folder).map_err(|_| ValueRecordError::DeleteFailed)?;
-        for file in files {
-            let file = file.map_err(|_| ValueRecordError::DeleteFailed)?;
-            let path = file.path();
-            if path.is_file() {
-                fs::remove_file(&path).map_err(|_| ValueRecordError::DeleteFailed)?;
-                deleted += 1;
-            }
+        match delete_provider_records(&folder) {
+            Ok(count) => deleted += count,
+            Err(error) => record_first_error(&mut first_error, error),
         }
         let _ = fs::remove_dir(&folder);
     }
     let _ = fs::remove_dir(&root);
-    Ok(deleted)
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(deleted),
+    }
+}
+
+fn delete_provider_records(folder: &Path) -> Result<usize, ValueRecordError> {
+    let files = fs::read_dir(folder).map_err(|_| ValueRecordError::DeleteFailed)?;
+    let mut deleted = 0;
+    let mut first_error = None;
+    for file in files {
+        let path = match file {
+            Ok(file) => file.path(),
+            Err(_) => {
+                record_first_error(&mut first_error, ValueRecordError::DeleteFailed);
+                continue;
+            }
+        };
+        if !path.is_file() {
+            continue;
+        }
+        match delete_path(&path) {
+            Ok(()) => deleted += 1,
+            Err(error) => record_first_error(&mut first_error, error),
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(deleted),
+    }
+}
+
+pub(crate) fn record_first_error(
+    first_error: &mut Option<ValueRecordError>,
+    error: ValueRecordError,
+) {
+    if first_error.is_none() {
+        *first_error = Some(error);
+    }
 }
 
 pub(crate) struct PreparedValueChanges {

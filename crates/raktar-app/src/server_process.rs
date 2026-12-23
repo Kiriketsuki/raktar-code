@@ -11,7 +11,7 @@ use raktar_launch::{
     write_launch_message, write_stop_request,
 };
 
-use crate::launcher::LauncherError;
+use crate::launcher::{LauncherError, MigrationReport};
 use crate::supervision::{ChildExit, ShutdownDecision, shutdown_decision};
 
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -36,7 +36,7 @@ enum ExitWait {
 
 pub(crate) enum ServerStreamEvent {
     Readiness(ReadinessReport),
-    MigrationProgress,
+    Migration(MigrationReport),
     Error(ServerReportError),
 }
 
@@ -229,10 +229,18 @@ fn spawn_report_reader(stdout: ChildStdout) -> Result<Receiver<ServerStreamEvent
                     Ok(Some(report)) => {
                         let event = match report {
                             ServerReport::Readiness(report) => ServerStreamEvent::Readiness(report),
-                            ServerReport::MigrationStart(_)
-                            | ServerReport::MigrationStep(_)
-                            | ServerReport::MigrationFinish(_) => {
-                                ServerStreamEvent::MigrationProgress
+                            ServerReport::MigrationStart(_) => {
+                                ServerStreamEvent::Migration(MigrationReport::Start)
+                            }
+                            ServerReport::MigrationStep(report) => {
+                                ServerStreamEvent::Migration(MigrationReport::Step {
+                                    step_number: report.step_number,
+                                    step_count: report.step_count,
+                                    long_step: report.long_step,
+                                })
+                            }
+                            ServerReport::MigrationFinish(_) => {
+                                ServerStreamEvent::Migration(MigrationReport::Finish)
                             }
                         };
                         if sender.send(event).is_err() {

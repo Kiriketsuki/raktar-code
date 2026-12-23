@@ -14,7 +14,8 @@ use raktar_server::command_task::{CommandSystem, SettingsSaveOutcome};
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::state_home;
 use raktar_server::value_records::{
-    fail_value_record_delete, read_value_record, value_record_path, write_value_record,
+    ValueRecordError, delete_all_value_records, fail_value_record_delete, read_value_record,
+    value_record_path, write_value_record,
 };
 use raktar_store::{
     CommandStatus, CommitRequest, EventFilter, NewEvent, ReadModelChange, Store, TargetKind,
@@ -124,6 +125,53 @@ fn reply_texts(home: &TempHome) -> Vec<String> {
         .into_iter()
         .filter_map(|record| record.reply_text)
         .collect()
+}
+
+fn seed_two_orphan_records(home: &TempHome, first_provider: &str, second_provider: &str) {
+    write_value_record(&home.path, first_provider, "SHARED_ORPHAN", "value-one")
+        .expect("seed first orphan");
+    write_value_record(&home.path, second_provider, "SHARED_ORPHAN", "value-two")
+        .expect("seed second orphan");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b203_b205_delete_loops_continue_after_a_failure() {
+    let _log_guard = lock_log_capture().await;
+    install_log_capture();
+    clear_logs();
+    let reconcile_home = TempHome::new("b205-reconcile-goes-on");
+    seed_two_orphan_records(&reconcile_home, "provider-a", "provider-b");
+    let first = value_record_path(&reconcile_home.path, "provider-a", "SHARED_ORPHAN");
+    let second = value_record_path(&reconcile_home.path, "provider-b", "SHARED_ORPHAN");
+    fail_value_record_delete("SHARED_ORPHAN", 1);
+    let identity = load_or_create_environment_identity(&reconcile_home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&reconcile_home.path)).expect("store");
+    let mut system = CommandSystem::start(store, identity).expect("start goes on");
+    assert_eq!(log_event_count("value_record_reconcile_failed"), 1);
+    assert_ne!(
+        first.exists(),
+        second.exists(),
+        "the failed delete stopped the other delete"
+    );
+    system.shutdown().await;
+    let delete_home = TempHome::new("b205-delete-all-goes-on");
+    seed_two_orphan_records(&delete_home, "provider-c", "provider-d");
+    let third = value_record_path(&delete_home.path, "provider-c", "SHARED_ORPHAN");
+    let fourth = value_record_path(&delete_home.path, "provider-d", "SHARED_ORPHAN");
+    fail_value_record_delete("SHARED_ORPHAN", 1);
+    let error = delete_all_value_records(&delete_home.path).expect_err("delete must fail");
+    assert_eq!(error, ValueRecordError::DeleteFailed);
+    assert_ne!(
+        third.exists(),
+        fourth.exists(),
+        "the failed delete stopped the other delete"
+    );
+    assert_eq!(
+        delete_all_value_records(&delete_home.path).expect("second delete"),
+        1
+    );
+    assert!(!third.exists());
+    assert!(!fourth.exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

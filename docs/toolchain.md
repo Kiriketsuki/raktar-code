@@ -139,8 +139,9 @@ A later run with the same key skips most dependency builds.
 ## App window run
 
 The `App window run` workflow starts the real app in a window on a `windows-latest` runner.
-Start it from the Actions tab, or run `gh workflow run app-window-run.yml --ref main`.
-It runs by manual dispatch only.
+Start it from the Actions tab, or run `gh workflow run app-window-run.yml --ref <branch>`.
+Use the branch of a pull request to get a picture for that pull request.
+The summary names the branch and the head SHA.
 It has read-only contents permissions and no secret.
 The job has a 30 minute limit.
 The workflow pins each action to a full commit SHA.
@@ -152,15 +153,25 @@ The state home is the `raktar-code` folder inside that folder.
 It waits up to 60 seconds for a window with the process `MainWindowHandle` and the title `Raktar Code`.
 Then it waits 5 seconds for the connection view.
 It takes a picture of the whole screen and a picture of the window alone.
-It reports the server process id and path before the close.
 
-It closes the window with `CloseMainWindow` and waits up to 15 seconds for the app and the server to end.
+The workflow closes the window with `CloseMainWindow`.
+It waits up to 15 seconds for the app and the server to end.
 A process that is still there is a failure and the script kills it.
 It checks the app exit code 0 and the content of the placement file.
-It starts the app a second time with the same state home.
-It checks that the window size matches the placement file and closes the window again.
+It reports the server process id and path before each close.
+
+Before the second start, the script writes a placement file that fits the display.
+It writes `device-preferences.json` with the dark appearance.
+It checks that the second window opens with the written position and size.
+It checks that the window buttons are light on the dark palette.
+It saves `screen-dark.png` and `window-dark.png`.
+It checks that the placement file still holds the written values after the close.
+
+Before the third start, the script writes a placement file outside every display.
+It checks that the third window opens with the default size and closes it.
+
 The summary of the run lists each measured fact.
-The artifact holds the two pictures, the logs, the placement file and the two programs.
+The artifact holds the pictures, the logs, the placement files and the two programs.
 
 The workflow keeps the artifact for 7 days.
 The upload also runs after a failed check.
@@ -171,11 +182,11 @@ The script tries at most two settings.
 The second setting is `GPUI_DISABLE_DIRECT_COMPOSITION=1`.
 
 The workflow proves spec 08 A1 for the start order, the visible main window and the app close.
-It proves part of A4 for the restored placement size.
+It proves part of A4 for the saved placement file and the restored position and size.
+It proves part of A5 for the light window buttons on the dark palette.
 It proves part of A6 for the app and server quit on window close.
-It does not check boot screen timing, migration progress, move or resize, maximize, display removal, window chrome or drag.
-It does not check a macOS keep.
-It does not check the pixels of a picture.
+It does not check boot screen timing, migration progress, move or resize, maximize or display removal.
+It does not check window chrome, drag, the macOS keep or the pixels of a picture except the dark window buttons.
 It does not run on each pull request.
 
 ## Blood trial

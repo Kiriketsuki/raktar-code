@@ -12,6 +12,14 @@ $ServerName = 'raktar-server.exe'
 $AppRelativePath = 'target\debug\raktar.exe'
 $ServerRelativePath = 'target\debug\raktar-server.exe'
 $SecretPattern = '[0-9a-fA-F]{64}'
+$RestorePlacement = @{ X = 60; Y = 40; Width = 800; Height = 600; Maximized = $false }
+$OffDisplayPlacement = @{ X = 5000; Y = 5000; Width = 800; Height = 600; Maximized = $false }
+$TopBarHeightLogical = 36.0
+$WindowControlWidthLogical = 46.0
+$WindowControlCount = 3
+$DarkPanelLimit = 80
+$DarkButtonBrightLimit = 160
+$DarkPreferencesJson = "{`n  `"appearance_mode`": `"dark`"`n}`n"
 $Attempts = @(
     @{ Name = 'default'; Env = @{} },
     @{ Name = 'GPUI_DISABLE_DIRECT_COMPOSITION=1'; Env = @{ GPUI_DISABLE_DIRECT_COMPOSITION = '1' } }
@@ -33,6 +41,7 @@ New-Item -ItemType Directory -Force -Path $ArtifactDir, $LogDir, $ProgramDir | O
 $script:SummaryLines = [System.Collections.Generic.List[string]]::new()
 $script:Failures = [System.Collections.Generic.List[string]]::new()
 $script:LiveRuns = [System.Collections.Generic.List[object]]::new()
+$script:CurrentPlacementPath = $null
 
 function Add-SummaryLine {
     param([string]$Line)
@@ -80,6 +89,11 @@ function Get-ExitCode {
     return 'unknown'
 }
 
+function Test-IntegerNear {
+    param([int]$Actual, [int]$Expected)
+    return [Math]::Abs($Actual - $Expected) -le $SizeToleranceLogicalPixels
+}
+
 function Add-OutputToSummary {
     param([string]$Output)
     $text = $Output
@@ -90,6 +104,29 @@ function Add-OutputToSummary {
     Add-SummaryLine '```text'
     Add-SummaryLine $safe.TrimEnd()
     Add-SummaryLine '```'
+}
+
+function Write-PlacementFile {
+    param([string]$Path, [hashtable]$Values)
+    $folder = Split-Path -Parent $Path
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    $record = [ordered]@{
+        x = [int]$Values.X
+        y = [int]$Values.Y
+        width = [int]$Values.Width
+        height = [int]$Values.Height
+        maximized = [bool]$Values.Maximized
+    }
+    $json = ($record | ConvertTo-Json) + "`n"
+    Set-Content -LiteralPath $Path -Value $json -Encoding utf8 -NoNewline
+}
+
+function Write-DarkPreferences {
+    param([string]$StateHome)
+    New-Item -ItemType Directory -Force -Path $StateHome | Out-Null
+    $path = Join-Path $StateHome 'device-preferences.json'
+    Set-Content -LiteralPath $path -Value $DarkPreferencesJson -Encoding utf8 -NoNewline
+    return $path
 }
 
 function Start-AppRun {
@@ -188,14 +225,28 @@ function Complete-AppOutput {
     Set-Content -Path $Run.StderrPath -Value $stderr -Encoding utf8 -NoNewline
     $parts = [System.Collections.Generic.List[string]]::new()
     if ($stdout.Trim().Length -gt 0) {
-        $parts.Add("stdout:")
+        $parts.Add('stdout:')
         $parts.Add($stdout.TrimEnd())
     }
     if ($stderr.Trim().Length -gt 0) {
-        $parts.Add("stderr:")
+        $parts.Add('stderr:')
         $parts.Add($stderr.TrimEnd())
     }
     return [pscustomobject]@{ Combined = ($parts -join "`n") }
+}
+
+function Complete-FailedStart {
+    param($Run, [string]$Heading)
+    $state = 'the app process is still running.'
+    if (Test-ProcessEnded $Run.Process) {
+        $state = "the app process ended with exit code $(Get-ExitCode $Run.Process)."
+    }
+    Add-SummaryLine "- ${Heading}: no visible window within $WindowWaitSeconds seconds. $state"
+    Stop-AppRun -Run $Run -Reason $Heading
+    $output = Complete-AppOutput -Run $Run
+    Add-SummaryLine 'App output:'
+    Add-OutputToSummary $output.Combined
+    Add-Failure "${Heading}: no visible window with title '$ExpectedTitle' within $WindowWaitSeconds seconds. $state"
 }
 
 function Update-ServerProcesses {
@@ -219,11 +270,7 @@ function Update-ServerProcesses {
             } catch {
             }
         }
-        $Run.ServerInfo.Add([pscustomobject]@{
-                Id = [int]$child.ProcessId
-                Path = $path
-                Process = $process
-            })
+        $Run.ServerInfo.Add([pscustomobject]@{ Id = [int]$child.ProcessId; Path = $path; Process = $process })
     }
 }
 
@@ -285,6 +332,10 @@ function Get-WindowMetrics {
     if (-not [AppWindowRunNative]::GetClientRect($Handle, [ref]$client)) {
         throw "GetClientRect failed for window handle $Handle."
     }
+    $origin = [AppWindowRunNative+WindowPoint]::new()
+    if (-not [AppWindowRunNative]::ClientToScreen($Handle, [ref]$origin)) {
+        throw "ClientToScreen failed for window handle $Handle."
+    }
     $dpi = [AppWindowRunNative]::GetDpiForWindow($Handle)
     if ($dpi -eq 0) {
         $dpi = 96
@@ -295,6 +346,8 @@ function Get-WindowMetrics {
     $clientHeight = [int]($client.Bottom - $client.Top)
     $logicalWidth = [int][Math]::Round(($clientWidth * 96.0) / $dpi)
     $logicalHeight = [int][Math]::Round(($clientHeight * 96.0) / $dpi)
+    $logicalX = [int][Math]::Round(($origin.X * 96.0) / $dpi)
+    $logicalY = [int][Math]::Round(($origin.Y * 96.0) / $dpi)
     return [pscustomobject]@{
         Left = [int]$rect.Left
         Top = [int]$rect.Top
@@ -304,14 +357,56 @@ function Get-WindowMetrics {
         OuterHeight = $outerHeight
         ClientWidth = $clientWidth
         ClientHeight = $clientHeight
+        ClientX = $logicalX
+        ClientY = $logicalY
         Dpi = [int]$dpi
         LogicalWidth = $logicalWidth
         LogicalHeight = $logicalHeight
     }
 }
 
+function Measure-DarkButtonStrip {
+    param([string]$WindowImagePath, $Metrics)
+    Add-Type -AssemblyName System.Drawing
+    $bitmap = [System.Drawing.Bitmap]::new($WindowImagePath)
+    try {
+        $scale = $Metrics.Dpi / 96.0
+        $leftOffset = [int](($Metrics.OuterWidth - $Metrics.ClientWidth) / 2)
+        $topOffset = [int](($Metrics.OuterHeight - $Metrics.ClientHeight) / 2)
+        $stripWidth = [int][Math]::Round($WindowControlCount * $WindowControlWidthLogical * $scale)
+        $barHeight = [int][Math]::Round($TopBarHeightLogical * $scale)
+        $x0 = [Math]::Max(0, $leftOffset + $Metrics.ClientWidth - $stripWidth)
+        $y0 = [Math]::Max(0, $topOffset)
+        $x1 = [Math]::Min($bitmap.Width, $leftOffset + $Metrics.ClientWidth)
+        $y1 = [Math]::Min($bitmap.Height, $topOffset + $barHeight)
+        $bright = 0
+        $count = 0
+        for ($y = $y0; $y -lt $y1; $y++) {
+            for ($x = $x0; $x -lt $x1; $x++) {
+                $color = $bitmap.GetPixel($x, $y)
+                if ($color.R -ge $DarkButtonBrightLimit -and $color.G -ge $DarkButtonBrightLimit -and $color.B -ge $DarkButtonBrightLimit) {
+                    $bright++
+                }
+                $count++
+            }
+        }
+        $panelX = [Math]::Min($bitmap.Width - 1, $leftOffset + 4)
+        $panelY = [Math]::Min($bitmap.Height - 1, $topOffset + 4)
+        $panel = $bitmap.GetPixel($panelX, $panelY)
+        return [pscustomobject]@{
+            BrightPixels = $bright
+            Pixels = $count
+            PanelR = [int]$panel.R
+            PanelG = [int]$panel.G
+            PanelB = [int]$panel.B
+        }
+    } finally {
+        $bitmap.Dispose()
+    }
+}
+
 function Save-Screenshots {
-    param([IntPtr]$WindowHandle, [string]$OutputDir)
+    param([IntPtr]$WindowHandle, [string]$OutputDir, [string]$ScreenName, [string]$WindowName)
     Add-Type -AssemblyName System.Drawing
     Add-Type -AssemblyName System.Windows.Forms
     $metrics = Get-WindowMetrics -Handle $WindowHandle
@@ -324,7 +419,7 @@ function Save-Screenshots {
         } finally {
             $graphics.Dispose()
         }
-        $screenPath = Join-Path $OutputDir 'screen.png'
+        $screenPath = Join-Path $OutputDir $ScreenName
         $screenBitmap.Save($screenPath, [System.Drawing.Imaging.ImageFormat]::Png)
         $left = [Math]::Max($metrics.Left, [int]$virtualScreen.Left)
         $top = [Math]::Max($metrics.Top, [int]$virtualScreen.Top)
@@ -333,12 +428,12 @@ function Save-Screenshots {
         $width = $right - $left
         $height = $bottom - $top
         if ($width -le 0 -or $height -le 0) {
-            throw "The window rectangle does not intersect the screen."
+            throw 'The window rectangle does not intersect the screen.'
         }
         $crop = [System.Drawing.Rectangle]::new(($left - [int]$virtualScreen.Left), ($top - [int]$virtualScreen.Top), $width, $height)
         $windowBitmap = $screenBitmap.Clone($crop, $screenBitmap.PixelFormat)
         try {
-            $windowPath = Join-Path $OutputDir 'window.png'
+            $windowPath = Join-Path $OutputDir $WindowName
             $windowBitmap.Save($windowPath, [System.Drawing.Imaging.ImageFormat]::Png)
         } finally {
             $windowBitmap.Dispose()
@@ -405,14 +500,24 @@ function Close-AppRun {
         }
         [void]$app.WaitForExit($KillWaitMilliseconds)
     }
-    $exitCode = Get-ExitCode $app
     return [pscustomobject]@{
         Sent = $sent
         AppEnded = $appEnded
         ServersEnded = $serversEnded
-        ExitCode = $exitCode
+        ExitCode = (Get-ExitCode $app)
         Seconds = $elapsedSeconds
     }
+}
+
+function Invoke-CloseAndReport {
+    param($Run, [string]$Label)
+    $close = Close-AppRun -Run $Run -Label $Label -WaitSeconds $CloseWaitSeconds
+    [void](Complete-AppOutput -Run $Run)
+    Add-SummaryLine "- ${Label}: CloseMainWindow sent=$($close.Sent), app exit code=$($close.ExitCode), app ended=$($close.AppEnded), server ended=$($close.ServersEnded), wait $(Format-Seconds $close.Seconds) seconds."
+    if ($close.ExitCode -ne 0) {
+        Add-Failure "${Label}: app exit code was $($close.ExitCode), expected 0."
+    }
+    return $close
 }
 
 function Read-Placement {
@@ -454,22 +559,40 @@ function Add-PlacementToSummary {
     Add-SummaryLine '```'
 }
 
+function Save-RunPlacement {
+    param([string]$PlacementPath, [string]$ArtifactRoot, [string]$ArtifactName, [string]$Heading)
+    if (-not (Test-Path -LiteralPath $PlacementPath)) {
+        Add-Failure "${Heading}: the placement file is missing at $PlacementPath."
+        Add-SummaryLine "- ${Heading}: missing."
+        return $null
+    }
+    Copy-Item -LiteralPath $PlacementPath -Destination (Join-Path $ArtifactRoot $ArtifactName) -Force
+    $placement = Read-Placement -Path $PlacementPath
+    if ($null -eq $placement) {
+        Add-Failure "${Heading}: the placement file could not be parsed."
+    }
+    Add-PlacementToSummary $Heading $placement
+    return $placement
+}
+
 function Invoke-FirstRun {
     param($Successful, [string]$ArtifactRoot)
     $run = $Successful.Run
     $localAppData = $Successful.LocalAppData
     $placementPath = Join-Path (Join-Path $localAppData 'raktar-code') 'window-placement.json'
+    $script:CurrentPlacementPath = $placementPath
     Add-SummaryLine "- Title: $($run.Title)."
     Start-Sleep -Seconds $SettleSeconds
     Add-SummaryLine "- Waited $SettleSeconds seconds after the window became visible."
+    $defaultMetrics = $null
     try {
-        $metrics = Get-WindowMetrics -Handle $run.Handle
-        Add-SummaryLine "- Window size: $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (client physical $($metrics.ClientWidth) x $($metrics.ClientHeight), outer physical $($metrics.OuterWidth) x $($metrics.OuterHeight), dpi $($metrics.Dpi))."
+        $defaultMetrics = Get-WindowMetrics -Handle $run.Handle
+        Add-SummaryLine "- Window size: $($defaultMetrics.LogicalWidth) x $($defaultMetrics.LogicalHeight) logical pixels (client physical $($defaultMetrics.ClientWidth) x $($defaultMetrics.ClientHeight), outer physical $($defaultMetrics.OuterWidth) x $($defaultMetrics.OuterHeight), dpi $($defaultMetrics.Dpi))."
     } catch {
         Add-Failure "First start: could not measure the window: $($_.Exception.Message)"
     }
     try {
-        Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot
+        Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen.png' -WindowName 'window.png'
         Add-SummaryLine '- Pictures: screen.png and window.png.'
     } catch {
         Add-Failure "Pictures failed: $($_.Exception.Message)"
@@ -477,91 +600,135 @@ function Invoke-FirstRun {
     }
     Update-ServerProcesses -Run $run
     Report-ServerBeforeClose -Run $run -Label 'First close'
-    $close = Close-AppRun -Run $run -Label 'First close' -WaitSeconds $CloseWaitSeconds
-    [void](Complete-AppOutput -Run $run)
-    Add-SummaryLine "- First close: CloseMainWindow sent=$($close.Sent), app exit code=$($close.ExitCode), app ended=$($close.AppEnded), server ended=$($close.ServersEnded), wait $(Format-Seconds $close.Seconds) seconds."
-    if ($close.ExitCode -ne 0) {
-        Add-Failure "First close: app exit code was $($close.ExitCode), expected 0."
-    }
-    $placement = $null
-    if (Test-Path -LiteralPath $placementPath) {
-        Copy-Item -LiteralPath $placementPath -Destination (Join-Path $ArtifactRoot 'window-placement-first-run.json') -Force
-        $placement = Read-Placement -Path $placementPath
-        if ($null -eq $placement) {
-            Add-Failure "First close: the placement file could not be parsed."
-        }
-        Add-PlacementToSummary 'Placement file after first close' $placement
-    } else {
-        Add-Failure "First close: the placement file is missing at $placementPath."
-        Add-SummaryLine '- Placement file after first close: missing.'
-    }
-    $passed = $close.AppEnded -and $close.ServersEnded -and ($close.ExitCode -eq 0) -and ($null -ne $placement)
+    $close = Invoke-CloseAndReport -Run $run -Label 'First close'
+    $placement = Save-RunPlacement -PlacementPath $placementPath -ArtifactRoot $ArtifactRoot -ArtifactName 'window-placement-first-run.json' -Heading 'Placement file after first close'
+    $passed = $close.AppEnded -and $close.ServersEnded -and ($close.ExitCode -eq 0) -and ($null -ne $placement) -and ($null -ne $defaultMetrics)
     return [pscustomobject]@{
         Passed = $passed
         LocalAppData = $localAppData
         PlacementPath = $placementPath
         Placement = $placement
+        DefaultWidth = $defaultMetrics.LogicalWidth
+        DefaultHeight = $defaultMetrics.LogicalHeight
     }
 }
 
 function Invoke-SecondRun {
     param($Successful, $FirstResult, [string]$ArtifactRoot)
     $localAppData = $FirstResult.LocalAppData
+    $stateHome = Join-Path $localAppData 'raktar-code'
     $placementPath = $FirstResult.PlacementPath
-    $expected = $FirstResult.Placement
+    Write-PlacementFile -Path $placementPath -Values $RestorePlacement
+    $written = Read-Placement -Path $placementPath
+    Add-SummaryLine "- Placement set before second start: x=$($RestorePlacement.X), y=$($RestorePlacement.Y), width=$($RestorePlacement.Width), height=$($RestorePlacement.Height), maximized=$($RestorePlacement.Maximized)."
+    if ($null -eq $written) {
+        Add-Failure 'Second start: could not read the placement file written before the start.'
+    }
+    $preferencesPath = Write-DarkPreferences -StateHome $stateHome
+    Add-SummaryLine "- Wrote device-preferences.json with appearance_mode dark at $preferencesPath."
     $run = Start-AppRun -Tag 'run2' -LocalAppData $localAppData -ExtraEnv $Successful.Attempt.Env -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir
     if (-not $run.Visible) {
-        $state = 'the app process is still running.'
-        if (Test-ProcessEnded $run.Process) {
-            $state = "the app process ended with exit code $(Get-ExitCode $run.Process)."
+        Complete-FailedStart -Run $run -Heading 'Second start'
+        return $false
+    }
+    Add-SummaryLine "- Second start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
+    Start-Sleep -Seconds $SettleSeconds
+    Add-SummaryLine "- Waited $SettleSeconds seconds after the visible window."
+    $metrics = $null
+    try {
+        $metrics = Get-WindowMetrics -Handle $run.Handle
+        $positionMatches = (Test-IntegerNear $metrics.ClientX $RestorePlacement.X) -and (Test-IntegerNear $metrics.ClientY $RestorePlacement.Y)
+        $sizeMatches = (Test-IntegerNear $metrics.LogicalWidth $RestorePlacement.Width) -and (Test-IntegerNear $metrics.LogicalHeight $RestorePlacement.Height)
+        Add-SummaryLine "- Second window client: position ($($metrics.ClientX), $($metrics.ClientY)) logical pixels, size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (client physical $($metrics.ClientWidth) x $($metrics.ClientHeight), outer physical $($metrics.OuterWidth) x $($metrics.OuterHeight), dpi $($metrics.Dpi)). Expected: position ($($RestorePlacement.X), $($RestorePlacement.Y)), size $($RestorePlacement.Width) x $($RestorePlacement.Height). Position matches: $positionMatches. Size matches: $sizeMatches."
+        if (-not $positionMatches) {
+            Add-Failure "Second start: window position ($($metrics.ClientX), $($metrics.ClientY)) does not match the placement ($($RestorePlacement.X), $($RestorePlacement.Y))."
         }
-        Add-SummaryLine "- Second start: no visible window within $WindowWaitSeconds seconds. $state"
-        Stop-AppRun -Run $run -Reason 'Second start'
-        $output = Complete-AppOutput -Run $run
-        Add-SummaryLine 'App output:'
-        Add-OutputToSummary $output.Combined
-        Add-Failure "Second start: no visible window with title '$ExpectedTitle' within $WindowWaitSeconds seconds. $state"
+        if (-not $sizeMatches) {
+            Add-Failure "Second start: window size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) does not match the placement $($RestorePlacement.Width) x $($RestorePlacement.Height)."
+        }
+    } catch {
+        Add-Failure "Second start: could not measure the window: $($_.Exception.Message)"
+    }
+    $shotsSaved = $false
+    try {
+        Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-dark.png' -WindowName 'window-dark.png'
+        $shotsSaved = $true
+        Add-SummaryLine '- Dark pictures: screen-dark.png and window-dark.png.'
+    } catch {
+        Add-Failure "Dark pictures failed: $($_.Exception.Message)"
+        Add-SummaryLine "- Dark pictures: not saved. $($_.Exception.Message)"
+    }
+    if ($shotsSaved -and $null -ne $metrics) {
+        try {
+            $dark = Measure-DarkButtonStrip -WindowImagePath (Join-Path $ArtifactRoot 'window-dark.png') -Metrics $metrics
+            $darkPanel = ($dark.PanelR -le $DarkPanelLimit) -and ($dark.PanelG -le $DarkPanelLimit) -and ($dark.PanelB -le $DarkPanelLimit)
+            $lightSymbols = $dark.BrightPixels -gt 0
+            Add-SummaryLine "- Dark window buttons: bright pixels in the button strip $($dark.BrightPixels) of $($dark.Pixels) (light symbols: $lightSymbols). Top bar panel pixel: $($dark.PanelR), $($dark.PanelG), $($dark.PanelB) (dark panel: $darkPanel)."
+            if (-not $darkPanel) {
+                Add-Failure 'Second start: the top bar panel pixel is not dark. The dark palette did not apply.'
+            }
+            if (-not $lightSymbols) {
+                Add-Failure 'Second start: no light window button pixels found in the dark palette.'
+            }
+        } catch {
+            Add-Failure "Second start: could not check the dark window buttons: $($_.Exception.Message)"
+        }
+    }
+    Update-ServerProcesses -Run $run
+    Report-ServerBeforeClose -Run $run -Label 'Second close'
+    $close = Invoke-CloseAndReport -Run $run -Label 'Second close'
+    $placement = Save-RunPlacement -PlacementPath $placementPath -ArtifactRoot $ArtifactRoot -ArtifactName 'window-placement-after-second-run.json' -Heading 'Placement file after second close'
+    if ($null -ne $placement) {
+        $fileMatches = (Test-IntegerNear $placement.X $RestorePlacement.X) -and (Test-IntegerNear $placement.Y $RestorePlacement.Y) -and (Test-IntegerNear $placement.Width $RestorePlacement.Width) -and (Test-IntegerNear $placement.Height $RestorePlacement.Height) -and ($placement.Maximized -eq [bool]$RestorePlacement.Maximized)
+        Add-SummaryLine "- Placement file holds the restore placement: $fileMatches."
+        if (-not $fileMatches) {
+            Add-Failure 'Second close: the placement file does not hold the restore placement.'
+        }
+    }
+    return ($close.AppEnded -and $close.ServersEnded)
+}
+
+function Invoke-ThirdRun {
+    param($Successful, $FirstResult, [string]$ArtifactRoot)
+    $localAppData = $FirstResult.LocalAppData
+    $placementPath = $FirstResult.PlacementPath
+    Write-PlacementFile -Path $placementPath -Values $OffDisplayPlacement
+    Add-SummaryLine "- Placement set before third start: x=$($OffDisplayPlacement.X), y=$($OffDisplayPlacement.Y), width=$($OffDisplayPlacement.Width), height=$($OffDisplayPlacement.Height), maximized=$($OffDisplayPlacement.Maximized) (outside every display)."
+    $run = Start-AppRun -Tag 'run3' -LocalAppData $localAppData -ExtraEnv $Successful.Attempt.Env -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir
+    if (-not $run.Visible) {
+        Complete-FailedStart -Run $run -Heading 'Third start'
         if (Test-Path -LiteralPath $placementPath) {
             Copy-Item -LiteralPath $placementPath -Destination (Join-Path $ArtifactRoot 'window-placement.json') -Force
         }
         return
     }
-    Add-SummaryLine "- Second start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
+    Add-SummaryLine "- Third start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
     try {
         $metrics = Get-WindowMetrics -Handle $run.Handle
-        $widthDelta = [Math]::Abs($metrics.LogicalWidth - $expected.Width)
-        $heightDelta = [Math]::Abs($metrics.LogicalHeight - $expected.Height)
-        $sizeMatches = ($widthDelta -le $SizeToleranceLogicalPixels) -and ($heightDelta -le $SizeToleranceLogicalPixels)
-        Add-SummaryLine "- Second window size: $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (client physical $($metrics.ClientWidth) x $($metrics.ClientHeight), outer physical $($metrics.OuterWidth) x $($metrics.OuterHeight), dpi $($metrics.Dpi)). Placement: $($expected.Width) x $($expected.Height). Size matches: $sizeMatches."
-        if (-not $sizeMatches) {
-            Add-Failure "Second start: window size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) does not match the placement $($expected.Width) x $($expected.Height)."
+        $defaultMatches = (Test-IntegerNear $metrics.LogicalWidth $FirstResult.DefaultWidth) -and (Test-IntegerNear $metrics.LogicalHeight $FirstResult.DefaultHeight)
+        Add-SummaryLine "- Third window size: $($metrics.LogicalWidth) x $($metrics.LogicalHeight) logical pixels (client physical $($metrics.ClientWidth) x $($metrics.ClientHeight), outer physical $($metrics.OuterWidth) x $($metrics.OuterHeight), dpi $($metrics.Dpi)). Default size from first start: $($FirstResult.DefaultWidth) x $($FirstResult.DefaultHeight). Matches: $defaultMatches."
+        if (-not $defaultMatches) {
+            Add-Failure "Third start: window size $($metrics.LogicalWidth) x $($metrics.LogicalHeight) does not match the default size $($FirstResult.DefaultWidth) x $($FirstResult.DefaultHeight)."
         }
     } catch {
-        Add-Failure "Second start: could not measure the window: $($_.Exception.Message)"
+        Add-Failure "Third start: could not measure the window: $($_.Exception.Message)"
     }
     Update-ServerProcesses -Run $run
-    Report-ServerBeforeClose -Run $run -Label 'Second close'
-    $close = Close-AppRun -Run $run -Label 'Second close' -WaitSeconds $CloseWaitSeconds
-    [void](Complete-AppOutput -Run $run)
-    Add-SummaryLine "- Second close: CloseMainWindow sent=$($close.Sent), app exit code=$($close.ExitCode), app ended=$($close.AppEnded), server ended=$($close.ServersEnded), wait $(Format-Seconds $close.Seconds) seconds."
-    if ($close.ExitCode -ne 0) {
-        Add-Failure "Second close: app exit code was $($close.ExitCode), expected 0."
-    }
-    if (Test-Path -LiteralPath $placementPath) {
-        Copy-Item -LiteralPath $placementPath -Destination (Join-Path $ArtifactRoot 'window-placement.json') -Force
-        $placement = Read-Placement -Path $placementPath
-        if ($null -eq $placement) {
-            Add-Failure "Second close: the placement file could not be parsed."
-        }
-        Add-PlacementToSummary 'Placement file after second close' $placement
-    } else {
-        Add-Failure "Second close: the placement file is missing at $placementPath."
-        Add-SummaryLine '- Placement file after second close: missing.'
-    }
+    Report-ServerBeforeClose -Run $run -Label 'Third close'
+    [void](Invoke-CloseAndReport -Run $run -Label 'Third close')
+    [void](Save-RunPlacement -PlacementPath $placementPath -ArtifactRoot $ArtifactRoot -ArtifactName 'window-placement.json' -Heading 'Placement file after third close')
 }
 
 function Invoke-AppWindowRun {
     Add-SummaryLine '# App window run'
+    Add-SummaryLine ''
+    $branch = $env:GITHUB_REF_NAME
+    if (-not $branch) {
+        $branch = $env:GITHUB_REF
+    }
+    $headSha = $env:GITHUB_SHA
+    Add-SummaryLine "- Branch: $branch"
+    Add-SummaryLine "- Head SHA: $headSha"
     Add-SummaryLine ''
     $appExe = Join-Path $RepoRoot $AppRelativePath
     $serverExe = Join-Path $RepoRoot $ServerRelativePath
@@ -604,12 +771,14 @@ function Invoke-AppWindowRun {
     $first = Invoke-FirstRun -Successful $successful -ArtifactRoot $ArtifactDir
     if (-not $first.Passed) {
         Add-SummaryLine '- Second start: skipped because the first run did not pass every check.'
-        if (Test-Path -LiteralPath $first.PlacementPath) {
-            Copy-Item -LiteralPath $first.PlacementPath -Destination (Join-Path $ArtifactDir 'window-placement.json') -Force
-        }
         return
     }
-    Invoke-SecondRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
+    $secondCompleted = Invoke-SecondRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
+    if (-not $secondCompleted) {
+        Add-SummaryLine '- Third start: skipped because the second run did not complete.'
+        return
+    }
+    Invoke-ThirdRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
 }
 
 function Protect-LogsFromSecrets {
@@ -645,10 +814,17 @@ public static class AppWindowRunNative {
         public int Right;
         public int Bottom;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WindowPoint {
+        public int X;
+        public int Y;
+    }
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr handle, out WindowRect rect);
     [DllImport("user32.dll")]
     public static extern bool GetClientRect(IntPtr handle, out WindowRect rect);
+    [DllImport("user32.dll")]
+    public static extern bool ClientToScreen(IntPtr handle, ref WindowPoint point);
     [DllImport("user32.dll")]
     public static extern uint GetDpiForWindow(IntPtr handle);
     [DllImport("user32.dll")]
@@ -687,6 +863,10 @@ public static class AppWindowRunNative {
         } catch {
             Add-Failure "Cleanup failed for $($run.Tag): $($_.Exception.Message)"
         }
+    }
+    $finalPlacement = Join-Path $ArtifactDir 'window-placement.json'
+    if ($null -ne $script:CurrentPlacementPath -and (Test-Path -LiteralPath $script:CurrentPlacementPath) -and (-not (Test-Path -LiteralPath $finalPlacement))) {
+        Copy-Item -LiteralPath $script:CurrentPlacementPath -Destination $finalPlacement -Force
     }
     $secretScan = Protect-LogsFromSecrets
     Add-SummaryLine ''

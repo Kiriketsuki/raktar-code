@@ -16,6 +16,7 @@ In scope for Slice 1:
 - Allowed workspace folders for workspace writes and file diffs.
 - The welcome gate on a first-run workspace.
 - The simple provider ready check step in the welcome gate.
+- The letter tile that stands for the icon of a project.
 
 In scope for Slice 2:
 
@@ -35,6 +36,7 @@ Waiting after Slice 1 in this area:
 - The welcome completion record waits for a later part of `07-projects-workspaces.md`.
 - Saved local interface state belongs to `14-interface-state-and-sync.md`.
 - Project rename, removal, pin and archive wait for a later part of this area and `09-sidebar-and-threads.md`.
+- An icon that a person chooses and an icon from an image file wait for a later part of `07-projects-workspaces.md`. That part states where the file can be and its bounds.
 - Project settings and shared settings scopes wait for `15-settings-and-preferences.md`.
 
 Outside this area:
@@ -68,6 +70,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - Startup project. The project that the server creates for its start folder during startup.
 - Startup thread. The empty thread that the server creates under the startup project during startup.
 - Startup report. The server report of its start folder, startup project and startup thread.
+- Letter tile. A small coloured square with one or two signs of the project title. It stands for the icon of the project.
 
 ## Behaviour
 
@@ -118,6 +121,16 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses the shared
 - B31. The server checks an input against its bound before it uses the input. An input outside its bound has the result in the table, and the server changes nothing else.
 - B32. An input with no maximum length or with the entry None has no bound of its own, as in the baseline.
 - B33. A project title has at most 1,000 characters and a workspace root has at most 4,096 characters, both after the trim. The server counts the path as the client sends it, before B3 expands the home marker. This is a rule of Raktar Code, not baseline behaviour. The baseline has no bound for them.
+
+### Slice 1 clarification: Project icon
+
+- B34. In Slice 1 the icon of each project is its letter tile. The tile stands before the project title in the top bar of `08-desktop-shell-and-frame.md` and in the picker of `10-thread-creation-and-composer.md` B38. A place with no project title shows no tile. A thread row of `09-sidebar-and-threads.md` shows no project icon yet. The baseline shows this tile for each project that has no icon.
+- B35. The app makes the letter tile from the project title. In Slice 1 the server looks for no icon file and sends no icon, so Slice 1 states no bound for such a file. In the baseline, a chosen icon or an icon from an image file takes the place of the tile.
+- B36. The letter tile shows two signs in capital form. A sign is a digit or a letter with its accents. A word of the title is a run of such signs, and each other character ends a word. This is baseline behaviour. For a script that joins several letters into one sign, the place of the cut is a build choice.
+- B37. The first sign of the tile is the first sign of the first word. The second sign is the next digit in this word. With no such digit, it is the first sign of the last word. With no such digit and one word only, it is the last sign of this word. This is baseline behaviour.
+- B38. When the first sign is a Chinese, Japanese or Korean character, the tile shows this character alone. These are the Unicode scripts Han, Hiragana, Katakana and Hangul. A title with no letter and no digit shows two fixed letters. This is baseline behaviour. The choice of the two letters is a build choice.
+- B39. The colour of the letter tile comes from the project title. The same title has the same colour after each start and on each device. Letter case and outer white space do not change it. This is baseline behaviour. The set of colours and the way to choose one are build choices.
+- B40. The letter tile adds no screen reader text, because the title stands beside it. This is baseline behaviour.
 
 ## States and transitions
 
@@ -229,6 +242,7 @@ This area speaks no outside RPC protocol. Area 06 drives the Agent Client Protoc
 - A14. (B30, B31, B32) Add many projects. Check that the server takes them.
 - A15. (B30, B31) For each row with a size, a length, a count or a character set, send two values. Send one at the bound and one a step outside it. Check that the first one passes. Check that the second one has the result of its row and that nothing else changes.
 - A16. (B33) Create a project with a title of 1,000 characters and of 1,001 characters. Do the same with a workspace root of 4,096 characters and of 4,097 characters. Check that each longer value gets `invalid-request` and creates no project and no folder. The path at the bound passes this check and can still fail under E5 to E7.
+- A17. (B34, B35, B36, B37, B38, B39, B40) Add projects with the titles of this check and open a thread in each one. Check the signs of the letter tile in the top bar. `Harbor` shows `HR`, `harbor lights` shows `HL`, `Harbor Light Works` shows `HW` and `map7 tools` shows `M7`. `élan-vital` shows `ÉV` and `q` shows `QQ`. A title that begins with a Chinese character shows this character alone. A title of three hyphens shows the two fixed letters. Add a project with the title `harbor`. Check the same signs and the same colour as for `Harbor`. Start the app again and check the same colours. Put an image file with the name `icon.png` in one project folder. Check that its tile stays the same. Check that the screen reader text of the top bar holds no sign of the tile.
 
 ## Open questions
 

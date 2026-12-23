@@ -11,7 +11,8 @@ In scope for Slice 1:
 - Main window creation, startup visibility, fatal startup error and window close.
 - Main window default size, minimum size, saved position, size and maximized state.
 - Window title bar, window chrome and window title.
-- One thread route and its loading, missing, failed and unknown path results.
+- One thread route, its loading, missing and failed results, and the result of an unknown route.
+- The route history, with no control for it in Slice 1.
 - Top bar with project identity, thread title and the sidebar show and hide control.
 - Sidebar show and hide by control and shortcut, the saved open state and the narrow window form.
 - Default send, new thread and stop shortcuts, their keys and conditions.
@@ -19,7 +20,7 @@ In scope for Slice 1:
 
 Waiting after Slice 1:
 
-- A later part of this area owns popouts, menus, native context menus and updates. It also owns startup recovery, custom interface, native bridge, command palette, renderer recovery, zoom and fullscreen.
+- A later part of this area owns popouts, menus, native context menus and updates. It also owns startup recovery, custom interface, command palette, recovery of a window whose view failed, zoom and fullscreen.
 - A later part of this area owns OS integration, file pickers, deep links, second instance handling, launcher, history controls, view reopen and sidebar resize.
 - OS notices and badges: `13-thread-operations-and-status.md` and a later part of this area.
 - Remote and WSL boot and connecting splash: `18-environments-and-access.md`.
@@ -56,7 +57,9 @@ Outside this area:
 
 Use the terms in `00-overview.md`. This spec also uses these local terms.
 
+- Route. One view that the main window can open, with the ids that the view needs. A route is no web address, and a person never types one.
 - Home route. The app route with no environment id and no thread id.
+- Route history. The ordered list of the routes that the app opened. In Slice 1 the open route is its newest entry.
 - Boot screen. The screen shown in the main window before the app view is ready.
 - Window placement record. The saved position, size and maximized state of the main window.
 - App display name. The name the app uses when no thread is open.
@@ -73,22 +76,22 @@ Main window and startup:
 - B6. The main window opens at 1100 by 780 logical pixels when no saved placement applies. It cannot shrink below 400 by 360 logical pixels.
 - B7. The shell saves placement 500 milliseconds after a change and on close. It flushes on quit. Normal bounds save while the window holds the maximized state.
 - B8. The shell restores saved bounds only when the whole rectangle fits one connected display. It allows one pixel at an edge and restores the maximized state.
-- B9. The desktop shell hides the native title bar. The desktop app draws the top bar in its place.
-- B10. On macOS the native window buttons sit over the top bar. On Windows and Linux the window uses a title bar overlay with light or dark symbols.
-- B11. The top bar is a drag region for moving the window, except for its controls.
+- B9. The main window shows no title bar of the operating system. The top bar of the app takes its place.
+- B10. The window buttons sit over the top bar. On macOS they are the native buttons at its left end. On Windows and Linux they are the minimize, maximize and close buttons at its right end. Their symbols there are light with the dark palette and dark with the light palette. How the app draws them is a build choice.
+- B11. A drag on the top bar moves the window. A drag that starts on a control of the top bar does not move it.
 - B12. Closing the last window quits the app on Windows and Linux. On macOS the app stays running and activation reopens the main window.
 - B13. The close window shortcut belongs to tabs and panels and does not close the main window.
 - B14. The window title shows project and thread title separated by a slash. With no project it shows the thread title. With no open server thread it shows the app display name.
-- B15. The thread route names one environment id and one thread id. The desktop app keeps route history in the URL hash.
+- B15. The thread route names one environment id and one thread id. The app keeps a route history under B35 to B40.
 - B16. The thread route shows the sidebar and the thread content of areas 09, 10 and 11.
 - B17. Once the catalog is live, an unknown, deleted or archived thread returns the app to the home route. While it waits, it shows no thread content.
 - B18. When the thread fails to load, the app shows a thread load failure view with the cause.
-- B19. A path with no matching route shows a page not found view with a control to the home route.
-- B20. The top bar shows the project icon and display title, a slash separator and the thread title. The draft title comes from area 10.
+- B19. When the app must open a route that it does not know, it shows a page not found view. The view has a control to the home route. Deep links can lead there, and they wait for a later part of this area. So no action of a person leads there in Slice 1.
+- B20. The top bar shows the project icon and display title, a slash separator and the thread title. The draft title comes from area 10. `07-projects-workspaces.md` B34 to B40 state the icon.
 - B21. The top bar holds a sidebar show and hide control when the screen has a sidebar. The control tooltip names its purpose and its effective shortcut.
 - B22. The default sidebar show and hide shortcut is primary modifier plus B. The shortcut toggles the sidebar.
-- B23. At 768 pixels and wider, the sidebar starts shown without a saved choice. Area 14 keeps that state on the device.
-- B24. A window under 768 pixels starts with the overlay closed. The sidebar opens as an overlay panel over the main content.
+- B23. At 768 logical pixels and wider, the sidebar starts shown without a saved choice. Area 14 keeps that state on the device.
+- B24. A window under 768 logical pixels starts with the overlay closed. The sidebar opens as an overlay panel over the main content.
 - B25. A screen with no sidebar, such as the welcome gate, shows no sidebar control and ignores the sidebar shortcut.
 - B26. The default send shortcut is Enter on every platform.
 - B27. The send shortcut applies when the composer has focus. The send action belongs to area 10.
@@ -99,6 +102,15 @@ Main window and startup:
 - B32. The stop shortcut applies when focus is outside an editable field. It also applies when focus is in the composer and the composer is empty.
 - B33. While the open thread has work that area 13 can stop, the stop shortcut asks area 13 to stop it. It shows the same pending state as the stop control. A key repeat asks once.
 - B34. Shortcut labels use the effective keyboard binding for the platform. The primary modifier label is Command on macOS and Control elsewhere.
+
+### Slice 1 clarification: Route history
+
+- B35. The route history starts with one entry, the home route, each time the app creates the main window. The app saves no route history. This is baseline behaviour.
+- B36. A route that a person opens becomes the newest entry. Examples are a thread from the sidebar and a new draft. The route that is already open adds no second entry. This is baseline behaviour.
+- B37. To replace history means that a route takes the place of the newest entry. The number of entries stays the same, and no way back leads to the route that stood there. This is baseline behaviour.
+- B38. The app replaces history when it returns home under E5 and when a person selects the home control of B19. It does so too for the new thread of a first send. It does so for the next route after the delete of the open thread, and for a draft that does not exist. `10-thread-creation-and-composer.md` B30, B68 and E6 and `09-sidebar-and-threads.md` B27 state these cases. This is baseline behaviour.
+- B39. When the settings screen closes, it leaves the route history. No way back or forward leads to it. This is baseline behaviour.
+- B40. The controls that go back and forward in the route history wait for a later part of this area. They are two buttons, two shortcuts and gestures. So the route history has no visible effect in Slice 1. The form in which the app keeps it is a build choice.
 
 ## States and transitions
 
@@ -166,9 +178,9 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 - E2. The window closes during startup on macOS. The app keeps no main window. Activation later creates and shows one.
 - E3. A fatal startup error occurs before the main window. The app shows an error dialog and quits.
 - E4. The window has a blank title. The desktop shell falls back to the app display name.
-- E5. The route names an unknown, deleted or archived thread and the catalog is live. The app returns home and replaces history.
+- E5. The route names an unknown, deleted or archived thread and the catalog is live. The app returns home and replaces history under B37.
 - E6. The thread load fails. The app shows the failure view with the cause and sends no action.
-- E7. The route path matches no route. The app shows the page not found view with a home control.
+- E7. The app must open a route that it does not know. The app shows the page not found view with a home control.
 - E8. The new thread shortcut fires over a modal page or with terminal focus. It does nothing.
 - E9. The new thread shortcut fires with no project. In Slice 1 it starts no thread and changes nothing.
 - E10. The person presses Enter during composition, key repeat, Shift or Alt. The composer sends nothing.
@@ -184,15 +196,15 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 - A2. (B5, E3) Fatal startup error: error dialog and quit.
 - A3. (B6, E1) First size, minimum size, bad placement fallback.
 - A4. (B7, B8, E1) Move, resize, maximize, close, restart, display removal: bounds, maximized state, fallback.
-- A5. (B9, B10, B11) Title bar and top bar per platform: hidden bar, overlay symbols, drag region, control exclusion.
+- A5. (B9, B10, B11) Title bar and top bar per platform: no title bar of the operating system, place and symbols of the window buttons. Check that a drag on the top bar moves the window. Check that a drag from a control of the top bar does not move it.
 - A6. (B12, B13, E2) Last window close per platform: quit, kept app, reopened window, close shortcut scope.
 - A7. (B14, E4) Thread with project, without project, no thread: title, blank fallback.
-- A8. (B15, B16) Thread route: ids, hash history, sidebar, thread content.
-- A9. (B17, E5) Unknown, deleted and archived routes: loading content, replace navigation home.
-- A10. (B18, B19, E6, E7) Failed load and unknown path: failure view, not found view, home control.
+- A8. (B15, B16) Thread route: ids, sidebar, thread content.
+- A9. (B17, E5) Unknown, deleted and archived threads: loading content, return to the home route.
+- A10. (B18, B19, E6, E7) Failed load and unknown route: failure view, not found view, home control.
 - A11. (B20) One project thread: project icon, title, separator, thread title.
 - A12. (B21, B22, B23, E13, E14) Sidebar control and shortcut: tooltip, visibility, wide start, terminal focus, no-sidebar, saved state.
-- A13. (B24) Window below 768 pixels: overlay starts closed, opens on toggle.
+- A13. (B24) Window below 768 logical pixels: overlay starts closed, opens on toggle.
 - A14. (B25) Welcome gate: no sidebar control, no shortcut effect.
 - A15. (B26, B27, B28, E10) Enter with Shift, Alt, composition, repeat: send calls, line breaks, no duplicate send.
 - A16. (B29, B30, E8) New thread shortcuts per platform: chord, terminal focus, modal cover, draft creation, label.
@@ -200,6 +212,7 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 - A18. (B31, B32, B33, E11, E12) Escape per focus condition and no work: stop calls, pending state, repeat handling.
 - A19. (B34) Shortcut labels per platform: Command and Control.
 - A20. (E15) Quit with pending placement save: saved placement next start.
+- A21. (B19, B35, B36, B37, B38, B39, B40, E5) Read the route history in the state of the app. Start the app and check one entry, the home route. Open a thread from the sidebar and check two entries. Open a second thread and check three entries. Open the second thread again and check that there are still three entries. Open and close the settings screen and check the same three entries. Delete the second thread from another client. Check three entries, with the home route in the place of the second thread. For each other case of B38, check that the number of entries stays the same. Check that no control goes back or forward. Start the app again and check one entry, the home route.
 
 ## Open questions
 

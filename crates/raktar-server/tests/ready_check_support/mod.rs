@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
@@ -19,16 +20,20 @@ use raktar_server::provider_ready::{ReadyCheckConfig, ReadyCheckHandle};
 use raktar_server::state_home;
 use raktar_server::test_actions::{TestActionExecutor, test_queue_kinds};
 use raktar_server::timestamp::{Clock, ClockError, ServerTime};
-use raktar_store::Store;
+use raktar_store::{EventFilter, Store};
 
 pub const BASE_MILLIS: i64 = 1_798_761_600_000;
 pub const WAIT: Duration = Duration::from_secs(10);
 pub const POLL: Duration = Duration::from_millis(5);
 pub const SLOW_HANDSHAKE_MS: &str = "400";
+pub const LONG_HANDSHAKE_MS: &str = "60000";
 pub const UPSERT_SETTING_ROW: &str = "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3) ON CONFLICT(kind, \"key\") DO UPDATE SET record_text = excluded.record_text";
 // Both limits exceed WAIT, so a model wait ends only at an agent update.
 const LONG_MODEL_WAIT: Duration = Duration::from_secs(60);
 const LONG_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+const PID_FILE_WAIT: Duration = Duration::from_secs(10);
+const PROCESS_EXIT_WAIT: Duration = Duration::from_secs(10);
+const PROCESS_POLL: Duration = Duration::from_millis(20);
 
 pub struct AdvanceClock {
     millis: AtomicI64,
@@ -278,4 +283,84 @@ pub async fn wait_counter(path: &Path, expected: usize) {
         );
         tokio::time::sleep(POLL).await;
     }
+}
+
+pub async fn stored_event_count(rig: &ReadyRig) -> usize {
+    rig.system
+        .handle()
+        .read_events(EventFilter::default())
+        .await
+        .expect("stored events")
+        .len()
+}
+
+pub async fn start_slow_agent_check(rig: &ReadyRig, tag: &str) -> (u32, LocalAgentSettings) {
+    let binary = fake_agent_path();
+    let pid_file = rig.home.path.join(format!("{tag}.pid"));
+    let pid_text = pid_file.to_string_lossy().into_owned();
+    let settings = agent_settings(
+        &binary,
+        &[
+            "--models",
+            "a=Alpha,b=Beta",
+            "--slow-handshake-ms",
+            LONG_HANDSHAKE_MS,
+            "--pid-file",
+            &pid_text,
+        ],
+    );
+    save_agent(rig, &format!("start-{tag}"), settings.clone()).await;
+    let pid = wait_pid_file(&pid_file).await;
+    (pid, settings)
+}
+
+async fn wait_pid_file(path: &Path) -> u32 {
+    let deadline = Instant::now() + PID_FILE_WAIT;
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the agent pid file"
+        );
+        tokio::time::sleep(PROCESS_POLL).await;
+    }
+}
+
+pub async fn wait_process_ended(pid: u32) {
+    let deadline = Instant::now() + PROCESS_EXIT_WAIT;
+    loop {
+        if !process_alive(pid) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the agent process stayed alive after the stop"
+        );
+        tokio::time::sleep(PROCESS_POLL).await;
+    }
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    let filter = format!("PID eq {pid}");
+    let output = Command::new("tasklist.exe")
+        .args(["/FI", &filter, "/NH", "/FO", "CSV"])
+        .output()
+        .expect("tasklist runs");
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.contains(&format!("\"{pid}\""))
+}
+
+#[cfg(not(windows))]
+fn process_alive(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }

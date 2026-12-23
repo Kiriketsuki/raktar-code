@@ -336,6 +336,6 @@ All fields below are visible to the client.
 
 ## Open questions
 
-- Q1. Does Slice 1 show a project row or project identity control in the sidebar? Owner lane: spec lane for areas 09, 07 and 08. Blocking requirement: B1. Current default: no project row. Status: open.
-- Q2. Does Slice 1 include the confirm-before-delete client setting? Owner lane: spec lane for areas 09 and 15. Blocking requirement: B25. Current default: confirmation on. Status: open.
-- Q3. Does Slice 1 group active threads under a Working heading with a count? Owner lane: spec lane for areas 09 and 07. Blocking requirement: B3. Current default: one flat list. Status: open.
+- Q1. Does Slice 1 show a project row or project identity control in the sidebar? Owner lane: spec lane for areas 09, 07 and 08. Blocking requirement: B1. Current default: no project row. Status: answered. Answer: no. The project list waits.
+- Q2. Does Slice 1 include the confirm-before-delete client setting? Owner lane: spec lane for areas 09 and 15. Blocking requirement: B25. Current default: confirmation on. Status: answered. Answer: the confirmation always shows, because the control of this setting waits with `15-settings-and-preferences.md`.
+- Q3. Does Slice 1 group active threads under a Working heading with a count? Owner lane: spec lane for areas 09 and 07. Blocking requirement: B3. Current default: one flat list. Status: answered. Answer: no. The working section waits.

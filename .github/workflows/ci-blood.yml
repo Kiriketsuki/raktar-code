@@ -77,7 +77,22 @@ jobs:
       - name: Run Blood tests
         if: inputs.test_filter == ''
         working-directory: blood
-        run: blood test
+        run: |
+          set -euo pipefail
+          # Change this number when a test is added to or removed from the Blood tests.
+          expected_tests=24
+          log="$RUNNER_TEMP/blood-test.log"
+          blood test 2>&1 | tee "$log"
+          line=$(grep -E '(^|[[:space:]])executed=[0-9]+' "$log" | tail -n 1 || true)
+          executed=$(printf '%s\n' "$line" | grep -oE 'executed=[0-9]+' | tail -n 1 | cut -d= -f2 || true)
+          if [ -z "$executed" ]; then
+            echo "No Blood result line with an executed count. The expected number is $expected_tests." >&2
+            exit 1
+          fi
+          if [ "$executed" -lt "$expected_tests" ]; then
+            echo "Blood executed $executed tests. The expected number is $expected_tests." >&2
+            exit 1
+          fi
       - name: Build the Blood program
         if: inputs.test_filter == ''
         working-directory: blood
@@ -130,4 +145,17 @@ jobs:
         working-directory: blood
         env:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
-        run: blood test -k "$BLOOD_TEST_FILTER"
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/blood-test-filtered.log"
+          blood test -k "$BLOOD_TEST_FILTER" 2>&1 | tee "$log"
+          line=$(grep -E '(^|[[:space:]])executed=[0-9]+' "$log" | tail -n 1 || true)
+          executed=$(printf '%s\n' "$line" | grep -oE 'executed=[0-9]+' | tail -n 1 | cut -d= -f2 || true)
+          if [ -z "$executed" ]; then
+            echo "No Blood result line with an executed count." >&2
+            exit 1
+          fi
+          if [ "$executed" -lt 1 ]; then
+            echo "The filtered Blood run executed $executed tests." >&2
+            exit 1
+          fi

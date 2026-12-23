@@ -36,7 +36,10 @@ where
     if let Some(home) = non_empty(env(WINDOWS_HOME_VAR)) {
         return Ok(PathBuf::from(home));
     }
-    match (non_empty(env(WINDOWS_DRIVE_VAR)), non_empty(env(WINDOWS_PATH_VAR))) {
+    match (
+        non_empty(env(WINDOWS_DRIVE_VAR)),
+        non_empty(env(WINDOWS_PATH_VAR)),
+    ) {
         (Some(drive), Some(path)) => {
             let mut home = drive;
             home.push(path);

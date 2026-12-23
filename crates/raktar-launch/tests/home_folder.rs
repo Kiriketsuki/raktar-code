@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use raktar_launch::{HomeFolderError, home_folder_from_env};
 
-fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + '_ {
+fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
     move |name| {
         pairs
             .iter()

@@ -182,9 +182,14 @@ fn b48_missing_home_folder_returns_error_and_starts_no_server() {
         Ok(_) => panic!("missing home folder must fail"),
         Err(error) => error,
     };
-    assert_eq!(error, LauncherError::HomeFolder(HomeFolderError::Unavailable));
+    assert_eq!(
+        error,
+        LauncherError::HomeFolder(HomeFolderError::Unavailable)
+    );
     assert_eq!(error.tag(), "home-folder-unavailable");
-    let entries: Vec<_> = fs::read_dir(&state_home.path).expect("read state home").collect();
+    let entries: Vec<_> = fs::read_dir(&state_home.path)
+        .expect("read state home")
+        .collect();
     assert!(entries.is_empty());
 }
 

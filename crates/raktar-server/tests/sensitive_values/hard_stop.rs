@@ -129,7 +129,7 @@ async fn a58_b194_b195_b202_b203_b204_hard_stop_at_four_points() {
     let clock = AdvanceClock::new();
     // Step 1: hard stop after the value record change and before the commit.
     let home = TempHome::new("a58-step1");
-    let mut rig = ready_rig_on_home(home, clock.clone());
+    let rig = ready_rig_on_home(home, clock.clone());
     let report = rig.home.path.join("agent-report.txt");
     let old_value = unique_name("a58-s1-old");
     let new_value = unique_name("a58-s1-new");
@@ -147,7 +147,7 @@ async fn a58_b194_b195_b202_b203_b204_hard_stop_at_four_points() {
     write_value_record(&home.path, LOCAL_PROVIDER_ID, "STEP1_VAR", &new_value)
         .expect("pre-commit record write");
     fs::remove_file(&report).expect("clear report");
-    let mut restarted = ready_rig_on_home(home, clock.clone());
+    let restarted = ready_rig_on_home(home, clock.clone());
     wait_report_digest(&report, &digest_hex(new_value.as_bytes()));
     let home = stop_ready(restarted).await;
     assert_eq!(
@@ -163,7 +163,7 @@ async fn a58_b194_b195_b202_b203_b204_hard_stop_at_four_points() {
 
     // Step 2: hard stop after adding a new variable record and before the commit.
     let home = TempHome::new("a58-step2");
-    let mut rig = ready_rig_on_home(home, clock.clone());
+    let rig = ready_rig_on_home(home, clock.clone());
     let report = rig.home.path.join("agent-report.txt");
     let old_value = unique_name("a58-s2-old");
     let extra_value = unique_name("a58-s2-extra");
@@ -179,7 +179,7 @@ async fn a58_b194_b195_b202_b203_b204_hard_stop_at_four_points() {
     write_value_record(&home.path, LOCAL_PROVIDER_ID, "EXTRA_VAR", &extra_value)
         .expect("pre-commit new record write");
     fs::remove_file(&report).expect("clear report");
-    let mut restarted = ready_rig_on_home(home, clock.clone());
+    let restarted = ready_rig_on_home(home, clock.clone());
     wait_report_digest(&report, &digest_hex(old_value.as_bytes()));
     let home = stop_ready(restarted).await;
     assert_eq!(
@@ -196,7 +196,7 @@ async fn a58_b194_b195_b202_b203_b204_hard_stop_at_four_points() {
 
     // Step 3: hard stop after the commit and before the value record delete.
     let home = TempHome::new("a58-step3");
-    let mut rig = ready_rig_on_home(home, clock.clone());
+    let rig = ready_rig_on_home(home, clock.clone());
     let report = rig.home.path.join("agent-report.txt");
     let old_value = unique_name("a58-s3-old");
     let outcome = save_settings(
@@ -215,7 +215,7 @@ async fn a58_b194_b195_b202_b203_b204_hard_stop_at_four_points() {
     );
     assert!(value_record_path(&home.path, LOCAL_PROVIDER_ID, "STEP3_VAR").exists());
     fs::remove_file(&report).expect("clear report");
-    let mut restarted = ready_rig_on_home(home, clock.clone());
+    let restarted = ready_rig_on_home(home, clock.clone());
     wait_report_digest(&report, &digest_hex(b""));
     let home = stop_ready(restarted).await;
     assert_eq!(
@@ -226,7 +226,7 @@ async fn a58_b194_b195_b202_b203_b204_hard_stop_at_four_points() {
 
     // Step 4: hard stop while the server writes the value record.
     let home = TempHome::new("a58-step4");
-    let mut rig = ready_rig_on_home(home, clock.clone());
+    let rig = ready_rig_on_home(home, clock.clone());
     let report = rig.home.path.join("agent-report.txt");
     let old_value = unique_name("a58-s4-old");
     let new_value = unique_name("a58-s4-new");
@@ -246,7 +246,7 @@ async fn a58_b194_b195_b202_b203_b204_hard_stop_at_four_points() {
     let partial = &new_value[..new_value.len().min(8)];
     fs::write(folder.join(".tmp-a58-half-written"), partial).expect("partial temp record");
     fs::remove_file(&report).expect("clear report");
-    let mut restarted = ready_rig_on_home(home, clock.clone());
+    let restarted = ready_rig_on_home(home, clock.clone());
     wait_report_digest(&report, &digest_hex(old_value.as_bytes()));
     let home = stop_ready(restarted).await;
     assert_eq!(
@@ -262,7 +262,7 @@ async fn a59_b194_b203_b205_failed_delete_warns_and_clean_stop_cleans() {
     install_log_capture();
     clear_logs();
     let clock = AdvanceClock::new();
-    let mut rig = ready_rig_on_home(TempHome::new("a59-save"), clock);
+    let rig = ready_rig_on_home(TempHome::new("a59-save"), clock);
     let report = rig.home.path.join("agent-report.txt");
     let outcome = save_settings(
         &rig,

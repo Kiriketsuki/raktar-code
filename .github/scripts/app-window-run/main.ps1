@@ -64,6 +64,7 @@ function Invoke-AppWindowRun {
         return
     }
     Invoke-ThirdRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
+    Invoke-FourthRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
 }
 
 function Invoke-CleanupRuns {

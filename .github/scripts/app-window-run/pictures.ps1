@@ -75,3 +75,19 @@ function Save-Screenshots {
         $screenBitmap.Dispose()
     }
 }
+
+function Send-OverlayToggleKey {
+    param([IntPtr]$Handle)
+    try {
+        [void][AppWindowRunNative]::SetForegroundWindow($Handle)
+        Start-Sleep -Milliseconds 150
+        if ([AppWindowRunNative]::GetForegroundWindow() -ne $Handle) {
+            return $false
+        }
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.SendKeys]::SendWait('^b')
+        return $true
+    } catch {
+        return $false
+    }
+}

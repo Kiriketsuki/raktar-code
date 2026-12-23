@@ -257,7 +257,7 @@ async fn run_ready_task(
     periodic.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         let event = wait_for_event(
-            &state,
+            &mut state,
             &mut inbox,
             &mut live,
             live_open,

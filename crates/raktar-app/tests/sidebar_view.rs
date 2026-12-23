@@ -25,6 +25,7 @@ use raktar_app::window_placement::{Placement, PlacementTracker};
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
 const WAIT_STEP: Duration = Duration::from_millis(10);
+const CONTROL_LEFT_WITHOUT_TRAFFIC_LIGHTS: f32 = 0.0;
 
 struct TempDir {
     path: PathBuf,
@@ -185,12 +186,12 @@ fn control_bounds(visual: &mut VisualTestContext) -> Bounds<Pixels> {
 
 fn checked_control_bounds(visual: &mut VisualTestContext) -> Bounds<Pixels> {
     let bounds = control_bounds(visual);
-    let x = bounds.origin.x.as_f32();
-    if cfg!(target_os = "macos") {
-        assert!(x >= MACOS_TRAFFIC_LIGHTS_WIDTH);
+    let expected_left = if cfg!(target_os = "macos") {
+        MACOS_TRAFFIC_LIGHTS_WIDTH
     } else {
-        assert!(x < 60.0);
-    }
+        CONTROL_LEFT_WITHOUT_TRAFFIC_LIGHTS
+    };
+    assert!((bounds.origin.x.as_f32() - expected_left).abs() < 0.5);
     bounds
 }
 

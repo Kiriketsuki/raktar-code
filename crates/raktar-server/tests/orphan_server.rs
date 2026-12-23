@@ -461,29 +461,33 @@ fn a31_app_end_stops_ready_server_and_second_start_works() {
 #[test]
 fn a31_app_end_with_agent_in_turn_ends_agent_and_server() {
     let home = TempHome::new("orphan-turn");
-    let workspace = home.path.join(WORKSPACE_FOLDER);
-    fs::create_dir_all(&workspace).expect("create workspace");
-    let identity = load_or_create_environment_identity(&home.path).expect("identity");
     let request_log = home.path.join(REQUEST_LOG_NAME);
     let request_log_text = request_log.to_string_lossy().into_owned();
-    let settings = turn_agent_settings(&request_log_text);
-    let workspace_text = workspace.to_string_lossy().into_owned();
-    seed_turn_state(&home, &identity, &workspace_text, settings);
-    let (parent, server_pid, port, token) = spawn_desktop_parent(&home);
-    let session = start_session_token(port, &token);
-    send_message_command(port, &session, "cmd-send-1");
+    let (parent, server_pid) = start_turn_server(&home, &request_log, &request_log_text);
+    wait_for_running_turn(&home, &request_log, &request_log_text);
+    kill_desktop_parent(parent);
     assert!(
-        wait_log_line(&request_log, "session/prompt", AGENT_WAIT),
-        "the agent did not enter a turn"
+        wait_process_gone(server_pid, STOP_WAIT),
+        "server stayed alive after the desktop parent ended"
     );
     assert!(
-        wait_run_status(&home, THREAD_STATUS_RUNNING, AGENT_WAIT),
-        "the run did not start"
+        wait_no_processes_with_marker(&request_log_text, STOP_WAIT),
+        "the agent process stayed alive"
     );
     assert!(
-        !processes_with_marker(&request_log_text).is_empty(),
-        "no agent process was running in the turn"
+        run_status_is(&home, THREAD_STATUS_RUNNING),
+        "the in-flight run changed during the orderly stop"
     );
+    assert!(!owner_record_path(&home).exists(), "owner record stayed");
+}
+
+#[test]
+fn a31_next_start_cancels_the_in_flight_run_and_adds_its_notice() {
+    let home = TempHome::new("orphan-turn-recovery");
+    let request_log = home.path.join(REQUEST_LOG_NAME);
+    let request_log_text = request_log.to_string_lossy().into_owned();
+    let (parent, server_pid) = start_turn_server(&home, &request_log, &request_log_text);
+    wait_for_running_turn(&home, &request_log, &request_log_text);
     kill_desktop_parent(parent);
     assert!(
         wait_process_gone(server_pid, STOP_WAIT),
@@ -515,6 +519,34 @@ fn a31_app_end_with_agent_in_turn_ends_agent_and_server() {
     assert!(
         wait_no_processes_with_marker(&request_log_text, STOP_WAIT),
         "an agent from the second start stayed alive"
+    );
+}
+
+fn start_turn_server(home: &TempHome, request_log: &Path, request_log_text: &str) -> (Child, u32) {
+    let workspace = home.path.join(WORKSPACE_FOLDER);
+    fs::create_dir_all(&workspace).expect("create workspace");
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let settings = turn_agent_settings(request_log_text);
+    let workspace_text = workspace.to_string_lossy().into_owned();
+    seed_turn_state(home, &identity, &workspace_text, settings);
+    let (parent, server_pid, port, token) = spawn_desktop_parent(home);
+    let session = start_session_token(port, &token);
+    send_message_command(port, &session, "cmd-send-1");
+    (parent, server_pid)
+}
+
+fn wait_for_running_turn(home: &TempHome, request_log: &Path, request_log_text: &str) {
+    assert!(
+        wait_log_line(request_log, "session/prompt", AGENT_WAIT),
+        "the agent did not enter a turn"
+    );
+    assert!(
+        wait_run_status(home, THREAD_STATUS_RUNNING, AGENT_WAIT),
+        "the run did not start"
+    );
+    assert!(
+        !processes_with_marker(request_log_text).is_empty(),
+        "no agent process was running in the turn"
     );
 }
 

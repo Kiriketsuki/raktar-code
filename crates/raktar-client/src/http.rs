@@ -125,7 +125,7 @@ impl HttpClient {
         .await
     }
 
-    async fn call(
+    pub(crate) async fn call(
         &self,
         path: &str,
         id: &str,

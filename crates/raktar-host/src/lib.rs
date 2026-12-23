@@ -21,6 +21,7 @@ mod process_capture;
 mod process_tree;
 mod resolve;
 mod task;
+mod task_file;
 mod task_git;
 
 #[cfg(all(test, windows))]
@@ -35,9 +36,9 @@ pub use git_parse::{
     MAX_PATCH_BYTES, StatusPath, parse_numstat, parse_status_paths, patch_change_kind,
 };
 pub use messages::{
-    ChangedFile, EnvironmentVariable, FileChange, FileChangeKind, FileDiff, FileDiffRequest,
-    HostCall, HostEvent, HostReply, OutputStream, ProcessId, RepositoryState,
-    RepositoryStateRequest, StartProcess,
+    ChangedFile, EnvironmentVariable, FileChange, FileChangeKind, FileContent, FileContentRequest,
+    FileDiff, FileDiffRequest, HostCall, HostEvent, HostReply, OutputStream, ProcessId,
+    RepositoryState, RepositoryStateRequest, StartProcess,
 };
 pub use resolve::{resolve_executable, trim_outer_white_space};
 pub use task::{

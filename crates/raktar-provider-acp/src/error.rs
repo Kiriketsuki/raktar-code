@@ -14,6 +14,7 @@ pub enum AcpError {
     SessionLoadTimeout,
     SessionResumeTimeout,
     DeleteTimeout,
+    SessionCloseTimeout,
     StopTimeout,
     SignInRequired { methods: Vec<String> },
     ReactivationUnsupported,
@@ -41,6 +42,7 @@ impl AcpError {
             Self::SessionLoadTimeout => "session-load-timeout",
             Self::SessionResumeTimeout => "session-resume-timeout",
             Self::DeleteTimeout => "delete-timeout",
+            Self::SessionCloseTimeout => "session-close-timeout",
             Self::StopTimeout => "stop-timeout",
             Self::SignInRequired { .. } => "sign-in-required",
             Self::ReactivationUnsupported => "reactivation-unsupported",
@@ -68,6 +70,7 @@ impl AcpError {
             Self::SessionLoadTimeout => "agent did not answer session load in time".to_owned(),
             Self::SessionResumeTimeout => "agent did not answer session resume in time".to_owned(),
             Self::DeleteTimeout => "agent did not answer session delete in time".to_owned(),
+            Self::SessionCloseTimeout => "agent did not answer session close in time".to_owned(),
             Self::StopTimeout => "agent did not confirm the stop in time".to_owned(),
             Self::SignInRequired { .. } => "agent requires sign-in".to_owned(),
             Self::ReactivationUnsupported => {

@@ -40,6 +40,7 @@ Outside this area:
 - Wire encoding, scopes and error tags: `02-wire-protocol.md`.
 - Saved local sidebar state: `14-interface-state-and-sync.md`.
 - Retire command and retirement rules: `04-orchestration-core.md` and `09-sidebar-and-threads.md`.
+- Place, time and close of a notice: `08-desktop-shell-and-frame.md` B49 and B50.
 
 ## Actors
 

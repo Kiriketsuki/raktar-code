@@ -136,6 +136,34 @@ fn activity_item_changed_adds_and_replaces_items_in_ordinal_order() {
 }
 
 #[test]
+fn activity_item_changed_orders_gapped_ordinals() {
+    const RUN_GAP: u64 = 1_u64 << 32;
+    let t0 = Instant::now();
+    let view = live_thread(t0, 5);
+    let later_run = item_value("run-2", 2 * RUN_GAP + 19, "Two", "completed", TIME_TWO);
+    let (view, _) = view.apply(
+        ThreadEvent::Update(activity_item_changed_update(6, later_run, None)),
+        t0,
+    );
+    let earlier_run = item_value("run-1", RUN_GAP + 7, "One", "completed", TIME_ONE);
+    let (view, action) = view.apply(
+        ThreadEvent::Update(activity_item_changed_update(7, earlier_run, None)),
+        t0,
+    );
+    assert_eq!(action, ThreadAction::None);
+    let items = view.projection().expect("projection")["items"]
+        .as_array()
+        .expect("items")
+        .clone();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["item_id"], "a1");
+    assert_eq!(items[1]["item_id"], "run-1");
+    assert_eq!(items[2]["item_id"], "run-2");
+    assert_eq!(items[1]["ordinal"], RUN_GAP + 7);
+    assert_eq!(items[2]["ordinal"], 2 * RUN_GAP + 19);
+}
+
+#[test]
 fn text_chunk_updates_item_meta_on_the_final_chunk() {
     let t0 = Instant::now();
     let view = live_thread(t0, 5);

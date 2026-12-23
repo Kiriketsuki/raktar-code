@@ -281,6 +281,7 @@ async fn e14_history_page_rejects_a_bad_cursor() {
         Some("not-a-number"),
         Some(""),
         Some("18446744073709551616"),
+        Some("18446744073709551615"),
     ] {
         let response = history_get(rig.port, "reader", THREAD_ID, cursor);
         assert_history_error(&response, 400, "invalid-request", "invalid-cursor");

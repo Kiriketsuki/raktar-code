@@ -422,7 +422,9 @@ async fn read_older_items(
     cursor: u64,
 ) -> Result<Vec<ActivityItemRecord>, ThreadPartsError> {
     let batch = usize::try_from(THREAD_ROW_READ_BATCH).map_err(|_| ThreadPartsError::Decode)?;
-    let mut below_place = i64::try_from(cursor).ok();
+    let mut below_place = Some(
+        i64::try_from(cursor).map_err(|_| ThreadPartsError::InvalidPageToken)?,
+    );
     let mut items = Vec::new();
     loop {
         let snapshot = store
@@ -490,7 +492,6 @@ pub async fn thread_history_page(
     store: &StoreHandle,
     thread_id: &str,
     before: Option<&PageToken>,
-    _limit: u32,
 ) -> Result<HistoryPage, ThreadPartsError> {
     let snapshot = store
         .read_model_row_snapshot(THREAD_RECORD_KIND, thread_id)

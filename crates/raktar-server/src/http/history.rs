@@ -3,7 +3,6 @@
 use axum::extract::{Path, RawQuery, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use raktar_core::DEFAULT_THREAD_PAGE_SIZE;
 use raktar_wire::{ErrorTag, HISTORY_PAGE};
 
 use super::id_limit::{ID_TOO_LONG_MESSAGE, id_within_limit};
@@ -44,13 +43,7 @@ pub(super) async fn history_route(
         return state.failed("command-task-unavailable", None, HISTORY_PAGE);
     };
     let store = commands.store_handle();
-    let page = thread_history_page(
-        &store,
-        &thread_id,
-        cursor.as_ref(),
-        DEFAULT_THREAD_PAGE_SIZE,
-    )
-    .await;
+    let page = thread_history_page(&store, &thread_id, cursor.as_ref()).await;
     history_page_response(&state, page)
 }
 

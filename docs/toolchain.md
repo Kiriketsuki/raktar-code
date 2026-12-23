@@ -95,7 +95,7 @@ Closing the window exits the process with code 0.
 ## CI
 
 The `Rust` workflow runs on pull requests to `main` and on pushes to `main`.
-It skips changes that touch only Markdown files or the `docs/` folder.
+It skips changes that touch only Markdown files, the `docs/` folder, `blood/**`, or the Blood workflow files.
 The workflow has two jobs, `rust` and `rust-linux`.
 The jobs run on `windows-latest` and `ubuntu-latest` runners.
 Each job has a 45 minute limit. A new run cancels a superseded run of the same pull request.
@@ -203,6 +203,7 @@ The `Blood` workflow lives in `.github/workflows/ci-blood.yml`.
 It runs on pull requests to `main` and pushes to `main` that touch `blood/**` or the workflow.
 It also runs by manual dispatch.
 The job uses `ubuntu-latest` with a 30 minute limit and read-only contents.
+The checkout step keeps no git credentials.
 It pins each action to a full commit SHA.
 It prints the Clang version and fails below Clang 16.
 It downloads the `0.0.19` archive and checks the pinned SHA-256 value.

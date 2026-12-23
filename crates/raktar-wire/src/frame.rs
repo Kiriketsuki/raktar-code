@@ -28,6 +28,10 @@ impl FrameKind {
 /// Decode one frame and check its size limit, JSON shape and version.
 pub fn decode_frame(bytes: &[u8], frame: FrameKind) -> Result<Envelope, WireFailure> {
     check_size(bytes.len(), frame)?;
+    decode_envelope(bytes)
+}
+
+fn decode_envelope(bytes: &[u8]) -> Result<Envelope, WireFailure> {
     let raw: Value = serde_json::from_slice(bytes).map_err(|_| WireFailure::MalformedJson)?;
     check_version_and_fields(&raw)?;
     let envelope: Envelope =
@@ -38,9 +42,15 @@ pub fn decode_frame(bytes: &[u8], frame: FrameKind) -> Result<Envelope, WireFail
 
 /// Encode one envelope as a frame and check its size limit and version.
 pub fn encode_frame(envelope: &Envelope, frame: FrameKind) -> Result<Vec<u8>, WireFailure> {
+    encode_envelope(envelope, Some(frame))
+}
+
+fn encode_envelope(envelope: &Envelope, frame: Option<FrameKind>) -> Result<Vec<u8>, WireFailure> {
     envelope.validate()?;
     let bytes = serde_json::to_vec(envelope).map_err(|_| WireFailure::InvalidEnvelope)?;
-    check_size(bytes.len(), frame)?;
+    if let Some(frame) = frame {
+        check_size(bytes.len(), frame)?;
+    }
     Ok(bytes)
 }
 
@@ -49,9 +59,19 @@ pub fn decode_http(body: &[u8]) -> Result<Envelope, WireFailure> {
     decode_frame(body, FrameKind::Http)
 }
 
+/// Decode one HTTP reply. Spec 02 B5 bounds a request only.
+pub fn decode_http_reply(body: &[u8]) -> Result<Envelope, WireFailure> {
+    decode_envelope(body)
+}
+
 /// Encode one HTTP body.
 pub fn encode_http(envelope: &Envelope) -> Result<Vec<u8>, WireFailure> {
     encode_frame(envelope, FrameKind::Http)
+}
+
+/// Encode one HTTP reply. Spec 02 B5 bounds a request only.
+pub fn encode_http_reply(envelope: &Envelope) -> Result<Vec<u8>, WireFailure> {
+    encode_envelope(envelope, None)
 }
 
 /// Decode one WebSocket text frame.

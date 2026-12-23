@@ -18,9 +18,7 @@ pub fn column_layout(window_width: f32) -> ColumnLayout {
     } else {
         TIMELINE_SIDE_MARGIN
     };
-    let width = (window_width - required * 2.0)
-        .max(0.0)
-        .min(TIMELINE_COLUMN_MAX_WIDTH);
+    let width = (window_width - required * 2.0).clamp(0.0, TIMELINE_COLUMN_MAX_WIDTH);
     let side_margin = ((window_width - width) / 2.0).max(required);
     ColumnLayout { width, side_margin }
 }

@@ -129,25 +129,20 @@ fn center(bounds: Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
     bounds.center()
 }
 
-fn hover_at(
-    visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
-    at: gpui::Point<gpui::Pixels>,
-) {
-    visual.simulate_mouse_move(window, at, None, Modifiers::default());
+fn hover_at(visual: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    visual.simulate_mouse_move(at, None::<gpui::MouseButton>, Modifiers::default());
     draw(visual);
 }
 
 fn copy_flow(
     visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
     row_selector: &'static str,
     button_selector: &'static str,
 ) -> Option<String> {
     let row = visual.debug_bounds(row_selector)?;
-    hover_at(visual, window, center(row));
+    hover_at(visual, center(row));
     let button = visual.debug_bounds(button_selector)?;
-    visual.simulate_click(window, center(button), Modifiers::default());
+    visual.simulate_click(center(button), Modifiers::default());
     draw(visual);
     visual.read_from_clipboard().and_then(|item| item.text())
 }
@@ -210,7 +205,7 @@ fn b47_a13_long_user_message_folds_and_opens(cx: &mut TestAppContext) {
     let fold = visual
         .debug_bounds("timeline-fold-u2")
         .expect("fold control");
-    visual.simulate_click(window, center(fold), Modifiers::default());
+    visual.simulate_click(center(fold), Modifiers::default());
     draw(&mut visual);
     let open = visual
         .debug_bounds("timeline-user-text-u2")
@@ -231,14 +226,14 @@ fn b60_a17_user_and_last_agent_message_copy_controls(cx: &mut TestAppContext) {
     );
     let (window, mut visual) = open_window(cx);
     open_thread(&mut visual, window, data);
-    let copied = copy_flow(&mut visual, window, "timeline-row-u1", "timeline-copy-u1");
+    let copied = copy_flow(&mut visual, "timeline-row-u1", "timeline-copy-u1");
     assert_eq!(copied.as_deref(), Some("typed\ntext"));
-    let copied = copy_flow(&mut visual, window, "timeline-row-a2", "timeline-copy-a2");
+    let copied = copy_flow(&mut visual, "timeline-row-a2", "timeline-copy-a2");
     assert_eq!(copied.as_deref(), Some("**last**"));
     let row = visual
         .debug_bounds("timeline-row-a1")
         .expect("first agent row");
-    hover_at(&mut visual, window, center(row));
+    hover_at(&mut visual, center(row));
     assert!(visual.debug_bounds("timeline-copy-a1").is_none());
 }
 
@@ -285,19 +280,16 @@ fn b27_b28_b29_a8_scroll_up_shows_the_scroll_to_end_control(cx: &mut TestAppCont
     visual.simulate_resize(size(px(800.), px(500.)));
     draw(&mut visual);
     assert!(visual.debug_bounds("timeline-scroll-to-end").is_none());
-    visual.simulate_event(
-        window,
-        ScrollEvent {
-            position: point(px(400.), px(250.)),
-            delta: ScrollDelta::Lines(point(0., 20.)),
-            ..Default::default()
-        },
-    );
+    visual.simulate_event(ScrollEvent {
+        position: point(px(400.), px(250.)),
+        delta: ScrollDelta::Lines(point(0., 20.)),
+        ..Default::default()
+    });
     draw(&mut visual);
     let control = visual
         .debug_bounds("timeline-scroll-to-end")
         .expect("scroll control");
-    visual.simulate_click(window, center(control), Modifiers::default());
+    visual.simulate_click(center(control), Modifiers::default());
     draw(&mut visual);
     assert!(visual.debug_bounds("timeline-scroll-to-end").is_none());
 }
@@ -324,7 +316,7 @@ fn b17_b19_b220_a69_time_text_follows_clock_preference(cx: &mut TestAppContext) 
     let (window, mut visual) = open_window(cx);
     open_thread(&mut visual, window, data);
     let row = visual.debug_bounds("timeline-row-u1").expect("row");
-    hover_at(&mut visual, window, center(row));
+    hover_at(&mut visual, center(row));
     visual.simulate_accessibility_activation();
     draw(&mut visual);
     let tree = visual

@@ -221,7 +221,8 @@ fn emit_starting_message_run(
         Some(&ids.run_id),
         attempt.to_value(),
     )?;
-    queue_start_action(builder, &ids.thread_id, &run, &attempt)
+    queue_start_action(builder, &run, &attempt);
+    Ok(())
 }
 
 fn emit_starting_message_item(
@@ -284,25 +285,11 @@ fn release_held_runs(builder: &mut RunBuilder, thread_id: &str) -> Result<(), Co
 
 fn queue_start_action(
     builder: &mut RunBuilder,
-    thread_id: &str,
     run: &raktar_messages::RunRecord,
     attempt: &raktar_messages::AttemptRecord,
-) -> Result<(), CoreError> {
-    let thread = builder
-        .state
-        .thread(thread_id)
-        .cloned()
-        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
-    let action = start_turn_action(
-        &builder.state,
-        &builder.command_id,
-        &builder.occurred_at,
-        &thread,
-        run,
-        attempt,
-    )?;
+) {
+    let action = start_turn_action(&builder.command_id, &builder.occurred_at, run, attempt);
     builder.queued_actions.push(action);
-    Ok(())
 }
 
 pub fn decide_stop_thread(

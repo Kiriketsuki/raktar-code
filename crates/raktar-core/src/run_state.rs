@@ -146,22 +146,29 @@ impl DecisionState {
         attempts
     }
 
-    pub fn activity_item(&self, item_id: &str) -> Option<&ActivityItemRecord> {
-        self.activity_items.get(item_id)
+    pub fn highest_item_number(&self, run_id: &str) -> Option<u64> {
+        self.item_numbers.get(run_id).copied()
     }
 
-    pub fn activity_items(&self) -> impl Iterator<Item = &ActivityItemRecord> {
-        self.activity_items.values()
+    pub fn next_item_number(&self, run_id: &str) -> Result<u64, CoreError> {
+        let Some(highest) = self.item_numbers.get(run_id).copied() else {
+            return Ok(FIRST_ITEM_NUMBER);
+        };
+        let next = highest
+            .checked_add(FIRST_ITEM_NUMBER)
+            .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
+        if next >= RUN_ORDINAL_STRIDE {
+            return Err(CoreError::Run(RunError::OrdinalOverflow));
+        }
+        Ok(next)
     }
 
-    pub fn thread_items(&self, thread_id: &str) -> Vec<&ActivityItemRecord> {
-        let mut items: Vec<&ActivityItemRecord> = self
-            .activity_items
-            .values()
-            .filter(|item| item.thread_id == thread_id)
-            .collect();
-        items.sort_by_key(|item| item.ordinal);
-        items
+    pub fn next_item_ordinal(&self, run_id: &str) -> Result<u64, CoreError> {
+        let run = self
+            .run(run_id)
+            .ok_or(CoreError::Run(RunError::RunNotFound))?;
+        let item_number = self.next_item_number(run_id)?;
+        item_ordinal(run.ordinal, item_number)
     }
 
     pub fn pending_request_mark(&self, thread_id: &str) -> Option<&PendingRequestSummary> {
@@ -376,11 +383,6 @@ pub(crate) fn advance_queue(
         .attempt(&attempt_id)
         .cloned()
         .ok_or(CoreError::Run(RunError::AttemptNotFound))?;
-    let thread = builder
-        .state
-        .thread(thread_id)
-        .cloned()
-        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
     emit_queued_run_start(builder, thread_id, &mut run)?;
     builder.emit(
         RUN_UPDATED_EVENT,
@@ -388,14 +390,7 @@ pub(crate) fn advance_queue(
         Some(&run.run_id),
         run.to_value(),
     )?;
-    let action = start_turn_action(
-        &builder.state,
-        &builder.command_id,
-        &builder.occurred_at,
-        &thread,
-        &run,
-        &attempt,
-    )?;
+    let action = start_turn_action(&builder.command_id, &builder.occurred_at, &run, &attempt);
     builder.queued_actions.push(action);
     Ok(Some(run.run_id))
 }
@@ -502,10 +497,32 @@ fn apply_activity_item_changed(
     if event.stream != thread_stream(&payload.item.thread_id) {
         return Err(malformed_event());
     }
-    state
-        .activity_items
-        .insert(payload.item.item_id.clone(), payload.item);
+    record_item_number(&mut state, &payload.item)?;
     Ok(state)
+}
+
+pub(crate) fn record_item_number(
+    state: &mut DecisionState,
+    item: &ActivityItemRecord,
+) -> Result<(), CoreError> {
+    let Some(run_id) = &item.run_id else {
+        return Ok(());
+    };
+    let item_number = item
+        .ordinal
+        .checked_rem(RUN_ORDINAL_STRIDE)
+        .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
+    if item_number < FIRST_ITEM_NUMBER {
+        return Ok(());
+    }
+    let highest = state
+        .item_numbers
+        .entry(run_id.clone())
+        .or_insert(item_number);
+    if item_number > *highest {
+        *highest = item_number;
+    }
+    Ok(())
 }
 
 fn apply_run_changed(

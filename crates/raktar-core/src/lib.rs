@@ -211,7 +211,7 @@ pub struct DecisionState {
     thread_stream_positions: BTreeMap<String, u64>,
     runs: BTreeMap<String, RunRecord>,
     attempts: BTreeMap<String, AttemptRecord>,
-    activity_items: BTreeMap<String, ActivityItemRecord>,
+    item_numbers: BTreeMap<String, u64>,
     pending_approval_requests: BTreeMap<String, Vec<run_state::PendingApprovalRequest>>,
     settings_file_rejected: bool,
 }
@@ -462,6 +462,14 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
 }
 
 pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
+    rebuild_with_items(event_texts, &[])
+}
+
+/// Rebuild state from event text and the highest item number of each run from item rows.
+pub fn rebuild_with_items(
+    event_texts: &[String],
+    items: &[ActivityItemRecord],
+) -> Result<DecisionState, CoreError> {
     let mut events = Vec::with_capacity(event_texts.len());
     for text in event_texts {
         events.push(from_text(text).map_err(CoreError::Message)?);
@@ -487,7 +495,11 @@ pub fn rebuild(event_texts: &[String]) -> Result<DecisionState, CoreError> {
             state = apply(state, event)?;
         }
     }
-    Ok(state)
+    let mut seeded = state;
+    for item in items {
+        run_state::record_item_number(&mut seeded, item)?;
+    }
+    Ok(seeded)
 }
 
 // Spec 15 B174: only the last event of each setting holds its stored value.

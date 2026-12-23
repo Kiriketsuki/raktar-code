@@ -10,6 +10,7 @@
 
 //! Desktop shell modules for the local server launch and saved local state.
 
+mod app_lifecycle;
 pub mod appearance;
 pub mod boot_view;
 pub mod client_ids;

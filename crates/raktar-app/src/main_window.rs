@@ -10,6 +10,11 @@ use gpui::{
     WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, point, px, rgb, size,
 };
 
+pub use crate::app_lifecycle::install_quit_observer;
+use crate::app_lifecycle::{
+    flush_state_on_close, poll_placement, poll_state_writer, save_placement_on_close,
+    window_bounds_of,
+};
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{
     BootContent, ConnectionContent, MainContent, MainViewState, fatal_effect_message,
@@ -152,40 +157,6 @@ fn start_local_shell(cx: &mut App, state_home: PathBuf) -> Option<(ShellHandle, 
             None
         }
     }
-}
-
-/// Register the quit flush and server stop at the synchronous part of App::on_app_quit.
-pub fn install_quit_observer(cx: &mut App) {
-    cx.on_app_quit(|cx| {
-        shutdown_app(cx);
-        async {}
-    })
-    .detach();
-}
-
-fn shutdown_app(cx: &mut App) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let runtime = cx.global_mut::<AppRuntime>();
-    if let Some(shell) = runtime.shell.take()
-        && shell.shutdown().is_err()
-    {
-        // Quit cannot report a failed worker join to the person.
-    }
-    if let Some(record) = runtime.placement.flush_on_quit() {
-        let saved = match runtime.store.as_ref() {
-            Some(store) => store.save_window_placement(&record),
-            None => Ok(()),
-        };
-        if let Err(_error) = saved {
-            // No window remains to report a failed placement write during quit.
-        } else {
-            runtime.placement.mark_saved();
-        }
-    }
-    let now_ms = duration_ms(runtime.started.elapsed());
-    runtime.state_writer.shutdown(now_ms);
 }
 
 /// Open the main window hidden. It shows after the first draw is ready. Spec 08 B2.
@@ -708,57 +679,6 @@ pub(crate) fn heading_text(theme: &Theme, text: impl Into<SharedString>) -> Div 
 
 pub use crate::error_window::open_error_window;
 
-fn poll_placement(now: Duration, cx: &mut App) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let runtime = cx.global_mut::<AppRuntime>();
-    let Some(record) = runtime.placement.take_due_record(now) else {
-        return;
-    };
-    match runtime.store.as_ref() {
-        Some(store) => match store.save_window_placement(&record) {
-            Ok(()) => runtime.placement.mark_saved(),
-            Err(_error) => runtime.placement.retry_after_failure(now),
-        },
-        None => runtime.placement.mark_saved(),
-    }
-}
-
-fn poll_state_writer(now: Duration, cx: &mut App) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let now_ms = duration_ms(now);
-    cx.global_mut::<AppRuntime>().state_writer.poll(now_ms);
-}
-
-fn save_placement_on_close(window: &mut Window, cx: &mut App) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let (bounds, maximized) = window_bounds_of(window);
-    let runtime = cx.global_mut::<AppRuntime>();
-    let record = runtime.placement.close_record(bounds, maximized);
-    if let Some(store) = runtime.store.as_ref() {
-        match store.save_window_placement(&record) {
-            Ok(()) => runtime.placement.mark_saved(),
-            Err(_error) => runtime
-                .placement
-                .retry_after_failure(runtime.started.elapsed()),
-        }
-    }
-}
-
-fn flush_state_on_close(cx: &mut App) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let runtime = cx.global_mut::<AppRuntime>();
-    let now_ms = duration_ms(runtime.started.elapsed());
-    runtime.state_writer.flush_now(now_ms);
-}
-
 pub(crate) fn duration_ms(now: Duration) -> i64 {
     i64::try_from(now.as_millis()).unwrap_or(i64::MAX)
 }
@@ -792,24 +712,6 @@ fn display_rect(display: &dyn PlatformDisplay) -> Rect {
         y: bounds.origin.y.as_f32().round() as i32,
         width: bounds.size.width.as_f32().round() as i32,
         height: bounds.size.height.as_f32().round() as i32,
-    }
-}
-
-fn window_rect(bounds: Bounds<Pixels>) -> Rect {
-    Rect {
-        x: bounds.origin.x.as_f32().round() as i32,
-        y: bounds.origin.y.as_f32().round() as i32,
-        width: bounds.size.width.as_f32().round() as i32,
-        height: bounds.size.height.as_f32().round() as i32,
-    }
-}
-
-fn window_bounds_of(window: &Window) -> (Rect, bool) {
-    match window.window_bounds() {
-        WindowBounds::Windowed(bounds) => (window_rect(bounds), false),
-        WindowBounds::Maximized(bounds) => (window_rect(bounds), true),
-        // Fullscreen waits for a later part of spec 08. Its restore bounds save as normal bounds.
-        WindowBounds::Fullscreen(bounds) => (window_rect(bounds), false),
     }
 }
 

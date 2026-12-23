@@ -16,9 +16,12 @@ pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
 pub const THREAD_RENAMED_EVENT: &str = "thread.renamed";
 /// Thread event type that marks the thread retired.
 pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
+/// Thread event type that marks one change of an activity item.
+pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
 /// Thread event types that a client knows and keeps in order.
-pub const THREAD_EVENT_TYPES: [&str; 3] = [
+pub const THREAD_EVENT_TYPES: [&str; 4] = [
     THREAD_DELETED_EVENT,
     THREAD_RENAMED_EVENT,
     THREAD_RETIRED_EVENT,
+    ACTIVITY_ITEM_CHANGED_EVENT,
 ];

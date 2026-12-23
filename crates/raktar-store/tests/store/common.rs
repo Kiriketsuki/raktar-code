@@ -83,6 +83,8 @@ pub(crate) fn put(kind: &str, key: &str, text: &str) -> ReadModelChange {
         kind: kind.into(),
         key: key.into(),
         record_text: text.into(),
+        thread_id: None,
+        place: None,
     }
 }
 

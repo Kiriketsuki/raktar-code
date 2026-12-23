@@ -241,6 +241,8 @@ fn seed_settings_file(home: &TempHome, events: &[Event], row_name: &str) {
             kind: ENVIRONMENT_SETTING_KIND.to_string(),
             key: DISPLAY_NAME_KEY.to_string(),
             record_text: display_name_record(row_name),
+            thread_id: None,
+            place: None,
         }],
         queued_actions: Vec::new(),
     };

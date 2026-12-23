@@ -98,6 +98,8 @@ fn commit_removal(home: &TempHome, settings: &LocalAgentSettings, command_id: &s
             kind: LOCAL_AGENT_SETTINGS_KIND.to_string(),
             key: LOCAL_PROVIDER_ID.to_string(),
             record_text: to_text(settings).expect("settings"),
+            thread_id: None,
+            place: None,
         }],
         queued_actions: Vec::new(),
     };

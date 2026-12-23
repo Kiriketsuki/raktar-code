@@ -71,7 +71,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B8. Commands and reads use HTTP. Subscriptions, snapshots and updates use the WebSocket channel.
 - B9. A state-changing command is HTTP POST `/v1/commands` with kind `command`. Its envelope `id` is its command id.
 - B10. A command gets one reply or error with the same `id` and `name`. A reply carries the cursor after commit.
-- B11. Repeat safety follows `03-durable-state.md`. An accepted ordinary thread command repeats its stored reply. A stored rejection repeats its error. A queue-start command may start queued work. Other targets get `conflict`.
+- B11. Repeat safety follows `03-durable-state.md`. An accepted ordinary thread command repeats its stored reply. A stored rejection repeats its error. Other targets get `conflict`.
 - B12. Domain areas name command operations and payloads.
 
 ### Environment card
@@ -460,7 +460,7 @@ Edges:
 - E8. An oversized HTTP body or socket frame gets `payload-too-large`, status 413 or a closed socket.
 - E9. A version other than 1 gets HTTP 426 or an error frame then closed socket, with tag `version-unsupported`.
 - E10. A cursor ahead of the latest sequence or older than the replay window gets a fresh snapshot and live updates. A malformed cursor gets `invalid-request`.
-- E11. A repeated command id for an accepted ordinary thread command returns its stored reply. A stored rejection returns its error. A queue-start repeat may start queued work. Other targets get `conflict`.
+- E11. A repeated command id for an accepted ordinary thread command returns its stored reply. A stored rejection returns its error. Other targets get `conflict`.
 - E12. A rejected domain command returns an error envelope with a basic tag, safe message and `details.reason`. It changes no domain state. It stores a rejection record when the rules record one.
 - E13. A subscription or history page for an unknown thread gets `not-found` with `details.reason` of `unknown-thread`.
 - E14. An invalid older page token gets `invalid-request` with `details.reason` of `invalid-cursor`.
@@ -485,7 +485,7 @@ Edges:
 
 - A1. (B1, B2, B3, B4, E9) Test path prefix, envelope, unknown fields and wrong version. Confirm status 426 and a closed socket.
 - A2. (B5, B6, B7, E7, E8, E16) Test large bodies, large frames, malformed JSON and a slow subscription. Confirm tags, 413, closed sockets, a stalled or failed subscription and an open socket.
-- A3. (B8, B9, B10, B11, B12, E6, E11, E12) Send HTTP commands and inspect replies. Confirm cursor, stored reply, stored rejection, queue-start repeat, conflict and domain errors.
+- A3. (B8, B9, B10, B11, B12, E6, E11, E12) Send HTTP commands and inspect replies. Confirm cursor, stored reply, stored rejection, conflict and domain errors.
 - A4. (B13, B14) Send an Environment card request before and after readiness. Confirm 503 with retry-after one and 200 with the environment card.
 - A5. (B15, B16, B17, E1) Start sessions with good and bad startup tokens. Confirm one session, scopes, expiry and 401.
 - A6. (B18, B19, B23, E4) Start a second session with the first socket open. Confirm old token fails and old socket closes.

@@ -1,7 +1,13 @@
 //! Shortcut chords and platform labels of spec 08 B22, B34 and A19.
 
+use crate::environment_bindings::{
+    DEFAULT_BINDINGS, KeyboardBindingRule, KeyboardBindings, SIDEBAR_SHOW_HIDE_ACTION,
+    effective_chords_for_action,
+};
+
 pub const PRIMARY_MODIFIER_MACOS_LABEL: &str = "Command";
 pub const PRIMARY_MODIFIER_OTHER_LABEL: &str = "Control";
+pub const COMMAND_MODIFIER_LABEL: &str = "Command";
 pub const CONTROL_MODIFIER_LABEL: &str = "Control";
 pub const ALT_MODIFIER_LABEL: &str = "Alt";
 pub const SHIFT_MODIFIER_LABEL: &str = "Shift";
@@ -10,6 +16,7 @@ pub const LABEL_SEPARATOR: &str = "+";
 pub const GPUI_SEPARATOR: &str = "-";
 pub const GPUI_PRIMARY_MACOS: &str = "cmd";
 pub const GPUI_PRIMARY_OTHER: &str = "ctrl";
+pub const GPUI_COMMAND: &str = "cmd";
 pub const GPUI_CONTROL: &str = "ctrl";
 pub const GPUI_ALT: &str = "alt";
 pub const GPUI_SHIFT: &str = "shift";
@@ -33,6 +40,7 @@ impl Platform {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chord {
     pub primary: bool,
+    pub command: bool,
     pub control: bool,
     pub alt: bool,
     pub shift: bool,
@@ -43,6 +51,7 @@ impl Chord {
     pub fn primary(key: &str) -> Self {
         Self {
             primary: true,
+            command: false,
             control: false,
             alt: false,
             shift: false,
@@ -51,9 +60,26 @@ impl Chord {
     }
 }
 
-/// The default sidebar shortcut. Settings can replace this one source later.
-pub fn effective_sidebar_toggle_chord() -> Chord {
-    Chord::primary(SIDEBAR_TOGGLE_KEY)
+/// The effective sidebar shortcut of the local environment bindings.
+pub fn effective_sidebar_toggle_chord(bindings: Option<&KeyboardBindings>) -> Chord {
+    effective_sidebar_toggle_chords(bindings)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| Chord::primary(SIDEBAR_TOGGLE_KEY))
+}
+
+/// All effective sidebar shortcuts of the local environment bindings.
+pub fn effective_sidebar_toggle_chords(bindings: Option<&KeyboardBindings>) -> Vec<Chord> {
+    let server: &[KeyboardBindingRule] = match bindings {
+        Some(bindings) => bindings.effective.as_slice(),
+        None => &[],
+    };
+    let chords = effective_chords_for_action(&DEFAULT_BINDINGS, server, SIDEBAR_SHOW_HIDE_ACTION);
+    if chords.is_empty() {
+        vec![Chord::primary(SIDEBAR_TOGGLE_KEY)]
+    } else {
+        chords
+    }
 }
 
 /// Turn one chord and platform into the words that a control label shows.
@@ -65,6 +91,9 @@ pub fn shortcut_label(chord: &Chord, platform: Platform) -> String {
     };
     if chord.primary {
         parts.push(primary_label.to_string());
+    }
+    if chord.command {
+        parts.push(COMMAND_MODIFIER_LABEL.to_string());
     }
     if chord.control {
         parts.push(CONTROL_MODIFIER_LABEL.to_string());
@@ -89,6 +118,9 @@ pub fn chord_keybinding_text(chord: &Chord, platform: Platform) -> String {
         };
         parts.push(primary.to_string());
     }
+    if chord.command {
+        parts.push(GPUI_COMMAND.to_string());
+    }
     if chord.control {
         parts.push(GPUI_CONTROL.to_string());
     }
@@ -108,7 +140,7 @@ mod tests {
 
     #[test]
     fn b22_a12_effective_sidebar_chord_is_primary_modifier_plus_b() {
-        let chord = effective_sidebar_toggle_chord();
+        let chord = effective_sidebar_toggle_chord(None);
         assert!(chord.primary);
         assert!(!chord.control && !chord.alt && !chord.shift);
         assert_eq!(chord.key, "b");
@@ -116,13 +148,14 @@ mod tests {
 
     #[test]
     fn b34_a19_shortcut_labels_use_command_on_macos_and_control_elsewhere() {
-        let chord = effective_sidebar_toggle_chord();
+        let chord = effective_sidebar_toggle_chord(None);
         assert_eq!(shortcut_label(&chord, Platform::MacOs), "Command+B");
         assert_eq!(shortcut_label(&chord, Platform::Other), "Control+B");
         assert_eq!(
             shortcut_label(
                 &Chord {
                     primary: true,
+                    command: false,
                     control: false,
                     alt: false,
                     shift: true,
@@ -136,6 +169,7 @@ mod tests {
             shortcut_label(
                 &Chord {
                     primary: true,
+                    command: false,
                     control: false,
                     alt: false,
                     shift: true,
@@ -149,7 +183,7 @@ mod tests {
 
     #[test]
     fn b22_a12_keybinding_text_names_the_primary_modifier_per_platform() {
-        let chord = effective_sidebar_toggle_chord();
+        let chord = effective_sidebar_toggle_chord(None);
         assert_eq!(chord_keybinding_text(&chord, Platform::MacOs), "cmd-b");
         assert_eq!(chord_keybinding_text(&chord, Platform::Other), "ctrl-b");
     }

@@ -18,6 +18,11 @@ use crate::top_bar::{TopBarFocus, render_top_bar, render_top_bar_content};
 
 const OVERLAY_PART_ID: &str = "sidebar-overlay";
 
+pub(crate) fn saved_sidebar_open(cx: &Context<MainWindow>) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_none_or(|runtime| runtime.state_writer.state().sidebar.is_sidebar_open())
+}
+
 pub(crate) fn bind_sidebar_shortcut(cx: &mut App) -> Result<(), String> {
     let already_bound = cx
         .key_bindings()
@@ -28,7 +33,7 @@ pub(crate) fn bind_sidebar_shortcut(cx: &mut App) -> Result<(), String> {
     if already_bound {
         return Ok(());
     }
-    let chord = effective_sidebar_toggle_chord();
+    let chord = effective_sidebar_toggle_chord(None);
     let text = chord_keybinding_text(&chord, Platform::current());
     let binding = match KeyBinding::load(&text, Box::new(ToggleSidebar), None, false, None, cx) {
         Ok(binding) => binding,
@@ -130,11 +135,19 @@ impl MainWindow {
         let view = self.frame.view();
         let leading: AnyElement = if view.control == ControlPlace::TopBarLeft {
             let platform = Platform::current();
+            let chord = self.sidebar_shortcut_chord();
             let click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
                 this.toggle_sidebar(window, cx);
             });
-            render_sidebar_control(theme, &view, platform, &self.sidebar_toggle_focus, click)
-                .into_any_element()
+            render_sidebar_control(
+                theme,
+                &view,
+                platform,
+                &chord,
+                &self.sidebar_toggle_focus,
+                click,
+            )
+            .into_any_element()
         } else {
             div().into_any_element()
         };

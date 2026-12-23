@@ -22,6 +22,8 @@ use crate::boot_view::{
     BootContent, ConnectionContent, MainContent, MainViewState, fatal_effect_message,
 };
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
+use crate::environment_data::EnvironmentViewData;
+use crate::environment_view::initial_sidebar_shortcuts;
 use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
@@ -202,6 +204,8 @@ pub struct MainWindow {
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
+    pub(crate) environment: EnvironmentViewData,
+    pub(crate) applied_sidebar_shortcuts: Vec<String>,
     applied_title: Option<String>,
     pub(crate) minimize_focus: FocusHandle,
     pub(crate) maximize_focus: FocusHandle,
@@ -235,14 +239,13 @@ impl MainWindow {
         } else {
             Task::ready(())
         };
-        let saved_open = saved_sidebar_open(cx);
         Self {
             state: MainViewState::new(),
             view: RouteView::new(),
             timeline: cx.new(TimelineView::new),
             app_shown: false,
             home_note: None,
-            frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_open, false),
+            frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
             open_parts: cx.new(|_| OpenPartsState::new()),
             sidebar_toggle_focus: cx.focus_handle(),
             sidebar_overlay_focus: cx.focus_handle(),
@@ -250,6 +253,8 @@ impl MainWindow {
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
             notice_view: None,
+            environment: EnvironmentViewData::NotReadYet,
+            applied_sidebar_shortcuts: initial_sidebar_shortcuts(cx),
             applied_title: None,
             minimize_focus: cx.focus_handle(),
             maximize_focus: cx.focus_handle(),
@@ -374,6 +379,10 @@ impl MainWindow {
             }
             ShellEvent::Thread(data) => {
                 self.apply_thread_data(data, cx);
+                true
+            }
+            ShellEvent::Environment(data) => {
+                self.apply_environment_data(data, cx);
                 true
             }
             ShellEvent::Error(error) => {

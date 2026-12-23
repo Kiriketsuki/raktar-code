@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 
+use crate::environment_view::default_sidebar_shortcut_text;
 use crate::local_state::{Draft, LocalState};
 use crate::shell_runner::{ShellEvent, ShellHandle};
 use crate::state_writer::StateWriteRunner;
@@ -19,6 +20,7 @@ pub struct AppRuntime {
     started: Instant,
     fatal_shown: bool,
     state_writer: StateWriteRunner,
+    pub(crate) sidebar_shortcuts: Vec<String>,
 }
 
 impl Global for AppRuntime {}
@@ -41,6 +43,7 @@ impl AppRuntime {
             started,
             fatal_shown: false,
             state_writer,
+            sidebar_shortcuts: vec![default_sidebar_shortcut_text()],
         }
     }
 }

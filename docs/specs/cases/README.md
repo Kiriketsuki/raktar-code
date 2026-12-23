@@ -13,7 +13,7 @@ A case holds raw messages of the Agent Client Protocol, version 1. Some cases us
 
 - `name`: text. It is unique in the file.
 - `rules`: list of the ids of spec 05 that the case proves.
-- `mode`: text. The permission mode of the thread. It is `ask-first`, `accept-edits` or `routine-actions`.
+- `mode`: text. The permission mode of the thread. It is `ask-first`, `accept-edits`, `routine-actions` or `unrestricted`. The work style is Normal work.
 - `system`: text, optional. It is `windows`, or `unix` for Linux and macOS. The case then holds on this system only.
 - `make`: list, optional. The folders, files and links that the test makes before the first turn, in this order.
 - `turns`: list. The turns of one conversation with one agent, in their order.
@@ -52,3 +52,12 @@ The test replaces these marks in each text of `make` and `params`:
 - `{n}`: the number of the copy of a message with `times`, from 1.
 
 A slash after a mark stays a slash on Windows too. A case that needs a backslash holds one.
+
+## What the file leaves out
+
+- B198, because no message shows it.
+- The close of the worker in B197 and the folder with no read right in B192. The file has no entry for them.
+- The list of modes in a provider record of B195.
+- The command of a command item in B202, because it is no approval.
+
+The acceptance checks of the spec hold these parts.

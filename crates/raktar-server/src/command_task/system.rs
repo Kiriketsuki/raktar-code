@@ -27,6 +27,7 @@ use super::types::{
 use super::{COMMAND_INBOX_CAPACITY, ENVIRONMENT_TARGET_KIND, LIVE_SUBSCRIBER_CAPACITY};
 use crate::follow_up_task::{FollowUpConfig, FollowUpHandle, FollowUpSystem, prepare_queue};
 use crate::provider_ready::{ReadyCheckConfig, ReadyCheckHandle, ReadyCheckSystem};
+use crate::provider_worker::{ProviderWorkerConfig, ProviderWorkerHandle, ProviderWorkerSystem};
 use crate::settings_file;
 use crate::thread_parts::ThreadProjection;
 use crate::timestamp::Clock;
@@ -89,6 +90,7 @@ pub struct CommandSystem {
     store_handle: StoreHandle,
     follow_up_handle: FollowUpHandle,
     ready_check: Option<ReadyCheckSystem>,
+    provider_workers: Option<ProviderWorkerSystem>,
     shutdown: Option<oneshot::Sender<()>>,
     command_join: Option<JoinHandle<Result<(), CommandTaskError>>>,
     store_join: Option<JoinHandle<()>>,
@@ -147,6 +149,7 @@ impl CommandSystem {
             store_handle,
             follow_up_handle,
             ready_check: None,
+            provider_workers: None,
             shutdown: Some(shutdown_tx),
             command_join: Some(command_join),
             store_join: Some(store_join),
@@ -177,7 +180,20 @@ impl CommandSystem {
         handle
     }
 
+    pub fn start_provider_workers(&mut self, config: ProviderWorkerConfig) -> ProviderWorkerHandle {
+        if let Some(system) = &self.provider_workers {
+            return system.handle();
+        }
+        let system = ProviderWorkerSystem::start(self.store_handle.clone(), config);
+        let handle = system.handle();
+        self.provider_workers = Some(system);
+        handle
+    }
+
     pub async fn shutdown(&mut self) {
+        if let Some(workers) = self.provider_workers.take() {
+            workers.shutdown().await;
+        }
         if let Some(ready_check) = self.ready_check.take() {
             ready_check.shutdown().await;
         }

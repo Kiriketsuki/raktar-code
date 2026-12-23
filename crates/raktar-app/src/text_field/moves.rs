@@ -1,4 +1,4 @@
-use super::model::TextModel;
+use super::model::{ShownRow, TextModel};
 use super::text::{
     Position, byte_for_column, grapheme_column, next_grapheme_boundary, prev_grapheme_boundary,
     word_bounds_at, word_left_boundary, word_right_boundary,
@@ -119,6 +119,13 @@ fn shortcut_command(key: &str, modifiers: KeyModifiers, platform: Platform) -> O
         "y" if primary && platform == Platform::Other && !alt => Some(MoveCommand::Redo),
         _ => None,
     }
+}
+
+fn row_for_cursor(rows: &[ShownRow], cursor: Position) -> Option<usize> {
+    rows.iter()
+        .position(|row| cursor >= row.start && cursor < row.end)
+        .or_else(|| rows.iter().rposition(|row| cursor == row.end))
+        .or_else(|| (!rows.is_empty()).then_some(rows.len() - 1))
 }
 
 impl TextModel {
@@ -269,6 +276,86 @@ impl TextModel {
         self.vertical_move(1, extend)
     }
 
+    fn vertical_move_with_rows(self, delta: i32, extend: bool, rows: &[ShownRow]) -> Self {
+        let mut model = self.settle_composition();
+        model.join_kind = None;
+        if !model.config.multiline {
+            model.desired_column = None;
+            return model;
+        }
+        let cursor = model.snap_position(model.cursor);
+        let Some(index) = row_for_cursor(rows, cursor) else {
+            return model;
+        };
+        let row = rows[index];
+        let text = model.line_text(cursor.line);
+        let base = grapheme_column(text, row.start.byte);
+        let column = model
+            .desired_column
+            .unwrap_or_else(|| grapheme_column(text, cursor.byte).saturating_sub(base));
+        let target_index = if delta < 0 {
+            index.checked_sub(1)
+        } else {
+            let next = index.saturating_add(1);
+            (next < rows.len()).then_some(next)
+        };
+        let Some(target_index) = target_index else {
+            model.desired_column = Some(column);
+            return model;
+        };
+        let target_row = rows[target_index];
+        let target_line = target_row.start.line;
+        let target_text = model.line_text(target_line);
+        let target_base = grapheme_column(target_text, target_row.start.byte);
+        let byte = byte_for_column(target_text, target_base.saturating_add(column))
+            .clamp(target_row.start.byte, target_row.end.byte);
+        let target = model.snap_position(Position::new(target_line, byte));
+        if extend {
+            let anchor = model.anchor.unwrap_or(cursor);
+            model.anchor = if anchor == target { None } else { Some(anchor) };
+        } else {
+            model.anchor = None;
+        }
+        model.cursor = target;
+        model.desired_column = Some(column);
+        model
+    }
+
+    pub fn move_up_with_rows(self, extend: bool, rows: &[ShownRow]) -> Self {
+        self.vertical_move_with_rows(-1, extend, rows)
+    }
+
+    pub fn move_down_with_rows(self, extend: bool, rows: &[ShownRow]) -> Self {
+        self.vertical_move_with_rows(1, extend, rows)
+    }
+
+    fn horizontal_edge_with_rows(self, extend: bool, rows: &[ShownRow], start_edge: bool) -> Self {
+        let model = self.settle_composition();
+        let cursor = model.snap_position(model.cursor);
+        if let Some(index) = row_for_cursor(rows, cursor) {
+            let target = if start_edge {
+                rows[index].start
+            } else {
+                rows[index].end
+            };
+            return model.move_cursor(target, extend);
+        }
+        let target = if start_edge {
+            Position::new(cursor.line, 0)
+        } else {
+            Position::new(cursor.line, model.line_text(cursor.line).len())
+        };
+        model.move_cursor(target, extend)
+    }
+
+    pub fn move_home_with_rows(self, extend: bool, rows: &[ShownRow]) -> Self {
+        self.horizontal_edge_with_rows(extend, rows, true)
+    }
+
+    pub fn move_end_with_rows(self, extend: bool, rows: &[ShownRow]) -> Self {
+        self.horizontal_edge_with_rows(extend, rows, false)
+    }
+
     pub fn move_home(self, extend: bool) -> Self {
         let model = self.settle_composition();
         let line = model.snap_position(model.cursor).line;
@@ -396,15 +483,37 @@ impl TextModel {
     }
 
     pub fn apply_command(self, command: MoveCommand, extend: bool, now_ms: u64) -> Self {
+        self.apply_command_with_rows(command, extend, now_ms, None)
+    }
+
+    pub fn apply_command_with_rows(
+        self,
+        command: MoveCommand,
+        extend: bool,
+        now_ms: u64,
+        rows: Option<&[ShownRow]>,
+    ) -> Self {
         match command {
             MoveCommand::Left => self.move_left(extend),
             MoveCommand::Right => self.move_right(extend),
             MoveCommand::WordLeft => self.move_word_left(extend),
             MoveCommand::WordRight => self.move_word_right(extend),
-            MoveCommand::Up => self.move_up(extend),
-            MoveCommand::Down => self.move_down(extend),
-            MoveCommand::Home => self.move_home(extend),
-            MoveCommand::End => self.move_end(extend),
+            MoveCommand::Up => match rows {
+                Some(rows) => self.move_up_with_rows(extend, rows),
+                None => self.move_up(extend),
+            },
+            MoveCommand::Down => match rows {
+                Some(rows) => self.move_down_with_rows(extend, rows),
+                None => self.move_down(extend),
+            },
+            MoveCommand::Home => match rows {
+                Some(rows) => self.move_home_with_rows(extend, rows),
+                None => self.move_home(extend),
+            },
+            MoveCommand::End => match rows {
+                Some(rows) => self.move_end_with_rows(extend, rows),
+                None => self.move_end(extend),
+            },
             MoveCommand::DocStart => self.move_doc_start(extend),
             MoveCommand::DocEnd => self.move_doc_end(extend),
             MoveCommand::Backspace => self.delete_backward(now_ms),

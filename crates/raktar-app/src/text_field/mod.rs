@@ -15,7 +15,7 @@ mod render;
 mod view;
 
 pub use layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
-pub use model::{FieldMode, TextConfig, TextModel};
+pub use model::{FieldMode, ShownRow, TextConfig, TextModel};
 pub use moves::{KeyModifiers, MoveCommand, Platform, command_for_key};
 pub use text::{Position, byte_to_utf16_offset, utf16_to_byte_offset};
 pub use undo::{TYPING_PAUSE_MS, UNDO_LIMIT_BYTES, UNDO_LIMIT_ENTRIES};

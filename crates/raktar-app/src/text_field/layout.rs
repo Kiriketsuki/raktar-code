@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::model::TextModel;
+use super::model::{ShownRow, TextModel};
+use super::text::Position;
 
 const TAB_WIDTH_IN_SPACES: usize = 4;
 
@@ -381,6 +382,24 @@ impl FieldLayout {
             }
             line = line.saturating_add(1);
             first_visual = 0;
+        }
+        rows
+    }
+
+    pub fn shown_rows(&self, model: &TextModel) -> Vec<ShownRow> {
+        let mut rows = Vec::with_capacity(self.total_visual_lines);
+        for (line, entry) in self.entries.iter().enumerate() {
+            for (visual, start) in entry.breaks.iter().enumerate() {
+                let display_end = entry
+                    .breaks
+                    .get(visual.saturating_add(1))
+                    .copied()
+                    .unwrap_or(entry.display.len());
+                rows.push(ShownRow {
+                    start: Position::new(line, model.model_offset(line, *start)),
+                    end: Position::new(line, model.model_offset(line, display_end)),
+                });
+            }
         }
         rows
     }

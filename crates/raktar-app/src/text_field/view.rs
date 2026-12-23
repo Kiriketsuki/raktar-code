@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
-use super::model::{FieldMode, TextConfig, TextModel};
+use super::model::{FieldMode, ShownRow, TextConfig, TextModel};
 use super::mouse::{key_event, platform_for};
 use super::moves::{KeyModifiers, MoveCommand, command_for_key};
 use super::text::Position;
@@ -300,6 +300,11 @@ impl TextFieldView {
         self.layout.borrow().visible_rows(&model)
     }
 
+    fn shown_rows(&self) -> Vec<ShownRow> {
+        let model = self.model.borrow();
+        self.layout.borrow().shown_rows(&model)
+    }
+
     pub fn cursor_visible(&self) -> bool {
         let model = self.model.borrow();
         self.layout.borrow().is_cursor_visible(&model)
@@ -586,7 +591,15 @@ impl TextFieldView {
             MoveCommand::Cut => self.cut(window, cx),
             MoveCommand::Paste => self.paste_from_clipboard(window, cx),
             other => {
-                self.edit_model(window, cx, |model| model.apply_command(other, shift, now));
+                let rows = match other {
+                    MoveCommand::Up | MoveCommand::Down | MoveCommand::Home | MoveCommand::End => {
+                        Some(self.shown_rows())
+                    }
+                    _ => None,
+                };
+                self.edit_model(window, cx, |model| {
+                    model.apply_command_with_rows(other, shift, now, rows.as_deref())
+                });
             }
         }
     }

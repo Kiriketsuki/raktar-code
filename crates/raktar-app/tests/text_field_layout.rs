@@ -135,3 +135,84 @@ fn r1_8_cursor_stays_visible_after_moves_and_width_changes() {
     layout.update(&end, config(80.0, 20.0, 60.0), &metrics);
     assert!(layout.is_cursor_visible(&end));
 }
+
+#[test]
+fn r1_8_vertical_moves_step_over_shown_rows_and_keep_column() {
+    let metrics = UniformMetrics;
+    let config = LayoutConfig {
+        width: 100.0,
+        line_height: 10.0,
+        min_height: 20.0,
+        max_height: 100.0,
+        multiline: true,
+        caret_width: 1.0,
+    };
+    let text = "top\nwrapped paragraph here that wraps many times\nbottom";
+    let model = TextModel::new(TextConfig::multi_line()).set_value(text, 0);
+    let mut layout = FieldLayout::new(config);
+    layout.update(&model, config, &metrics);
+    let rows = layout.shown_rows(&model);
+    let first = rows
+        .iter()
+        .position(|row| row.start.line == 1)
+        .expect("wrapped row");
+    let wrapped = rows.iter().filter(|row| row.start.line == 1).count();
+    assert!(wrapped >= 2);
+    let row = rows[first];
+    let offset = 2usize.min(row.end.byte.saturating_sub(row.start.byte));
+    let at = model
+        .clone()
+        .select_to(Position::new(1, row.start.byte + offset), false);
+    let down = at.clone().move_down_with_rows(false, &rows);
+    let next = rows[first + 1];
+    assert_eq!(down.cursor().line, 1);
+    assert_eq!(down.cursor().byte, next.start.byte + offset);
+    let up = at.clone().move_up_with_rows(false, &rows);
+    assert_eq!(up.cursor(), Position::new(0, offset.min(3)));
+    let last = rows
+        .iter()
+        .rposition(|row| row.start.line == 1)
+        .expect("last row");
+    let last_row = rows[last];
+    let last_at = model
+        .clone()
+        .select_to(Position::new(1, last_row.start.byte + offset), false);
+    let bottom = last_at.move_down_with_rows(false, &rows);
+    assert_eq!(bottom.cursor().line, 2);
+    assert_eq!(bottom.cursor().byte, offset.min(6));
+    let end = model.move_doc_end(false);
+    let end_after = end.clone().move_down_with_rows(false, &rows);
+    assert_eq!(end_after.cursor(), end.cursor());
+}
+
+#[test]
+fn r1_8_home_and_end_move_on_shown_rows() {
+    let metrics = UniformMetrics;
+    let config = LayoutConfig {
+        width: 100.0,
+        line_height: 10.0,
+        min_height: 20.0,
+        max_height: 100.0,
+        multiline: true,
+        caret_width: 1.0,
+    };
+    let text = "top\nwrapped paragraph here that wraps many times\nbottom";
+    let model = TextModel::new(TextConfig::multi_line()).set_value(text, 0);
+    let mut layout = FieldLayout::new(config);
+    layout.update(&model, config, &metrics);
+    let rows = layout.shown_rows(&model);
+    let line_len = text.split('\n').nth(1).expect("line").len();
+    let middle = rows
+        .iter()
+        .position(|row| row.start.line == 1 && row.start.byte > 0 && row.end.byte < line_len)
+        .expect("middle wrapped row");
+    let row = rows[middle];
+    let at = model.select_to(Position::new(1, row.start.byte + 1), false);
+    assert_eq!(
+        at.clone().move_home_with_rows(false, &rows).cursor(),
+        row.start
+    );
+    assert_eq!(at.move_end_with_rows(false, &rows).cursor(), row.end);
+    assert!(row.start.byte > 0);
+    assert!(row.end.byte < line_len);
+}

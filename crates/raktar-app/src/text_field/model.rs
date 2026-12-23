@@ -15,6 +15,12 @@ pub enum FieldMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShownRow {
+    pub start: Position,
+    pub end: Position,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextConfig {
     pub multiline: bool,
     pub hidden: bool,

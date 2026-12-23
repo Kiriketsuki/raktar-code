@@ -41,6 +41,7 @@ jobs:
             local peak_mib
             peak_mib=$(awk -v kb="$peak_kb" 'BEGIN { printf "%.0f", kb / 1024 }')
             printf '| %s | %.1f | %s |\n' "$name" "$seconds" "$peak_mib" >> "$GITHUB_STEP_SUMMARY"
+            printf 'MEASURE | %s | %.1f | %s\n' "$name" "$seconds" "$peak_mib"
           }
 
           measure_and_run() {
@@ -276,6 +277,7 @@ jobs:
               $peakMiB = [math]::Round($peakBytes / 1MB, 0)
               $row = '| {0} | {1:N1} | {2} |' -f $Name, $watch.Elapsed.TotalSeconds, $peakMiB
               Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $row
+              Write-Host "MEASURE $row"
               Remove-Item -LiteralPath $stopFile,$resultFile -Force -ErrorAction SilentlyContinue
             }
             if ($null -ne $failure) { throw $failure }

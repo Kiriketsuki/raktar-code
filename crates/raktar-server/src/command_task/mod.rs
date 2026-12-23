@@ -7,6 +7,7 @@ mod system;
 mod task_loop;
 mod thread_commands;
 mod types;
+mod value_lifecycle;
 
 pub use system::{CommandHandle, CommandSystem};
 pub use types::{

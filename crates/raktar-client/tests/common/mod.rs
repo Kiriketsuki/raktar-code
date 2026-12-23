@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -301,6 +301,13 @@ pub fn wait_ready(child: &mut Child) {
 }
 
 pub fn start_server(label: &str) -> (RunningServer, String, StartupToken) {
+    start_server_in(label, None)
+}
+
+pub fn start_server_in(
+    label: &str,
+    folder: Option<&Path>,
+) -> (RunningServer, String, StartupToken) {
     let home = std::env::temp_dir().join(format!("raktar-streams-{}-{label}", std::process::id()));
     fs::create_dir_all(&home).expect("create temp home");
     let listener = TcpListener::bind((HOST, 0)).expect("free port");
@@ -319,12 +326,15 @@ pub fn start_server(label: &str) -> (RunningServer, String, StartupToken) {
         "startup_secret": secret,
         "startup_token": token,
     });
-    let mut child = Command::new(server_binary())
+    let mut command = Command::new(server_binary());
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn server");
+        .stderr(Stdio::null());
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
+    let mut child = command.spawn().expect("spawn server");
     let stdin = child.stdin.as_mut().expect("stdin");
     writeln!(stdin, "{launch}").expect("write launch");
     stdin.flush().expect("flush launch");

@@ -232,6 +232,7 @@ async fn prepare_startup(
     let fresh_home = !has_stored_provider_rows(command_system).await;
     let ready_handle =
         command_system.start_ready_check(crate::provider_ready::ReadyCheckConfig::default());
+    http_state.set_ready_check(ready_handle.clone());
     if fresh_home {
         wait_for_first_check(&ready_handle).await;
     }

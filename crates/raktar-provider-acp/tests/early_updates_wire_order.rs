@@ -1,7 +1,6 @@
 mod support;
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     ConfigOptionUpdate, SessionConfigOption, SessionUpdate, StopReason,
@@ -13,11 +12,11 @@ use raktar_provider_acp::{
 };
 
 use support::scripted::{ScriptOptions, SharedLog, flat_model_options, run_scripted_scenario};
+use support::timeout::WAIT_PAST_TEST_TIMEOUT;
 use support::turn::{TurnScript, text_chunk, try_run_turn};
 
 const NATIVE_LOAD: &str = "native-load-wire";
 const NATIVE_RESUME: &str = "native-resume-wire";
-const UPDATE_LIMIT: Duration = Duration::from_secs(2);
 const REPLY_MODELS: &[(&str, &str)] = &[("reply", "Reply")];
 const UPDATE_MODELS: &[(&str, &str)] = &[("update-a", "A"), ("update-b", "B")];
 const LATER_TURN_TEXT: &str = "kept";
@@ -73,7 +72,7 @@ fn assert_later_turn_delivered(events: &[TurnEvent]) {
     let delivered = events.iter().any(|event| match event {
         TurnEvent::Activity(change) => matches!(
             &change.body,
-            ActivityBody::Text { text } if text == LATER_TURN_TEXT
+            ActivityBody::TextPart { text } if text == LATER_TURN_TEXT
         ),
         _ => false,
     });
@@ -111,7 +110,9 @@ fn b87_later_load_applies_update_sent_with_reply() {
         ..ScriptOptions::default()
     };
     let (result, _log) = run_reactivate(script, NATIVE_LOAD, async |connection| {
-        let _models = connection.wait_for_model_update(UPDATE_LIMIT).await;
+        let _models = connection
+            .wait_for_model_update(WAIT_PAST_TEST_TIMEOUT)
+            .await;
         let update = try_run_turn(connection, normal_request("update-a")).await;
         let reply = try_run_turn(connection, normal_request("reply")).await;
         (update, reply)
@@ -207,7 +208,9 @@ fn b185_later_resume_applies_update_sent_with_reply() {
         ..ScriptOptions::default()
     };
     let (result, _log) = run_reactivate(script, NATIVE_RESUME, async |connection| {
-        let _models = connection.wait_for_model_update(UPDATE_LIMIT).await;
+        let _models = connection
+            .wait_for_model_update(WAIT_PAST_TEST_TIMEOUT)
+            .await;
         let update = try_run_turn(connection, normal_request("update-a")).await;
         let reply = try_run_turn(connection, normal_request("reply")).await;
         (update, reply)
@@ -236,7 +239,9 @@ fn b181_new_conversation_applies_update_sent_with_reply() {
                 .open_session(&folder)
                 .await
                 .expect("open session");
-            let _models = connection.wait_for_model_update(UPDATE_LIMIT).await;
+            let _models = connection
+                .wait_for_model_update(WAIT_PAST_TEST_TIMEOUT)
+                .await;
             let update = try_run_turn(&mut connection, normal_request("update-a")).await;
             let reply = try_run_turn(&mut connection, normal_request("reply")).await;
             connection.close().expect("close");

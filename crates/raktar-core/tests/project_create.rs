@@ -4,7 +4,7 @@ use raktar_core::{
     WORKSPACE_ROOT_MAX_CHARS, apply, decide, id_within_limit, read_project_record, rebuild,
     utf16_length, workspace_root_within_limit, workspace_roots_equal,
 };
-use raktar_messages::{FromValue, ReadModelChange, to_text};
+use raktar_messages::{FromValue, ReadModelChange, ToValue, to_text};
 
 const TIME: &str = "2026-12-21T16:00:00Z";
 const ROOT: &str = "/work/folder";
@@ -115,6 +115,61 @@ fn b9_e8_duplicate_active_workspace_root_is_refused() {
     .expect_err("duplicate root");
     assert_eq!(error, CoreError::Project(ProjectError::WorkspaceRootTaken));
     assert_eq!(state.projects().len(), 1);
+}
+
+#[test]
+fn e17_a23_create_project_with_active_or_deleted_id_is_refused() {
+    let state = DecisionState::default();
+    let first = decide(
+        &state,
+        &create_project_command("cmd-1", "evt-1", "project-1", "One", "/work/one"),
+    )
+    .expect("first project");
+    let state = apply(state, &first.events[0]).expect("apply first project");
+    let error = decide(
+        &state,
+        &create_project_command("cmd-2", "evt-2", "project-1", "Two", "/work/two"),
+    )
+    .expect_err("duplicate active id");
+    assert_eq!(error, CoreError::Project(ProjectError::ProjectExists));
+    assert_eq!(state.projects().len(), 1);
+    assert_eq!(
+        state
+            .project("project-1")
+            .map(|project| project.title.as_str()),
+        Some("One")
+    );
+
+    let deleted_record = ProjectRecord {
+        deleted_at: Some("2026-12-21T17:00:00Z".to_string()),
+        ..expected_record("project-1", "One", "/work/one")
+    };
+    let deleted_event = raktar_messages::Event {
+        event_sequence: 0,
+        event_id: "evt-deleted".to_string(),
+        command_id: None,
+        stream: "project:project-1".to_string(),
+        stream_position: 2,
+        event_type: PROJECT_CREATED_EVENT.to_string(),
+        occurred_at: TIME.to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload: deleted_record.to_value(),
+    };
+    let deleted = apply(state, &deleted_event).expect("apply deleted project");
+    let error = decide(
+        &deleted,
+        &create_project_command("cmd-3", "evt-3", "project-1", "Three", "/work/three"),
+    )
+    .expect_err("duplicate deleted id");
+    assert_eq!(error, CoreError::Project(ProjectError::ProjectExists));
+    assert_eq!(deleted.projects().len(), 1);
+    assert_eq!(
+        deleted
+            .project("project-1")
+            .and_then(|project| project.deleted_at.as_deref()),
+        Some("2026-12-21T17:00:00Z")
+    );
 }
 
 #[test]

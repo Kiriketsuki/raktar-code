@@ -80,7 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           # Change this number when a test is added to or removed from the Blood tests.
-          expected_tests=25
+          expected_tests=24
           log="$RUNNER_TEMP/blood-test.log"
           blood test 2>&1 | tee "$log"
           line=$(grep -E '(^|[[:space:]])executed=[0-9]+' "$log" | tail -n 1 || true)

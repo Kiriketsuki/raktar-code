@@ -15,7 +15,7 @@ use raktar_provider_acp::{
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use super::config::ProviderWorkerConfig;
+use super::config::{CONNECTION_CLOSE_TIMEOUT, ProviderWorkerConfig};
 use super::data::{
     ApprovalRequestRecord, ApprovalStatus, ConversationStatus, ProviderConversationRecord,
     ProviderEvent, ProviderSnapshot, ProviderTurnStatus, ProviderWorkerRecord, TurnContext,
@@ -28,6 +28,8 @@ const DRIVER_NAME: &str = "acp";
 const EVENT_AUTO_APPROVAL_FAILED: &str = "provider_worker_auto_approval_failed";
 const EVENT_CLOSE_FAILED: &str = "provider_worker_close_failed";
 const EVENT_CLOSE_SESSION_FAILED: &str = "provider_worker_close_session_failed";
+const EVENT_CLOSE_TASK_FAILED: &str = "provider_worker_close_task_failed";
+const EVENT_CLOSE_TIMEOUT: &str = "provider_worker_close_timeout";
 const EVENT_PENDING_CANCEL_FAILED: &str = "provider_worker_pending_cancel_failed";
 const TAG_AGENT_START_FAILED: &str = "agent-start-failed";
 const TAG_INVALID_FOLDER: &str = "invalid-folder";
@@ -39,6 +41,8 @@ const TAG_STOP_TIMEOUT: &str = "stop-timeout";
 const TAG_WORKER_CLOSED: &str = "worker-closed";
 const TAG_TRANSPORT_CLOSED: &str = "transport-closed";
 const TAG_PROMPT_ERROR: &str = "prompt-error";
+const TAG_CLOSE_TASK_FAILED: &str = "close-task-failed";
+const TAG_CLOSE_TIMEOUT: &str = "connection-close-timeout";
 const MSG_TURN_ALREADY_ACTIVE: &str = "a turn is already active on this conversation";
 const MSG_REQUEST_NOT_FOUND: &str = "approval request is not pending";
 const MSG_NO_ACTIVE_TURN: &str = "no turn is active on this conversation";
@@ -133,6 +137,7 @@ struct WorkerActor {
     next_request_seq: u64,
     pending: HashMap<String, PendingEntry>,
     active_turn: Option<TurnContext>,
+    conversation_open_attempted: bool,
 }
 
 enum StartPrepared {
@@ -234,6 +239,7 @@ impl WorkerActor {
             next_request_seq: 0,
             pending: HashMap::new(),
             active_turn: None,
+            conversation_open_attempted: false,
         }
     }
 
@@ -562,12 +568,19 @@ impl WorkerActor {
         if native_id.is_some() && loaded {
             return Ok(());
         }
+        let opens_new_worker = !self.conversation_open_attempted;
+        self.conversation_open_attempted = true;
         let Some(agent) = self.agent.as_mut() else {
             return Err(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
         };
         let path = Path::new(folder);
         let result = match native_id.as_deref() {
-            Some(native) => agent.connection.reactivate_session(native, path).await,
+            Some(native) => {
+                agent
+                    .connection
+                    .reactivate_session(native, path, opens_new_worker)
+                    .await
+            }
             None => agent.connection.open_session(path).await,
         };
         match result {
@@ -1078,10 +1091,7 @@ impl WorkerActor {
         if can_close_session && let Err(error) = connection.close_session().await {
             self.log_event(EVENT_CLOSE_SESSION_FAILED, error.tag());
         }
-        let joined = tokio::task::spawn_blocking(move || connection.close()).await;
-        if let Ok(Err(error)) = joined {
-            self.log_event(EVENT_CLOSE_FAILED, error.tag());
-        }
+        self.close_connection(connection).await;
         process.stop().await;
     }
 
@@ -1091,11 +1101,18 @@ impl WorkerActor {
             connection,
             loaded_conversation: _,
         } = runtime;
-        let joined = tokio::task::spawn_blocking(move || connection.close()).await;
-        if let Ok(Err(error)) = joined {
-            self.log_event(EVENT_CLOSE_FAILED, error.tag());
-        }
+        self.close_connection(connection).await;
         process.stop().await;
+    }
+
+    async fn close_connection(&self, connection: AcpConnection) {
+        let joined = tokio::task::spawn_blocking(move || connection.close());
+        match tokio::time::timeout(CONNECTION_CLOSE_TIMEOUT, joined).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(error))) => self.log_event(EVENT_CLOSE_FAILED, error.tag()),
+            Ok(Err(_)) => self.log_event(EVENT_CLOSE_TASK_FAILED, TAG_CLOSE_TASK_FAILED),
+            Err(_) => self.log_event(EVENT_CLOSE_TIMEOUT, TAG_CLOSE_TIMEOUT),
+        }
     }
 }
 

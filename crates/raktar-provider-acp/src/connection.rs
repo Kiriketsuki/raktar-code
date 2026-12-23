@@ -189,14 +189,12 @@ impl AcpConnection {
         validate_folder(folder)?;
         let reopen = self.had_conversation;
         self.shared.begin_new_session(reopen);
-        let response = match self
-            .request_with_timeout(
+        let request = self.request_with_timeout(
                 NewSessionRequest::new(folder),
                 self.options.new_session_timeout,
                 AcpError::SessionNewTimeout,
-            )
-            .await
-        {
+            );
+        let response = match run_phase(Arc::clone(&self.shared), request).await {
             Ok(response) => response,
             Err(error) => {
                 self.shared.clear_session();
@@ -241,12 +239,14 @@ impl AcpConnection {
         } else {
             ReactivationKind::Resume
         };
-        self.session_id = Some(SessionId::new(native_id.to_owned()));
+        self.session_id = None;
         self.shared
             .begin_reactivating(native_id.to_owned(), kind, opens_new_worker);
-        let result = self.restore_session(native_id, folder, support).await;
+        let restore = self.restore_session(native_id, folder, support);
+        let result = run_phase(Arc::clone(&self.shared), restore).await;
         match result {
             Ok((modes, config_options)) => {
+                self.session_id = Some(SessionId::new(native_id.to_owned()));
                 self.shared.finish_reactivating(
                     native_id,
                     modes.as_ref(),
@@ -525,4 +525,27 @@ fn validated_session_id(session_id: &SessionId) -> Result<String, AcpError> {
     } else {
         Ok(id)
     }
+}
+
+struct PhaseGuard {
+    shared: Arc<SharedState>,
+    armed: bool,
+}
+
+impl Drop for PhaseGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.shared.clear_session();
+        }
+    }
+}
+
+async fn run_phase<F: std::future::Future>(shared: Arc<SharedState>, future: F) -> F::Output {
+    let mut guard = PhaseGuard {
+        shared,
+        armed: true,
+    };
+    let output = future.await;
+    guard.armed = false;
+    output
 }

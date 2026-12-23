@@ -7,7 +7,7 @@ use raktar_host::{EnvironmentVariable, HostError, HostErrorTag, resolve_executab
 use raktar_messages::LocalAgentSettings;
 use raktar_provider_acp::{AcpConnection, AcpError, AcpOptions, ModelList};
 
-use super::config::{AGENT_VERSION_MAX_CHARS, ReadyCheckConfig};
+use super::config::{AGENT_VERSION_MAX_CHARS, CONNECTION_CLOSE_TIMEOUT, ReadyCheckConfig};
 use super::host_link::{HostLink, HostProcess, environment_variables};
 
 const RESOLVE_TASK_FAILED_MESSAGE: &str = "the executable check did not finish";
@@ -232,10 +232,10 @@ async fn delete_test_session(connection: &AcpConnection, session_id: &str) {
 }
 
 async fn close_connection(connection: AcpConnection) {
-    let joined = tokio::task::spawn_blocking(move || connection.close()).await;
-    match joined {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
+    let joined = tokio::task::spawn_blocking(move || connection.close());
+    match tokio::time::timeout(CONNECTION_CLOSE_TIMEOUT, joined).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(error))) => {
             tracing::debug!(
                 component = crate::logging::COMPONENT,
                 event = "provider_check_close_failed",
@@ -243,11 +243,18 @@ async fn close_connection(connection: AcpConnection) {
                 message = "ready check connection close failed"
             );
         }
-        Err(_) => {
+        Ok(Err(_)) => {
             tracing::debug!(
                 component = crate::logging::COMPONENT,
                 event = "provider_check_close_task_failed",
                 message = "ready check close task did not finish"
+            );
+        }
+        Err(_) => {
+            tracing::debug!(
+                component = crate::logging::COMPONENT,
+                event = "provider_check_close_timeout",
+                message = "ready check connection close timed out"
             );
         }
     }

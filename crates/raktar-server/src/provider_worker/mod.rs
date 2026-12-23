@@ -20,14 +20,16 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::timeout;
 
 use crate::store_task::StoreHandle;
+use crate::value_records::read_value_record;
 
 use host_link::{HostLinkTasks, spawn_host_link};
 use worker::{IdCounters, SharedState, WorkerCommand, WorkerInit, run_worker};
 
 pub use config::{
-    EXECUTABLE_RESOLVE_TIMEOUT, ORDERLY_CLOSE_TIMEOUT, PROMPT_ERROR_CODE_MAX_CHARS,
-    PROMPT_ERROR_EMPTY_MESSAGE, PROMPT_ERROR_MESSAGE_MAX_CHARS, ProviderWorkerConfig, SECRET_MARK,
-    STARTUP_CALL_TIMEOUT, STOP_CONFIRMATION_TIMEOUT, STOP_GRACE_MS, UNREADABLE_URL_MARK,
+    CONNECTION_CLOSE_TIMEOUT, EXECUTABLE_RESOLVE_TIMEOUT, ORDERLY_CLOSE_TIMEOUT,
+    PROMPT_ERROR_CODE_MAX_CHARS, PROMPT_ERROR_EMPTY_MESSAGE, PROMPT_ERROR_MESSAGE_MAX_CHARS,
+    ProviderWorkerConfig, SECRET_MARK, STARTUP_CALL_TIMEOUT, STOP_CONFIRMATION_TIMEOUT,
+    STOP_GRACE_MS, UNREADABLE_URL_MARK,
 };
 pub use data::{
     ActivityBody, ActivityKind, ActivityStatus, ApprovalRequestRecord, ApprovalStatus,
@@ -487,18 +489,7 @@ async fn load_provider(
     if provider_id != LOCAL_PROVIDER_ID {
         return Err(failure(TAG_UNKNOWN_PROVIDER, MSG_UNKNOWN_PROVIDER));
     }
-    if store.settings_file_rejected() {
-        return Err(failure(TAG_PROVIDER_UNAVAILABLE, MSG_PROVIDER_UNAVAILABLE));
-    }
-    let row = store
-        .read_model_row(LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID)
-        .await
-        .map_err(|error| failure(TAG_PROVIDER_UNAVAILABLE, error.message()))?;
-    let settings = match row {
-        Some(text) => decode_local_agent_settings(&text)
-            .map_err(|_| failure(TAG_PROVIDER_UNAVAILABLE, MSG_PROVIDER_UNAVAILABLE))?,
-        None => LocalAgentSettings::default(),
-    };
+    let settings = load_worker_settings(store).await?;
     if !settings.enabled {
         return Err(failure(TAG_PROVIDER_DISABLED, MSG_PROVIDER_DISABLED));
     }
@@ -510,6 +501,45 @@ async fn load_provider(
         arguments: settings.arguments,
         environment: settings.environment,
     })
+}
+
+async fn load_worker_settings(store: &StoreHandle) -> Result<LocalAgentSettings, FailureItem> {
+    if store.settings_file_rejected() {
+        return Ok(LocalAgentSettings::default());
+    }
+    let row = store
+        .read_model_row(LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID)
+        .await
+        .map_err(|error| failure(TAG_PROVIDER_UNAVAILABLE, error.message()))?;
+    let mut settings = match row {
+        Some(text) => decode_local_agent_settings(&text)
+            .map_err(|_| failure(TAG_PROVIDER_UNAVAILABLE, MSG_PROVIDER_UNAVAILABLE))?,
+        None => LocalAgentSettings::default(),
+    };
+    resolve_sensitive_values(store, &mut settings)?;
+    Ok(settings)
+}
+
+fn resolve_sensitive_values(
+    store: &StoreHandle,
+    settings: &mut LocalAgentSettings,
+) -> Result<(), FailureItem> {
+    let state_home = store.state_home().to_path_buf();
+    for variable in &mut settings.environment {
+        if !variable.sensitive || !variable.redacted {
+            continue;
+        }
+        // Spec 15 E27: an absent record is empty and an unreadable record names the variable.
+        match read_value_record(&state_home, LOCAL_PROVIDER_ID, &variable.name) {
+            Ok(Some(value)) => variable.value = value,
+            Ok(None) => variable.value = String::new(),
+            Err(_) => {
+                let message = format!("The value record for {} cannot be read.", variable.name);
+                return Err(failure(TAG_PROVIDER_UNAVAILABLE, &message));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn lock_state(state: &SharedState) -> std::sync::MutexGuard<'_, ProviderSnapshot> {

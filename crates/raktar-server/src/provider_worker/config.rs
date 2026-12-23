@@ -13,6 +13,8 @@ pub const ORDERLY_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const STOP_GRACE_MS: u64 = 5_000;
 /// Owner note of PR 218 and spec 06 B16: limit of executable resolve.
 pub const EXECUTABLE_RESOLVE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Owner note of PR 237: limit of a blocking connection close.
+pub const CONNECTION_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Spec 05 B132: limit of the error message of a prompt error.
 pub const PROMPT_ERROR_MESSAGE_MAX_CHARS: usize = 4_096;
 /// Spec 05 B132: limit of the error code of a prompt error.

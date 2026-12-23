@@ -11,12 +11,15 @@ use crate::catalog_data::{
 pub(crate) const ID_FIELD: &str = CATALOG_ROW_ID_FIELD;
 pub(crate) const TITLE_FIELD: &str = "title";
 const PROJECT_ID_FIELD: &str = "project_id";
+const WORKSPACE_ROOT_FIELD: &str = "workspace_root";
+const RETIRED_FIELD: &str = "retired";
 
 pub(crate) fn project_row(value: &Value) -> Option<ProjectRow> {
     let project_id = value.get(ID_FIELD)?.as_str()?.to_string();
     Some(ProjectRow {
         project_id,
         title: text_field(value, TITLE_FIELD),
+        workspace_root: text_field(value, WORKSPACE_ROOT_FIELD),
         updated_at: parse_time(&text_field(value, UPDATED_AT_FIELD)),
     })
 }
@@ -28,6 +31,10 @@ pub(crate) fn thread_row(value: &Value) -> Option<ThreadRow> {
         thread_id,
         project_id: text_field(value, PROJECT_ID_FIELD),
         title: text_field(value, TITLE_FIELD),
+        retired: value
+            .get(RETIRED_FIELD)
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         created_at: parse_time(&text_field(value, CREATED_AT_FIELD)),
         last_person_message_at,
     })

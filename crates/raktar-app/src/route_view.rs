@@ -318,6 +318,7 @@ mod tests {
         ProjectRow {
             project_id: project_id.to_string(),
             title: title.to_string(),
+            workspace_root: String::new(),
             updated_at: Some(time("2027-01-01T00:00:00Z")),
         }
     }
@@ -327,6 +328,7 @@ mod tests {
             thread_id: thread_id.to_string(),
             project_id: project_id.to_string(),
             title: title.to_string(),
+            retired: false,
             created_at: Some(time("2027-01-01T00:00:00Z")),
             last_person_message_at: None,
         }

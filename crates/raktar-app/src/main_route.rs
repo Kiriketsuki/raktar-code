@@ -130,8 +130,8 @@ impl MainWindow {
     pub(crate) fn render_route_area(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let home_click = cx
             .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
-        let add_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| {
-            add_step::open_add_project(this, cx);
+        let add_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
+            add_step::open_add_project(this, window, cx);
         });
         let retry_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| {
             this.retry_home_draft_open(cx);
@@ -200,7 +200,7 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn open_project_draft(
+    pub(crate) fn open_project_draft(
         &self,
         project_id: &str,
         cx: &mut Context<Self>,

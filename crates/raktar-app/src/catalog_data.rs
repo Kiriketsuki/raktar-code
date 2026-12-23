@@ -14,6 +14,7 @@ pub const UPDATED_AT_FIELD: &str = "updated_at";
 pub struct ProjectRow {
     pub project_id: String,
     pub title: String,
+    pub workspace_root: String,
     pub updated_at: Option<Timestamp>,
 }
 
@@ -22,6 +23,7 @@ pub struct ThreadRow {
     pub thread_id: String,
     pub project_id: String,
     pub title: String,
+    pub retired: bool,
     pub created_at: Option<Timestamp>,
     pub last_person_message_at: Option<Timestamp>,
 }

@@ -15,11 +15,14 @@ use common::thread_support::{MutableClock, accepted_cursor, rename_thread};
 use common::ws::{Handshake, WebSocketClient, WsRead, connect};
 use common::{TempHome, WAIT_TIMEOUT};
 use raktar_core::{
-    ApprovalRequestEnded, ApprovalRequestOutcome, ApprovalRequestPending, DecisionState,
-    DeliveryChoice, THREAD_CATALOG_RECORD_KIND, TurnStarted, apply, decide_approval_request_ended,
+    ApprovalRequestEnded, ApprovalRequestPending, DecisionState, DeliveryChoice,
+    THREAD_CATALOG_RECORD_KIND, TurnStarted, apply, decide_approval_request_ended,
     decide_approval_request_pending, decide_turn_started, thread_stream,
 };
-use raktar_messages::{Event, ReadModelChange as MessageReadModelChange, VALUE_VERSION, to_text};
+use raktar_messages::{
+    ApprovalRequestOutcome, Event, ReadModelChange as MessageReadModelChange, VALUE_VERSION,
+    to_text,
+};
 use raktar_server::command_task::{CommandHandle, CommandSystem, LiveEvent, RunCommandOutcome};
 use raktar_server::follow_up_task::FollowUpConfig;
 use raktar_server::http::{HttpServer, HttpState};

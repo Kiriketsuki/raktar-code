@@ -464,7 +464,7 @@ async fn fill_catalog_from_events(
         }
     };
     let mut current = subscription;
-    for (stored, frame) in events.iter().zip(frames.into_iter()) {
+    for (stored, frame) in events.iter().zip(frames) {
         let Ok(sequence) = u64::try_from(stored.seq) else {
             log_sequence_invalid();
             return failed_subscription(current, internal_error(ERROR_STORE_READ));

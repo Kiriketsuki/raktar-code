@@ -28,6 +28,7 @@ use live::{dispatch_environment_event, dispatch_live_event, fill_lag, internal_e
 use thread::subscribe_thread;
 
 const ERROR_STORE_READ: &str = "the subscription could not read the event log";
+const ERROR_EVENT_DECODE: &str = "the subscription could not decode a stored event";
 const ERROR_UPDATE_ENCODE: &str = "could not encode a subscription update";
 const ERROR_OUTPUT_WINDOW_FULL: &str = "the subscription output window is full";
 const ERROR_SNAPSHOT_PART: &str = "could not build the next snapshot part";

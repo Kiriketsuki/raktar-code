@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use raktar_wire::{Envelope, EnvelopeKind, encode_socket};
+use raktar_wire::{CATALOG_ROW_ID_FIELD, Envelope, EnvelopeKind, encode_socket};
 
 use super::frames::CATALOG_STREAM;
 
@@ -12,7 +12,6 @@ const PROJECT_CHANGE_PREFIX: &str = "project";
 const THREAD_CHANGE_PREFIX: &str = "thread";
 const CHANGE_FIELD: &str = "change";
 const CHANGE_TYPE_FIELD: &str = "type";
-const ID_FIELD: &str = "id";
 const RECORD_FIELD: &str = "record";
 const CURSOR_FIELD: &str = "cursor";
 
@@ -165,12 +164,12 @@ fn catalog_row(frame: &Envelope) -> Option<(CatalogRow, u64)> {
 
 fn row_id(change: &serde_json::Value) -> Option<&str> {
     change
-        .get(ID_FIELD)
+        .get(CATALOG_ROW_ID_FIELD)
         .and_then(serde_json::Value::as_str)
         .or_else(|| {
             change
                 .get(RECORD_FIELD)
-                .and_then(|record| record.get(ID_FIELD))
+                .and_then(|record| record.get(CATALOG_ROW_ID_FIELD))
                 .and_then(serde_json::Value::as_str)
         })
 }

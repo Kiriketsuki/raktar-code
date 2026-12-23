@@ -123,7 +123,7 @@ It adds these local terms.
 
 - B28. The first send uses the Create thread command of area 04 with a first message. The command carries the draft project, configured provider, model, permission mode, Normal work style and first message.
 - B29. The thread title comes from the first message text. The app collapses white space and cuts longer text to up to 50 characters and three dots. The app trims outer white space first. It writes the title in the composed Unicode form NFC. This limit counts Unicode code points, not UTF-16 code units. E15 uses the same count. The cut never splits an extended grapheme cluster of Unicode Standard Annex 29. White space at the end of the cut text goes away before the dots. Docs: https://www.unicode.org/reports/tr29/.
-- B30. The app moves to the new thread route, and the composer stays in place. It keeps the focus and the text that the person typed after the send. The thread route replaces history under `08-desktop-shell-and-frame.md` B37.
+- B30. The app moves to the new thread route. The composer keeps the focus and the text that the person typed after the send. The thread route replaces history under `08-desktop-shell-and-frame.md` B37.
 - B31. First send moves the draft to Promoting. The app removes the saved record when the thread shows the message or a run.
 - B32. On a first send failure before server ownership, the draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
 

@@ -36,17 +36,27 @@ test "probe_abort_ends_process_group" {
         let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
         std.sys.IoChild.close_stdin(mut child)
         leader = std.sys.IoChild.pid(child).to_i32()
-        assert leader > 0
         let out: std.bytes.Bytes = std.bytes.Bytes.new()
-        let got: u64 = std.sys.IoChild.read_stdout_within(mut child, mut out, 2_000_000_000u64)?
-        assert got > 0u64
-        let text: str = std.text.from_utf8_slice(out.view_of())?
-        grandchild = (std.num.parse_u64(text.trim()) ?? 0u64).to_i32()
+        let failure: Option<std.sys.IoError> = try {
+            let _ = std.sys.IoChild.read_stdout_within(mut child, mut out, 2_000_000_000u64)?
+            let text: str = std.text.from_utf8_slice(out.view_of())?
+            grandchild = (std.num.parse_u64(text.trim()) ?? 0u64).to_i32()
+            std.sys.Process.kill(leader.to_u64(), 0)?
+            std.sys.Process.kill(grandchild.to_u64(), 0)?
+            Option.None
+        } catch {
+            e => Option.Some(e),
+        };
+        match failure {
+            Option.Some(value) => {
+                std.sys.IoChild.abort(move child)
+                fail value
+            },
+            Option.None => std.sys.IoChild.abort(move child),
+        };
+        assert leader > 0
         assert grandchild > 1
         assert grandchild != leader
-        std.sys.Process.kill(leader.to_u64(), 0)?
-        std.sys.Process.kill(grandchild.to_u64(), 0)?
-        std.sys.IoChild.abort(move child)
         assert probe_gone(leader)
         assert probe_gone(grandchild)
     };
@@ -64,19 +74,31 @@ test "probe_raw_output_bytes_kept" {
         std.sys.IoChild.close_stdin(mut child)
         let out: std.bytes.Bytes = std.bytes.Bytes.new()
         let err: std.bytes.Bytes = std.bytes.Bytes.new()
-        loop (more: bool = true) {
-            if !more {
-                break
+        let failure: Option<std.sys.IoError> = try {
+            loop (more: bool = true) {
+                if !more {
+                    break
+                };
+                let n: u64 = std.sys.IoChild.read_stdout_within(mut child, mut out, 2_000_000_000u64)?
+                continue(n > 0u64)
             };
-            let n: u64 = std.sys.IoChild.read_stdout_within(mut child, mut out, 2_000_000_000u64)?
-            continue(n > 0u64)
+            loop (more: bool = true) {
+                if !more {
+                    break
+                };
+                let n: u64 = std.sys.IoChild.read_stderr_within(mut child, mut err, 2_000_000_000u64)?
+                continue(n > 0u64)
+            };
+            Option.None
+        } catch {
+            e => Option.Some(e),
         };
-        loop (more: bool = true) {
-            if !more {
-                break
-            };
-            let n: u64 = std.sys.IoChild.read_stderr_within(mut child, mut err, 2_000_000_000u64)?
-            continue(n > 0u64)
+        match failure {
+            Option.Some(value) => {
+                std.sys.IoChild.abort(move child)
+                fail value
+            },
+            Option.None => (),
         };
         let status: std.sys.Exit = std.sys.IoChild.wait(move child)?
         assert status is std.sys.Exit.Code { code: 0u8 }

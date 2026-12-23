@@ -7,6 +7,8 @@ use agent_client_protocol::v1::schema::{
     SelectedPermissionOutcome, ToolKind,
 };
 
+use crate::path_form::path_form_unknown;
+
 /// Spec 05 Data: at most this many changed paths are readable.
 pub const MAX_CHANGED_PATHS: usize = 256;
 /// Spec 05 B190 and B194: path fields of a tool call input.
@@ -145,19 +147,11 @@ impl ChangedPathCollector {
     }
 
     fn push_path(&mut self, path: &str, role: PathRole) {
-        #[cfg(windows)]
-        if has_alternate_colon(path) {
-            self.unreadable = true;
-            return;
-        }
-        if path.trim().is_empty() || path.contains('\0') {
-            self.unreadable = true;
-            return;
-        }
-        if cfg!(windows) && has_windows_trailing_dot_or_space(path) {
+        if path_form_unknown(path) {
             self.unreadable = true;
         }
-        self.insert_path(path.to_owned(), role);
+        let display = path.replace('\0', "\u{FFFD}");
+        self.insert_path(display, role);
     }
 
     fn insert_path(&mut self, path: String, role: PathRole) {
@@ -309,34 +303,6 @@ impl ChangedPathCollector {
             let _ = self.record_input_value(input);
         }
     }
-}
-
-#[cfg(windows)]
-fn has_alternate_colon(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    let drive_colon = if bytes.len() >= 2
-        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
-        && bytes.get(1) == Some(&b':')
-    {
-        Some(1)
-    } else if bytes.len() >= 6
-        && (bytes.starts_with(b"\\\\?\\") || bytes.starts_with(b"\\\\.\\"))
-        && bytes.get(4).is_some_and(u8::is_ascii_alphabetic)
-        && bytes.get(5) == Some(&b':')
-    {
-        Some(5)
-    } else {
-        None
-    };
-    bytes
-        .iter()
-        .enumerate()
-        .any(|(index, &byte)| byte == b':' && Some(index) != drive_colon)
-}
-
-fn has_windows_trailing_dot_or_space(path: &str) -> bool {
-    path.split(['/', '\\'])
-        .any(|part| part != "." && part != ".." && (part.ends_with('.') || part.ends_with(' ')))
 }
 
 fn is_path_field(key: &str) -> bool {

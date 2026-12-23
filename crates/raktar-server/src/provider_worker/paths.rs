@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use raktar_core::{ChangedPaths, MAX_CHANGED_PATHS, path_has_git_part};
-use raktar_provider_acp::ChangedPaths as DriverChangedPaths;
+use raktar_provider_acp::{ChangedPaths as DriverChangedPaths, path_form_unknown};
 
 use super::policy::map_changed_paths;
 
@@ -94,23 +94,16 @@ fn is_below_folder(path: &Path, folder: &Path) -> bool {
 }
 
 fn resolve_changed_path(raw: &str, folder: &Path) -> Option<PathBuf> {
+    if path_form_unknown(raw) {
+        return None;
+    }
     let raw_path = Path::new(raw);
-    #[cfg(windows)]
-    if has_alternate_colon(raw) {
-        return None;
-    }
-    if raw.trim().is_empty() || raw.contains('\0') || has_parent_dir(raw_path) {
-        return None;
-    }
-    if cfg!(windows) && has_windows_trailing_dot_or_space(raw) {
+    if has_parent_dir(raw_path) {
         return None;
     }
     let candidate = if raw_path.is_absolute() {
         raw_path.to_path_buf()
     } else {
-        if !is_plain_relative(raw, raw_path) {
-            return None;
-        }
         folder.join(raw_path)
     };
     #[cfg(windows)]
@@ -120,74 +113,9 @@ fn resolve_changed_path(raw: &str, folder: &Path) -> Option<PathBuf> {
     resolve_existing_or_new(&candidate)
 }
 
-fn has_windows_trailing_dot_or_space(path: &str) -> bool {
-    path.split(['/', '\\'])
-        .any(|part| part != "." && part != ".." && (part.ends_with('.') || part.ends_with(' ')))
-}
-
-fn is_plain_relative(raw: &str, path: &Path) -> bool {
-    if path.has_root() {
-        return false;
-    }
-    if raw.starts_with('~') || has_drive_letter(raw) || has_address_scheme(raw) {
-        return false;
-    }
-    !(cfg!(not(windows)) && raw.contains('\\'))
-}
-
 fn has_parent_dir(path: &Path) -> bool {
     path.components()
         .any(|component| matches!(component, Component::ParentDir))
-}
-
-fn has_drive_letter(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    let Some(&first) = bytes.first() else {
-        return false;
-    };
-    first.is_ascii_alphabetic() && bytes.get(1) == Some(&b':')
-}
-
-#[cfg(windows)]
-fn has_alternate_colon(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    let drive_colon = if bytes.len() >= 2
-        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
-        && bytes.get(1) == Some(&b':')
-    {
-        Some(1)
-    } else if bytes.len() >= 6
-        && (bytes.starts_with(b"\\\\?\\") || bytes.starts_with(b"\\\\.\\"))
-        && bytes.get(4).is_some_and(u8::is_ascii_alphabetic)
-        && bytes.get(5) == Some(&b':')
-    {
-        Some(5)
-    } else {
-        None
-    };
-    bytes
-        .iter()
-        .enumerate()
-        .any(|(index, &byte)| byte == b':' && Some(index) != drive_colon)
-}
-
-fn has_address_scheme(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    let Some(&first) = bytes.first() else {
-        return false;
-    };
-    if !first.is_ascii_alphabetic() {
-        return false;
-    }
-    for &byte in bytes.iter().skip(1) {
-        if byte == b':' {
-            return true;
-        }
-        if !(byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')) {
-            return false;
-        }
-    }
-    false
 }
 
 #[cfg(windows)]

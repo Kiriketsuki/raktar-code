@@ -1,18 +1,12 @@
 namespace capture
-
 const POLL_SLICE_NS: u64 = 10_000_000u64
 const EXIT_DRAIN_PASSES: u64 = 1024u64
-
 @derive(Copy)
 priv struct CaptureLimits { stdout_bytes: u64, stderr_bytes: u64, stop_on_stdout_limit: bool, stop_on_stderr_limit: bool }
-
 @derive(Copy)
 priv enum Finish { Exited { code: Option<i64> }, LimitStop, TimedOut, Failed }
-
 priv struct CaptureData { stdout: Vec<u8>, stderr: Vec<u8>, stdout_overflow: bool, stderr_overflow: bool, finish: Finish }
-
 priv struct CaptureState { stdout: Vec<u8>, stderr: Vec<u8>, stdout_overflow: bool, stderr_overflow: bool, stdout_eof: bool, stderr_eof: bool }
-
 priv fn new_capture_state() -> CaptureState {
     CaptureState {
         stdout: Vec.new(),
@@ -29,6 +23,9 @@ priv enum PumpResult { Data, Eof, Empty, LimitHit, Failed }
 
 @derive(Copy)
 priv enum DrainResult { Done, LimitStop, Failed }
+
+@derive(Copy)
+priv enum WaitResult { Exited { exit: std.sys.Exit }, Running, TimedOut, Failed }
 
 pub fn append_capped(mut target: Vec<u8>, bytes: [u8], limit: u64, mut overflow: bool) -> bool {
     let room: u64 = if target.len() < limit { limit - target.len() } else { 0u64 };
@@ -119,6 +116,34 @@ priv fn drain_after_exit(
     }
 }
 
+priv fn wait_step(mut child: std.sys.IoChild, timeout_ns: u64) -> WaitResult {
+    let waited: std.Result<std.Option<std.sys.Exit>, std.sys.IoError> = try {
+        std.Result.Ok(std.sys.IoChild.wait_within(mut child, timeout_ns)?)
+    } catch {
+        e => std.Result.Err(e),
+    };
+    match waited {
+        std.Result.Ok(Option.Some(exit)) => WaitResult.Exited { exit },
+        std.Result.Ok(Option.None) => WaitResult.Running,
+        std.Result.Err(e) => if e.kind is std.sys.IoKind.TimedOut { WaitResult.TimedOut } else { WaitResult.Failed },
+    }
+}
+
+priv fn finish_after_exit(
+    exit: std.sys.Exit,
+    mut child: std.sys.IoChild,
+    mut state: CaptureState,
+    mut scratch: std.bytes.Bytes,
+    limits: CaptureLimits,
+) -> Finish {
+    let code: Option<i64> = exit_code_of(exit)
+    match drain_after_exit(mut child, mut state, mut scratch, limits) {
+        DrainResult.Done => Finish.Exited { code },
+        DrainResult.LimitStop => Finish.LimitStop,
+        DrainResult.Failed => Finish.Failed,
+    }
+}
+
 priv fn capture_loop(
     mut child: std.sys.IoChild,
     mut state: CaptureState,
@@ -131,22 +156,18 @@ priv fn capture_loop(
         let step: PumpResult = pump_both(mut child, mut state, mut scratch, limits)
         if step is PumpResult.LimitHit { return Finish.LimitStop };
         if step is PumpResult.Failed { return Finish.Failed };
-        let waited: std.Result<std.Option<std.sys.Exit>, std.sys.IoError> = try {
-            std.Result.Ok(std.sys.IoChild.wait_within(mut child, POLL_SLICE_NS)?)
-        } catch {
-            e => std.Result.Err(e),
+        match wait_step(mut child, 0u64) {
+            WaitResult.Exited { exit } => return finish_after_exit(exit, mut child, mut state, mut scratch, limits),
+            WaitResult.TimedOut => return Finish.TimedOut,
+            WaitResult.Failed => return Finish.Failed,
+            WaitResult.Running => (),
         };
-        match waited {
-            std.Result.Ok(Option.Some(exit)) => {
-                let code: Option<i64> = exit_code_of(exit)
-                return match drain_after_exit(mut child, mut state, mut scratch, limits) {
-                    DrainResult.Done => Finish.Exited { code },
-                    DrainResult.LimitStop => Finish.LimitStop,
-                    DrainResult.Failed => Finish.Failed,
-                }
-            },
-            std.Result.Ok(Option.None) => continue,
-            std.Result.Err(e) => return if e.kind is std.sys.IoKind.TimedOut { Finish.TimedOut } else { Finish.Failed },
+        if step is PumpResult.Data { continue };
+        match wait_step(mut child, POLL_SLICE_NS) {
+            WaitResult.Exited { exit } => return finish_after_exit(exit, mut child, mut state, mut scratch, limits),
+            WaitResult.Running => continue,
+            WaitResult.TimedOut => return Finish.TimedOut,
+            WaitResult.Failed => return Finish.Failed,
         }
     }
 }

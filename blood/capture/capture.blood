@@ -1,6 +1,8 @@
 namespace capture
 
 const MILLISECOND_NS: u64 = 1_000_000u64
+/// One MiB holds one start request and bounds its memory use.
+pub const MAX_REQUEST_BYTES: u64 = 1_048_576u64
 
 @derive(std.Json)
 pub struct EnvironmentVariable {
@@ -111,17 +113,7 @@ pub fn main() -> u8 {
     }
 }
 
-pub fn serve() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process } {
-    let read: std.Result<std.bytes.Bytes, std.sys.IoError> = try {
-        std.Result.Ok(std.sys.Stdio.read_all_bytes(std.u64.MAX)?)
-    } catch {
-        e => std.Result.Err(e),
-    };
-    let input: std.bytes.Bytes = match read {
-        std.Result.Ok(bytes) => bytes,
-        std.Result.Err(_) => return 1u8,
-    };
-    let reply: str = handle_request_bytes(input.view_of())
+priv fn write_reply(reply: str) -> u8 needs { std.sys.Stdio } {
     let written: std.Result<(), std.sys.IoError> = try {
         std.sys.Stdio.write_out(reply)?
         std.Result.Ok(())
@@ -132,6 +124,24 @@ pub fn serve() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process } {
         std.Result.Ok(()) => 0u8,
         std.Result.Err(_) => 1u8,
     }
+}
+
+pub fn serve() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let read: std.Result<std.bytes.Bytes, std.sys.IoError> = try {
+        std.Result.Ok(std.sys.Stdio.read_all_bytes(MAX_REQUEST_BYTES)?)
+    } catch {
+        e => std.Result.Err(e),
+    };
+    let input: std.bytes.Bytes = match read {
+        std.Result.Ok(bytes) => bytes,
+        std.Result.Err(e) => {
+            if e.kind is std.sys.IoKind.Invalid {
+                return write_reply(error_reply(ErrorTag.InvalidArgument))
+            };
+            return 1u8
+        },
+    };
+    write_reply(handle_request_bytes(input.view_of()))
 }
 
 pub fn handle_request_bytes(bytes: [u8]) -> str needs { std.sys.Env, std.sys.Process } {
@@ -253,9 +263,9 @@ priv fn timeout_ns_of(milliseconds: u64) -> u64 {
 }
 
 priv fn build_command(request: StartRequest) -> std.Result<std.sys.Command, ErrorTag> needs { std.sys.Env } {
-    let pairs: Vec<(str, str)> = std.sys.Env.vars()
+    let entries: Vec<std.sys.EnvEntryBytes> = std.sys.Env.snapshot().entries_bytes()
     let base: std.sys.EnvMap = try {
-        std.sys.EnvMap.from(pairs.view_of())?
+        std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), move entries)?
     } catch {
         std.Malformed { .. } => return std.Result.Err(ErrorTag.InvalidEnvironment),
     };

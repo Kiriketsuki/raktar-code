@@ -260,13 +260,16 @@ test "capture_time_limit" {
 @target(os: "linux")
 test "time_limit_ends_descendants" {
     provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemFs } {
-        let path: str = "/tmp/raktar-capture-287-timeout.pid"
+        let pid: u32 = std.sys.Process.pid()
+        let stamp: u64 = std.sys.Clock.now()
+        let path: str = "/tmp/raktar-capture-${pid}-${stamp}-timeout.pid"
         let script: str = "sleep 30 & echo $$$$ $! > ${path}; wait"
         let error: TestErrorReply = std.json.decode<TestErrorReply>(
             invoke(shell_request(script, "/tmp", 250u64, 4096u64, 4096u64, true, true))
         )?
         assert error.error.tag == "process-wait-timeout"
         let text: str = std.sys.Fs.read_text(path) ?? ""
+        std.sys.Fs.remove(path) ?? ()
         let leader: i32 = pid_part(text, 0u64)
         let descendant: i32 = pid_part(text, 1u64)
         assert leader > 0 && descendant > 1
@@ -277,13 +280,16 @@ test "time_limit_ends_descendants" {
 @target(os: "linux")
 test "time_limit_ends_term_ignoring_descendant" {
     provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemFs } {
-        let path: str = "/tmp/raktar-capture-287-term.pid"
+        let pid: u32 = std.sys.Process.pid()
+        let stamp: u64 = std.sys.Clock.now()
+        let path: str = "/tmp/raktar-capture-${pid}-${stamp}-term.pid"
         let script: str = "sh -c \"trap '' TERM; exec sleep 30\" & echo $$$$ $! > ${path}; wait"
         let error: TestErrorReply = std.json.decode<TestErrorReply>(
             invoke(shell_request(script, "/tmp", 250u64, 4096u64, 4096u64, true, true))
         )?
         assert error.error.tag == "process-wait-timeout"
         let text: str = std.sys.Fs.read_text(path) ?? ""
+        std.sys.Fs.remove(path) ?? ()
         let leader: i32 = pid_part(text, 0u64)
         let descendant: i32 = pid_part(text, 1u64)
         assert leader > 0 && descendant > 1
@@ -360,5 +366,54 @@ test "signal_exit_gives_null_exit_code" {
         assert reply.exit_code == Option.None
         assert reply.stdout.len() == 0u64 && reply.stderr.len() == 0u64
         assert !reply.stdout_overflow && !reply.stderr_overflow
+    }
+}
+
+@target(os: "linux")
+test "time_limit_ends_endless_writer" {
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let started: u64 = std.sys.Clock.now()
+        let error: TestErrorReply = std.json.decode<TestErrorReply>(
+            invoke(shell_request("trap '' TERM; exec yes", "/tmp", 250u64, 4096u64, 4096u64, false, false))
+        )?
+        let elapsed: u64 = std.sys.Clock.now() - started
+        assert error.error.tag == "process-wait-timeout"
+        assert error.error.message == "process exit timed out"
+        assert elapsed < 2_000_000_000u64
+    }
+}
+
+@target(os: "linux")
+test "invalid_utf8_inherited_environment_returns_error" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.SystemProcess } {
+        let bad: [u8] = [255u8]
+        std.sys.Env.Test.set_bytes("RAKTAR_BAD_UTF8", bad)?
+        let error: TestErrorReply = std.json.decode<TestErrorReply>(
+            invoke(shell_request("exit 0", "/tmp", 5000u64, 4096u64, 4096u64, true, true))
+        )?
+        assert error.error.tag == "invalid-environment"
+        assert error.error.message == "environment variable is not valid"
+    }
+}
+
+@target(os: "linux")
+test "oversized_request_returns_error" {
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
+        std.sys.Stdio.Capture.clear_stdout()
+        let huge: std.bytes.Bytes = std.bytes.Bytes.zeroed(MAX_REQUEST_BYTES + 1u64)
+        std.sys.Stdio.Capture.feed(huge.view_of())
+        let _ = serve()
+        let error: TestErrorReply = std.json.decode<TestErrorReply>(std.sys.Stdio.Capture.stdout_text() ?? "")?
+        assert error.error.tag == "invalid-argument"
+        assert error.error.message == "argument is not valid"
+    }
+}
+
+@target(os: "linux")
+test "invalid_json_request_returns_error" {
+    provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let error: TestErrorReply = std.json.decode<TestErrorReply>(invoke("not json"))?
+        assert error.error.tag == "invalid-argument"
+        assert error.error.message == "argument is not valid"
     }
 }

@@ -204,6 +204,61 @@ Expected: exit code null.
 Stdout and stderr: empty.
 Overflow flags: both false.
 
+## New case 14
+
+New case: an endless writer with no stop flags.
+Blood test: `time_limit_ends_endless_writer`.
+Input: program `/bin/sh`, working folder `/tmp`, timeout 250 ms, limits 4096, both stop flags false.
+The argument script runs `trap '' TERM; exec yes`.
+Expected: error tag `process-wait-timeout`, message `process exit timed out`.
+The call finishes in under 2 seconds.
+
+## New case 15
+
+New case: an inherited environment value with bytes that are not valid UTF-8.
+Blood test: `invalid_utf8_inherited_environment_returns_error`.
+Input: set `RAKTAR_BAD_UTF8` to byte `255` in `std.sys.Env.Test`.
+Then send a valid request with program `/bin/sh` and script `exit 0`.
+Expected: error tag `invalid-environment`, message `environment variable is not valid`.
+
+## New case 16
+
+New case: a request larger than the input bound.
+Blood test: `oversized_request_returns_error`.
+Input: `MAX_REQUEST_BYTES + 1` bytes on standard input.
+Expected: error tag `invalid-argument`, message `argument is not valid`.
+
+## New case 17
+
+New case: a request that is not JSON.
+Blood test: `invalid_json_request_returns_error`.
+Input: `not json` on standard input.
+Expected: error tag `invalid-argument`, message `argument is not valid`.
+
+## Differences from Rust
+
+- After a leader exit, Rust sends the normal end signal to the group.
+  Rust keeps reading output until the exit read time limit and then forces the end.
+  The Blood program drains ready output and then kills the group at once with `IoChild.abort`.
+  A descendant writes late output after the leader exit, and the Blood program drops that output.
+- Rust passes an inherited environment value with bytes that are not valid UTF-8 to the child.
+  The Blood program returns error tag `invalid-environment` for that value.
+  New case 15 checks this difference.
+- `std.sys.Exit.Code` holds 8 bits.
+  On Windows, codes above 255 wrap to the low 8 bits and a zero low byte becomes 1.
+  Known NTSTATUS codes map to `Exit.Signal`, so the Blood program returns null.
+  Rust keeps the full 32 bit exit code on Windows.
+- A request that is not JSON gets error tag `invalid-argument` and message `argument is not valid`.
+  Rust host wire protocol returns tag `invalid-request` for malformed JSON under `docs/specs/02-wire-protocol.md` B6.
+  `error.rs` has no `invalid-request` tag.
+- The Blood time limit starts just before spawn.
+  Rust starts its timer after `spawn_process` returns.
+- One request holds at most 1 MiB (`MAX_REQUEST_BYTES`).
+  A larger request gets error tag `invalid-argument`.
+  Rust `capture_process` takes a typed `StartProcess` value and has no JSON request bound at this layer.
+- The Blood tests cover Linux only.
+  Windows runs skip those tests through `@target(os: "linux")`.
+
 ## Probe tests kept
 
 The package also keeps the two original probe tests on Linux.

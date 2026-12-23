@@ -301,6 +301,29 @@ fn default_state_home_env_key() -> &'static str {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn b28_start_folder_with_invalid_utf8_name_starts_with_lossy_text() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let home = TempHome::new("startup-lossy-name");
+    let name = OsString::from_vec(b"bad-\xFF-folder".to_vec());
+    let start = home.path.join(&name);
+    fs::create_dir_all(&start).expect("create start folder");
+    let key = default_state_home_env_key();
+    let base = home.path.to_str().expect("home text");
+    let process = spawn_server_in_folder(None, &[(key, base)], Some(&start));
+    process.wait_for_stderr_line("server_ready", WAIT_TIMEOUT);
+    let _ = process.finish();
+    let state_home = home.path.join(state_home::DEFAULT_STATE_HOME_FOLDER);
+    let report = stored_report_at(&state_home);
+    assert!(report.start_folder.contains('\u{FFFD}'));
+    assert_eq!(
+        report.start_folder_name,
+        name.to_string_lossy().into_owned()
+    );
+}
+
 fn stored_report(home: &TempHome) -> StartupReportRecord {
     stored_report_at(&home.path)
 }

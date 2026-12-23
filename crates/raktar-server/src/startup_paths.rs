@@ -17,21 +17,18 @@ pub const STARTUP_THREAD_TITLE: &str = "New thread";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartupPathsError {
-    InvalidStartFolder,
     Command(CommandError),
 }
 
 impl StartupPathsError {
     pub fn tag(&self) -> &'static str {
         match self {
-            Self::InvalidStartFolder => "start-folder-invalid",
             Self::Command(error) => error.tag(),
         }
     }
 
     pub fn message(&self) -> &str {
         match self {
-            Self::InvalidStartFolder => "the server start folder is not valid text",
             Self::Command(error) => error.message(),
         }
     }
@@ -49,10 +46,7 @@ pub async fn record_startup_paths(
     start_folder: &Path,
     command_line: bool,
 ) -> Result<StartupReportRecord, StartupPathsError> {
-    let start_text = start_folder
-        .to_str()
-        .ok_or(StartupPathsError::InvalidStartFolder)?
-        .to_string();
+    let start_text = start_folder.to_string_lossy().into_owned();
     let folder_name = start_folder_name(start_folder, &start_text);
     let mut report = StartupReportRecord {
         start_folder: start_text.clone(),
@@ -74,9 +68,8 @@ pub async fn record_startup_paths(
 fn start_folder_name(start_folder: &Path, start_text: &str) -> String {
     start_folder
         .file_name()
-        .and_then(|name| name.to_str())
+        .map(|name| name.to_string_lossy().into_owned())
         .filter(|name| !name.is_empty())
-        .map(str::to_string)
         .unwrap_or_else(|| start_text.to_string())
 }
 

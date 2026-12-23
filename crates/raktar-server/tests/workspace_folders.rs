@@ -220,9 +220,7 @@ fn a13_b14_b15_e12_link_or_junction_to_outside_folder_fails() {
     let home = TempHome::new("workspace-a13-link");
     let (project, _, start, outside) = project_folders(&home);
     let link = project.join("linked-outside");
-    if !create_folder_link(&outside, &link) {
-        return;
-    }
+    assert!(create_folder_link(&outside, &link), "create folder link");
     let folders =
         AllowedWorkspaceFolders::new(std::slice::from_ref(&start), std::slice::from_ref(&project));
     assert!(!folders.allows_folder(&link));

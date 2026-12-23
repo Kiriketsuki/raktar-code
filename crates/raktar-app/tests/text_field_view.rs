@@ -643,6 +643,7 @@ fn r1_8_growth_and_width_change_keep_cursor_visible(cx: &mut TestAppContext) {
         fixture
             .field
             .update_in(cx, |view, window, cx| view.insert_line_break(window, cx));
+        assert!(fixture.field.read_with(cx, |view, _| view.cursor_visible()));
     }
     support::draw(cx);
     assert!(fixture.field.read_with(cx, |view, _| view.cursor_visible()));

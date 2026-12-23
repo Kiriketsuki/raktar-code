@@ -475,9 +475,11 @@ async fn request_normal_end_after_exit(tree: &mut ChildTree) -> Result<bool, IoE
 
 #[cfg(unix)]
 async fn force_end_after_exit(tree: &mut ChildTree) -> Result<(), IoError> {
-    // Spec 05 B143 and B144: after the agent exit, a failed group signal does not fail the wait.
-    // Spec 05 B151: the exit bound ends the wait in that case.
-    let _ = tree.force_end().await;
+    // Spec 05 B144 and B151: the error is dropped on purpose after the agent exit.
+    match tree.force_end().await {
+        Ok(()) => {}
+        Err(_) => {}
+    }
     Ok(())
 }
 

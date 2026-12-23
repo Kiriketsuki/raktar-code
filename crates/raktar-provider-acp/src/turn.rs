@@ -49,6 +49,9 @@ pub enum TurnStatus {
 pub struct TurnEnd {
     pub status: TurnStatus,
     pub error_item: Option<ActivityItemChange>,
+    /// A cancel of a pending request failed while the turn ended.
+    /// The turn keeps its status and the server writes a log line.
+    pub pending_cancel_error: Option<crate::AcpError>,
 }
 
 /// One plain event in a turn stream.

@@ -13,6 +13,7 @@ In scope for Slice 1:
 - Permission mode control and its Slice 1 default.
 - Plain text entry, send, stop, queue while a run is active and first send.
 - The place of the composer in a draft and in a thread.
+- The order of the parts of the composer, and the notice for an agent that is not ready.
 
 In scope for Slice 2:
 
@@ -30,13 +31,15 @@ Waiting after Slice 1:
 - Context chips, mention menu, slash menu, rich text, parked prompt and multi model send: later parts of this area. Rich text setting: `15-settings-and-preferences.md`. Parked prompt storage: `14-interface-state-and-sync.md`.
 - Work style control and plan mode UI: a later part of this area, `05-provider-engine.md` and `11-conversation-timeline.md`.
 - Steer actions and alternate send modifiers: a later part of this area and `04-orchestration-core.md`.
-- Composer banners: later parts of this area and areas 05, 06, 12, 13, 21 and 24. The connection banner belongs to `14-interface-state-and-sync.md`.
+- More composer banners: later parts of this area and areas 05, 06, 12, 13, 21 and 24. The connection banner belongs to `14-interface-state-and-sync.md`.
 - Model change in an existing thread: `13-thread-operations-and-status.md` and `05-provider-engine.md`.
 - Default permission mode setting and project overrides: a later part of `15-settings-and-preferences.md`.
 - Draft discard action: later parts of this area and `09-sidebar-and-threads.md`.
 - Draft workspace and branch pickers, and the reset of their choices on a draft move: `07-projects-workspaces.md` and `19-git-and-checkpoints.md`.
 - Permission mode limits per provider or folder, and the policy cap: `05-provider-engine.md` and `25-observability-and-policy.md`.
-- Provider and model chooser extras such as search and favorites: later parts of this area, `06-provider-onboarding.md` and `15-settings-and-preferences.md`.
+- Provider and model chooser extras such as search, favorites and the options of a model: later parts of this area, `06-provider-onboarding.md` and `15-settings-and-preferences.md`.
+- The folded composer of a thread in a window less than 640 logical pixels wide: a later part of this area. In the baseline it shows one row while it has no focus and no text of several lines.
+- The control that continues a thread after an interruption or a failure: a later part of this area and `04-orchestration-core.md`. In Slice 1 a new message does this.
 - Project groups in the picker and the environment choice for one project that several environments hold: later parts of this area and `18-environments-and-access.md`.
 - The automatic choice of an environment by load: a later part of this area and `18-environments-and-access.md`.
 - A draft with no project and thread groups in a draft: later parts of this area, `07-projects-workspaces.md` and `09-sidebar-and-threads.md`.
@@ -93,8 +96,8 @@ It adds these local terms.
 - B6. The provider and model chooser shows the configured provider name, its status and the model names from the provider record. B56 takes the provider records of the environment of the draft in Slice 2.
 - B7. Each model entry shows its name. The app picks the model with the default flag first and the first model otherwise.
 - B8. Choosing a model stores the draft model choice. The first send uses that model.
-- B9. A started thread keeps its provider and model. Slice 1 changes no model in an existing thread.
-- B10. When no enabled provider is available, the composer shows a provider settings control and disables send. A setup-capable provider lets the control open the providers page of area 15. Otherwise the control stays disabled. B58 gives the rule for the environment of the draft in Slice 2.
+- B9. A started thread keeps its provider and model. Slice 1 changes no model in an existing thread. B80 says what the chooser shows in a started thread.
+- B10. When no enabled provider is available, the composer shows a provider settings control and disables send. The control opens the providers page with the form of `15-settings-and-preferences.md` B206. The baseline disables this control when it has no provider that a person can set up there. The local agent always has its form there, so its control is never disabled. This is a rule of Raktar Code, not baseline behaviour. B58 gives the rule for the environment of the draft in Slice 2.
 - B11. A provider record update changes the model list in the chooser.
 
 ### Permission mode
@@ -113,7 +116,7 @@ It adds these local terms.
 - B20. Send needs an enabled provider and a ready local connection. A draft send also needs an available project. B60 gives the connection rule for the environment of the draft or thread in Slice 2.
 - B21. The app clears the composer text after a send starts.
 - B22. While a thread has an in-flight run, send uses the steer choice through area 04. Area 04 B16 and B22 own the steer and queue fallback rules. While an approval request waits, `12-requests-and-approvals.md` B24 to B28 say what the send does first.
-- B23. Queued messages show above the composer with the queued count. Area 13 owns edit and remove of a queued message.
+- B23. Queued messages show above the composer with the queued count. Area 13 owns edit and remove of a queued message. The form and the fold of this list are a build choice.
 - B24. Text over 120,000 characters shows a notice with the excess count and sends nothing. The app trims outer white space first and then counts UTF-16 code units. The excess count uses the same unit. The baseline counts the larger of two lengths. They are the trimmed text, and the trimmed text with each citation written out in full. Citations wait for `11-conversation-timeline.md`.
 - B25. When a send fails before server acceptance, an empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action. This notice stays until the person closes it.
 
@@ -137,12 +140,21 @@ It adds these local terms.
 - B72. The text field of the composer shows at least two lines. It grows with its text up to a height of 208 logical pixels, and longer text scrolls inside it. In a draft the composer grows down. When it has no more room below, it moves up, so that its lower edge stays in the area. In a thread the composer grows up. This is baseline behaviour.
 - B73. At the first send the composer moves to the bottom of the area, before the app changes the route under B30. The draft heading goes away at the same time. The composer moves at once, with no motion. This is baseline behaviour. The baseline has a setting that shows the move as a motion, and it is off by default. That setting waits for `15-settings-and-preferences.md`.
 - B74. When the first send fails under B32, the composer goes back to its place in the draft. The draft heading shows again. This is baseline behaviour.
-- B75. A thread shows its composer at the bottom of the area. This also holds for a thread with no rows. This is baseline behaviour.
+- B75. A thread shows its composer at the bottom of the area. This also holds for a thread with no rows. This is baseline behaviour. `11-conversation-timeline.md` B46 gives the width of the composer, also for a draft.
 
 ### Slice 1 clarification: Focus and connection banner
 
 - B76. The text field of the composer gets the keyboard focus when a draft or a thread opens. An open rename field of the sidebar and the control of the draft project picker keep their focus. This is baseline behaviour.
 - B77. The connection banner of `14-interface-state-and-sync.md` B9 shows directly above the composer in a thread. In a draft it shows directly below the composer, and the composer keeps its place. In a low window of B71 the banner counts as a part of the composer for B72. This is baseline behaviour.
+
+### Slice 1 clarification: Parts of the composer and notice of the agent
+
+- B78. The composer has the text field at its top. One row stands below the text field. The provider and model chooser sits at the right side of this row. Send or Stop is at the right end, after the chooser. This is baseline behaviour. The form of the chooser is a build choice.
+- B79. The permission mode control always shows in the chooser. In a draft it also shows below the composer at the right end, with the name of the mode. In a thread it also shows beside the chooser while the mode is not the default of B13. This is baseline behaviour. The form of the control, also in a narrow composer, is a build choice.
+- B80. The chooser of a started thread opens too. It shows the model of the thread and the permission mode control. Each other model shows as disabled, with the reason. This is a rule of Raktar Code, not baseline behaviour. In the baseline the person can pick another model of the same agent there. That change waits, as B9 says.
+- B81. A notice stands under the top bar of a draft or thread while its agent has the status warning or error. The notice names the agent and gives its message. A first check has the status warning, so the notice shows then too. An agent with the status ready or disabled gets no such notice. In the baseline, an agent that needs a sign-in gets another form of this notice, which waits with the sign-in flows. This is baseline behaviour.
+- B82. The notice of B81 has a control for a new check, which follows `15-settings-and-preferences.md` B211, except that it shows no time since the last check. Another control closes the notice. A closed notice stays away until the app quits. It shows again sooner when the status, the sign-in status or the message of the agent changes. This is baseline behaviour, except the rule of `15-settings-and-preferences.md` B211 for the scope `state-operate`.
+- B83. The notice of B81 also has a control that opens the providers page with the form of `15-settings-and-preferences.md` B206. The baseline shows this control only for an agent with an install or sign-in flow. The local agent always has its form there, so this control always shows. This is a rule of Raktar Code, not baseline behaviour.
 
 ### Slice 2: Draft project picker
 
@@ -177,7 +189,7 @@ It adds these local terms.
 
 - B56. The provider and model chooser reads the provider records of the environment of the draft. When a draft moves to another environment, the chooser reads the provider records of that environment. A provider record update from another environment changes no choice of the draft.
 - B57. While the provider records of the environment of the draft load, the chooser shows a disabled control with no provider and no model.
-- B58. When the environment of the draft has no enabled provider, B10 and E4 apply to that environment. A setup-capable provider opens the providers page of `15-settings-and-preferences.md` for the environment of the draft.
+- B58. When the environment of the draft has no enabled provider, B10 and E4 apply to that environment. The control opens the providers page of `15-settings-and-preferences.md` for the environment of the draft.
 
 ### Slice 2: Send and connection
 
@@ -270,7 +282,7 @@ This area adds no server message and no wire field. The desktop app uses these c
 - E1. Text is empty or only white space with no in-flight run. Send is disabled and text stays in the composer.
 - E2. The person presses the send shortcut with no nonblank text. The composer sends nothing and keeps the text.
 - E3. Text is over 120,000 characters in the count of B24. The composer shows the excess count and sends nothing. The text stays in the composer.
-- E4. No enabled provider is available. Send is disabled and the provider settings control shows. With a setup-capable provider, the control opens the providers page. Otherwise it stays disabled and states that no provider is available. The app creates no thread or message.
+- E4. No enabled provider is available. Send is disabled and the provider settings control shows. The control opens the providers page under B10. The app creates no thread or message.
 - E5. The draft project is missing or unavailable. Send shows a notice and sends nothing. The draft stays.
 - E6. A draft route names an unknown draft id. The app returns to the home route and replaces history.
 - E7. The first send fails before server ownership. The draft returns to Saved with its choices. An empty composer gets the failed text back. A filled composer keeps the new text and shows a notice with a copy action.
@@ -300,7 +312,7 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A1. (B1, B2, B3, B4, B5, E6) Open a new draft, start the app again and open an unknown draft id. Check project, draft title, draft heading, saved fields, restored draft and home return.
 - A2. (B8, B28, B29, B30, B31, B32, E7, E15) Send a first message with long text and make the next send fail. Test a title of 50 emoji and of 51 emoji of two code units each. Test a title with an emoji made of several code points at the cut and white space at the cut. Check create command fields, title cut, route move, kept composer, Promoting state, draft removal and Saved state.
 - A3. (B6, B7, B8, B9, B11, E10, E11) Open the chooser with models, no default flag and one default entry. Choose a model and send. Check provider name and status, model names, default pick, stored choice, sent model, fixed model and live list update.
-- A4. (B10, E4) Remove every enabled provider. Check the provider settings control with and without a setup-capable provider and check disabled send.
+- A4. (B10, E4) Turn the local agent off. Check that send is disabled. Check that the provider settings control shows. Select it. Check that the providers page opens with the form of the local agent.
 - A5. (B12, B13, B14, B15, E14) Read the four permission modes, order, default and approval effects. Change the mode in a draft, in a thread and during a run. Check stored choice, next send and active run.
 - A6. (B16, B17, B18, B19, B20, B21, B22, B23, B24, B25, E1, E2, E3, E5, E8, E9) Type plain text and use the send shortcut. Try blank text, over-limit text, missing project, no connection and failed sends with empty and filled composer. Test a text over the limit only because of outer white space. Send while idle and while a run is active. Check plain text, automatic and steer choice, cleared composer, queue rows, copy notice, restored text and blocks.
 - A7. (B26, B27, E12, E13) Use Stop with empty and with filled composer during a run. Check the composer Stop, Stop command, pending state, repeat guard, ten second notice and Stop with no run.
@@ -316,6 +328,8 @@ This area adds no server message and no wire field. The desktop app uses these c
 - A17. (B70, B71, B72, B73, B74, B75) Open a draft in a window with a height of 545 logical pixels. Check that the upper edge of the composer sits 80 logical pixels above the middle of the area below the top bar. Check that the draft heading sits directly above the composer. Check that the empty text field has room for two lines. Make the window 544 logical pixels high. Check that the upper edge of the composer sits 192 logical pixels above the lower edge of the area. Type lines until the composer has no more room below. Check that its lower edge stays in the area. Type 20 more lines. Check that the text field is 208 logical pixels high. Check that its text scrolls inside it. Let the server hold its reply and send a first message. Check that the composer is at the bottom. Check that the draft heading is gone. Let the server refuse the message. Check that the composer and the draft heading are back in their place. Send again and let the server accept the message. Check that the composer is at the bottom after the route change. Open a thread with no rows. Check that its composer is at the bottom.
 - A18. (B76) Open a draft. Check that typed text goes into the composer. Open a thread. Check that typed text goes into the composer. Double click the row of another thread in the sidebar. Check that the rename field has the focus.
 - A19. (B77) Open a thread, end the connection and wait three seconds. Check that the banner shows directly above the composer. Open a draft, end the connection and wait three seconds. Check that the banner shows directly below the composer. Check that the composer keeps its place.
+- A20. (B9, B78, B79, B80) Open a draft. Check the text field at the top and the row below it with Send at the right and the chooser beside it. Check that the control below the composer names the mode Unrestricted. Choose Ask first in this control. Open the chooser. Check that it shows Ask first too. Send a first message. Check that the control shows beside the chooser of the thread. Choose Unrestricted. Check that the control shows in the chooser only. Open the chooser. Check that it shows the model of the thread. Check that each other model is disabled and gives a reason.
+- A21. (B81, B82, B83) Give the local agent a path with no program and open a draft. Check that the notice under the top bar names the agent and gives its message. Press the check control. Check that it is disabled while the check runs. Press the settings control. Check that the providers page shows the form of the agent. Close the settings screen and close the notice. Open a thread. Check that no such notice shows. Clear the path of the agent. Check that the notice shows again with the new message. Turn the agent off. Check that the notice goes away.
 
 ## Open questions
 

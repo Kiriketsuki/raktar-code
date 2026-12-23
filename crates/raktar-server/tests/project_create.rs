@@ -64,10 +64,10 @@ async fn create_project(
 
 fn accepted_project(reply: &CommandReply) -> ProjectRecord {
     match &reply.outcome {
-        CommandOutcome::Accepted {
-            reply: Reply::ProjectCreated { project },
-            ..
-        } => project.clone(),
+        CommandOutcome::Accepted { reply, .. } => match reply.as_ref() {
+            Reply::ProjectCreated { project } => project.clone(),
+            other => panic!("expected project reply, got {other:?}"),
+        },
         other => panic!("expected project reply, got {other:?}"),
     }
 }

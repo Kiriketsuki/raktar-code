@@ -170,3 +170,10 @@ pub enum StoredEdit {
         reply_text: String,
     },
 }
+
+/// One read model row and the projection position from one store read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadModelRowSnapshot {
+    pub row: Option<ReadModelRow>,
+    pub position: i64,
+}

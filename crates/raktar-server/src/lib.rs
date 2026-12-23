@@ -33,6 +33,7 @@ pub mod state_home;
 pub mod store_task;
 #[cfg(feature = "test-support")]
 pub mod test_actions;
+pub mod thread_parts;
 pub mod timestamp;
 mod value_reconcile;
 pub mod value_records;

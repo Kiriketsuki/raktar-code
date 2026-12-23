@@ -1,0 +1,70 @@
+use raktar_store::{CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store, TargetKind};
+
+fn temp_db(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let folder = std::env::temp_dir().join(format!("raktar-store-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("create temp folder");
+    let path = folder.join("state.db");
+    (folder, path)
+}
+
+#[test]
+fn read_model_row_snapshot_reads_one_row_and_projection_position_together() {
+    let (folder, path) = temp_db("snapshot");
+    let mut store = Store::open(&path).expect("open store");
+    let empty = store
+        .read_model_row_snapshot("thread", "thread-1")
+        .expect("empty snapshot");
+    assert!(empty.row.is_none());
+    assert_eq!(empty.position, 0);
+    let first = store
+        .commit(CommitRequest {
+            command_id: "cmd-1".to_string(),
+            target_kind: TargetKind::Thread,
+            target: "thread-1".to_string(),
+            target_stream: "thread:thread-1".to_string(),
+            command_name: "create-thread".to_string(),
+            accepted_at: 1,
+            status: CommandStatus::Accepted,
+            error: None,
+            reply_text: None,
+            events: vec![NewEvent {
+                event_id: "evt-1".to_string(),
+                stream: "thread:thread-1".to_string(),
+                stream_position: 1,
+                event_type: "thread.created".to_string(),
+                occurred_at: 1,
+                run_id: None,
+                turn_step_id: None,
+                payload: "rkm1 1 \"x\"".to_string(),
+                schema_version: 1,
+            }],
+            read_model_changes: vec![ReadModelChange::Put {
+                kind: "thread".to_string(),
+                key: "thread-1".to_string(),
+                record_text: "rkm1 1 \"record\"".to_string(),
+            }],
+            queued_actions: Vec::new(),
+        })
+        .expect("commit first");
+    assert_eq!(first.outcome_sequence, 1);
+    let snapshot = store
+        .read_model_row_snapshot("thread", "thread-1")
+        .expect("snapshot");
+    assert_eq!(snapshot.position, 1);
+    let row = snapshot.row.expect("row");
+    assert_eq!(row.kind, "thread");
+    assert_eq!(row.key, "thread-1");
+    assert_eq!(row.record_text, "rkm1 1 \"record\"");
+    let other_key = store
+        .read_model_row_snapshot("thread", "thread-2")
+        .expect("other key snapshot");
+    assert!(other_key.row.is_none());
+    assert_eq!(other_key.position, 1);
+    let other_kind = store
+        .read_model_row_snapshot("request", "thread-1")
+        .expect("other kind snapshot");
+    assert!(other_kind.row.is_none());
+    assert_eq!(other_kind.position, 1);
+    let _ = std::fs::remove_dir_all(&folder);
+}

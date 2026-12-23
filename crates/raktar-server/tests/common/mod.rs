@@ -2,6 +2,7 @@
 
 pub mod http;
 pub mod rig;
+pub mod thread_support;
 pub mod ws;
 
 use std::fs;

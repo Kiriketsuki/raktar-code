@@ -9,7 +9,7 @@ use common::ws::{Handshake, WebSocketClient, WsRead, connect};
 use common::{QUIET_WAIT, TempHome, read_identity};
 use raktar_core::{
     DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE,
-    PROVIDER_RECORD_SAVED_EVENT, ProviderCheckResult, RecordProviderCheck,
+    PROVIDER_RECORD_SAVED_EVENT, ProviderCheckResult, RecordProviderCheck, StartupReportRecord,
 };
 use raktar_messages::{Event, LocalAgentEnvironmentVariable, LocalAgentSettings, Value};
 use raktar_server::command_task::{LiveEvent, SettingsSaveOutcome};
@@ -324,6 +324,55 @@ async fn a27_b162_b163_local_agent_settings_update_redacts_secrets() {
         }])
     );
     assert!(!value.to_string().contains("hidden"));
+    rig.shutdown().await;
+}
+
+fn sample_startup_report() -> StartupReportRecord {
+    StartupReportRecord {
+        start_folder: "/work/start".to_string(),
+        start_folder_name: "start".to_string(),
+        startup_project: Some("project-1".to_string()),
+        startup_project_created: Some(true),
+        startup_thread: Some("thread-1".to_string()),
+        startup_thread_created: Some(true),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a26_b166_startup_report_is_in_snapshot_and_arrives_as_update() {
+    let rig = spawn_rig("environment-startup-report").await;
+    let session = session_token(rig.port);
+    let mut client = open_socket(rig.port, &session);
+    subscribe_environment(&mut client, json!({}));
+    let snapshot = expect_snapshot(&mut client);
+    assert_eq!(snapshot["startup_report"], JsonValue::Null);
+
+    let report = sample_startup_report();
+    let saved = rig
+        .system
+        .handle()
+        .record_startup_report(report.clone())
+        .await
+        .expect("record startup report");
+    assert_eq!(saved, report);
+    let (part, value) = expect_update(&mut client);
+    assert_eq!(part, "startup_report");
+    assert_eq!(
+        value,
+        json!({
+            "start_folder": "/work/start",
+            "start_folder_name": "start",
+            "startup_project": "project-1",
+            "startup_project_created": true,
+            "startup_thread": "thread-1",
+            "startup_thread_created": true
+        })
+    );
+
+    let mut second = open_socket(rig.port, &session);
+    subscribe_environment(&mut second, json!({}));
+    let snapshot = expect_snapshot(&mut second);
+    assert_eq!(snapshot["startup_report"], value);
     rig.shutdown().await;
 }
 

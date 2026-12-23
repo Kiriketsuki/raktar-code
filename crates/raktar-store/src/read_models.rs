@@ -5,7 +5,7 @@ use crate::error::{StoreError, corrupt};
 use crate::events::latest_sequence_on;
 use crate::types::{
     ReadModelChange, ReadModelRow, ReadModelRowSnapshot, ReadModelRowsSnapshot,
-    ReadModelThreadRowsSnapshot, ReadModelThreadSnapshot,
+    ReadModelThreadRowsSnapshot, ReadModelThreadSnapshot, ThreadPlace,
 };
 
 pub(crate) const PROJECTION_STATE_ROW_ID: i64 = 1;
@@ -92,6 +92,15 @@ impl Store {
         read_model_row_text_on(&self.connection, kind, key)
     }
 
+    /// Highest read model place in each run group of one kind.
+    pub fn read_max_places_by_thread(
+        &self,
+        kind: &str,
+        stride: i64,
+    ) -> Result<Vec<ThreadPlace>, StoreError> {
+        read_max_places_by_thread_on(&self.connection, kind, stride)
+    }
+
     /// Stored projection position. Only thread commits advance it.
     pub fn projection_position(&self) -> Result<i64, StoreError> {
         projection_position_on(&self.connection)
@@ -130,6 +139,34 @@ fn read_model_rows_on(
         result.push(row.map_err(StoreError::from_rusqlite)?);
     }
     Ok(result)
+}
+
+fn read_max_places_by_thread_on(
+    connection: &Connection,
+    kind: &str,
+    stride: i64,
+) -> Result<Vec<ThreadPlace>, StoreError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT thread_id, MAX(place) FROM read_models WHERE kind = ?1 AND thread_id IS NOT NULL AND place IS NOT NULL GROUP BY thread_id, place / ?2 ORDER BY thread_id ASC, MAX(place) ASC",
+        )
+        .map_err(StoreError::from_rusqlite)?;
+    let rows = statement
+        .query_map(params![kind, stride], map_thread_place_row)
+        .map_err(StoreError::from_rusqlite)?;
+    let mut places = Vec::new();
+    for row in rows {
+        places.push(row.map_err(StoreError::from_rusqlite)?);
+    }
+    Ok(places)
+}
+
+fn map_thread_place_row(row: &Row<'_>) -> rusqlite::Result<ThreadPlace> {
+    let thread_id: String = row.get(0)?;
+    let stored_place: i64 = row.get(1)?;
+    let place = u64::try_from(stored_place)
+        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, stored_place))?;
+    Ok(ThreadPlace { thread_id, place })
 }
 
 fn read_thread_rows_on(

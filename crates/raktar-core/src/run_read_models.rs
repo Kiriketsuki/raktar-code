@@ -16,7 +16,7 @@ const THREAD_MARK_PLACE: u64 = 0;
 #[derive(Default)]
 struct Touched {
     threads: BTreeSet<String>,
-    items: BTreeSet<String>,
+    items: Vec<ActivityItemRecord>,
     runs: BTreeSet<String>,
     attempts: BTreeSet<String>,
     marks: BTreeSet<String>,
@@ -30,6 +30,7 @@ pub(crate) fn read_model_changes(
     let touched = collect_touched(events)?;
     let mut changes = Vec::new();
     collect_thread_changes(before, after, &touched, &mut changes)?;
+    collect_item_changes(&touched.items, &mut changes)?;
     collect_record_changes(before, after, &touched, &mut changes)?;
     collect_mark_changes(before, after, &touched, &mut changes)?;
     Ok(changes)
@@ -49,7 +50,7 @@ fn collect_touched(events: &[raktar_messages::Event]) -> Result<Touched, CoreErr
             }
             crate::thread::ACTIVITY_ITEM_CHANGED_EVENT => {
                 let payload: ActivityItemChanged = decode_payload(event.payload.clone())?;
-                touched.items.insert(payload.item.item_id);
+                touched.items.push(payload.item);
             }
             RUN_CREATED_EVENT | RUN_UPDATED_EVENT => {
                 let record: RunRecord = decode_payload(event.payload.clone())?;
@@ -88,18 +89,14 @@ fn collect_thread_changes(
     Ok(())
 }
 
-fn push_item_change(
-    before: &DecisionState,
-    after: &DecisionState,
-    item_id: &str,
+fn collect_item_changes(
+    items: &[ActivityItemRecord],
     changes: &mut Vec<ReadModelChange>,
 ) -> Result<(), CoreError> {
-    if before.activity_item(item_id) != after.activity_item(item_id)
-        && let Some(record) = after.activity_item(item_id)
-    {
+    for record in items {
         changes.push(put_change(
             ACTIVITY_ITEM_RECORD_KIND,
-            item_id,
+            &record.item_id,
             encode_record(record)?,
             Some(&record.thread_id),
             Some(record.ordinal),
@@ -158,9 +155,6 @@ fn collect_record_changes(
     touched: &Touched,
     changes: &mut Vec<ReadModelChange>,
 ) -> Result<(), CoreError> {
-    for item_id in &touched.items {
-        push_item_change(before, after, item_id, changes)?;
-    }
     for run_id in &touched.runs {
         push_run_change(before, after, run_id, changes)?;
     }

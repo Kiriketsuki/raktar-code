@@ -166,6 +166,7 @@ impl StreamController {
         }
         let mut actions = Vec::new();
         self.apply_catalog(event, now, true, &mut actions);
+        self.resubscribe_absent_thread(now, &mut actions);
         actions
     }
 
@@ -299,6 +300,31 @@ impl StreamController {
             stream.retry.take_due(now);
             apply_thread_view(stream, ThreadEvent::Reconnect, now, actions);
         }
+    }
+
+    fn resubscribe_absent_thread(&mut self, now: Instant, actions: &mut Vec<StreamAction>) {
+        let Some(stream) = self.thread.as_ref() else {
+            return;
+        };
+        let thread_id = stream.thread_id.clone();
+        let needs = stream.absent
+            && !stream.subscription_open
+            && stream.view.phase() != ThreadPhase::Deleted;
+        if !needs || !self.catalog_lists(&thread_id) {
+            return;
+        }
+        if let Some(stream) = self.thread.as_mut() {
+            stream.absent = false;
+            apply_thread_view(stream, ThreadEvent::Reconnect, now, actions);
+        }
+    }
+
+    fn catalog_lists(&self, thread_id: &str) -> bool {
+        self.catalog
+            .threads()
+            .iter()
+            .chain(self.catalog.retired_threads().iter())
+            .any(|row| row.get(ID_FIELD).and_then(Value::as_str) == Some(thread_id))
     }
 
     pub fn catalog_revision(&self) -> u64 {

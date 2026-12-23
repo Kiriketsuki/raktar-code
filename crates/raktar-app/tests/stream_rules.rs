@@ -4,7 +4,10 @@ use raktar_app::stream_controller::{
     STREAM_RETRY_FIRST, STREAM_RETRY_MAX, StreamAction, StreamController,
 };
 use raktar_client::{CatalogPhase, CatalogStreamEvent, ThreadStreamEvent};
-use raktar_wire::{CatalogSnapshot, ErrorPayload, ErrorTag, ThreadSnapshot};
+use raktar_wire::{
+    CATALOG_CHANGE_THREAD_CHANGED, CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate,
+    ErrorPayload, ErrorTag, ThreadSnapshot,
+};
 use serde_json::json;
 
 fn catalog_snapshot(cursor: u64) -> CatalogSnapshot {
@@ -191,4 +194,78 @@ fn o6_r1_3_closed_streams_end_without_error_and_retry() {
             ..
         }
     )));
+}
+
+fn add_thread_update(cursor: u64) -> CatalogUpdate {
+    CatalogUpdate {
+        cursor,
+        change: Some(CatalogChange {
+            change_type: CATALOG_CHANGE_THREAD_CHANGED.to_string(),
+            location: Some(CatalogLocation::Active),
+            record: Some(json!({"id": "t1", "project_id": "p1", "title": "Alpha"})),
+            id: None,
+        }),
+    }
+}
+
+#[test]
+fn q2_r1_2_absent_thread_subscribes_again_when_catalog_lists_it_once() {
+    let now = Instant::now();
+    let mut controller = StreamController::new();
+    let _ = controller.start(now);
+    let _ = controller.route_changed(Some("t1".to_string()), now);
+    let without_t1 = CatalogSnapshot {
+        cursor: 1,
+        projects: vec![json!({"id": "p1", "title": "Work"})],
+        threads: Vec::new(),
+        retired_threads: Vec::new(),
+    };
+    let _ = controller.catalog_event(CatalogStreamEvent::Snapshot(without_t1), now);
+    let _ = controller.catalog_event(CatalogStreamEvent::Marker(None), now);
+    let mut details = serde_json::Map::new();
+    details.insert("reason".to_string(), json!("unknown-thread"));
+    let unknown = ErrorPayload::new(ErrorTag::NotFound, "thread not found").with_details(details);
+    let actions = controller.thread_event(ThreadStreamEvent::Error(unknown), now);
+    assert!(actions.is_empty());
+    assert!(controller.thread_data().expect("thread").absent);
+    let actions = controller.catalog_event(CatalogStreamEvent::Update(add_thread_update(2)), now);
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|action| matches!(
+                action,
+                StreamAction::SubscribeThread { thread_id, .. } if thread_id == "t1"
+            ))
+            .count(),
+        1
+    );
+    assert!(!controller.thread_data().expect("thread").absent);
+}
+
+#[test]
+fn q2_r1_2_the_same_catalog_update_twice_adds_no_second_subscription() {
+    let now = Instant::now();
+    let mut controller = StreamController::new();
+    let _ = controller.start(now);
+    let _ = controller.route_changed(Some("t1".to_string()), now);
+    let without_t1 = CatalogSnapshot {
+        cursor: 1,
+        projects: vec![json!({"id": "p1", "title": "Work"})],
+        threads: Vec::new(),
+        retired_threads: Vec::new(),
+    };
+    let _ = controller.catalog_event(CatalogStreamEvent::Snapshot(without_t1), now);
+    let _ = controller.catalog_event(CatalogStreamEvent::Marker(None), now);
+    let mut details = serde_json::Map::new();
+    details.insert("reason".to_string(), json!("unknown-thread"));
+    let unknown = ErrorPayload::new(ErrorTag::NotFound, "thread not found").with_details(details);
+    let _ = controller.thread_event(ThreadStreamEvent::Error(unknown), now);
+    let first = controller.catalog_event(CatalogStreamEvent::Update(add_thread_update(2)), now);
+    assert!(
+        first
+            .iter()
+            .any(|action| matches!(action, StreamAction::SubscribeThread { .. }))
+    );
+    let second = controller.catalog_event(CatalogStreamEvent::Update(add_thread_update(3)), now);
+    assert!(second.is_empty());
 }

@@ -199,7 +199,7 @@ fn resolve_thread(
     let row = catalog.thread(thread_id);
     let catalog_excludes = catalog.phase == CatalogPhase::Live && row.is_none();
     let detail_absent = matching.is_some_and(|data| data.absent) || phase == ThreadPhase::Deleted;
-    if catalog_excludes && detail_absent && !loaded {
+    if catalog_excludes && detail_absent {
         return RouteResult::ReturnHome;
     }
     if let Some(failure) = matching.and_then(|data| data.failure.as_ref())
@@ -751,5 +751,43 @@ mod tests {
             resolve_route(&route, &live, Some(&loaded)),
             RouteResult::Ready(RouteContent::Thread { .. })
         ));
+    }
+
+    #[test]
+    fn b17_e5_q1_r1_2_missing_goes_home_even_with_old_content() {
+        let route = thread_route("t1");
+        let view = RouteView::new()
+            .open(route.clone())
+            .apply_catalog(catalog(CatalogPhase::Live))
+            .apply_thread(Some(thread_data("t1", ThreadPhase::Live)));
+        let held = view
+            .clone()
+            .apply_catalog(catalog(CatalogPhase::Held))
+            .apply_thread(Some(thread_data("t1", ThreadPhase::Held)));
+        assert!(matches!(
+            held.result(),
+            RouteResult::Ready(RouteContent::Thread { .. })
+        ));
+        let live_without = CatalogData {
+            phase: CatalogPhase::Live,
+            projects: vec![project("p1", "Work")],
+            threads: vec![thread_row("t2", "p1", "Beta")],
+        };
+        let stale = held.apply_catalog(live_without.clone());
+        assert!(matches!(
+            stale.result(),
+            RouteResult::Ready(RouteContent::Thread { .. })
+        ));
+        let mut unknown = thread_data("t1", ThreadPhase::Synchronizing);
+        unknown.absent = true;
+        let gone = stale.apply_thread(Some(unknown));
+        assert_eq!(gone.route(), &Route::Home);
+        assert_eq!(gone.history().entries().len(), 2);
+        let mut deleted = thread_data("t1", ThreadPhase::Deleted);
+        deleted.has_projection = true;
+        assert_eq!(
+            resolve_route(&route, &live_without, Some(&deleted)),
+            RouteResult::ReturnHome
+        );
     }
 }

@@ -145,7 +145,12 @@ async fn commit_local_agent_decision(
     }
     let next_state =
         apply_decision_events(state, command_id, std::slice::from_ref(&decision.event))?;
-    if had_edits && let Err(error) = context.store.scrub_free_space().await {
+    if had_edits
+        && let Err(error) = context
+            .store
+            .scrub_with_pending(crate::sensitive_migration::SCRUB_PENDING_MARKER)
+            .await
+    {
         tracing::warn!(
             component = COMPONENT,
             event = "value_record_scrub_failed",

@@ -19,6 +19,7 @@ use crate::logging::COMPONENT;
 use crate::value_records::{ValueRecordError, write_value_record};
 
 pub(crate) const SENSITIVE_VALUE_MIGRATION_NAME: &str = "sensitive-value-records-v1";
+pub(crate) const SCRUB_PENDING_MARKER: &str = "free-space-scrub-pending";
 const UNREADABLE_MARK: &str = "unreadable-sensitive-record";
 const UNREADABLE_WARNING_EVENT: &str = "sensitive_value_migration_unreadable";
 

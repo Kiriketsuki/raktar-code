@@ -20,6 +20,33 @@ impl Store {
         Ok(found.is_some())
     }
 
+    /// Set or clear one named data migration marker.
+    pub fn set_data_migration_done(&mut self, name: &str, done: bool) -> Result<(), StoreError> {
+        if done {
+            self.connection
+                .execute(
+                    "INSERT OR IGNORE INTO data_migrations (name) VALUES (?1)",
+                    params![name],
+                )
+                .map_err(StoreError::from_rusqlite)?;
+        } else {
+            self.connection
+                .execute("DELETE FROM data_migrations WHERE name = ?1", params![name])
+                .map_err(StoreError::from_rusqlite)?;
+        }
+        Ok(())
+    }
+
+    /// Finish a pending free-space scrub and clear its marker.
+    pub fn finish_pending_scrub(&mut self, marker: &str) -> Result<bool, StoreError> {
+        if !self.data_migration_done(marker)? {
+            return Ok(false);
+        }
+        self.scrub_free_space()?;
+        self.set_data_migration_done(marker, false)?;
+        Ok(true)
+    }
+
     /// Apply one completed data migration and its completion marker.
     pub fn apply_data_migration(
         &mut self,

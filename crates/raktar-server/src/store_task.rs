@@ -74,8 +74,13 @@ enum StoreRequest {
     CommandRecords {
         reply: oneshot::Sender<Result<Vec<CommandRecord>, StoreError>>,
     },
-    ScrubFreeSpace {
+    ScrubWithPending {
+        marker: String,
         reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    FinishPendingScrub {
+        marker: String,
+        reply: oneshot::Sender<Result<bool, StoreError>>,
     },
     Shutdown,
 }
@@ -227,10 +232,28 @@ impl StoreHandle {
         }
     }
 
-    pub async fn scrub_free_space(&self) -> Result<(), StoreTaskError> {
+    pub async fn scrub_with_pending(&self, marker: &str) -> Result<(), StoreTaskError> {
         let (reply, reply_rx) = oneshot::channel();
         self.requests
-            .send(StoreRequest::ScrubFreeSpace { reply })
+            .send(StoreRequest::ScrubWithPending {
+                marker: marker.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
+    pub async fn finish_pending_scrub(&self, marker: &str) -> Result<bool, StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.requests
+            .send(StoreRequest::FinishPendingScrub {
+                marker: marker.to_string(),
+                reply,
+            })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
         match reply_rx.await {
@@ -285,8 +308,19 @@ async fn run_store_task(mut store: Store, mut inbox: mpsc::Receiver<StoreRequest
             StoreRequest::CommandRecords { reply } => {
                 send_store_reply(reply, store.command_records(), "command records");
             }
-            StoreRequest::ScrubFreeSpace { reply } => {
-                send_store_reply(reply, store.scrub_free_space(), "scrub free space");
+            StoreRequest::ScrubWithPending { marker, reply } => {
+                send_store_reply(
+                    reply,
+                    scrub_with_pending(&mut store, &marker),
+                    "scrub free space",
+                );
+            }
+            StoreRequest::FinishPendingScrub { marker, reply } => {
+                send_store_reply(
+                    reply,
+                    store.finish_pending_scrub(&marker),
+                    "finish pending scrub",
+                );
             }
             StoreRequest::Shutdown => {
                 if let Err(error) = store.checkpoint_for_shutdown() {
@@ -315,5 +349,27 @@ fn send_store_reply<T>(
             operation = operation,
             message = "store reply receiver dropped"
         );
+    }
+}
+
+fn scrub_with_pending(store: &mut Store, marker: &str) -> Result<(), StoreError> {
+    match store.scrub_free_space() {
+        Ok(()) => {
+            if store.data_migration_done(marker)? {
+                store.set_data_migration_done(marker, false)?;
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if let Err(marker_error) = store.set_data_migration_done(marker, true) {
+                tracing::warn!(
+                    component = COMPONENT,
+                    event = "free_space_scrub_marker_failed",
+                    error_tag = marker_error.kind().as_str(),
+                    message = marker_error.message()
+                );
+            }
+            Err(error)
+        }
     }
 }

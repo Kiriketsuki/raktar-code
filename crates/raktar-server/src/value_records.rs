@@ -130,19 +130,21 @@ pub fn delete_all_value_records(state_home: &Path) -> Result<usize, ValueRecordE
 }
 
 pub(crate) struct PreparedValueChanges {
-    backups: Vec<(PathBuf, Option<Vec<u8>>)>,
+    backups: Vec<(PathBuf, RecordBackup)>,
     deletes: Vec<PathBuf>,
+}
+
+enum RecordBackup {
+    Absent,
+    Bytes(Vec<u8>),
+    Moved(PathBuf),
 }
 
 impl PreparedValueChanges {
     pub(crate) fn rollback(mut self) -> Result<(), ValueRecordError> {
         let mut first_error = None;
         for (path, backup) in self.backups.drain(..).rev() {
-            let result = match backup {
-                Some(bytes) => write_value_bytes(&path, &bytes),
-                None => delete_path(&path),
-            };
-            if let Err(error) = result
+            if let Err(error) = restore_backup(&path, backup)
                 && first_error.is_none()
             {
                 first_error = Some(error);
@@ -155,9 +157,15 @@ impl PreparedValueChanges {
     }
 
     pub(crate) fn apply_after_commit(mut self) -> Result<(), ValueRecordError> {
-        self.backups.clear();
+        let mut cleanup = Vec::new();
+        for (_, backup) in self.backups.drain(..) {
+            if let RecordBackup::Moved(path) = backup {
+                cleanup.push(path);
+            }
+        }
+        cleanup.append(&mut self.deletes);
         let mut first_error = None;
-        for path in self.deletes.drain(..) {
+        for path in cleanup {
             if let Err(error) = delete_path_with_retries(&path) {
                 if truncate_value_record(&path).is_err() {
                     tracing::warn!(
@@ -207,18 +215,18 @@ pub(crate) fn prepare_value_changes(
     }
     let mut backups = Vec::with_capacity(puts.len());
     for (path, value) in puts {
-        let backup = match read_existing_bytes(&path) {
+        let backup = match backup_existing_record(&path) {
             Ok(backup) => backup,
             Err(error) => {
                 rollback_backups(backups);
                 return Err(error);
             }
         };
+        backups.push((path.clone(), backup));
         if let Err(error) = write_value_bytes(&path, &value) {
             rollback_backups(backups);
             return Err(error);
         }
-        backups.push((path, backup));
     }
     Ok(PreparedValueChanges { backups, deletes })
 }
@@ -236,21 +244,35 @@ fn write_value_bytes(path: &Path, bytes: &[u8]) -> Result<(), ValueRecordError> 
     replace_temp_file(&temp, path)
 }
 
-fn read_existing_bytes(path: &Path) -> Result<Option<Vec<u8>>, ValueRecordError> {
+fn backup_existing_record(path: &Path) -> Result<RecordBackup, ValueRecordError> {
     match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(ValueRecordError::Unreadable),
+        Ok(bytes) => Ok(RecordBackup::Bytes(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(RecordBackup::Absent),
+        Err(_) => move_unreadable_record(path),
     }
 }
 
-fn rollback_backups(backups: Vec<(PathBuf, Option<Vec<u8>>)>) {
+fn move_unreadable_record(path: &Path) -> Result<RecordBackup, ValueRecordError> {
+    let parent = path.parent().ok_or(ValueRecordError::WriteFailed)?;
+    let backup_path = parent.join(format!("{TEMP_FILE_PREFIX}backup-{}", Uuid::new_v4()));
+    fs::rename(path, &backup_path).map_err(|_| ValueRecordError::WriteFailed)?;
+    Ok(RecordBackup::Moved(backup_path))
+}
+
+fn restore_backup(path: &Path, backup: RecordBackup) -> Result<(), ValueRecordError> {
+    match backup {
+        RecordBackup::Absent => delete_path(path),
+        RecordBackup::Bytes(bytes) => write_value_bytes(path, &bytes),
+        RecordBackup::Moved(backup_path) => {
+            delete_path(path)?;
+            fs::rename(&backup_path, path).map_err(|_| ValueRecordError::WriteFailed)
+        }
+    }
+}
+
+fn rollback_backups(backups: Vec<(PathBuf, RecordBackup)>) {
     for (path, backup) in backups.into_iter().rev() {
-        let result = match backup {
-            Some(bytes) => write_value_bytes(&path, &bytes),
-            None => delete_path(&path),
-        };
-        if let Err(error) = result {
+        if let Err(error) = restore_backup(&path, backup) {
             tracing::warn!(
                 component = COMPONENT,
                 event = "value_record_rollback_failed",

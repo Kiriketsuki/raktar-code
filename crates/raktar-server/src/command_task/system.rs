@@ -112,6 +112,16 @@ impl CommandSystem {
             crate::value_reconcile::reconcile_rows(store.state_home(), &rows)
                 .map_err(CommandSystemError::ValueRecord)?;
         }
+        if let Err(error) =
+            store.finish_pending_scrub(crate::sensitive_migration::SCRUB_PENDING_MARKER)
+        {
+            tracing::warn!(
+                component = COMPONENT,
+                event = "pending_free_space_scrub_failed",
+                error_tag = error.kind().as_str(),
+                message = error.message()
+            );
+        }
         let queue = prepare_follow_up(&mut store, &follow_up_config)?;
         let (store_handle, store_join) = StoreHandle::spawn(store, settings_file_rejected);
         let (live, _) = broadcast::channel(LIVE_SUBSCRIBER_CAPACITY);
@@ -218,6 +228,18 @@ impl CommandSystem {
             }
         }
         self.reconcile_value_records().await;
+        if let Err(error) = self
+            .store_handle
+            .finish_pending_scrub(crate::sensitive_migration::SCRUB_PENDING_MARKER)
+            .await
+        {
+            tracing::warn!(
+                component = COMPONENT,
+                event = "pending_free_space_scrub_failed",
+                error_tag = error.tag(),
+                message = error.message()
+            );
+        }
         self.store_handle.shutdown().await;
         if let Some(join) = self.store_join.take() {
             log_store_join(join.await);

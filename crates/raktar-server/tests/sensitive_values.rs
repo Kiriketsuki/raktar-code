@@ -5,6 +5,8 @@ mod support;
 
 #[path = "sensitive_values/migration_and_agent.rs"]
 mod migration_and_agent;
+#[path = "sensitive_values/records.rs"]
+mod records;
 #[path = "sensitive_values/save_rules.rs"]
 mod save_rules;
 

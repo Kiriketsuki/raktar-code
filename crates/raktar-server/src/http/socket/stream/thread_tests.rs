@@ -334,10 +334,7 @@ fn b32_stopped_item_status_sends_the_whole_item_in_place_of_a_chunk() {
         let event = activity_event(9, item("item-1", "Hello", status), Some(3));
         let frame = thread_update_envelope("sub", 9, &event, true).expect("frame");
         assert!(frame.payload.get("text_chunk").is_none(), "status {status}");
-        assert_eq!(
-            frame.payload["event"]["type"],
-            ACTIVITY_ITEM_CHANGED_EVENT
-        );
+        assert_eq!(frame.payload["event"]["type"], ACTIVITY_ITEM_CHANGED_EVENT);
         assert_eq!(frame.payload["event"]["payload"]["item"]["status"], status);
         assert_eq!(
             frame.payload["event"]["payload"]["item"]["body"]["text"],

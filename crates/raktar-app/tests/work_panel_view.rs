@@ -15,7 +15,7 @@ use raktar_app::shell_runner::ShellHandle;
 use raktar_app::shortcuts::{Platform, effective_work_panel_toggle_chord, shortcut_label};
 use raktar_app::sidebar_view::SIDEBAR_PANEL_ID;
 use raktar_app::storage::FileStateStore;
-use raktar_app::theme::{MAIN_CONTENT_PADDING, TOP_BAR_HEIGHT};
+use raktar_app::theme::TOP_BAR_HEIGHT;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_app::work_panel_model::{WorkPanelPlacement, WorkPanelThreadState};
 use raktar_app::work_panel_texts;
@@ -138,6 +138,7 @@ fn catalog() -> CatalogData {
         projects: vec![ProjectRow {
             project_id: "p1".to_string(),
             title: "Work".to_string(),
+            updated_at: None,
         }]
         .into(),
         threads: vec![
@@ -145,11 +146,15 @@ fn catalog() -> CatalogData {
                 thread_id: "t1".to_string(),
                 project_id: "p1".to_string(),
                 title: "Alpha".to_string(),
+                created_at: None,
+                last_person_message_at: None,
             },
             ThreadRow {
                 thread_id: "t2".to_string(),
                 project_id: "p1".to_string(),
                 title: "Beta".to_string(),
+                created_at: None,
+                last_person_message_at: None,
             },
         ]
         .into(),
@@ -392,7 +397,7 @@ fn b52_a15_docked_width_stands_beside_chat_and_gives_way(cx: &mut TestAppContext
     let chat = visual
         .debug_bounds(raktar_app::work_panel_view::WORK_PANEL_CONVERSATION_ID)
         .expect("chat area");
-    assert!((chat.size.width.as_f32() + 2.0 * MAIN_CONTENT_PADDING - 804.0).abs() < 0.5);
+    assert!((chat.size.width.as_f32() - 804.0).abs() < 0.5);
     visual.simulate_resize(size(px(1000.0), px(700.0)));
     visual.run_until_parked();
     support::draw(&mut visual);
@@ -403,7 +408,7 @@ fn b52_a15_docked_width_stands_beside_chat_and_gives_way(cx: &mut TestAppContext
     let chat = visual
         .debug_bounds(raktar_app::work_panel_view::WORK_PANEL_CONVERSATION_ID)
         .expect("narrow chat area");
-    assert!((chat.size.width.as_f32() + 2.0 * MAIN_CONTENT_PADDING - 360.0).abs() < 0.5);
+    assert!((chat.size.width.as_f32() - 360.0).abs() < 0.5);
     assert!(visual.debug_bounds(WORK_PANEL_OVERLAY_DIM_ID).is_none());
 }
 
@@ -526,12 +531,11 @@ fn b48_b53_a16_only_one_overlay_takes_the_press_outside(cx: &mut TestAppContext)
     support::draw(&mut visual);
     assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
-    visual.simulate_click(point(px(100.0), px(300.0)), Modifiers::none());
-    support::draw(&mut visual);
-    let panel_open = visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some();
-    let sidebar_open = visual.debug_bounds(SIDEBAR_PANEL_ID).is_some();
-    assert!(panel_open ^ sidebar_open, "one overlay must stay open");
     visual.simulate_click(point(px(694.0), px(300.0)), Modifiers::none());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
+    visual.simulate_click(point(px(100.0), px(300.0)), Modifiers::none());
     support::draw(&mut visual);
     assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());

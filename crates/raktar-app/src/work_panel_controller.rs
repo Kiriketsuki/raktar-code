@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, KeyBinding, MouseDownEvent,
-    ParentElement, Stateful, Styled, Window, div, px, rgb,
+    App, ClickEvent, Context, Div, FocusHandle, Global, InteractiveElement, KeyBinding,
+    MouseDownEvent, ParentElement, Stateful, Styled, Window, div, px, rgb,
 };
 
 use crate::focus_return::FocusReturn;
@@ -17,7 +17,7 @@ use crate::shortcuts::{
     effective_work_panel_toggle_chord,
 };
 use crate::sidebar_frame::SidebarMode;
-use crate::theme::{CONTROL_PADDING_X, Theme, WORK_PANEL_HEADER_HEIGHT};
+use crate::theme::{CONTROL_PADDING_X, SIDEBAR_WIDTH, Theme, WORK_PANEL_HEADER_HEIGHT};
 use crate::work_panel_model::{
     WorkPanelFrameView, WorkPanelModel, WorkPanelPlacement, WorkPanelTabKey, WorkPanelThreadKey,
     WorkPanelThreadState,
@@ -66,9 +66,39 @@ impl WorkPanelRuntime {
     }
 }
 
+struct WorkPanelActionsBound;
+
+impl Global for WorkPanelActionsBound {}
+
 pub(crate) fn bind_work_panel_shortcuts(cx: &mut App) -> Result<(), String> {
     bind_work_panel_toggle(cx)?;
-    bind_close_panel_tab(cx)
+    bind_close_panel_tab(cx)?;
+    if !cx.has_global::<WorkPanelActionsBound>() {
+        cx.set_global(WorkPanelActionsBound);
+        cx.on_action(|_: &ToggleWorkPanel, cx| dispatch_work_panel_toggle(cx));
+        cx.on_action(|_: &ClosePanelTab, cx| dispatch_close_panel_tab(cx));
+    }
+    Ok(())
+}
+
+fn dispatch_work_panel_toggle(cx: &mut App) {
+    let windows = cx.windows();
+    for window in windows {
+        if let Some(handle) = window.downcast::<MainWindow>() {
+            let _ = handle.update(cx, |view, window, cx| view.toggle_work_panel(window, cx));
+        }
+    }
+}
+
+fn dispatch_close_panel_tab(cx: &mut App) {
+    let windows = cx.windows();
+    for window in windows {
+        if let Some(handle) = window.downcast::<MainWindow>() {
+            let _ = handle.update(cx, |view, window, cx| {
+                view.close_active_work_panel_tab(window, cx);
+            });
+        }
+    }
 }
 
 fn bind_work_panel_toggle(cx: &mut App) -> Result<(), String> {
@@ -174,24 +204,6 @@ impl MainWindow {
         self.work_panel.model = next;
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         cx.notify();
-    }
-
-    pub(crate) fn on_toggle_work_panel_action(
-        &mut self,
-        _: &ToggleWorkPanel,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.toggle_work_panel(window, cx);
-    }
-
-    pub(crate) fn on_close_panel_tab_action(
-        &mut self,
-        _: &ClosePanelTab,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_active_work_panel_tab(window, cx);
     }
 
     pub fn open_work_panel_preview(
@@ -324,67 +336,48 @@ impl MainWindow {
         }
     }
 
-    pub(crate) fn render_main_window_root(
-        &self,
-        theme: Theme,
-        top_bar: Div,
-        main_area: Div,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let mut root = div()
-            .id("main-window-root")
-            .flex()
-            .flex_col()
-            .size_full()
-            .track_focus(&self.root_focus)
-            .bg(rgb(theme.palette.background))
-            .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
-            .on_action(cx.listener(MainWindow::on_toggle_work_panel_action))
-            .on_action(cx.listener(MainWindow::on_close_panel_tab_action))
-            .on_key_down(cx.listener(MainWindow::on_root_key_down))
-            .child(top_bar);
-        if self.app_shown
-            && let Some(notice) = self.notice_view.clone()
-        {
-            root = root.child(notice);
-        }
-        let content_row = self.render_work_panel_frame(&theme, main_area, cx);
-        root.child(content_row)
-    }
-
-    pub(crate) fn render_work_panel_frame(
+    pub(crate) fn render_work_panel_route(
         &self,
         theme: &Theme,
-        main_area: Div,
+        route_content: Div,
         cx: &mut Context<Self>,
     ) -> Div {
         let Some(key) = self.current_work_panel_thread_key() else {
-            return self.render_frame_content(theme, main_area, cx);
+            return route_content;
         };
         if !self.app_shown || !self.work_panel_thread_ready() {
-            return self.render_frame_content(theme, main_area, cx);
+            return route_content;
         }
         let state = self.work_panel.model.thread(&key);
         let has_project = self.work_panel_has_project();
         let open = state.is_open() && has_project;
+        let base = self.render_thread_area(theme, route_content, has_project, open, cx);
         let frame = self.work_panel_frame_view();
-        let main_with_header = self.render_thread_area(theme, main_area, has_project, open, cx);
-        let base = self
-            .render_frame_content(theme, main_with_header, cx)
-            .min_w(px(0.0));
-        if frame.placement == WorkPanelPlacement::Hidden {
-            return base;
-        }
-        let focus_handles = self.work_panel_tab_focuses(&state);
         let row = div()
             .relative()
             .flex()
             .flex_row()
-            .flex_1()
-            .w_full()
+            .size_full()
             .min_h(px(0.0))
             .child(base);
-        self.render_work_panel_on_row(row, theme, &state, &focus_handles, cx)
+        let row = if frame.placement == WorkPanelPlacement::Hidden {
+            row
+        } else {
+            let focus_handles = self.work_panel_tab_focuses(&state);
+            self.render_work_panel_on_row(row, theme, &state, &focus_handles, cx)
+        };
+        let left = if self.sidebar_frame().view().sidebar == SidebarMode::Docked {
+            SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
+        div()
+            .absolute()
+            .top(px(0.0))
+            .bottom(px(0.0))
+            .left(px(left))
+            .right(px(0.0))
+            .child(row)
     }
 
     fn render_work_panel_on_row(
@@ -428,14 +421,13 @@ impl MainWindow {
         }
     }
 
-    fn render_thread_area(
+    fn render_thread_header(
         &self,
         theme: &Theme,
-        main_area: Div,
         has_project: bool,
         open: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let platform = Platform::current();
         let toggle_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
             this.toggle_work_panel(window, cx);
@@ -448,7 +440,7 @@ impl MainWindow {
             self.work_panel_toggle_focus(),
             toggle_click,
         );
-        let header = div()
+        div()
             .id(WORK_PANEL_HEADER_ID)
             .debug_selector(|| WORK_PANEL_HEADER_ID.to_string())
             .flex()
@@ -461,7 +453,18 @@ impl MainWindow {
             .px(px(CONTROL_PADDING_X))
             .border_b_1()
             .border_color(rgb(theme.palette.border))
-            .child(toggle);
+            .child(toggle)
+    }
+
+    fn render_thread_area(
+        &self,
+        theme: &Theme,
+        main_area: Div,
+        has_project: bool,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let header = self.render_thread_header(theme, has_project, open, cx);
         let conversation = div()
             .id(WORK_PANEL_CONVERSATION_ID)
             .debug_selector(|| WORK_PANEL_CONVERSATION_ID.to_string())

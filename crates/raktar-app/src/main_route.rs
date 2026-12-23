@@ -148,7 +148,8 @@ impl MainWindow {
             draft_content: self.draft_content(cx),
             home_note: self.home_note,
         };
-        render_route_content(theme, self.view.result(), input)
+        let content = render_route_content(theme, self.view.result(), input);
+        self.render_work_panel_route(theme, content, cx)
     }
 
     fn draft_content(&self, cx: &App) -> DraftViewContent {

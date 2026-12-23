@@ -248,20 +248,38 @@ impl FieldLayout {
         let cursor = model.snap_position(model.cursor());
         let display_offset = model.display_offset(cursor.line, cursor.byte);
         let cursor_visual = self.visual_for_offset(cursor.line, display_offset);
-        let (mut anchor_line, mut anchor_visual) = self.scroll_anchor;
+        let (anchor_line, anchor_visual) = self.scroll_anchor;
         let cursor_before_anchor = cursor.line < anchor_line
             || (cursor.line == anchor_line && cursor_visual < anchor_visual);
         if cursor_before_anchor {
             self.scroll_anchor = (cursor.line, cursor_visual);
             return;
         }
+        if self.cursor_within_anchor(
+            anchor_line,
+            anchor_visual,
+            cursor.line,
+            cursor_visual,
+            capacity,
+        ) {
+            return;
+        }
+        self.scroll_anchor = self.anchor_ending_at(cursor.line, cursor_visual, capacity);
+    }
+
+    fn cursor_within_anchor(
+        &self,
+        anchor_line: usize,
+        anchor_visual: usize,
+        cursor_line: usize,
+        cursor_visual: usize,
+        capacity: usize,
+    ) -> bool {
         let mut line = anchor_line;
         let mut visual = anchor_visual;
-        let mut visible = false;
         for _ in 0..capacity {
-            if line == cursor.line && visual == cursor_visual {
-                visible = true;
-                break;
+            if line == cursor_line && visual == cursor_visual {
+                return true;
             }
             let count = self
                 .entries
@@ -277,28 +295,32 @@ impl FieldLayout {
                 break;
             }
         }
-        if visible {
-            return;
-        }
-        let mut back_line = cursor.line;
-        let mut back_visual = cursor_visual;
+        false
+    }
+
+    fn anchor_ending_at(
+        &self,
+        cursor_line: usize,
+        cursor_visual: usize,
+        capacity: usize,
+    ) -> (usize, usize) {
+        let mut line = cursor_line;
+        let mut visual = cursor_visual;
         for _ in 1..capacity {
-            if back_visual > 0 {
-                back_visual = back_visual.saturating_sub(1);
-            } else if back_line > 0 {
-                back_line = back_line.saturating_sub(1);
-                back_visual = self
+            if visual > 0 {
+                visual = visual.saturating_sub(1);
+            } else if line > 0 {
+                line = line.saturating_sub(1);
+                visual = self
                     .entries
-                    .get(back_line)
+                    .get(line)
                     .map(|entry| entry.visual_count.saturating_sub(1))
                     .unwrap_or(0);
             } else {
                 break;
             }
         }
-        anchor_line = back_line;
-        anchor_visual = back_visual;
-        self.scroll_anchor = (anchor_line, anchor_visual);
+        (line, visual)
     }
 
     fn update_horizontal_scroll(&mut self, model: &TextModel, metrics: &dyn TextMetrics) {

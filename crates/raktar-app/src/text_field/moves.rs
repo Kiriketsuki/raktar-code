@@ -49,85 +49,64 @@ pub fn command_for_key(
     modifiers: KeyModifiers,
     platform: Platform,
 ) -> Option<MoveCommand> {
+    arrow_command(key, modifiers, platform)
+        .or_else(|| delete_command(key, modifiers, platform))
+        .or_else(|| edge_command(key, modifiers.primary))
+        .or_else(|| shortcut_command(key, modifiers, platform))
+}
+
+fn arrow_command(key: &str, modifiers: KeyModifiers, platform: Platform) -> Option<MoveCommand> {
+    let primary = modifiers.primary;
+    let alt = modifiers.alt;
+    let word = (alt && platform == Platform::MacOs) || (primary && platform == Platform::Other);
+    let mac_line = primary && platform == Platform::MacOs;
+    let plain = !alt && !primary;
+    match key {
+        "left" if word => Some(MoveCommand::WordLeft),
+        "left" if mac_line => Some(MoveCommand::Home),
+        "left" if plain => Some(MoveCommand::Left),
+        "right" if word => Some(MoveCommand::WordRight),
+        "right" if mac_line => Some(MoveCommand::End),
+        "right" if plain => Some(MoveCommand::Right),
+        "up" if primary => Some(MoveCommand::DocStart),
+        "up" if !alt => Some(MoveCommand::Up),
+        "down" if primary => Some(MoveCommand::DocEnd),
+        "down" if !alt => Some(MoveCommand::Down),
+        _ => None,
+    }
+}
+
+fn edge_command(key: &str, primary: bool) -> Option<MoveCommand> {
+    match key {
+        "home" if primary => Some(MoveCommand::DocStart),
+        "home" => Some(MoveCommand::Home),
+        "end" if primary => Some(MoveCommand::DocEnd),
+        "end" => Some(MoveCommand::End),
+        _ => None,
+    }
+}
+
+fn delete_command(key: &str, modifiers: KeyModifiers, platform: Platform) -> Option<MoveCommand> {
+    let primary = modifiers.primary;
+    let alt = modifiers.alt;
+    let mac_line = primary && platform == Platform::MacOs;
+    let word = (alt && platform == Platform::MacOs) || (primary && platform == Platform::Other);
+    let plain = !alt && !primary;
+    match key {
+        "backspace" if mac_line => Some(MoveCommand::DeleteToLineStart),
+        "backspace" if word => Some(MoveCommand::WordBackspace),
+        "backspace" if plain => Some(MoveCommand::Backspace),
+        "delete" if mac_line => Some(MoveCommand::DeleteToLineEnd),
+        "delete" if word => Some(MoveCommand::WordDelete),
+        "delete" if plain => Some(MoveCommand::Delete),
+        _ => None,
+    }
+}
+
+fn shortcut_command(key: &str, modifiers: KeyModifiers, platform: Platform) -> Option<MoveCommand> {
     let primary = modifiers.primary;
     let alt = modifiers.alt;
     match key {
-        "left" => {
-            if alt && platform == Platform::MacOs || primary && platform == Platform::Other {
-                Some(MoveCommand::WordLeft)
-            } else if primary && platform == Platform::MacOs {
-                Some(MoveCommand::Home)
-            } else if !alt && !primary {
-                Some(MoveCommand::Left)
-            } else {
-                None
-            }
-        }
-        "right" => {
-            if alt && platform == Platform::MacOs || primary && platform == Platform::Other {
-                Some(MoveCommand::WordRight)
-            } else if primary && platform == Platform::MacOs {
-                Some(MoveCommand::End)
-            } else if !alt && !primary {
-                Some(MoveCommand::Right)
-            } else {
-                None
-            }
-        }
-        "up" => {
-            if primary {
-                Some(MoveCommand::DocStart)
-            } else if alt {
-                None
-            } else {
-                Some(MoveCommand::Up)
-            }
-        }
-        "down" => {
-            if primary {
-                Some(MoveCommand::DocEnd)
-            } else if alt {
-                None
-            } else {
-                Some(MoveCommand::Down)
-            }
-        }
-        "home" => Some(if primary {
-            MoveCommand::DocStart
-        } else {
-            MoveCommand::Home
-        }),
-        "end" => Some(if primary {
-            MoveCommand::DocEnd
-        } else {
-            MoveCommand::End
-        }),
-        "backspace" => {
-            if primary && platform == Platform::MacOs {
-                Some(MoveCommand::DeleteToLineStart)
-            } else if (alt && platform == Platform::MacOs)
-                || (primary && platform == Platform::Other)
-            {
-                Some(MoveCommand::WordBackspace)
-            } else if !alt && !primary {
-                Some(MoveCommand::Backspace)
-            } else {
-                None
-            }
-        }
-        "delete" => {
-            if primary && platform == Platform::MacOs {
-                Some(MoveCommand::DeleteToLineEnd)
-            } else if (alt && platform == Platform::MacOs)
-                || (primary && platform == Platform::Other)
-            {
-                Some(MoveCommand::WordDelete)
-            } else if !alt && !primary {
-                Some(MoveCommand::Delete)
-            } else {
-                None
-            }
-        }
         "a" if primary => Some(MoveCommand::SelectAll),
         "c" if primary => Some(MoveCommand::Copy),
         "x" if primary => Some(MoveCommand::Cut),

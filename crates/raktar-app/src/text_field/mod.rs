@@ -1,8 +1,13 @@
 //! Shared text field model and GPUI view.
 
+mod composition;
+mod edit;
+mod input;
 pub mod layout;
 pub mod model;
+mod mouse;
 pub mod moves;
+mod paint;
 pub mod text;
 pub mod undo;
 

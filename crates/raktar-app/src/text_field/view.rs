@@ -4,9 +4,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Font, Hsla, KeyDownEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, ShapedLine,
-    Subscription, UTF16Selection, Window, WindowTextSystem, px, size,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Font, Hsla, KeyDownEvent,
+    Pixels, ShapedLine, Subscription, Window, WindowTextSystem, px,
 };
 
 use super::layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
@@ -354,7 +353,7 @@ impl TextFieldView {
         window.focus(&self.focus_handle, cx);
     }
 
-    fn now_ms(&self, cx: &App) -> u64 {
+    pub(super) fn now_ms(&self, cx: &App) -> u64 {
         (self.clock)(cx)
     }
 
@@ -394,7 +393,7 @@ impl TextFieldView {
         window.notify_text_selection_changed(&self.focus_handle);
     }
 
-    fn edit_model(
+    pub(super) fn edit_model(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -476,69 +475,90 @@ impl TextFieldView {
         let shift = modifiers.shift;
         let alt = modifiers.alt;
         let primary = modifiers.secondary(cx);
+        if key == "enter" {
+            self.on_enter(event, primary, window, cx);
+            return;
+        }
+        if key == "escape" && !modifiers.modified() {
+            self.on_escape(event, primary, window, cx);
+            return;
+        }
+        if key == "tab" {
+            let composition_open = self.model.borrow().is_composing();
+            cx.emit(TextEvent::Key(key_event(
+                TextKey::Tab,
+                event,
+                primary,
+                composition_open,
+            )));
+            return;
+        }
         let key_modifiers = KeyModifiers {
             shift,
             alt,
             primary,
         };
-        if key == "enter" {
-            let composition_open = self.model.borrow().is_composing();
-            if composition_open {
-                let now = self.now_ms(cx);
-                self.edit_model(window, cx, |model| model.commit_composition(None, now));
-            }
-            cx.emit(TextEvent::Key(TextKeyEvent {
-                key: TextKey::Enter,
-                shift,
-                alt,
-                primary,
-                repeat: event.is_held,
-                composition_open,
-            }));
-            cx.stop_propagation();
-            return;
-        }
-        if key == "escape" && !modifiers.modified() {
-            let composition_open = self.model.borrow().is_composing();
-            if composition_open {
-                self.edit_model(window, cx, TextModel::cancel_composition);
-                cx.stop_propagation();
-                return;
-            }
-            if handle_escape_key(&self.open_parts, event, window, cx) {
-                cx.stop_propagation();
-                return;
-            }
-            cx.emit(TextEvent::Key(TextKeyEvent {
-                key: TextKey::Escape,
-                shift,
-                alt,
-                primary,
-                repeat: event.is_held,
-                composition_open: false,
-            }));
-            cx.stop_propagation();
-            return;
-        }
-        if key == "tab" {
-            cx.emit(TextEvent::Key(TextKeyEvent {
-                key: TextKey::Tab,
-                shift,
-                alt,
-                primary,
-                repeat: event.is_held,
-                composition_open: self.model.borrow().is_composing(),
-            }));
-            return;
-        }
-        let platform = if cx.platform_info().is_mac() {
-            Platform::MacOs
-        } else {
-            Platform::Other
-        };
+        let platform = platform_for(cx);
         let Some(command) = command_for_key(key, key_modifiers, platform) else {
             return;
         };
+        self.on_command(command, shift, window, cx);
+        cx.stop_propagation();
+    }
+
+    fn on_enter(
+        &mut self,
+        event: &KeyDownEvent,
+        primary: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composition_open = self.model.borrow().is_composing();
+        if composition_open {
+            let now = self.now_ms(cx);
+            self.edit_model(window, cx, |model| model.commit_composition(None, now));
+        }
+        cx.emit(TextEvent::Key(key_event(
+            TextKey::Enter,
+            event,
+            primary,
+            composition_open,
+        )));
+        cx.stop_propagation();
+    }
+
+    fn on_escape(
+        &mut self,
+        event: &KeyDownEvent,
+        primary: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model.borrow().is_composing() {
+            self.edit_model(window, cx, TextModel::cancel_composition);
+            cx.stop_propagation();
+            return;
+        }
+        if handle_escape_key(&self.open_parts, event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        cx.emit(TextEvent::Key(key_event(
+            TextKey::Escape,
+            event,
+            primary,
+            false,
+        )));
+        cx.stop_propagation();
+    }
+
+    fn on_command(
+        &mut self,
+        command: MoveCommand,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let now = self.now_ms(cx);
         match command {
             MoveCommand::Copy => self.copy(cx),
@@ -548,316 +568,30 @@ impl TextFieldView {
                 self.edit_model(window, cx, |model| model.apply_command(other, shift, now));
             }
         }
-        cx.stop_propagation();
-    }
-
-    pub(super) fn on_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        window.focus(&self.focus_handle, cx);
-        let Some(position) = self.position_for_point(event.position) else {
-            return;
-        };
-        self.dragging.set(true);
-        let hidden = self.model.borrow().hidden();
-        let click_count = event.click_count.max(1);
-        if click_count >= 3 {
-            self.edit_model(window, cx, |model| model.select_line_at(position));
-        } else if click_count == 2 && !hidden {
-            self.edit_model(window, cx, |model| model.select_word_at(position));
-        } else if event.modifiers.shift && click_count == 1 {
-            self.edit_model(window, cx, |model| model.select_to(position, true));
-        } else {
-            self.edit_model(window, cx, |model| model.select_to(position, false));
-        }
-        cx.stop_propagation();
-    }
-
-    pub(super) fn on_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.dragging.set(false);
-    }
-
-    pub(super) fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if !self.dragging.get() {
-            return;
-        }
-        let Some(target) = self.position_for_point(position) else {
-            return;
-        };
-        let current = self.take_model();
-        let before_cursor = current.cursor();
-        let before_selection = current.selection();
-        let next = current.select_to(target, true);
-        let changed = next.selection() != before_selection || next.cursor() != before_cursor;
-        *self.model.borrow_mut() = next;
-        if changed {
-            cx.notify();
-        }
-    }
-
-    fn position_for_point(&self, point: Point<Pixels>) -> Option<Position> {
-        let geometry = self.geometry.borrow();
-        let first = geometry.rows.first()?;
-        let y = point.y.as_f32();
-        let row = match geometry
-            .rows
-            .iter()
-            .find(|row| y >= row.top && y < row.bottom)
-        {
-            Some(row) => row,
-            None => {
-                if y < first.top {
-                    first
-                } else {
-                    geometry.rows.last()?
-                }
-            }
-        };
-        let model = self.model.borrow();
-        let cache = self.shape_cache.borrow();
-        let Some(cached) = cache.shapes.get(&row.line_id) else {
-            return Some(Position::new(
-                row.line,
-                model.model_offset(row.line, row.display_start),
-            ));
-        };
-        let unwrapped_x =
-            point.x.as_f32() - geometry.content_left + geometry.scroll_x + row.row_start_x;
-        let display_byte = cached
-            .shaped
-            .closest_index_for_x(px(unwrapped_x))
-            .clamp(row.display_start, row.display_end);
-        Some(Position::new(
-            row.line,
-            model.model_offset(row.line, display_byte),
-        ))
     }
 }
 
-impl EntityInputHandler for TextFieldView {
-    fn text_for_range(
-        &mut self,
-        range: Range<usize>,
-        adjusted_range: &mut Option<Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let model = self.model.borrow();
-        if model.hidden() {
-            return None;
-        }
-        let start = model.position_from_utf16(range.start);
-        let end = model.position_from_utf16(range.end);
-        if let Some(adjusted) = adjusted_range {
-            *adjusted = Some(model.position_to_utf16(start)..model.position_to_utf16(end));
-        }
-        Some(model.text_between(start, end))
+fn key_event(
+    key: TextKey,
+    event: &KeyDownEvent,
+    primary: bool,
+    composition_open: bool,
+) -> TextKeyEvent {
+    let modifiers = event.keystroke.modifiers;
+    TextKeyEvent {
+        key,
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+        primary,
+        repeat: event.is_held,
+        composition_open,
     }
+}
 
-    fn selected_text_range(
-        &mut self,
-        ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let model = self.model.borrow();
-        if model.hidden() || (ignore_disabled_input && !model.can_edit()) {
-            return None;
-        }
-        match model.selection() {
-            Some((start, end)) => {
-                let reversed = model.cursor() == start;
-                Some(UTF16Selection {
-                    range: model.position_to_utf16(start)..model.position_to_utf16(end),
-                    reversed,
-                })
-            }
-            None => {
-                let offset = model.position_to_utf16(model.cursor());
-                Some(UTF16Selection {
-                    range: offset..offset,
-                    reversed: false,
-                })
-            }
-        }
-    }
-
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Range<usize>> {
-        let model = self.model.borrow();
-        if model.hidden() {
-            return None;
-        }
-        let (start, end) = model.composition_range()?;
-        Some(model.position_to_utf16(start)..model.position_to_utf16(end))
-    }
-
-    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.now_ms(cx);
-        self.edit_model(window, cx, |model| model.commit_composition(None, now));
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let now = self.now_ms(cx);
-        let text_owned = text.to_string();
-        if self.model.borrow().is_composing() {
-            self.edit_model(window, cx, |model| {
-                model.commit_composition(Some(&text_owned), now)
-            });
-            return;
-        }
-        let mapped = range.map(|range| {
-            let model = self.model.borrow();
-            (
-                model.position_from_utf16(range.start),
-                model.position_from_utf16(range.end),
-            )
-        });
-        let kind = if text.chars().count() == 1 && !text.contains('\n') && !text.contains('\r') {
-            EditKind::Typing
-        } else {
-            EditKind::Paste
-        };
-        self.edit_model(window, cx, |model| {
-            model.insert_text_at(mapped, &text_owned, kind, now)
-        });
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        new_text: &str,
-        new_selected_range: Option<Range<usize>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let now = self.now_ms(cx);
-        let composing = self.model.borrow().is_composing();
-        let mapped = if composing {
-            None
-        } else {
-            range.map(|range| {
-                let model = self.model.borrow();
-                (
-                    model.position_from_utf16(range.start),
-                    model.position_from_utf16(range.end),
-                )
-            })
-        };
-        let cursor_utf16 = new_selected_range.map(|range| range.end);
-        let text = new_text.to_string();
-        self.edit_model(window, cx, |model| {
-            model.compose_at(mapped, &text, cursor_utf16, now)
-        });
-    }
-
-    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = item.text() else {
-            return;
-        };
-        let now = self.now_ms(cx);
-        self.edit_model(window, cx, |model| model.paste(&text, now));
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        element_bounds: Bounds<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        let model = self.model.borrow();
-        if model.hidden() {
-            return None;
-        }
-        let position = model.position_from_utf16(range_utf16.start);
-        let display = model.display_offset(position.line, position.byte);
-        let line_id = model.line_id_at(position.line);
-        drop(model);
-        let geometry = self.geometry.borrow();
-        let Some(row) = geometry.rows.iter().find(|row| {
-            row.line == position.line && display >= row.display_start && display <= row.display_end
-        }) else {
-            return Some(element_bounds);
-        };
-        let cache = self.shape_cache.borrow();
-        let Some(cached) = cache.shapes.get(&line_id) else {
-            return Some(element_bounds);
-        };
-        let row_start = cached.shaped.x_for_index(row.display_start).as_f32();
-        let x = cached.shaped.x_for_index(display).as_f32() - row_start;
-        let origin = gpui::point(px(geometry.content_left + x), px(row.top));
-        Some(Bounds::new(
-            origin,
-            size(px(theme::TEXT_FIELD_CARET_WIDTH), px(row.bottom - row.top)),
-        ))
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        point: Point<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        if self.model.borrow().hidden() {
-            return None;
-        }
-        let position = self.position_for_point(point)?;
-        let model = self.model.borrow();
-        Some(model.position_to_utf16(position))
-    }
-
-    fn set_selected_text_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.model.borrow().hidden() {
-            return;
-        }
-        let (start, end) = {
-            let model = self.model.borrow();
-            (
-                model.position_from_utf16(range_utf16.start),
-                model.position_from_utf16(range_utf16.end),
-            )
-        };
-        self.edit_model(window, cx, |model| {
-            model.select_to(start, false).select_to(end, true)
-        });
-    }
-
-    fn text_length_utf16(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        let model = self.model.borrow();
-        if model.hidden() {
-            return None;
-        }
-        Some(model.utf16_len())
-    }
-
-    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.model.borrow().can_edit()
+fn platform_for(cx: &App) -> Platform {
+    if cx.platform_info().is_mac() {
+        Platform::MacOs
+    } else {
+        Platform::Other
     }
 }

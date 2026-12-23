@@ -242,7 +242,7 @@ fn a45_rejected_save_returns_conflict_and_keeps_row() {
     let _ = process.finish();
     let store = Store::open(state_home::database_path(&home.path)).expect("open store");
     let events = store.read_events(&EventFilter::default()).expect("events");
-    assert_eq!(events.len(), before + 1);
+    assert_eq!(events.len(), before + 2);
     let record_event = events.last().expect("provider record event");
     assert_eq!(record_event.event_type, PROVIDER_RECORD_SAVED_EVENT);
     let decoded =

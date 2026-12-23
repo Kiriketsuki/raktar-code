@@ -54,6 +54,7 @@ mod project;
 mod provider;
 mod provider_engine;
 mod run;
+mod startup_report;
 mod thread;
 mod value;
 
@@ -77,6 +78,7 @@ pub use run::{
     ApprovalRequestEnd, ApprovalRequestOutcome, AttemptRecord, PendingRequestSummary,
     QueuedMessage, RunRecord,
 };
+pub use startup_report::StartupReportRecord;
 pub use thread::ThreadRecord;
 pub use value::{
     ErrorKind, FromValue, ReadError, ToValue, Value, ValueError, WriteError, record_field,

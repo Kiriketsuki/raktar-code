@@ -33,6 +33,7 @@ mod run_state;
 mod run_types;
 mod server_settings;
 mod settings_file;
+mod startup_report;
 pub mod text;
 mod thread;
 
@@ -77,7 +78,7 @@ pub use provider::{
     ProviderCheckResult, ProviderDecision, RecordProviderCheck, check_cache_lifetime_ms,
     decode_stored_provider_record, record_provider_check,
 };
-pub use raktar_messages::{ProjectRecord, ThreadRecord};
+pub use raktar_messages::{ProjectRecord, StartupReportRecord, ThreadRecord};
 pub use run_commands::{
     ApprovalRequestEnded, ApprovalRequestPending, SendMessage, StopThread,
     decide_approval_request_ended, decide_approval_request_pending, decide_send_message,
@@ -118,6 +119,10 @@ pub use server_settings::{
 pub use settings_file::{
     ResetServerSettings, SETTING_EVENT_PREFIX, SETTINGS_FILE_RESET_EVENT, SettingsFileRejected,
     reject_settings_file, replay_setting_event, reset_settings_file, settings_file_guard,
+};
+pub use startup_report::{
+    RecordStartupReport, STARTUP_REPORT_CHANGED_EVENT, STARTUP_REPORT_KEY, STARTUP_REPORT_KIND,
+    StartupReportDecision, read_startup_report_record, record_startup_report,
 };
 pub use text::{ID_MAX_LENGTH, cut_utf16, id_within_limit, trim_white_space, utf16_length};
 pub use thread::{
@@ -444,6 +449,7 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
             Ok(next)
         }
         PROVIDER_RECORD_SAVED_EVENT => provider::apply_provider_record_changed(state, event),
+        STARTUP_REPORT_CHANGED_EVENT => startup_report::apply_startup_report_changed(state, event),
         PROJECT_CREATED_EVENT => project::apply_project_created(state, event),
         THREAD_CREATED_EVENT
         | THREAD_RENAMED_EVENT

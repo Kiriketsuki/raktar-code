@@ -4,14 +4,13 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::code_tokenizer::{CodeState, language_from_info, tokenize_line};
+use crate::code_tokenizer::{CodeState, TokenKind, language_from_info, tokenize_line};
 use crate::message_text_parser::{Block, CodeBlock, ParsedText, Span, SpanStyle};
-use crate::theme::{Palette, code_color};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RunStyle {
-    pub color: Option<u32>,
-    pub background: Option<u32>,
+    pub token: Option<TokenKind>,
+    pub code: bool,
     pub bold: bool,
     pub italic: bool,
     pub strikethrough: bool,
@@ -44,27 +43,22 @@ impl PreparedText {
     }
 }
 
-pub fn prepare_text(parsed: &ParsedText, palette: Palette) -> PreparedText {
+pub fn prepare_text(parsed: &ParsedText) -> PreparedText {
     let mut leaves = BTreeMap::new();
     let mut next = 0usize;
-    prepare_blocks(&parsed.blocks, &mut next, &mut leaves, palette);
+    prepare_blocks(&parsed.blocks, &mut next, &mut leaves);
     PreparedText { leaves }
 }
 
-fn prepare_blocks(
-    blocks: &[Block],
-    next: &mut usize,
-    leaves: &mut BTreeMap<usize, PreparedLeaf>,
-    palette: Palette,
-) {
+fn prepare_blocks(blocks: &[Block], next: &mut usize, leaves: &mut BTreeMap<usize, PreparedLeaf>) {
     for block in blocks {
         let id = take_id(next);
         match block {
             Block::Paragraph(spans) | Block::Heading { spans, .. } => {
-                leaves.insert(id, inline_leaf(spans, palette));
+                leaves.insert(id, inline_leaf(spans));
             }
             Block::CodeBlock(code) => {
-                leaves.insert(id, code_leaf(code, palette));
+                leaves.insert(id, code_leaf(code));
             }
             Block::Quote(inner) => prepare_blocks(inner, next, leaves, palette),
             Block::List(list) => {
@@ -75,12 +69,12 @@ fn prepare_blocks(
             Block::Table(table) => {
                 for cell in &table.headers {
                     let cell_id = take_id(next);
-                    leaves.insert(cell_id, inline_leaf(cell, palette));
+                    leaves.insert(cell_id, inline_leaf(cell));
                 }
                 for row in &table.rows {
                     for cell in row {
                         let cell_id = take_id(next);
-                        leaves.insert(cell_id, inline_leaf(cell, palette));
+                        leaves.insert(cell_id, inline_leaf(cell));
                     }
                 }
             }
@@ -95,7 +89,7 @@ fn take_id(next: &mut usize) -> usize {
     id
 }
 
-fn inline_leaf(spans: &[Span], palette: Palette) -> PreparedLeaf {
+fn inline_leaf(spans: &[Span]) -> PreparedLeaf {
     let mut text = String::new();
     let mut runs = Vec::new();
     for span in spans {
@@ -105,7 +99,7 @@ fn inline_leaf(spans: &[Span], palette: Palette) -> PreparedLeaf {
         if start < end {
             runs.push(PreparedRun {
                 range: start..end,
-                style: span_style(span.style, palette),
+                style: span_style(span.style),
             });
         }
     }
@@ -116,17 +110,17 @@ fn inline_leaf(spans: &[Span], palette: Palette) -> PreparedLeaf {
     }
 }
 
-fn span_style(style: SpanStyle, palette: Palette) -> RunStyle {
+fn span_style(style: SpanStyle) -> RunStyle {
     RunStyle {
-        color: None,
-        background: style.code.then_some(palette.code_background),
+        token: None,
+        code: style.code,
         bold: style.bold,
         italic: style.italic,
         strikethrough: style.strikethrough,
     }
 }
 
-fn code_leaf(code: &CodeBlock, palette: Palette) -> PreparedLeaf {
+fn code_leaf(code: &CodeBlock) -> PreparedLeaf {
     let code_text = code.copy_text();
     let language = language_from_info(&code.language);
     let mut state = CodeState::default();
@@ -150,7 +144,7 @@ fn code_leaf(code: &CodeBlock, palette: Palette) -> PreparedLeaf {
                 runs.push(PreparedRun {
                     range: start..end,
                     style: RunStyle {
-                        color: Some(code_color(palette, token.kind)),
+                        token: Some(token.kind),
                         ..RunStyle::default()
                     },
                 });

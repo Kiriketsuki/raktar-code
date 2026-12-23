@@ -280,7 +280,6 @@ mod tests {
     use super::*;
     use crate::message_text_parser::parse_message_text;
     use crate::message_text_prepared::prepare_text;
-    use crate::theme::LIGHT_PALETTE;
 
     #[test]
     fn b24_parse_is_rate_limited_and_newer_results_win() {
@@ -392,7 +391,7 @@ mod tests {
 
     fn apply_text(model: &mut MessageTextModel, generation: u64, text: &str) -> bool {
         let parsed = parse_message_text(text, false);
-        let prepared = prepare_text(&parsed, LIGHT_PALETTE);
+        let prepared = prepare_text(&parsed);
         model.apply_parse(generation, parsed, prepared)
     }
 

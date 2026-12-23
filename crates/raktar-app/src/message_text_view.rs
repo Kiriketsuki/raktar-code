@@ -102,12 +102,11 @@ impl MessageTextView {
         preserve_line_breaks: bool,
         cx: &mut Context<Self>,
     ) {
-        let palette = theme::palette_for(cx);
         cx.spawn(async move |this, cx| {
             let (parsed, prepared) = cx
                 .background_spawn(async move {
                     let parsed = parse_message_text(&text, preserve_line_breaks);
-                    let prepared = prepare_text(&parsed, palette);
+                    let prepared = prepare_text(&parsed);
                     (parsed, prepared)
                 })
                 .await;
@@ -570,7 +569,7 @@ pub(crate) fn leaf_highlights(
         push_styled_range(
             &mut runs,
             run.range.clone(),
-            run_highlight(run.style),
+            run_highlight(run.style, palette),
             selection.as_ref(),
             palette,
         );
@@ -578,13 +577,13 @@ pub(crate) fn leaf_highlights(
     runs
 }
 
-fn run_highlight(style: RunStyle) -> HighlightStyle {
+fn run_highlight(style: RunStyle, palette: Palette) -> HighlightStyle {
     let mut highlight = HighlightStyle::default();
-    if let Some(color) = style.color {
-        highlight.color = Some(rgb(color).into());
+    if let Some(kind) = style.token {
+        highlight.color = Some(rgb(theme::code_color(palette, kind)).into());
     }
-    if let Some(background) = style.background {
-        highlight.background_color = Some(rgb(background).into());
+    if style.code {
+        highlight.background_color = Some(rgb(palette.code_background).into());
     }
     if style.bold {
         highlight.font_weight = Some(FontWeight::BOLD);

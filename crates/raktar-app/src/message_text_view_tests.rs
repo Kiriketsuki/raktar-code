@@ -1,7 +1,8 @@
-use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{Hsla, Modifiers, TestAppContext, VisualTestContext, point, px, rgb};
 
-use crate::code_tokenizer::{reset_tokenize_calls, tokenize_call_count};
-use crate::message_text_view::{MessageTextBlockView, MessageTextView};
+use crate::code_tokenizer::{TokenKind, reset_tokenize_calls, tokenize_call_count};
+use crate::message_text_view::{MessageTextBlockView, MessageTextView, leaf_highlights};
+use crate::theme::{self, Theme};
 
 fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
@@ -60,4 +61,48 @@ fn m4_block_view_shows_only_one_top_level_block(cx: &mut TestAppContext) {
         .unwrap_or_default();
     assert!(tree.contains("second"));
     assert!(!tree.contains("first"));
+}
+
+#[gpui::test]
+fn p1_render_takes_current_palette_without_new_parse(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Theme::light()));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        MessageTextView::new("`inline`\n\n```rust\nlet x = 1;\n```", false, cx)
+    });
+    activate(cx);
+    draw(cx);
+    assert!(!view.read_with(cx, |view, _| view.model().blocks().is_empty()));
+    let generation = view.read_with(cx, |view, _| {
+        (view.model().generation(), view.model().applied_generation())
+    });
+    cx.update(|cx| cx.set_global(Theme::dark()));
+    draw(cx);
+    let after = view.read_with(cx, |view, _| {
+        (view.model().generation(), view.model().applied_generation())
+    });
+    assert_eq!(after, generation);
+    let dark = cx.update(|cx| theme::palette_for(cx));
+    let (inline, code) = view.read_with(cx, |view, _| {
+        (
+            view.model().prepared().leaf(0).cloned(),
+            view.model().prepared().leaf(1).cloned(),
+        )
+    });
+    let inline = inline.expect("inline leaf");
+    let code = code.expect("code leaf");
+    let plain = leaf_highlights(&inline, None, dark);
+    assert!(plain.iter().any(|(range, style)| {
+        range.start == 0 && style.background_color == Some(rgb(dark.code_background).into())
+    }));
+    let selected = leaf_highlights(&inline, Some(0..6), dark);
+    assert!(selected.iter().any(|(range, style)| {
+        range.start == 0 && style.background_color == Some(rgb(dark.selection_background).into())
+    }));
+    let keyword: Hsla = rgb(theme::code_color(dark, TokenKind::Keyword)).into();
+    let code_runs = leaf_highlights(&code, None, dark);
+    assert!(
+        code_runs
+            .iter()
+            .any(|(_, style)| style.color == Some(keyword))
+    );
 }

@@ -1,8 +1,8 @@
 use super::super::frames;
-use super::catalog::ReplayError;
 use super::live::dispatch_live_event;
-use super::thread::{build_thread_replay, snapshot_for_projection, thread_snapshot_envelope};
-use super::{CatalogSubscription, StreamState};
+use super::replay::{ReplayError, build_replay};
+use super::thread::{snapshot_for_projection, thread_snapshot_envelope};
+use super::{CatalogSubscription, StreamState, SubscriptionKind};
 use crate::command_task::LiveEvent;
 use crate::thread_parts::{PageToken, ThreadProjection};
 use raktar_core::{ThreadRecord, thread_stream};
@@ -133,7 +133,7 @@ fn a11_b35_thread_replay_over_event_bound_falls_back_to_snapshot() {
         })
         .collect();
     assert!(matches!(
-        build_thread_replay("sub", 0, &events),
+        build_replay(SubscriptionKind::Thread, "sub", 0, &events),
         Err(ReplayError::SnapshotFallback)
     ));
 }
@@ -156,7 +156,7 @@ fn a11_b35_thread_replay_over_byte_bound_falls_back_to_snapshot() {
         schema_version: 1,
     };
     assert!(matches!(
-        build_thread_replay("sub", 0, &[stored]),
+        build_replay(SubscriptionKind::Thread, "sub", 0, &[stored]),
         Err(ReplayError::SnapshotFallback)
     ));
 }

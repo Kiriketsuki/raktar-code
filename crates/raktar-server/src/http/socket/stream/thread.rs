@@ -2,20 +2,18 @@
 
 use raktar_core::thread_stream;
 use raktar_messages::{Event, Value as CoreValue, from_text};
-use raktar_store::{EventFilter, StoredEvent};
-use raktar_wire::{
-    Envelope, EnvelopeKind, ErrorTag, THREAD_REPLAY_MAX_BYTES, THREAD_REPLAY_MAX_EVENTS,
-    ThreadSnapshot, ThreadUpdate, encode_socket,
-};
+use raktar_store::StoredEvent;
+use raktar_wire::{Envelope, EnvelopeKind, ErrorTag, ThreadSnapshot, ThreadUpdate};
 use serde::Serialize;
 use serde_json::{Map, Number, Value as JsonValue};
 
 use super::super::frames::{self, THREAD_STREAM};
-use super::catalog::{ReplayError, latest_sequence};
+use super::catalog::latest_sequence;
 use super::live::internal_error;
+use super::replay::{Replay, ReplayError, read_replay};
 use super::{
-    CatalogSubscription, ERROR_STORE_READ, ERROR_UPDATE_ENCODE, REPLAY_COUNT_EXTRA, StreamState,
-    queue_error,
+    CatalogSubscription, ERROR_EVENT_DECODE, ERROR_STORE_READ, ERROR_UPDATE_ENCODE, StreamState,
+    SubscriptionKind, queue_error,
 };
 use crate::command_task::CommandHandle;
 use crate::http::respond::{self, REASON_UNKNOWN_THREAD};
@@ -41,11 +39,6 @@ struct EventJson<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     turn_step_id: Option<&'a str>,
     payload: JsonValue,
-}
-
-pub(super) struct ThreadReplay {
-    pub(super) frames: Vec<Envelope>,
-    pub(super) cursor: u64,
 }
 
 pub(super) async fn subscribe_thread(
@@ -106,11 +99,21 @@ async fn resume_thread(
     if cursor > latest {
         return open_with_snapshot(state, id, &thread_id, projection, wait_for_marker);
     }
-    match replay_thread(commands, &id, &thread_id, cursor, latest).await {
+    match read_replay(
+        commands,
+        SubscriptionKind::Thread,
+        &id,
+        cursor,
+        latest,
+        Some(thread_stream(&thread_id)),
+    )
+    .await
+    {
         Ok(replay) => register_replay(state, id, &thread_id, replay, wait_for_marker),
         Err(ReplayError::SnapshotFallback) => {
             open_with_snapshot(state, id, &thread_id, projection, wait_for_marker)
         }
+        Err(ReplayError::Parse) => fail_subscribe(state, &id, ERROR_EVENT_DECODE),
         Err(ReplayError::Internal) => fail_subscribe(state, &id, ERROR_STORE_READ),
     }
 }
@@ -153,7 +156,7 @@ fn register_replay(
     mut state: StreamState,
     id: String,
     thread_id: &str,
-    replay: ThreadReplay,
+    replay: Replay,
     wait_for_marker: bool,
 ) -> (StreamState, bool) {
     let cursor = replay.cursor;
@@ -170,71 +173,6 @@ fn register_replay(
     }
     state.subscriptions.push(subscription);
     (state, true)
-}
-
-async fn replay_thread(
-    commands: &CommandHandle,
-    id: &str,
-    thread_id: &str,
-    cursor: u64,
-    latest: u64,
-) -> Result<ThreadReplay, ReplayError> {
-    let start = i64::try_from(cursor).map_err(|_| ReplayError::Internal)?;
-    let end = i64::try_from(latest).map_err(|_| ReplayError::Internal)?;
-    let limit = u32::try_from(THREAD_REPLAY_MAX_EVENTS.saturating_add(REPLAY_COUNT_EXTRA))
-        .map_err(|_| ReplayError::Internal)?;
-    let filter = EventFilter {
-        start,
-        end: Some(end),
-        stream: Some(thread_stream(thread_id)),
-        event_type: None,
-        command_id: None,
-        limit: Some(limit),
-    };
-    let events = commands
-        .read_events(filter)
-        .await
-        .map_err(|_| ReplayError::Internal)?;
-    build_thread_replay(id, cursor, &events)
-}
-
-pub(super) fn build_thread_replay(
-    id: &str,
-    cursor: u64,
-    events: &[StoredEvent],
-) -> Result<ThreadReplay, ReplayError> {
-    if events.len() > THREAD_REPLAY_MAX_EVENTS {
-        return Err(ReplayError::SnapshotFallback);
-    }
-    let mut frames = Vec::with_capacity(events.len());
-    let mut total_bytes = 0_usize;
-    let mut last_cursor = cursor;
-    for stored in events {
-        let event_cursor = u64::try_from(stored.seq).map_err(|_| ReplayError::Internal)?;
-        let event = decode_stored_event(stored)?;
-        let frame = thread_update_envelope(id, event_cursor, &event)?;
-        let bytes = encode_socket(&frame)
-            .map_err(|_| ReplayError::Internal)?
-            .len();
-        total_bytes = total_bytes
-            .checked_add(bytes)
-            .ok_or(ReplayError::SnapshotFallback)?;
-        if total_bytes > THREAD_REPLAY_MAX_BYTES {
-            return Err(ReplayError::SnapshotFallback);
-        }
-        frames.push(frame);
-        last_cursor = event_cursor;
-    }
-    Ok(ThreadReplay {
-        frames,
-        cursor: last_cursor,
-    })
-}
-
-fn decode_stored_event(stored: &StoredEvent) -> Result<Event, ReplayError> {
-    let mut event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Internal)?;
-    event.event_sequence = u64::try_from(stored.seq).map_err(|_| ReplayError::Internal)?;
-    Ok(event)
 }
 
 pub(super) fn snapshot_for_projection(
@@ -293,6 +231,16 @@ pub(super) fn thread_update_envelope(
         &update,
     )
     .ok_or(ReplayError::Internal)
+}
+
+pub(super) fn stored_update_envelope(
+    id: &str,
+    stored: &StoredEvent,
+    cursor: u64,
+) -> Result<Envelope, ReplayError> {
+    let mut event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
+    event.event_sequence = u64::try_from(stored.seq).map_err(|_| ReplayError::Internal)?;
+    thread_update_envelope(id, cursor, &event)
 }
 
 fn event_json(event: &Event, sequence: u64) -> Result<JsonValue, ReplayError> {

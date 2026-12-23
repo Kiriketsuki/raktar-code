@@ -1,14 +1,13 @@
 //! Live event fan out, lag fill and subscription error frames.
 
-use raktar_messages::{Event, from_text};
 use raktar_store::{EventFilter, StoredEvent};
 use raktar_wire::{Envelope, ErrorPayload, ErrorTag};
 
 use super::super::super::respond::{REASON_WINDOW_FULL, reason_payload};
 use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
-use super::catalog::{ReplayError, latest_sequence, live_update_envelope, stored_update_envelope};
+use super::catalog::latest_sequence;
 use super::environment::{self, parts_for_event, read_part_value, update_envelope};
-use super::thread::thread_update_envelope;
+use super::replay::{ReplayError, live_envelope, stored_envelope};
 use super::{
     CatalogSubscription, ERROR_EVENT_DECODE, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ,
     ERROR_UPDATE_ENCODE, StreamState, SubscriptionKind, queue_error,
@@ -18,7 +17,6 @@ use crate::logging::COMPONENT;
 
 const ERROR_EVENT_SEQUENCE: &str = "committed event sequence is out of range";
 const ERROR_ENVIRONMENT_READ: &str = "the environment part could not be read";
-const ERROR_EVENT_DECODE: &str = "stored thread event could not be decoded";
 const LAG_READ_LIMIT_EXTRA: usize = 1;
 /// The B7 item limit plus one shows a lag gap that cannot fit the window.
 const LAG_READ_LIMIT: usize = SUBSCRIPTION_WINDOW_MAX_ITEMS + LAG_READ_LIMIT_EXTRA;
@@ -81,7 +79,7 @@ fn forward_subscription_live(
             {
                 return LiveStep::Sent(subscription);
             }
-            forward_thread_live_update(subscription, sequence, &live.event)
+            forward_live_update(subscription, sequence, live)
         }
         SubscriptionKind::Environment => LiveStep::Sent(subscription),
     }
@@ -147,8 +145,8 @@ fn forward_live_update(
     sequence: u64,
     live: &LiveEvent,
 ) -> LiveStep {
-    let frame = live_update_envelope(&subscription.id, sequence, &live.event);
-    push_catalog_frame(subscription, sequence, frame)
+    let frame = live_envelope(subscription.kind, &subscription.id, sequence, &live.event);
+    push_frame(subscription, sequence, frame)
 }
 
 fn forward_stored_event(
@@ -156,11 +154,11 @@ fn forward_stored_event(
     sequence: u64,
     stored: &StoredEvent,
 ) -> LiveStep {
-    let frame = stored_update_envelope(&subscription.id, stored, sequence);
-    push_catalog_frame(subscription, sequence, frame)
+    let frame = stored_envelope(subscription.kind, &subscription.id, stored, sequence);
+    push_frame(subscription, sequence, frame)
 }
 
-fn push_catalog_frame(
+fn push_frame(
     mut subscription: CatalogSubscription,
     sequence: u64,
     frame: Result<Envelope, ReplayError>,
@@ -173,23 +171,6 @@ fn push_catalog_frame(
         Err(ReplayError::SnapshotFallback | ReplayError::Internal) => {
             return fail_subscription(subscription, internal_error(ERROR_UPDATE_ENCODE));
         }
-    };
-    match subscription.window.push(frame) {
-        WindowPush::Queued | WindowPush::StaleRow => {
-            subscription.cursor = sequence;
-            LiveStep::Sent(subscription)
-        }
-        WindowPush::Overflow => fail_subscription(subscription, window_full_error()),
-    }
-}
-
-fn forward_thread_live_update(
-    mut subscription: CatalogSubscription,
-    sequence: u64,
-    event: &Event,
-) -> LiveStep {
-    let Ok(frame) = thread_update_envelope(&subscription.id, sequence, event) else {
-        return fail_subscription(subscription, internal_error(ERROR_UPDATE_ENCODE));
     };
     match subscription.window.push(frame) {
         WindowPush::Queued | WindowPush::StaleRow => {
@@ -250,9 +231,8 @@ pub(super) async fn fill_lag(
             SubscriptionKind::Environment => {
                 refresh_environment(commands, subscription, identity).await
             }
-            SubscriptionKind::Catalog => fill_subscription(commands, subscription, latest).await,
-            SubscriptionKind::Thread => {
-                fill_thread_subscription(commands, subscription, latest).await
+            SubscriptionKind::Catalog | SubscriptionKind::Thread => {
+                fill_subscription(commands, subscription, latest).await
             }
         };
         match outcome {
@@ -321,7 +301,14 @@ async fn fill_subscription(
     if subscription.cursor >= latest {
         return FillOutcome::Kept(subscription);
     }
-    let filter = match lag_read_filter(subscription.cursor, latest) {
+    let stream = match subscription.kind {
+        SubscriptionKind::Thread => match subscription.event_stream.clone() {
+            Some(stream) => Some(stream),
+            None => return failed_subscription(subscription, internal_error(ERROR_STORE_READ)),
+        },
+        SubscriptionKind::Catalog | SubscriptionKind::Environment => None,
+    };
+    let filter = match lag_read_filter(subscription.cursor, latest, stream.as_deref()) {
         Ok(filter) => filter,
         Err(()) => {
             log_lag_read_failed();
@@ -355,14 +342,14 @@ fn failed_subscription(
     }
 }
 
-fn lag_read_filter(cursor: u64, latest: u64) -> Result<EventFilter, ()> {
+fn lag_read_filter(cursor: u64, latest: u64, stream: Option<&str>) -> Result<EventFilter, ()> {
     let start = i64::try_from(cursor).map_err(|_| ())?;
     let end = i64::try_from(latest).map_err(|_| ())?;
     let limit = u32::try_from(LAG_READ_LIMIT).map_err(|_| ())?;
     Ok(EventFilter {
         start,
         end: Some(end),
-        stream: None,
+        stream: stream.map(str::to_string),
         event_type: None,
         command_id: None,
         limit: Some(limit),
@@ -379,77 +366,6 @@ fn fill_from_events(mut subscription: CatalogSubscription, events: &[StoredEvent
             continue;
         }
         match forward_stored_event(subscription, sequence, stored) {
-            LiveStep::Sent(next) => subscription = next,
-            LiveStep::Failed { id, name, payload } => {
-                return FillOutcome::Failed { id, name, payload };
-            }
-        }
-    }
-    FillOutcome::Kept(subscription)
-}
-
-async fn fill_thread_subscription(
-    commands: &CommandHandle,
-    subscription: CatalogSubscription,
-    latest: u64,
-) -> FillOutcome {
-    if subscription.cursor >= latest {
-        return FillOutcome::Kept(subscription);
-    }
-    let Some(event_stream) = subscription.event_stream.clone() else {
-        return failed_subscription(subscription, internal_error(ERROR_STORE_READ));
-    };
-    let filter = match lag_thread_read_filter(subscription.cursor, latest, &event_stream) {
-        Ok(filter) => filter,
-        Err(()) => {
-            log_lag_read_failed();
-            return failed_subscription(subscription, window_full_error());
-        }
-    };
-    let events = match commands.read_events(filter).await {
-        Ok(events) => events,
-        Err(_) => {
-            log_lag_read_failed();
-            return failed_subscription(subscription, window_full_error());
-        }
-    };
-    if events.len() > SUBSCRIPTION_WINDOW_MAX_ITEMS {
-        return failed_subscription(subscription, window_full_error());
-    }
-    fill_thread_from_events(subscription, &events)
-}
-
-fn lag_thread_read_filter(cursor: u64, latest: u64, event_stream: &str) -> Result<EventFilter, ()> {
-    let start = i64::try_from(cursor).map_err(|_| ())?;
-    let end = i64::try_from(latest).map_err(|_| ())?;
-    let limit = u32::try_from(LAG_READ_LIMIT).map_err(|_| ())?;
-    Ok(EventFilter {
-        start,
-        end: Some(end),
-        stream: Some(event_stream.to_string()),
-        event_type: None,
-        command_id: None,
-        limit: Some(limit),
-    })
-}
-
-fn fill_thread_from_events(
-    mut subscription: CatalogSubscription,
-    events: &[StoredEvent],
-) -> FillOutcome {
-    for stored in events {
-        let Ok(sequence) = u64::try_from(stored.seq) else {
-            log_sequence_invalid();
-            return failed_subscription(subscription, internal_error(ERROR_STORE_READ));
-        };
-        if sequence <= subscription.cursor {
-            continue;
-        }
-        let Ok(event) = from_text::<Event>(&stored.payload) else {
-            log_sequence_invalid();
-            return failed_subscription(subscription, internal_error(ERROR_EVENT_DECODE));
-        };
-        match forward_thread_live_update(subscription, sequence, &event) {
             LiveStep::Sent(next) => subscription = next,
             LiveStep::Failed { id, name, payload } => {
                 return FillOutcome::Failed { id, name, payload };
@@ -496,7 +412,7 @@ mod tests {
 
     #[test]
     fn b188_lag_read_limit_is_the_window_item_limit_plus_one() {
-        let filter = lag_read_filter(3, 2_000).expect("filter");
+        let filter = lag_read_filter(3, 2_000, None).expect("filter");
         assert_eq!(filter.start, 3);
         assert_eq!(filter.end, Some(2_000));
         assert_eq!(filter.limit, Some(1_001));

@@ -19,6 +19,7 @@ mod catalog;
 mod environment;
 pub(super) mod first;
 mod live;
+mod replay;
 mod thread;
 
 use catalog::subscribe_catalog;

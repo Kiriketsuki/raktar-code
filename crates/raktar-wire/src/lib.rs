@@ -37,7 +37,8 @@ pub use events::{
     THREAD_EVENT_TYPES, THREAD_REACTIVATED_EVENT, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
 };
 pub use frame::{
-    FrameKind, decode_frame, decode_http, decode_socket, encode_frame, encode_http, encode_socket,
+    FrameKind, decode_frame, decode_http, decode_http_reply, decode_socket, encode_frame,
+    encode_http, encode_http_reply, encode_socket,
 };
 pub use limits::{
     CATALOG_REPLAY_MAX_BYTES, CATALOG_REPLAY_MAX_EVENTS, MAX_HTTP_BODY_BYTES,

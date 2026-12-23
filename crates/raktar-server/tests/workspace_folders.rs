@@ -188,6 +188,52 @@ fn remove_folder_link(link: &Path) {
     let _ = fs::remove_file(link);
 }
 
+fn create_broken_folder_link(home: &TempHome, project: &Path) -> PathBuf {
+    let target = home.path.join("gone-target");
+    fs::create_dir_all(&target).expect("create link target");
+    let link = project.join("broken-link");
+    assert!(create_folder_link(&target, &link), "create folder link");
+    fs::remove_dir(&target).expect("remove link target");
+    link
+}
+
+#[test]
+fn b14_e12_link_that_leads_nowhere_is_not_inside() {
+    let home = TempHome::new("workspace-broken-link");
+    let (project, _, start, _) = project_folders(&home);
+    let folders = AllowedWorkspaceFolders::local_session(&start, std::slice::from_ref(&project))
+        .expect("build folders");
+    let link = create_broken_folder_link(&home, &project);
+    assert!(!folders.allows_folder(&link).expect("broken link"));
+    assert_eq!(
+        folders
+            .require_folder(&link)
+            .expect_err("broken link must fail")
+            .reason(),
+        "folder-not-allowed"
+    );
+    remove_folder_link(&link);
+}
+
+#[test]
+fn b14_e12_path_through_a_file_is_not_inside() {
+    let home = TempHome::new("workspace-through-file");
+    let (project, _, start, _) = project_folders(&home);
+    let folders = AllowedWorkspaceFolders::local_session(&start, std::slice::from_ref(&project))
+        .expect("build folders");
+    let blocker = project.join("file-blocker");
+    fs::write(&blocker, "block").expect("write blocker file");
+    let through = blocker.join("inside");
+    assert!(!folders.allows_folder(&through).expect("through file"));
+    assert_eq!(
+        folders
+            .require_folder(&through)
+            .expect_err("through file must fail")
+            .reason(),
+        "folder-not-allowed"
+    );
+}
+
 #[test]
 fn a13_b14_b15_e12_link_or_junction_to_outside_folder_fails() {
     let home = TempHome::new("workspace-a13-link");

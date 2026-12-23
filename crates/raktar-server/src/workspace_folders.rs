@@ -70,11 +70,31 @@ impl From<PathResolveError> for WorkspaceFolderError {
 /// Resolve links in a path. A missing tail stays after its resolved existing part.
 pub fn resolve_path_links(path: &Path) -> Result<PathBuf, PathResolveError> {
     let absolute = absolute_path(path)?;
-    match std::fs::canonicalize(&absolute) {
-        Ok(resolved) => Ok(resolved),
-        Err(error) if is_missing_error(error.kind()) => resolve_missing_tail(&absolute),
-        Err(_) => Err(PathResolveError::Unreadable),
+    for ancestor in absolute.ancestors() {
+        match std::fs::canonicalize(ancestor) {
+            Ok(resolved) => {
+                let remainder = absolute
+                    .strip_prefix(ancestor)
+                    .map_err(|_| PathResolveError::Unreadable)?;
+                if remainder.as_os_str().is_empty() {
+                    return Ok(resolved);
+                }
+                if !resolved.is_dir() {
+                    return Err(PathResolveError::NotFound);
+                }
+                return Ok(resolved.join(remainder));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                match std::fs::symlink_metadata(ancestor) {
+                    Ok(_) => return Err(PathResolveError::NotFound),
+                    Err(meta_error) if meta_error.kind() == ErrorKind::NotFound => {}
+                    Err(_) => return Err(PathResolveError::Unreadable),
+                }
+            }
+            Err(_) => return Err(PathResolveError::Unreadable),
+        }
     }
+    Err(PathResolveError::NotFound)
 }
 
 /// Build the allowed workspace folders of the local desktop session.
@@ -114,7 +134,9 @@ pub fn folder_in_folder_set(
     folder: &Path,
     folders: &[PathBuf],
 ) -> Result<bool, WorkspaceFolderError> {
-    let resolved = resolve_path_links(folder)?;
+    let Ok(resolved) = resolve_path_links(folder) else {
+        return Ok(false);
+    };
     Ok(folder_in_resolved_set(&resolved, folders))
 }
 
@@ -135,7 +157,9 @@ pub fn folder_in_project_roots(
     folder: &Path,
     project_roots: &[PathBuf],
 ) -> Result<bool, WorkspaceFolderError> {
-    let resolved = resolve_path_links(folder)?;
+    let Ok(resolved) = resolve_path_links(folder) else {
+        return Ok(false);
+    };
     let roots = allowed_project_roots(project_roots);
     Ok(roots.iter().any(|root| path_is_within(&resolved, root)))
 }
@@ -145,7 +169,9 @@ pub fn require_allowed_folder(
     folder: &Path,
     folders: &[PathBuf],
 ) -> Result<PathBuf, WorkspaceFolderError> {
-    let resolved = resolve_path_links(folder)?;
+    let Ok(resolved) = resolve_path_links(folder) else {
+        return Err(WorkspaceFolderError::NotAllowed);
+    };
     if folder_in_resolved_set(&resolved, folders) {
         Ok(resolved)
     } else {
@@ -158,7 +184,9 @@ pub fn require_project_root_folder(
     folder: &Path,
     project_roots: &[PathBuf],
 ) -> Result<PathBuf, WorkspaceFolderError> {
-    let resolved = resolve_path_links(folder)?;
+    let Ok(resolved) = resolve_path_links(folder) else {
+        return Err(WorkspaceFolderError::NotAllowed);
+    };
     let roots = allowed_project_roots(project_roots);
     if roots.iter().any(|root| path_is_within(&resolved, root)) {
         Ok(resolved)
@@ -194,12 +222,16 @@ impl AllowedWorkspaceFolders {
     }
 
     pub fn allows_folder(&self, folder: &Path) -> Result<bool, WorkspaceFolderError> {
-        let resolved = resolve_path_links(folder)?;
+        let Ok(resolved) = resolve_path_links(folder) else {
+            return Ok(false);
+        };
         Ok(folder_in_resolved_set(&resolved, &self.folders))
     }
 
     pub fn allows_workspace_write(&self, folder: &Path) -> Result<bool, WorkspaceFolderError> {
-        let resolved = resolve_path_links(folder)?;
+        let Ok(resolved) = resolve_path_links(folder) else {
+            return Ok(false);
+        };
         Ok(self
             .project_roots
             .iter()
@@ -211,7 +243,9 @@ impl AllowedWorkspaceFolders {
     }
 
     pub fn require_workspace_write(&self, folder: &Path) -> Result<PathBuf, WorkspaceFolderError> {
-        let resolved = resolve_path_links(folder)?;
+        let Ok(resolved) = resolve_path_links(folder) else {
+            return Err(WorkspaceFolderError::NotAllowed);
+        };
         if self
             .project_roots
             .iter()
@@ -256,41 +290,6 @@ fn absolute_path(path: &Path) -> Result<PathBuf, PathResolveError> {
     }
     let current = std::env::current_dir().map_err(|_| PathResolveError::Unreadable)?;
     Ok(current.join(path))
-}
-
-fn is_missing_error(kind: ErrorKind) -> bool {
-    matches!(kind, ErrorKind::NotFound | ErrorKind::NotADirectory)
-}
-
-fn resolve_missing_tail(path: &Path) -> Result<PathBuf, PathResolveError> {
-    for ancestor in path.ancestors().skip(1) {
-        match std::fs::canonicalize(ancestor) {
-            Ok(resolved) => {
-                let suffix = path
-                    .strip_prefix(ancestor)
-                    .map_err(|_| PathResolveError::Unreadable)?;
-                return Ok(append_suffix(resolved, suffix));
-            }
-            Err(error) if is_missing_error(error.kind()) => {}
-            Err(_) => return Err(PathResolveError::Unreadable),
-        }
-    }
-    Err(PathResolveError::NotFound)
-}
-
-fn append_suffix(mut base: PathBuf, suffix: &Path) -> PathBuf {
-    for component in suffix.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let _ = base.pop();
-            }
-            Component::Normal(part) => base.push(part),
-            Component::Prefix(prefix) => base.push(prefix.as_os_str()),
-            Component::RootDir => base.push(component.as_os_str()),
-        }
-    }
-    base
 }
 
 fn is_root_folder(path: &Path) -> bool {

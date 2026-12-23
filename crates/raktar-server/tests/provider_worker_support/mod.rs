@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use crate::common::TempHome;
 use raktar_messages::{
-    FailureItem, LocalAgentEnvironmentVariable, LocalAgentSettings, PermissionMode,
-    TurnStartReply, TurnStartRequest, WorkStyle,
+    FailureItem, LocalAgentEnvironmentVariable, LocalAgentSettings, PermissionMode, TurnStartReply,
+    TurnStartRequest, WorkStyle,
 };
 use raktar_server::command_task::CommandSystem;
 use raktar_server::follow_up_task::FollowUpConfig;

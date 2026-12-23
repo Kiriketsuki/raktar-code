@@ -21,7 +21,9 @@ use super::data::{
 };
 use super::host_link::{HostLink, HostProcess};
 
-use self::state::{failure, timestamp, upsert_approval, upsert_conversation, upsert_worker};
+use self::state::{
+    failure, lock_state, timestamp, upsert_approval, upsert_conversation, upsert_worker,
+};
 
 const DRIVER_NAME: &str = "acp";
 const EVENT_AUTO_APPROVAL_FAILED: &str = "provider_worker_auto_approval_failed";
@@ -357,7 +359,6 @@ impl WorkerActor {
         self.publish_worker();
         failure_item
     }
-
 }
 
 enum TurnExit {

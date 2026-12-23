@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use agent_client_protocol::Result;
+use agent_client_protocol::{Client, Result};
 use agent_client_protocol::v1::schema::{
     PermissionOption, PermissionOptionKind, PromptResponse, RequestPermissionOutcome,
     RequestPermissionRequest, ToolCallId, ToolCallLocation, ToolCallStatus, ToolCallUpdate,

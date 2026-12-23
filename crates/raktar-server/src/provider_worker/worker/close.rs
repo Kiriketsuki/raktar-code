@@ -1,9 +1,7 @@
 use raktar_provider_acp::AcpConnection;
 
 use super::super::config::CONNECTION_CLOSE_TIMEOUT;
-use super::super::data::{
-    ApprovalStatus, ConversationStatus, ProviderEvent, WorkerStatus,
-};
+use super::super::data::{ApprovalStatus, ConversationStatus, ProviderEvent, WorkerStatus};
 use super::state::{timestamp, upsert_worker};
 use super::{
     AgentRuntime, EVENT_CLOSE_FAILED, EVENT_CLOSE_SESSION_FAILED, EVENT_CLOSE_TASK_FAILED,

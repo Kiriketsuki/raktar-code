@@ -190,10 +190,10 @@ impl AcpConnection {
         let reopen = self.had_conversation;
         self.shared.begin_new_session(reopen);
         let request = self.request_with_timeout(
-                NewSessionRequest::new(folder),
-                self.options.new_session_timeout,
-                AcpError::SessionNewTimeout,
-            );
+            NewSessionRequest::new(folder),
+            self.options.new_session_timeout,
+            AcpError::SessionNewTimeout,
+        );
         let response = match run_phase(Arc::clone(&self.shared), request).await {
             Ok(response) => response,
             Err(error) => {

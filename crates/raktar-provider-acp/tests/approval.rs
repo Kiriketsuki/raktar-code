@@ -9,8 +9,7 @@ use futures::channel::oneshot;
 use raktar_provider_acp::{
     AcpConnection, AcpError, AcpOptions, ActivityBody, ActivityItemChange, ApprovalDecision,
     ApprovalKind, ApprovalRequest, AutomaticAnswer, PermissionMode, TOOL_OUTPUT_END_MARKER,
-    TurnEnd, TurnEvent,
-    TurnRequest, TurnStatus, WorkStyle,
+    TurnEnd, TurnEvent, TurnRequest, TurnStatus, WorkStyle,
 };
 
 use support::scripted::{ScriptOptions, run_scripted_scenario_with_limit};

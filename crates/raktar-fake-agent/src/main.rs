@@ -10,8 +10,8 @@ use agent_client_protocol::v1::schema::{
     DeleteSessionRequest, DeleteSessionResponse, Implementation, InitializeRequest,
     InitializeResponse, LoadSessionRequest, LoadSessionResponse, MessageId, NewSessionRequest,
     NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown,
-    PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest,
-    PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
+    PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
     ResumeSessionResponse, SessionCapabilities, SessionCloseCapabilities,
     SessionDeleteCapabilities, SessionNotification, SessionResumeCapabilities, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
@@ -514,7 +514,6 @@ fn handle_full_prompt(
         },
     )
 }
-
 
 fn handle_simple_prompt(
     responder: Responder<PromptResponse>,

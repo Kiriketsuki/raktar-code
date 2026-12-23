@@ -11,12 +11,13 @@ use super::super::data::{
     TurnContext, TurnRecord, WorkerStatus,
 };
 use super::super::policy;
+use super::start::acp_failure;
 use super::state::{failure, lock_state, timestamp, update_approval_status, upsert_turn};
 use super::{
     AgentRuntime, EVENT_AUTO_APPROVAL_FAILED, EVENT_PENDING_CANCEL_FAILED, FinishedTurn,
-    MSG_NO_ACTIVE_TURN, MSG_REQUEST_NOT_FOUND, MSG_TURN_ALREADY_ACTIVE, TAG_NO_ACTIVE_TURN,
-    TAG_PROMPT_ERROR, TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT, TAG_TRANSPORT_CLOSED,
-    TAG_TURN_ALREADY_ACTIVE, TurnExit, TurnStep, WorkerActor, WorkerCommand,
+    MSG_NO_ACTIVE_TURN, MSG_REQUEST_NOT_FOUND, MSG_TURN_ALREADY_ACTIVE, PendingEntry,
+    TAG_NO_ACTIVE_TURN, TAG_PROMPT_ERROR, TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT,
+    TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE, TurnExit, TurnStep, WorkerActor, WorkerCommand,
 };
 
 impl WorkerActor {
@@ -340,8 +341,8 @@ impl WorkerActor {
         };
         let change = ActivityItemChange {
             item_id: format!("{}-error", turn.turn_id),
-            kind: super::data::ActivityKind::Error,
-            status: super::data::ActivityStatus::Failed,
+            kind: super::super::data::ActivityKind::Error,
+            status: super::super::data::ActivityStatus::Failed,
             streaming: false,
             body: ActivityBody::Error {
                 tag: failure_item.tag.clone(),
@@ -401,7 +402,6 @@ impl WorkerActor {
             .map(|turn| turn.started_at.clone())
             .unwrap_or_else(|| fallback.to_string())
     }
-
 }
 
 fn map_turn_status(status: TurnStatus) -> ProviderTurnStatus {

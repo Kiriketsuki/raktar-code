@@ -328,7 +328,6 @@ impl WorkerActor {
             }
         }
     }
-
 }
 
 fn folder_exists(folder: &str) -> bool {
@@ -409,7 +408,7 @@ fn start_result_outcome(result: Result<(), AcpError>) -> DriverStartOutcome {
     }
 }
 
-fn acp_failure(error: &AcpError) -> FailureItem {
+pub(super) fn acp_failure(error: &AcpError) -> FailureItem {
     let tag = match error {
         AcpError::InitializeTimeout
         | AcpError::SessionNewTimeout

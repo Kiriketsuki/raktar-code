@@ -5,9 +5,7 @@ use std::time::{Duration, Instant};
 
 use provider_worker_support::*;
 use raktar_core::LOCAL_PROVIDER_ID;
-use raktar_messages::{
-    PermissionMode, TurnStartReply, TurnStopReply, TurnStopRequest, WorkStyle,
-};
+use raktar_messages::{PermissionMode, TurnStartReply, TurnStopReply, TurnStopRequest, WorkStyle};
 use raktar_server::provider_worker::{
     ActivityBody, ConversationStatus, ProviderTurnStatus, WorkerStatus,
 };
@@ -436,8 +434,11 @@ async fn e27_b190_unreadable_value_record_fails_before_agent_and_retries_after_r
     );
     settings.environment = vec![env_var("RAKTAR_E27_SECRET", secret, true)];
     save_agent(&rig, "cmd-e27", settings).await;
-    let record_path =
-        raktar_server::value_records::value_record_path(&rig.home.path, LOCAL_PROVIDER_ID, "RAKTAR_E27_SECRET");
+    let record_path = raktar_server::value_records::value_record_path(
+        &rig.home.path,
+        LOCAL_PROVIDER_ID,
+        "RAKTAR_E27_SECRET",
+    );
     std::fs::write(&record_path, [0xff, 0xfe]).expect("corrupt value record");
 
     let request = turn_request(

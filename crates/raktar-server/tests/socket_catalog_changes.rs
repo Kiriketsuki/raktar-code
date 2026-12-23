@@ -319,8 +319,49 @@ async fn b30_thread_retired_and_deleted_updates_carry_retired_or_id() {
     let change = &deleted_update.payload["change"];
     assert_eq!(change["type"], CATALOG_CHANGE_THREAD_REMOVED);
     assert_eq!(change["id"], TARGET_THREAD);
+    assert_eq!(change["location"], "retired");
     assert!(change.get("record").is_none());
-    assert!(change.get("location").is_none());
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b210_retired_thread_rename_and_removal_keep_retired_location() {
+    let (rig, mut client) = start_client(TempHome::new("catalog-retired-location")).await;
+    seed_project_and_provider(&rig).await;
+    let handle = rig.system.handle();
+    let create_cursor = seed_target_thread(&handle).await;
+    subscribe_catalog(&mut client);
+    let base = expect_snapshot_cursor(&mut client);
+    assert_eq!(base, u64::try_from(create_cursor).expect("cursor"));
+    let retired = retire_thread(&handle, "cmd-retire", TARGET_THREAD).await;
+    let retired_update = expect_frame(&mut client);
+    assert_thread_changed(
+        &retired_update,
+        accepted_cursor(&retired),
+        "retired",
+        "First",
+        true,
+    );
+    let renamed = rename_thread(&handle, "cmd-rename", TARGET_THREAD, "Renamed").await;
+    let renamed_update = expect_frame(&mut client);
+    assert_thread_changed(
+        &renamed_update,
+        accepted_cursor(&renamed),
+        "retired",
+        "Renamed",
+        true,
+    );
+    let deleted = delete_thread(&handle, "cmd-delete", TARGET_THREAD).await;
+    let deleted_update = expect_frame(&mut client);
+    let change = &deleted_update.payload["change"];
+    assert_eq!(
+        deleted_update.payload["cursor"],
+        u64::try_from(accepted_cursor(&deleted)).expect("cursor")
+    );
+    assert_eq!(change["type"], CATALOG_CHANGE_THREAD_REMOVED);
+    assert_eq!(change["id"], TARGET_THREAD);
+    assert_eq!(change["location"], "retired");
+    assert!(matches!(client.recv(QUIET_WAIT), WsRead::Timeout));
     rig.shutdown().await;
 }
 

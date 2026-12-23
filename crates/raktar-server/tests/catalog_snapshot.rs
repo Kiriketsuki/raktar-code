@@ -30,7 +30,7 @@ const RETIRED_THREAD: &str = "thread-retired";
 const FIXED_TIME: &str = "2027-01-01T00:00:00Z";
 const A41_ROW_COUNT: usize = 50;
 const A41_TITLE_BYTES: usize = 100 * 1024;
-const RETIRED_SEED_COUNT: usize = 30;
+const RETIRED_SEED_COUNT: usize = 27;
 const RETIRED_SNAPSHOT_LIMIT: usize = 25;
 
 async fn start_rig_and_client(home: TempHome) -> (Rig, WebSocketClient) {
@@ -333,10 +333,12 @@ async fn b30_b192_retired_threads_holds_the_25_newest_by_retired_time() {
         .iter()
         .filter_map(|row| row["id"].as_str())
         .collect();
-    assert_eq!(ids[0], "thread-retired-29");
-    assert_eq!(ids[24], "thread-retired-05");
+    assert_eq!(ids[0], "thread-retired-26");
+    assert_eq!(ids[24], "thread-retired-02");
     assert!(!ids.contains(&"thread-deleted"));
-    assert!(!ids.contains(&"thread-retired-04"));
+    assert!(!ids.contains(&"thread-retired-01"));
+    assert!(!ids.contains(&"thread-retired-00"));
+    assert!(snapshot.threads.is_empty());
     expect_quiet(&mut client);
     rig.shutdown().await;
 }

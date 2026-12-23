@@ -294,8 +294,18 @@ fn b30_catalog_replay_carries_stored_thread_record_and_id() {
     assert!(changed.get("id").is_none());
     let removed = &replay.frames[1].payload["change"];
     assert_eq!(removed["type"], CATALOG_CHANGE_THREAD_REMOVED);
+    assert_eq!(removed["location"], "retired");
     assert_eq!(removed["id"], "thread-1");
     assert!(removed.get("record").is_none());
+    let active_deleted = stored_thread(
+        7,
+        THREAD_DELETED_EVENT,
+        &thread_record("thread-2", "Gone", false),
+    );
+    let replay = build_catalog_replay("sub", 6, &[active_deleted]).expect("replay");
+    let change = &replay.frames[0].payload["change"];
+    assert_eq!(change["type"], CATALOG_CHANGE_THREAD_REMOVED);
+    assert_eq!(change["location"], "active");
 }
 
 #[test]

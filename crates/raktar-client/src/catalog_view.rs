@@ -334,13 +334,9 @@ impl CatalogView {
     }
 
     fn move_thread_to_retired(&mut self, id: &str, record: Value) {
-        // Spec 14 B153: an unknown retired thread changes no row.
-        let known = row_position(&self.threads, id).is_some()
-            || row_position(&self.retired_threads, id).is_some();
+        // Spec 14 B153: a retired update also adds a thread that the view lacks.
         remove_row(&mut self.threads, id);
-        if known {
-            replace_or_push(&mut self.retired_threads, id, record);
-        }
+        replace_or_push(&mut self.retired_threads, id, record);
     }
 }
 

@@ -24,6 +24,7 @@ use crate::logging::COMPONENT;
 
 const CATALOG_SNAPSHOT_KINDS: [&str; 2] = [PROJECT_RECORD_KIND, THREAD_RECORD_KIND];
 const RETIRED_THREAD_LIMIT: usize = 25;
+const RETIRED_THREAD_CUTOFF: usize = RETIRED_THREAD_LIMIT - 1;
 
 #[derive(Debug)]
 pub(super) enum ReplayError {
@@ -162,8 +163,16 @@ fn push_thread_row(
 
 fn newest_retired_threads(mut retired: Vec<RetiredThreadRow>) -> Vec<JsonValue> {
     retired.sort_by(|left, right| right.retired_at.cmp(&left.retired_at));
-    retired.truncate(RETIRED_THREAD_LIMIT);
+    keep_retired_at_cutoff(&mut retired);
     retired.into_iter().map(|row| row.record).collect()
+}
+
+fn keep_retired_at_cutoff(retired: &mut Vec<RetiredThreadRow>) {
+    let Some(last) = retired.get(RETIRED_THREAD_CUTOFF) else {
+        return;
+    };
+    let cutoff = last.retired_at.clone();
+    retired.retain(|row| row.retired_at.as_deref() >= cutoff.as_deref());
 }
 
 fn register_snapshot_subscription(
@@ -418,7 +427,7 @@ fn thread_removed(payload: &raktar_messages::Value) -> Result<CatalogChange, Rep
     let record = ThreadRecord::from_value(payload.clone()).map_err(|_| ReplayError::Parse)?;
     Ok(CatalogChange {
         change_type: CATALOG_CHANGE_THREAD_REMOVED.to_string(),
-        location: None,
+        location: Some(thread_location(&record)),
         record: None,
         id: Some(record.thread_id),
     })
@@ -453,14 +462,17 @@ fn thread_row(record: &ThreadRecord) -> CatalogRow {
     insert_text(&mut map, "created_at", &record.created_at);
     insert_text(&mut map, "updated_at", &record.updated_at);
     insert_optional_text(&mut map, "deleted_at", &record.deleted_at);
-    let location = if record.retired {
+    CatalogRow {
+        record: JsonValue::Object(map),
+        location: thread_location(record),
+    }
+}
+
+fn thread_location(record: &ThreadRecord) -> CatalogLocation {
+    if record.retired {
         CatalogLocation::Retired
     } else {
         CatalogLocation::Active
-    };
-    CatalogRow {
-        record: JsonValue::Object(map),
-        location,
     }
 }
 
@@ -482,9 +494,70 @@ fn fail_subscribe(mut state: StreamState, id: &str, message: &'static str) -> (S
 
 #[cfg(test)]
 mod tests {
-    use super::{CatalogReplay, cursor_only_update_envelope, send_replay_and_register};
+    use super::{
+        CatalogReplay, build_catalog_snapshot, cursor_only_update_envelope,
+        send_replay_and_register,
+    };
     use crate::http::socket::stream::StreamState;
+    use raktar_messages::{ThreadRecord, to_text};
+    use raktar_store::ReadModelRow;
     use raktar_wire::{CATALOG_REPLAY_MAX_EVENTS, EnvelopeKind};
+
+    fn retired_row(thread_id: &str, retired_at: &str) -> ReadModelRow {
+        let record = ThreadRecord {
+            thread_id: thread_id.to_string(),
+            project_id: "project-1".to_string(),
+            title: "Retired".to_string(),
+            status: raktar_core::THREAD_STATUS_IDLE.to_string(),
+            provider: raktar_core::LOCAL_PROVIDER_ID.to_string(),
+            model: "default".to_string(),
+            permission_mode: raktar_core::PERMISSION_MODE_UNRESTRICTED.to_string(),
+            work_style: raktar_core::WORK_STYLE_NORMAL.to_string(),
+            retired: true,
+            retired_at: Some(retired_at.to_string()),
+            created_at: "2027-01-01T00:00:00Z".to_string(),
+            updated_at: "2027-01-01T00:00:00Z".to_string(),
+            deleted_at: None,
+        };
+        ReadModelRow {
+            kind: "thread".to_string(),
+            key: thread_id.to_string(),
+            record_text: to_text(&record).expect("thread text"),
+        }
+    }
+
+    #[test]
+    fn b209_retired_thread_tie_at_the_cutoff_stays_in_the_snapshot() {
+        let mut rows = Vec::new();
+        for index in 0..24 {
+            let retired_at = format!("2027-01-01T00:00:{:02}Z", 30 + index);
+            rows.push(retired_row(
+                &format!("thread-newer-{index:02}"),
+                &retired_at,
+            ));
+        }
+        for index in 0..3 {
+            rows.push(retired_row(
+                &format!("thread-tie-{index}"),
+                "2027-01-01T00:00:10Z",
+            ));
+        }
+        rows.push(retired_row("thread-older", "2027-01-01T00:00:05Z"));
+        let snapshot = build_catalog_snapshot(rows, 1).expect("snapshot");
+        assert!(snapshot.threads.is_empty());
+        assert_eq!(snapshot.retired_threads.len(), 27);
+        let ids: Vec<&str> = snapshot
+            .retired_threads
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        let ties = ids
+            .iter()
+            .filter(|id| id.starts_with("thread-tie-"))
+            .count();
+        assert_eq!(ties, 3);
+        assert!(!ids.contains(&"thread-older"));
+    }
 
     #[test]
     fn a36_b183_b184_catalog_replay_at_bound_with_marker_fits() {

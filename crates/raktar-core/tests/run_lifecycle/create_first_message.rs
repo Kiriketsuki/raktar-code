@@ -20,6 +20,12 @@ fn item_body_field<'a>(item: &'a raktar_messages::ActivityItemRecord, name: &str
     }
 }
 
+fn create_with_text(state: &DecisionState, text: String) -> Result<RunDecision, CoreError> {
+    let mut command = create_first_message_command("cmd-first", "evt-first", THREAD_ID);
+    command.message_text = text;
+    decide_create_thread_with_first_message(state, &command)
+}
+
 #[test]
 fn a2_b4_create_thread_with_first_message_commits_preparing_state() {
     let state = ready_state();
@@ -169,4 +175,41 @@ fn a2_e2_e3_create_with_first_message_validates_thread_fields() {
         decide_create_thread_with_first_message(&state, &command).expect_err("duplicate"),
         CoreError::Thread(raktar_core::ThreadError::ThreadExists)
     );
+}
+
+#[test]
+fn a2_a3_b4_b8_e6_first_message_limit_counts_utf16_code_units_without_trim() {
+    let state = ready_state();
+    assert!(create_with_text(&state, "a".repeat(120_000)).is_ok());
+    let error = create_with_text(&state, "a".repeat(120_001)).expect_err("over limit");
+    assert_eq!(
+        error,
+        CoreError::Run(RunError::MessageTooLong {
+            units: 120_001,
+            limit: 120_000,
+        })
+    );
+    let padded = format!(" {} ", "a".repeat(119_999));
+    let error = create_with_text(&state, padded).expect_err("spaces count");
+    assert_eq!(
+        error,
+        CoreError::Run(RunError::MessageTooLong {
+            units: 120_001,
+            limit: 120_000,
+        })
+    );
+    let edge_ok = format!("{}\u{1F600}", "a".repeat(119_998));
+    assert!(create_with_text(&state, edge_ok).is_ok());
+    let edge_over = format!("{}\u{1F600}", "a".repeat(119_999));
+    let error = create_with_text(&state, edge_over).expect_err("two-unit char at edge");
+    assert_eq!(
+        error,
+        CoreError::Run(RunError::MessageTooLong {
+            units: 120_001,
+            limit: 120_000,
+        })
+    );
+    assert!(create_with_text(&state, String::new()).is_ok());
+    assert!(state.thread(THREAD_ID).is_none());
+    assert!(state.run(RUN_ID).is_none());
 }

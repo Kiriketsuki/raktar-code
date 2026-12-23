@@ -1,7 +1,7 @@
 use crate::run_actions::{new_attempt, new_queued_run, new_user_message_item};
 use crate::run_state::{RunBuilder, item_ordinal, require_ids};
 use crate::run_types::*;
-use crate::text::trim_white_space;
+use crate::text::{trim_white_space, utf16_length};
 use crate::thread::{
     THREAD_CREATED_EVENT, require_active_project, validate_model, validate_permission_mode,
     validate_provider_available, validate_provider_id_text, validate_work_style, validated_title,
@@ -81,6 +81,13 @@ fn validate_first_message(
         &command.run_id,
         &command.attempt_id,
     ])?;
+    let units = utf16_length(&command.message_text);
+    if units > MESSAGE_TEXT_MAX_UTF16 {
+        return Err(CoreError::Run(RunError::MessageTooLong {
+            units,
+            limit: MESSAGE_TEXT_MAX_UTF16,
+        }));
+    }
     validate_provider_id_text(&command.provider)?;
     validate_model(&command.model)?;
     validate_permission_mode(&command.permission_mode)?;

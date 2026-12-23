@@ -2,9 +2,6 @@ name: App window run
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feature/373-feature-run-the-real-app-in-a-window-on-a-github-runner
 
 permissions:
   contents: read

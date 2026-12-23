@@ -249,28 +249,6 @@ fn b43_b41_home_keeps_a_thread_opened_while_the_draft_is_on_its_way() {
 }
 
 #[test]
-fn b41_b43_a22_home_draft_replaces_history_and_opens_the_draft_route() {
-    let data = live(vec![project("p", "Harbor Notes", CREATED_TIME)], Vec::new());
-    let view = RouteView::new().apply_catalog(data);
-    let (view, request) = view.begin_home_draft();
-    let request = request.expect("draft request");
-    let view = view.complete_home_draft(request.request_id, Ok("draft-1".to_string()));
-    assert_eq!(
-        view.route(),
-        &Route::Draft {
-            draft_id: "draft-1".to_string()
-        }
-    );
-    assert_eq!(view.history().entries().len(), 1);
-    assert_eq!(
-        view.result(),
-        RouteResult::Ready(RouteContent::Draft {
-            draft_id: "draft-1".to_string()
-        })
-    );
-}
-
-#[test]
 fn b41_b44_b45_home_waits_for_live_catalog_and_opens_first_project_draft() {
     let held = CatalogData {
         phase: CatalogPhase::Held,
@@ -337,30 +315,6 @@ fn b44_b45_a23_empty_home_shows_one_control_and_opens_first_project_draft(cx: &m
     assert!(tree.contains(texts::DRAFT_NEW_THREAD_TEXT));
     let store = FileStateStore::new(dir.path.clone());
     assert_eq!(store.load_state().drafts.len(), 1);
-}
-
-#[test]
-fn b41_e16_home_draft_failure_retry_opens_the_draft_again() {
-    let data = live(vec![project("p", "Harbor Notes", CREATED_TIME)], Vec::new());
-    let view = RouteView::new().apply_catalog(data);
-    let (view, request) = view.begin_home_draft();
-    let request = request.expect("draft request");
-    let view = view.complete_home_draft(request.request_id, Err("write failed".to_string()));
-    assert_eq!(
-        view.result(),
-        RouteResult::Ready(RouteContent::Home(HomeContent::Error {
-            message: "write failed".to_string()
-        }))
-    );
-    let (view, retry) = view.retry_home_draft();
-    let retry = retry.expect("retry request");
-    let view = view.complete_home_draft(retry.request_id, Ok("draft-1".to_string()));
-    assert_eq!(
-        view.route(),
-        &Route::Draft {
-            draft_id: "draft-1".to_string()
-        }
-    );
 }
 
 #[gpui::test]

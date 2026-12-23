@@ -291,7 +291,7 @@ impl RouteView {
         if matches!(self.result(), RouteResult::ReturnHome) {
             self.history = self.history.replace(Route::Home);
             self.thread = None;
-            self.home = self.home.reset();
+            self.home = self.home.clone().reset();
         }
         self
     }
@@ -304,6 +304,7 @@ fn non_blank(value: Option<&str>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn thread_route(thread_id: &str) -> Route {
         Route::Thread {

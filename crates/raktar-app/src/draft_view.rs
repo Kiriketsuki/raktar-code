@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use gpui::{Div, IntoElement, ParentElement, Styled, div, px, rgb};
+use gpui::{
+    Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px, rgb,
+};
 
 use crate::catalog_data::CatalogData;
 use crate::local_state::Draft;

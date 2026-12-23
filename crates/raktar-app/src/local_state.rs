@@ -282,8 +282,8 @@ pub fn open_or_create_project_draft(
     if environment_id.trim().is_empty() {
         return Err(DraftOpenError::MissingEnvironment);
     }
-    if let Some(existing) = find_empty_project_draft(&state, environment_id, project_id) {
-        return Ok((state, existing.clone()));
+    if let Some(existing) = find_empty_project_draft(&state, environment_id, project_id).cloned() {
+        return Ok((state, existing));
     }
     let draft_id = new_draft_id().map_err(DraftOpenError::Identity)?;
     let draft = make_empty_project_draft(draft_id, environment_id, project_id, created_at_ms);

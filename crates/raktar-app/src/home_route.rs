@@ -324,7 +324,7 @@ mod tests {
                 message: "disk".to_string()
             }
         );
-        assert_eq!(failed.begin(&live).1, None);
+        assert_eq!(failed.clone().begin(&live).1, None);
         let (retrying, again) = failed.retry(&live);
         let again = again.expect("retry request");
         assert!(again.request_id > request.request_id);

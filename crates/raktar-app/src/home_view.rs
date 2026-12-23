@@ -83,6 +83,7 @@ fn column() -> Div {
 }
 
 fn body_text(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div {
+    let text: gpui::SharedString = text.into();
     div()
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
@@ -90,6 +91,7 @@ fn body_text(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div {
 }
 
 fn heading_text(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div {
+    let text: gpui::SharedString = text.into();
     div()
         .text_size(px(crate::theme::TEXT_SIZE_HEADING))
         .text_color(rgb(theme.palette.foreground))

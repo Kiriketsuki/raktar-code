@@ -77,7 +77,7 @@ priv fn check_case(way: Way, script: str, ignores: bool) -> () needs { std.sys.P
     if ignores {
         assert alive
     } else {
-        assert late
+        assert std.text.from_utf8_lossy(out.view_of()) == "ready\nlate\n"
     }
 }
 priv fn check_guard(way: Way) -> () needs { std.sys.ProcSys, GroupKill } {

@@ -308,7 +308,7 @@ impl TextModel {
         let target_text = model.line_text(target_line);
         let target_base = grapheme_column(target_text, target_row.start.byte);
         let byte = byte_for_column(target_text, target_base.saturating_add(column))
-            .clamp(target_row.start.byte, target_row.end.byte);
+            .clamp(target_row.start.byte, target_row.last_cursor.byte);
         let target = model.snap_position(Position::new(target_line, byte));
         if extend {
             let anchor = model.anchor.unwrap_or(cursor);
@@ -335,7 +335,11 @@ impl TextModel {
         if let Some(index) = row_for_cursor(rows, cursor)
             && let Some(row) = rows.get(index)
         {
-            let target = if start_edge { row.start } else { row.end };
+            let target = if start_edge {
+                row.start
+            } else {
+                row.last_cursor
+            };
             return model.move_cursor(target, extend);
         }
         let target = if start_edge {

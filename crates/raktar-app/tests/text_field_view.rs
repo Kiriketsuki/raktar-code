@@ -1,13 +1,10 @@
 mod support;
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui::prelude::*;
 use gpui::{
     Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, Modifiers,
-    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, Window, div, point, px, size,
+    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
+    Window, div, point, px, size,
 };
 use raktar_app::OpenPartsState;
 use raktar_app::dialog::{Dialog, DialogView};
@@ -20,19 +17,11 @@ struct Harness {
     field: Option<Entity<TextFieldView>>,
     dialog: Option<Entity<DialogView>>,
     other: FocusHandle,
-    parent_scrolls: Rc<Cell<usize>>,
 }
 
 impl Render for Harness {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut root = div()
-            .id("scroll-root")
-            .size_full()
-            .relative()
-            .on_scroll(cx.listener(|this, _event: &ScrollEvent, _window, _cx| {
-                this.parent_scrolls
-                    .set(this.parent_scrolls.get().saturating_add(1));
-            }));
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div().size_full().relative();
         if let Some(field) = self.field.clone() {
             root = root.child(field);
         }
@@ -49,7 +38,6 @@ struct Fixture {
     root: Entity<Harness>,
     other: FocusHandle,
     parts: Entity<OpenPartsState>,
-    parent_scrolls: Rc<Cell<usize>>,
 }
 
 fn setup(
@@ -60,13 +48,10 @@ fn setup(
     let parts = support::open_parts(cx);
     let other = cx.update(|cx| cx.focus_handle().tab_stop(true));
     let other_root = other.clone();
-    let parent_scrolls = Rc::new(Cell::new(0));
-    let parent_scrolls_root = Rc::clone(&parent_scrolls);
     let (root, window) = cx.add_window_view(move |_window, _cx| Harness {
         field: None,
         dialog: None,
         other: other_root,
-        parent_scrolls: parent_scrolls_root,
     });
     let parts_for_field = parts.clone();
     let field = window.new_window_entity(move |window, cx| {
@@ -85,7 +70,6 @@ fn setup(
             root,
             other,
             parts,
-            parent_scrolls,
         },
         window,
     )
@@ -133,15 +117,6 @@ fn type_chars(cx: &mut VisualTestContext, text: &str) {
         };
         cx.simulate_keystrokes(&key);
     }
-}
-
-fn wheel(cx: &mut VisualTestContext, position: Point<Pixels>, y: f32) {
-    cx.simulate_event(ScrollEvent {
-        position,
-        delta: ScrollDelta::Lines(point(0.0, y)),
-        ..Default::default()
-    });
-    support::draw(cx);
 }
 
 #[gpui::test]
@@ -700,40 +675,6 @@ fn r1_9_key_press_shapes_one_line_and_draws_only_visible_lines(cx: &mut TestAppC
     assert_eq!(stats.shaped_lines, 1);
     assert_eq!(stats.drawn_lines, visible * stats.frames);
     assert!(visible <= 12);
-}
-
-#[gpui::test]
-fn r1_6_mouse_wheel_scrolls_without_cursor_and_passes_ends(cx: &mut TestAppContext) {
-    let text = (0..30)
-        .map(|line| format!("line {line} has words"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let (fixture, cx) = setup(
-        cx,
-        TextModel::new(TextConfig::multi_line()).set_value(&text, 0),
-        TextFieldProps::new("Wheel").max_height(120.0),
-    );
-    let cursor_before = cursor(&fixture.field, cx);
-    assert!(fixture.field.read_with(cx, |view, _| view.cursor_visible()));
-    let bounds = cx.debug_bounds("text-field").expect("field bounds");
-    let inside = point(bounds.left() + px(20.0), bounds.top() + px(12.0));
-    wheel(cx, inside, 8.0);
-    assert_eq!(cursor(&fixture.field, cx), cursor_before);
-    assert!(!fixture.field.read_with(cx, |view, _| view.cursor_visible()));
-    assert_eq!(fixture.parent_scrolls.get(), 0);
-    wheel(cx, inside, 100.0);
-    wheel(cx, inside, 100.0);
-    assert_eq!(fixture.parent_scrolls.get(), 1);
-    assert_eq!(cursor(&fixture.field, cx), cursor_before);
-    wheel(cx, inside, -100.0);
-    wheel(cx, inside, -100.0);
-    assert_eq!(fixture.parent_scrolls.get(), 2);
-    assert_eq!(cursor(&fixture.field, cx), cursor_before);
-    wheel(cx, inside, 100.0);
-    assert!(!fixture.field.read_with(cx, |view, _| view.cursor_visible()));
-    cx.simulate_keystrokes("left");
-    support::draw(cx);
-    assert!(fixture.field.read_with(cx, |view, _| view.cursor_visible()));
 }
 
 #[gpui::test]

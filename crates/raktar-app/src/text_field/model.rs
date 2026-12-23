@@ -18,6 +18,7 @@ pub enum FieldMode {
 pub struct ShownRow {
     pub start: Position,
     pub end: Position,
+    pub last_cursor: Position,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

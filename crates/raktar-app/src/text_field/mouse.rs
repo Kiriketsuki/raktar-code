@@ -50,24 +50,46 @@ impl TextFieldView {
         let line_height = px(theme::TEXT_FIELD_LINE_HEIGHT);
         let delta = event.delta.pixel_delta(line_height);
         let multiline = self.model.borrow().multiline();
-        let moved = if multiline {
-            let mut rows = (-delta.y.as_f32() / theme::TEXT_FIELD_LINE_HEIGHT).round() as i32;
-            if rows == 0 && delta.y != px(0.0) {
-                rows = if delta.y < px(0.0) { 1 } else { -1 };
+        if !multiline {
+            if self.scroll_horizontal(delta.x.as_f32(), delta.y.as_f32()) {
+                cx.notify();
+                cx.stop_propagation();
             }
-            self.layout.borrow_mut().scroll_rows(rows)
-        } else {
-            let dx = if delta.x != px(0.0) {
-                -delta.x.as_f32()
-            } else {
-                -delta.y.as_f32()
-            };
-            self.layout.borrow_mut().scroll_x_by(dx)
-        };
-        if moved {
-            cx.notify();
-            cx.stop_propagation();
+            return;
         }
+        let scroll_down = -delta.y.as_f32();
+        if scroll_down == 0.0 {
+            return;
+        }
+        let direction = if scroll_down > 0.0 { 1 } else { -1 };
+        if self.scroll_remainder != 0.0 && self.scroll_remainder.signum() != scroll_down.signum() {
+            self.scroll_remainder = 0.0;
+        }
+        if !self.layout.borrow().can_scroll_rows(direction) {
+            self.scroll_remainder = 0.0;
+            return;
+        }
+        self.scroll_remainder += scroll_down;
+        let rows = (self.scroll_remainder / theme::TEXT_FIELD_LINE_HEIGHT).trunc() as i32;
+        if rows == 0 {
+            cx.stop_propagation();
+            return;
+        }
+        if !self.layout.borrow_mut().scroll_rows(rows) {
+            return;
+        }
+        if !self.layout.borrow().can_scroll_rows(rows.signum()) {
+            self.scroll_remainder = 0.0;
+        } else {
+            self.scroll_remainder -= rows as f32 * theme::TEXT_FIELD_LINE_HEIGHT;
+        }
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    fn scroll_horizontal(&mut self, delta_x: f32, delta_y: f32) -> bool {
+        let dx = if delta_x != 0.0 { -delta_x } else { -delta_y };
+        self.layout.borrow_mut().scroll_x_by(dx)
     }
 
     pub(super) fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {

@@ -175,6 +175,7 @@ pub struct TextFieldView {
     pub(super) shape_cache: Rc<RefCell<ShapeCache>>,
     pub(super) geometry: Rc<RefCell<FieldGeometry>>,
     pub(super) stats: Rc<RefCell<RenderStats>>,
+    pub(super) scroll_remainder: f32,
     clock: Box<dyn Fn(&App) -> u64>,
     _focus_in: Subscription,
     _focus_out: Subscription,
@@ -245,6 +246,7 @@ impl TextFieldView {
             shape_cache: Rc::new(RefCell::new(ShapeCache::default())),
             geometry: Rc::new(RefCell::new(FieldGeometry::default())),
             stats: Rc::new(RefCell::new(RenderStats::default())),
+            scroll_remainder: 0.0,
             clock,
             _focus_in: focus_in,
             _focus_out: focus_out,
@@ -300,9 +302,10 @@ impl TextFieldView {
         self.layout.borrow().visible_rows(&model)
     }
 
-    fn shown_rows(&self) -> Vec<ShownRow> {
+    fn rows_around_cursor(&self) -> Vec<ShownRow> {
         let model = self.model.borrow();
-        self.layout.borrow().shown_rows(&model)
+        let cursor = model.snap_position(model.cursor());
+        self.layout.borrow().rows_around(&model, cursor, 1)
     }
 
     pub fn cursor_visible(&self) -> bool {
@@ -401,6 +404,7 @@ impl TextFieldView {
     ) {
         let before_revision = self.model.borrow().text_revision();
         *self.model.borrow_mut() = next;
+        self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
         self.sync_layout(window);
         cx.notify();
@@ -435,6 +439,7 @@ impl TextFieldView {
         if !state_changed {
             return;
         }
+        self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
         self.sync_layout(window);
         cx.notify();
@@ -595,7 +600,7 @@ impl TextFieldView {
             other => {
                 let rows = match other {
                     MoveCommand::Up | MoveCommand::Down | MoveCommand::Home | MoveCommand::End => {
-                        Some(self.shown_rows())
+                        Some(self.rows_around_cursor())
                     }
                     _ => None,
                 };

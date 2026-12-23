@@ -296,6 +296,23 @@ impl FieldLayout {
         true
     }
 
+    pub fn can_scroll_rows(&self, direction: i32) -> bool {
+        if !self.config.multiline || direction == 0 {
+            return false;
+        }
+        let capacity = self.capacity_rows();
+        if self.total_visual_lines <= capacity {
+            return false;
+        }
+        let max_anchor = self.total_visual_lines.saturating_sub(capacity);
+        let current = self.anchor_row_index();
+        if direction < 0 {
+            current > 0
+        } else {
+            current < max_anchor
+        }
+    }
+
     fn clamp_horizontal_scroll(&mut self) {
         let max_scroll = self
             .entries
@@ -470,8 +487,8 @@ impl FieldLayout {
                     .get(visual.saturating_add(1))
                     .copied()
                     .unwrap_or(entry.display.len());
-                let model_start = model.model_offset(line, display_start);
-                let model_end = model.model_offset(line, display_end);
+                let model_start = row_byte(model, line, display_start);
+                let model_end = row_byte(model, line, display_end);
                 rows.push(VisibleRow {
                     line,
                     visual,
@@ -488,22 +505,83 @@ impl FieldLayout {
         rows
     }
 
-    pub fn shown_rows(&self, model: &TextModel) -> Vec<ShownRow> {
-        let mut rows = Vec::with_capacity(self.total_visual_lines);
-        for (line, entry) in self.entries.iter().enumerate() {
-            for (visual, start) in entry.breaks.iter().enumerate() {
-                let display_end = entry
-                    .breaks
-                    .get(visual.saturating_add(1))
-                    .copied()
-                    .unwrap_or(entry.display.len());
-                rows.push(ShownRow {
-                    start: Position::new(line, model.model_offset(line, *start)),
-                    end: Position::new(line, model.model_offset(line, display_end)),
-                });
-            }
+    pub fn rows_around(&self, model: &TextModel, cursor: Position, radius: usize) -> Vec<ShownRow> {
+        let Some(entry) = self.entries.get(cursor.line) else {
+            return Vec::new();
+        };
+        let display_offset = if model.hidden() {
+            model.display_offset(cursor.line, cursor.byte)
+        } else {
+            cursor.byte.min(entry.display.len())
+        };
+        let visual = row_index_for_offset(entry, display_offset);
+        let mut positions = Vec::with_capacity(radius.saturating_mul(2).saturating_add(1));
+        let mut previous = self.previous_row(cursor.line, visual);
+        let mut back = Vec::new();
+        for _ in 0..radius {
+            let Some(position) = previous else {
+                break;
+            };
+            back.push(position);
+            previous = self.previous_row(position.0, position.1);
         }
-        rows
+        back.reverse();
+        positions.extend(back);
+        positions.push((cursor.line, visual));
+        let mut next = self.next_row(cursor.line, visual);
+        for _ in 0..radius {
+            let Some(position) = next else {
+                break;
+            };
+            positions.push(position);
+            next = self.next_row(position.0, position.1);
+        }
+        positions
+            .into_iter()
+            .filter_map(|(line, visual)| self.build_shown_row(model, line, visual))
+            .collect()
+    }
+
+    fn previous_row(&self, line: usize, visual: usize) -> Option<(usize, usize)> {
+        if visual > 0 {
+            return Some((line, visual.saturating_sub(1)));
+        }
+        let previous = line.checked_sub(1)?;
+        let entry = self.entries.get(previous)?;
+        Some((previous, entry.visual_count.saturating_sub(1)))
+    }
+
+    fn next_row(&self, line: usize, visual: usize) -> Option<(usize, usize)> {
+        let entry = self.entries.get(line)?;
+        if visual.saturating_add(1) < entry.visual_count {
+            return Some((line, visual.saturating_add(1)));
+        }
+        let next = line.checked_add(1)?;
+        self.entries.get(next)?;
+        Some((next, 0))
+    }
+
+    fn build_shown_row(&self, model: &TextModel, line: usize, visual: usize) -> Option<ShownRow> {
+        let entry = self.entries.get(line)?;
+        let display_start = entry.breaks.get(visual).copied().unwrap_or(0);
+        let display_end = entry
+            .breaks
+            .get(visual.saturating_add(1))
+            .copied()
+            .unwrap_or(entry.display.len());
+        let start = row_position(model, line, display_start);
+        let end = row_position(model, line, display_end);
+        let last_cursor = if display_end >= entry.display.len() {
+            end
+        } else {
+            let previous = previous_grapheme_start(entry.display.as_ref(), display_end);
+            row_position(model, line, previous)
+        };
+        Some(ShownRow {
+            start,
+            end,
+            last_cursor,
+        })
     }
 
     pub fn is_cursor_visible(&self, model: &TextModel) -> bool {
@@ -584,6 +662,38 @@ fn grapheme_width(grapheme: &str, metrics: &dyn TextMetrics) -> f32 {
     } else {
         metrics.grapheme_width(grapheme)
     }
+}
+
+fn row_byte(model: &TextModel, line: usize, display_byte: usize) -> usize {
+    if model.hidden() {
+        model.model_offset(line, display_byte)
+    } else {
+        display_byte
+    }
+}
+
+fn row_position(model: &TextModel, line: usize, display_byte: usize) -> Position {
+    Position::new(line, row_byte(model, line, display_byte))
+}
+
+fn row_index_for_offset(entry: &LineEntry, display_offset: usize) -> usize {
+    let index = entry
+        .breaks
+        .partition_point(|start| *start <= display_offset);
+    index
+        .saturating_sub(1)
+        .min(entry.visual_count.saturating_sub(1))
+}
+
+fn previous_grapheme_start(text: &str, byte_offset: usize) -> usize {
+    let Some(prefix) = text.get(..byte_offset) else {
+        return byte_offset;
+    };
+    prefix
+        .graphemes(true)
+        .next_back()
+        .map(|grapheme| byte_offset.saturating_sub(grapheme.len()))
+        .unwrap_or(byte_offset)
 }
 
 fn line_width(text: &str, metrics: &dyn TextMetrics) -> f32 {

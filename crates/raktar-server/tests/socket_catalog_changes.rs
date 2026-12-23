@@ -235,7 +235,7 @@ async fn broadcast_blocker_row(rig: &Rig, sequence: i64) -> i64 {
     sequence
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b30_project_created_update_carries_record_and_location() {
     let (rig, mut client) = start_client(TempHome::new("catalog-project")).await;
     subscribe_catalog(&mut client);
@@ -259,7 +259,7 @@ async fn b30_project_created_update_carries_record_and_location() {
     rig.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b30_thread_created_and_renamed_updates_carry_active_record() {
     let (rig, mut client) = start_client(TempHome::new("catalog-thread")).await;
     seed_project_and_provider(&rig).await;
@@ -292,7 +292,7 @@ async fn b30_thread_created_and_renamed_updates_carry_active_record() {
     rig.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b30_thread_retired_and_deleted_updates_carry_archive_or_id() {
     let (rig, mut client) = start_client(TempHome::new("catalog-retire")).await;
     seed_project_and_provider(&rig).await;
@@ -324,7 +324,7 @@ async fn b30_thread_retired_and_deleted_updates_carry_archive_or_id() {
     rig.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b7_newer_catalog_row_replaces_older_waiting_row_on_a_slow_reader() {
     let (rig, mut client) = start_client(TempHome::new("catalog-b7")).await;
     seed_project_and_provider(&rig).await;

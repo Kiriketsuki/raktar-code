@@ -4,7 +4,10 @@ mod ready_check_support;
 use std::fs;
 use std::time::{Duration, Instant};
 
-use raktar_core::{LOCAL_PROVIDER_ID, PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_TIMEOUT_MESSAGE};
+use raktar_core::{
+    LOCAL_PROVIDER_ID, PROVIDER_CHECK_FAILED_MESSAGE, PROVIDER_DISABLED_MESSAGE,
+    PROVIDER_TIMEOUT_MESSAGE,
+};
 use raktar_messages::{ProviderRecord, ProviderStatus, SignInStatus};
 use ready_check_support::*;
 
@@ -560,6 +563,66 @@ async fn a24_b34_request_after_check_ended_starts_new_check() {
         counter_lines(&counter),
         3,
         "each request after the check ended must start an agent process"
+    );
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a22_b9_turn_off_during_check_cancels_result_and_keeps_time() {
+    let clock = AdvanceClock::new();
+    let mut config = base_config(clock.clone());
+    config.check_timeout = Duration::from_secs(60);
+    config.model_update_wait = Duration::from_secs(60);
+    config.periodic_interval = Duration::from_millis(30);
+    let rig = start_rig("ready-a22-off", clock.clone(), config).await;
+    wait_initial_record(&rig).await;
+    let (pid, mut settings) = start_slow_agent_check(&rig, "a22-off").await;
+    settings.enabled = false;
+    save_agent(&rig, "off-a22", settings).await;
+    let disabled = wait_for_record(&rig, |record| record.status == ProviderStatus::Disabled).await;
+    assert!(!disabled.found);
+    assert_eq!(disabled.message.as_deref(), Some(PROVIDER_DISABLED_MESSAGE));
+    let stable_checked_at = disabled.checked_at.clone();
+    wait_process_ended(pid).await;
+    let events = stored_event_count(&rig).await;
+    let ticks = rig.handle.status().periodic_ticks;
+    clock.advance_seconds(300);
+    wait_status(&rig, |status| status.periodic_ticks >= ticks + 3).await;
+    let records = current_records(&rig).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].provider_id, LOCAL_PROVIDER_ID);
+    assert_eq!(records[0].record.status, ProviderStatus::Disabled);
+    assert_eq!(records[0].record.checked_at, stable_checked_at);
+    assert_eq!(stored_event_count(&rig).await, events);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a22_b9_enable_after_off_runs_new_check() {
+    let clock = AdvanceClock::new();
+    let mut config = base_config(clock.clone());
+    config.check_timeout = Duration::from_secs(60);
+    config.model_update_wait = Duration::from_secs(60);
+    let rig = start_rig("ready-a22-back-on", clock, config).await;
+    wait_initial_record(&rig).await;
+    let (pid, mut settings) = start_slow_agent_check(&rig, "a22-back-on").await;
+    settings.enabled = false;
+    save_agent(&rig, "off-a22-back-on", settings.clone()).await;
+    wait_for_record(&rig, |record| record.status == ProviderStatus::Disabled).await;
+    wait_process_ended(pid).await;
+    settings.enabled = true;
+    settings.arguments = vec!["--models".to_string(), "c=Gamma,d=Delta".to_string()];
+    save_agent(&rig, "on-a22-back-on", settings).await;
+    let ready = wait_ready(&rig).await;
+    let pairs = model_pairs(&ready);
+    assert_eq!(pairs.len(), 2);
+    assert_eq!(
+        entry(&pairs, "c"),
+        &("c".to_string(), "Gamma".to_string(), true)
+    );
+    assert_eq!(
+        entry(&pairs, "d"),
+        &("d".to_string(), "Delta".to_string(), false)
     );
     stop_rig(rig).await;
 }

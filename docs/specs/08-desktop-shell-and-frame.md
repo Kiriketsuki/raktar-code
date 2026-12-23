@@ -21,6 +21,8 @@ In scope for Slice 1:
 - The frame of the sidebar: its width, its parts and the place of its control.
 - Escape while a menu, a list, a dialog or a modal screen is open.
 - The place, the time and the close of a notice, for all specs.
+- The log files of the local server on the device.
+- A second start of the app.
 
 In scope for Slice 2:
 
@@ -30,8 +32,9 @@ In scope for Slice 2:
 Waiting after Slice 1:
 
 - A later part of this area owns popouts, menus, native context menus and updates. It also owns startup recovery, custom interface, command palette, recovery of a window whose view failed, zoom and fullscreen.
-- A later part of this area owns OS integration and file pickers, except the folder dialog of `07-projects-workspaces.md` B44. It also owns deep links, second instance handling, launcher, history controls, view reopen and sidebar resize.
+- A later part of this area owns OS integration and file pickers, except the folder dialog of `07-projects-workspaces.md` B44. It also owns deep links, launcher, history controls, view reopen and sidebar resize. The link of a second start and a second start of another release channel wait too.
 - OS notices and badges: `13-thread-operations-and-status.md` and a later part of this area.
+- A control that opens the folder of the log files, their view and their export: `25-observability-and-policy.md`.
 - Remote and WSL boot and connecting splash: `18-environments-and-access.md`.
 - Version view: `15-settings-and-preferences.md`.
 - Keybinding editor, conflicts, conditions, overrides and other bindings: `15-settings-and-preferences.md` and a later part of this area.
@@ -149,6 +152,15 @@ Main window and startup:
 - B53. The overlay of B24 starts at the left edge of the window and ends 12 logical pixels before its right edge. The app dims the rest. The control of B21 does not show while the overlay is open. The overlay closes on Escape and on a press outside of it. It closes too when the person opens a thread, a draft or the settings from it. This is baseline behaviour.
 - B54. B49 and B50 do not hold for a notice that stands at the part that it describes. Such a notice stays as long as its cause, except when its own rule lets the person close it. In a thread these are the notices of `10-thread-creation-and-composer.md` B24 and B81, `11-conversation-timeline.md` B35 and `12-requests-and-approvals.md` B17. They are also the notices of `13-thread-operations-and-status.md` B22, B47 and E19. In the work panel they are the notices of `16-work-panel-and-files.md` B20, B39 and B40. In other places they are the notices of `07-projects-workspaces.md` E13 and E14, and of `15-settings-and-preferences.md` B97 and E5. This is baseline behaviour.
 
+### Slice 1 clarification: Log files of the local server
+
+- B56. The desktop app keeps the log lines of its local server in files on the device. They stand in the folder `logs` of the state home. Each start of the app begins a new file. A full file starts the next one, and the oldest file goes away. So the newest lines always stay. Each file begins with the version of the app and the operating system. The size of a file and the number of files are build choices. The files also hold the failures of the app itself. They hold no secret, no prompt, no content of a file and no output of a tool. The app never waits for the disk to write a log line. When it drops lines for this reason, the next line says how many are missing. A failed write stops nothing. The error window of B5 names the folder. The baseline keeps files with these lines too, and the oldest one goes away. It writes the lines only after a failure of the server. The time of the write, the file for each start and the first line are rules of Raktar Code. The failures of the app, the count of missing lines and the limits on the content are rules of Raktar Code too.
+
+### Slice 1 clarification: Second start of the app
+
+- B57. A second start of the app for the same state home shows the main window of the running app, also a minimized one. The window comes to the front and gets the focus. The second process then ends with no message. Two starts at the same moment leave one app with one window. An app that ended in any way, also by a crash, blocks no later start. This is baseline behaviour. The way between the two processes is a build choice. It opens no network port, and this limit is a rule of Raktar Code.
+- B58. A second start can come while the first app still closes. The app then opens again as soon as the first one has ended. This is baseline behaviour. A start of the app waits in the same way for a server that still ends under `01-environment-runtime.md` B50. It waits too when the running app gives no answer. These two waits are rules of Raktar Code. After 15 seconds the wait ends, and `01-environment-runtime.md` E1 and B32 hold. This limit is a rule of Raktar Code too.
+
 ## States and transitions
 
 Main window states:
@@ -259,10 +271,12 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 - A27. (B21, B51, B52) Open a window of 1100 logical pixels with more threads than the sidebar can show. Check that the sidebar is 256 logical pixels wide. Scroll the list. Check that the header and the footer keep their place. Hide the sidebar. Check that the show and hide control keeps its place at the left end of the top edge.
 - A28. (B24, B53) Open the overlay in a window of 600 logical pixels. Check that it leaves 12 logical pixels free at the right edge. Check that the rest is dim. Check that the show and hide control does not show. Press Escape. Check that the overlay closes. Open it again and press outside of it. Check that it closes. Open it again and open a thread from it. Check that it closes.
 - A29. (B17, B55) Open a thread of a second environment. Open the settings and remove this environment. Close the settings. Check that the route is still the one of the thread. Check that the view says that the app has no connection to its environment. Select the control. Check that the Environments page shows. Add the environment again and go back to the thread. Check that the thread shows.
+- A30. (B5, B56) Start the app. Check that the folder `logs` has a new file with the lines of the server. Check that its first line names the version and the system. Close the app and start it again. Check that a second file is there. Send a message with a rare word and run one turn. Check that no file holds this word. Let the server write lines until the files reach their limits. Check that the newest lines are there and that the oldest file is gone. Let a start fail with a fatal error. Check that the error window names the folder.
+- A31. (B57, B58) Start the app and minimize its window. Start the app again. Check that the window comes to the front with the focus. Check that only one app runs. Close the app and start it again at once. Check that it opens with no error. Close the app and start it two times at the same moment. Check that one window shows. End the app by force and start it again at once. Check that it opens with no error. Let a test build of the app give no answer to a second start. Check that the error of `01-environment-runtime.md` E1 shows after 15 seconds.
 
 ## Open questions
 
-- Q1. What does the new thread shortcut do when no project exists? Owner lane: spec, area 08 and area 09. Blocking requirement: B30 and E9. Current default: starts no thread. The baseline opens the command palette chooser. Status: open.
+- Q1. What does the new thread shortcut do when no project exists? Owner lane: spec, area 08 and area 09. Blocking requirement: B30 and E9. Current default: starts no thread. The baseline opens the command palette chooser. Status: answered. Answer: it starts no thread, as E9 says. The command palette waits.
 - Q2. Who owns the saved shown or hidden sidebar state? Owner lane: spec, area 14. Blocking requirement: B23. Current default: area 14 owns it. Status: answered.
-- Q3. Does Slice 1 include the thread status prefix in the window title? Owner lane: spec, area 15 and area 08. Blocking requirement: B14. Current default: off in Slice 1. Status: open.
+- Q3. Does Slice 1 include the thread status prefix in the window title? Owner lane: spec, area 15 and area 08. Blocking requirement: B14. Current default: off in Slice 1. Status: answered. Answer: no. B14 names the parts of the title.
 - Q4. What does the home route show in Slice 1? Owner lane: spec, area 08. Blocking requirement: B19, B35, B38 and E5. Current default: B41 to B47, and `07-projects-workspaces.md` B41 to B50 for the add step. Status: answered.

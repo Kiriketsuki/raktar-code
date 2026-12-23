@@ -98,15 +98,26 @@ fn a7_b18_e8_turn_end_after_stop_keeps_held_queue_then_later_send_releases_it() 
     );
     let next = apply_run(state, &decision);
     assert_eq!(
-        next.run("run-2").expect("run 2").status,
+        next.run("run-3").expect("run 3").status,
         THREAD_STATUS_STARTING
+    );
+    assert!(next.run("run-3").expect("run 3").queued_message.is_none());
+    assert!(next.activity_item("message-run-3").is_some());
+    assert_eq!(
+        next.run("run-2").expect("run 2").status,
+        THREAD_STATUS_QUEUED
     );
     assert!(!next.run("run-2").expect("run 2").on_hold);
     assert_eq!(
-        next.run("run-3").expect("run 3").status,
-        THREAD_STATUS_QUEUED
+        next.run("run-2")
+            .expect("run 2")
+            .queued_message
+            .as_ref()
+            .expect("queued message")
+            .message_id,
+        "message-run-2"
     );
-    assert!(!next.run("run-3").expect("run 3").on_hold);
+    assert!(next.activity_item("message-run-2").is_none());
 }
 
 #[test]

@@ -21,6 +21,7 @@ fn run_record(ordinal: u64, status: &str, held: bool, started: bool) -> RunRecor
         completed_at: None,
         on_hold: held,
         stop_requested_at: None,
+        queued_message: None,
     }
 }
 

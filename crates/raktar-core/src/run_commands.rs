@@ -2,14 +2,17 @@ use crate::run_actions::{
     new_attempt, new_queued_run, new_user_message_item, start_turn_action, stop_turn_action,
     turn_start_action_id,
 };
-use crate::run_state::{RunBuilder, advance_queue, latest_in_flight, queued_runs, require_ids};
+use crate::run_state::{
+    RunBuilder, advance_queue, item_ordinal, latest_in_flight, next_run_start_number, queued_runs,
+    require_ids,
+};
 use crate::run_types::*;
 use crate::text::{trim_white_space, utf16_length};
 use crate::thread::require_thread;
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
     ActivityItemChanged, ApprovalRequestEnd, ApprovalRequestOutcome, PendingRequestSummary,
-    ThreadRecord, ToValue,
+    QueuedMessage, ThreadRecord, ToValue,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,8 +124,13 @@ fn prepare_send_builder(
     if thread.retired {
         reactivate_thread(&mut builder, thread)?;
     }
+    let had_held_queue = queued_runs(&builder.state, &ids.thread_id)
+        .iter()
+        .any(|run| run.on_hold);
     release_held_runs(&mut builder, &ids.thread_id)?;
-    advance_queue(&mut builder, &ids.thread_id)?;
+    if !had_held_queue {
+        advance_queue(&mut builder, &ids.thread_id)?;
+    }
     let in_flight = latest_in_flight(&builder.state, &ids.thread_id).is_some();
     Ok((builder, in_flight))
 }
@@ -135,6 +143,58 @@ fn emit_new_message_run(
     in_flight: bool,
 ) -> Result<(), CoreError> {
     let ordinal = next_run_ordinal(&builder.state, &ids.thread_id)?;
+    if in_flight {
+        emit_queued_message_run(builder, command, thread, ids, ordinal)
+    } else {
+        emit_starting_message_run(builder, command, thread, ids, ordinal)
+    }
+}
+
+fn emit_queued_message_run(
+    builder: &mut RunBuilder,
+    command: &SendMessage,
+    thread: &ThreadRecord,
+    ids: &SendMessageIds,
+    ordinal: u64,
+) -> Result<(), CoreError> {
+    let queued_message = QueuedMessage {
+        message_id: ids.message_id.clone(),
+        maker: MESSAGE_MAKER_USER.to_string(),
+        text: command.text.clone(),
+        created_at: command.occurred_at.clone(),
+    };
+    let run = new_queued_run(
+        ids.run_id.clone(),
+        thread,
+        ordinal,
+        ids.message_id.clone(),
+        ids.attempt_id.clone(),
+        &command.occurred_at,
+        Some(queued_message),
+    );
+    let attempt = new_attempt(ids.attempt_id.clone(), ids.run_id.clone());
+    builder.emit(
+        RUN_CREATED_EVENT,
+        &ids.thread_id,
+        Some(&ids.run_id),
+        run.to_value(),
+    )?;
+    builder.emit(
+        ATTEMPT_CREATED_EVENT,
+        &ids.thread_id,
+        Some(&ids.run_id),
+        attempt.to_value(),
+    )?;
+    Ok(())
+}
+
+fn emit_starting_message_run(
+    builder: &mut RunBuilder,
+    command: &SendMessage,
+    thread: &ThreadRecord,
+    ids: &SendMessageIds,
+    ordinal: u64,
+) -> Result<(), CoreError> {
     let mut run = new_queued_run(
         ids.run_id.clone(),
         thread,
@@ -142,17 +202,18 @@ fn emit_new_message_run(
         ids.message_id.clone(),
         ids.attempt_id.clone(),
         &command.occurred_at,
+        None,
     );
-    if !in_flight {
-        run.status = THREAD_STATUS_STARTING.to_string();
-    }
+    run.status = THREAD_STATUS_STARTING.to_string();
     let attempt = new_attempt(ids.attempt_id.clone(), ids.run_id.clone());
+    let start_number = next_run_start_number(&builder.state, &ids.thread_id)?;
+    let message_ordinal = item_ordinal(start_number, FIRST_ITEM_NUMBER)?;
     let message = new_user_message_item(
         ids.message_id.clone(),
         &ids.thread_id,
         &ids.run_id,
         command.text.clone(),
-        FIRST_ITEM_ORDINAL,
+        message_ordinal,
         &command.occurred_at,
     );
     builder.emit(
@@ -177,10 +238,7 @@ fn emit_new_message_run(
         Some(&ids.run_id),
         attempt.to_value(),
     )?;
-    if !in_flight {
-        queue_start_action(builder, &ids.thread_id, &run, &attempt)?;
-    }
-    Ok(())
+    queue_start_action(builder, &ids.thread_id, &run, &attempt)
 }
 
 fn reactivate_thread(builder: &mut RunBuilder, thread: &ThreadRecord) -> Result<(), CoreError> {

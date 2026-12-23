@@ -5,8 +5,8 @@ use crate::run_types::{
 };
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
-    ActionRequest, ActionStatus, ActionTimes, ActivityItemRecord, AttemptRecord, RunRecord,
-    ThreadRecord, Value, record_field,
+    ActionRequest, ActionStatus, ActionTimes, ActivityItemRecord, AttemptRecord, QueuedMessage,
+    RunRecord, ThreadRecord, Value, record_field,
 };
 
 const TURN_START_ACTION_PREFIX: &str = "turn-start:";
@@ -138,6 +138,7 @@ pub(crate) fn new_queued_run(
     user_message_id: String,
     attempt_id: String,
     occurred_at: &str,
+    queued_message: Option<QueuedMessage>,
 ) -> RunRecord {
     RunRecord {
         run_id,
@@ -153,6 +154,7 @@ pub(crate) fn new_queued_run(
         completed_at: None,
         on_hold: false,
         stop_requested_at: None,
+        queued_message,
     }
 }
 
@@ -177,6 +179,43 @@ pub(crate) fn new_user_message_item(
     ordinal: u64,
     occurred_at: &str,
 ) -> ActivityItemRecord {
+    new_message_item(
+        message_id,
+        thread_id,
+        run_id,
+        ordinal,
+        MESSAGE_MAKER_USER,
+        text,
+        occurred_at,
+    )
+}
+
+pub(crate) fn queued_message_item(
+    thread_id: &str,
+    run_id: &str,
+    ordinal: u64,
+    queued: &QueuedMessage,
+) -> ActivityItemRecord {
+    new_message_item(
+        queued.message_id.clone(),
+        thread_id,
+        run_id,
+        ordinal,
+        &queued.maker,
+        queued.text.clone(),
+        &queued.created_at,
+    )
+}
+
+fn new_message_item(
+    message_id: String,
+    thread_id: &str,
+    run_id: &str,
+    ordinal: u64,
+    maker: &str,
+    text: String,
+    created_at: &str,
+) -> ActivityItemRecord {
     ActivityItemRecord {
         item_id: message_id,
         thread_id: thread_id.to_string(),
@@ -184,15 +223,15 @@ pub(crate) fn new_user_message_item(
         ordinal,
         item_type: ACTIVITY_ITEM_TYPE_MESSAGE.to_string(),
         status: ACTIVITY_ITEM_STATUS_COMPLETED.to_string(),
-        body: message_item_body(text, occurred_at),
-        updated_at: occurred_at.to_string(),
+        body: message_item_body(maker, text, created_at),
+        updated_at: created_at.to_string(),
     }
 }
 
-fn message_item_body(text: String, created_at: &str) -> Value {
+fn message_item_body(maker: &str, text: String, created_at: &str) -> Value {
     Value::Record(vec![
         text_field("role", MESSAGE_ROLE_USER),
-        text_field("maker", MESSAGE_MAKER_USER),
+        text_field("maker", maker),
         text_field("text", &text),
         text_field("created_at", created_at),
     ])

@@ -27,6 +27,7 @@ mod run_actions;
 mod run_commands;
 mod run_create;
 mod run_inputs;
+mod run_queue;
 mod run_read_models;
 mod run_state;
 mod run_types;
@@ -86,6 +87,10 @@ pub use run_inputs::{
     TurnEnded, TurnStartFailed, TurnStarted, WorkspaceReady, decide_turn_ended,
     decide_turn_start_failed, decide_turn_started, decide_workspace_ready,
 };
+pub use run_queue::{
+    EditQueuedMessage, RemoveQueuedMessage, decide_edit_queued_message,
+    decide_remove_queued_message,
+};
 pub use run_read_models::{
     read_activity_item_record, read_attempt_record, read_pending_request_mark, read_run_record,
 };
@@ -97,13 +102,13 @@ pub use run_types::{
     ATTEMPT_STATUS_CANCELLED, ATTEMPT_STATUS_COMPLETED, ATTEMPT_STATUS_FAILED,
     ATTEMPT_STATUS_INTERRUPTED, ATTEMPT_STATUS_PENDING, ATTEMPT_STATUS_RUNNING,
     ATTEMPT_STATUS_SUPERSEDED, ATTEMPT_UPDATED_EVENT, DeliveryChoice, FIRST_ATTEMPT_ORDINAL,
-    FIRST_ITEM_ORDINAL, FIRST_RUN_ORDINAL, MESSAGE_MAKER_USER, MESSAGE_ROLE_USER,
-    MESSAGE_TEXT_MAX_UTF16, PENDING_REQUEST_MARK_RECORD_KIND, RELEASE_WORKER_ACTION_KIND,
-    RUN_CREATED_EVENT, RUN_RECORD_KIND, RUN_UPDATED_EVENT, RetireBlocker, RunDecision, RunError,
-    RunReply, START_TURN_ACTION_KIND, THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED,
-    THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED, THREAD_STATUS_IDLE, THREAD_STATUS_INTERRUPTED,
-    THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING,
-    TurnEndState,
+    FIRST_ITEM_NUMBER, FIRST_RUN_ORDINAL, FIRST_RUN_START_NUMBER, MESSAGE_MAKER_USER,
+    MESSAGE_ROLE_USER, MESSAGE_TEXT_MAX_UTF16, PENDING_REQUEST_MARK_RECORD_KIND,
+    RELEASE_WORKER_ACTION_KIND, RUN_CREATED_EVENT, RUN_RECORD_KIND, RUN_START_STRIDE,
+    RUN_UPDATED_EVENT, RetireBlocker, RunDecision, RunError, RunReply, START_TURN_ACTION_KIND,
+    THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED,
+    THREAD_STATUS_FAILED, THREAD_STATUS_IDLE, THREAD_STATUS_INTERRUPTED, THREAD_STATUS_PREPARING,
+    THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING, TurnEndState,
 };
 pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
@@ -206,6 +211,8 @@ pub struct DecisionState {
     runs: BTreeMap<String, RunRecord>,
     attempts: BTreeMap<String, AttemptRecord>,
     activity_items: BTreeMap<String, ActivityItemRecord>,
+    run_start_numbers: BTreeMap<String, u64>,
+    thread_run_start_counts: BTreeMap<String, u64>,
     pending_approval_requests: BTreeMap<String, Vec<run_state::PendingApprovalRequest>>,
     settings_file_rejected: bool,
 }

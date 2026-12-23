@@ -2,6 +2,36 @@ use crate::messages::{optional, push_optional_text, push_text, required, wrong_k
 use crate::value::{ErrorKind, FromValue, ToValue, Value, ValueError, record_field};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedMessage {
+    pub message_id: String,
+    pub maker: String,
+    pub text: String,
+    pub created_at: String,
+}
+
+impl ToValue for QueuedMessage {
+    fn to_value(&self) -> Value {
+        let mut fields = Vec::new();
+        push_text(&mut fields, "message_id", &self.message_id);
+        push_text(&mut fields, "maker", &self.maker);
+        push_text(&mut fields, "text", &self.text);
+        push_text(&mut fields, "created_at", &self.created_at);
+        Value::Record(fields)
+    }
+}
+
+impl FromValue for QueuedMessage {
+    fn from_value(value: Value) -> Result<Self, ValueError> {
+        Ok(Self {
+            message_id: required(&value, "message_id")?,
+            maker: required(&value, "maker")?,
+            text: required(&value, "text")?,
+            created_at: required(&value, "created_at")?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRecord {
     pub run_id: String,
     pub thread_id: String,
@@ -16,6 +46,7 @@ pub struct RunRecord {
     pub completed_at: Option<String>,
     pub on_hold: bool,
     pub stop_requested_at: Option<String>,
+    pub queued_message: Option<QueuedMessage>,
 }
 
 impl ToValue for RunRecord {
@@ -36,6 +67,9 @@ impl ToValue for RunRecord {
             fields.push(("on_hold".to_string(), Value::Bool(true)));
         }
         push_optional_text(&mut fields, "stop_requested_at", &self.stop_requested_at);
+        if let Some(queued) = &self.queued_message {
+            fields.push(("queued_message".to_string(), queued.to_value()));
+        }
         Value::Record(fields)
     }
 }
@@ -56,6 +90,7 @@ impl FromValue for RunRecord {
             completed_at: optional(&value, "completed_at")?,
             on_hold: optional_flag(&value, "on_hold")?,
             stop_requested_at: optional(&value, "stop_requested_at")?,
+            queued_message: optional(&value, "queued_message")?,
         })
     }
 }

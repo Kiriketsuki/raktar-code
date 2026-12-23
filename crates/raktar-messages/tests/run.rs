@@ -1,6 +1,7 @@
 use raktar_messages::{
     ApprovalRequestEnd, ApprovalRequestOutcome, AttemptRecord, ErrorKind, FromValue, MessageError,
-    PendingRequestSummary, RunRecord, ToValue, VALUE_VERSION, Value, from_text, to_text, write,
+    PendingRequestSummary, QueuedMessage, RunRecord, ToValue, VALUE_VERSION, Value, from_text,
+    to_text, write,
 };
 
 const TIME_1: &str = "2026-12-21T16:00:00Z";
@@ -34,6 +35,7 @@ fn sample_run(started: bool, completed: bool, held: bool) -> RunRecord {
         completed_at: completed.then(|| TIME_2.to_string()),
         on_hold: held,
         stop_requested_at: completed.then(|| TIME_2.to_string()),
+        queued_message: None,
     }
 }
 
@@ -65,6 +67,21 @@ fn run_record_round_trips_queued_preparing_running_and_ended_values() {
     assert_round_trip(&sample_run(false, false, true));
     assert_round_trip(&sample_run(true, false, false));
     assert_round_trip(&sample_run(true, true, false));
+}
+
+#[test]
+fn run_record_round_trips_queued_message_and_accepts_its_absence() {
+    let mut run = sample_run(false, false, false);
+    run.queued_message = Some(QueuedMessage {
+        message_id: "message-1".to_string(),
+        maker: "user".to_string(),
+        text: "first line\nsecond line".to_string(),
+        created_at: TIME_1.to_string(),
+    });
+    assert_round_trip(&run);
+    let text = remove_field(&run, "queued_message");
+    let decoded: RunRecord = from_text(&text).expect("decode run without queued_message");
+    assert_eq!(decoded.queued_message, None);
 }
 
 #[test]

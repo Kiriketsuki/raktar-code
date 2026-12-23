@@ -1,4 +1,4 @@
-use crate::run_actions::start_turn_action;
+use crate::run_actions::{queued_message_item, start_turn_action};
 use crate::run_read_models::read_model_changes;
 use crate::run_types::*;
 use crate::text::id_within_limit;
@@ -132,6 +132,10 @@ impl DecisionState {
         runs
     }
 
+    pub fn run_start_number(&self, run_id: &str) -> Option<u64> {
+        self.run_start_numbers.get(run_id).copied()
+    }
+
     pub fn attempt(&self, attempt_id: &str) -> Option<&AttemptRecord> {
         self.attempts.get(attempt_id)
     }
@@ -152,6 +156,16 @@ impl DecisionState {
 
     pub fn activity_items(&self) -> impl Iterator<Item = &ActivityItemRecord> {
         self.activity_items.values()
+    }
+
+    pub fn thread_items(&self, thread_id: &str) -> Vec<&ActivityItemRecord> {
+        let mut items: Vec<&ActivityItemRecord> = self
+            .activity_items
+            .values()
+            .filter(|item| item.thread_id == thread_id)
+            .collect();
+        items.sort_by_key(|item| item.ordinal);
+        items
     }
 
     pub fn pending_request_mark(&self, thread_id: &str) -> Option<&PendingRequestSummary> {
@@ -292,6 +306,38 @@ pub(crate) fn latest_in_flight(state: &DecisionState, thread_id: &str) -> Option
         .cloned()
 }
 
+pub(crate) fn next_run_start_number(
+    state: &DecisionState,
+    thread_id: &str,
+) -> Result<u64, CoreError> {
+    let current = state
+        .thread_run_start_counts
+        .get(thread_id)
+        .copied()
+        .unwrap_or(0);
+    if current >= RUN_START_STRIDE {
+        return Err(CoreError::Run(RunError::OrdinalOverflow));
+    }
+    let next = current
+        .checked_add(FIRST_RUN_START_NUMBER)
+        .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
+    if next >= RUN_START_STRIDE {
+        return Err(CoreError::Run(RunError::OrdinalOverflow));
+    }
+    Ok(next)
+}
+
+pub(crate) fn item_ordinal(start_number: u64, item_number: u64) -> Result<u64, CoreError> {
+    if item_number < FIRST_ITEM_NUMBER || item_number >= RUN_START_STRIDE {
+        return Err(CoreError::Run(RunError::OrdinalOverflow));
+    }
+    let base = start_number
+        .checked_mul(RUN_START_STRIDE)
+        .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
+    base.checked_add(item_number)
+        .ok_or(CoreError::Run(RunError::OrdinalOverflow))
+}
+
 pub(crate) fn queued_runs(state: &DecisionState, thread_id: &str) -> Vec<RunRecord> {
     let mut queued: Vec<RunRecord> = state
         .runs
@@ -326,18 +372,24 @@ pub(crate) fn advance_queue(
         .attempt(&attempt_id)
         .cloned()
         .ok_or(CoreError::Run(RunError::AttemptNotFound))?;
+    let thread = builder
+        .state
+        .thread(thread_id)
+        .cloned()
+        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
+    let queued_message = run
+        .queued_message
+        .clone()
+        .ok_or(CoreError::Run(RunError::MessageNotFound))?;
+    emit_queued_message_item(builder, thread_id, &run.run_id, &queued_message)?;
     run.status = THREAD_STATUS_STARTING.to_string();
+    run.queued_message = None;
     builder.emit(
         RUN_UPDATED_EVENT,
         thread_id,
         Some(&run.run_id),
         run.to_value(),
     )?;
-    let thread = builder
-        .state
-        .thread(thread_id)
-        .cloned()
-        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
     let action = start_turn_action(
         &builder.state,
         &builder.command_id,
@@ -348,6 +400,27 @@ pub(crate) fn advance_queue(
     )?;
     builder.queued_actions.push(action);
     Ok(Some(run.run_id))
+}
+
+fn emit_queued_message_item(
+    builder: &mut RunBuilder,
+    thread_id: &str,
+    run_id: &str,
+    queued_message: &raktar_messages::QueuedMessage,
+) -> Result<(), CoreError> {
+    let start_number = next_run_start_number(&builder.state, thread_id)?;
+    let ordinal = item_ordinal(start_number, FIRST_ITEM_NUMBER)?;
+    let item = queued_message_item(thread_id, run_id, ordinal, queued_message);
+    builder.emit(
+        crate::thread::ACTIVITY_ITEM_CHANGED_EVENT,
+        thread_id,
+        Some(run_id),
+        ActivityItemChanged {
+            item,
+            continues_from: None,
+        }
+        .to_value(),
+    )
 }
 
 pub(crate) fn apply_run_event(
@@ -399,7 +472,19 @@ fn apply_run_changed(
         return Err(malformed_event());
     }
     let thread_id = record.thread_id.clone();
-    state.runs.insert(record.run_id.clone(), record);
+    let run_id = record.run_id.clone();
+    let was_started = state.run_start_numbers.contains_key(&run_id);
+    let starts_now = !was_started
+        && record.status != THREAD_STATUS_QUEUED
+        && record.status != THREAD_STATUS_CANCELLED;
+    state.runs.insert(run_id.clone(), record);
+    if starts_now {
+        let start_number = next_run_start_number(&state, &thread_id)?;
+        state.run_start_numbers.insert(run_id, start_number);
+        state
+            .thread_run_start_counts
+            .insert(thread_id.clone(), start_number);
+    }
     recompute_thread_status(&mut state, &thread_id, &event.occurred_at)?;
     Ok(state)
 }

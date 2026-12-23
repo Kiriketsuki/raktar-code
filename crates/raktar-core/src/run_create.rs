@@ -1,5 +1,5 @@
 use crate::run_actions::{new_attempt, new_queued_run, new_user_message_item};
-use crate::run_state::{RunBuilder, require_ids};
+use crate::run_state::{RunBuilder, item_ordinal, require_ids};
 use crate::run_types::*;
 use crate::text::trim_white_space;
 use crate::thread::{
@@ -39,15 +39,17 @@ pub fn decide_create_thread_with_first_message(
         ids.message_id.clone(),
         ids.attempt_id.clone(),
         &command.occurred_at,
+        None,
     );
     run.status = THREAD_STATUS_PREPARING.to_string();
     let attempt = new_attempt(ids.attempt_id.clone(), ids.run_id.clone());
+    let item_ordinal = item_ordinal(FIRST_RUN_START_NUMBER, FIRST_ITEM_NUMBER)?;
     let message = new_user_message_item(
         ids.message_id.clone(),
         &ids.thread_id,
         &ids.run_id,
         command.message_text.clone(),
-        FIRST_ITEM_ORDINAL,
+        item_ordinal,
         &command.occurred_at,
     );
     let mut builder = RunBuilder::new(

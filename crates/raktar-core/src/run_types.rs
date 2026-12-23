@@ -46,7 +46,9 @@ pub const RELEASE_WORKER_ACTION_KIND: &str = "worker.release";
 pub const MESSAGE_TEXT_MAX_UTF16: usize = 120_000;
 pub const FIRST_RUN_ORDINAL: u64 = 1;
 pub const FIRST_ATTEMPT_ORDINAL: u64 = 1;
-pub const FIRST_ITEM_ORDINAL: u64 = 1;
+pub const FIRST_RUN_START_NUMBER: u64 = 1;
+pub const FIRST_ITEM_NUMBER: u64 = 1;
+pub const RUN_START_STRIDE: u64 = 1 << 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryChoice {
@@ -91,6 +93,7 @@ pub enum RunError {
     InvalidRunState { status: String },
     RequestNotFound,
     MessageNotFound,
+    OrdinalOverflow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +106,14 @@ pub enum RunReply {
     MessageSent {
         thread_id: String,
         message_id: String,
+        run_id: String,
+    },
+    QueuedMessageEdited {
+        thread_id: String,
+        run_id: String,
+    },
+    QueuedMessageRemoved {
+        thread_id: String,
         run_id: String,
     },
     ThreadStopped {

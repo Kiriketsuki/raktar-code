@@ -1,7 +1,8 @@
 use super::*;
 use raktar_core::{
     ACTIVITY_ITEM_CHANGED_EVENT, ATTEMPT_STATUS_CANCELLED, EditQueuedMessage, FIRST_ITEM_NUMBER,
-    FIRST_RUN_ORDINAL, RUN_ORDINAL_STRIDE, RemoveQueuedMessage, THREAD_STATUS_CANCELLED,
+    FIRST_RUN_ORDINAL, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_UNRESTRICTED, RUN_ORDINAL_STRIDE,
+    RemoveQueuedMessage, START_TURN_ACTION_KIND, THREAD_RENAMED_EVENT, THREAD_STATUS_CANCELLED,
     THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING, decide_edit_queued_message,
     decide_remove_queued_message,
 };
@@ -304,5 +305,57 @@ fn b18_b116_b117_a_new_message_on_a_held_queue_starts_first_and_older_runs_follo
             item_ordinal(5, FIRST_ITEM_NUMBER),
             item_ordinal(6, FIRST_ITEM_NUMBER),
         ]
+    );
+}
+
+fn action_permission_mode(action: &raktar_messages::ActionRequest) -> String {
+    match record_field(&action.request_body, "permission_mode") {
+        Ok(Value::Text(text)) => text.clone(),
+        other => panic!("missing permission mode: {other:?}"),
+    }
+}
+
+#[test]
+fn b10_queued_run_uses_the_thread_permission_mode_at_its_start() {
+    let state = idle_thread_state();
+    let (state, _) = send_message_state(state, "cmd-send-1", "run-1", DeliveryChoice::Automatic);
+    let (state, _) = send_message_state(state, "cmd-send-2", "run-2", DeliveryChoice::Queue);
+    let thread = state.thread(THREAD_ID).expect("thread").clone();
+    assert_eq!(thread.permission_mode, PERMISSION_MODE_UNRESTRICTED);
+    let changed = raktar_messages::ThreadRecord {
+        permission_mode: PERMISSION_MODE_ASK_FIRST.to_string(),
+        updated_at: TIME_3.to_string(),
+        ..thread
+    };
+    let event = raktar_messages::Event {
+        event_sequence: 0,
+        event_id: "evt-mode".to_string(),
+        command_id: None,
+        stream: raktar_core::thread_stream(THREAD_ID),
+        stream_position: 60,
+        event_type: THREAD_RENAMED_EVENT.to_string(),
+        occurred_at: TIME_3.to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload: changed.to_value(),
+    };
+    let state = apply(state, &event).expect("change permission mode");
+    let (state, _) = turn_started(state, "cmd-start-1", "run-1", ATTEMPT_ID);
+    let (state, ended) = turn_ended(
+        state,
+        "cmd-end-1",
+        "run-1",
+        ATTEMPT_ID,
+        TurnEndState::Completed,
+    );
+    assert_eq!(ended.queued_actions.len(), 1);
+    assert_eq!(ended.queued_actions[0].kind, START_TURN_ACTION_KIND);
+    assert_eq!(
+        action_permission_mode(&ended.queued_actions[0]),
+        PERMISSION_MODE_ASK_FIRST
+    );
+    assert_eq!(
+        state.run("run-2").expect("run 2").status,
+        THREAD_STATUS_STARTING
     );
 }

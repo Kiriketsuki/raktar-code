@@ -17,7 +17,7 @@ use crate::shortcuts::{
     effective_work_panel_toggle_chord,
 };
 use crate::sidebar_frame::SidebarMode;
-use crate::theme::{CONTROL_PADDING_X, SIDEBAR_WIDTH, Theme, WORK_PANEL_HEADER_HEIGHT};
+use crate::theme::{CONTROL_PADDING_X, Theme, WORK_PANEL_HEADER_HEIGHT};
 use crate::work_panel_model::{
     WorkPanelFrameView, WorkPanelModel, WorkPanelPlacement, WorkPanelTabKey, WorkPanelThreadKey,
     WorkPanelThreadState,
@@ -394,16 +394,11 @@ impl MainWindow {
             let focus_handles = self.work_panel_tab_focuses(&state);
             self.render_work_panel_on_row(row, theme, &state, &focus_handles, cx)
         };
-        let left = if self.sidebar_frame().view().sidebar == SidebarMode::Docked {
-            SIDEBAR_WIDTH
-        } else {
-            0.0
-        };
         div()
             .absolute()
             .top(px(0.0))
             .bottom(px(0.0))
-            .left(px(left))
+            .left(px(0.0))
             .right(px(0.0))
             .child(row)
     }

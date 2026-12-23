@@ -207,7 +207,7 @@ pub fn render_work_panel_overlay(
         .occlude()
         .absolute()
         .top(px(top_inset))
-        .left(px(0.0))
+        .left(px(view.overlay_left as f32))
         .right(px(0.0))
         .bottom(px(0.0))
         .on_mouse_down(MouseButton::Left, close_press)

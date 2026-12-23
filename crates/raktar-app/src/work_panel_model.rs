@@ -287,12 +287,14 @@ pub enum WorkPanelPlacement {
 pub struct WorkPanelFrameView {
     pub placement: WorkPanelPlacement,
     pub width: i32,
+    pub overlay_left: i32,
 }
 
 impl WorkPanelFrameView {
     pub const HIDDEN: Self = Self {
         placement: WorkPanelPlacement::Hidden,
         width: NO_WIDTH,
+        overlay_left: NO_WIDTH,
     };
 
     pub fn for_window(open: bool, window_width: i32, sidebar_docked: bool) -> Self {
@@ -300,9 +302,15 @@ impl WorkPanelFrameView {
             return Self::HIDDEN;
         }
         if window_width <= WORK_PANEL_OVERLAY_MAX_WINDOW_WIDTH {
+            let overlay_left = if sidebar_docked {
+                -(SIDEBAR_WIDTH as i32)
+            } else {
+                NO_WIDTH
+            };
             return Self {
                 placement: WorkPanelPlacement::Overlay,
                 width: overlay_width(window_width),
+                overlay_left,
             };
         }
         let sidebar_width = if sidebar_docked {
@@ -317,6 +325,7 @@ impl WorkPanelFrameView {
         Self {
             placement: WorkPanelPlacement::Docked,
             width,
+            overlay_left: NO_WIDTH,
         }
     }
 
@@ -444,9 +453,11 @@ mod tests {
         let at_950 = WorkPanelFrameView::for_window(true, 950, true);
         assert_eq!(at_950.placement, WorkPanelPlacement::Overlay);
         assert_eq!(at_950.width, 399);
+        assert_eq!(at_950.overlay_left, -(SIDEBAR_WIDTH as i32));
         let at_759 = WorkPanelFrameView::for_window(true, 759, false);
         assert_eq!(at_759.placement, WorkPanelPlacement::Overlay);
         assert_eq!(at_759.width, 384);
+        assert_eq!(at_759.overlay_left, 0);
         let at_980 = WorkPanelFrameView::for_window(true, 980, true);
         assert_eq!(at_980.placement, WorkPanelPlacement::Overlay);
         assert_eq!(at_980.width, 412);

@@ -38,9 +38,15 @@ pub(super) async fn wait_for_stop(
     loop {
         tokio::select! {
             signal = shutdown.as_mut() => {
-                http_server.shutdown().await;
-                command_system.shutdown().await;
-                return finish_after_signal(signal, home_path.as_path(), &identity);
+                return stop_after_signal(
+                    signal,
+                    home_path.as_path(),
+                    &identity,
+                    launch,
+                    &mut command_system,
+                    &mut http_server,
+                )
+                .await;
             }
             event = stop_watch.receive(), if stop_watch_open => {
                 stop_watch_open = false;
@@ -196,22 +202,51 @@ async fn stop_after_trigger(
             message = "the desktop app stream ended; stopping the server"
         );
     }
-    let force_hosts = if launch == StartKind::AppLaunched {
-        command_system.agent_hosts()
-    } else {
-        Vec::new()
-    };
-    let finished = if launch == StartKind::AppLaunched {
-        stop_before_limit(&mut http_server, &mut command_system).await
-    } else {
-        stop_in_order(&mut http_server, &mut command_system).await;
-        true
-    };
+    let force_hosts = capture_force_hosts(launch, &command_system);
+    let finished = stop_for_launch(launch, &mut http_server, &mut command_system).await;
     if finished {
         return finish_clean(home_path.as_path(), &identity);
     }
     force_end_agents(force_hosts, &identity).await;
     finish_forced(home_path.as_path(), &identity)
+}
+
+async fn stop_after_signal(
+    signal: std::io::Result<()>,
+    home_path: &Path,
+    identity: &str,
+    launch: StartKind,
+    command_system: &mut CommandSystem,
+    http_server: &mut HttpServer,
+) -> ExitCode {
+    let force_hosts = capture_force_hosts(launch, command_system);
+    let finished = stop_for_launch(launch, http_server, command_system).await;
+    if !finished {
+        force_end_agents(force_hosts, identity).await;
+        finish_forced(home_path, identity);
+    }
+    finish_after_signal(signal, home_path, identity)
+}
+
+fn capture_force_hosts(launch: StartKind, command_system: &CommandSystem) -> Vec<HostForceHandle> {
+    if launch == StartKind::AppLaunched {
+        command_system.agent_hosts()
+    } else {
+        Vec::new()
+    }
+}
+
+async fn stop_for_launch(
+    launch: StartKind,
+    http_server: &mut HttpServer,
+    command_system: &mut CommandSystem,
+) -> bool {
+    if launch == StartKind::AppLaunched {
+        stop_before_limit(http_server, command_system).await
+    } else {
+        stop_in_order(http_server, command_system).await;
+        true
+    }
 }
 
 async fn stop_before_limit(

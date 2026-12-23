@@ -191,6 +191,10 @@ pub fn open_main_window(cx: &mut App) {
         open_error_window(cx, ErrorOrigin::Startup, message);
         return;
     }
+    if let Err(message) = crate::work_panel_controller::bind_work_panel_shortcuts(cx) {
+        open_error_window(cx, ErrorOrigin::Startup, message);
+        return;
+    }
     let placement = match cx.try_global::<AppRuntime>() {
         Some(runtime) => runtime.placement.placement(),
         None => default_placement(primary_display(cx)),
@@ -266,6 +270,7 @@ pub struct MainWindow {
     pub(crate) sidebar_toggle_focus: FocusHandle,
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
+    pub(crate) work_panel: crate::work_panel_controller::WorkPanelRuntime,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
@@ -316,6 +321,7 @@ impl MainWindow {
             sidebar_toggle_focus: cx.focus_handle(),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
+            work_panel: crate::work_panel_controller::WorkPanelRuntime::new(cx),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
             notice_view: None,
@@ -446,6 +452,7 @@ impl MainWindow {
 
     fn on_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resize_sidebar_frame(viewport_width(window), window, cx);
+        self.sync_work_panel_overlay(Some(&mut *window), cx);
         if !cx.has_global::<AppRuntime>() {
             return;
         }
@@ -491,23 +498,7 @@ impl Render for MainWindow {
             render_main_content(&theme, content, &self.retry_focus, retry_click)
         };
         let top_bar = self.render_top_bar_with_control(&theme, cx);
-        let mut root = div()
-            .id("main-window-root")
-            .flex()
-            .flex_col()
-            .size_full()
-            .track_focus(&self.root_focus)
-            .bg(rgb(theme.palette.background))
-            .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
-            .on_key_down(cx.listener(MainWindow::on_root_key_down))
-            .child(top_bar);
-        if self.app_shown
-            && let Some(notice) = self.notice_view.clone()
-        {
-            root = root.child(notice);
-        }
-        let content_row = self.render_frame_content(&theme, main_area, cx);
-        root.child(content_row)
+        self.render_main_window_root(&theme, top_bar, main_area, cx)
     }
 }
 

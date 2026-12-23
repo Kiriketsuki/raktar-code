@@ -47,6 +47,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().open(route);
         self.sync_thread(before, cx);
+        self.sync_work_panel_overlay(Some(&mut *window), cx);
         cx.notify();
     }
 
@@ -56,6 +57,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().replace(route);
         self.sync_thread(before, cx);
+        self.sync_work_panel_overlay(Some(&mut *window), cx);
         cx.notify();
     }
 
@@ -64,6 +66,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);
         self.sync_thread(before, cx);
+        self.sync_work_panel_overlay(None, cx);
     }
 
     pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
@@ -71,6 +74,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_thread(data);
         self.sync_thread(before, cx);
+        self.sync_work_panel_overlay(None, cx);
     }
 
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {

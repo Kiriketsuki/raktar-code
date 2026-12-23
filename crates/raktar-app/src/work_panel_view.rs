@@ -1,0 +1,365 @@
+//! GPUI views for the work panel frame and tabs of spec 16.
+
+use std::rc::Rc;
+
+use gpui::{
+    App, AppContext, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Toggled, Window, actions, div, px, rgb, rgba,
+};
+
+use crate::shared_texts::DISABLED_DESCRIPTION;
+use crate::shortcuts::{Platform, effective_work_panel_toggle_chord, shortcut_label};
+use crate::theme::{
+    CONTROL_PADDING_X, CONTROL_PADDING_Y, OVERLAY_DIM_RGBA, TEXT_SIZE_BODY, TOP_BAR_HEIGHT, Theme,
+    WORK_PANEL_BODY_PADDING, WORK_PANEL_HEADER_HEIGHT, WORK_PANEL_TAB_HEIGHT, palette_for,
+};
+use crate::work_panel_model::{WorkPanelFrameView, WorkPanelPlacement, WorkPanelThreadState};
+use crate::work_panel_texts;
+
+actions!(work_panel, [ToggleWorkPanel, ClosePanelTab]);
+
+pub const WORK_PANEL_TOGGLE_ID: &str = "work-panel-toggle";
+pub const WORK_PANEL_PANEL_ID: &str = "work-panel";
+pub const WORK_PANEL_OVERLAY_ID: &str = "work-panel-overlay";
+pub const WORK_PANEL_OVERLAY_DIM_ID: &str = "work-panel-overlay-dim";
+pub const WORK_PANEL_TABS_ID: &str = "work-panel-tabs";
+pub const WORK_PANEL_EMPTY_ID: &str = "work-panel-empty";
+pub const WORK_PANEL_CONTENT_ID: &str = "work-panel-content";
+pub const WORK_PANEL_HEADER_ID: &str = "thread-view-header";
+pub const WORK_PANEL_CONVERSATION_ID: &str = "work-panel-conversation";
+const WORK_PANEL_TOOLTIP_ID: &str = "work-panel-tooltip";
+
+pub type WorkPanelTabAction = Rc<dyn Fn(usize, &ClickEvent, &mut Window, &mut App)>;
+
+#[derive(Clone)]
+pub struct WorkPanelTabFocus {
+    pub tab: FocusHandle,
+    pub close: FocusHandle,
+}
+
+#[derive(Clone)]
+pub struct WorkPanelTabHandlers {
+    pub select: WorkPanelTabAction,
+    pub close: WorkPanelTabAction,
+}
+
+struct WorkPanelTooltip {
+    text: SharedString,
+}
+
+impl Render for WorkPanelTooltip {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = palette_for(cx);
+        div()
+            .id(WORK_PANEL_TOOLTIP_ID)
+            .debug_selector(|| WORK_PANEL_TOOLTIP_ID.to_string())
+            .px(px(CONTROL_PADDING_X))
+            .py(px(CONTROL_PADDING_Y))
+            .bg(rgb(palette.panel))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(palette.foreground))
+            .child(self.text.clone())
+    }
+}
+
+pub fn work_panel_tab_id(index: usize) -> String {
+    format!("work-panel-tab-{index}")
+}
+
+pub fn work_panel_tab_close_id(index: usize) -> String {
+    format!("work-panel-tab-close-{index}")
+}
+
+pub fn work_panel_toggle_label(open: bool) -> &'static str {
+    work_panel_texts::toggle_label(open)
+}
+
+pub fn work_panel_toggle_tooltip(open: bool, platform: Platform) -> String {
+    let label = work_panel_toggle_label(open);
+    let chord = effective_work_panel_toggle_chord();
+    work_panel_texts::tooltip_text(label, &shortcut_label(&chord, platform))
+}
+
+pub fn render_work_panel_toggle(
+    theme: &Theme,
+    enabled: bool,
+    open: bool,
+    platform: Platform,
+    focus: &FocusHandle,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let label = work_panel_toggle_label(open);
+    let tooltip = work_panel_toggle_tooltip(open, platform);
+    let tooltip_for_view = tooltip.clone();
+    let (text_color, background, border) = toggle_colors(theme, enabled, open);
+    let description = if enabled {
+        tooltip
+    } else {
+        DISABLED_DESCRIPTION.to_string()
+    };
+    let mut control = div()
+        .id(WORK_PANEL_TOGGLE_ID)
+        .debug_selector(|| WORK_PANEL_TOGGLE_ID.to_string())
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(WORK_PANEL_TAB_HEIGHT))
+        .px(px(CONTROL_PADDING_X))
+        .border_1()
+        .border_color(rgb(border))
+        .rounded_sm()
+        .bg(rgb(background))
+        .track_focus(focus)
+        .tab_stop(enabled)
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_description(description)
+        .aria_toggled(Toggled::from(open))
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(text_color))
+        .tooltip(move |_window, cx| {
+            let text: SharedString = tooltip_for_view.clone().into();
+            cx.new(|_| WorkPanelTooltip { text }).into()
+        })
+        .child(work_panel_texts::TOGGLE_SYMBOL);
+    if enabled {
+        control = control.on_click(click);
+    }
+    control
+}
+
+fn toggle_colors(theme: &Theme, enabled: bool, open: bool) -> (u32, u32, u32) {
+    let text = if enabled {
+        theme.palette.foreground
+    } else {
+        theme.palette.muted_foreground
+    };
+    let background = if open {
+        theme.palette.selection_background
+    } else {
+        theme.palette.panel
+    };
+    let border = if open {
+        theme.palette.accent
+    } else {
+        theme.palette.border
+    };
+    (text, background, border)
+}
+
+pub fn render_work_panel_panel(
+    theme: &Theme,
+    state: &WorkPanelThreadState,
+    view: &WorkPanelFrameView,
+    focus: &FocusHandle,
+    tab_focuses: &[WorkPanelTabFocus],
+    handlers: WorkPanelTabHandlers,
+) -> impl IntoElement {
+    let panel = div()
+        .id(WORK_PANEL_PANEL_ID)
+        .debug_selector(|| WORK_PANEL_PANEL_ID.to_string())
+        .role(Role::Complementary)
+        .aria_label(work_panel_texts::PANEL_ARIA_LABEL)
+        .flex()
+        .flex_col()
+        .w(px(view.width as f32))
+        .h_full()
+        .bg(rgb(theme.palette.panel))
+        .border_l_1()
+        .border_color(rgb(theme.palette.border))
+        .track_focus(focus)
+        .child(tab_strip(theme, state, tab_focuses, &handlers))
+        .child(panel_content(theme, state));
+    match view.placement {
+        WorkPanelPlacement::Overlay => panel
+            .absolute()
+            .right(px(0.0))
+            .top(px(0.0))
+            .bottom(px(0.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+        WorkPanelPlacement::Docked => panel.flex_none(),
+        WorkPanelPlacement::Hidden => panel,
+    }
+}
+
+pub fn render_work_panel_overlay(
+    theme: &Theme,
+    state: &WorkPanelThreadState,
+    view: &WorkPanelFrameView,
+    focus: &FocusHandle,
+    tab_focuses: &[WorkPanelTabFocus],
+    handlers: WorkPanelTabHandlers,
+    close_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let panel_width = view.width as f32;
+    let top_inset = if cfg!(target_os = "macos") {
+        -TOP_BAR_HEIGHT
+    } else {
+        0.0
+    };
+    let panel = render_work_panel_panel(theme, state, view, focus, tab_focuses, handlers);
+    div()
+        .id(WORK_PANEL_OVERLAY_ID)
+        .debug_selector(|| WORK_PANEL_OVERLAY_ID.to_string())
+        .occlude()
+        .absolute()
+        .top(px(top_inset))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .on_mouse_down(MouseButton::Left, close_press)
+        .child(
+            div()
+                .id(WORK_PANEL_OVERLAY_DIM_ID)
+                .debug_selector(|| WORK_PANEL_OVERLAY_DIM_ID.to_string())
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .right(px(panel_width))
+                .bottom(px(0.0))
+                .bg(rgba(OVERLAY_DIM_RGBA)),
+        )
+        .child(panel)
+}
+
+fn tab_strip(
+    theme: &Theme,
+    state: &WorkPanelThreadState,
+    tab_focuses: &[WorkPanelTabFocus],
+    handlers: &WorkPanelTabHandlers,
+) -> impl IntoElement {
+    let mut strip = div()
+        .id(WORK_PANEL_TABS_ID)
+        .debug_selector(|| WORK_PANEL_TABS_ID.to_string())
+        .role(Role::List)
+        .aria_label(work_panel_texts::TABS_LIST_ARIA_LABEL)
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_none()
+        .w_full()
+        .h(px(WORK_PANEL_HEADER_HEIGHT))
+        .border_b_1()
+        .border_color(rgb(theme.palette.border));
+    for (index, tab) in state.tabs().iter().enumerate() {
+        let Some(focus_pair) = tab_focuses.get(index) else {
+            continue;
+        };
+        strip = strip.child(tab_view(
+            theme,
+            state,
+            index,
+            tab.title(),
+            focus_pair,
+            handlers,
+        ));
+    }
+    strip
+}
+
+fn tab_view(
+    theme: &Theme,
+    state: &WorkPanelThreadState,
+    index: usize,
+    title: String,
+    focus: &WorkPanelTabFocus,
+    handlers: &WorkPanelTabHandlers,
+) -> impl IntoElement {
+    let active = state.active_index() == Some(index);
+    let palette = theme.palette;
+    let tab_id = work_panel_tab_id(index);
+    let tab_selector = tab_id.clone();
+    let select_tab = handlers.select.clone();
+    let close = tab_close_control(theme, &title, index, focus, handlers.close.clone());
+    div()
+        .id(tab_id)
+        .debug_selector(move || tab_selector.clone())
+        .role(Role::Button)
+        .aria_label(title.clone())
+        .aria_selected(active)
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_none()
+        .h_full()
+        .px(px(CONTROL_PADDING_X))
+        .bg(rgb(if active {
+            palette.selection_background
+        } else {
+            palette.panel
+        }))
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(if active {
+            palette.foreground
+        } else {
+            palette.muted_foreground
+        }))
+        .track_focus(&focus.tab)
+        .tab_stop(true)
+        .on_click(move |event, window, cx| select_tab(index, event, window, cx))
+        .child(title)
+        .child(close)
+}
+
+fn tab_close_control(
+    theme: &Theme,
+    title: &str,
+    index: usize,
+    focus: &WorkPanelTabFocus,
+    close_tab: WorkPanelTabAction,
+) -> impl IntoElement {
+    let close_id = work_panel_tab_close_id(index);
+    let close_selector = close_id.clone();
+    let close_label = work_panel_texts::close_tab_label(title);
+    div()
+        .id(close_id)
+        .debug_selector(move || close_selector.clone())
+        .role(Role::Button)
+        .aria_label(close_label)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h_full()
+        .px(px(CONTROL_PADDING_X))
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.muted_foreground))
+        .track_focus(&focus.close)
+        .tab_stop(true)
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            close_tab(index, event, window, cx);
+        })
+        .child(work_panel_texts::TAB_CLOSE_SYMBOL)
+}
+
+fn panel_content(theme: &Theme, state: &WorkPanelThreadState) -> impl IntoElement {
+    if state.tabs().is_empty() {
+        return div()
+            .id(WORK_PANEL_EMPTY_ID)
+            .debug_selector(|| WORK_PANEL_EMPTY_ID.to_string())
+            .role(Role::Label)
+            .aria_label(work_panel_texts::EMPTY_STATE_TEXT)
+            .flex()
+            .flex_1()
+            .w_full()
+            .min_h(px(0.0))
+            .items_center()
+            .justify_center()
+            .p(px(WORK_PANEL_BODY_PADDING))
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.muted_foreground))
+            .child(work_panel_texts::EMPTY_STATE_TEXT);
+    }
+    div()
+        .id(WORK_PANEL_CONTENT_ID)
+        .debug_selector(|| WORK_PANEL_CONTENT_ID.to_string())
+        .flex()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.0))
+        .overflow_y_scroll()
+        .p(px(WORK_PANEL_BODY_PADDING))
+}

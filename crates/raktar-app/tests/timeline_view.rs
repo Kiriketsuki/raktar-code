@@ -331,6 +331,39 @@ fn z3_column_width_uses_the_area_beside_the_sidebar(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn z9_user_footer_sits_below_the_box_and_holds_its_height(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_window(cx);
+    open_thread(&mut visual, window, hover_fixture());
+    let box_before = visual
+        .debug_bounds("timeline-user-box-u1")
+        .expect("user box");
+    let footer_before = visual
+        .debug_bounds("timeline-user-footer-u1")
+        .expect("user footer");
+    assert!(
+        footer_before.origin.y.as_f32()
+            >= box_before.origin.y.as_f32() + box_before.size.height.as_f32() - 0.1
+    );
+    let row_before = visual.debug_bounds("timeline-row-u1").expect("user row");
+    assert!(visual.debug_bounds("timeline-copy-u1").is_none());
+    hover_at(&mut visual, center(row_before));
+    let row_after = visual
+        .debug_bounds("timeline-row-u1")
+        .expect("hovered user row");
+    let box_after = visual
+        .debug_bounds("timeline-user-box-u1")
+        .expect("hovered user box");
+    let footer_after = visual
+        .debug_bounds("timeline-user-footer-u1")
+        .expect("hovered user footer");
+    assert!(visual.debug_bounds("timeline-copy-u1").is_some());
+    assert!((row_before.size.height.as_f32() - row_after.size.height.as_f32()).abs() < 0.1);
+    assert!((box_before.size.height.as_f32() - box_after.size.height.as_f32()).abs() < 0.1);
+    assert!((footer_before.origin.y.as_f32() - footer_after.origin.y.as_f32()).abs() < 0.1);
+    assert!((footer_before.size.height.as_f32() - footer_after.size.height.as_f32()).abs() < 0.1);
+}
+
+#[gpui::test]
 fn b60_a17_user_and_last_agent_message_copy_controls(cx: &mut TestAppContext) {
     let data = thread_data(
         1,

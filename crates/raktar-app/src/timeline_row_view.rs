@@ -102,7 +102,7 @@ fn render_user_row(
         || fold_focus
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window));
-    let box_el = user_box(message, context, foldable, active);
+    let content = user_row_content(message, context, foldable, active);
     row_container(
         id,
         id,
@@ -113,22 +113,45 @@ fn render_user_row(
     )
     .flex()
     .justify_end()
-    .child(box_el)
+    .child(content)
     .into_any_element()
 }
 
-fn user_box(message: &MessageRow, context: &RenderContext, foldable: bool, active: bool) -> Div {
+fn user_row_content(
+    message: &MessageRow,
+    context: &RenderContext,
+    foldable: bool,
+    active: bool,
+) -> Div {
+    let id = message.item_id.as_str();
+    let box_el = user_box(message, context, foldable);
+    let footer = user_footer(
+        message,
+        context,
+        active,
+        foldable,
+        context.expanded.contains(id),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap(px(CONTENT_GAP / 2.0))
+        .max_w(px(user_box_max_width(context.column_width)))
+        .child(box_el)
+        .child(footer)
+}
+
+fn user_box(message: &MessageRow, context: &RenderContext, foldable: bool) -> Div {
     let id = message.item_id.as_str();
     let expanded = context.expanded.contains(id);
     let blocks = blocks_for(context, id);
     let text_box = user_text_box(message, &blocks, foldable && !expanded);
-    let footer = user_footer(message, context, active, foldable, expanded);
     let selector = id.to_string();
     div()
         .debug_selector(move || format!("timeline-user-box-{selector}"))
         .flex()
         .flex_col()
-        .gap(px(CONTENT_GAP / 2.0))
         .max_w(px(user_box_max_width(context.column_width)))
         .px(px(TIMELINE_MESSAGE_PADDING_X))
         .py(px(TIMELINE_MESSAGE_PADDING_Y))
@@ -137,7 +160,6 @@ fn user_box(message: &MessageRow, context: &RenderContext, foldable: bool, activ
         .border_color(rgb(context.theme.palette.border))
         .rounded_sm()
         .child(text_box)
-        .child(footer)
 }
 
 fn user_text_box(
@@ -173,7 +195,9 @@ fn user_footer(
     let id = message.item_id.as_str();
     let copy_focus = focus_handle(context, &format!("copy:{id}"));
     let fold_focus = focus_handle(context, &format!("fold:{id}"));
-    let mut footer = footer_bar();
+    let selector = id.to_string();
+    let mut footer =
+        footer_bar().debug_selector(move || format!("timeline-user-footer-{selector}"));
     if let Some(mark) = message.status_mark {
         footer = footer.child(status_mark(&context.theme, mark));
     }

@@ -118,7 +118,7 @@ fn user_box(message: &MessageRow, context: &RenderContext, foldable: bool, activ
     let id = message.item_id.as_str();
     let expanded = context.expanded.contains(id);
     let blocks = blocks_for(context, id);
-    let text_box = user_text_box(message, context, blocks, foldable && !expanded);
+    let text_box = user_text_box(message, blocks, foldable && !expanded);
     let footer = user_footer(message, context, active, foldable, expanded);
     let selector = id.to_string();
     div()
@@ -139,7 +139,6 @@ fn user_box(message: &MessageRow, context: &RenderContext, foldable: bool, activ
 
 fn user_text_box(
     message: &MessageRow,
-    context: &RenderContext,
     blocks: &[Entity<MessageTextBlockView>],
     folded: bool,
 ) -> Div {

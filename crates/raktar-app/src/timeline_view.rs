@@ -6,8 +6,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ClipboardItem, Context, Entity, FocusHandle, IntoElement, ListAlignment, ListOffset,
-    ListScrollEvent, ListState, ParentElement, Render, Styled, Subscription, Window, div, list, px,
+    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement, ListAlignment,
+    ListOffset, ListScrollEvent, ListState, ParentElement, Render, Styled, Subscription, Window,
+    div, list, px,
 };
 use raktar_client::ThreadNote;
 

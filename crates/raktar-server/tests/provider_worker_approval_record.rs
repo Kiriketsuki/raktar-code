@@ -94,7 +94,7 @@ async fn b194_record_keeps_new_path_when_call_asks() {
     assert!(text.contains("against_paths"));
     assert!(text.contains("readable_paths"));
     assert!(text.contains("paths_unknown: false"));
-    assert!(text.contains(&outside));
+    assert!(text.contains(&format!("{outside:?}")));
     stop_rig(rig).await;
 }
 
@@ -114,7 +114,7 @@ async fn b191_record_keeps_the_readable_path_when_paths_are_unknown() {
     assert!(text.contains("against_paths: Unknown"));
     assert!(text.contains("readable_paths"));
     assert!(text.contains("paths_unknown: true"));
-    assert!(text.contains(&inside));
+    assert!(text.contains(&format!("{inside:?}")));
     stop_rig(rig).await;
 }
 

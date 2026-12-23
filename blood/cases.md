@@ -241,6 +241,11 @@ Expected: error tag `invalid-argument`, message `argument is not valid`.
   Rust keeps reading output until the exit read time limit and then forces the end.
   The Blood program drains ready output and then kills the group at once with `IoChild.abort`.
   A descendant writes late output after the leader exit, and the Blood program drops that output.
+  The exit drain allows 1024 passes (`EXIT_DRAIN_PASSES`) of at most 8 KiB each, so about 8 MiB.
+  Rust caps the same drain by the `exit_read_timeout_ms` time limit.
+  This cap matters only if a leader writes more than about 8 MiB and exits with pipes still open.
+  A run with no descendant cannot reach the cap in practice because a pipe buffer holds about 64 KiB.
+  The stop flags usually end the run first.
 - Rust passes an inherited environment value with bytes that are not valid UTF-8 to the child.
   The Blood program returns error tag `invalid-environment` for that value.
   New case 15 checks this difference.

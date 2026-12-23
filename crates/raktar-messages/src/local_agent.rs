@@ -2,11 +2,27 @@ use crate::messages::{push_text, required, wrong_kind};
 use crate::value::{FromValue, ToValue, Value, ValueError, record_field};
 
 /// One environment variable of the local agent settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LocalAgentEnvironmentVariable {
     pub name: String,
     pub value: String,
     pub sensitive: bool,
+}
+
+impl std::fmt::Debug for LocalAgentEnvironmentVariable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let value = if self.sensitive {
+            "<redacted>"
+        } else {
+            self.value.as_str()
+        };
+        formatter
+            .debug_struct("LocalAgentEnvironmentVariable")
+            .field("name", &self.name)
+            .field("value", &value)
+            .field("sensitive", &self.sensitive)
+            .finish()
+    }
 }
 
 impl ToValue for LocalAgentEnvironmentVariable {
@@ -129,5 +145,33 @@ fn optional_list<T: FromValue>(value: &Value, name: &str) -> Result<Option<Vec<T
         Ok(_) => Err(wrong_kind()),
         Err(error) if error.kind == crate::ErrorKind::MissingField => Ok(None),
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LocalAgentEnvironmentVariable;
+
+    #[test]
+    fn debug_hides_a_sensitive_value() {
+        let variable = LocalAgentEnvironmentVariable {
+            name: "API_TOKEN".to_string(),
+            value: "secret-value".to_string(),
+            sensitive: true,
+        };
+        let text = format!("{variable:?}");
+        assert!(!text.contains("secret-value"));
+        assert!(text.contains("<redacted>"));
+    }
+
+    #[test]
+    fn debug_shows_a_plain_value() {
+        let variable = LocalAgentEnvironmentVariable {
+            name: "MODE".to_string(),
+            value: "work".to_string(),
+            sensitive: false,
+        };
+        let text = format!("{variable:?}");
+        assert!(text.contains("work"));
     }
 }

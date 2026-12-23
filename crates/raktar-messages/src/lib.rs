@@ -51,6 +51,7 @@ mod local_agent;
 mod messages;
 mod project;
 mod provider;
+mod provider_engine;
 mod value;
 
 pub use codec::{Decoded, FORMAT_VERSION, MAX_DEPTH, read, read_bytes, write};
@@ -62,6 +63,11 @@ pub use messages::{
 pub use project::ProjectRecord;
 pub use provider::{
     ModelEntry, ProviderRecord, ProviderRecordChanged, ProviderStatus, SignInStatus,
+};
+pub use provider_engine::{
+    ApprovalDecision, ConfiguredProviderRecord, FailureItem, PermissionMode, RequestAnswer,
+    RequestAnswerReply, TurnStartReply, TurnStartRequest, TurnStopReply, TurnStopRequest,
+    WorkStyle,
 };
 pub use value::{
     ErrorKind, FromValue, ReadError, ToValue, Value, ValueError, WriteError, record_field,

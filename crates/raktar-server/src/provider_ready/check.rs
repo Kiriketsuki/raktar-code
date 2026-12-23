@@ -38,10 +38,11 @@ pub(crate) async fn run_provider_check(
         return ProviderCheckResult::NotConfigured;
     }
     let environment = environment_variables(&settings.environment);
-    let resolved = match resolve_executable_async(&executable, &environment).await {
-        Ok(resolved) => resolved,
-        Err(result) => return result,
-    };
+    let resolved =
+        match resolve_executable_async(&executable, &environment, config.check_timeout).await {
+            Ok(resolved) => resolved,
+            Err(result) => return result,
+        };
     let request = raktar_host::StartProcess {
         program: resolved.program,
         arguments: settings.arguments.clone(),
@@ -69,6 +70,7 @@ pub(crate) async fn run_provider_check(
 async fn resolve_executable_async(
     executable: &str,
     environment: &[EnvironmentVariable],
+    limit: std::time::Duration,
 ) -> Result<ResolvedExecutable, ProviderCheckResult> {
     let current_folder = match std::env::current_dir() {
         Ok(folder) => folder,
@@ -93,13 +95,14 @@ async fn resolve_executable_async(
             &current_for_task,
         )
     });
-    let resolved = match task.await {
-        Ok(result) => result,
-        Err(_) => {
+    let resolved = match tokio::time::timeout(limit, task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => {
             return Err(ProviderCheckResult::DetectionError {
                 message: RESOLVE_TASK_FAILED_MESSAGE.to_string(),
             });
         }
+        Err(_) => return Err(ProviderCheckResult::Timeout),
     };
     match resolved {
         Ok(path) => Ok(ResolvedExecutable {

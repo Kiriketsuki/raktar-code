@@ -1,0 +1,376 @@
+use std::collections::HashMap;
+use std::io;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll};
+
+use futures::io::{AsyncRead, AsyncWrite};
+use raktar_host::{
+    EnvironmentVariable, HostCall, HostConfig, HostEvent, HostHandle, HostReply, HostTask,
+    OutputStream, ProcessId, StartProcess,
+};
+use raktar_messages::LocalAgentEnvironmentVariable;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+const PENDING_EVENT_LIMIT: usize = 256;
+
+#[derive(Default)]
+struct RoutesInner {
+    active: HashMap<ProcessId, mpsc::UnboundedSender<HostEvent>>,
+    pending: HashMap<ProcessId, Vec<HostEvent>>,
+}
+
+type Routes = Arc<Mutex<RoutesInner>>;
+
+#[derive(Clone)]
+pub(crate) struct HostLink {
+    handle: HostHandle,
+    routes: Routes,
+}
+
+pub(crate) struct HostLinkTasks {
+    pub(crate) links: HostLink,
+    pub(crate) router_join: JoinHandle<()>,
+    pub(crate) host_join: JoinHandle<()>,
+}
+
+pub(crate) fn spawn_host_link() -> HostLinkTasks {
+    let HostTask {
+        handle,
+        events,
+        join: host_join,
+    } = raktar_host::spawn_host(HostConfig::default());
+    let routes: Routes = Arc::new(Mutex::new(RoutesInner::default()));
+    let router_routes = Arc::clone(&routes);
+    let router_join = tokio::spawn(async move {
+        let mut events = events;
+        while let Some(event) = events.recv().await {
+            route_event(&router_routes, event);
+        }
+    });
+    HostLinkTasks {
+        links: HostLink { handle, routes },
+        router_join,
+        host_join,
+    }
+}
+
+fn route_event(routes: &Routes, event: HostEvent) {
+    let process_id = event_process_id(&event);
+    let mut inner = lock_routes(routes);
+    if let Some(sender) = inner.active.get(&process_id).cloned() {
+        if sender.send(event).is_err() {
+            // The process reader was already dropped.
+        }
+        return;
+    }
+    let buffered = inner.pending.entry(process_id).or_default();
+    if buffered.len() < PENDING_EVENT_LIMIT {
+        buffered.push(event);
+    }
+}
+
+fn event_process_id(event: &HostEvent) -> ProcessId {
+    match event {
+        HostEvent::Output { process_id, .. } | HostEvent::Exited { process_id, .. } => *process_id,
+    }
+}
+
+fn lock_routes(routes: &Routes) -> MutexGuard<'_, RoutesInner> {
+    match routes.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+pub(crate) struct HostProcess {
+    host: HostHandle,
+    routes: Routes,
+    process_id: ProcessId,
+    grace_ms: u64,
+    input: Option<HostInputWriter>,
+    output: Option<HostOutputReader>,
+    stopped: bool,
+}
+
+impl HostProcess {
+    /// Start one process and register its event route before an event can be lost.
+    pub(crate) async fn start(
+        links: &HostLink,
+        request: StartProcess,
+        grace_ms: u64,
+    ) -> Result<Self, String> {
+        match links.handle.call(HostCall::StartProcess(request)).await {
+            HostReply::ProcessStarted { process_id } => {
+                let (sender, receiver) = mpsc::unbounded_channel();
+                {
+                    let mut inner = lock_routes(&links.routes);
+                    let buffered = inner.pending.remove(&process_id).unwrap_or_default();
+                    for event in buffered {
+                        if sender.send(event).is_err() {
+                            break;
+                        }
+                    }
+                    inner.active.insert(process_id, sender);
+                }
+                let (input_tx, input_rx) = mpsc::unbounded_channel();
+                let writer_host = links.handle.clone();
+                tokio::spawn(run_writer(writer_host, process_id, input_rx));
+                Ok(Self {
+                    host: links.handle.clone(),
+                    routes: Arc::clone(&links.routes),
+                    process_id,
+                    grace_ms,
+                    input: Some(HostInputWriter {
+                        sender: Some(input_tx),
+                    }),
+                    output: Some(HostOutputReader::new(receiver)),
+                    stopped: false,
+                })
+            }
+            HostReply::Error { error } => Err(error.message().to_string()),
+            _ => Err("process start failed".to_string()),
+        }
+    }
+
+    pub(crate) fn take_io(&mut self) -> Option<(HostInputWriter, HostOutputReader)> {
+        let input = self.input.take()?;
+        let output = self.output.take()?;
+        Some((input, output))
+    }
+
+    pub(crate) async fn stop(mut self) {
+        self.stop_inner().await;
+    }
+
+    async fn stop_inner(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
+        self.input = None;
+        self.output = None;
+        // The process may already be gone, so this stop needs no reply.
+        let _ = self
+            .host
+            .call(HostCall::StopProcess {
+                process_id: self.process_id,
+                grace_ms: self.grace_ms,
+            })
+            .await;
+        remove_route(&self.routes, self.process_id);
+    }
+}
+
+impl Drop for HostProcess {
+    fn drop(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
+        self.input = None;
+        self.output = None;
+        let host = self.host.clone();
+        let routes = Arc::clone(&self.routes);
+        let process_id = self.process_id;
+        let grace_ms = self.grace_ms;
+        tokio::spawn(async move {
+            // The dropped process may already be gone. Cleanup is best effort.
+            let _ = host
+                .call(HostCall::StopProcess {
+                    process_id,
+                    grace_ms,
+                })
+                .await;
+            remove_route(&routes, process_id);
+        });
+    }
+}
+
+fn remove_route(routes: &Routes, process_id: ProcessId) {
+    let mut inner = lock_routes(routes);
+    inner.active.remove(&process_id);
+    inner.pending.remove(&process_id);
+}
+
+async fn run_writer(
+    host: HostHandle,
+    process_id: ProcessId,
+    mut receiver: mpsc::UnboundedReceiver<Vec<u8>>,
+) {
+    while let Some(bytes) = receiver.recv().await {
+        let reply = host.call(HostCall::WriteInput { process_id, bytes }).await;
+        if !matches!(reply, HostReply::InputWritten) {
+            break;
+        }
+    }
+    // The process may have ended already. Close is best effort.
+    let _ = host.call(HostCall::CloseInput { process_id }).await;
+}
+
+pub(crate) struct HostInputWriter {
+    sender: Option<mpsc::UnboundedSender<Vec<u8>>>,
+}
+
+impl AsyncWrite for HostInputWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let Some(sender) = self.sender.as_ref() else {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        };
+        if sender.send(buf.to_vec()).is_err() {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.sender = None;
+        Poll::Ready(Ok(()))
+    }
+}
+
+pub(crate) struct HostOutputReader {
+    receiver: mpsc::UnboundedReceiver<HostEvent>,
+    current: Vec<u8>,
+    offset: usize,
+    closed: bool,
+}
+
+impl HostOutputReader {
+    fn new(receiver: mpsc::UnboundedReceiver<HostEvent>) -> Self {
+        Self {
+            receiver,
+            current: Vec::new(),
+            offset: 0,
+            closed: false,
+        }
+    }
+}
+
+impl AsyncRead for HostOutputReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        loop {
+            if self.offset < self.current.len() {
+                let remaining = self.current.len().saturating_sub(self.offset);
+                let count = remaining.min(buf.len());
+                if count == 0 {
+                    return Poll::Ready(Ok(0));
+                }
+                let source = self.current.get(self.offset..self.offset + count);
+                let target = buf.get_mut(..count);
+                let (Some(source), Some(target)) = (source, target) else {
+                    return Poll::Ready(Err(io::ErrorKind::Other.into()));
+                };
+                target.copy_from_slice(source);
+                self.offset += count;
+                return Poll::Ready(Ok(count));
+            }
+            if self.closed {
+                return Poll::Ready(Ok(0));
+            }
+            match self.receiver.poll_recv(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(None) => {
+                    self.closed = true;
+                    return Poll::Ready(Ok(0));
+                }
+                Poll::Ready(Some(HostEvent::Output { stream, bytes, .. })) => {
+                    if stream == OutputStream::StandardOutput {
+                        self.current = bytes;
+                        self.offset = 0;
+                    }
+                }
+                Poll::Ready(Some(HostEvent::Exited { .. })) => {
+                    // Spec 05 B151 note: an Output event can arrive after Exited.
+                    // Accept it when it already arrived before closing the read side.
+                    self.closed = true;
+                    while let Ok(event) = self.receiver.try_recv() {
+                        self.accept_event(event);
+                    }
+                    if self.offset >= self.current.len() {
+                        return Poll::Ready(Ok(0));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl HostOutputReader {
+    fn accept_event(&mut self, event: HostEvent) {
+        if let HostEvent::Output {
+            stream: OutputStream::StandardOutput,
+            bytes,
+            ..
+        } = event
+        {
+            self.current = bytes;
+            self.offset = 0;
+        }
+    }
+}
+
+pub(crate) fn environment_variables(
+    settings: &[LocalAgentEnvironmentVariable],
+) -> Vec<EnvironmentVariable> {
+    settings
+        .iter()
+        .map(|variable| EnvironmentVariable {
+            name: variable.name.clone(),
+            value: variable.value.clone(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::Pin;
+    use std::task::{Context, Poll, Waker};
+
+    use futures::io::AsyncRead;
+    use raktar_host::{HostEvent, OutputStream, ProcessId};
+    use tokio::sync::mpsc;
+
+    use super::HostOutputReader;
+
+    #[test]
+    fn output_after_exited_is_not_lost() {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        for event in [
+            HostEvent::Exited {
+                process_id: ProcessId(1),
+                exit_code: Some(0),
+            },
+            HostEvent::Output {
+                process_id: ProcessId(1),
+                stream: OutputStream::StandardOutput,
+                bytes: b"line\n".to_vec(),
+            },
+        ] {
+            if sender.send(event).is_err() {
+                panic!("send event");
+            }
+        }
+        let mut reader = HostOutputReader::new(receiver);
+        let mut buf = [0u8; 16];
+        let mut cx = Context::from_waker(Waker::noop());
+        let poll = Pin::new(&mut reader).poll_read(&mut cx, &mut buf);
+        match poll {
+            Poll::Ready(Ok(count)) => assert_eq!(&buf[..count], b"line\n"),
+            other => panic!("unexpected poll: {other:?}"),
+        }
+    }
+}

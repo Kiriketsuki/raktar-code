@@ -1,0 +1,136 @@
+//! Pure permission rules for provider tool calls.
+//!
+//! Rules: spec 05 B31 to B36 and B156.
+
+use std::path::Path;
+
+use raktar_messages::PermissionMode;
+
+/// Spec 05 Data: at most this many tool call changed paths are readable.
+pub const MAX_CHANGED_PATHS: usize = 256;
+
+/// Kind of operation that needs an approval decision (spec 05 B31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestKind {
+    Command,
+    FileRead,
+    FileChange,
+}
+
+/// Tool kind reported by the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolKind {
+    Read,
+    Edit,
+    Delete,
+    Move,
+    Search,
+    Execute,
+    Think,
+    SwitchMode,
+    Fetch,
+    Other,
+}
+
+/// Changed paths of a tool call, or the fact that they are unknown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangedPaths {
+    Known(Vec<String>),
+    Unknown,
+}
+
+/// Outcome of the permission rules for one tool call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalOutcome {
+    Request,
+    ApproveWithoutPerson,
+    DeclineByPolicy,
+}
+
+/// Spec 05 B31: map the tool kind to the request kind.
+pub fn request_kind(tool_kind: ToolKind) -> RequestKind {
+    match tool_kind {
+        ToolKind::Execute => RequestKind::Command,
+        ToolKind::Read | ToolKind::Search | ToolKind::Fetch => RequestKind::FileRead,
+        ToolKind::Edit | ToolKind::Delete | ToolKind::Move => RequestKind::FileChange,
+        ToolKind::Think | ToolKind::SwitchMode | ToolKind::Other => RequestKind::Command,
+    }
+}
+
+/// Spec 05 B32 to B36 and B156: decide whether the engine asks a person or not.
+pub fn approval_outcome(
+    mode: PermissionMode,
+    tool_kind: ToolKind,
+    changed_paths: &ChangedPaths,
+    workspace_folder: &str,
+    policy_denied: bool,
+) -> ApprovalOutcome {
+    if policy_denied {
+        return ApprovalOutcome::DeclineByPolicy;
+    }
+    let kind = request_kind(tool_kind);
+    if kind == RequestKind::FileRead {
+        return ApprovalOutcome::ApproveWithoutPerson;
+    }
+    match mode {
+        PermissionMode::AskFirst => ApprovalOutcome::Request,
+        PermissionMode::AcceptEdits => {
+            if kind == RequestKind::FileChange
+                && workspace_change_allowed(changed_paths, workspace_folder)
+            {
+                ApprovalOutcome::ApproveWithoutPerson
+            } else {
+                ApprovalOutcome::Request
+            }
+        }
+        PermissionMode::RoutineActions | PermissionMode::Unrestricted => {
+            ApprovalOutcome::ApproveWithoutPerson
+        }
+    }
+}
+
+/// Spec 05 B34 and B156: a file change is inside the workspace only when every
+/// changed path is known and inside the workspace folder.
+pub fn workspace_change_allowed(changed_paths: &ChangedPaths, workspace_folder: &str) -> bool {
+    let ChangedPaths::Known(paths) = changed_paths else {
+        return false;
+    };
+    if paths.is_empty() || paths.len() > MAX_CHANGED_PATHS {
+        return false;
+    }
+    let folder = Path::new(workspace_folder);
+    if workspace_folder.is_empty() || !folder.is_absolute() {
+        return false;
+    }
+    let folder_components = folder.components().count();
+    paths.iter().all(|raw_path| {
+        let path = Path::new(raw_path);
+        path.is_absolute()
+            && path.starts_with(folder)
+            && path.components().count() > folder_components
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b31_maps_each_tool_kind() {
+        let cases = [
+            (ToolKind::Execute, RequestKind::Command),
+            (ToolKind::Read, RequestKind::FileRead),
+            (ToolKind::Search, RequestKind::FileRead),
+            (ToolKind::Fetch, RequestKind::FileRead),
+            (ToolKind::Edit, RequestKind::FileChange),
+            (ToolKind::Delete, RequestKind::FileChange),
+            (ToolKind::Move, RequestKind::FileChange),
+            (ToolKind::Think, RequestKind::Command),
+            (ToolKind::SwitchMode, RequestKind::Command),
+            (ToolKind::Other, RequestKind::Command),
+        ];
+        for (tool, expected) in cases {
+            assert_eq!(request_kind(tool), expected);
+        }
+    }
+}

@@ -20,6 +20,7 @@ mod action_queue;
 pub mod binding_rules;
 mod local_agent_settings;
 mod model_list;
+mod permission;
 mod project;
 mod provider;
 mod server_settings;
@@ -47,6 +48,10 @@ pub use model_list::{
     AgentModel, AgentModelOptions, AgentModels, DEFAULT_MODEL_ID, MODEL_ID_MAX_CHARS,
     MODEL_LIST_MAX_ENTRIES, MODEL_NAME_MAX_CHARS, build_model_list, client_model_choice,
     default_model_entry,
+};
+pub use permission::{
+    ApprovalOutcome, ChangedPaths, MAX_CHANGED_PATHS, RequestKind, ToolKind, approval_outcome,
+    request_kind, workspace_change_allowed,
 };
 pub use project::{
     CreateProject, PROJECT_CREATED_EVENT, PROJECT_RECORD_KIND, PROJECT_TITLE_MAX_CHARS,

@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::error::ClientError;
+use crate::failure::FailureReason;
 
 /// Delay range of the first failure.
 pub const FIRST_FAILURE_MIN: Duration = Duration::from_secs(1);
@@ -57,6 +58,7 @@ pub struct ConnectionUpdate {
     pub state: ConnectionState,
     pub failure: Option<ClientError>,
     pub retry_delay: Option<Duration>,
+    pub identity: Option<String>,
 }
 
 /// Work the runtime does after a transition.
@@ -83,6 +85,7 @@ pub struct Supervisor {
     retry_delay: Option<Duration>,
     server_ready: bool,
     reported_once: bool,
+    identity: Option<String>,
 }
 
 impl Supervisor {
@@ -107,6 +110,7 @@ impl Supervisor {
             retry_delay: None,
             server_ready: true,
             reported_once: false,
+            identity: None,
         }
     }
 
@@ -119,7 +123,13 @@ impl Supervisor {
             state: self.state,
             failure: self.failure.clone(),
             retry_delay: self.retry_delay,
+            identity: self.identity.clone(),
         }
+    }
+
+    pub fn with_identity(mut self, identity: Option<String>) -> Self {
+        self.identity = identity;
+        self
     }
 
     pub fn with_server_ready(mut self, ready: bool) -> Self {
@@ -390,7 +400,10 @@ impl Supervisor {
             .ping_sent_at
             .is_none_or(|at| now.saturating_duration_since(at) >= next.timing.ping_guard);
         if idle && guard_elapsed {
-            let error = ClientError::transport("the connection had no frame for the idle window");
+            let error = ClientError::transport(
+                FailureReason::ConnectionBreak,
+                "the connection had no frame for the idle window",
+            );
             return (next.on_drop(now, error, random), SupervisorEffect::None);
         }
         (next, SupervisorEffect::None)
@@ -431,6 +444,7 @@ impl Supervisor {
             retry_delay: Some(delay),
             server_ready: self.server_ready,
             reported_once: self.reported_once,
+            identity: self.identity,
         }
     }
 }
@@ -470,7 +484,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn temp_error() -> ClientError {
-        ClientError::transport("temporary")
+        ClientError::transport(FailureReason::ConnectionBreak, "temporary")
     }
 
     fn blocking_error() -> ClientError {
@@ -491,6 +505,19 @@ mod tests {
         assert_eq!(connected.state(), ConnectionState::Connected);
         assert_eq!(connected.failure, None);
         assert_eq!(connected.next_deadline(), Some(t0 + PING_AFTER_SILENCE));
+    }
+
+    #[test]
+    fn b161_supervisor_keeps_the_held_identity_in_updates_and_transitions() {
+        let t0 = Instant::now();
+        let supervisor = Supervisor::start().with_identity(Some("env-a".to_string()));
+        assert_eq!(supervisor.update().identity.as_deref(), Some("env-a"));
+        let (waiting, _) = supervisor.on_attempt_failed(t0, temp_error(), 0);
+        assert_eq!(waiting.update().identity.as_deref(), Some("env-a"));
+        assert_eq!(
+            waiting.on_connected(t0).update().identity.as_deref(),
+            Some("env-a")
+        );
     }
 
     #[test]

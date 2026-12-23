@@ -4,6 +4,8 @@ use std::fmt;
 
 use raktar_wire::{ErrorPayload, ErrorTag, WireFailure};
 
+use crate::failure::FailureReason;
+
 /// Category of a client failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientErrorKind {
@@ -19,11 +21,28 @@ pub enum ClientErrorKind {
 pub struct ClientError {
     kind: ClientErrorKind,
     message: &'static str,
+    reason: Option<FailureReason>,
 }
 
 impl ClientError {
     pub fn kind(&self) -> &ClientErrorKind {
         &self.kind
+    }
+
+    /// Typed reason of the spec 14 failure table when the cause names one.
+    pub fn reason(&self) -> Option<FailureReason> {
+        self.reason
+    }
+
+    /// Stable tag of the error kind for logs and records.
+    pub fn tag(&self) -> &'static str {
+        match &self.kind {
+            ClientErrorKind::Transport => "transport",
+            ClientErrorKind::Protocol => "protocol",
+            ClientErrorKind::Server(payload) => payload.tag.as_str(),
+            ClientErrorKind::Input => "input",
+            ClientErrorKind::Runtime => "runtime",
+        }
     }
 
     pub fn message(&self) -> &str {
@@ -44,31 +63,45 @@ impl ClientError {
         }
     }
 
-    pub fn transport(message: &'static str) -> Self {
-        Self::new(ClientErrorKind::Transport, message)
+    pub fn transport(reason: FailureReason, message: &'static str) -> Self {
+        Self::new(ClientErrorKind::Transport, Some(reason), message)
     }
 
     pub fn protocol(message: &'static str) -> Self {
-        Self::new(ClientErrorKind::Protocol, message)
+        Self::new(ClientErrorKind::Protocol, None, message)
+    }
+
+    pub fn protocol_with(reason: FailureReason, message: &'static str) -> Self {
+        Self::new(ClientErrorKind::Protocol, Some(reason), message)
     }
 
     pub fn input(message: &'static str) -> Self {
-        Self::new(ClientErrorKind::Input, message)
+        Self::new(ClientErrorKind::Input, None, message)
+    }
+
+    pub fn input_with(reason: FailureReason, message: &'static str) -> Self {
+        Self::new(ClientErrorKind::Input, Some(reason), message)
     }
 
     pub fn runtime(message: &'static str) -> Self {
-        Self::new(ClientErrorKind::Runtime, message)
+        Self::new(ClientErrorKind::Runtime, None, message)
     }
 
     pub fn server(payload: ErrorPayload) -> Self {
+        let reason = FailureReason::from_server_tag(payload.tag);
         Self {
             kind: ClientErrorKind::Server(Box::new(payload)),
             message: "",
+            reason,
         }
     }
 
-    fn new(kind: ClientErrorKind, message: &'static str) -> Self {
-        Self { kind, message }
+    fn new(kind: ClientErrorKind, reason: Option<FailureReason>, message: &'static str) -> Self {
+        Self {
+            kind,
+            message,
+            reason,
+        }
     }
 }
 
@@ -97,9 +130,14 @@ mod tests {
 
     #[test]
     fn failure_classes_follow_spec_14_b45_to_b57() {
-        assert!(!ClientError::transport("network failure").is_blocking());
-        assert!(!ClientError::transport("time limit").is_blocking());
-        assert!(!ClientError::transport("connection break").is_blocking());
+        assert!(
+            !ClientError::transport(FailureReason::NetworkFailure, "network failure").is_blocking()
+        );
+        assert!(!ClientError::transport(FailureReason::TimeLimit, "time limit").is_blocking());
+        assert!(
+            !ClientError::transport(FailureReason::ConnectionBreak, "connection break")
+                .is_blocking()
+        );
         assert!(!server_error(ErrorTag::Unavailable).is_blocking());
         assert!(!server_error(ErrorTag::InternalError).is_blocking());
         assert!(server_error(ErrorTag::Unauthenticated).is_blocking());
@@ -108,6 +146,20 @@ mod tests {
         assert!(ClientError::protocol("protocol").is_blocking());
         assert!(ClientError::input("input").is_blocking());
         assert!(ClientError::runtime("runtime").is_blocking());
+    }
+
+    #[test]
+    fn a21_client_errors_report_typed_reasons() {
+        let time_limit = ClientError::transport(FailureReason::TimeLimit, "time limit");
+        assert_eq!(time_limit.reason(), Some(FailureReason::TimeLimit));
+        let mismatch =
+            ClientError::protocol_with(FailureReason::EnvironmentMismatch, "environment mismatch");
+        assert_eq!(mismatch.reason(), Some(FailureReason::EnvironmentMismatch));
+        let credential = ClientError::input_with(FailureReason::NoCredential, "no credential");
+        assert_eq!(credential.reason(), Some(FailureReason::NoCredential));
+        let rejected = server_error(ErrorTag::Unauthenticated);
+        assert_eq!(rejected.reason(), Some(FailureReason::RejectedCredential));
+        assert_eq!(ClientError::protocol("protocol").reason(), None);
     }
 
     #[test]

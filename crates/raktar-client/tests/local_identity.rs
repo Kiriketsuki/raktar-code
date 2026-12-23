@@ -15,7 +15,7 @@ use common::{
 };
 use raktar_client::{
     ClientError, ConnectionClient, ConnectionConfig, ConnectionState, ConnectionUpdate,
-    ENVIRONMENT_CARD_TIME_LIMIT, KeepAliveTiming, SESSION_START_RETRY_DELAY,
+    ENVIRONMENT_CARD_TIME_LIMIT, FailureReason, KeepAliveTiming, SESSION_START_RETRY_DELAY,
 };
 use raktar_wire::{SESSION_START, StartupToken};
 use serde_json::json;
@@ -39,13 +39,15 @@ fn start_client_with_source(
     source: impl Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static,
 ) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
     let config = ConnectionConfig {
-        base_url,
+        base_url: base_url.clone(),
         startup_token_source: Box::new(source),
         keep_alive: KeepAliveTiming::default(),
         expected_environment_identity: expected.map(str::to_string),
     };
     let (client, updates) = ConnectionClient::start(config).expect("start client");
-    client.set_server_ready(true).expect("set server ready");
+    client
+        .set_server_ready_at(&base_url)
+        .expect("set server ready");
     (client, updates)
 }
 
@@ -74,6 +76,7 @@ fn start_client_unready(
 fn assert_environment_mismatch(update: &ConnectionUpdate) {
     let failure = update.failure.as_ref().expect("mismatch reason");
     assert!(failure.is_blocking());
+    assert_eq!(failure.reason(), Some(FailureReason::EnvironmentMismatch));
     assert!(failure.message().contains("environment mismatch"));
 }
 
@@ -270,11 +273,11 @@ fn spawn_no_answer_server() -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<Instant>
 #[test]
 fn a48_b156_card_read_has_three_second_limit_and_next_attempt_reads_again() {
     let (base, card_rx) = spawn_card_timeout_server();
-    let (client, updates) = start_client_unready(base, None);
+    let (client, updates) = start_client_unready(base.clone(), None);
     let first = updates.recv_timeout(WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
     let started = Instant::now();
-    client.set_server_ready(true).expect("set server ready");
+    client.set_server_ready_at(&base).expect("set server ready");
     assert_eq!(card_rx.recv_timeout(WAIT).expect("first card"), 0);
     let reconnecting = recv_until(&updates, |update| {
         update.state == ConnectionState::Reconnecting
@@ -283,6 +286,7 @@ fn a48_b156_card_read_has_three_second_limit_and_next_attempt_reads_again() {
     assert!(elapsed >= ENVIRONMENT_CARD_TIME_LIMIT.saturating_sub(Duration::from_millis(100)));
     assert!(elapsed < ENVIRONMENT_CARD_TIME_LIMIT + Duration::from_secs(2));
     let failure = reconnecting.failure.expect("time limit reason");
+    assert_eq!(failure.reason(), Some(FailureReason::TimeLimit));
     assert!(failure.message().contains("time limit"));
     assert_eq!(card_rx.recv_timeout(WAIT).expect("next card"), 1);
     let connected = recv_until(&updates, |update| {
@@ -354,6 +358,7 @@ fn a50_b160_b161_new_address_takes_card_identity_after_failed_and_connected() {
         update.state == ConnectionState::Connected
     });
     assert!(connected_b.failure.is_none());
+    assert_eq!(connected_b.identity.as_deref(), Some("env-c"));
     assert_identity_counts(&counts_b, 1, 1, 1);
     assert_eq!(token_calls.load(Ordering::SeqCst), 1);
     while events_b.try_recv().is_ok() {}
@@ -363,6 +368,7 @@ fn a50_b160_b161_new_address_takes_card_identity_after_failed_and_connected() {
         update.state == ConnectionState::Connected
     });
     assert!(connected_c.failure.is_none());
+    assert_eq!(connected_c.identity.as_deref(), Some("env-d"));
     assert_identity_counts(&counts_c, 1, 1, 1);
     assert_eq!(token_calls.load(Ordering::SeqCst), 2);
     assert_eq!(
@@ -425,9 +431,11 @@ fn a49_local_identity_retry_and_app_restart() {
     let _ = recv_until(&updates, |update| {
         update.state == ConnectionState::Connected
     });
-    client.set_server_ready(false).expect("turn readiness off");
+    client.set_server_not_ready().expect("turn readiness off");
     *snapshot.lock().expect("snapshot identity") = "env-b".to_string();
-    client.set_server_ready(true).expect("turn readiness on");
+    client
+        .set_server_ready_at(&base)
+        .expect("turn readiness on");
     let failed = recv_until(&updates, |update| update.state == ConnectionState::Failed);
     assert_environment_mismatch(&failed);
     let cards = counts.cards.load(Ordering::SeqCst);
@@ -435,8 +443,10 @@ fn a49_local_identity_retry_and_app_restart() {
     let sockets = counts.sockets.load(Ordering::SeqCst);
     let tokens = token_calls.load(Ordering::SeqCst);
     *card.lock().expect("card identity") = "env-b".to_string();
-    client.set_server_ready(false).expect("turn readiness off");
-    client.set_server_ready(true).expect("turn readiness on");
+    client.set_server_not_ready().expect("turn readiness off");
+    client
+        .set_server_ready_at(&base)
+        .expect("turn readiness on");
     assert!(updates.recv_timeout(QUIET).is_err());
     assert_identity_counts(&counts, cards, sessions, sockets);
     client.retry().expect("retry from failed");
@@ -450,5 +460,24 @@ fn a49_local_identity_retry_and_app_restart() {
     });
     assert!(connected.failure.is_none());
     restarted.shutdown().expect("shutdown restarted");
+    client.shutdown().expect("shutdown");
+}
+
+#[test]
+fn b161_client_reports_the_identity_it_holds_after_address_change() {
+    let (base_a, counts_a, _events_a) = spawn_identity_pair_server("env-a");
+    let (client, updates) = start_client(base_a, None);
+    let connected_a = recv_until(&updates, |update| {
+        update.state == ConnectionState::Connected
+    });
+    assert_eq!(connected_a.identity.as_deref(), Some("env-a"));
+    let (base_b, counts_b, _events_b) = spawn_identity_pair_server("env-b");
+    client.set_server_address(&base_b).expect("set address b");
+    let connected_b = recv_until(&updates, |update| {
+        update.state == ConnectionState::Connected
+    });
+    assert_eq!(connected_b.identity.as_deref(), Some("env-b"));
+    assert_identity_counts(&counts_b, 1, 1, 1);
+    assert_identity_counts(&counts_a, 1, 1, 1);
     client.shutdown().expect("shutdown");
 }

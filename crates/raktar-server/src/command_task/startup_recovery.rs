@@ -4,9 +4,9 @@ use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_PENDING, ACTIVITY_ITEM_STATUS_RUNNING,
     ACTIVITY_ITEM_STATUS_WAITING, ActionQueue, DecisionState, PROCESS_ENDED_REASON, QueuedAction,
     RunDecision, START_TURN_ACTION_KIND, StartupRecovery, THREAD_STATUS_PREPARING,
-    THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING, THREAD_STREAM_PREFIX, cancel_action,
-    decide_startup_recovery, decode_start_turn_ids, queued_message_from_item,
-    read_activity_item_record,
+    THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING, THREAD_STREAM_PREFIX, approval_request_row_id,
+    cancel_action, decide_startup_recovery, decode_start_turn_ids, queued_message_from_item,
+    read_activity_item_record, record_request_row,
 };
 use raktar_messages::{ActionStatus, ActivityItemRecord, Event, QueuedMessage, RunRecord};
 use raktar_store::{CommandStatus, CommitRequest, Store, TargetKind};
@@ -29,6 +29,7 @@ pub(super) fn recover_at_startup(
     config: &FollowUpConfig,
 ) -> Result<(DecisionState, ActionQueue), CommandSystemError> {
     let time = config.clock.now().map_err(CommandSystemError::Clock)?;
+    let state = attach_request_rows(store, state)?;
     let begun = begun_run_ids(begun_starts);
     let queued_messages = collect_queued_messages(store, &state, &begun);
     let open_items = collect_open_items(store, &state)?;
@@ -44,6 +45,26 @@ pub(super) fn recover_at_startup(
     let state = commit_recovery(store, state, &decision, &time)?;
     let queue = cancel_startup_starts(store, queue, &decision, &time)?;
     Ok((state, queue))
+}
+
+fn attach_request_rows(
+    store: &Store,
+    mut state: DecisionState,
+) -> Result<DecisionState, CommandSystemError> {
+    for thread_id in state.pending_approval_threads() {
+        for request_id in state.pending_request_ids(&thread_id) {
+            let row_id = approval_request_row_id(&request_id);
+            let Some(text) = store
+                .read_model_row(ACTIVITY_ITEM_RECORD_KIND, &row_id)
+                .map_err(CommandSystemError::Store)?
+            else {
+                continue;
+            };
+            let item = read_activity_item_record(&text).map_err(CommandSystemError::Recovery)?;
+            record_request_row(&mut state, &item);
+        }
+    }
+    Ok(state)
 }
 
 fn begun_run_ids(begun_starts: &[QueuedAction]) -> BTreeSet<String> {

@@ -10,10 +10,7 @@ use crate::run_types::*;
 use crate::text::{trim_white_space, utf16_length};
 use crate::thread::require_thread;
 use crate::{CoreError, DecisionState};
-use raktar_messages::{
-    ActivityItemChanged, ApprovalRequestEnd, ApprovalRequestOutcome, PendingRequestSummary,
-    QueuedMessage, ThreadRecord, ToValue,
-};
+use raktar_messages::{ActivityItemChanged, QueuedMessage, ThreadRecord, ToValue};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendMessage {
@@ -35,26 +32,6 @@ pub struct StopThread {
     pub event_id: String,
     pub occurred_at: String,
     pub thread_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApprovalRequestPending {
-    pub command_id: String,
-    pub event_id: String,
-    pub occurred_at: String,
-    pub run_id: String,
-    pub request_id: String,
-    pub kind: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApprovalRequestEnded {
-    pub command_id: String,
-    pub event_id: String,
-    pub occurred_at: String,
-    pub thread_id: String,
-    pub request_id: String,
-    pub outcome: ApprovalRequestOutcome,
 }
 
 pub fn decide_send_message(
@@ -318,7 +295,11 @@ pub fn decide_stop_thread(
         &command.occurred_at,
     );
     hold_queued_runs(&mut builder, &thread_id)?;
-    cancel_pending_requests(&mut builder, &thread_id)?;
+    crate::approval::cancel_pending_requests(
+        &mut builder,
+        &thread_id,
+        crate::ApprovalRequestEndReason::Stop,
+    )?;
     if let Some(run) = &in_flight {
         stop_in_flight(&mut builder, &thread_id, run)?;
     }
@@ -338,24 +319,6 @@ fn hold_queued_runs(builder: &mut RunBuilder<'_>, thread_id: &str) -> Result<(),
             thread_id,
             Some(&run.run_id),
             run.to_value(),
-        )?;
-    }
-    Ok(())
-}
-
-fn cancel_pending_requests(builder: &mut RunBuilder<'_>, thread_id: &str) -> Result<(), CoreError> {
-    let pending = builder.state.pending_requests_for(thread_id);
-    for (request_id, run_id) in pending {
-        let run_ref = (!run_id.is_empty()).then_some(run_id.as_str());
-        let payload = ApprovalRequestEnd {
-            request_id,
-            outcome: ApprovalRequestOutcome::Cancelled,
-        };
-        builder.emit(
-            APPROVAL_REQUEST_ENDED_EVENT,
-            thread_id,
-            run_ref,
-            payload.to_value(),
         )?;
     }
     Ok(())
@@ -439,75 +402,4 @@ fn stop_before_turn(
             .push(turn_start_action_id(&attempt_id, run.ordinal));
     }
     Ok(())
-}
-
-pub fn decide_approval_request_pending(
-    state: &DecisionState,
-    input: &ApprovalRequestPending,
-) -> Result<RunDecision, CoreError> {
-    require_ids(&[&input.command_id, &input.run_id, &input.request_id])?;
-    let run_id = trim_white_space(&input.run_id).to_string();
-    let request_id = trim_white_space(&input.request_id).to_string();
-    let run = state
-        .run(&run_id)
-        .cloned()
-        .ok_or(CoreError::Run(RunError::RunNotFound))?;
-    let thread = require_thread(state, &run.thread_id)?;
-    if thread.deleted_at.is_some() {
-        return Err(CoreError::Thread(crate::ThreadError::ThreadNotFound));
-    }
-    if run.status != THREAD_STATUS_RUNNING {
-        return Err(CoreError::Run(RunError::InvalidRunState {
-            status: run.status.clone(),
-        }));
-    }
-    let mut builder = RunBuilder::new(
-        state,
-        &input.command_id,
-        &input.event_id,
-        &input.occurred_at,
-    );
-    let summary = PendingRequestSummary {
-        request_id: request_id.clone(),
-        kind: input.kind.clone(),
-        created_at: input.occurred_at.clone(),
-    };
-    builder.emit(
-        APPROVAL_REQUEST_PENDING_EVENT,
-        &run.thread_id,
-        Some(&run.run_id),
-        summary.to_value(),
-    )?;
-    builder.finish(RunReply::ApprovalRequestPending { request_id })
-}
-
-pub fn decide_approval_request_ended(
-    state: &DecisionState,
-    input: &ApprovalRequestEnded,
-) -> Result<RunDecision, CoreError> {
-    require_ids(&[&input.command_id, &input.thread_id, &input.request_id])?;
-    let thread_id = trim_white_space(&input.thread_id).to_string();
-    let request_id = trim_white_space(&input.request_id).to_string();
-    require_thread(state, &thread_id)?;
-    let run_id = state
-        .pending_request_run_id(&thread_id, &request_id)
-        .ok_or(CoreError::Run(RunError::RequestNotFound))?;
-    let mut builder = RunBuilder::new(
-        state,
-        &input.command_id,
-        &input.event_id,
-        &input.occurred_at,
-    );
-    let payload = ApprovalRequestEnd {
-        request_id: request_id.clone(),
-        outcome: input.outcome,
-    };
-    let run_ref = (!run_id.is_empty()).then_some(run_id.as_str());
-    builder.emit(
-        APPROVAL_REQUEST_ENDED_EVENT,
-        &thread_id,
-        run_ref,
-        payload.to_value(),
-    )?;
-    builder.finish(RunReply::ApprovalRequestEnded { request_id })
 }

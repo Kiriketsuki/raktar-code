@@ -134,6 +134,14 @@ pub(super) fn request_kind_for(tool_kind: ApprovalToolKind) -> RequestKind {
     request_kind(map_tool_kind(tool_kind))
 }
 
+pub(super) fn request_kind_text(kind: RequestKind) -> &'static str {
+    match kind {
+        RequestKind::Command => raktar_messages::REQUEST_KIND_COMMAND,
+        RequestKind::FileChange => raktar_messages::REQUEST_KIND_FILE_CHANGE,
+        RequestKind::FileRead => raktar_messages::REQUEST_KIND_FILE_READ,
+    }
+}
+
 pub(super) fn clean_error_message(raw_message: &str) -> String {
     let cleaned = clean_agent_text(raw_message);
     let limited = limit_with_ellipsis(&cleaned, PROMPT_ERROR_MESSAGE_MAX_CHARS);

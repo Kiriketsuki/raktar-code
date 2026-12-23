@@ -86,6 +86,12 @@ pub(super) enum CommandMessage {
         attempt_id: String,
         reply: oneshot::Sender<Result<(), CommandError>>,
     },
+    #[cfg(feature = "test-support")]
+    FinishTestTurn {
+        run_id: String,
+        attempt_id: String,
+        reply: oneshot::Sender<Result<(), CommandError>>,
+    },
     SubmitRun {
         request: RunCommandRequest,
         reply: oneshot::Sender<Result<RunCommandReply, CommandError>>,

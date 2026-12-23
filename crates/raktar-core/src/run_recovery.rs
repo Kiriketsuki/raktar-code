@@ -6,8 +6,8 @@ use crate::run_types::*;
 use crate::thread::{ACTIVITY_ITEM_CHANGED_EVENT, cancel_run_and_attempt};
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
-    ActivityItemChanged, ActivityItemRecord, ApprovalRequestEnd, ApprovalRequestOutcome, FromValue,
-    MessageError, QueuedMessage, RunRecord, ToValue, Value, record_field,
+    ActivityItemChanged, ActivityItemRecord, FromValue, MessageError, QueuedMessage, RunRecord,
+    ToValue, Value, record_field,
 };
 
 const NOTICE_TEXT_FIELD: &str = "text";
@@ -147,7 +147,9 @@ fn cancel_open_items(
     open_items: &[ActivityItemRecord],
 ) -> Result<(), CoreError> {
     for item in open_items {
-        if item.run_id.as_deref() != Some(run.run_id.as_str()) || !is_open_item_status(&item.status)
+        if item.run_id.as_deref() != Some(run.run_id.as_str())
+            || item.item_type == ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST
+            || !is_open_item_status(&item.status)
         {
             continue;
         }
@@ -194,18 +196,14 @@ fn hold_queued(
 }
 
 fn expire_requests(builder: &mut RunBuilder<'_>, thread_id: &str) -> Result<(), CoreError> {
-    let pending = builder.state.pending_requests_for(thread_id);
-    for (request_id, run_id) in pending {
-        let run_ref = (!run_id.is_empty()).then_some(run_id.as_str());
-        let payload = ApprovalRequestEnd {
-            request_id,
-            outcome: ApprovalRequestOutcome::Expired,
-        };
-        builder.emit(
-            APPROVAL_REQUEST_ENDED_EVENT,
+    let pending = builder.state.pending_request_ids(thread_id);
+    for request_id in pending {
+        crate::approval::end_pending_request(
+            builder,
             thread_id,
-            run_ref,
-            payload.to_value(),
+            &request_id,
+            crate::ApprovalRequestEndReason::StartAfterCrash,
+            None,
         )?;
     }
     Ok(())

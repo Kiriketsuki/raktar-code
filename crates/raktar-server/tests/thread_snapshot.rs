@@ -279,14 +279,17 @@ impl SnapshotHarness {
     }
 
     async fn request_pending(&mut self, request_id: &str) -> u64 {
-        let command_id = "cmd-pending-1".to_string();
+        let command_id = format!("cmd-pending-{request_id}");
         let input = ApprovalRequestPending {
             command_id: command_id.clone(),
-            event_id: "evt-pending-1".to_string(),
+            event_id: format!("evt-pending-{request_id}"),
             occurred_at: TIME.to_string(),
             run_id: "run-1".to_string(),
             request_id: request_id.to_string(),
             kind: "command".to_string(),
+            detail: "Run the tests".to_string(),
+            paths_unknown: false,
+            reason: None,
         };
         let decision =
             decide_approval_request_pending(&self.state, &input).expect("request pending");
@@ -295,14 +298,16 @@ impl SnapshotHarness {
     }
 
     async fn request_ended(&mut self, request_id: &str) -> u64 {
-        let command_id = "cmd-ended-1".to_string();
+        let command_id = format!("cmd-ended-{request_id}");
         let input = ApprovalRequestEnded {
             command_id: command_id.clone(),
-            event_id: "evt-ended-1".to_string(),
+            event_id: format!("evt-ended-{request_id}"),
             occurred_at: TIME.to_string(),
             thread_id: THREAD_ID.to_string(),
             request_id: request_id.to_string(),
             outcome: ApprovalRequestOutcome::Resolved,
+            reason: None,
+            previous_row: None,
         };
         let decision = decide_approval_request_ended(&self.state, &input).expect("request ended");
         self.record_parts(&command_id, &decision.events, &decision.read_model_changes)
@@ -396,10 +401,27 @@ async fn run_first_run(harness: &mut SnapshotHarness) {
     assert_eq!(projection["items"][0]["body"]["maker"], "user");
     harness.turn_started("1").await;
     harness.request_pending("request-1").await;
+    harness.request_pending("request-2").await;
     let projection = harness.projection();
-    assert_eq!(projection["pending_requests"][0]["request_id"], "request-1");
-    assert_eq!(projection["pending_requests"][0]["kind"], "command");
+    let pending = projection["pending_requests"].as_array().expect("pending");
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0]["request_id"], "request-1");
+    assert_eq!(pending[0]["kind"], "command");
+    assert_eq!(pending[0]["state"], "pending");
+    assert_eq!(pending[0]["answer_state"], "live");
+    assert_eq!(pending[1]["request_id"], "request-2");
+    harness.request_ended("request-2").await;
+    let projection = harness.projection();
+    let pending = projection["pending_requests"].as_array().expect("pending");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["request_id"], "request-1");
     harness.request_ended("request-1").await;
+    assert!(
+        harness.projection()["pending_requests"]
+            .as_array()
+            .expect("pending")
+            .is_empty()
+    );
 }
 
 async fn run_queued_run(harness: &mut SnapshotHarness) {
@@ -414,11 +436,12 @@ async fn run_queued_run(harness: &mut SnapshotHarness) {
         .expect("queued run");
     assert_eq!(queued["status"], "queued");
     assert_eq!(queued["queued_message"]["text"], "Queued message");
-    assert_eq!(projection["items"].as_array().expect("items").len(), 1);
+    // The two request rows of request-1 and request-2 stay in turn order (12 B13).
+    assert_eq!(projection["items"].as_array().expect("items").len(), 3);
     harness.turn_ended("1").await;
     let items = harness.projection()["items"].as_array().expect("items");
-    assert_eq!(items.len(), 2);
-    assert_eq!(items[1]["item_id"], "message-run-2");
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[3]["item_id"], "message-run-2");
     let runs = harness.projection()["runs"].as_array().expect("runs");
     let started = runs
         .iter()

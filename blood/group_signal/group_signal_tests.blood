@@ -1,0 +1,88 @@
+namespace group_signal
+
+const SIGTERM: i32 = 15
+const WAIT_NS: u64 = 2_000_000_000u64
+const POLL_NS: i64 = 10_000_000i64
+const CASE_TRAP: str = r"( trap 'echo late; exit 0' TERM; echo ready; while :; do sleep 30; done ) &"
+const CASE_IGNORE: str = r"( trap '' TERM; echo ready; while :; do sleep 30; done ) &"
+
+priv struct BadGroup { id: i32 }
+
+priv fn send_group(id: i32, sig: i32) -> bool needs { std.sys.ProcSys } fails { BadGroup } {
+    if id <= 1i32 {
+        fail BadGroup { id }
+    };
+    try {
+        let _ = std.sys.ProcSys.send_signal(-id, sig)?;
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
+priv fn read_until(mut child: std.sys.IoChild, mut out: std.bytes.Bytes, needle: str, eof: bool) -> bool fails { std.sys.IoError } {
+    loop {
+        let n: u64 = std.sys.IoChild.read_stdout_within(mut child, mut out, WAIT_NS)?
+        let found: bool = std.text.from_utf8_lossy(out.view_of()).contains(needle)
+        if n == 0u64 { break found }
+        if found && !eof { break true }
+    }
+}
+
+priv fn check_case(script: str, ignores: bool) -> () needs { std.sys.Process, std.sys.Clock, std.sys.ProcSys } fails { std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, script)
+    let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    std.sys.IoChild.close_stdin(mut child)
+    let leader: i32 = std.sys.IoChild.pid(child).to_i32()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let waited: bool = false
+    let sent: bool = false
+    let late: bool = false
+    let alive: bool = false
+    let failure: Option[std.sys.IoError] = try {
+        waited = std.sys.IoChild.wait_within(mut child, WAIT_NS)?.is_some()
+        let ready: bool = read_until(mut child, mut out, "ready\n", false)?
+        sent = ready && (try { send_group(leader, SIGTERM) } catch { BadGroup { .. } => false })
+        if ignores {
+            alive = try { send_group(leader, 0) } catch { BadGroup { .. } => false }
+        } else {
+            late = read_until(mut child, mut out, "late\n", true)?
+        };
+        Option.None
+    } catch {
+        e => Option.Some(e),
+    };
+    std.sys.IoChild.abort(move child)
+    match failure {
+        Option.Some(value) => fail value,
+        Option.None => (),
+    };
+    let gone: bool = loop (turn: u64 = 0) {
+        let present: bool = try { send_group(leader, 0) } catch { BadGroup { .. } => true }
+        if !present { break true }
+        if turn >= 200u64 { break false }
+        std.sys.Clock.sleep(std.time.Duration { ns: POLL_NS });
+        continue(turn + 1)
+    }
+    assert leader > 1
+    assert waited && sent && gone
+    if ignores { assert alive } else { assert late }
+}
+
+priv fn check_guard() -> () needs { std.sys.ProcSys } {
+    for id in [1i32, 0i32, -1i32] {
+        let refused: bool = try { send_group(id, 0) && false } catch { BadGroup { .. } => true }
+        assert refused
+    }
+}
+
+@target(os: "linux")
+test "proc_sys_group_signal" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.ProcSys } {
+        check_guard()
+        check_case(CASE_TRAP, false)?
+        check_case(CASE_IGNORE, true)?
+    }
+}

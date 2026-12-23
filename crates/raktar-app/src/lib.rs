@@ -70,6 +70,7 @@ pub mod state_writer;
 pub mod storage;
 pub mod stream_controller;
 pub mod supervision;
+pub mod text_field;
 pub mod texts;
 pub mod theme;
 pub mod top_bar;

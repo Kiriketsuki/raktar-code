@@ -2,7 +2,7 @@
 
 use raktar_core::{
     PROJECT_CREATED_EVENT, PROJECT_RECORD_KIND, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
-    THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
+    THREAD_REACTIVATED_EVENT, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
 };
 use raktar_messages::{Event, FromValue, ProjectRecord, ThreadRecord, from_text};
 use raktar_store::{ReadModelRow, StoredEvent};
@@ -321,9 +321,10 @@ enum CatalogEventKind {
 fn catalog_event_kind(event_type: &str) -> Option<CatalogEventKind> {
     match event_type {
         PROJECT_CREATED_EVENT => Some(CatalogEventKind::ProjectChanged),
-        THREAD_CREATED_EVENT | THREAD_RENAMED_EVENT | THREAD_RETIRED_EVENT => {
-            Some(CatalogEventKind::ThreadChanged)
-        }
+        THREAD_CREATED_EVENT
+        | THREAD_RENAMED_EVENT
+        | THREAD_RETIRED_EVENT
+        | THREAD_REACTIVATED_EVENT => Some(CatalogEventKind::ThreadChanged),
         THREAD_DELETED_EVENT => Some(CatalogEventKind::ThreadRemoved),
         _ => None,
     }

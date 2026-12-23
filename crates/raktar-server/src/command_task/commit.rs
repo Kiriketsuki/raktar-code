@@ -646,6 +646,9 @@ fn binding_rejection(error: &BindingRuleError) -> (&'static str, &'static str) {
 }
 
 pub(super) fn rejection_from_stored(tag: &str) -> Rejection {
+    if let Some(rejection) = super::run_commands::rejection_from_tag(tag) {
+        return rejection;
+    }
     if let Some(rejection) = super::project_create::rejection_from_tag(tag) {
         return rejection;
     }

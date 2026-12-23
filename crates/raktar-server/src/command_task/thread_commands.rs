@@ -1,8 +1,11 @@
 //! Thread command errors at the server boundary.
 
-use raktar_core::ThreadError;
+use raktar_core::{THREAD_ID_NAMESPACE, ThreadError};
 
-use super::types::Rejection;
+use super::super::thread_parts::ThreadProjection;
+use super::types::{
+    CommandError, CommandOutcome, CommandReply, Rejection, ThreadCreateOutcome, ThreadCreateReply,
+};
 use super::{CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE};
 
 const INVALID_REQUEST_TAG: &str = "invalid-request";
@@ -61,4 +64,47 @@ pub(super) fn rejection_from_tag(tag: &str) -> Option<Rejection> {
         )),
         _ => None,
     }
+}
+
+pub(super) fn thread_create_reply(reply: CommandReply) -> Result<ThreadCreateReply, CommandError> {
+    let repeat = reply.repeat;
+    match reply.outcome {
+        CommandOutcome::Accepted {
+            reply: accepted_reply,
+            cursor,
+        } => match *accepted_reply {
+            raktar_core::Reply::ThreadCreated { thread } => {
+                let position = u64::try_from(cursor).map_err(|_| CommandError::NumberRange)?;
+                let thread_id = thread.thread_id.clone();
+                let projection = ThreadProjection {
+                    thread,
+                    runs: Vec::new(),
+                    attempts: Vec::new(),
+                    pending_requests: Vec::new(),
+                    items: Vec::new(),
+                    has_older_items: false,
+                    older_page_token: None,
+                    position,
+                };
+                Ok(ThreadCreateReply {
+                    outcome: ThreadCreateOutcome::Accepted {
+                        thread_id,
+                        projection: Box::new(projection),
+                        cursor,
+                    },
+                    repeat,
+                })
+            }
+            _ => Err(CommandError::UnknownStoredReply),
+        },
+        CommandOutcome::Rejected { rejection, cursor } => Ok(ThreadCreateReply {
+            outcome: ThreadCreateOutcome::Rejected { rejection, cursor },
+            repeat,
+        }),
+    }
+}
+
+pub(super) fn derived_thread_id(command_id: &str) -> String {
+    let namespace = uuid::Uuid::from_bytes(THREAD_ID_NAMESPACE);
+    uuid::Uuid::new_v5(&namespace, command_id.as_bytes()).to_string()
 }

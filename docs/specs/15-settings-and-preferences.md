@@ -17,6 +17,7 @@ In scope for Slice 1:
 - The providers page with the provider onboarding entry.
 - Saving device preferences and reporting a save failure.
 - The restore device defaults action on the basic preferences page.
+- The reset action for a rejected settings file.
 
 In scope for Slice 2:
 
@@ -61,7 +62,6 @@ Waiting for later parts of this area:
 - Typography waits for a later part of this area.
 - Other keybinding commands, condition editing and unknown variable warnings wait for a later part of this area.
 - A control that removes an unreadable keyboard binding rule waits for a later part of this area. In the baseline a person removes it from the stored keyboard binding rules.
-- A reset action for a rejected settings file waits for a later part of this area. In the baseline a person repairs the file by hand.
 - Reading a changed settings file while the server runs waits for a later part of this area.
 - The choice between chords with different keys that fit one key press waits for a later part of this area. It needs rules for keyboard layouts.
 - Confirmation preferences and quit shortcut options wait for a later part of this area. The quit action belongs to `08-desktop-shell-and-frame.md`.
@@ -95,7 +95,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 - Device preference. A setting kept on one client device and applied to that device.
 - Server setting. A setting kept on one environment server and shared by its clients.
-- Settings file. The stored record on one environment server with the environment display name and the configured provider records. These records hold the local agent settings. The saved keyboard binding rules and the access records are not in it.
+- Settings file. The stored record on one environment server with the environment display name and the configured provider records. These records hold the local agent settings. The saved keyboard binding rules and the access records are not in it. The saved provider record of `06-provider-onboarding.md` is not in it either, because it holds the result of a ready check.
 - Appearance mode. The choice among System, Light and Dark.
 - Primary modifier. Command on macOS and Control on other operating systems.
 - Send shortcut. The setting that chooses which key combination sends a prompt.
@@ -311,9 +311,9 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 ### Slice 1 clarification: Rejected settings file
 
 - B160. When the server cannot read one value of the settings file at its start, it rejects the whole file. All settings of the file go back to their default values together. The display name is empty, and the local agent has its default settings. A stored display name outside the bound of B43 counts as such a value. B166 to B174 say what counts and what does not.
-- B161. The server keeps a rejected settings file unchanged and writes a warning to its log. A later save of a setting of this file fails under E24 and changes nothing, so the old content stays. The app shows a save error.
+- B161. The server keeps a rejected settings file unchanged and writes a warning to its log. A later save of a setting of this file fails under E24 and changes nothing, so the old content stays. The app shows a save error. Only the reset of B175 ends this while the server runs.
 - B162. The form of the settings file is a build choice. A store with one record for each setting follows B160 too. One unreadable value then sends all settings of the file back to their default values.
-- B163. While the server holds a rejected settings file, it reports one settings file problem. The server settings part of the environment profile stream carries it, in the snapshot and in each update of this part. The problem ends when a later start of the server can read the file. This is a rule of Raktar Code, not baseline behaviour. The baseline reports the problem only in its log, in a failed save and in the server diagnostic check command.
+- B163. While the server holds a rejected settings file, it reports one settings file problem. The server settings part of the environment profile stream carries it, in the snapshot and in each update of this part. The problem ends when a later start of the server can read the file, or when the server accepts a reset under B177. This is a rule of Raktar Code, not baseline behaviour. The baseline reports the problem only in its log, in a failed save and in the server diagnostic check command.
 - B164. When a snapshot or an update of the local environment carries a settings file problem, the app shows a warning notice. The notice says that the server rejected the stored settings and that default settings apply. The app shows it one time while the problem stays, and again at each start of the app. A reconnect shows no second notice, also when the server started again. A snapshot or an update without the problem takes the notice away. After that, a later problem shows the notice again. This is a rule of Raktar Code, not baseline behaviour. The baseline shows no notice at the start.
 - B165. In this slice the server reads the settings file only at its start. The baseline also reads a changed file while the server runs. That waits for a later part of this area.
 - B166. A stored text outside its bound counts as a value that the server cannot read. The server does not cut it and does not use it. For the display name, the server applies the trim of B42 first and then the bound of B43. For the id, the driver, the display name and the accent color of a configured provider record, `05-provider-engine.md` B159 holds. For the name of an environment variable of the local agent, `06-provider-onboarding.md` E11 holds.
@@ -325,6 +325,23 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B172. Each event of a setting shows that it belongs to a setting, also to a version that does not know this setting. How it shows this is a build choice.
 - B173. An event that the server ignores under B171 stays in the log and keeps its place there. So an unknown setting comes back when a later version that knows it runs again. This is a rule of Raktar Code, not baseline behaviour. In the baseline a later save drops an unknown setting from the file.
 - B174. In a store with events, the last event of a setting holds its stored value. An earlier event of the same setting never rejects the file, because the settings file holds only the current values.
+
+### Slice 1 clarification: Reset of a rejected settings file
+
+- B175. A person can reset a rejected settings file in the app. The reset takes the stored settings of this file out of use, and their default values stay in force. B175 to B188, E25 and E26 are rules of Raktar Code, not baseline behaviour. The baseline has no such action. There, a person repairs the file or removes it by hand, and a save in the app never replaces it. One command of its command line changes only the display name in the file, also while the server rejects the file.
+- B176. The server never resets the file on its own, at no start and after no failed save. A reset needs a call of a client, and the session of the caller needs the scopes `settings-update` and `providers-configure`. It needs both, because the file holds the display name and the configured provider records. The local desktop session holds both. No tool of `22-tool-gateway-and-secrets.md` starts a reset.
+- B177. The server accepts a reset only while it holds a rejected settings file. At any other time the call fails under E25 and changes nothing. So a reset never touches settings that are in use. Under B165, the server decides only at its start if it rejects the file. So a reset also drops a repair that a person made by hand after this start.
+- B178. A reset takes each setting of the settings file back to the state of a setting that nobody saved. B168 gives its default value. This includes a setting that the running version does not know, so B173 does not bring it back. The reset changes nothing else. The keyboard binding rules, the access records, the device preferences, the projects and the threads stay.
+- B179. The server keeps the old content of the file and never reads it as settings again. In a store with events, the old events stay in the event log and keep their places there. In another store, the form of the kept copy is a build choice. No control of this slice brings the old content back.
+- B180. In a store with events, the server adds one event of the reset to the log. This event counts as an event of a setting under B172. At each later start, only the events of settings after the last reset count. So B174 holds for these events only, and an old value cannot reject the file again.
+- B181. A reset takes effect at once, with no new start of the server. The settings file problem of B163 ends, and a save of a setting works again. The values in use do not change, because the default values apply since the start. So the provider record of the local agent stays as `06-provider-onboarding.md` B7 says.
+- B182. A reset works as a whole or not at all. After a failed reset, the server still holds the rejected file. E24 and the problem of B163 then stay.
+- B183. A repeat of an accepted reset with the same command id returns the stored reply and changes nothing. This holds also after a new start of the server and when a client saved new settings after the reset.
+- B184. After a reset, each client that follows the environment profile stream gets an update of the server settings part. This update carries the default values and no settings file problem, so B164 takes the notice away in the app. When two clients send a reset, the server accepts the first one. The other one fails under E25.
+- B185. The notice of B164 has a control that starts the reset. While the problem stays, the providers page shows the same text and the same control. So a person who closed the notice finds the reset there. In this slice, the app offers the reset for the local environment only.
+- B186. The app asks for a confirmation before it sends the call. The dialog says that the environment loses its stored display name and the stored settings of its local agent. It says that the app cannot bring them back, and that projects, threads and keyboard bindings stay. When the person cancels, the app sends no call. The words are a build choice.
+- B187. While the call runs, the confirm control shows a busy label, and both controls of the dialog are disabled. When the call succeeds, the app closes the dialog and shows a success notice. This notice says that default settings apply and that a save works again. When the problem is gone and no call runs, the app closes the dialog with no success notice.
+- B188. The server writes one line to its log for each accepted reset. No log line, reply, update or notice of a reset carries a value of the old content, because such a value can be a secret.
 
 ## States and transitions
 
@@ -364,6 +381,31 @@ Allowed transitions:
 - Default to Overridden when the person edits a new thread binding and selects Save.
 - Overridden to Overridden when the person saves another chord for that binding.
 - Overridden to Default when the person resets the binding.
+
+Settings file of the server:
+
+- Accepted. The server holds no rejected settings file.
+- Rejected. The server holds a rejected settings file under B160.
+
+Allowed transitions:
+
+- Each start of the server sets Accepted or Rejected under B160.
+- Rejected to Accepted when the server accepts a reset.
+- No save of a setting changes the state.
+
+Dialog of the settings file reset:
+
+- Closed. The dialog is not shown.
+- Open. The dialog waits for the person.
+- Resetting. The call of the reset runs.
+
+Allowed transitions:
+
+- Closed to Open when the person selects the control of B185.
+- Open to Closed when the person cancels, or when the settings file problem is gone.
+- Open to Resetting when the person confirms.
+- Resetting to Closed when the call succeeds or fails under E25.
+- Resetting to Open when the call fails under E26.
 
 Slice 2 network exposure control:
 
@@ -504,6 +546,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - Device preference read and save: the desktop app reads and stores device preferences through the device layer of area 14. No server message exists.
 - Keyboard binding save: a client sends the new binding and the optional binding it replaces. Each names its action, chord and optional condition. Area 02 owns the call encoding. Field names belong to Raktar Code. The reply carries the effective list and the list of problems. The transport is a build choice.
 - Server settings save: a client sends the settings that change to the server and gets the saved settings in reply. The operation name is `server-settings-save`. It is one common message for server settings. Every setting it omits keeps its saved value. The server checks the scope `settings-update`. A value that a rule refuses gets an error reply with tag `invalid-request` and changes nothing. It carries the display name in Slice 1. Slice 2 adds no server setting. Keyboard bindings keep their own messages. Local agent settings keep the message of `06-provider-onboarding.md`. Area 02 owns the call encoding. The transport is a build choice. Field names belong to Raktar Code.
+- Server settings reset: a client asks the server to take the content of a rejected settings file out of use. The operation name is `server-settings-reset`. The call is a command under `02-wire-protocol.md` B9. Its command id has the bound of `02-wire-protocol.md` B189. The payload is an object with no field, so the call has no other input limit. The server checks the scope `settings-update`, then the scope `providers-configure` and then the state of B177. The reply carries the server settings with their default values and no settings file problem. Area 02 owns the call encoding. The transport is a build choice. The call is a rule of Raktar Code, not baseline behaviour.
 - Keyboard binding reset: a client sends the default binding and the binding to replace. Each names its action, chord and optional condition. The reply carries the effective list and the list of problems. The transport is a build choice.
 - Keyboard binding update: after a save or reset, every client of the environment shows the effective list. The update arrives on the environment profile stream of `02-wire-protocol.md`. The update carries the effective list and the list of problems. The transport is a build choice.
 - Provider onboarding entry action: the settings screen opens the provider onboarding flow of area 06. This area owns no fields.
@@ -538,6 +581,8 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - E22. The saved list has no room under B143. The server replies with HTTP 409 `conflict` with `details.reason` of `binding-list-full` and changes nothing. The app shows the notice of E3.
 - E23. The saved list holds an unreadable rule. The rule does not apply, and the clients get the problem of B157. The other bindings work.
 - E24. A client saves a setting of a rejected settings file. The server replies with HTTP 409 `conflict` with `details.reason` of `settings-file-rejected` and changes nothing. This check comes after the scope check and before the check of the value. The app shows a save error.
+- E25. A client sends a reset while the server holds no rejected settings file. The server replies with HTTP 409 `conflict` with `details.reason` of `settings-file-not-rejected` and changes nothing. The app closes the dialog and tells the person that the server does not reject the settings any more.
+- E26. A reset fails for another reason, such as a missing scope, a failed commit or a lost connection. The app shows an error notice with the cause. The dialog stays open, and its controls work again. After a lost connection, the next snapshot shows if the reset worked. When it worked, B187 closes the dialog.
 
 ## Acceptance criteria
 
@@ -589,6 +634,10 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A46. (B160, B166, B167) Start the server with each stored value of this check, one at a time. Keep a good value in each other setting. Store a display name of 65 UTF-16 code units, one of 33 characters with two units each, and a number. Store a configured provider record with no driver and one with a driver of 65 characters. Store one with a bad id, one with a blank display name and one with a blank accent color. Store an environment variable with no name and one with a name that starts with a digit. Use an empty settings file, a file that is cut off and a file that holds a list in place of the settings. In a store with one record for each setting, empty one record and cut one record off. Check each time that the server starts with the result of B160 and keeps the stored content.
 - A47. (B171, B172, B173, B174) Use a store with events. Save a display name. Then add an event of a setting that the server does not know. Start the server again. Check that it reports ready, that the display name applies and that the snapshot carries no settings file problem. Save another display name and start the server again. Check that the new name applies. Check that the event of the unknown setting is still in the log with the same event sequence and the same stream position. Check that the event of the new name comes after it. Start a version that knows the setting and check that the setting applies. Go back to the first version. Add an event with a display name of 65 units and then one with a good display name. Start the server again. Check that the good name applies and that the server does not reject the file. Add an event with a display name of 65 units as the last one. Start the server again and check the result of B160. In a new store, add an unknown event that belongs to no setting. Check that the read at the server start fails under `03-durable-state.md` E12.
 - A48. (B166, B168, B169, B170) Start the server with each stored value of this check, one at a time. Keep a good value in each other setting. Check each time that the server does not reject the file and that the other settings apply. Store a display name of 64 units with white space at both ends and check the trimmed name. Store a display name of white space only, and then take the display name away. Check the name from the host machine both times. Take the enabled flag away from a configured provider record and check that the provider is enabled. Take the sensitive flag away from an environment variable and check that its value stays visible. Take the value away from an environment variable and check that it has an empty value. Add a setting that the server does not know, and then a field of a configured provider record that it does not know. Store a number as the executable. Check that only this provider is unavailable and that its error names the invalid configuration. Store a driver that the server does not know. Check that only this provider is unavailable and that its error names the driver. Then take the whole settings file away. Check that the snapshot carries no settings file problem and that each setting has its default value.
+- A49. (B175, B181, B185, B186, B187) Save a display name and local agent settings. Change one stored value to a bad one and start the app again. Close the notice. Open the providers page. Check that it shows the text of the notice and the reset control. Select the control and cancel the dialog. Check that the app sends no call. Select the control again. Check that the dialog names the display name and the local agent settings as lost. Check that it names projects, threads and keyboard bindings as kept. Confirm, and hold the reply. Check that the confirm control shows a busy label. Check that both controls are disabled. Let the reply go on. Check that the dialog closes and that the success notice shows. Check that the providers page shows the text no longer. Save a display name. Check that it applies with no new start of the server.
+- A50. (B176, B177, B182, B183, B188) Let the server hold a rejected settings file. Send Server settings reset in a session with neither scope. Check `scope-denied` with `settings-update` in `details.required_scope`. Send it in a session with only `settings-update`. Check `scope-denied` with `providers-configure`. Start the server again. Check that it still reports the problem. Make the commit fail and send the call. Check that the reply is an error and that the problem stays. Let the commit work and send the call. Check that the reply carries an empty display name and no settings file problem. Check that the log has one line for this reset, with no stored value. Save a display name. Repeat the call with the same command id. Check that the reply is the same and that the saved name stays. Start the server again and repeat the call once more. Check the same result. Send the call with a new command id. Check the reply of E25 and that the saved name stays.
+- A51. (B184, B187, E25, E26) Connect two clients to a server that holds a rejected settings file. Open the dialog in both. Confirm in the first client. Check that the second client gets an update with no settings file problem. Check that its notice goes away and that its dialog closes with no success notice. Let the server reject the file again, and open the dialog in both clients. Hold the updates to the second client. Confirm in the first client and then in the second one. Check that the second client gets the reply of E25. Check that it closes the dialog and tells the person that the server does not reject the settings any more. Let the server reject the file again. Make the commit fail and confirm. Check that the error notice shows and that the dialog stays open with both controls enabled. Let the commit work. Confirm, and drop the connection after the commit and before the reply. Check that the error notice shows. Let the app connect again. Check that the dialog closes.
+- A52. (B177, B178, B179, B180) Use a store with events. Save a display name, local agent settings, a keyboard binding and a project. Add an event of a setting that the server does not know. Then add an event with a display name of 65 units and start the server again. Check that the server rejects the file. Reset the file. Check that the log still holds each old event with the same event sequence. Check that the keyboard binding and the project stay. Start the server again. Check that the snapshot carries no settings file problem and that each setting has its default value. Start a version that knows the unknown setting. Check that this setting has its default value. Go back to the first version. Save a display name and start the server again. Check that this name applies. Store a display name of 65 units as the last value and start the server again. Check the result of B160. Change this stored value to a good one while the server runs. Reset the file and start the server again. Check that the display name is empty.
 
 ## Open questions
 

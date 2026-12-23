@@ -8,6 +8,15 @@ Built for **rattle, rust, and blood**.
 
 This is early work. Nothing is ready to use yet. The first milestone sets up the toolchain, the project rules and the behaviour specs.
 
+## Log files
+
+The desktop app writes its local server log to the `logs` folder of the state home.
+The app state home is the `raktar-code` folder in the local data folder of the app.
+On Windows it is under `%LOCALAPPDATA%`.
+On Linux and macOS it is under `~/.local/share` unless `XDG_DATA_HOME` is set.
+Inspect a log file before you send it to somebody.
+A path in the log can hold the name of a person.
+
 ## Stack
 
 | Part | Language | State |

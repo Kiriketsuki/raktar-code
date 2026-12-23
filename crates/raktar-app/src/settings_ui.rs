@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{App, AppContext, Context, Div, Entity, FocusHandle, Stateful, Window, div, px};
+use gpui::{App, AppContext, Context, Div, Entity, FocusHandle, Stateful, Task, Window, div, px};
 
 use crate::appearance::apply_theme;
-use crate::main_window::{AppRuntime, MainWindow};
+use crate::main_window::{AppRuntime, MainWindow, runtime_now};
 use crate::notice_view::NoticeHost;
 use crate::notices::{Notice, NoticeKind};
 use crate::open_parts_state::OpenPartsState;
@@ -14,6 +14,7 @@ use crate::preferences::PreferenceWriteOutcome;
 use crate::settings_model::{SettingsPageId, resolve_preference_write};
 use crate::settings_screen::{SettingsScreen, current_preferences};
 use crate::settings_texts as texts;
+use crate::shell_runner::SHELL_POLL_INTERVAL;
 
 pub struct SettingsUi {
     pub(crate) screen: Entity<SettingsScreen>,
@@ -141,4 +142,27 @@ pub(crate) fn poll_state_writer(now: Duration, cx: &mut App) -> Vec<PreferenceWr
     let runtime = cx.global_mut::<AppRuntime>();
     runtime.state_writer.poll(now_ms);
     runtime.state_writer.take_preference_outcomes()
+}
+
+pub(crate) fn spawn_poll_task(cx: &mut Context<MainWindow>) -> Task<()> {
+    let should_poll = cx
+        .try_global::<AppRuntime>()
+        .is_some_and(|runtime| runtime.shell.is_some());
+    if !should_poll {
+        return Task::ready(());
+    }
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(SHELL_POLL_INTERVAL).await;
+            let alive = this
+                .update(&mut *cx, |view, cx| {
+                    let now = runtime_now(&*cx);
+                    view.poll_at(now, cx);
+                })
+                .is_ok();
+            if !alive {
+                break;
+            }
+        }
+    })
 }

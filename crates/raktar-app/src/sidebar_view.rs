@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, actions, div, px, rgb, rgba,
 };
 
-use crate::shortcuts::{Platform, effective_sidebar_toggle_chord, shortcut_label};
+use crate::shortcuts::{Chord, Platform, shortcut_label};
 use crate::sidebar_frame::{SidebarFrameView, SidebarMode};
 use crate::texts;
 use crate::theme::{
@@ -56,21 +56,25 @@ pub fn sidebar_control_label(view: &SidebarFrameView) -> &'static str {
     }
 }
 
-pub fn sidebar_control_tooltip(view: &SidebarFrameView, platform: Platform) -> String {
+pub fn sidebar_control_tooltip(
+    view: &SidebarFrameView,
+    platform: Platform,
+    chord: &Chord,
+) -> String {
     let label = sidebar_control_label(view);
-    let chord = effective_sidebar_toggle_chord();
-    texts::sidebar_tooltip_text(label, &shortcut_label(&chord, platform))
+    texts::sidebar_tooltip_text(label, &shortcut_label(chord, platform))
 }
 
 pub fn render_sidebar_control(
     theme: &Theme,
     view: &SidebarFrameView,
     platform: Platform,
+    chord: &Chord,
     focus: &FocusHandle,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = sidebar_control_label(view);
-    let tooltip = sidebar_control_tooltip(view, platform);
+    let tooltip = sidebar_control_tooltip(view, platform, chord);
     let tooltip_for_view = tooltip.clone();
     let mut control = div()
         .id(SIDEBAR_TOGGLE_ID)

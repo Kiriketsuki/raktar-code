@@ -42,9 +42,9 @@ async fn save_display_name(handle: &CommandHandle) {
     assert_eq!(
         reply.outcome,
         CommandOutcome::Accepted {
-            reply: Reply::ServerSettingsSaved {
+            reply: Box::new(Reply::ServerSettingsSaved {
                 display_name: DISPLAY_NAME.to_string(),
-            },
+            }),
             cursor: 1,
         }
     );
@@ -60,13 +60,13 @@ async fn save_binding(handle: &CommandHandle) {
     .await
     .expect("binding timeout")
     .expect("keyboard binding command");
-    let CommandOutcome::Accepted {
-        reply: Reply::BindingRuleSaved {
-            effective,
-            problems,
-        },
-        cursor,
-    } = reply.outcome
+    let CommandOutcome::Accepted { reply, cursor } = reply.outcome else {
+        panic!("binding save reply expected");
+    };
+    let Reply::BindingRuleSaved {
+        effective,
+        problems,
+    } = *reply
     else {
         panic!("binding save reply expected");
     };

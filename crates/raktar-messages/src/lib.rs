@@ -51,6 +51,7 @@ mod local_agent;
 mod messages;
 mod project;
 mod provider;
+mod thread;
 mod value;
 
 pub use codec::{Decoded, FORMAT_VERSION, MAX_DEPTH, read, read_bytes, write};
@@ -63,6 +64,7 @@ pub use project::ProjectRecord;
 pub use provider::{
     ModelEntry, ProviderRecord, ProviderRecordChanged, ProviderStatus, SignInStatus,
 };
+pub use thread::ThreadRecord;
 pub use value::{
     ErrorKind, FromValue, ReadError, ToValue, Value, ValueError, WriteError, record_field,
     variant_payload,

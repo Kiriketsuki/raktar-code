@@ -583,3 +583,62 @@ async fn b126_b127_stop_during_a_setup_call_ends_the_start_and_next_turn_retries
     );
     stop_rig(rig).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b26_b127_stop_during_a_slow_agent_start_ends_the_turn_with_no_prompt() {
+    let mut config = fast_config();
+    config.startup_timeout = Duration::from_secs(10);
+    let rig = start_rig("worker-b127-start", config).await;
+    let binary = fake_agent_path();
+    let request_log = rig.home.path.join("requests-b127-start.txt");
+    let log_text = request_log.to_string_lossy().into_owned();
+    save_agent(
+        &rig,
+        "cmd-b127-start",
+        agent_settings(
+            &binary,
+            &args(&[
+                "--turn-script",
+                "end-turn",
+                "--slow-handshake-ms",
+                "5000",
+                "--request-log",
+                &log_text,
+            ]),
+        ),
+    )
+    .await;
+    let reserved = rig
+        .workers
+        .reserve_conversation("thread-b127-start", "local-acp");
+    let request = turn_request(
+        "thread-b127-start",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
+    let handle = rig.workers.clone();
+    let first_start = tokio::spawn(async move { handle.start_turn(request).await });
+    wait_log_line(&request_log, "initialize").await;
+    let started = Instant::now();
+    let stop = rig
+        .workers
+        .stop_turn(TurnStopRequest {
+            thread_id: "thread-b127-start".to_string(),
+            conversation_id: reserved.id.clone(),
+            turn_id: "pending-setup".to_string(),
+        })
+        .await;
+    assert_eq!(stop, TurnStopReply::Stopped);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    match first_start.await.expect("start task") {
+        TurnStartReply::Failed { error } => assert_eq!(error.tag, "interrupted"),
+        other => panic!("stopped slow start must fail: {other:?}"),
+    }
+    assert!(
+        !log_lines(&request_log)
+            .iter()
+            .any(|line| line == "session/prompt")
+    );
+    stop_rig(rig).await;
+}

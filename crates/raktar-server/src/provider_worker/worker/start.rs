@@ -68,13 +68,14 @@ impl WorkerActor {
         if !folder_exists(&request.folder) {
             return StartPrepared::Failed(failure(TAG_INVALID_FOLDER, MSG_FOLDER_MISSING));
         }
-        if let Err(failure_item) = self.ensure_agent(&request.folder).await {
-            self.record_failed_turn();
-            return StartPrepared::Failed(failure_item);
+        let agent_call = wait_start_call(self.ensure_agent(&request.folder), inbox).await;
+        if let Err(prepared) = self.finish_start_call(agent_call) {
+            return prepared;
         }
-        if let Err(failure_item) = self.ensure_conversation(&request.folder).await {
-            self.record_failed_turn();
-            return StartPrepared::Failed(failure_item);
+        let conversation_call =
+            wait_start_call(self.ensure_conversation(&request.folder), inbox).await;
+        if let Err(prepared) = self.finish_start_call(conversation_call) {
+            return prepared;
         }
         match self.driver_start_turn(request, inbox).await {
             DriverStartOutcome::Started => self.accept_started_turn(request),
@@ -91,6 +92,24 @@ impl WorkerActor {
                 StartPrepared::Failed(failure(TAG_INTERRUPTED, MSG_INTERRUPTED))
             }
             DriverStartOutcome::CloseRequested(close_reply) => StartPrepared::Closed(close_reply),
+        }
+    }
+
+    fn finish_start_call(
+        &mut self,
+        call: StartCall<Result<(), FailureItem>>,
+    ) -> Result<(), StartPrepared> {
+        match call {
+            StartCall::Done(Ok(())) => Ok(()),
+            StartCall::Done(Err(failure_item)) => {
+                self.record_failed_turn();
+                Err(StartPrepared::Failed(failure_item))
+            }
+            StartCall::Interrupted => Err(StartPrepared::Failed(failure(
+                TAG_INTERRUPTED,
+                MSG_INTERRUPTED,
+            ))),
+            StartCall::Close(close_reply) => Err(StartPrepared::Closed(close_reply)),
         }
     }
 
@@ -299,34 +318,77 @@ impl WorkerActor {
         loop {
             let step = {
                 tokio::select! {
+                    biased;
+                    command = inbox.recv() => StartStep::Command(command),
                     result = &mut start => StartStep::Done(result),
-                    command = inbox.recv() => StartStep::Command(command.map(Box::new)),
                 }
             };
             match step {
                 StartStep::Done(result) => return start_result_outcome(result),
-                StartStep::Command(Some(command)) => match *command {
-                    WorkerCommand::StopTurn { reply, .. } => {
-                        let _ = reply.send(TurnStopReply::Stopped);
+                StartStep::Command(command) => match start_command_outcome(command) {
+                    StartCommandOutcome::Continue => {}
+                    StartCommandOutcome::Interrupted => {
                         return DriverStartOutcome::Interrupted;
                     }
-                    WorkerCommand::Close { reply } => {
+                    StartCommandOutcome::Close(reply) => {
                         return DriverStartOutcome::CloseRequested(reply);
                     }
-                    WorkerCommand::Answer { reply, .. } => {
-                        let _ = reply.send(RequestAnswerReply::Failed {
-                            error: failure(TAG_REQUEST_NOT_FOUND, MSG_REQUEST_NOT_FOUND),
-                        });
-                    }
-                    WorkerCommand::StartTurn { reply, .. } => {
-                        let _ = reply.send(TurnStartReply::Failed {
-                            error: failure(TAG_TURN_ALREADY_ACTIVE, MSG_TURN_ALREADY_ACTIVE),
-                        });
-                    }
                 },
-                StartStep::Command(None) => return DriverStartOutcome::Interrupted,
             }
         }
+    }
+}
+
+enum StartCall<T> {
+    Done(T),
+    Interrupted,
+    Close(oneshot::Sender<()>),
+}
+
+enum StartCommandOutcome {
+    Continue,
+    Interrupted,
+    Close(oneshot::Sender<()>),
+}
+
+async fn wait_start_call<T>(
+    call: impl std::future::Future<Output = T>,
+    inbox: &mut mpsc::Receiver<WorkerCommand>,
+) -> StartCall<T> {
+    tokio::pin!(call);
+    loop {
+        tokio::select! {
+            biased;
+            command = inbox.recv() => match start_command_outcome(command) {
+                StartCommandOutcome::Continue => {}
+                StartCommandOutcome::Interrupted => return StartCall::Interrupted,
+                StartCommandOutcome::Close(reply) => return StartCall::Close(reply),
+            },
+            output = &mut call => return StartCall::Done(output),
+        }
+    }
+}
+
+fn start_command_outcome(command: Option<WorkerCommand>) -> StartCommandOutcome {
+    match command {
+        Some(WorkerCommand::StopTurn { reply, .. }) => {
+            let _ = reply.send(TurnStopReply::Stopped);
+            StartCommandOutcome::Interrupted
+        }
+        Some(WorkerCommand::Close { reply }) => StartCommandOutcome::Close(reply),
+        Some(WorkerCommand::Answer { reply, .. }) => {
+            let _ = reply.send(RequestAnswerReply::Failed {
+                error: failure(TAG_REQUEST_NOT_FOUND, MSG_REQUEST_NOT_FOUND),
+            });
+            StartCommandOutcome::Continue
+        }
+        Some(WorkerCommand::StartTurn { reply, .. }) => {
+            let _ = reply.send(TurnStartReply::Failed {
+                error: failure(TAG_TURN_ALREADY_ACTIVE, MSG_TURN_ALREADY_ACTIVE),
+            });
+            StartCommandOutcome::Continue
+        }
+        None => StartCommandOutcome::Interrupted,
     }
 }
 

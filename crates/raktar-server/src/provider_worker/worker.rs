@@ -154,7 +154,7 @@ enum TurnStep {
 
 enum StartStep {
     Done(Result<(), AcpError>),
-    Command(Option<Box<WorkerCommand>>),
+    Command(Option<WorkerCommand>),
 }
 
 enum DriverStartOutcome {

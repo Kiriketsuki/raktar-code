@@ -29,7 +29,7 @@ impl Render for Harness {
             .id("scroll-root")
             .size_full()
             .relative()
-            .on_scroll_wheel(cx.listener(|this, _event: &ScrollEvent, _window, _cx| {
+            .on_scroll(cx.listener(|this, _event: &ScrollEvent, _window, _cx| {
                 this.parent_scrolls
                     .set(this.parent_scrolls.get().saturating_add(1));
             }));

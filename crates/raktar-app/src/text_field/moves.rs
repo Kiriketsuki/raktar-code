@@ -287,7 +287,9 @@ impl TextModel {
         let Some(index) = row_for_cursor(rows, cursor) else {
             return model;
         };
-        let row = rows[index];
+        let Some(row) = rows.get(index).copied() else {
+            return model;
+        };
         let text = model.line_text(cursor.line);
         let base = grapheme_column(text, row.start.byte);
         let column = model
@@ -303,7 +305,9 @@ impl TextModel {
             model.desired_column = Some(column);
             return model;
         };
-        let target_row = rows[target_index];
+        let Some(target_row) = rows.get(target_index).copied() else {
+            return model;
+        };
         let target_line = target_row.start.line;
         let target_text = model.line_text(target_line);
         let target_base = grapheme_column(target_text, target_row.start.byte);
@@ -333,12 +337,10 @@ impl TextModel {
         let model = self.settle_composition();
         let cursor = model.snap_position(model.cursor);
         if let Some(index) = row_for_cursor(rows, cursor) {
-            let target = if start_edge {
-                rows[index].start
-            } else {
-                rows[index].end
-            };
-            return model.move_cursor(target, extend);
+            if let Some(row) = rows.get(index) {
+                let target = if start_edge { row.start } else { row.end };
+                return model.move_cursor(target, extend);
+            }
         }
         let target = if start_edge {
             Position::new(cursor.line, 0)

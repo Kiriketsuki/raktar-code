@@ -97,7 +97,7 @@ fn field_element(
                     this.on_mouse_up(event, window, cx)
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 this.on_scroll(event, window, cx)
             }));
     style_field(element, view, shared, total_height, palette)

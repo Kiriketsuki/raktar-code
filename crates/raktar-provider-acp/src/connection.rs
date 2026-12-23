@@ -10,8 +10,7 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     ClientCapabilities, DeleteSessionRequest, FileSystemCapabilities, Implementation,
     InitializeRequest, InitializeResponse, LoadSessionRequest, NewSessionRequest,
-    RequestPermissionRequest, ResumeSessionRequest, SessionConfigOption, SessionId,
-    SessionModeState, SessionNotification,
+    RequestPermissionRequest, ResumeSessionRequest, SessionId, SessionNotification,
 };
 use agent_client_protocol::{
     Agent, ByteStreams, Client, ConnectTo, Error as SdkError, ErrorCode, JsonRpcRequest,
@@ -196,7 +195,7 @@ impl AcpConnection {
                 self.options.new_session_timeout,
                 AcpError::SessionNewTimeout,
                 call_id,
-                |shared, response| {
+                move |shared, response| {
                     let native_id = validated_session_id(&response.session_id)?;
                     shared.finish_new_session(
                         call_id,

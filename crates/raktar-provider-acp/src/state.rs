@@ -651,4 +651,84 @@ mod tests {
             assert!(request.paths_unknown);
         }
     }
+
+    #[test]
+    // Spec 05 B201: between turns, an unnamed message counts for nothing.
+    fn b201_between_turns_unnamed_message_counts_for_nothing() {
+        let state = SharedState::new();
+        {
+            let mut inner = state.lock();
+            inner.session_id = Some("s".to_owned());
+        }
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": "Edit",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "kind": "read",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        let inner = state.lock();
+        let request = inner.changed_paths.approval_request("r".to_owned(), "c");
+        assert_eq!(request.tool_kind, crate::approval::ApprovalToolKind::Edit);
+        assert_eq!(
+            request.changed_paths,
+            ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
+        );
+        assert!(!request.paths_unknown);
+    }
+
+    #[test]
+    // Spec 05 B201: between turns, a named damaged message marks that call.
+    fn b201_between_turns_named_message_marks_that_call() {
+        let state = SharedState::new();
+        {
+            let mut inner = state.lock();
+            inner.session_id = Some("s".to_owned());
+        }
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": "Edit",
+                    "kind": "edit",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        state.record_raw(
+            false,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "title": 9,
+                },
+            }),
+        );
+        let inner = state.lock();
+        let request = inner.changed_paths.approval_request("r".to_owned(), "c");
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+        assert!(request.paths_unknown);
+    }
 }

@@ -1004,4 +1004,122 @@ mod tests {
         assert_eq!(request.changed_paths, ChangedPaths::Unknown);
         assert!(request.paths_unknown);
     }
+
+    #[test]
+    // Spec 05 B200: a damaged message gives only the mark.
+    fn b200_damaged_update_paths_do_not_count() {
+        let mut tracker = tracker_with_edit_call();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "locations": [
+                        {"path": "/tmp/damaged.txt"},
+                        {"line": 4},
+                    ],
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+        assert!(request.paths_unknown);
+        assert!(
+            !request
+                .readable_paths
+                .contains(&"/tmp/damaged.txt".to_owned())
+        );
+    }
+
+    #[test]
+    // Spec 05 B200: the rest of a damaged request counts.
+    fn b200_damaged_request_keeps_its_fields() {
+        let mut tracker = tracker_with_edit_call();
+        record_permission(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "toolCall": {
+                    "toolCallId": "c",
+                    "title": "Request title",
+                    "kind": "read",
+                    "locations": [
+                        {"path": "/tmp/inside.txt"},
+                        {"line": 4},
+                    ],
+                },
+            }),
+        );
+        let request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Read);
+        assert_eq!(request.prompt, "Request title");
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+        assert!(request.paths_unknown);
+    }
+
+    #[test]
+    // Spec 05 B200: a damaged first message gives only the mark.
+    fn b200_damaged_first_message_gives_only_the_mark() {
+        let mut tracker = ToolPathTracker::default();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c",
+                    "title": 5,
+                    "kind": "read",
+                    "locations": [{"path": "/tmp/inside.txt"}],
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(request.tool_kind, ApprovalToolKind::Read);
+        assert_eq!(request.changed_paths, ChangedPaths::Unknown);
+        assert!(request.paths_unknown);
+        assert!(
+            !request
+                .readable_paths
+                .contains(&"/tmp/inside.txt".to_owned())
+        );
+    }
+
+    #[test]
+    // Spec 05 B193: a null title in an update clears the earlier title.
+    fn b193_null_title_in_update_clears_the_title() {
+        let mut tracker = tracker_with_edit_call();
+        record_update(
+            &mut tracker,
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "c",
+                    "title": null,
+                },
+            }),
+        );
+        record_permission(
+            &mut tracker,
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "c"}}),
+        );
+        let request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(request.prompt, "c");
+        assert_eq!(
+            request.changed_paths,
+            ChangedPaths::Known(vec!["/tmp/inside.txt".to_owned()])
+        );
+        assert!(!request.paths_unknown);
+    }
 }

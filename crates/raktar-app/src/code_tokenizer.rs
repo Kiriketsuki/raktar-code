@@ -1,0 +1,622 @@
+//! Line by line scanner for colour tokens in code blocks, previews and diffs.
+
+#[cfg(test)]
+use std::cell::Cell;
+
+use crate::code_language::{
+    BOUNDARY, CAPS, CARRY, CHAR_LITERAL, DOLLAR, LanguageSpec, NESTED, RAW, TRIPLE,
+};
+pub use crate::code_language::{CodeLanguage, language_from_info};
+
+#[cfg(test)]
+thread_local! {
+    static TOKENIZE_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_tokenize_calls() {
+    TOKENIZE_CALLS.with(|calls| calls.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn tokenize_call_count() -> usize {
+    TOKENIZE_CALLS.with(Cell::get)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    Plain,
+    Keyword,
+    String,
+    Number,
+    Comment,
+    Type,
+    Function,
+    Constant,
+    Operator,
+    Punctuation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Token<'a> {
+    pub text: &'a str,
+    pub kind: TokenKind,
+}
+
+fn push<'a>(out: &mut Vec<Token<'a>>, text: &'a str, kind: TokenKind) {
+    if !text.is_empty() {
+        out.push(Token { text, kind });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StringMode {
+    Single(char),
+    Triple(char),
+    RustRaw { hashes: u8 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MarkdownFence {
+    marker: char,
+    len: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CodeState {
+    block_comment_depth: u16,
+    string: Option<StringMode>,
+    fence: Option<MarkdownFence>,
+}
+
+pub fn tokenize_line<'a>(
+    language: CodeLanguage,
+    line: &'a str,
+    state: CodeState,
+) -> (Vec<Token<'a>>, CodeState) {
+    #[cfg(test)]
+    TOKENIZE_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
+    if language == CodeLanguage::Markdown {
+        return tokenize_markdown_line(line, state);
+    }
+    if language == CodeLanguage::Plain {
+        let mut out = Vec::new();
+        push(&mut out, line, TokenKind::Plain);
+        return (out, CodeState::default());
+    }
+    let mut out = Vec::new();
+    let mut state = state;
+    let spec = language.spec();
+    let pos = carry_state(line, spec, &mut out, &mut state);
+    if state.block_comment_depth > 0 || state.string.is_some() {
+        return (out, state);
+    }
+    scan_normal(line, pos, spec, &mut out, &mut state);
+    (out, state)
+}
+
+fn carry_state<'a>(
+    line: &'a str,
+    spec: &LanguageSpec,
+    out: &mut Vec<Token<'a>>,
+    state: &mut CodeState,
+) -> usize {
+    let mut pos = 0usize;
+    if state.block_comment_depth > 0 {
+        let rest = line.get(pos..).unwrap_or("");
+        pos += consume_block_comment(rest, state, spec, out);
+        if state.block_comment_depth > 0 {
+            return pos;
+        }
+    }
+    if let Some(mode) = state.string.take() {
+        let rest = line.get(pos..).unwrap_or("");
+        pos += consume_string(rest, 0, mode, spec, out, state);
+    }
+    pos
+}
+
+fn scan_normal<'a>(
+    line: &'a str,
+    mut pos: usize,
+    spec: &LanguageSpec,
+    out: &mut Vec<Token<'a>>,
+    state: &mut CodeState,
+) {
+    while pos < line.len() {
+        let rest = line.get(pos..).unwrap_or("");
+        if let Some(used) = scan_comment_or_string(line, pos, rest, spec, out, state) {
+            pos += used.max(1);
+            continue;
+        }
+        let Some(used) = scan_token(line, pos, spec, out) else {
+            break;
+        };
+        pos += used.max(1);
+    }
+}
+
+fn scan_token<'a>(
+    line: &'a str,
+    pos: usize,
+    spec: &LanguageSpec,
+    out: &mut Vec<Token<'a>>,
+) -> Option<usize> {
+    let rest = line.get(pos..).unwrap_or("");
+    let ch = rest.chars().next()?;
+    if ch.is_ascii_digit() {
+        let len = number_len(rest);
+        push(out, rest.get(..len).unwrap_or(""), TokenKind::Number);
+        return Some(len);
+    }
+    if (spec.flags & DOLLAR) != 0 && ch == '$' {
+        let len = shell_variable_len(rest);
+        push(out, rest.get(..len).unwrap_or(""), TokenKind::Type);
+        return Some(len);
+    }
+    if ch.is_alphabetic() || ch == '_' {
+        let len = ident_len(rest);
+        let word = rest.get(..len).unwrap_or("");
+        let tail = line.get(pos + len..).unwrap_or("").trim_start();
+        let kind = classify_word(word, tail.starts_with('('), spec);
+        out.push(Token { text: word, kind });
+        return Some(len);
+    }
+    if ch.is_whitespace() {
+        let len: usize = rest
+            .chars()
+            .take_while(|item| item.is_whitespace())
+            .map(char::len_utf8)
+            .sum();
+        push(out, rest.get(..len).unwrap_or(""), TokenKind::Plain);
+        return Some(len);
+    }
+    let kind = if is_punctuation(ch) {
+        TokenKind::Punctuation
+    } else if is_operator(ch) {
+        TokenKind::Operator
+    } else {
+        TokenKind::Plain
+    };
+    let len = ch.len_utf8();
+    push(out, rest.get(..len).unwrap_or(""), kind);
+    Some(len)
+}
+
+fn scan_comment_or_string<'a>(
+    line: &'a str,
+    pos: usize,
+    rest: &'a str,
+    spec: &LanguageSpec,
+    out: &mut Vec<Token<'a>>,
+    state: &mut CodeState,
+) -> Option<usize> {
+    if !spec.line_comment.is_empty()
+        && rest.starts_with(spec.line_comment)
+        && comment_boundary_ok(line, pos, spec)
+    {
+        push(out, rest, TokenKind::Comment);
+        return Some(rest.len());
+    }
+    if let Some((open, _)) = spec.block_comment
+        && rest.starts_with(open)
+    {
+        state.block_comment_depth = 1;
+        push(
+            out,
+            rest.get(..open.len()).unwrap_or(""),
+            TokenKind::Comment,
+        );
+        let tail = rest.get(open.len()..).unwrap_or("");
+        let used = consume_block_comment(tail, state, spec, out);
+        return Some(open.len() + used);
+    }
+    if (spec.flags & CHAR_LITERAL) != 0
+        && rest.starts_with('\'')
+        && let Some(len) = char_literal_len(rest)
+    {
+        push(out, rest.get(..len).unwrap_or(""), TokenKind::String);
+        return Some(len);
+    }
+    if let Some((open_len, mode)) = string_opener(rest, spec) {
+        let used = consume_string(rest, open_len, mode, spec, out, state);
+        return Some(used.max(1));
+    }
+    None
+}
+
+fn consume_block_comment<'a>(
+    rest: &'a str,
+    state: &mut CodeState,
+    spec: &LanguageSpec,
+    out: &mut Vec<Token<'a>>,
+) -> usize {
+    let Some((open, close)) = spec.block_comment else {
+        state.block_comment_depth = 0;
+        return 0;
+    };
+    let nested = (spec.flags & NESTED) != 0;
+    let mut i = 0usize;
+    while i < rest.len() {
+        let slice = rest.get(i..).unwrap_or("");
+        if nested && slice.starts_with(open) {
+            state.block_comment_depth = state.block_comment_depth.saturating_add(1);
+            i += open.len();
+            continue;
+        }
+        if slice.starts_with(close) {
+            state.block_comment_depth = state.block_comment_depth.saturating_sub(1);
+            i += close.len();
+            if state.block_comment_depth == 0 {
+                break;
+            }
+            continue;
+        }
+        let Some(ch) = slice.chars().next() else {
+            break;
+        };
+        i += ch.len_utf8();
+    }
+    push(out, rest.get(..i).unwrap_or(""), TokenKind::Comment);
+    i
+}
+
+fn consume_string<'a>(
+    rest: &'a str,
+    open_len: usize,
+    mode: StringMode,
+    spec: &LanguageSpec,
+    out: &mut Vec<Token<'a>>,
+    state: &mut CodeState,
+) -> usize {
+    let mut i = open_len;
+    let mut closed = false;
+    let raw = matches!(mode, StringMode::RustRaw { .. });
+    while i < rest.len() {
+        let slice = rest.get(i..).unwrap_or("");
+        let Some(ch) = slice.chars().next() else {
+            break;
+        };
+        if !raw && ch == '\\' {
+            i += ch.len_utf8();
+            if let Some(next) = rest.get(i..).and_then(|s| s.chars().next()) {
+                i += next.len_utf8();
+            }
+            continue;
+        }
+        if string_closes(mode, slice, ch) {
+            i += string_close_len(mode);
+            closed = true;
+            break;
+        }
+        i += ch.len_utf8();
+    }
+    if !closed && string_carries(mode, spec) {
+        state.string = Some(mode);
+    }
+    push(out, rest.get(..i).unwrap_or(""), TokenKind::String);
+    i
+}
+
+fn string_closes(mode: StringMode, slice: &str, ch: char) -> bool {
+    match mode {
+        StringMode::Single(quote) => ch == quote,
+        StringMode::Triple(quote) => three_quotes(slice, quote),
+        StringMode::RustRaw { hashes } => {
+            if ch != '"' {
+                return false;
+            }
+            let count = slice
+                .get(1..)
+                .unwrap_or("")
+                .chars()
+                .take_while(|item| *item == '#')
+                .count();
+            count >= usize::from(hashes)
+        }
+    }
+}
+
+fn string_close_len(mode: StringMode) -> usize {
+    match mode {
+        StringMode::Single(quote) => quote.len_utf8(),
+        StringMode::Triple(_) => 3,
+        StringMode::RustRaw { hashes } => 1 + usize::from(hashes),
+    }
+}
+
+fn string_carries(mode: StringMode, spec: &LanguageSpec) -> bool {
+    match mode {
+        StringMode::Single(_) => (spec.flags & CARRY) != 0,
+        StringMode::Triple(_) | StringMode::RustRaw { .. } => true,
+    }
+}
+
+fn string_opener(rest: &str, spec: &LanguageSpec) -> Option<(usize, StringMode)> {
+    if (spec.flags & TRIPLE) != 0 {
+        if three_quotes(rest, '"') {
+            return Some((3, StringMode::Triple('"')));
+        }
+        if three_quotes(rest, '\'') {
+            return Some((3, StringMode::Triple('\'')));
+        }
+    }
+    if (spec.flags & RAW) != 0
+        && let Some((len, hashes)) = rust_raw_prefix(rest)
+    {
+        return Some((len, StringMode::RustRaw { hashes }));
+    }
+    let ch = rest.chars().next()?;
+    if spec.quote_chars.contains(&ch) {
+        return Some((1, StringMode::Single(ch)));
+    }
+    None
+}
+
+fn three_quotes(slice: &str, quote: char) -> bool {
+    let mut chars = slice.chars();
+    matches!(
+        (chars.next(), chars.next(), chars.next()),
+        (Some(a), Some(b), Some(c)) if a == quote && b == quote && c == quote
+    )
+}
+
+fn rust_raw_prefix(rest: &str) -> Option<(usize, u8)> {
+    if !rest.starts_with('r') {
+        return None;
+    }
+    let mut i = 1usize;
+    let mut hashes = 0u8;
+    while rest.get(i..).is_some_and(|s| s.starts_with('#')) {
+        hashes = hashes.saturating_add(1);
+        i += 1;
+    }
+    if rest.get(i..).is_some_and(|s| s.starts_with('"')) {
+        return Some((i + 1, hashes));
+    }
+    None
+}
+
+fn char_literal_len(rest: &str) -> Option<usize> {
+    let mut i = 1usize;
+    let first = rest.get(i..)?.chars().next()?;
+    if first == '\'' || first == '\n' || first == '\r' {
+        return None;
+    }
+    if first == '\\' {
+        i += first.len_utf8();
+        let escaped = rest.get(i..)?.chars().next()?;
+        i += escaped.len_utf8();
+        if escaped == 'u' && rest.get(i..).is_some_and(|s| s.starts_with('{')) {
+            let close = rest.get(i..).and_then(|s| s.find('}'))?;
+            i += close + 1;
+        }
+    } else {
+        i += first.len_utf8();
+    }
+    rest.get(i..)
+        .is_some_and(|s| s.starts_with('\''))
+        .then_some(i + 1)
+}
+
+fn comment_boundary_ok(line: &str, pos: usize, spec: &LanguageSpec) -> bool {
+    if (spec.flags & BOUNDARY) == 0 {
+        return true;
+    }
+    match line.get(..pos).and_then(|s| s.chars().next_back()) {
+        None => true,
+        Some(ch) => ch.is_whitespace() || matches!(ch, ';' | '|' | '&' | '(' | '{'),
+    }
+}
+
+fn number_len(rest: &str) -> usize {
+    let mut end = 0usize;
+    let mut prev = None;
+    for (index, ch) in rest.char_indices() {
+        let keep = if ch.is_ascii_alphanumeric() || ch == '_' {
+            true
+        } else if ch == '.' {
+            rest.get(index + 1..)
+                .and_then(|s| s.chars().next())
+                .is_some_and(|next| next.is_ascii_digit())
+        } else {
+            (ch == '+' || ch == '-') && matches!(prev, Some('e' | 'E'))
+        };
+        if !keep {
+            break;
+        }
+        end = index + ch.len_utf8();
+        prev = Some(ch);
+    }
+    end
+}
+
+fn ident_len(rest: &str) -> usize {
+    rest.chars()
+        .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+        .map(char::len_utf8)
+        .sum()
+}
+
+fn shell_variable_len(rest: &str) -> usize {
+    if rest.starts_with("${")
+        && let Some(close) = rest.find('}')
+    {
+        return close + 1;
+    }
+    let mut len = 1usize;
+    while let Some(ch) = rest.get(len..).and_then(|s| s.chars().next()) {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            len += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    len
+}
+
+fn classify_word(word: &str, next_is_call: bool, spec: &LanguageSpec) -> TokenKind {
+    if spec.constants.contains(&word) {
+        return TokenKind::Constant;
+    }
+    if spec.keywords.contains(&word) {
+        return TokenKind::Keyword;
+    }
+    if spec.types.contains(&word) {
+        return TokenKind::Type;
+    }
+    if next_is_call {
+        return TokenKind::Function;
+    }
+    if (spec.flags & CAPS) != 0 && word.chars().next().is_some_and(char::is_uppercase) {
+        return TokenKind::Type;
+    }
+    TokenKind::Plain
+}
+
+fn is_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        '(' | ')' | '{' | '}' | '[' | ']' | '.' | ',' | ';' | '@' | '#'
+    )
+}
+
+fn is_operator(ch: char) -> bool {
+    matches!(
+        ch,
+        '+' | '-'
+            | '*'
+            | '/'
+            | '%'
+            | '='
+            | '!'
+            | '<'
+            | '>'
+            | '&'
+            | '|'
+            | '^'
+            | '~'
+            | '?'
+            | ':'
+            | '\\'
+    )
+}
+
+fn tokenize_markdown_line<'a>(line: &'a str, mut state: CodeState) -> (Vec<Token<'a>>, CodeState) {
+    let mut out = Vec::new();
+    if let Some(fence) = state.fence {
+        if markdown_fence_closes(line, fence) {
+            push(&mut out, line, TokenKind::Keyword);
+            state.fence = None;
+        } else {
+            push(&mut out, line, TokenKind::String);
+        }
+        return (out, state);
+    }
+    if let Some(fence) = markdown_fence_open(line) {
+        push(&mut out, line, TokenKind::Keyword);
+        state.fence = Some(fence);
+        return (out, state);
+    }
+    markdown_inline_tokens(line, &mut out);
+    (out, state)
+}
+
+fn markdown_fence_open(line: &str) -> Option<MarkdownFence> {
+    let trimmed = line.trim_start();
+    let marker = trimmed.chars().next()?;
+    if marker != '`' && marker != '~' {
+        return None;
+    }
+    let len = trimmed.chars().take_while(|ch| *ch == marker).count();
+    if len >= 3 {
+        Some(MarkdownFence { marker, len })
+    } else {
+        None
+    }
+}
+
+fn markdown_fence_closes(line: &str, fence: MarkdownFence) -> bool {
+    let trimmed = line.trim_start();
+    let count = trimmed.chars().take_while(|ch| *ch == fence.marker).count();
+    count >= fence.len
+        && trimmed
+            .get(count..)
+            .is_none_or(|rest| rest.trim().is_empty())
+}
+
+fn markdown_inline_tokens<'a>(line: &'a str, out: &mut Vec<Token<'a>>) {
+    let trimmed = line.trim_start();
+    let leading_len = line.len() - trimmed.len();
+    if let Some(leading) = line.get(..leading_len)
+        && !leading.is_empty()
+    {
+        push(out, leading, TokenKind::Plain);
+    }
+    let marker_len = markdown_line_marker_len(trimmed);
+    if marker_len > 0 {
+        push(
+            out,
+            trimmed.get(..marker_len).unwrap_or(""),
+            TokenKind::Keyword,
+        );
+        markdown_code_spans(trimmed.get(marker_len..).unwrap_or(""), out);
+    } else {
+        markdown_code_spans(trimmed, out);
+    }
+}
+
+fn markdown_line_marker_len(line: &str) -> usize {
+    let Some(first) = line.chars().next() else {
+        return 0;
+    };
+    if first == '#' {
+        let count = line.chars().take_while(|ch| *ch == '#').count();
+        let after = line.get(count..).unwrap_or("");
+        let spaced = after.is_empty() || after.starts_with(' ') || after.starts_with('\t');
+        if (1..=6).contains(&count) && spaced {
+            return count;
+        }
+    }
+    if first == '>' {
+        return 1;
+    }
+    if matches!(first, '-' | '*' | '+') && line.get(1..).is_some_and(|rest| rest.starts_with(' ')) {
+        return 1;
+    }
+    let digits = line.chars().take_while(|ch| ch.is_ascii_digit()).count();
+    if digits > 0 {
+        let after = line.get(digits..).unwrap_or("");
+        if after.starts_with(". ") || after.starts_with(") ") {
+            return digits + 1;
+        }
+    }
+    0
+}
+
+fn markdown_code_spans<'a>(line: &'a str, out: &mut Vec<Token<'a>>) {
+    let mut pos = 0usize;
+    while pos < line.len() {
+        let rest = line.get(pos..).unwrap_or("");
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch == '`' {
+            if let Some(len) = rest
+                .get(1..)
+                .and_then(|tail| tail.find('`'))
+                .map(|index| index + 2)
+            {
+                push(out, rest.get(..len).unwrap_or(""), TokenKind::String);
+                pos += len;
+            } else {
+                push(out, rest, TokenKind::String);
+                pos = line.len();
+            }
+        } else {
+            let next = rest.find('`').unwrap_or(rest.len());
+            push(out, rest.get(..next).unwrap_or(""), TokenKind::Plain);
+            pos += next;
+        }
+    }
+}

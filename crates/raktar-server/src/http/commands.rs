@@ -7,19 +7,24 @@ use raktar_wire::{
     ErrorPayload, ErrorTag, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, PAYLOAD_FIELD_ACTION,
     PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION,
     PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_REPLACED_BINDING,
-    SERVER_SETTINGS_SAVE, SETTINGS_FILE_REJECTED,
+    SERVER_SETTINGS_RESET, SERVER_SETTINGS_SAVE, SETTINGS_FILE_NOT_REJECTED,
+    SETTINGS_FILE_REJECTED,
 };
 use serde_json::{Map, Value, json};
 
 use super::respond;
-use super::session::SCOPE_SETTINGS_UPDATE;
+use super::session::{SCOPE_PROVIDERS_CONFIGURE, SCOPE_SETTINGS_UPDATE};
 use crate::command_task::{CommandOutcome, Rejection};
+
+const SETTINGS_UPDATE_SCOPES: &[&str] = &[SCOPE_SETTINGS_UPDATE];
+const SETTINGS_RESET_SCOPES: &[&str] = &[SCOPE_SETTINGS_UPDATE, SCOPE_PROVIDERS_CONFIGURE];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CommandOperation {
     SaveServerSettings {
         display_name: Option<String>,
     },
+    ResetServerSettings,
     SaveKeyboardBinding {
         binding: BindingRule,
         replaced_binding: Option<BindingRule>,
@@ -36,11 +41,13 @@ pub(super) enum CommandParseError {
     InvalidPayload,
 }
 
-/// Scope that one command operation requires.
-pub(super) fn required_scope(name: &str) -> Option<&'static str> {
+/// Scopes that one command operation requires, in check order.
+pub(super) fn required_scopes(name: &str) -> Option<&'static [&'static str]> {
     match name {
-        SERVER_SETTINGS_SAVE => Some(SCOPE_SETTINGS_UPDATE),
-        KEYBOARD_BINDING_SAVE | KEYBOARD_BINDING_RESET => Some(SCOPE_SETTINGS_UPDATE),
+        SERVER_SETTINGS_SAVE | KEYBOARD_BINDING_SAVE | KEYBOARD_BINDING_RESET => {
+            Some(SETTINGS_UPDATE_SCOPES)
+        }
+        SERVER_SETTINGS_RESET => Some(SETTINGS_RESET_SCOPES),
         _ => None,
     }
 }
@@ -52,10 +59,16 @@ pub(super) fn parse_operation(
 ) -> Result<CommandOperation, CommandParseError> {
     match name {
         SERVER_SETTINGS_SAVE => parse_server_settings_save(payload),
+        SERVER_SETTINGS_RESET => parse_server_settings_reset(payload),
         KEYBOARD_BINDING_SAVE => parse_keyboard_binding_save(payload),
         KEYBOARD_BINDING_RESET => parse_keyboard_binding_reset(payload),
         _ => Err(CommandParseError::UnknownOperation),
     }
+}
+
+fn parse_server_settings_reset(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    payload_object(payload)?;
+    Ok(CommandOperation::ResetServerSettings)
 }
 
 fn parse_server_settings_save(payload: &Value) -> Result<CommandOperation, CommandParseError> {
@@ -190,6 +203,14 @@ fn rejected_response(id: Option<String>, name: &str, rejection: Rejection) -> Re
     }
     if rejection.tag == SETTINGS_FILE_REJECTED {
         return respond::conflict_with_reason(id, name, SETTINGS_FILE_REJECTED, &rejection.message);
+    }
+    if rejection.tag == SETTINGS_FILE_NOT_REJECTED {
+        return respond::conflict_with_reason(
+            id,
+            name,
+            SETTINGS_FILE_NOT_REJECTED,
+            &rejection.message,
+        );
     }
     let mut details = Map::new();
     details.insert("reason".to_string(), Value::String(rejection.tag));

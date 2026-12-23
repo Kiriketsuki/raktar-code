@@ -16,7 +16,8 @@ use super::{
     BINDING_RULE_RESET_REPLY_TAG, BINDING_RULE_SAVED_REPLY_TAG, CORE_REJECTION_TAG,
     DEFAULT_REJECTION_MESSAGE, DEFAULT_REJECTION_TAG, DISPLAY_NAME_FIELD,
     DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG, PROJECT_CREATED_REPLY_TAG,
-    SERVER_SETTINGS_SAVED_REPLY_TAG, SETTINGS_FILE_REJECTED_MESSAGE, SETTINGS_FILE_REJECTED_TAG,
+    SERVER_SETTINGS_SAVED_REPLY_TAG, SETTINGS_FILE_NOT_REJECTED_MESSAGE,
+    SETTINGS_FILE_NOT_REJECTED_TAG, SETTINGS_FILE_REJECTED_MESSAGE, SETTINGS_FILE_REJECTED_TAG,
     THREAD_CREATED_REPLY_TAG, THREAD_DELETED_REPLY_TAG, THREAD_RENAMED_REPLY_TAG,
     THREAD_RETIRED_REPLY_TAG,
 };
@@ -38,9 +39,14 @@ pub(super) async fn commit_decision(
     state: DecisionState,
     context: &CommandContext,
     request: &CommandRequest,
-    decision: Decision,
+    mut decision: Decision,
     time: &ServerTime,
 ) -> Result<(DecisionState, Result<CommandReply, CommandError>), CommandTaskError> {
+    if super::reset::is_reset_decision(&decision)
+        && let Err(error) = super::reset::add_reset_read_model_changes(context, &mut decision).await
+    {
+        return Ok((state, Err(error)));
+    }
     let commit = match build_accepted_commit(request, &decision, time.unix_seconds) {
         Ok(commit) => commit,
         Err(error) => return Ok((state, Err(error))),
@@ -114,15 +120,41 @@ fn finish_new_commit(
         }
     };
     log_decision_warnings(&decision);
-    let live_events = match live_events_for(
+    if super::reset::is_reset_decision(&decision) {
+        super::reset::finish_accepted_reset(context);
+    }
+    if let Err(error) = broadcast_live_events(
+        context,
         request.target_kind,
         result.outcome_sequence,
-        &result.events,
+        &result,
         &decision.events,
     ) {
-        Ok(events) => events,
-        Err(error) => return Ok((next_state, Err(error))),
+        return Ok((next_state, Err(error)));
+    }
+    let reply = CommandReply {
+        outcome: CommandOutcome::Accepted {
+            reply: Box::new(decision.reply),
+            cursor: result.outcome_sequence,
+        },
+        repeat: false,
     };
+    Ok((next_state, Ok(reply)))
+}
+
+fn broadcast_live_events(
+    context: &CommandContext,
+    target_kind: raktar_store::TargetKind,
+    outcome_sequence: i64,
+    result: &CommitResult,
+    decision_events: &[Event],
+) -> Result<(), CommandError> {
+    let live_events = live_events_for(
+        target_kind,
+        outcome_sequence,
+        &result.events,
+        decision_events,
+    )?;
     for live_event in live_events {
         if context.live.send(live_event).is_err() {
             // No live subscriber is connected, so a failed send is expected.
@@ -133,14 +165,7 @@ fn finish_new_commit(
             );
         }
     }
-    let reply = CommandReply {
-        outcome: CommandOutcome::Accepted {
-            reply: Box::new(decision.reply),
-            cursor: result.outcome_sequence,
-        },
-        repeat: false,
-    };
-    Ok((next_state, Ok(reply)))
+    Ok(())
 }
 
 #[cfg(feature = "test-support")]
@@ -581,6 +606,10 @@ pub(super) fn rejection_for_core(error: &CoreError) -> Rejection {
         CoreError::SettingsFileRejected(_) => {
             (SETTINGS_FILE_REJECTED_TAG, SETTINGS_FILE_REJECTED_MESSAGE)
         }
+        CoreError::SettingsFileNotRejected => (
+            SETTINGS_FILE_NOT_REJECTED_TAG,
+            SETTINGS_FILE_NOT_REJECTED_MESSAGE,
+        ),
         CoreError::BindingRule(error) => binding_rejection(error),
         _ => (CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE),
     };
@@ -609,6 +638,7 @@ fn rejection_from_stored(tag: &str) -> Rejection {
     match tag {
         DISPLAY_NAME_TOO_LONG_TAG => Rejection::new(tag, DISPLAY_NAME_TOO_LONG_MESSAGE),
         SETTINGS_FILE_REJECTED_TAG => Rejection::new(tag, SETTINGS_FILE_REJECTED_MESSAGE),
+        SETTINGS_FILE_NOT_REJECTED_TAG => Rejection::new(tag, SETTINGS_FILE_NOT_REJECTED_MESSAGE),
         BINDING_RULE_INVALID_TAG => Rejection::new(tag, BINDING_RULE_INVALID_MESSAGE),
         BINDING_LIST_FULL_TAG => Rejection::new(tag, BINDING_LIST_FULL_MESSAGE),
         other => Rejection::new(other, DEFAULT_REJECTION_MESSAGE),

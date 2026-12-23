@@ -114,7 +114,7 @@ fn saved_copy(state: LocalState, key: &ThreadTextKey, message_id: &str, text: &s
 }
 
 fn loaded_copy(state: LocalState, message_id: &str, text: &str) -> LocalState {
-    loaded_copy(state, message_id, text)
+    saved_copy(state, &key(THREAD_ID), message_id, text)
 }
 
 #[test]

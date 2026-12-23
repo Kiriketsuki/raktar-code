@@ -29,6 +29,12 @@ const ERROR_THREAD_READ: &str = "the thread projection could not be read";
 const ACTIVITY_ITEM_TEXT_FIELD: &str = "text";
 const ACTIVITY_ITEM_STATUS_COMPLETED: &str = "completed";
 
+#[derive(Clone, Copy)]
+struct ThreadOptions {
+    stream_text: bool,
+    wait_for_marker: bool,
+}
+
 #[derive(Serialize)]
 struct EventJson<'a> {
     event_sequence: u64,
@@ -49,7 +55,7 @@ struct EventJson<'a> {
 
 pub(super) async fn subscribe_thread(
     commands: &CommandHandle,
-    mut state: StreamState,
+    state: StreamState,
     id: String,
     thread_id: String,
     cursor: Option<u64>,
@@ -67,28 +73,15 @@ pub(super) async fn subscribe_thread(
     let Some(projection) = projection else {
         return fail_unknown_thread(state, id);
     };
+    let options = ThreadOptions {
+        stream_text,
+        wait_for_marker,
+    };
     match cursor {
         Some(cursor) => {
-            resume_thread(
-                commands,
-                state,
-                id,
-                thread_id,
-                cursor,
-                stream_text,
-                projection,
-                wait_for_marker,
-            )
-            .await
+            resume_thread(commands, state, id, thread_id, cursor, projection, options).await
         }
-        None => open_with_snapshot(
-            state,
-            id,
-            &thread_id,
-            projection,
-            stream_text,
-            wait_for_marker,
-        ),
+        None => open_with_snapshot(state, id, &thread_id, projection, options),
     }
 }
 
@@ -108,23 +101,15 @@ async fn resume_thread(
     id: String,
     thread_id: String,
     cursor: u64,
-    stream_text: bool,
     projection: ThreadProjection,
-    wait_for_marker: bool,
+    options: ThreadOptions,
 ) -> (StreamState, bool) {
     let latest = match latest_sequence(commands).await {
         Ok(latest) => latest,
         Err(()) => return fail_subscribe(state, &id, ERROR_STORE_READ),
     };
     if cursor > latest {
-        return open_with_snapshot(
-            state,
-            id,
-            &thread_id,
-            projection,
-            stream_text,
-            wait_for_marker,
-        );
+        return open_with_snapshot(state, id, &thread_id, projection, options);
     }
     match read_replay(
         commands,
@@ -133,19 +118,14 @@ async fn resume_thread(
         cursor,
         latest,
         Some(thread_stream(&thread_id)),
-        stream_text,
+        options.stream_text,
     )
     .await
     {
-        Ok(replay) => register_replay(state, id, &thread_id, replay, stream_text, wait_for_marker),
-        Err(ReplayError::SnapshotFallback) => open_with_snapshot(
-            state,
-            id,
-            &thread_id,
-            projection,
-            stream_text,
-            wait_for_marker,
-        ),
+        Ok(replay) => register_replay(state, id, &thread_id, replay, options),
+        Err(ReplayError::SnapshotFallback) => {
+            open_with_snapshot(state, id, &thread_id, projection, options)
+        }
         Err(ReplayError::Parse) => fail_subscribe(state, &id, ERROR_EVENT_DECODE),
         Err(ReplayError::Internal) => fail_subscribe(state, &id, ERROR_STORE_READ),
     }
@@ -156,8 +136,7 @@ fn open_with_snapshot(
     id: String,
     thread_id: &str,
     projection: ThreadProjection,
-    stream_text: bool,
-    wait_for_marker: bool,
+    options: ThreadOptions,
 ) -> (StreamState, bool) {
     let snapshot = match snapshot_for_projection(projection) {
         Ok(snapshot) => snapshot,
@@ -166,7 +145,7 @@ fn open_with_snapshot(
     let Some(frame) = thread_snapshot_envelope(&id, &snapshot) else {
         return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE);
     };
-    let marker = if wait_for_marker {
+    let marker = if options.wait_for_marker {
         match thread_marker_frame(&id) {
             Some(frame) => Some(frame),
             None => return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE),
@@ -176,7 +155,7 @@ fn open_with_snapshot(
     };
     let mut subscription =
         CatalogSubscription::new_thread(id.clone(), snapshot.cursor, thread_stream(thread_id))
-            .with_stream_text(stream_text);
+            .with_stream_text(options.stream_text);
     if subscription.first.push_snapshot(frame).is_err() {
         return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE);
     }
@@ -192,17 +171,16 @@ fn register_replay(
     id: String,
     thread_id: &str,
     replay: Replay,
-    stream_text: bool,
-    wait_for_marker: bool,
+    options: ThreadOptions,
 ) -> (StreamState, bool) {
     let cursor = replay.cursor;
     let mut subscription =
         CatalogSubscription::new_thread(id.clone(), cursor, thread_stream(thread_id))
-            .with_stream_text(stream_text);
+            .with_stream_text(options.stream_text);
     for frame in replay.frames {
         subscription.first.push(frame);
     }
-    if wait_for_marker {
+    if options.wait_for_marker {
         let Some(marker) = thread_marker_frame(&id) else {
             return fail_subscribe(state, &id, ERROR_UPDATE_ENCODE);
         };

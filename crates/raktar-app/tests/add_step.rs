@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -26,6 +26,7 @@ use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadRow};
 use raktar_app::home_view::HOME_ADD_CONTROL_ID;
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
+use raktar_app::notices::{Notice, NoticeKind};
 use raktar_app::project_path::PathPlatform;
 use raktar_app::route_view::Route;
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
@@ -100,6 +101,53 @@ impl ProjectCreateCall for RecordingCall {
 struct StandInDialog {
     starts: Mutex<Vec<String>>,
     next: Mutex<Option<FolderDialogOutcome>>,
+}
+
+struct BlockingCall {
+    started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    release: Arc<(Mutex<bool>, Condvar)>,
+    result: ProjectCreateResult,
+    requests: Mutex<Vec<ProjectCreateRequest>>,
+}
+
+impl BlockingCall {
+    fn new(result: ProjectCreateResult) -> (Arc<Self>, std::sync::mpsc::Receiver<()>) {
+        let (started_sender, started_receiver) = std::sync::mpsc::channel();
+        (
+            Arc::new(Self {
+                started: Mutex::new(Some(started_sender)),
+                release: Arc::new((Mutex::new(false), Condvar::new())),
+                result,
+                requests: Mutex::new(Vec::new()),
+            }),
+            started_receiver,
+        )
+    }
+
+    fn release(&self) {
+        let (lock, condition) = &*self.release;
+        *lock.lock().expect("release") = true;
+        condition.notify_all();
+    }
+
+    fn requests(&self) -> Vec<ProjectCreateRequest> {
+        self.requests.lock().expect("requests").clone()
+    }
+}
+
+impl ProjectCreateCall for BlockingCall {
+    fn create_project(&self, request: ProjectCreateRequest) -> ProjectCreateResult {
+        self.requests.lock().expect("requests").push(request);
+        if let Some(started) = self.started.lock().expect("started").take() {
+            let _ = started.send(());
+        }
+        let (lock, condition) = &*self.release;
+        let mut released = lock.lock().expect("release");
+        while !*released {
+            released = condition.wait(released).expect("wait");
+        }
+        self.result.clone()
+    }
 }
 
 impl StandInDialog {
@@ -652,4 +700,76 @@ fn a20_b8_b45_existing_project_opens_newest_thread_or_draft_without_command(
     support::draw(&mut visual);
     assert!(call.requests().is_empty());
     assert!(matches!(route_of(&mut visual, window), Route::Draft { .. }));
+}
+
+#[gpui::test]
+fn b46_a20_server_refusal_notice_shows_after_step_closed(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) = open_empty_home(cx, "b46-closed");
+    let (call, started) = BlockingCall::new(ProjectCreateResult::refused(
+        "conflict",
+        Some("project-workspace-root-taken".to_string()),
+        "",
+    ));
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        let step = view.add_step();
+        step.update(cx, |step, _| step.set_call(call.clone()));
+    });
+    open_step_from_home(&mut visual);
+    let folder = dir.path.join("taken");
+    set_path(&mut visual, window, &folder.to_string_lossy());
+    click_id(&mut visual, ADD_STEP_ADD_ID);
+    started
+        .recv_timeout(Duration::from_secs(5))
+        .expect("create started");
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    let closed = wait_for(&mut visual, window, |view, cx| {
+        view.add_step()
+            .read_with(cx, |step, _| !step.model().is_open())
+    });
+    assert!(closed);
+    call.release();
+    let idle = wait_for(&mut visual, window, |view, cx| {
+        view.add_step()
+            .read_with(cx, |step, _| !step.model().is_busy())
+    });
+    assert!(idle);
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("No project was added: another active project uses this folder"));
+    assert_eq!(call.requests().len(), 1);
+}
+
+#[gpui::test]
+fn b49_a26_four_notices_show_three_and_press_beside_reaches_step(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_empty_home(cx, "b49-notices");
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        for (id, text) in [
+            ("n1", "one"),
+            ("n2", "two"),
+            ("n3", "three"),
+            ("n4", "four"),
+        ] {
+            view.push_notice(Notice::timed(id, NoticeKind::Info, text), cx);
+        }
+    });
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds("notice-item-0").is_some());
+    assert!(visual.debug_bounds("notice-item-1").is_some());
+    assert!(visual.debug_bounds("notice-item-2").is_some());
+    assert!(visual.debug_bounds("notice-item-3").is_none());
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("four") && tree.contains("three") && tree.contains("two"));
+    assert!(!tree.contains("one"));
+    open_step_from_home(&mut visual);
+    assert!(visual.debug_bounds(ADD_STEP_ROOT_ID).is_some());
+    visual.simulate_click(
+        gpui::point(gpui::px(20.0), gpui::px(200.0)),
+        Modifiers::none(),
+    );
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(ADD_STEP_ROOT_ID).is_none());
 }

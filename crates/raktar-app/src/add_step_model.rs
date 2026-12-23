@@ -715,7 +715,7 @@ mod tests {
     #[test]
     fn b8_b9_b45_existing_project_match_and_newest_thread_or_draft() {
         let mut with_projects = env(PathPlatform::Windows);
-        with_projects.home_folder = Some("C:\\Users\\Person".to_string());
+        with_projects.home_folder = Some("C:\\home\\person".to_string());
         with_projects.projects = vec![ProjectWorkspace {
             project_id: "p1".to_string(),
             workspace_root: "C:\\Work\\Harbor".to_string(),
@@ -774,7 +774,7 @@ mod tests {
         let retired = CatalogData {
             phase: raktar_client::CatalogPhase::Live,
             projects: vec![project].into(),
-            threads: vec![thread("t3", "2027-01-03T00:00:00Z", true)].into(),
+            threads: vec![thread("t-retired", "2027-01-03T00:00:00Z", true)].into(),
         };
         assert_eq!(
             existing_project_action(&retired, "p1"),

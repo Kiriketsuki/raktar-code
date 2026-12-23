@@ -506,6 +506,22 @@ fn record_stream_position(
     Ok(state)
 }
 
+pub(crate) fn seed_thread_stream_position(
+    state: &mut DecisionState,
+    stream: &str,
+    stream_position: u64,
+) -> Result<(), CoreError> {
+    let thread_id = thread_id_from_stream(stream)?.to_string();
+    let current = state
+        .thread_stream_positions
+        .entry(thread_id)
+        .or_insert(stream_position);
+    if *current < stream_position {
+        *current = stream_position;
+    }
+    Ok(())
+}
+
 fn apply_activity_item_changed(
     mut state: DecisionState,
     event: &raktar_messages::Event,

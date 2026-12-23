@@ -472,6 +472,15 @@ pub fn rebuild_with_items(
     event_texts: &[String],
     items: &[ActivityItemRecord],
 ) -> Result<DecisionState, CoreError> {
+    rebuild_with_items_and_stream_positions(event_texts, items, &[])
+}
+
+/// Rebuild state from event text, item rows and stream positions of left-out events.
+pub fn rebuild_with_items_and_stream_positions(
+    event_texts: &[String],
+    items: &[ActivityItemRecord],
+    excluded_stream_positions: &[(String, u64)],
+) -> Result<DecisionState, CoreError> {
     let mut events = Vec::with_capacity(event_texts.len());
     for text in event_texts {
         events.push(from_text(text).map_err(CoreError::Message)?);
@@ -500,6 +509,9 @@ pub fn rebuild_with_items(
     let mut seeded = state;
     for item in items {
         run_state::record_item_number(&mut seeded, item)?;
+    }
+    for (stream, stream_position) in excluded_stream_positions {
+        run_state::seed_thread_stream_position(&mut seeded, stream, *stream_position)?;
     }
     Ok(seeded)
 }

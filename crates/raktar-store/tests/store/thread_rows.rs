@@ -1,5 +1,6 @@
 use raktar_store::{
-    CommandStatus, CommitRequest, EventFilter, NewEvent, ReadModelChange, Store, TargetKind,
+    CommandStatus, CommitRequest, EventFilter, NewEvent, ReadModelChange, Store, StreamPosition,
+    TargetKind,
 };
 
 use crate::common::TempFolder;
@@ -202,4 +203,14 @@ fn read_events_excluding_type_leaves_out_activity_item_events() {
         .map(|event| event.event_id.as_str())
         .collect();
     assert_eq!(ids, vec!["e-thread"]);
+    let excluded_positions = store
+        .read_max_stream_positions("activity_item.changed")
+        .expect("excluded positions");
+    assert_eq!(
+        excluded_positions,
+        vec![StreamPosition {
+            stream: format!("thread:{THREAD_ONE}"),
+            stream_position: 3,
+        }]
+    );
 }

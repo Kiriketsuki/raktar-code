@@ -2,7 +2,7 @@ use raktar_core::binding_rules::{ResetBindingRule, SaveBindingRule};
 use raktar_core::{
     ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, Command as CoreCommand, CreateThread,
     DecisionState, DeleteThread, RenameThread, ResetServerSettings, RetireThread,
-    SaveServerSettings, decide, read_activity_item_record, rebuild_with_items,
+    SaveServerSettings, decide, read_activity_item_record, rebuild_with_items_and_stream_positions,
 };
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
@@ -29,6 +29,12 @@ pub(super) fn rebuild_decision_state(store: &Store) -> Result<DecisionState, Com
         .into_iter()
         .map(|event| event.payload)
         .collect();
+    let excluded_positions: Vec<(String, u64)> = store
+        .read_max_stream_positions(ACTIVITY_ITEM_CHANGED_EVENT)
+        .map_err(CommandSystemError::Store)?
+        .into_iter()
+        .map(|entry| (entry.stream, entry.stream_position))
+        .collect();
     let item_rows = store
         .read_model_rows(ACTIVITY_ITEM_RECORD_KIND)
         .map_err(CommandSystemError::Store)?;
@@ -37,7 +43,8 @@ pub(super) fn rebuild_decision_state(store: &Store) -> Result<DecisionState, Com
         items
             .push(read_activity_item_record(&row.record_text).map_err(CommandSystemError::Replay)?);
     }
-    rebuild_with_items(&event_texts, &items).map_err(CommandSystemError::Replay)
+    rebuild_with_items_and_stream_positions(&event_texts, &items, &excluded_positions)
+        .map_err(CommandSystemError::Replay)
 }
 
 pub(super) async fn run_command_task(

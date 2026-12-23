@@ -3,7 +3,7 @@ use rusqlite::{Connection, Row, Transaction, params, params_from_iter};
 
 use crate::Store;
 use crate::error::StoreError;
-use crate::types::{CommitRequest, EventFilter, StoredEvent};
+use crate::types::{CommitRequest, EventFilter, StoredEvent, StreamPosition};
 
 pub(crate) const EVENT_COLUMNS: &str = "seq, event_id, command_id, stream, stream_position, \"type\", occurred_at, run_id, turn_step_id, payload, schema_version";
 
@@ -20,6 +20,13 @@ impl Store {
         excluded_type: &str,
     ) -> Result<Vec<StoredEvent>, StoreError> {
         read_events_on(&self.connection, filter, Some(excluded_type))
+    }
+    /// Highest stream position in each stream among events of one type.
+    pub fn read_max_stream_positions(
+        &self,
+        event_type: &str,
+    ) -> Result<Vec<StreamPosition>, StoreError> {
+        read_max_stream_positions_on(&self.connection, event_type)
     }
     /// Latest event sequence for the environment. Zero on an empty log.
     pub fn latest_sequence(&self) -> Result<i64, StoreError> {
@@ -74,6 +81,25 @@ fn read_events_on(
         events.push(row.map_err(StoreError::from_rusqlite)?);
     }
     Ok(events)
+}
+
+fn read_max_stream_positions_on(
+    connection: &Connection,
+    event_type: &str,
+) -> Result<Vec<StreamPosition>, StoreError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT stream, MAX(stream_position) FROM events WHERE \"type\" = ?1 GROUP BY stream ORDER BY stream ASC",
+        )
+        .map_err(StoreError::from_rusqlite)?;
+    let rows = statement
+        .query_map(params![event_type], map_stream_position_row)
+        .map_err(StoreError::from_rusqlite)?;
+    let mut positions = Vec::new();
+    for row in rows {
+        positions.push(row.map_err(StoreError::from_rusqlite)?);
+    }
+    Ok(positions)
 }
 
 pub(crate) fn insert_events(
@@ -152,6 +178,17 @@ fn map_event_row(row: &Row<'_>) -> rusqlite::Result<StoredEvent> {
         turn_step_id: row.get(8)?,
         payload: row.get(9)?,
         schema_version: row.get(10)?,
+    })
+}
+
+fn map_stream_position_row(row: &Row<'_>) -> rusqlite::Result<StreamPosition> {
+    let stream: String = row.get(0)?;
+    let stored_position: i64 = row.get(1)?;
+    let stream_position = u64::try_from(stored_position)
+        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, stored_position))?;
+    Ok(StreamPosition {
+        stream,
+        stream_position,
     })
 }
 

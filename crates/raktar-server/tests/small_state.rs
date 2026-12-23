@@ -11,13 +11,15 @@ use raktar_core::{
     thread_stream,
 };
 use raktar_messages::{
-    ActionRequest, ActionStatus, ActivityItemRecord, Event,
+    ActionRequest, ActionStatus, ActivityItemChanged, ActivityItemRecord, Event,
     ReadModelChange as MessageReadModelChange, ToValue, Value, to_text,
 };
-use raktar_server::command_task::CommandSystem;
+use raktar_server::command_task::{CommandOutcome, CommandSystem};
 use raktar_server::state_home;
 use raktar_server::turn_start::resolve_turn_start;
-use raktar_store::{CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store, TargetKind};
+use raktar_store::{
+    CommandStatus, CommitRequest, EventFilter, NewEvent, ReadModelChange, Store, TargetKind,
+};
 
 const RUN_ID: &str = "run-1";
 const THREAD_ID: &str = "thread-1";
@@ -28,6 +30,7 @@ const ATTEMPT_ID: &str = "attempt-1";
 const TIME: &str = "2026-12-21T16:00:00Z";
 const FIRST_RUN_ORDINAL: u64 = 1;
 const ITEM_COUNT: u64 = 3;
+const LAST_ITEM_POSITION: u64 = 101;
 
 fn item_record(number: u64) -> ActivityItemRecord {
     ActivityItemRecord {
@@ -331,6 +334,70 @@ async fn b125_resolve_start_reads_message_row_and_new_thread_mode() {
     assert_eq!(
         state.thread(THREAD_ID).expect("thread").permission_mode,
         PERMISSION_MODE_ASK_FIRST
+    );
+    system.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b116_next_thread_event_uses_position_after_last_item_event() {
+    let home = TempHome::new("small-state-item-position");
+    let path = state_home::database_path(&home.path);
+    let mut seeded = build_turn_events();
+    let item = item_record(ITEM_COUNT + 1);
+    seeded.events.push(Event {
+        event_sequence: 0,
+        event_id: "evt-item-last".to_string(),
+        command_id: Some("cmd-item-last".to_string()),
+        stream: thread_stream(THREAD_ID),
+        stream_position: LAST_ITEM_POSITION,
+        event_type: ACTIVITY_ITEM_CHANGED_EVENT.to_string(),
+        occurred_at: TIME.to_string(),
+        run_id: Some(RUN_ID.to_string()),
+        turn_step_id: None,
+        payload: ActivityItemChanged {
+            item,
+            continues_from: None,
+        }
+        .to_value(),
+    });
+    let mut store = Store::open(&path).expect("open store");
+    store
+        .commit(CommitRequest {
+            command_id: "cmd-seed-turn".to_string(),
+            target_kind: TargetKind::Thread,
+            target: THREAD_ID.to_string(),
+            target_stream: thread_stream(THREAD_ID),
+            command_name: "seed".to_string(),
+            accepted_at: 1,
+            status: CommandStatus::Accepted,
+            error: None,
+            reply_text: None,
+            events: seeded.events.iter().map(new_event).collect(),
+            read_model_changes: seeded.changes.iter().map(convert_change).collect(),
+            queued_actions: Vec::new(),
+        })
+        .expect("commit turn seed");
+    let identity = raktar_server::identity::load_or_create_environment_identity(&home.path)
+        .expect("load identity");
+    let mut system = CommandSystem::start(store, identity).expect("start command system");
+    let handle = system.handle();
+    let reply = tokio::time::timeout(
+        WAIT_TIMEOUT,
+        handle.rename_thread("cmd-rename", THREAD_ID, "Renamed"),
+    )
+    .await
+    .expect("rename timeout")
+    .expect("rename reply");
+    assert!(matches!(reply.outcome, CommandOutcome::Accepted { .. }));
+    let stored = tokio::time::timeout(WAIT_TIMEOUT, handle.read_events(EventFilter::default()))
+        .await
+        .expect("events timeout")
+        .expect("stored events");
+    let last = stored.last().expect("last event");
+    assert_eq!(last.event_type, THREAD_RENAMED_EVENT);
+    assert_eq!(
+        last.stream_position,
+        i64::try_from(LAST_ITEM_POSITION + 1).expect("position")
     );
     system.shutdown().await;
 }

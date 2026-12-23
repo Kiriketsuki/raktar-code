@@ -81,6 +81,7 @@ fn action_record(request: &raktar_messages::ActionRequest) -> ActionRecord {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn commit_events(
     store: &mut Store,
     command_id: &str,

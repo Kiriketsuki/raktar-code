@@ -38,15 +38,7 @@ impl StreamingText {
             {
                 text
             }
-            other => {
-                return vec![ActivityItemChange {
-                    item_id,
-                    kind,
-                    status,
-                    streaming,
-                    body: other,
-                }];
-            }
+            other => return passthrough_change(item_id, kind, status, streaming, other),
         };
         let mut out = Vec::new();
         let different_item = matches!(&self.active, Some(active) if active.item_id != item_id);
@@ -54,29 +46,53 @@ impl StreamingText {
             out.push(finished);
         }
         if status == ActivityStatus::Running {
-            if self.active.is_none() {
-                self.active = Some(ActiveText {
-                    item_id: item_id.clone(),
-                    kind,
-                    stream: TextStream::default(),
-                });
-            }
-            let Some(active) = self.active.as_mut() else {
-                return out;
-            };
-            let step = text_stream_push(std::mem::take(&mut active.stream), &text, now_ms);
-            active.stream = step.stream;
-            if let Some(released) = step.release {
-                out.push(released_change(
-                    &active.item_id,
-                    active.kind,
-                    ActivityStatus::Running,
-                    true,
-                    released,
-                ));
-            }
-            return out;
+            self.on_running(&item_id, kind, &text, now_ms, &mut out);
+        } else {
+            self.on_complete(item_id, kind, status, text, now_ms, &mut out);
         }
+        out
+    }
+
+    fn on_running(
+        &mut self,
+        item_id: &str,
+        kind: ActivityKind,
+        text: &str,
+        now_ms: u64,
+        out: &mut Vec<ActivityItemChange>,
+    ) {
+        if self.active.is_none() {
+            self.active = Some(ActiveText {
+                item_id: item_id.to_string(),
+                kind,
+                stream: TextStream::default(),
+            });
+        }
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        let step = text_stream_push(std::mem::take(&mut active.stream), text, now_ms);
+        active.stream = step.stream;
+        if let Some(released) = step.release {
+            out.push(released_change(
+                &active.item_id,
+                active.kind,
+                ActivityStatus::Running,
+                true,
+                released,
+            ));
+        }
+    }
+
+    fn on_complete(
+        &mut self,
+        item_id: String,
+        kind: ActivityKind,
+        status: ActivityStatus,
+        text: String,
+        now_ms: u64,
+        out: &mut Vec<ActivityItemChange>,
+    ) {
         let active = match self.active.take() {
             Some(active) if active.item_id == item_id => active,
             other => {
@@ -109,7 +125,6 @@ impl StreamingText {
                 released,
             ));
         }
-        out
     }
 
     pub(super) fn quiet_tick(&mut self, now_ms: u64) -> Option<ActivityItemChange> {
@@ -180,6 +195,22 @@ impl WorkerActor {
             self.emit_activity(turn, change).await;
         }
     }
+}
+
+fn passthrough_change(
+    item_id: String,
+    kind: ActivityKind,
+    status: ActivityStatus,
+    streaming: bool,
+    body: ActivityBody,
+) -> Vec<ActivityItemChange> {
+    vec![ActivityItemChange {
+        item_id,
+        kind,
+        status,
+        streaming,
+        body,
+    }]
 }
 
 fn released_change(

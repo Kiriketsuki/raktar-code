@@ -10,6 +10,7 @@ Files in this folder:
 - `00-overview.md` holds the product overview, actors, subsystems and outside interfaces.
 - `areas.md` lists each spec area, its priority, dependencies and size.
 - `NN-kebab-name.md` files hold one spec area each.
+- `cases/` holds cases of some rules as data that a test can run. The text of the spec leads.
 
 ## File naming
 

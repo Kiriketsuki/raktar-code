@@ -207,7 +207,7 @@ fn thread_update_bumps_revision_and_replaces_shared_content() {
         },
         "updated_at": "2026-12-21T16:00:00Z"
     });
-    let update = raktar_client::ThreadUpdate {
+    let update = raktar_wire::ThreadUpdate {
         cursor: 5,
         event: Some(json!({
             "type": "activity_item.changed",

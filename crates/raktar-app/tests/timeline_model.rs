@@ -169,7 +169,13 @@ fn b8_a4_early_row_sits_at_end_and_commit_replaces_it() {
         "2026-01-15T16:00:00Z",
         "x",
     );
-    let rows = timeline_rows(&Value::Null, &[], &[], &[first.clone()], Some(&early));
+    let rows = timeline_rows(
+        &Value::Null,
+        &[],
+        &[],
+        std::slice::from_ref(&first),
+        Some(&early),
+    );
     assert_eq!(rows.len(), 2);
     assert_eq!(messages(&rows)[1].item_id, "m2");
     let committed = message(
@@ -206,7 +212,7 @@ fn b8_e9_a4_queued_run_removes_the_early_row() {
         &Value::Null,
         &[queued_run],
         &[],
-        &[first.clone()],
+        std::slice::from_ref(&first),
         Some(&early),
     );
     assert_eq!(rows.len(), 1);

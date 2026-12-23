@@ -3,7 +3,8 @@
 use futures::{SinkExt, StreamExt};
 use raktar_wire::{
     ConnectionPass, Envelope, EnvelopeKind, EnvironmentSnapshot, ErrorPayload, ErrorTag, Marker,
-    SnapshotJoin, SnapshotJoiner, SubscribeRequest, decode_http, decode_socket, encode_socket,
+    SnapshotJoin, SnapshotJoiner, SubscribeRequest, decode_http_reply, decode_socket,
+    encode_socket,
     snapshot_part_from_payload,
 };
 use reqwest::Url;
@@ -308,7 +309,7 @@ fn map_connect_error(error: WsError) -> ClientError {
 
 fn map_http_rejection(status: u16, body: Option<&[u8]>) -> ClientError {
     if let Some(bytes) = body
-        && let Ok(envelope) = decode_http(bytes)
+        && let Ok(envelope) = decode_http_reply(bytes)
         && envelope.kind == EnvelopeKind::Error
         && let Ok(payload) = serde_json::from_value::<ErrorPayload>(envelope.payload)
     {

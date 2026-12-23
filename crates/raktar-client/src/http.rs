@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use raktar_wire::{
     CONNECTION_PASS, ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, ErrorPayload,
-    MAX_HTTP_BODY_BYTES, PassReply, SESSION_START, SessionStartReply, SessionStartRequest,
-    SessionToken, StartupToken, decode_http, encode_http,
+    PassReply, SESSION_START, SessionStartReply, SessionStartRequest, SessionToken, StartupToken,
+    decode_http_reply, encode_http,
 };
 use reqwest::Url;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
@@ -184,12 +184,6 @@ fn bearer_header(token: &SessionToken) -> Result<HeaderValue, ClientError> {
 
 async fn read_response(mut response: reqwest::Response) -> Result<(u16, Vec<u8>), ClientError> {
     let status = response.status().as_u16();
-    let declared = response.content_length();
-    if declared
-        .is_some_and(|length| usize::try_from(length).unwrap_or(usize::MAX) > MAX_HTTP_BODY_BYTES)
-    {
-        return Err(ClientError::protocol("the response body is too large"));
-    }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| {
         ClientError::transport(
@@ -197,13 +191,6 @@ async fn read_response(mut response: reqwest::Response) -> Result<(u16, Vec<u8>)
             "the response body could not be read",
         )
     })? {
-        let length = bytes
-            .len()
-            .checked_add(chunk.len())
-            .ok_or_else(|| ClientError::protocol("the response body is too large"))?;
-        if length > MAX_HTTP_BODY_BYTES {
-            return Err(ClientError::protocol("the response body is too large"));
-        }
         bytes.extend_from_slice(&chunk);
     }
     Ok((status, bytes))
@@ -215,7 +202,7 @@ fn decode_response(
     expected_name: &str,
 ) -> Result<Envelope, ClientError> {
     let (status, bytes) = written;
-    let envelope = decode_http(&bytes)?;
+    let envelope = decode_http_reply(&bytes)?;
     if envelope.kind == EnvelopeKind::Error {
         let payload: ErrorPayload = serde_json::from_value(envelope.payload)
             .map_err(|_| ClientError::protocol("the server error envelope is not valid"))?;
@@ -260,29 +247,37 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use crate::error::ClientErrorKind;
-    use raktar_wire::MAX_HTTP_BODY_BYTES;
+    use raktar_wire::{MAX_HTTP_BODY_BYTES, encode_http_reply};
+    use serde_json::json;
 
     const READ_WAIT: Duration = Duration::from_secs(2);
-    const SERVER_HOLD: Duration = Duration::from_secs(10);
     const LOOPBACK_HOST: &str = "127.0.0.1";
 
     #[test]
-    fn http_body_without_content_length_stops_at_the_running_size_limit() {
+    fn http_reply_above_the_request_body_limit_is_read() {
         let listener = TcpListener::bind((LOOPBACK_HOST, 0)).expect("bind");
         let address = listener.local_addr().expect("local addr");
-        let (done_tx, done_rx) = mpsc::channel();
+        let text = "e".repeat(MAX_HTTP_BODY_BYTES + 1);
+        let reply = Envelope::new(
+            EnvelopeKind::Reply,
+            None,
+            ENVIRONMENT_CARD_REQUEST,
+            json!({"environment_identity": text}),
+        )
+        .expect("reply envelope");
+        let body = encode_http_reply(&reply).expect("encode reply");
+        assert!(body.len() > MAX_HTTP_BODY_BYTES);
         thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut request = [0_u8; 2048];
             let _ = stream.read(&mut request);
-            let head =
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
             let _ = stream.write_all(head.as_bytes());
-            let body = vec![b'x'; MAX_HTTP_BODY_BYTES + 1];
             let _ = stream.write_all(&body);
             let _ = stream.flush();
-            let _ = done_rx.recv_timeout(SERVER_HOLD);
         });
         let (result_tx, result_rx) = mpsc::channel();
         let base_url = format!("http://{address}");
@@ -297,11 +292,10 @@ mod tests {
         });
         let outcome = result_rx
             .recv_timeout(READ_WAIT)
-            .expect("the client must stop at the size limit");
-        let error = outcome.expect_err("the oversized body must be rejected");
-        assert_eq!(error.kind(), &ClientErrorKind::Protocol);
-        assert_eq!(error.message(), "the response body is too large");
-        let _ = done_tx.send(());
+            .expect("the client must read the reply");
+        let value = outcome.expect("the reply above one mebibyte must be read");
+        let length = value["environment_identity"].as_str().map(str::len);
+        assert_eq!(length, Some(MAX_HTTP_BODY_BYTES + 1));
     }
 
     #[test]

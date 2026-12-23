@@ -1,30 +1,21 @@
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, CoreError, DecisionState, DeliveryChoice, RunDecision, RunError,
-    RunReply, SendMessage, StopThread, TurnEndState, TurnEnded, TurnStartFailed, TurnStarted,
-    decide_activity_item_changed, decide_send_message, decide_stop_thread, decide_turn_ended,
-    decide_turn_start_failed, decide_turn_started, read_activity_item_record, thread_stream,
+    CoreError, DecisionState, DeliveryChoice, RunDecision, RunError, RunReply, SendMessage,
+    StopThread, decide_send_message, decide_stop_thread, thread_stream,
 };
 use raktar_messages::{
-    ActivityItemRecord, ErrorKind, FromValue, MessageError, VALUE_VERSION, Value, read,
-    record_field, write,
+    ErrorKind, FromValue, MessageError, VALUE_VERSION, Value, read, record_field, write,
 };
 use raktar_store::{CommandStatus as StoreCommandStatus, CommitRequest, CommitResult, TargetKind};
 
-use super::super::provider_worker::{ProviderInput, ProviderTurnStatus};
 use super::super::store_task::StoreTaskError;
 use super::super::timestamp::ServerTime;
 use super::commit::{
     apply_events, broadcast_live_events, convert_read_model_change, encode_event,
     hand_off_queued_actions, rejection_from_stored,
 };
-use super::provider_activity::{ActivityRequest, activity_update, namespaced_item_id};
 use super::system::CommandContext;
 use super::types::{CommandError, CommandTaskError, Rejection, RunCommandOutcome, RunCommandReply};
 
-const TURN_STARTED_COMMAND_NAME: &str = "turn.started";
-const ACTIVITY_ITEM_COMMAND_NAME: &str = "activity.item.changed";
-const TURN_ENDED_COMMAND_NAME: &str = "turn.ended";
-const TURN_START_FAILED_COMMAND_NAME: &str = "turn.start.failed";
 const MESSAGE_SENT_REPLY_TAG: &str = "message_sent";
 const THREAD_STOPPED_REPLY_TAG: &str = "thread_stopped";
 const FIELD_THREAD_ID: &str = "thread_id";
@@ -191,7 +182,7 @@ async fn submit_run_rejection(
     ))
 }
 
-fn finish_new_run_commit(
+pub(super) fn finish_new_run_commit(
     state: DecisionState,
     context: &CommandContext,
     command_id: &str,
@@ -220,7 +211,7 @@ fn finish_new_run_commit(
     Ok((next_state, broadcast_error))
 }
 
-fn build_run_commit(
+pub(super) fn build_run_commit(
     command_id: &str,
     command_name: &str,
     thread_id: &str,
@@ -408,332 +399,4 @@ fn optional_text_field(value: &Value, name: &str) -> Result<Option<String>, Comm
         Err(error) if error.kind == ErrorKind::MissingField => Ok(None),
         Err(error) => Err(CommandError::Decode(MessageError::Value(error))),
     }
-}
-
-pub(super) async fn handle_provider_input(
-    state: DecisionState,
-    context: &CommandContext,
-    input: ProviderInput,
-) -> Result<DecisionState, CommandTaskError> {
-    match input {
-        ProviderInput::TurnStarted {
-            thread_id: _,
-            run_id,
-            attempt_id,
-            provider_conversation_id,
-        } => {
-            handle_turn_started(state, context, run_id, attempt_id, provider_conversation_id).await
-        }
-        ProviderInput::Activity {
-            thread_id,
-            run_id,
-            attempt_id: _,
-            turn_id,
-            item,
-        } => handle_activity(state, context, thread_id, run_id, turn_id, item).await,
-        ProviderInput::TurnEnded {
-            thread_id: _,
-            run_id,
-            attempt_id,
-            status,
-        } => handle_turn_ended(state, context, run_id, attempt_id, status).await,
-        ProviderInput::TurnStartFailed {
-            run_id,
-            attempt_id,
-            error,
-        } => handle_turn_start_failed(state, context, run_id, attempt_id, error).await,
-    }
-}
-
-struct ProviderStamp {
-    command_id: String,
-    event_id: String,
-    time: ServerTime,
-}
-
-fn stamp_provider_input(context: &CommandContext) -> Option<ProviderStamp> {
-    match context.clock.now() {
-        Ok(time) => Some(ProviderStamp {
-            command_id: uuid::Uuid::new_v4().to_string(),
-            event_id: uuid::Uuid::new_v4().to_string(),
-            time,
-        }),
-        Err(error) => {
-            log_provider_clock_error(error.tag());
-            None
-        }
-    }
-}
-
-async fn handle_turn_started(
-    state: DecisionState,
-    context: &CommandContext,
-    run_id: String,
-    attempt_id: String,
-    provider_conversation_id: String,
-) -> Result<DecisionState, CommandTaskError> {
-    let Some(stamp) = stamp_provider_input(context) else {
-        return Ok(state);
-    };
-    let Some(thread_id) = run_thread(&state, &run_id) else {
-        log_provider_skipped(TURN_STARTED_COMMAND_NAME);
-        return Ok(state);
-    };
-    let result = decide_turn_started(
-        &state,
-        &TurnStarted {
-            command_id: stamp.command_id.clone(),
-            event_id: stamp.event_id.clone(),
-            occurred_at: stamp.time.timestamp.clone(),
-            run_id,
-            attempt_id,
-            provider_conversation_id: Some(provider_conversation_id),
-        },
-    );
-    commit_provider_decision(
-        state,
-        context,
-        &stamp.command_id,
-        TURN_STARTED_COMMAND_NAME,
-        &thread_id,
-        result,
-        &stamp.time,
-    )
-    .await
-}
-
-async fn handle_activity(
-    state: DecisionState,
-    context: &CommandContext,
-    thread_id: String,
-    run_id: String,
-    turn_id: String,
-    item: crate::provider_worker::ProviderActivityItem,
-) -> Result<DecisionState, CommandTaskError> {
-    let Some(stamp) = stamp_provider_input(context) else {
-        return Ok(state);
-    };
-    let item_id = namespaced_item_id(&turn_id, &item.item_id);
-    let previous = match previous_item(context, &item_id).await {
-        Ok(previous) => previous,
-        Err(error) => {
-            log_provider_store_error(ACTIVITY_ITEM_COMMAND_NAME, error.tag());
-            return Ok(state);
-        }
-    };
-    let update = activity_update(&ActivityRequest {
-        command_id: &stamp.command_id,
-        event_id: &stamp.event_id,
-        occurred_at: &stamp.time.timestamp,
-        thread_id: &thread_id,
-        run_id: &run_id,
-        turn_id: &turn_id,
-        previous: previous.as_ref(),
-        change: &item,
-    });
-    let result = decide_activity_item_changed(&state, &update);
-    commit_provider_decision(
-        state,
-        context,
-        &stamp.command_id,
-        ACTIVITY_ITEM_COMMAND_NAME,
-        &thread_id,
-        result,
-        &stamp.time,
-    )
-    .await
-}
-
-async fn handle_turn_ended(
-    state: DecisionState,
-    context: &CommandContext,
-    run_id: String,
-    attempt_id: String,
-    status: ProviderTurnStatus,
-) -> Result<DecisionState, CommandTaskError> {
-    let Some(stamp) = stamp_provider_input(context) else {
-        return Ok(state);
-    };
-    let Some(end_state) = turn_end_state(status) else {
-        log_provider_skipped(TURN_ENDED_COMMAND_NAME);
-        return Ok(state);
-    };
-    let Some(thread_id) = run_thread(&state, &run_id) else {
-        log_provider_skipped(TURN_ENDED_COMMAND_NAME);
-        return Ok(state);
-    };
-    let result = decide_turn_ended(
-        &state,
-        &TurnEnded {
-            command_id: stamp.command_id.clone(),
-            event_id: stamp.event_id.clone(),
-            occurred_at: stamp.time.timestamp.clone(),
-            run_id,
-            attempt_id,
-            state: end_state,
-        },
-    );
-    commit_provider_decision(
-        state,
-        context,
-        &stamp.command_id,
-        TURN_ENDED_COMMAND_NAME,
-        &thread_id,
-        result,
-        &stamp.time,
-    )
-    .await
-}
-
-async fn handle_turn_start_failed(
-    state: DecisionState,
-    context: &CommandContext,
-    run_id: String,
-    attempt_id: String,
-    error: raktar_messages::FailureItem,
-) -> Result<DecisionState, CommandTaskError> {
-    let Some(stamp) = stamp_provider_input(context) else {
-        return Ok(state);
-    };
-    let Some(thread_id) = run_thread(&state, &run_id) else {
-        log_provider_skipped(TURN_START_FAILED_COMMAND_NAME);
-        return Ok(state);
-    };
-    let result = decide_turn_start_failed(
-        &state,
-        &TurnStartFailed {
-            command_id: stamp.command_id.clone(),
-            event_id: stamp.event_id.clone(),
-            occurred_at: stamp.time.timestamp.clone(),
-            run_id,
-            attempt_id,
-            error,
-        },
-    );
-    commit_provider_decision(
-        state,
-        context,
-        &stamp.command_id,
-        TURN_START_FAILED_COMMAND_NAME,
-        &thread_id,
-        result,
-        &stamp.time,
-    )
-    .await
-}
-
-async fn previous_item(
-    context: &CommandContext,
-    item_id: &str,
-) -> Result<Option<ActivityItemRecord>, StoreTaskError> {
-    let Some(text) = context
-        .store
-        .read_model_row(ACTIVITY_ITEM_RECORD_KIND, item_id)
-        .await?
-    else {
-        return Ok(None);
-    };
-    match read_activity_item_record(&text) {
-        Ok(item) => Ok(Some(item)),
-        Err(_) => {
-            tracing::warn!(
-                component = super::super::logging::COMPONENT,
-                event = "activity_item_previous_row_invalid",
-                message = "the previous activity item row could not be read"
-            );
-            Ok(None)
-        }
-    }
-}
-
-async fn commit_provider_decision(
-    state: DecisionState,
-    context: &CommandContext,
-    command_id: &str,
-    command_name: &str,
-    thread_id: &str,
-    decision: Result<RunDecision, CoreError>,
-    time: &ServerTime,
-) -> Result<DecisionState, CommandTaskError> {
-    let Ok(decision) = decision else {
-        log_provider_skipped(command_name);
-        return Ok(state);
-    };
-    let commit = match build_run_commit(command_id, command_name, thread_id, &decision, time, false)
-    {
-        Ok(commit) => commit,
-        Err(error) => {
-            log_provider_commit_error(command_name, error.tag());
-            return Ok(state);
-        }
-    };
-    let result = match context.store.commit(commit).await {
-        Ok(result) => result,
-        Err(error) => {
-            log_provider_commit_error(command_name, error.tag());
-            return Ok(state);
-        }
-    };
-    if result.repeat {
-        log_provider_skipped(command_name);
-        return Ok(state);
-    }
-    let (next, broadcast_error) =
-        finish_new_run_commit(state, context, command_id, &decision, &result)?;
-    if let Some(error) = broadcast_error {
-        log_provider_commit_error(command_name, error.tag());
-    }
-    Ok(next)
-}
-
-fn turn_end_state(status: ProviderTurnStatus) -> Option<TurnEndState> {
-    match status {
-        ProviderTurnStatus::Completed => Some(TurnEndState::Completed),
-        ProviderTurnStatus::Failed => Some(TurnEndState::Failed),
-        ProviderTurnStatus::Interrupted => Some(TurnEndState::Interrupted),
-        ProviderTurnStatus::Cancelled => Some(TurnEndState::Cancelled),
-        ProviderTurnStatus::Running => None,
-    }
-}
-
-fn run_thread(state: &DecisionState, run_id: &str) -> Option<String> {
-    state.run(run_id).map(|run| run.thread_id.clone())
-}
-
-fn log_provider_skipped(command_name: &str) {
-    tracing::debug!(
-        component = super::super::logging::COMPONENT,
-        event = "provider_input_skipped",
-        command_name = command_name,
-        message = "the provider input did not match the current state"
-    );
-}
-
-fn log_provider_clock_error(error_tag: &str) {
-    tracing::warn!(
-        component = super::super::logging::COMPONENT,
-        event = "provider_input_clock_failed",
-        error_tag = error_tag,
-        message = "the clock could not stamp a provider input"
-    );
-}
-
-fn log_provider_store_error(command_name: &str, error_tag: &str) {
-    tracing::warn!(
-        component = super::super::logging::COMPONENT,
-        event = "provider_input_store_failed",
-        command_name = command_name,
-        error_tag = error_tag,
-        message = "the previous activity item could not be read"
-    );
-}
-
-fn log_provider_commit_error(command_name: &str, error_tag: &str) {
-    tracing::warn!(
-        component = super::super::logging::COMPONENT,
-        event = "provider_input_commit_failed",
-        command_name = command_name,
-        error_tag = error_tag,
-        message = "the provider input could not be committed"
-    );
 }

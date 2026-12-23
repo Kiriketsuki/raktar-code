@@ -4,6 +4,7 @@ mod live;
 mod project_create;
 mod provider;
 mod provider_activity;
+mod provider_inputs;
 mod reset;
 mod run_commands;
 mod sensitive_edits;

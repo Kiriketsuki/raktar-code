@@ -169,7 +169,7 @@ async fn handle_provider_input(
     input: ProviderInput,
     reply: oneshot::Sender<()>,
 ) -> Result<DecisionState, CommandTaskError> {
-    let next = super::run_commands::handle_provider_input(state, context, input).await?;
+    let next = super::provider_inputs::handle_provider_input(state, context, input).await?;
     if reply.send(()).is_err() {
         tracing::debug!(
             component = COMPONENT,

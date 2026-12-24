@@ -466,7 +466,7 @@ impl MainWindow {
             next = crate::promoting_draft_recovery::apply_promoting_action(next, action);
         }
         for restore in restored {
-            let key = ThreadTextKey::new(environment_id.clone(), thread_id.to_string());
+            let key = ThreadTextKey::new(environment_id.to_string(), thread_id.to_string());
             let typed_empty = restore.typed.is_empty();
             let final_text = if typed_empty {
                 restore.original.clone()

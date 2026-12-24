@@ -22,8 +22,8 @@ use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{BootContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
 use crate::control_look::{
-    control_focus_handle, current_focus_origin, focus_origin_watcher, install_focus_origin,
-    sync_focus_origin,
+    control_focus_handle, focus_origin_watcher, install_focus_origin, remove_window_focus_state,
+    sync_focus_origin, update_window_composer_focus, window_focus_origin,
 };
 use crate::control_look_rule::FocusArea;
 use crate::environment_data::EnvironmentViewData;
@@ -248,11 +248,12 @@ impl MainWindow {
             cx.new(|cx| crate::chooser_view::ChooserPopupView::new(cx, open_parts.clone()));
         let mut composer = crate::composer_host::ComposerHost::new(cx);
         composer.popup = Some(chooser_popup);
+        let timeline_free = root_focus.clone();
         Self {
             state: MainViewState::new(),
             welcome_gate,
             view: RouteView::new(),
-            timeline: cx.new(TimelineView::new),
+            timeline: cx.new(move |cx| TimelineView::new_with_free_focus(timeline_free, cx)),
             app_shown: false,
             home_note: None,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
@@ -317,6 +318,7 @@ impl MainWindow {
         });
         self._subscriptions.push(activation);
         window.on_window_should_close(cx, |window, cx| {
+            remove_window_focus_state(window.window_handle(), cx);
             save_placement_on_close(window, cx);
             flush_state_on_close(cx);
             true
@@ -502,7 +504,7 @@ impl MainWindow {
 
     fn on_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resize_sidebar_frame(viewport_width(window), window, cx);
-        self.sync_work_panel_overlay(Some(&mut *window), cx);
+        self.sync_work_panel_overlay_on_resize(window, cx);
         let (bounds, maximized) = window_bounds_of(window);
         let now = runtime_now(&*cx);
         bounds_changed(cx, bounds, maximized, now);
@@ -526,6 +528,7 @@ impl MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sync_focus_origin(window, cx);
+        update_window_composer_focus(window, self.active_composer_focus(cx), cx);
         self.record_current_focus(window, cx);
         let theme = current_theme(cx);
         self.apply_window_title(window);
@@ -541,11 +544,11 @@ impl Render for MainWindow {
                 &theme,
                 content,
                 &self.retry_focus,
-                current_focus_origin(cx),
+                window_focus_origin(window, cx),
                 retry_click,
             )
         };
-        let top_bar = self.render_top_bar_with_control(&theme, cx);
+        let top_bar = self.render_top_bar_with_control(&theme, window, cx);
         let mut root = div()
             .id("main-window-root")
             .relative()
@@ -573,9 +576,9 @@ impl Render for MainWindow {
             root = root.child(notice);
         }
         let content_row = if thread_frame_flush {
-            self.render_frame_content_flush(&theme, main_area, cx)
+            self.render_frame_content_flush(&theme, main_area, window, cx)
         } else {
-            self.render_frame_content(&theme, main_area, cx)
+            self.render_frame_content(&theme, main_area, window, cx)
         };
         let root = root.child(content_row).child(self.add_step.clone());
         let root = self.settings_ui.with_screen(root);

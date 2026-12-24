@@ -5,8 +5,8 @@ use gpui::{
     MouseDownEvent, ParentElement, Styled, Window, div, px,
 };
 
-use crate::app_lifecycle::set_sidebar_open;
-use crate::control_look::current_focus_origin;
+use crate::app_lifecycle::{fatal_shown, set_sidebar_open};
+use crate::control_look::window_focus_origin;
 use crate::main_window::{MainWindow, main_content_area};
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::shortcuts::Platform;
@@ -55,8 +55,18 @@ impl MainWindow {
         if let Some(open) = saved {
             persist_sidebar_open(open, cx);
         }
-        self.sync_overlay_change(overlay_before, window, cx);
+        self.sync_overlay_change(overlay_before, false, window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn close_sidebar_overlay_silently(&mut self, cx: &mut Context<Self>) {
+        if !self.frame.overlay_open() {
+            return;
+        }
+        let (next, _) = self.frame.clone().close_overlay();
+        self.frame = next;
+        self.open_parts
+            .update(cx, |state, _| state.close(OVERLAY_PART_ID));
     }
 
     pub fn close_overlay_for_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -78,6 +88,14 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.app_shown
+            || fatal_shown(cx)
+            || self
+                .open_parts
+                .read_with(cx, |state, _| state.modal_is_open())
+        {
+            return;
+        }
         self.toggle_sidebar(window, cx);
     }
 
@@ -124,13 +142,18 @@ impl MainWindow {
         if self.frame == before {
             return;
         }
-        self.sync_overlay_change(overlay_before, window, cx);
+        self.sync_overlay_change(overlay_before, true, window, cx);
         cx.notify();
     }
 
-    pub(crate) fn render_top_bar_with_control(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_top_bar_with_control(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let view = self.frame.view();
-        let origin = current_focus_origin(cx);
+        let origin = window_focus_origin(window, cx);
         let leading: AnyElement = if view.control == ControlPlace::TopBarLeft {
             let platform = Platform::current();
             let chord = self.sidebar_shortcut_chord();
@@ -175,19 +198,21 @@ impl MainWindow {
         &mut self,
         theme: &Theme,
         main_area: Div,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         if self.view.route().draft_id().is_some() {
-            return self.render_frame_content_flush(theme, main_area, cx);
+            return self.render_frame_content_flush(theme, main_area, window, cx);
         }
         let content = main_content_area(main_area);
-        self.render_frame_content_with(theme, content, cx)
+        self.render_frame_content_with(theme, content, window, cx)
     }
 
     pub(crate) fn render_frame_content_flush(
         &mut self,
         theme: &Theme,
         main_area: Div,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let content = div()
@@ -198,13 +223,14 @@ impl MainWindow {
             .h_full()
             .min_w(px(0.0))
             .child(main_area);
-        self.render_frame_content_with(theme, content, cx)
+        self.render_frame_content_with(theme, content, window, cx)
     }
 
     fn render_frame_content_with(
         &mut self,
         theme: &Theme,
         content: Div,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let view = self.frame.view();
@@ -217,8 +243,8 @@ impl MainWindow {
             .min_h(px(0.0));
         match view.sidebar {
             SidebarMode::Docked => {
-                let list = self.render_sidebar_content(theme, cx);
-                let settings = self.sidebar_settings_control(theme, cx);
+                let list = self.render_sidebar_content(theme, window, cx);
+                let settings = self.sidebar_settings_control(theme, window, cx);
                 row.child(render_sidebar_panel(theme, list, settings))
                     .child(content)
             }
@@ -227,8 +253,8 @@ impl MainWindow {
                     cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
                         this.on_overlay_outside_press(window, cx);
                     });
-                let list = self.render_sidebar_content(theme, cx);
-                let settings = self.sidebar_settings_control(theme, cx);
+                let list = self.render_sidebar_content(theme, window, cx);
+                let settings = self.sidebar_settings_control(theme, window, cx);
                 row.child(content).child(render_sidebar_overlay(
                     theme,
                     &self.sidebar_overlay_focus,
@@ -241,8 +267,13 @@ impl MainWindow {
         }
     }
 
-    fn sidebar_settings_control(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let origin = current_focus_origin(cx);
+    fn sidebar_settings_control(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let origin = window_focus_origin(window, cx);
         let click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
             this.on_sidebar_settings_click(window, cx);
         });
@@ -252,6 +283,7 @@ impl MainWindow {
     fn sync_overlay_change(
         &mut self,
         overlay_before: bool,
+        from_resize: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -264,12 +296,22 @@ impl MainWindow {
         } else {
             self.open_parts
                 .update(cx, |state, _| state.close(OVERLAY_PART_ID));
-            self.overlay_focus_return
-                .restore_or(&self.sidebar_toggle_focus, window, cx);
+            if from_resize {
+                self.overlay_focus_return.restore_after_resize(
+                    &self.sidebar_toggle_focus,
+                    window,
+                    cx,
+                );
+            } else {
+                self.overlay_focus_return
+                    .restore_or(&self.sidebar_toggle_focus, window, cx);
+            }
         }
     }
 
     fn open_overlay_part(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // In a narrow window only one overlay is open at a time (U3a).
+        self.close_work_panel_overlay_silently(cx);
         self.overlay_focus_return.remember(window, cx);
         let weak = cx.entity().downgrade();
         let handler: CloseHandler = Box::new(move |window, cx| {

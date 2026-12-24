@@ -20,7 +20,7 @@ use super::view::{
     CachedShape, FieldGeometry, GeometryRow, PaintMarks, RenderStats, ShapeCache, TextFieldView,
     field_height,
 };
-use crate::control_look::{ControlLook, apply_control_look, current_focus_origin};
+use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::control_look_rule::FocusOrigin;
 use crate::scroll_bar_view::{
     MULTI_LINE_TEXT_FIELD_KEY_CONTEXT, SINGLE_LINE_TEXT_FIELD_KEY_CONTEXT,
@@ -39,7 +39,7 @@ impl Render for TextFieldView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_layout();
         let palette = theme::palette_for(cx);
-        let origin = current_focus_origin(cx);
+        let origin = window_focus_origin(window, cx);
         let total_height = {
             let layout = self.layout.borrow();
             field_height(&layout)

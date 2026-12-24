@@ -15,8 +15,8 @@ use raktar_app::catalog_data::CatalogData;
 use raktar_app::chooser_texts;
 use raktar_app::composer_texts;
 use raktar_app::control_look::{
-    ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
-    focus_mark_visible, focus_origin_watcher, handle_window_tab, install_focus_origin,
+    ControlLook, apply_control_look, control_focus_handle, focus_mark_visible,
+    focus_origin_watcher, handle_window_tab, install_focus_origin, window_focus_origin,
 };
 use raktar_app::control_look_rule::ControlKind;
 use raktar_app::main_window::open_main_window;
@@ -52,6 +52,7 @@ const TAB_TRAP_STEPS: usize = 6;
 const LOCKED_MODEL_ARIA_LABEL: &str = "Model 1. A started thread keeps its model.";
 
 struct FieldHarness {
+    root_focus: FocusHandle,
     composer: Entity<TextFieldView>,
     normal: Entity<TextFieldView>,
     disabled: Entity<TextFieldView>,
@@ -89,6 +90,7 @@ impl FieldHarness {
             TextFieldView::new(window, field_cx, open_parts, model, props)
         });
         Self {
+            root_focus: cx.focus_handle(),
             composer,
             normal,
             disabled,
@@ -99,9 +101,12 @@ impl FieldHarness {
 }
 
 impl Render for FieldHarness {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette_for(cx);
-        let origin = current_focus_origin(cx);
+        let origin = window_focus_origin(window, cx);
+        if window.focused(cx).is_none() {
+            window.focus(&self.root_focus, cx);
+        }
         let clicks = self.button_clicks.clone();
         let next_button = apply_control_look(
             div()
@@ -120,6 +125,7 @@ impl Render for FieldHarness {
         );
         div()
             .id("keys-composer-root")
+            .track_focus(&self.root_focus)
             .relative()
             .size_full()
             .flex()
@@ -656,14 +662,21 @@ fn b70_disabled_welcome_primary_reports_disabled_description(cx: &mut TestAppCon
         projects: Vec::new().into(),
         threads: Vec::new().into(),
     };
+    let warning_env = match agent_environment("warning", 1) {
+        raktar_app::environment_data::EnvironmentViewData::Live(parts) => {
+            let mut updated = (*parts).clone();
+            updated.startup_report = Arc::new(Some(json!({
+                "start_folder": "/work",
+                "start_folder_name": "work"
+            })));
+            raktar_app::environment_data::EnvironmentViewData::Live(Arc::new(updated))
+        }
+        other => other,
+    };
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
         view.apply_catalog_data(empty, cx);
-        view.apply_shell_event(
-            ShellEvent::Environment(agent_environment("warning", 1)),
-            Duration::ZERO,
-            cx,
-        );
+        view.apply_shell_event(ShellEvent::Environment(warning_env), Duration::ZERO, cx);
         view.poll_at(Duration::ZERO, cx);
     });
     draw_settled(&mut visual);

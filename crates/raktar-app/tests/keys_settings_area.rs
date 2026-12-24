@@ -12,7 +12,7 @@ use gpui::{
     AnyWindowHandle, AppContext, Bounds, FocusHandle, Hsla, Modifiers, Pixels, Subscription,
     TestAppContext, VisualTestContext, Window, point, px, rgb, size,
 };
-use raktar_app::control_look::{current_focus_origin, focus_mark_visible};
+use raktar_app::control_look::{focus_mark_visible, window_focus_origin};
 use raktar_app::control_look_rule::{ControlKind, FocusOrigin};
 use raktar_app::environment_bindings::KeyboardBindings;
 use raktar_app::environment_data::EnvironmentViewData;
@@ -585,7 +585,7 @@ fn b60_b61_providers_tab_wraps_from_text_field_and_keeps_field_mark(cx: &mut Tes
     support::draw(&mut visual);
     assert!(visual.update(|window, _| display_name.is_focused(window)));
     assert_eq!(
-        visual.update(|_, app| current_focus_origin(app)),
+        visual.update(|window, app| window_focus_origin(window, app)),
         FocusOrigin::Pointer
     );
     assert!(has_focus_mark_at_bounds(
@@ -636,7 +636,7 @@ fn b73_k3_providers_check_disables_keeps_focus_in_settings_and_returns_focus(
     assert!(check_button_enabled(&mut visual, window));
     assert!(visual.update(|window, _| check_focus.is_focused(window)));
     assert_eq!(
-        visual.update(|_, app| current_focus_origin(app)),
+        visual.update(|window, app| window_focus_origin(window, app)),
         FocusOrigin::Keyboard
     );
     assert!(has_focus_mark_quad(

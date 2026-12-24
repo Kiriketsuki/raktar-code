@@ -91,6 +91,12 @@ impl FilePreviewRuntime {
         Some((controls.wrap.clone(), controls.copy.clone()))
     }
 
+    pub(super) fn has_focus(&self, key: &WorkPanelTabKey, window: &Window) -> bool {
+        self.controls
+            .get(key)
+            .is_some_and(|c| c.wrap.is_focused(window) || c.copy.is_focused(window))
+    }
+
     pub(super) fn sync_lists(
         &mut self,
         key: &WorkPanelTabKey,

@@ -579,8 +579,12 @@ fn copy_button(
     } else {
         texts::TIMELINE_COPY_LABEL
     };
+    let weak = weak.clone();
+    let item_id = id.to_string();
     let mut button = div()
         .id(format!("timeline-copy-{id}"))
+        .role(Role::Button)
+        .aria_label(texts::TIMELINE_COPY_ARIA_LABEL)
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
@@ -588,30 +592,23 @@ fn copy_button(
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
+        .on_click(
+            move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.copy_item(&item_id, cx));
+            },
+        )
         .child(label);
-    if active {
-        let weak = weak.clone();
-        let item_id = id.to_string();
+    let look = if active {
         let selector = id.to_string();
         button = button
             .opacity(1.0)
-            .debug_selector(move || format!("timeline-copy-{selector}"))
-            .role(Role::Button)
-            .aria_label(texts::TIMELINE_COPY_ARIA_LABEL)
-            .on_click(
-                move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
-                    let _ = weak.update(cx, |view, cx| view.copy_item(&item_id, cx));
-                },
-            );
+            .debug_selector(move || format!("timeline-copy-{selector}"));
+        ControlLook::button(theme.palette, focus_origin, true)
     } else {
         button = button.opacity(0.0);
-    }
-    apply_control_look(
-        button,
-        Some(focus),
-        ControlLook::button(theme.palette, focus_origin, true),
-    )
-    .into_any_element()
+        ControlLook::hidden_button(theme.palette, focus_origin)
+    };
+    apply_control_look(button, Some(focus), look).into_any_element()
 }
 
 fn fold_button(

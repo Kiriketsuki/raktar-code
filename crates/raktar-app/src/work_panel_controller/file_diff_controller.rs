@@ -8,7 +8,7 @@ use gpui::{App, ClickEvent, ClipboardItem, Context, FocusHandle, Window};
 
 use raktar_client::{ClientError, FileDiffResult};
 
-use crate::control_look::{control_focus_handle, current_focus_origin};
+use crate::control_look::{control_focus_handle, window_focus_origin};
 use crate::file_diff_model::{
     DiffLayout, FileDiffError, FileDiffOutcome, REASON_DIFF_READ_FAILED,
     file_diff_error_from_client_error,
@@ -83,6 +83,7 @@ impl FileDiffRuntime {
     pub(super) fn handlers_for(
         &self,
         key: &WorkPanelThreadKey,
+        window: &Window,
         cx: &mut Context<MainWindow>,
     ) -> Option<FileDiffHandlers> {
         let controls = self.controls.get(key)?;
@@ -98,7 +99,7 @@ impl FileDiffRuntime {
             whitespace_focus: controls.whitespace.clone(),
             body_focus: controls.body.clone(),
             copy_path_focus: controls.copy_path.clone(),
-            focus_origin: current_focus_origin(cx),
+            focus_origin: window_focus_origin(window, cx),
             lists,
         })
     }

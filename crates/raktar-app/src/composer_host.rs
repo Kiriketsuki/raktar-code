@@ -597,7 +597,7 @@ impl MainWindow {
             TextCheck::TooLong { excess } => Some(composer_texts::too_long_notice(excess)),
             _ => None,
         };
-        let row = self.composer_control_row(theme, &view, composer_width, cx);
+        let row = self.composer_control_row(theme, &view, composer_width, window, cx);
         Some(ThreadComposerInput {
             composer,
             composer_width,

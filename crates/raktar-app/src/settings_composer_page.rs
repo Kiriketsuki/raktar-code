@@ -1,9 +1,9 @@
 //! Composer preferences page of spec 15 B20 to B25.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Context, div, px};
+use gpui::{AnyElement, ClickEvent, Context, Window, div, px};
 
-use crate::control_look::current_focus_origin;
+use crate::control_look::window_focus_origin;
 use crate::preferences::{DevicePreferences, SendShortcut};
 use crate::settings_controls::{render_page_heading, render_radio_option, render_setting_section};
 use crate::settings_model::{PreferenceChoice, SEND_SHORTCUTS};
@@ -16,10 +16,11 @@ pub(crate) fn render(
     screen: &SettingsScreen,
     theme: &Theme,
     preferences: &DevicePreferences,
+    window: &Window,
     cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
     let platform = Platform::current();
-    let origin = current_focus_origin(cx);
+    let origin = window_focus_origin(window, cx);
     let mut options = Vec::new();
     for (shortcut, focus) in SEND_SHORTCUTS.iter().copied().zip(screen.send_focus.iter()) {
         let click = cx.listener(

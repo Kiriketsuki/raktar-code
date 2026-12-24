@@ -522,11 +522,14 @@ fn b60_b61_sidebar_tab_steps_through_rows_and_scrolls_focused_row_into_view(
 ) {
     let (_dir, window, mut visual) =
         open_window(cx, "sidebar-scroll-tab", DEFAULT_WIDTH, SHORT_WINDOW_HEIGHT);
-    with_main_view(&mut visual, window, |view, window, cx| {
+    with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(connected_snapshot(), ZERO, cx);
         view.apply_catalog_data(many_threads_catalog(), cx);
         view.welcome_start_without_agent(cx);
         view.poll_at(ZERO, cx);
+    });
+    support::draw(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
         let new_thread = view.new_thread_button_focus().clone();
         window.focus(&new_thread, cx);
     });

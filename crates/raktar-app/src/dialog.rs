@@ -138,6 +138,21 @@ impl DialogView {
         self.dialog.is_some()
     }
 
+    pub(crate) fn tab_stops(&self) -> Vec<FocusHandle> {
+        let Some(dialog) = self.dialog.as_ref() else {
+            return Vec::new();
+        };
+        if dialog.busy {
+            Vec::new()
+        } else {
+            vec![self.cancel_focus.clone(), self.confirm_focus.clone()]
+        }
+    }
+
+    pub(crate) fn container_focus(&self) -> &FocusHandle {
+        &self.focus_handle
+    }
+
     pub(crate) fn focus_fallback(&self, window: &mut Window, cx: &mut App) -> bool {
         let Some(dialog) = self.dialog.as_ref() else {
             return false;
@@ -226,22 +241,12 @@ impl DialogView {
             return;
         }
         if is_plain_tab_key(event) {
+            if crate::text_field::text_field_composition_open(window, cx) {
+                return;
+            }
             cx.stop_propagation();
             self.cycle_focus(window, cx, event.keystroke.modifiers.shift);
         }
-    }
-
-    pub(crate) fn cycle_tab(
-        &mut self,
-        backwards: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.dialog.is_none() {
-            return false;
-        }
-        self.cycle_focus(window, cx, backwards);
-        true
     }
 
     fn cycle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>, backwards: bool) {

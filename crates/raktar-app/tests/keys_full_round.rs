@@ -1,18 +1,13 @@
 mod support;
 
 use std::collections::BTreeSet;
-use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::{
-    AnyWindowHandle, AppContext, Modifiers, TestAppContext, VisualTestContext, Window, px, size,
-};
+use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, px, size};
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
 use raktar_app::chooser_texts;
-use raktar_app::control_look::current_focus_origin;
+use raktar_app::control_look::window_focus_origin;
 use raktar_app::control_look_rule::FocusOrigin;
 use raktar_app::environment_bindings::KeyboardBindings;
 use raktar_app::environment_data::EnvironmentViewData;
@@ -20,7 +15,7 @@ use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings, LocalA
 use raktar_app::error_notice::ErrorOrigin;
 use raktar_app::error_window::ErrorDialog;
 use raktar_app::local_connection::LocalConnectionView;
-use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
+use raktar_app::main_window::{AppRuntime, open_main_window};
 use raktar_app::preferences::{AppearanceMode, DevicePreferences};
 use raktar_app::route_view::Route;
 use raktar_app::settings_model::SettingsPageId;
@@ -30,11 +25,12 @@ use raktar_app::storage::FileStateStore;
 use raktar_app::theme::Theme;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{
-    CatalogPhase, ConnectionState, ConnectionUpdate, FileContentResult, ThreadPhase,
+    CatalogPhase, ConnectionState, ConnectionUpdate, FileChange, FileChangeKind, FileContentResult,
+    FileDiffResult, ThreadPhase,
 };
 use serde_json::{Value, json};
+use support::composer::{TempDir, with_main_view};
 
-static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const WIDE_WIDTH: i32 = 1400;
 const WINDOW_HEIGHT: i32 = 820;
 const NARROW_WIDTH: f32 = 500.0;
@@ -70,44 +66,6 @@ const NON_SCROLL_BOX_PREFIXES: &[&str] = &[
     "timeline-tool-detail-scroll-",
 ];
 
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "raktar-keys-round-{name}-{}-{id}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self { path }
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-fn with_main_view<R>(
-    visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
-    change: impl FnOnce(&mut MainWindow, &mut Window, &mut gpui::Context<MainWindow>) -> R,
-) -> R {
-    visual
-        .update_window(window, |root, window, cx| {
-            let view = root
-                .downcast::<MainWindow>()
-                .map_err(|_| ())
-                .expect("main window view");
-            view.update(cx, |view, cx| change(view, window, cx))
-        })
-        .expect("update main window")
-}
-
 fn open_main(cx: &mut TestAppContext, name: &str) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     open_main_with_env(cx, name, ready_environment())
 }
@@ -131,7 +89,7 @@ fn open_main_with_env(
         app.set_global(AppRuntime::new(
             None::<ShellHandle>,
             PlacementTracker::new(placement),
-            Some(FileStateStore::new(&dir.path)),
+            Some(FileStateStore::new(dir.path())),
             Instant::now(),
         ));
     });
@@ -169,13 +127,15 @@ fn ready_environment() -> EnvironmentViewData {
 }
 
 fn providers_environment() -> EnvironmentViewData {
-    let var = LocalAgentVariable {
-        name: "API".to_string(),
-        value: Some("v1".to_string()),
-        sensitive: false,
-        redacted: false,
-    };
-    build_environment(false, vec![var])
+    build_environment(
+        false,
+        vec![LocalAgentVariable {
+            name: "API".to_string(),
+            value: Some("v1".to_string()),
+            sensitive: false,
+            redacted: false,
+        }],
+    )
 }
 
 fn chooser_environment() -> EnvironmentViewData {
@@ -324,7 +284,12 @@ fn subtree_entries(root: &Value, scope_element_id: Option<&str>) -> Vec<(String,
     };
     let start_key = match scope_element_id {
         Some(target) => nodes.iter().find_map(|(key, node)| {
-            (node.get("element_id").and_then(Value::as_str) == Some(target)).then(|| key.clone())
+            (node
+                .get("element_id")
+                .and_then(Value::as_str)
+                .map(support::normalize_element_id)
+                == Some(target))
+            .then(|| key.clone())
         }),
         None => root.get("root").and_then(Value::as_str).map(str::to_string),
     };
@@ -358,6 +323,7 @@ fn node_tag(key: &str, node: &Value) -> NodeTag {
     let id = node
         .get("element_id")
         .and_then(Value::as_str)
+        .map(support::normalize_element_id)
         .unwrap_or(key);
     let label = node
         .pointer("/aria/label")
@@ -370,12 +336,6 @@ fn node_tag(key: &str, node: &Value) -> NodeTag {
     }
 }
 
-fn has_focus_action(node: &Value) -> bool {
-    node.pointer("/aria/on_action")
-        .and_then(Value::as_array)
-        .is_some_and(|actions| actions.iter().any(|item| item.as_str() == Some("Focus")))
-}
-
 // Disabled state comes only from the aria description so lost Tab stops fail.
 fn is_disabled_control(node: &Value) -> bool {
     node.pointer("/aria/description")
@@ -383,25 +343,41 @@ fn is_disabled_control(node: &Value) -> bool {
         .is_some_and(|text| text.contains(DISABLED_DESCRIPTION))
 }
 
-fn is_overflowing_scroll_box(node: &Value) -> bool {
-    let id = node.get("element_id").and_then(Value::as_str).unwrap_or("");
+// U10: an overflowing scroll box counts by its drawn size, not by a focus attribute.
+fn is_overflowing_scroll_box(visual: &mut VisualTestContext, node: &Value) -> bool {
+    let id = node
+        .get("element_id")
+        .and_then(Value::as_str)
+        .map(support::normalize_element_id)
+        .unwrap_or("");
     let excluded =
         id.ends_with("-scroll") || NON_SCROLL_BOX_PREFIXES.iter().any(|p| id.starts_with(p));
-    !excluded
-        && node_role(node) == Some("Label")
-        && SCROLL_BOX_PREFIXES.iter().any(|p| id.starts_with(p))
-        && has_focus_action(node)
+    if excluded || node_role(node) != Some("Label") {
+        return false;
+    }
+    let inner_id = match id.strip_prefix("timeline-tool-detail-") {
+        Some(item) => format!("timeline-tool-detail-text-{item}"),
+        None if SCROLL_BOX_PREFIXES.iter().any(|p| id.starts_with(p)) => format!("{id}-text"),
+        None => return false,
+    };
+    let outer = visual.debug_bounds(Box::leak(id.to_string().into_boxed_str()));
+    let inner = visual.debug_bounds(Box::leak(inner_id.into_boxed_str()));
+    matches!((outer, inner), (Some(o), Some(i)) if i.size.height.as_f32() > o.size.height.as_f32() + 1.0)
 }
 
-fn is_valid_tab_stop(node: &Value, in_listbox: bool) -> bool {
+fn is_valid_tab_stop(visual: &mut VisualTestContext, node: &Value, in_listbox: bool) -> bool {
     match node_role(node) {
         Some(role) if INTERACTIVE_ROLES.contains(&role) => true,
         Some("ListBoxOption") => !in_listbox,
-        _ => is_overflowing_scroll_box(node),
+        _ => is_overflowing_scroll_box(visual, node),
     }
 }
 
-fn enabled_controls_in(tree_json: &str, scope_element_id: Option<&str>) -> Vec<NodeTag> {
+fn enabled_controls_in(
+    visual: &mut VisualTestContext,
+    tree_json: &str,
+    scope_element_id: Option<&str>,
+) -> Vec<NodeTag> {
     let root: Value = serde_json::from_str(tree_json).expect("valid a11y tree json");
     let Some(nodes) = root.get("nodes").and_then(Value::as_object) else {
         return Vec::new();
@@ -410,13 +386,14 @@ fn enabled_controls_in(tree_json: &str, scope_element_id: Option<&str>) -> Vec<N
         .into_iter()
         .filter_map(|(key, in_listbox)| {
             let node = nodes.get(&key)?;
-            (is_valid_tab_stop(node, in_listbox) && !is_disabled_control(node))
+            (is_valid_tab_stop(visual, node, in_listbox) && !is_disabled_control(node))
                 .then(|| node_tag(&key, node))
         })
         .collect()
 }
 
 fn inspect_focused_node(
+    visual: &mut VisualTestContext,
     tree_json: &str,
     scope_element_id: Option<&str>,
 ) -> Option<(NodeTag, bool, bool)> {
@@ -433,7 +410,7 @@ fn inspect_focused_node(
             .any(|(key, _)| key == focus_key);
     Some((
         node_tag(focus_key, node),
-        is_valid_tab_stop(node, in_listbox),
+        is_valid_tab_stop(visual, node, in_listbox),
         in_scope,
     ))
 }
@@ -452,7 +429,7 @@ fn collect_tab_round(
         support::draw(visual);
         let tree = support::a11y_tree(visual);
         let (current, valid, in_scope) =
-            inspect_focused_node(&tree, scope_element_id).expect("stop focused");
+            inspect_focused_node(visual, &tree, scope_element_id).expect("stop focused");
         assert!(
             valid,
             "{view_name}: {key} hit non-control {}",
@@ -498,12 +475,8 @@ fn assert_contains_unique(
     }
 }
 
-fn assert_full_tab_round(
-    visual: &mut VisualTestContext,
-    view_name: &str,
-    scope_element_id: Option<&str>,
-) {
-    let _ = assert_full_tab_round_with_limit(visual, view_name, scope_element_id, MAX_ROUND_STEPS);
+fn assert_full_tab_round(visual: &mut VisualTestContext, name: &str, scope: Option<&str>) {
+    let _ = assert_full_tab_round_with_limit(visual, name, scope, MAX_ROUND_STEPS);
 }
 
 fn assert_full_tab_round_with_limit(
@@ -512,22 +485,19 @@ fn assert_full_tab_round_with_limit(
     scope_element_id: Option<&str>,
     max_steps: usize,
 ) -> (Vec<NodeTag>, Vec<NodeTag>) {
-    let expected = enabled_controls_in(&support::a11y_tree(visual), scope_element_id);
+    let tree = support::a11y_tree(visual);
+    let expected = enabled_controls_in(visual, &tree, scope_element_id);
     assert!(!expected.is_empty(), "{view_name}: no enabled controls");
     let forward = collect_tab_round(visual, view_name, scope_element_id, "tab", max_steps);
-    assert_eq!(
-        visual.update(|_, cx| current_focus_origin(cx)),
-        FocusOrigin::Keyboard
-    );
+    let origin = visual.update(|window, cx| window_focus_origin(window, cx));
+    assert_eq!(origin, FocusOrigin::Keyboard);
     assert_contains_unique(&forward, &expected, view_name, "forward");
     let backward = collect_tab_round(visual, view_name, scope_element_id, "shift-tab", max_steps);
     assert_contains_unique(&backward, &expected, view_name, "backward");
     assert_eq!(
         forward.len(),
         backward.len(),
-        "{view_name}: forward ({}) != backward ({})",
-        forward.len(),
-        backward.len()
+        "{view_name}: round length mismatch"
     );
     (forward, backward)
 }
@@ -535,8 +505,8 @@ fn assert_full_tab_round_with_limit(
 fn assert_roles_present(stops: &[NodeTag], view_name: &str, roles: &[&str]) {
     for role in roles {
         assert!(
-            stops.iter().any(|stop| stop.role == *role),
-            "{view_name}: missing {role} in {stops:?}"
+            stops.iter().any(|s| s.role == *role),
+            "{view_name}: missing {role}"
         );
     }
 }
@@ -550,7 +520,7 @@ fn click_control(visual: &mut VisualTestContext, selector: &'static str) {
 #[gpui::test]
 fn b60_a33_full_round_home_view(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_main(cx, "home");
-    with_main_view(&mut visual, window, |view, _window, cx| {
+    with_main_view(&mut visual, window, |view, _, cx| {
         view.apply_catalog_data(CatalogData::default(), cx);
     });
     support::draw(&mut visual);
@@ -560,7 +530,7 @@ fn b60_a33_full_round_home_view(cx: &mut TestAppContext) {
 #[gpui::test]
 fn b60_a33_full_round_draft_view(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_main(cx, "draft");
-    with_main_view(&mut visual, window, |view, _window, cx| {
+    with_main_view(&mut visual, window, |view, _, cx| {
         view.apply_catalog_data(sample_catalog(false), cx);
     });
     support::draw(&mut visual);
@@ -667,21 +637,23 @@ fn b60_r11c_full_round_open_dialog(cx: &mut TestAppContext) {
     });
     support::draw(&mut visual);
     click_control(&mut visual, "settings-restore-defaults");
-    let (forward, backward) = assert_full_tab_round_with_limit(
+    let (fwd, back) = assert_full_tab_round_with_limit(
         &mut visual,
         "restore defaults dialog",
         Some("shared-dialog"),
         MAX_ROUND_STEPS,
     );
     for id in ["dialog-cancel", "dialog-confirm"] {
-        assert!(forward.iter().any(|stop| stop.id == id));
-        assert!(backward.iter().any(|stop| stop.id == id));
+        assert!(fwd.iter().any(|s| s.id == id) && back.iter().any(|s| s.id == id));
     }
 }
 
 fn mode_thread_data() -> ThreadData {
-    let projection = json!({"thread": {"thread_id": "row-001", "title": "Mode thread", "provider": "local-acp", "model": "model-a", "permission_mode": "ask_first"}, "runs": [], "items": [], "position": 1});
-    thread_data("row-001", "Mode thread", projection)
+    thread_data(
+        "row-001",
+        "Mode thread",
+        json!({"thread": {"thread_id": "row-001", "title": "Mode thread", "provider": "local-acp", "model": "model-a", "permission_mode": "ask_first"}, "runs": [], "items": [], "position": 1}),
+    )
 }
 
 fn many_threads_catalog(count: usize) -> CatalogData {
@@ -695,13 +667,8 @@ fn many_threads_catalog(count: usize) -> CatalogData {
 fn b60_r11c_full_round_open_chooser_and_mode_list(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_main_with_env(cx, "open-lists", chooser_environment());
     visual.simulate_resize(size(px(NARROW_WIDTH), px(NARROW_HEIGHT)));
-    open_thread(
-        &mut visual,
-        window,
-        many_threads_catalog(2),
-        "row-001",
-        mode_thread_data(),
-    );
+    let cat = many_threads_catalog(2);
+    open_thread(&mut visual, window, cat, "row-001", mode_thread_data());
     support::draw(&mut visual);
     click_control(&mut visual, chooser_texts::CHOOSER_CONTROL_ID);
     let (chooser_fwd, _) = assert_full_tab_round_with_limit(
@@ -715,8 +682,9 @@ fn b60_r11c_full_round_open_chooser_and_mode_list(cx: &mut TestAppContext) {
 
     support::press(&mut visual, "tab");
     support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
     let (focused, _, _) =
-        inspect_focused_node(&support::a11y_tree(&mut visual), None).expect("mode button focused");
+        inspect_focused_node(&mut visual, &tree, None).expect("mode button focused");
     assert_eq!(focused.id, chooser_texts::CHOOSER_MODE_CONTROL_ID);
     support::press(&mut visual, "enter");
     support::draw(&mut visual);
@@ -744,17 +712,13 @@ fn b60_r11c_full_round_sidebar_200_threads(cx: &mut TestAppContext) {
         None,
         MANY_THREAD_MAX_STEPS,
     );
-    let forward_ids: BTreeSet<&str> = forward.iter().map(|stop| stop.id.as_str()).collect();
-    let backward_ids: BTreeSet<&str> = backward.iter().map(|stop| stop.id.as_str()).collect();
+    let f_ids: BTreeSet<&str> = forward.iter().map(|s| s.id.as_str()).collect();
+    let b_ids: BTreeSet<&str> = backward.iter().map(|s| s.id.as_str()).collect();
     for index in 0..MANY_THREAD_COUNT {
         let id = format!("thread-row:row-{index:03}");
         assert!(
-            forward_ids.contains(id.as_str()),
-            "forward Tab round missed sidebar row {id}"
-        );
-        assert!(
-            backward_ids.contains(id.as_str()),
-            "backward Shift+Tab round missed sidebar row {id}"
+            f_ids.contains(id.as_str()) && b_ids.contains(id.as_str()),
+            "missed {id}"
         );
     }
 }
@@ -762,10 +726,67 @@ fn b60_r11c_full_round_sidebar_200_threads(cx: &mut TestAppContext) {
 #[gpui::test]
 fn b60_a33_full_round_error_window(cx: &mut TestAppContext) {
     cx.update(|app| app.set_global(Theme::light()));
-    let (_view, visual) = cx.add_window_view(|_window, cx| {
+    let (_view, visual) = cx.add_window_view(|_, cx| {
         ErrorDialog::new("Startup failed".to_string(), ErrorOrigin::Startup, cx)
     });
     support::activate(visual);
     support::draw(visual);
     assert_full_tab_round(visual, "error window", None);
+}
+
+#[gpui::test]
+fn b60_u10_full_round_diff_tab_copy_ended_run_and_overflow_box(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_main(cx, "u10-full");
+    let data = thread_data(
+        "t1",
+        "Diff thread",
+        json!({
+            "thread": {"thread_id": "t1", "title": "Diff thread"},
+            "runs": [{"run_id": "r1", "ordinal": 1, "status": "completed"}],
+            "pending_requests": [],
+            "items": [
+                {"item_id": "c1", "thread_id": "t1", "run_id": "r1", "ordinal": 1, "type": "command", "status": "completed", "body": {"title": "Run tests", "output": "line\n".repeat(40)}, "updated_at": "2027-01-01T00:00:01Z"},
+                {"item_id": "a1", "thread_id": "t1", "run_id": "r1", "ordinal": 2, "type": "message", "status": "completed", "body": {"role": "assistant", "maker": "agent", "text": "Done.", "created_at": "2027-01-01T00:00:02Z"}, "updated_at": "2027-01-01T00:00:02Z"}
+            ]
+        }),
+    );
+    open_thread(&mut visual, window, sample_catalog(true), "t1", data);
+    support::draw(&mut visual);
+    click_control(&mut visual, "timeline-fold-r1");
+    click_control(&mut visual, "timeline-tool-row-c1");
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_work_panel_diff_file("src/lib.rs", window, cx);
+    });
+    support::draw(&mut visual);
+    let read_id = with_main_view(&mut visual, window, |view, _, _| {
+        view.current_work_panel_state()
+            .tabs()
+            .iter()
+            .find_map(|t| t.file_diff().map(|d| d.read_number))
+            .expect("diff read id")
+    });
+    let diff = FileDiffResult {
+        file_change: Some(FileChange {
+            path: "src/lib.rs".to_string(),
+            previous_path: None,
+            change_kind: FileChangeKind::Changed,
+            added_lines: 1,
+            removed_lines: 1,
+        }),
+        patch: "@@ -1 +1 @@\n-old\n+new\n".to_string(),
+        is_truncated: false,
+    };
+    with_main_view(&mut visual, window, |view, _, cx| {
+        view.apply_work_panel_diff_result(read_id, Ok(diff), cx);
+    });
+    support::draw(&mut visual);
+    let (forward, _) =
+        assert_full_tab_round_with_limit(&mut visual, "u10 diff and overflow", None, 96);
+    for id in [
+        "timeline-copy-a1",
+        "timeline-tool-detail-c1",
+        "file-diff-wrap",
+    ] {
+        assert!(forward.iter().any(|s| s.id == id), "missed {id}");
+    }
 }

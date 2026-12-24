@@ -3,15 +3,14 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseUpEvent, Render, Role, ScrollHandle, Subscription, Window,
-    div, px, rgb, rgba,
+    MouseButton, Render, Role, ScrollHandle, Subscription, Window, div, px, rgb, rgba,
 };
 
 use crate::app_lifecycle::save_preferences_now;
 use crate::appearance::apply_theme;
 use crate::control_look::{
-    ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
-    cycle_focus_handles, is_plain_tab_key, restore_pending_focus_if_returned, sync_focus_origin,
+    ControlLook, apply_control_look, control_focus_handle, cycle_focus_handles, is_plain_tab_key,
+    restore_pending_focus_if_returned, sync_focus_origin, window_focus_origin,
 };
 use crate::dialog::{Dialog, DialogEvent, DialogView};
 use crate::focus_return::FocusReturn;
@@ -43,8 +42,13 @@ const SETTINGS_BACKDROP_ID: &str = "settings-backdrop";
 const SETTINGS_HEADER_ID: &str = "settings-header";
 const SETTINGS_CLOSE_ID: &str = "settings-close";
 
-type PageDraw =
-    fn(&SettingsScreen, &Theme, &DevicePreferences, &mut Context<SettingsScreen>) -> AnyElement;
+type PageDraw = fn(
+    &SettingsScreen,
+    &Theme,
+    &DevicePreferences,
+    &Window,
+    &mut Context<SettingsScreen>,
+) -> AnyElement;
 
 struct SettingsPageEntry {
     def: SettingsPageDef,
@@ -87,6 +91,7 @@ fn render_missing_page(
     _screen: &SettingsScreen,
     _theme: &Theme,
     _preferences: &DevicePreferences,
+    _window: &Window,
     _cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
     div().into_any_element()
@@ -96,6 +101,7 @@ fn render_providers_page(
     screen: &SettingsScreen,
     _theme: &Theme,
     _preferences: &DevicePreferences,
+    _window: &Window,
     _cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
     screen.providers_page.clone().into_any_element()
@@ -175,29 +181,23 @@ impl SettingsScreen {
         self.dialog.read(cx).is_open()
     }
 
-    pub(crate) fn cycle_dialog_tab(
-        &mut self,
-        backwards: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.dialog_is_open(cx) {
-            return false;
-        }
-        let dialog = self.dialog.clone();
-        dialog.update(cx, |dialog, cx| dialog.cycle_tab(backwards, window, cx))
+    pub(crate) fn dialog_tab_stops(&self, cx: &App) -> (Vec<FocusHandle>, FocusHandle) {
+        self.dialog.read_with(cx, |dialog, _| {
+            (dialog.tab_stops(), dialog.container_focus().clone())
+        })
     }
 
-    pub(crate) fn cycle_tab(
+    pub(crate) fn cycle_tab_with_extra(
         &mut self,
         backwards: bool,
+        extra: &[FocusHandle],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.model.is_open() {
             return false;
         }
-        self.cycle_focus(window, cx, backwards);
+        self.cycle_focus_with_extra(window, cx, backwards, extra);
         true
     }
 
@@ -402,17 +402,28 @@ impl SettingsScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dialog.read(cx).is_open() || !is_plain_tab_key(event) {
+        if self.dialog.read(cx).is_open()
+            || !is_plain_tab_key(event)
+            || crate::text_field::text_field_composition_open(window, cx)
+        {
             return;
         }
         cx.stop_propagation();
-        self.cycle_focus(window, cx, event.keystroke.modifiers.shift);
+        self.cycle_focus_with_extra(window, cx, event.keystroke.modifiers.shift, &[]);
     }
 
-    fn cycle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>, backwards: bool) {
+    fn cycle_focus_with_extra(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        backwards: bool,
+        extra: &[FocusHandle],
+    ) {
         let preferences = current_preferences(cx);
         let entries = self.focus_entries(&preferences, cx);
-        let handles: Vec<FocusHandle> = entries.iter().map(|entry| entry.handle.clone()).collect();
+        let mut handles: Vec<FocusHandle> =
+            entries.iter().map(|entry| entry.handle.clone()).collect();
+        handles.extend(extra.iter().cloned());
         let Some(next) = cycle_focus_handles(&handles, backwards, window, cx) else {
             return;
         };
@@ -504,7 +515,13 @@ impl SettingsScreen {
             .unwrap_or(&self.focus_handle)
     }
 
-    fn render_nav(&self, theme: &Theme, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_nav(
+        &self,
+        theme: &Theme,
+        narrow: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let width = if narrow {
             SETTINGS_NAV_STRIP_WIDTH
         } else {
@@ -528,7 +545,7 @@ impl SettingsScreen {
             column = column.child(render_group_heading(theme, group, narrow));
             for page in pages {
                 let focus = self.nav_focus_for(page.id);
-                column = column.child(self.render_nav_item(theme, page, focus, narrow, cx));
+                column = column.child(self.render_nav_item(theme, page, focus, narrow, window, cx));
             }
         }
         settings_scroll::nav_wrapper(
@@ -547,6 +564,7 @@ impl SettingsScreen {
         page: SettingsPageDef,
         focus: &FocusHandle,
         narrow: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.model.page() == page.id;
@@ -562,7 +580,7 @@ impl SettingsScreen {
             theme.palette.panel
         };
         let content = nav_item_content(page, narrow);
-        let origin = current_focus_origin(cx);
+        let origin = window_focus_origin(window, cx);
         let element = div()
             .id(format!("settings-nav-{key}"))
             .debug_selector(move || format!("settings-nav-{key}"))
@@ -591,31 +609,31 @@ impl SettingsScreen {
         &self,
         theme: &Theme,
         preferences: &DevicePreferences,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let page = self.model.page();
-        let entries = page_entries();
-        let body = match entries.iter().find(|entry| entry.def.id == page) {
-            Some(entry) => (entry.draw)(self, theme, preferences, cx),
-            None => div().into_any_element(),
-        };
+        let body = page_entries()
+            .iter()
+            .find(|entry| entry.def.id == page)
+            .map_or_else(
+                || div().into_any_element(),
+                |entry| (entry.draw)(self, theme, preferences, window, cx),
+            );
         if page == SettingsPageId::Providers {
             return body;
         }
-        settings_scroll::page_wrapper(
-            body,
-            ScrollSource::Handle(self.page_scroll.clone()),
-            self.page_bar.clone(),
-            cx,
-        )
+        let source = ScrollSource::Handle(self.page_scroll.clone());
+        settings_scroll::page_wrapper(body, source, self.page_bar.clone(), cx)
     }
 
-    fn render_close_button(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let click = cx.listener(|this: &mut SettingsScreen, _: &ClickEvent, window, cx| {
-            this.close(window, cx);
-        });
-        let border = theme.palette.border;
-        let origin = current_focus_origin(cx);
+    fn render_close_button(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let origin = window_focus_origin(window, cx);
         let element = div()
             .id(SETTINGS_CLOSE_ID)
             .debug_selector(|| SETTINGS_CLOSE_ID.to_string())
@@ -624,21 +642,17 @@ impl SettingsScreen {
             .px(px(CONTROL_PADDING_X))
             .py(px(CONTROL_PADDING_Y))
             .border_1()
-            .border_color(rgb(border))
+            .border_color(rgb(theme.palette.border))
             .rounded_sm()
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
-            .on_click(click)
+            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
             .child(texts::CLOSE_LABEL);
-        apply_control_look(
-            element,
-            Some(&self.close_focus),
-            ControlLook::button(theme.palette, origin, true),
-        )
-        .into_any_element()
+        let look = ControlLook::button(theme.palette, origin, true);
+        apply_control_look(element, Some(&self.close_focus), look).into_any_element()
     }
 
-    fn render_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id(SETTINGS_HEADER_ID)
             .debug_selector(|| SETTINGS_HEADER_ID.to_string())
@@ -650,7 +664,7 @@ impl SettingsScreen {
             .border_b_1()
             .border_color(rgb(theme.palette.border))
             .child(heading_text(theme, texts::SCREEN_TITLE))
-            .child(self.render_close_button(theme, cx))
+            .child(self.render_close_button(theme, window, cx))
             .into_any_element()
     }
 
@@ -660,25 +674,16 @@ impl SettingsScreen {
         preferences: &DevicePreferences,
         frame: SettingsFrame,
         narrow: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let screen_down = cx.listener(
-            |this: &mut SettingsScreen, _: &MouseDownEvent, _window, _cx| {
-                this.press_on_dim = false;
-            },
-        );
-        let screen_up = cx.listener(
-            |this: &mut SettingsScreen, _: &MouseUpEvent, _window, _cx| {
-                this.press_on_dim = false;
-            },
-        );
         let body = div()
             .flex()
             .flex_row()
             .flex_1()
             .min_h(px(0.0))
-            .child(self.render_nav(theme, narrow, cx))
-            .child(self.render_page(theme, preferences, cx));
+            .child(self.render_nav(theme, narrow, window, cx))
+            .child(self.render_page(theme, preferences, window, cx));
         div()
             .id(SETTINGS_SCREEN_ID)
             .debug_selector(|| SETTINGS_SCREEN_ID.to_string())
@@ -692,14 +697,20 @@ impl SettingsScreen {
             .h(px(frame.height))
             .track_focus(&self.focus_handle)
             .capture_key_down(cx.listener(SettingsScreen::on_capture_key_down))
-            .on_mouse_down(MouseButton::Left, screen_down)
-            .on_mouse_up(MouseButton::Left, screen_up)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|t, _, _, _| t.press_on_dim = false),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|t, _, _, _| t.press_on_dim = false),
+            )
             .flex()
             .flex_col()
             .bg(rgb(theme.palette.panel))
             .border_1()
             .border_color(rgb(theme.palette.border))
-            .child(self.render_header(theme, cx))
+            .child(self.render_header(theme, window, cx))
             .child(body)
             .into_any_element()
     }
@@ -710,19 +721,9 @@ impl SettingsScreen {
         preferences: &DevicePreferences,
         frame: SettingsFrame,
         narrow: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let backdrop_down = cx.listener(
-            |this: &mut SettingsScreen, _: &MouseDownEvent, _window, _cx| {
-                this.press_on_dim = true;
-            },
-        );
-        let backdrop_up = cx.listener(|this: &mut SettingsScreen, _: &MouseUpEvent, window, cx| {
-            if this.press_on_dim {
-                this.press_on_dim = false;
-                this.close(window, cx);
-            }
-        });
         let backdrop = div()
             .id(SETTINGS_BACKDROP_ID)
             .debug_selector(|| SETTINGS_BACKDROP_ID.to_string())
@@ -733,16 +734,25 @@ impl SettingsScreen {
             .right(px(0.0))
             .bottom(px(0.0))
             .bg(rgba(OVERLAY_DIM_RGBA))
-            .on_mouse_down(MouseButton::Left, backdrop_down)
-            .on_mouse_up(MouseButton::Left, backdrop_up);
-        let screen = self.render_screen(theme, preferences, frame, narrow, cx);
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.press_on_dim = true),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if std::mem::take(&mut this.press_on_dim) {
+                        this.close(window, cx);
+                    }
+                }),
+            );
         div()
             .absolute()
             .top(px(0.0))
             .left(px(0.0))
             .size_full()
             .child(backdrop)
-            .child(screen)
+            .child(self.render_screen(theme, preferences, frame, narrow, window, cx))
             .child(self.dialog.clone())
             .into_any_element()
     }
@@ -754,16 +764,14 @@ impl Render for SettingsScreen {
             return div().into_any_element();
         }
         sync_focus_origin(window, cx);
-        window.defer(cx, |window, cx| {
-            let _ = restore_pending_focus_if_returned(window, cx);
+        window.defer(cx, |w, cx| {
+            let _ = restore_pending_focus_if_returned(w, cx);
         });
-        let theme = current_theme(cx);
-        let preferences = current_preferences(cx);
-        let width = window.viewport_size().width.as_f32();
-        let height = window.viewport_size().height.as_f32();
-        let frame = SettingsFrame::for_window(width, height);
-        let narrow = is_narrow_navigation(width);
-        self.render_layer(&theme, &preferences, frame, narrow, cx)
+        let (theme, prefs) = (current_theme(cx), current_preferences(cx));
+        let vp = window.viewport_size();
+        let (w, h) = (vp.width.as_f32(), vp.height.as_f32());
+        let frame = SettingsFrame::for_window(w, h);
+        self.render_layer(&theme, &prefs, frame, is_narrow_navigation(w), window, cx)
     }
 }
 

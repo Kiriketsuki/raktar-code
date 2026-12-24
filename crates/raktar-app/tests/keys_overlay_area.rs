@@ -114,14 +114,19 @@ impl<V: Render + 'static> Render for ListHarness<V> {
 }
 
 struct ViewHarness<V: 'static> {
+    root_focus: FocusHandle,
     view: Entity<V>,
 }
 
 impl<V: Render + 'static> Render for ViewHarness<V> {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if window.focused(cx).is_none() {
+            window.focus(&self.root_focus, cx);
+        }
         div()
             .size_full()
             .relative()
+            .track_focus(&self.root_focus)
             .on_key_down(|event, window, cx| {
                 if handle_window_tab(event, window, cx) {
                     cx.stop_propagation();
@@ -357,6 +362,11 @@ fn b60_b61_b63_dialog_tab_cycle_focus_mark_and_busy_trap(cx: &mut TestAppContext
 
     support::press(visual, "shift-tab");
     support::draw(visual);
+    assert!(is_focused(visual, &cancel_handle));
+    assert!(borderless_mark_visible(visual, ControlKind::Button));
+
+    support::press(visual, "tab");
+    support::draw(visual);
     assert!(is_focused(visual, &confirm_handle));
     assert!(borderless_mark_visible(visual, ControlKind::Button));
 
@@ -417,6 +427,11 @@ fn b60_b63_menu_and_picker_trap_tab_and_mark_disabled_rows(cx: &mut TestAppConte
     support::draw(visual);
     assert!(menu.read_with(visual, |menu, _| menu.is_open()));
     assert!(!is_focused(visual, &background));
+    // U7: held Enter in MenuView chooses nothing.
+    support::key_down(visual, "enter", true);
+    support::key_up(visual, "enter");
+    support::draw(visual);
+    assert!(menu.read_with(visual, |menu, _| menu.is_open()));
     assert!(support::a11y_tree(visual).contains("\"description\": \"Disabled\""));
 
     let picker_parts = support::open_parts(cx);
@@ -459,7 +474,10 @@ fn b60_b61_notice_host_and_standing_notice_focus_marks(cx: &mut TestAppContext) 
     let (_, visual) = cx.add_window_view(move |window, cx| {
         let host = cx.new(|cx| NoticeHost::new(window, cx));
         *host_capture.borrow_mut() = Some(host.clone());
-        ViewHarness { view: host }
+        ViewHarness {
+            root_focus: cx.focus_handle(),
+            view: host,
+        }
     });
     let host = host_slot.borrow().clone().expect("notice host");
     support::activate(visual);
@@ -498,7 +516,10 @@ fn b60_b61_notice_host_and_standing_notice_focus_marks(cx: &mut TestAppContext) 
             )
         })
     });
-    let (_, visual) = cx.add_window_view(move |_window, _cx| ViewHarness { view: standing });
+    let (_, visual) = cx.add_window_view(move |_window, cx| ViewHarness {
+        root_focus: cx.focus_handle(),
+        view: standing,
+    });
     support::activate(visual);
     support::draw(visual);
     support::press(visual, "tab");
@@ -595,6 +616,22 @@ fn b60_b61_work_panel_and_file_preview_tab_and_focus_marks(cx: &mut TestAppConte
         FILE_PREVIEW_WRAP_ID,
         palette
     ));
+    let has_focus = with_main_view(&mut visual, window, |view, window, _cx| {
+        view.work_panel_has_focus(window)
+    });
+    assert!(
+        has_focus,
+        "work_panel_has_focus must report true when a file preview control is focused"
+    );
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.close_active_work_panel_tab(window, cx);
+    });
+    support::draw(&mut visual);
+    let after_close = focused_handle(&mut visual);
+    assert!(
+        after_close.is_some(),
+        "closing a preview tab while its control has focus must move focus"
+    );
 }
 
 #[gpui::test]

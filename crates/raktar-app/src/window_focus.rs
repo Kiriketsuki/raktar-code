@@ -14,6 +14,7 @@ use crate::control_look_rule::{
 };
 use crate::main_window::MainWindow;
 use crate::sidebar_frame::SidebarMode;
+use crate::text_field::text_field_composition_open;
 use crate::theme::SIDEBAR_ROW_HEIGHT;
 use crate::thread_list_view::thread_row_id;
 use crate::work_panel_model::WorkPanelPlacement;
@@ -45,7 +46,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !is_plain_tab_key(event) {
+        if !is_plain_tab_key(event) || text_field_composition_open(window, cx) {
             return;
         }
         if self.handle_top_open_part_tab(event.keystroke.modifiers.shift, window, cx) {
@@ -59,7 +60,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !is_plain_tab_key(event) {
+        if !is_plain_tab_key(event) || text_field_composition_open(window, cx) {
             return false;
         }
         let backwards = event.keystroke.modifiers.shift;
@@ -83,7 +84,7 @@ impl MainWindow {
     }
 
     pub(crate) fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.sidebar_interactive_rows();
+        let sidebar_rows = self.sidebar_interactive_count();
         let settings_open = self.settings_ui.screen.read(cx).is_open();
         let settings_dialog_open = settings_open
             && self
@@ -92,7 +93,7 @@ impl MainWindow {
                 .read_with(cx, |screen, cx| screen.dialog_is_open(cx));
         let add_step_open = self.add_step.read(cx).is_open();
         let availability = RecoveryAvailability {
-            sidebar_rows: rows.len(),
+            sidebar_rows,
             has_composer: self.active_composer_focus(cx).is_some(),
             has_work_panel: self.work_panel.panel_focus.is_rendered(window)
                 || self.work_panel.toggle_focus.is_rendered(window),
@@ -101,7 +102,7 @@ impl MainWindow {
             add_step_open,
         };
         let target = focus_recovery_target(self.last_focus_area, availability);
-        if self.apply_recovery_target(target, &rows, window, cx) {
+        if self.apply_recovery_target(target, window, cx) {
             self.finish_focus_recovery(window, cx);
             return;
         }
@@ -129,18 +130,34 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.settings_ui.screen.read(cx).is_open() {
+            let notice_stops = self.notice_layer.tab_stops(cx);
             let screen = self.settings_ui.screen.clone();
             return screen.update(cx, |screen, cx| {
                 if screen.dialog_is_open(cx) {
-                    screen.cycle_dialog_tab(backwards, window, cx)
+                    let (mut stops, container) = screen.dialog_tab_stops(cx);
+                    stops.extend(notice_stops);
+                    if stops.is_empty() {
+                        window.focus(&container, cx);
+                        record_keyboard_focus_step(window, cx);
+                    } else {
+                        let _ = cycle_focus_handles(&stops, backwards, window, cx);
+                    }
+                    true
                 } else {
-                    screen.cycle_tab(backwards, window, cx)
+                    screen.cycle_tab_with_extra(backwards, &notice_stops, window, cx)
                 }
             });
         }
         if self.add_step.read(cx).is_open() {
-            let step = self.add_step.clone();
-            return step.update(cx, |step, cx| step.cycle_tab(backwards, window, cx));
+            let notice_stops = self.notice_layer.tab_stops(cx);
+            let mut stops = self
+                .add_step
+                .read_with(cx, |step, cx| step.tab_focus_handles(cx));
+            stops.extend(notice_stops);
+            if !stops.is_empty() {
+                let _ = cycle_focus_handles(&stops, backwards, window, cx);
+            }
+            return true;
         }
         if let Some(popup) = self.composer.popup.clone()
             && popup.read(cx).is_open()
@@ -196,7 +213,7 @@ impl MainWindow {
         let new_enabled = self.new_thread_enabled(cx);
         let new_focus = self.new_thread_button_focus().clone();
         let settings_focus = self.settings_ui.sidebar_focus.clone();
-        let rows = self.sidebar_interactive_rows();
+        let row_count = self.sidebar_interactive_count();
         let focused = window.focused(cx);
         if let Some(ref handle) = focused
             && let Some((index, _)) = self.sidebar_row_position(handle)
@@ -207,7 +224,7 @@ impl MainWindow {
                 new_enabled,
                 &new_focus,
                 &settings_focus,
-                &rows,
+                row_count,
                 window,
                 cx,
             );
@@ -218,7 +235,7 @@ impl MainWindow {
             new_enabled,
             &new_focus,
             &settings_focus,
-            &rows,
+            row_count,
             window,
             cx,
         )
@@ -232,17 +249,19 @@ impl MainWindow {
         new_enabled: bool,
         new_focus: &FocusHandle,
         settings_focus: &FocusHandle,
-        rows: &[SidebarRowEntry],
+        row_count: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let next_row = if backwards {
-            index.checked_sub(1).and_then(|next| rows.get(next))
+        let next_index = if backwards {
+            index.checked_sub(1)
+        } else if index + 1 < row_count {
+            Some(index + 1)
         } else {
-            rows.get(index + 1)
+            None
         };
-        if let Some(entry) = next_row {
-            return self.focus_sidebar_row_and_mark(entry, window, cx);
+        if let Some(entry) = next_index.and_then(|next| self.sidebar_entry_at(next)) {
+            return self.focus_sidebar_row_and_mark(&entry, window, cx);
         }
         let edge = if backwards {
             if new_enabled {
@@ -266,18 +285,22 @@ impl MainWindow {
         new_enabled: bool,
         new_focus: &FocusHandle,
         settings_focus: &FocusHandle,
-        rows: &[SidebarRowEntry],
+        row_count: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let first = (row_count > 0).then(|| self.sidebar_entry_at(0)).flatten();
+        let last = row_count
+            .checked_sub(1)
+            .and_then(|idx| self.sidebar_entry_at(idx));
         if focused == Some(new_focus) {
             if backwards {
                 window.focus(settings_focus, cx);
                 record_keyboard_focus_step(window, cx);
                 return true;
             }
-            if let Some(first) = rows.first() {
-                return self.focus_sidebar_row_and_mark(first, window, cx);
+            if let Some(first) = first {
+                return self.focus_sidebar_row_and_mark(&first, window, cx);
             }
             window.focus(settings_focus, cx);
             record_keyboard_focus_step(window, cx);
@@ -285,8 +308,8 @@ impl MainWindow {
         }
         if focused == Some(settings_focus) {
             if backwards {
-                if let Some(last) = rows.last() {
-                    return self.focus_sidebar_row_and_mark(last, window, cx);
+                if let Some(last) = last {
+                    return self.focus_sidebar_row_and_mark(&last, window, cx);
                 }
                 let target = if new_enabled {
                     new_focus
@@ -302,8 +325,8 @@ impl MainWindow {
                 record_keyboard_focus_step(window, cx);
                 return true;
             }
-            if let Some(first) = rows.first() {
-                return self.focus_sidebar_row_and_mark(first, window, cx);
+            if let Some(first) = first {
+                return self.focus_sidebar_row_and_mark(&first, window, cx);
             }
             window.focus(settings_focus, cx);
             record_keyboard_focus_step(window, cx);
@@ -319,8 +342,8 @@ impl MainWindow {
             record_keyboard_focus_step(window, cx);
             return true;
         }
-        if let Some(first) = rows.first() {
-            return self.focus_sidebar_row_and_mark(first, window, cx);
+        if let Some(first) = first {
+            return self.focus_sidebar_row_and_mark(&first, window, cx);
         }
         window.focus(settings_focus, cx);
         record_keyboard_focus_step(window, cx);
@@ -371,7 +394,7 @@ impl MainWindow {
         if let Some((index, list_index)) = self.sidebar_row_position(focused) {
             return FocusArea::SidebarRow { index, list_index };
         }
-        if self.timeline.read(cx).owns_focus_handle(focused, cx) {
+        if self.timeline.read(cx).contains_focused(window, cx) {
             return FocusArea::Timeline;
         }
         FocusArea::Other
@@ -392,7 +415,7 @@ impl MainWindow {
             || focused == &self.stop.emergency_focus
     }
 
-    fn active_composer_focus(&self, cx: &Context<Self>) -> Option<FocusHandle> {
+    pub(crate) fn active_composer_focus(&self, cx: &Context<Self>) -> Option<FocusHandle> {
         if !self.route_has_composer() {
             return None;
         }
@@ -405,14 +428,13 @@ impl MainWindow {
     fn apply_recovery_target(
         &mut self,
         target: RecoveryTarget,
-        rows: &[SidebarRowEntry],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         match target {
             RecoveryTarget::Composer => self.focus_composer_fallback(window, cx),
             RecoveryTarget::SidebarRow(index) => {
-                self.focus_nearest_visible_sidebar_row(index, rows, window, cx)
+                self.focus_nearest_visible_sidebar_row(index, window, cx)
             }
             RecoveryTarget::SidebarFallback => self.focus_sidebar_fallback(window, cx),
             RecoveryTarget::WorkPanelFallback => self.focus_work_panel_fallback(window, cx),
@@ -448,27 +470,27 @@ impl MainWindow {
     fn focus_nearest_visible_sidebar_row(
         &mut self,
         fallback_index: usize,
-        rows: &[SidebarRowEntry],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let previous_list_index = match self.last_focus_area {
             FocusArea::SidebarRow { list_index, .. } => list_index,
-            _ => rows
-                .get(fallback_index)
-                .map_or(fallback_index, |entry| entry.list_index),
+            _ => self
+                .sidebar_list_index_at(fallback_index)
+                .unwrap_or(fallback_index),
         };
         let visible = self.sidebar_visible_range();
-        let list_indices: Vec<usize> = rows.iter().map(|entry| entry.list_index).collect();
-        let chosen = nearest_visible_row_index(
+        let list_indices = self.sidebar_visible_interactive_list_indices(&visible);
+        let chosen_list_index = nearest_visible_row_index(
             previous_list_index,
             visible.start,
             visible.end,
             &list_indices,
         )
-        .and_then(|row_index| rows.get(row_index));
-        if let Some(entry) = chosen {
-            let handle = self.sidebar_row_focus(entry.row_key.clone(), window, cx);
+        .and_then(|pos| list_indices.get(pos).copied());
+        if let Some(entry) = chosen_list_index.and_then(|li| self.sidebar_entry_for_list_index(li))
+        {
+            let handle = self.sidebar_row_focus(entry.row_key, window, cx);
             window.focus(&handle, cx);
             cx.notify();
             return true;
@@ -484,17 +506,12 @@ impl MainWindow {
         let state = self.thread_list.scroll_handle.0.borrow();
         let base = &state.base_handle;
         let bounds_height = base.bounds().size.height.as_f32();
-        let item_height = state
-            .last_item_size
-            .map(|size| size.item.height.as_f32())
-            .filter(|height| *height > 0.0)
-            .unwrap_or(SIDEBAR_ROW_HEIGHT);
-        if bounds_height <= 0.0 || item_height <= 0.0 {
+        if bounds_height <= 0.0 || SIDEBAR_ROW_HEIGHT <= 0.0 {
             return 0..total;
         }
         let scroll_top = (-base.offset().y.as_f32()).max(0.0);
-        let start = (scroll_top / item_height).floor() as usize;
-        let end = ((scroll_top + bounds_height) / item_height).ceil() as usize;
+        let start = (scroll_top / SIDEBAR_ROW_HEIGHT).floor() as usize;
+        let end = ((scroll_top + bounds_height) / SIDEBAR_ROW_HEIGHT).ceil() as usize;
         start.min(total)..end.min(total)
     }
 
@@ -589,27 +606,29 @@ impl MainWindow {
         let Some(focused) = window.focused(cx) else {
             return false;
         };
-        let rows = self.sidebar_interactive_rows();
-        if rows.is_empty() {
+        let row_count = self.sidebar_interactive_count();
+        if row_count == 0 {
             return false;
         }
-        let target = if let Some((index, _)) = self.sidebar_row_position(&focused) {
-            if backwards {
-                index.checked_sub(1).and_then(|next| rows.get(next))
-            } else {
-                rows.get(index + 1)
-            }
-        } else if !backwards && focused == *self.new_thread_button_focus() {
-            rows.first()
+        let target_index = if !backwards && focused == *self.new_thread_button_focus() {
+            Some(0)
         } else if backwards && focused == self.settings_ui.sidebar_focus {
-            rows.last()
+            row_count.checked_sub(1)
+        } else if let Some((index, _)) = self.sidebar_row_position(&focused) {
+            if backwards {
+                index.checked_sub(1)
+            } else if index + 1 < row_count {
+                Some(index + 1)
+            } else {
+                None
+            }
         } else {
             None
         };
-        let Some(entry) = target else {
+        let Some(entry) = target_index.and_then(|idx| self.sidebar_entry_at(idx)) else {
             return false;
         };
-        self.focus_sidebar_row_and_mark(entry, window, cx)
+        self.focus_sidebar_row_and_mark(&entry, window, cx)
     }
 
     fn redirect_sidebar_entry_tab(
@@ -624,12 +643,18 @@ impl MainWindow {
         if self.sidebar_row_position(&focused).is_none() {
             return false;
         }
-        let rows = self.sidebar_interactive_rows();
-        let target = if backwards { rows.last() } else { rows.first() };
-        let Some(entry) = target else {
+        let row_count = self.sidebar_interactive_count();
+        let target_index = if backwards {
+            row_count.checked_sub(1)
+        } else if row_count > 0 {
+            Some(0)
+        } else {
+            None
+        };
+        let Some(entry) = target_index.and_then(|idx| self.sidebar_entry_at(idx)) else {
             return false;
         };
-        self.focus_sidebar_row_and_mark(entry, window, cx)
+        self.focus_sidebar_row_and_mark(&entry, window, cx)
     }
 
     fn scroll_focused_sidebar_row_into_view(&self, window: &Window, cx: &Context<Self>) {
@@ -643,25 +668,77 @@ impl MainWindow {
         }
     }
 
-    fn sidebar_interactive_rows(&self) -> Vec<SidebarRowEntry> {
-        let draft_keys: Vec<String> = self.thread_list.drafts.row_keys().collect();
-        let draft_count = draft_keys.len();
-        let mut entries = Vec::with_capacity(draft_count + self.thread_list.rows.len());
-        for (index, row_key) in draft_keys.into_iter().enumerate() {
-            entries.push(SidebarRowEntry {
-                row_key,
-                list_index: index,
-            });
+    fn sidebar_draft_count(&self) -> usize {
+        self.thread_list.drafts.row_keys().count()
+    }
+
+    fn sidebar_interactive_count(&self) -> usize {
+        self.sidebar_draft_count() + self.thread_list.rows.len()
+    }
+
+    fn sidebar_list_index_at(&self, index: usize) -> Option<usize> {
+        let draft_count = self.sidebar_draft_count();
+        if index < draft_count {
+            return Some(index);
+        }
+        let thread_index = index - draft_count;
+        if thread_index >= self.thread_list.rows.len() {
+            return None;
+        }
+        let separator = usize::from(draft_count > 0 && !self.thread_list.rows.is_empty());
+        Some(draft_count + separator + thread_index)
+    }
+
+    fn sidebar_entry_at(&self, index: usize) -> Option<SidebarRowEntry> {
+        let mut draft_count = 0usize;
+        for (draft_index, row_key) in self.thread_list.drafts.row_keys().enumerate() {
+            if draft_index == index {
+                return Some(SidebarRowEntry {
+                    row_key,
+                    list_index: draft_index,
+                });
+            }
+            draft_count += 1;
+        }
+        let thread_index = index.checked_sub(draft_count)?;
+        let row = self.thread_list.rows.get(thread_index)?;
+        let separator = usize::from(draft_count > 0 && !self.thread_list.rows.is_empty());
+        Some(SidebarRowEntry {
+            row_key: thread_row_id(&row.thread_id),
+            list_index: draft_count + separator + thread_index,
+        })
+    }
+
+    fn sidebar_entry_for_list_index(&self, list_index: usize) -> Option<SidebarRowEntry> {
+        let mut draft_count = 0usize;
+        for (draft_index, row_key) in self.thread_list.drafts.row_keys().enumerate() {
+            if draft_index == list_index {
+                return Some(SidebarRowEntry {
+                    row_key,
+                    list_index,
+                });
+            }
+            draft_count += 1;
         }
         let separator = usize::from(draft_count > 0 && !self.thread_list.rows.is_empty());
         let thread_offset = draft_count + separator;
-        for (index, row) in self.thread_list.rows.iter().enumerate() {
-            entries.push(SidebarRowEntry {
-                row_key: thread_row_id(&row.thread_id),
-                list_index: thread_offset + index,
-            });
-        }
-        entries
+        let thread_index = list_index.checked_sub(thread_offset)?;
+        let row = self.thread_list.rows.get(thread_index)?;
+        Some(SidebarRowEntry {
+            row_key: thread_row_id(&row.thread_id),
+            list_index,
+        })
+    }
+
+    fn sidebar_visible_interactive_list_indices(&self, visible: &Range<usize>) -> Vec<usize> {
+        let draft_count = self.sidebar_draft_count();
+        let separator = usize::from(draft_count > 0 && !self.thread_list.rows.is_empty());
+        let thread_offset = draft_count + separator;
+        let thread_end = thread_offset + self.thread_list.rows.len();
+        visible
+            .clone()
+            .filter(|&li| li < draft_count || (li >= thread_offset && li < thread_end))
+            .collect()
     }
 
     fn sidebar_row_position(&self, handle: &FocusHandle) -> Option<(usize, usize)> {

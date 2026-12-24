@@ -1,4 +1,4 @@
-use crate::control_look::{ControlLook, apply_control_look, current_focus_origin, trap_tab_key};
+use crate::control_look::{ControlLook, apply_control_look, trap_tab_key, window_focus_origin};
 use crate::control_look_rule::FocusOrigin;
 use crate::focus_return::FocusReturn;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
@@ -163,9 +163,12 @@ pub(crate) trait PanelHost: Sized + EventEmitter<ListEvent> + 'static {
             let model = std::mem::take(&mut self.panel_mut().model);
             self.panel_mut().model = model.move_up();
             cx.notify();
-        } else if key == "enter" && !event.keystroke.modifiers.modified() {
+        } else if matches!(key, "enter" | "space" | " ") && !event.keystroke.modifiers.modified() {
             cx.stop_propagation();
-            if let Some(index) = self.panel().model.active_index() {
+            if !event.is_held
+                && key == "enter"
+                && let Some(index) = self.panel().model.active_index()
+            {
                 self.panel_select_at(index, window, cx);
             }
         }
@@ -226,11 +229,11 @@ fn render_panel_row<V: PanelHost>(
 
 pub(crate) fn render_panel<V: PanelHost>(
     view: &mut V,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let palette = theme::palette_for(cx);
-    let origin = current_focus_origin(cx);
+    let origin = window_focus_origin(window, cx);
     if !view.panel().open {
         return div().into_any_element();
     }

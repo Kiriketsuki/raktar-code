@@ -8,13 +8,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ListAlignment, ListState, Render, Styled,
-    Subscription, Window, div, list, px,
+    App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ListAlignment,
+    ListState, ParentElement, Render, Styled, Subscription, Window, div, list, px,
 };
 use raktar_client::ThreadNote;
 
 use crate::approval_view::ApprovalViewState;
-use crate::control_look::current_focus_origin;
+use crate::control_look::window_focus_origin;
 use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView};
@@ -56,6 +56,8 @@ pub struct TimelineView {
     text_heights: TextHeights,
     dirty_sources: BTreeSet<String>,
     pending_place: Option<KeptPlace>,
+    container_focus: FocusHandle,
+    free_focus: Option<FocusHandle>,
     pub(crate) focus: FocusMap,
     hovered: Option<String>,
     note: Option<ThreadNote>,
@@ -78,6 +80,14 @@ pub struct TimelineView {
 
 impl TimelineView {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::new_inner(None, cx)
+    }
+
+    pub fn new_with_free_focus(free_focus: FocusHandle, cx: &mut Context<Self>) -> Self {
+        Self::new_inner(Some(free_focus), cx)
+    }
+
+    fn new_inner(free_focus: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
         let started = cx.background_executor().now();
         let list = ListState::new(0, ListAlignment::Top, px(TIMELINE_END_BAND))
             .with_uniform_item_height(px(TIMELINE_ROW_HEIGHT_HINT));
@@ -106,6 +116,8 @@ impl TimelineView {
             text_heights: Rc::new(RefCell::new(TextHeightCache::new())),
             dirty_sources: BTreeSet::new(),
             pending_place: None,
+            container_focus: cx.focus_handle(),
+            free_focus,
             focus: Rc::new(RefCell::new(HashMap::new())),
             hovered: None,
             note: None,
@@ -196,12 +208,8 @@ impl TimelineView {
         }
     }
 
-    pub(crate) fn owns_focus_handle(&self, handle: &gpui::FocusHandle, cx: &App) -> bool {
-        self.focus.borrow().values().any(|own| own == handle)
-            || self
-                .text_sources
-                .values()
-                .any(|entry| entry.source.read(cx).owns_focus_handle(handle))
+    pub(crate) fn contains_focused(&self, window: &Window, cx: &App) -> bool {
+        self.container_focus.contains_focused(window, cx)
     }
 
     pub(crate) fn set_hovered(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
@@ -652,25 +660,49 @@ impl Render for TimelineView {
         let notice = self.model.notice().map(|item| item.reason.clone());
         let show_scroll = self.model.follow().shows_scroll_to_end();
         self.ensure_controls(&focus, cx, notice.is_some(), show_scroll);
-        let focus_origin = current_focus_origin(cx);
+        let focus_origin = window_focus_origin(window, cx);
         let weak = cx.weak_entity();
-        let context = self.render_context(&theme, column_width, &focus, &weak, cx);
+        self.publish_approval_actions(window, cx);
+        let context = self.render_context(&theme, column_width, &focus, &weak, window, cx);
         let list_el = self.list_element(context);
-        let root = div().relative().flex().flex_col().size_full();
-        let root = self.add_notice(root, &theme, focus_origin, notice, &focus, &weak);
-        let root = self.add_body(root, &theme, list_el);
-        let root = self.add_note(root, &theme);
-        let root = self.add_scroll_control(root, &theme, focus_origin, show_scroll, &focus, &weak);
+        let free_focus = self.free_focus.clone();
+        let inner = div()
+            .debug_selector(|| "timeline-list".to_string())
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            // Keep K4: a press in empty timeline space never moves focus to container_focus.
+            .on_any_mouse_down(move |_event, window, cx| {
+                if !window.default_prevented() {
+                    if let Some(free) = free_focus.as_ref() {
+                        window.focus(free, cx);
+                    }
+                    window.prevent_default();
+                }
+            });
+        let inner = self.add_notice(inner, &theme, focus_origin, notice, &focus, &weak);
+        let inner = self.add_body(inner, &theme, list_el);
+        let inner = self.add_note(inner, &theme);
+        let inner =
+            self.add_scroll_control(inner, &theme, focus_origin, show_scroll, &focus, &weak);
         let area_weak = weak.clone();
-        root.on_children_prepainted(move |bounds, _window, cx| {
-            let width = bounds
-                .iter()
-                .map(|bounds| bounds.size.width.as_f32())
-                .fold(0.0, f32::max);
-            if width > 0.0 {
-                let _ = area_weak.update(cx, |view, cx| view.observe_area_width(width, cx));
-            }
-        })
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .track_focus(&self.container_focus)
+            .child(inner)
+            .on_children_prepainted(move |bounds, _window, cx| {
+                let width = bounds
+                    .iter()
+                    .map(|bounds| bounds.size.width.as_f32())
+                    .fold(0.0, f32::max);
+                if width > 0.0 {
+                    let _ = area_weak.update(cx, |view, cx| view.observe_area_width(width, cx));
+                }
+            })
     }
 }
 

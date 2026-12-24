@@ -56,6 +56,7 @@ fn focused_element_id(visual: &mut VisualTestContext) -> Option<String> {
         .get(focus_key)?
         .get("element_id")?
         .as_str()
+        .map(support::normalize_element_id)
         .map(str::to_string)
 }
 
@@ -253,7 +254,10 @@ fn r2_tab_from_top_bar_enters_topmost_modal_settings_dialog_and_add_step(cx: &mu
     support::draw(&mut visual);
     let focused = focused_element_id(&mut visual).unwrap_or_default();
     assert!(
-        focused == "text-field" || focused == ADD_STEP_FOLDER_ID || focused == ADD_STEP_BACK_ID,
+        focused == "text-field"
+            || focused.starts_with("text-field-")
+            || focused == ADD_STEP_FOLDER_ID
+            || focused == ADD_STEP_BACK_ID,
         "Tab from top bar must enter AddStepView, got {focused}"
     );
     support::press(&mut visual, "escape");
@@ -429,9 +433,10 @@ fn r3_safety_failed_approval_never_steals_focus_back_from_composer(cx: &mut Test
         composer_focused(&mut visual, window),
         "SAFETY FAULT: focus jumped out of composer back to Approve after answer failure"
     );
-    assert_eq!(
-        focused_element_id(&mut visual).as_deref(),
-        Some("text-field")
+    let focused = focused_element_id(&mut visual).unwrap_or_default();
+    assert!(
+        focused == "text-field" || focused.starts_with("text-field-"),
+        "expected composer text-field focus, got {focused}"
     );
     // Next Enter must NOT re-trigger Approve!
     support::press(&mut visual, "enter");
@@ -458,7 +463,7 @@ fn r3_agent_notice_check_returns_focus_only_when_no_user_input_intervenes(cx: &m
         );
         view.apply_thread_data(Some(approval_thread_data()), cx);
     });
-    apply_environment(&mut visual, window, agent_environment("not_found", 2));
+    apply_environment(&mut visual, window, agent_environment("error", 2));
     support::draw(&mut visual);
     assert!(visual.debug_bounds(AGENT_NOTICE_CHECK_ID).is_some());
 
@@ -604,7 +609,7 @@ fn r10_agent_and_run_failure_notices_recover_focus_to_composer(cx: &mut TestAppC
         );
         view.apply_thread_data(Some(failed_run_thread_data()), cx);
     });
-    apply_environment(&mut visual, window, agent_environment("not_found", 2));
+    apply_environment(&mut visual, window, agent_environment("error", 2));
     support::draw(&mut visual);
 
     // Dismissing agent notice via keyboard moves focus to composer.

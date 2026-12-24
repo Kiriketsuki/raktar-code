@@ -380,12 +380,13 @@ fn text_box(
     let shell = box_shell(selector.clone(), cached, context, code);
     let styled = styled_text(&cached.display);
     if !cached.overflows {
-        return plain_text_box(shell, styled, context, item_id, slot, cx);
+        return plain_text_box(shell, selector, styled, context, item_id, slot, cx);
     }
     let focus = box_focus(context, item_id, slot, cx);
     let bar = ensure_box_bar(context, item_id, slot, handle, cx);
     let source = ScrollSource::Handle(handle.clone());
     let key_bar = bar.clone();
+    let text_selector = format!("{selector}-text");
     let element = shell
         .h(px(TIMELINE_APPROVAL_TEXT_MAX_HEIGHT))
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -403,7 +404,12 @@ fn text_box(
                 .track_scroll(handle)
                 .px(px(CONTROL_PADDING_X))
                 .py(px(CONTROL_PADDING_Y))
-                .child(styled),
+                .child(
+                    div()
+                        .debug_selector(move || text_selector.clone())
+                        .w_full()
+                        .child(styled),
+                ),
         )
         .child(bar);
     apply_control_look(
@@ -416,6 +422,7 @@ fn text_box(
 
 fn plain_text_box(
     shell: Stateful<Div>,
+    selector: String,
     styled: StyledText,
     context: &RenderContext,
     item_id: &str,
@@ -426,13 +433,19 @@ fn plain_text_box(
     if let Some(bar) = existing_bar(context, item_id, slot) {
         bar.update(cx, |bar, cx| bar.cancel_drag(cx));
     }
+    let text_selector = format!("{selector}-text");
     shell
         .child(
             div()
                 .w_full()
                 .px(px(CONTROL_PADDING_X))
                 .py(px(CONTROL_PADDING_Y))
-                .child(styled),
+                .child(
+                    div()
+                        .debug_selector(move || text_selector.clone())
+                        .w_full()
+                        .child(styled),
+                ),
         )
         .into_any_element()
 }

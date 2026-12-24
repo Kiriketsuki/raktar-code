@@ -13,7 +13,7 @@ use crate::app_lifecycle::{
     retry_shell, take_local_settings_reads,
 };
 use crate::appearance::apply_theme;
-use crate::control_look::{control_focus_handle, current_focus_origin};
+use crate::control_look::{control_focus_handle, window_focus_origin};
 use crate::environment_data::EnvironmentViewData;
 use crate::environment_parts::{EnvironmentParts, parse_provider_records};
 use crate::error_notice::ErrorOrigin;
@@ -250,7 +250,7 @@ impl MainWindow {
         self.ensure_welcome_path_field(&output, window, cx);
         let clicks = welcome_clicks(cx);
         let input = WelcomeViewInputs {
-            focus_origin: current_focus_origin(cx),
+            focus_origin: window_focus_origin(window, cx),
             open_providers_focus: &self.welcome_gate.open_providers_focus,
             start_without_agent_focus: &self.welcome_gate.start_without_agent_focus,
             start_primary_focus: &self.welcome_gate.start_primary_focus,

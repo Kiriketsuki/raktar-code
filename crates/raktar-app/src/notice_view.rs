@@ -1,5 +1,5 @@
 use crate::control_look::{
-    ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
+    ControlLook, apply_control_look, control_focus_handle, window_focus_origin,
 };
 use crate::control_look_rule::FocusOrigin;
 use crate::notices::{Notice, NoticeKind, NoticeList, NoticePause};
@@ -65,6 +65,17 @@ impl NoticeHost {
 
     pub fn notices(&self) -> &[Notice] {
         self.list.notices()
+    }
+
+    pub fn tab_stops(&self) -> Vec<FocusHandle> {
+        let mut stops = Vec::new();
+        for item in &self.items {
+            if let Some(copy) = &item.copy_focus {
+                stops.push(copy.clone());
+            }
+            stops.push(item.close_focus.clone());
+        }
+        stops
     }
 
     pub fn push(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
@@ -274,9 +285,9 @@ impl NoticeHost {
 }
 
 impl Render for NoticeHost {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette_for(cx);
-        let origin = current_focus_origin(cx);
+        let origin = window_focus_origin(window, cx);
         let rows: Vec<AnyElement> = self
             .list
             .notices()
@@ -347,9 +358,9 @@ impl StandingNoticeView {
 }
 
 impl Render for StandingNoticeView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette_for(cx);
-        let origin = current_focus_origin(cx);
+        let origin = window_focus_origin(window, cx);
         let mut row = div()
             .id("standing-notice")
             .role(notice_role(self.kind))

@@ -14,7 +14,7 @@ use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};
 use raktar_app::control_look::{
     focus_mark_visible, focus_origin_watcher, handle_window_tab, install_focus_origin,
 };
-use raktar_app::control_look_rule::ControlKind;
+use raktar_app::control_look_rule::{ControlCursor, ControlKind, FocusOrigin, control_look_plan};
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::message_text_view::MessageTextView;
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
@@ -88,6 +88,7 @@ impl ApprovalAnswerPort for RecordingPort {
 }
 
 struct CodeBlockHarness {
+    root_focus: FocusHandle,
     text_view: Entity<MessageTextView>,
 }
 
@@ -95,15 +96,22 @@ impl CodeBlockHarness {
     fn new(cx: &mut Context<Self>, text: String) -> Self {
         install_focus_origin(cx);
         let text_view = cx.new(|cx| MessageTextView::new(text, false, cx));
-        Self { text_view }
+        Self {
+            root_focus: cx.focus_handle(),
+            text_view,
+        }
     }
 }
 
 impl Render for CodeBlockHarness {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette_for(cx);
+        if window.focused(cx).is_none() {
+            window.focus(&self.root_focus, cx);
+        }
         div()
             .id("code-block-harness")
+            .track_focus(&self.root_focus)
             .relative()
             .size_full()
             .bg(rgb(palette.background))
@@ -511,7 +519,7 @@ fn r5_messages_thread(user_text: &str) -> ThreadData {
 
 fn two_tool_details_thread() -> ThreadData {
     let output = "line\n".repeat(TOOL_OUTPUT_LINES);
-    let runs = vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})];
+    let runs = vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})];
     let items = vec![
         json!({
             "item_id": "c1",
@@ -539,7 +547,7 @@ fn two_tool_details_thread() -> ThreadData {
 
 fn two_thoughts_thread() -> ThreadData {
     let long_thought = "thought line\n\n".repeat(THOUGHT_LINES);
-    let runs = vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})];
+    let runs = vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})];
     let items = vec![
         json!({
             "item_id": "th1",
@@ -694,8 +702,19 @@ fn r5_b60_b61_b9_message_rows_skip_tab_copy_has_size_and_focus_shows_time(cx: &m
     assert!(visual.debug_bounds(USER_COPY_SELECTOR).is_none());
     assert!(visual.debug_bounds(ASSISTANT_COPY_SELECTOR).is_none());
     assert!(visual.debug_bounds(USER_TIME_SELECTOR).is_none());
+    // U4: copy button always keeps its role and name, has no hand/fill when hidden,
+    // and Show more keeps its exact place.
+    assert!(has_copy_button_role(&mut visual));
+    let hidden_plan = control_look_plan(ControlKind::HiddenButton, FocusOrigin::Pointer, true);
+    assert_eq!(hidden_plan.cursor, ControlCursor::Default);
+    assert!(!hidden_plan.hover_fill);
+    let fold_before = visual
+        .debug_bounds(USER_FOLD_SELECTOR)
+        .expect("fold before");
 
     assert!(tab_to_user_copy_skipping_rows(&mut visual));
+    let fold_after = visual.debug_bounds(USER_FOLD_SELECTOR).expect("fold after");
+    assert_same_bounds(USER_FOLD_SELECTOR, fold_before, fold_after);
     assert_non_empty_bounds(&mut visual, USER_COPY_SELECTOR);
     assert!(has_copy_button_role(&mut visual));
     assert!(visual.debug_bounds(USER_TIME_SELECTOR).is_some());

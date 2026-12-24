@@ -18,6 +18,21 @@ impl TimelineView {
         self.ensure_run_status_timer(cx);
     }
 
+    pub(crate) fn set_reasoning_overflow(
+        &mut self,
+        id: &str,
+        overflows: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut map = self.tool_views.reasoning_overflow.borrow_mut();
+        if map.get(id).copied() == Some(overflows) {
+            return;
+        }
+        map.insert(id.to_string(), overflows);
+        drop(map);
+        cx.notify();
+    }
+
     pub(crate) fn toggle_tool_row(&mut self, item_id: &str, cx: &mut Context<Self>) {
         self.model.toggle_open_row(item_id);
         self.model.refresh_tool_details();
@@ -113,6 +128,10 @@ impl TimelineView {
             .scroll
             .borrow_mut()
             .retain(|id, _| keep_scroll.contains(id));
+        self.tool_views
+            .reasoning_overflow
+            .borrow_mut()
+            .retain(|id, _| wanted_ids.contains(id));
     }
 
     fn ensure_run_status_timer(&mut self, cx: &mut Context<Self>) {

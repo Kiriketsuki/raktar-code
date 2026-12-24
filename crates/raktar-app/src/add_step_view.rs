@@ -232,6 +232,10 @@ impl AddStepView {
             .unwrap_or_default()
     }
 
+    pub fn folder_field(&self) -> Option<Entity<TextFieldView>> {
+        self.field.clone()
+    }
+
     pub fn field_focus_handle(&self, cx: &App) -> Option<FocusHandle> {
         self.field
             .as_ref()
@@ -504,7 +508,7 @@ impl AddStepView {
         false
     }
 
-    fn tab_focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
+    pub(crate) fn tab_focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         let mut handles = Vec::new();
         if let Some(field) = self.field.as_ref() {
             let field = field.read(cx);
@@ -541,6 +545,9 @@ impl AddStepView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::text_field::text_field_composition_open(window, cx) {
+            return;
+        }
         if is_plain_tab_key(event) && self.cycle_tab(event.keystroke.modifiers.shift, window, cx) {
             cx.stop_propagation();
         }

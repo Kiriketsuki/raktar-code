@@ -155,6 +155,7 @@ impl PendingFocusReturn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlKind {
     Button,
+    HiddenButton,
     Row,
     Link,
     TextField,
@@ -179,7 +180,11 @@ pub struct ControlLookPlan {
 
 pub const fn shows_focus_mark(kind: ControlKind, origin: FocusOrigin) -> bool {
     match kind {
-        ControlKind::Button | ControlKind::Row | ControlKind::Link | ControlKind::ScrollBox => {
+        ControlKind::Button
+        | ControlKind::HiddenButton
+        | ControlKind::Row
+        | ControlKind::Link
+        | ControlKind::ScrollBox => {
             matches!(origin, FocusOrigin::Keyboard)
         }
         ControlKind::TextField => true,
@@ -194,7 +199,7 @@ pub const fn control_cursor(kind: ControlKind, enabled: bool) -> ControlCursor {
     match kind {
         ControlKind::Button | ControlKind::Row | ControlKind::Link => ControlCursor::Pointer,
         ControlKind::TextField | ControlKind::ComposerField => ControlCursor::Text,
-        ControlKind::ScrollBox => ControlCursor::Default,
+        ControlKind::HiddenButton | ControlKind::ScrollBox => ControlCursor::Default,
     }
 }
 

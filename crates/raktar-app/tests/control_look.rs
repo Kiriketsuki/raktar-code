@@ -5,14 +5,14 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    ClickEvent, Context, Entity, FocusHandle, Hsla, Modifiers, MouseButton, Role, TestAppContext,
-    VisualTestContext, Window, div, px, rgb,
+    ClickEvent, Context, Entity, EntityInputHandler, FocusHandle, Hsla, Modifiers, MouseButton,
+    Role, TestAppContext, VisualTestContext, Window, div, px, rgb,
 };
 use raktar_app::OpenPartsState;
 use raktar_app::control_look::{
     ControlLook, apply_control_look, control_focus_handle, focus_mark_visible,
     focus_origin_watcher, handle_window_tab, install_focus_origin, sync_focus_origin,
-    window_focus_origin,
+    tracked_window_focus_count, window_focus_origin,
 };
 use raktar_app::control_look_rule::{ControlKind, FocusOrigin};
 use raktar_app::dialog::{Dialog, DialogView};
@@ -25,6 +25,7 @@ use raktar_app::theme::{DARK_PALETTE, LIGHT_PALETTE, Palette, Theme};
 const PLACE_TOLERANCE: f32 = 1.0;
 
 struct ControlLookHarness {
+    root_focus: FocusHandle,
     button_focus: FocusHandle,
     row_focus: FocusHandle,
     disabled_focus: FocusHandle,
@@ -35,6 +36,7 @@ impl ControlLookHarness {
     fn new(cx: &mut Context<Self>, button_clicks: Rc<Cell<usize>>) -> Self {
         install_focus_origin(cx);
         Self {
+            root_focus: cx.focus_handle(),
             button_focus: control_focus_handle(cx),
             row_focus: control_focus_handle(cx),
             disabled_focus: control_focus_handle(cx),
@@ -45,6 +47,9 @@ impl ControlLookHarness {
 
 impl Render for ControlLookHarness {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if window.focused(cx).is_none() {
+            window.focus(&self.root_focus, cx);
+        }
         sync_focus_origin(window, cx);
         let palette = raktar_app::theme::palette_for(cx);
         let origin = window_focus_origin(window, cx);
@@ -121,6 +126,7 @@ impl Render for ControlLookHarness {
             .items_start()
             .gap(px(8.0))
             .bg(rgb(palette.background))
+            .track_focus(&self.root_focus)
             .on_key_down(|event, window, cx| {
                 if handle_window_tab(event, window, cx) {
                     cx.stop_propagation();
@@ -444,6 +450,12 @@ fn r6_focus_origin_is_tracked_per_window(cx: &mut TestAppContext) {
         visual_b.update(|window, cx| window_focus_origin(window, cx)),
         FocusOrigin::Pointer
     );
+    assert_eq!(visual_b.update(|_, cx| tracked_window_focus_count(cx)), 2);
+
+    // U5: closing window A removes its tracked focus state.
+    visual_a.update(|window, _| window.remove_window());
+    support::draw(&mut visual_b);
+    assert_eq!(visual_b.update(|_, cx| tracked_window_focus_count(cx)), 1);
 }
 
 struct TextFieldTabHarness {
@@ -523,4 +535,55 @@ fn r12_text_field_ignores_ctrl_tab_and_alt_tab_but_moves_on_plain_tab(cx: &mut T
         is_focused(visual, &other_focus),
         "Plain Tab must move focus out of TextField"
     );
+}
+
+#[gpui::test]
+fn u2_open_composition_blocks_tab_without_ending_composition(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        app.set_global(Theme::light());
+        install_focus_origin(app);
+    });
+    let (view, visual) = cx.add_window_view(|window, cx| {
+        let parts = cx.new(|_| OpenPartsState::new());
+        let model = TextModel::new(TextConfig::single_line());
+        let field = cx.new(|cx| {
+            TextFieldView::new(
+                window,
+                cx,
+                parts,
+                model,
+                TextFieldProps::new("Name").width(200.0),
+            )
+        });
+        field.update(cx, |field, cx| {
+            field.focus(window, cx);
+            field.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+        });
+        TextFieldTabHarness {
+            field,
+            other_focus: control_focus_handle(cx),
+        }
+    });
+    support::activate(visual);
+    support::draw(visual);
+
+    let field = view.read_with(visual, |v, _| v.field.clone());
+    let field_focus = field.read_with(visual, |f, _| f.focus_handle().clone());
+    let other_focus = view.read_with(visual, |v, _| v.other_focus.clone());
+    assert!(is_focused(visual, &field_focus));
+    assert!(field.read_with(visual, |f, _| f.composition_range().is_some()));
+
+    support::press(visual, "tab");
+    support::draw(visual);
+    assert!(is_focused(visual, &field_focus));
+    assert!(!is_focused(visual, &other_focus));
+    assert!(
+        field.read_with(visual, |f, _| f.composition_range().is_some()),
+        "Tab must not end an open IME composition"
+    );
+
+    support::press(visual, "shift-tab");
+    support::draw(visual);
+    assert!(is_focused(visual, &field_focus));
+    assert!(field.read_with(visual, |f, _| f.composition_range().is_some()));
 }

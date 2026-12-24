@@ -3,7 +3,7 @@
 use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Div, FocusHandle, div};
 
-use crate::control_look::{control_focus_handle, current_focus_origin};
+use crate::control_look::{control_focus_handle, window_focus_origin};
 use crate::main_window::MainWindow;
 use crate::run_failure_notice::{PresentedRunRef, RunFailureNotice, RunFailureNoticeModel};
 use crate::theme::Theme;
@@ -134,8 +134,13 @@ impl MainWindow {
 
     /// The column under the top bar. It is in the tree without a notice too, so
     /// that each change of its height is measured.
-    pub(crate) fn render_top_notices(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let mut agent = self.agent_notice_element(theme, cx);
+    pub(crate) fn render_top_notices(
+        &self,
+        theme: &Theme,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut agent = self.agent_notice_element(theme, window, cx);
         let slots = top_notice_slots(
             self.thread_ready(),
             self.run_failure.notice.is_some(),
@@ -144,7 +149,9 @@ impl MainWindow {
         let mut column = div().flex().flex_col().flex_none().w_full();
         for slot in slots {
             column = match slot {
-                TopNoticeSlot::RunFailure => column.children(self.run_failure_element(theme, cx)),
+                TopNoticeSlot::RunFailure => {
+                    column.children(self.run_failure_element(theme, window, cx))
+                }
                 TopNoticeSlot::Agent => column.children(agent.take()),
             };
         }
@@ -162,7 +169,12 @@ impl MainWindow {
         })
     }
 
-    fn run_failure_element(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    fn run_failure_element(
+        &self,
+        theme: &Theme,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let notice = self.run_failure.notice.as_ref()?;
         let close = cx.listener(|this: &mut MainWindow, _: &gpui::ClickEvent, _window, cx| {
             this.close_run_failure_notice(cx);
@@ -175,7 +187,7 @@ impl MainWindow {
             notice,
             &self.run_failure.close_focus,
             &self.run_failure.copy_focus,
-            current_focus_origin(cx),
+            window_focus_origin(window, cx),
             close,
             copy,
         ))

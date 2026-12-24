@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::app_lifecycle::fatal_shown;
-use crate::control_look::current_focus_origin;
+use crate::control_look::window_focus_origin;
 use crate::focus_return::FocusReturn;
 use crate::main_window::MainWindow;
 use crate::open_parts_state::CloseHandler;
@@ -290,6 +290,12 @@ impl MainWindow {
             return true;
         }
         let state = self.current_work_panel_state();
+        if state
+            .active_tab()
+            .is_some_and(|tab| self.work_panel.preview.has_focus(&tab.key(), window))
+        {
+            return true;
+        }
         state.tabs().iter().any(|tab| {
             self.work_panel
                 .tab_focuses
@@ -420,9 +426,41 @@ impl MainWindow {
         self.close_work_panel_tab(index, window, cx);
     }
 
+    pub(crate) fn close_work_panel_overlay_silently(&mut self, cx: &mut Context<Self>) {
+        if !self.work_panel.overlay_registered {
+            return;
+        }
+        if let Some(key) = self.current_work_panel_thread_key() {
+            let state = self.work_panel.model.thread(&key);
+            if state.is_open() {
+                self.work_panel.model = self.work_panel.model.clone().set_open(&key, false);
+            }
+        }
+        self.open_parts
+            .update(cx, |state, _| state.close(OVERLAY_PART_ID));
+        self.work_panel.overlay_registered = false;
+    }
+
     pub(crate) fn sync_work_panel_overlay(
         &mut self,
         window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_work_panel_overlay_mode(window, false, cx);
+    }
+
+    pub(crate) fn sync_work_panel_overlay_on_resize(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_work_panel_overlay_mode(Some(window), true, cx);
+    }
+
+    fn sync_work_panel_overlay_mode(
+        &mut self,
+        window: Option<&mut Window>,
+        from_resize: bool,
         cx: &mut Context<Self>,
     ) {
         self.refresh_work_panel_preview_on_front_change(cx);
@@ -431,6 +469,8 @@ impl MainWindow {
         let view = self.work_panel_frame_view();
         let should_register = view.placement == WorkPanelPlacement::Overlay;
         if should_register && !self.work_panel.overlay_registered {
+            // In a narrow window only one overlay is open at a time (U3a).
+            self.close_sidebar_overlay_silently(cx);
             let weak = cx.entity().downgrade();
             let handler: CloseHandler = Box::new(move |window, cx| {
                 let updated = weak.update(cx, |view, cx| {
@@ -454,9 +494,15 @@ impl MainWindow {
             self.work_panel.overlay_registered = false;
             if let Some(window) = window {
                 let fallback = self.work_panel.toggle_focus.clone();
-                self.work_panel
-                    .overlay_focus_return
-                    .restore_or(&fallback, window, cx);
+                if from_resize {
+                    self.work_panel
+                        .overlay_focus_return
+                        .restore_after_resize(&fallback, window, cx);
+                } else {
+                    self.work_panel
+                        .overlay_focus_return
+                        .restore_or(&fallback, window, cx);
+                }
             }
         }
     }
@@ -465,6 +511,7 @@ impl MainWindow {
         &self,
         theme: &Theme,
         route_content: Div,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let Some(key) = self.current_work_panel_thread_key() else {
@@ -476,7 +523,7 @@ impl MainWindow {
         let state = self.work_panel.model.thread(&key);
         let has_project = self.work_panel_has_project();
         let open = state.is_open() && has_project;
-        let base = self.render_thread_area(theme, route_content, has_project, open, cx);
+        let base = self.render_thread_area(theme, route_content, has_project, open, window, cx);
         let frame = self.work_panel_frame_view();
         let row = div()
             .relative()
@@ -489,7 +536,7 @@ impl MainWindow {
             row
         } else {
             let focus_handles = self.work_panel_tab_focuses(&state);
-            self.render_work_panel_on_row(row, theme, &state, &focus_handles, cx)
+            self.render_work_panel_on_row(row, theme, &state, &focus_handles, window, cx)
         };
         div()
             .absolute()
@@ -503,6 +550,7 @@ impl MainWindow {
     fn work_panel_tab_handlers(
         &self,
         state: &WorkPanelThreadState,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> WorkPanelTabHandlers {
         let preview_key = state
@@ -514,7 +562,7 @@ impl MainWindow {
             .active_tab()
             .filter(|tab| tab.file_diff().is_some())
             .and_then(|_| self.current_work_panel_thread_key())
-            .and_then(|key| self.work_panel.diff.handlers_for(&key, cx));
+            .and_then(|key| self.work_panel.diff.handlers_for(&key, window, cx));
         WorkPanelTabHandlers {
             select: tab_select_action(cx),
             close: tab_close_action(cx),
@@ -530,11 +578,12 @@ impl MainWindow {
         theme: &Theme,
         state: &WorkPanelThreadState,
         focus_handles: &[WorkPanelTabFocus],
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let frame = self.work_panel_frame_view();
-        let handlers = self.work_panel_tab_handlers(state, cx);
-        let origin = current_focus_origin(cx);
+        let handlers = self.work_panel_tab_handlers(state, window, cx);
+        let origin = window_focus_origin(window, cx);
         match frame.placement {
             WorkPanelPlacement::Docked => row.child(render_work_panel_panel(
                 theme,
@@ -570,6 +619,7 @@ impl MainWindow {
         theme: &Theme,
         has_project: bool,
         open: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let toggle_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
@@ -577,7 +627,7 @@ impl MainWindow {
         });
         let toggle = render_work_panel_toggle(
             theme,
-            current_focus_origin(cx),
+            window_focus_origin(window, cx),
             has_project,
             open,
             self.environment.keyboard_bindings(),
@@ -606,9 +656,10 @@ impl MainWindow {
         main_area: Div,
         has_project: bool,
         open: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let header = self.render_thread_header(theme, has_project, open, cx);
+        let header = self.render_thread_header(theme, has_project, open, window, cx);
         let conversation = div()
             .id(WORK_PANEL_CONVERSATION_ID)
             .debug_selector(|| WORK_PANEL_CONVERSATION_ID.to_string())
@@ -647,14 +698,12 @@ impl MainWindow {
 
     fn focus_work_panel_active_tab(&self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.current_work_panel_state();
-        let Some(active) = state.active_tab() else {
-            return;
-        };
-        let Some(focus) = self.work_panel.tab_focuses.get(&active.key()) else {
-            return;
-        };
-        let handle = focus.tab.clone();
-        window.focus(&handle, cx);
+        if let Some(active) = state.active_tab()
+            && let Some(focus) = self.work_panel.tab_focuses.get(&active.key())
+        {
+            let handle = focus.tab.clone();
+            window.focus(&handle, cx);
+        }
     }
 
     fn focus_work_panel_after_close(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -666,6 +715,10 @@ impl MainWindow {
             window.focus(&handle, cx);
             return;
         }
+        if self.work_panel_frame_view().placement == WorkPanelPlacement::Overlay {
+            window.focus(&self.work_panel.panel_focus, cx);
+            return;
+        }
         if let Some(composer) = self.composer_view() {
             let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
             window.focus(&handle, cx);
@@ -673,38 +726,33 @@ impl MainWindow {
     }
 
     fn on_work_panel_outside_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.work_panel.overlay_registered {
-            return;
+        if self.work_panel.overlay_registered {
+            self.finish_close_work_panel_overlay(true, window, cx);
         }
-        self.close_work_panel_overlay(window, cx);
-    }
-
-    fn close_work_panel_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.current_work_panel_thread_key() else {
-            return;
-        };
-        let state = self.work_panel.model.thread(&key);
-        if !state.is_open() {
-            return;
-        }
-        self.work_panel.model = self.work_panel.model.clone().set_open(&key, false);
-        self.open_parts
-            .update(cx, |state, _| state.close(OVERLAY_PART_ID));
-        self.work_panel.overlay_registered = false;
-        let fallback = self.work_panel.toggle_focus.clone();
-        self.work_panel
-            .overlay_focus_return
-            .restore_or(&fallback, window, cx);
-        cx.notify();
     }
 
     fn close_work_panel_from_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_close_work_panel_overlay(false, window, cx);
+    }
+
+    fn finish_close_work_panel_overlay(
+        &mut self,
+        remove_part: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(key) = self.current_work_panel_thread_key() else {
             return;
         };
         let state = self.work_panel.model.thread(&key);
         if state.is_open() {
             self.work_panel.model = self.work_panel.model.clone().set_open(&key, false);
+        } else if remove_part {
+            return;
+        }
+        if remove_part {
+            self.open_parts
+                .update(cx, |state, _| state.close(OVERLAY_PART_ID));
         }
         self.work_panel.overlay_registered = false;
         let fallback = self.work_panel.toggle_focus.clone();
@@ -730,7 +778,7 @@ fn tab_select_action(cx: &mut Context<MainWindow>) -> WorkPanelTabAction {
     let weak = cx.entity().downgrade();
     Rc::new(move |index, _event, window, cx| {
         let _ = weak.update(cx, |view, cx| {
-            view.activate_work_panel_tab(index, window, cx);
+            view.activate_work_panel_tab(index, window, cx)
         });
     })
 }
@@ -739,9 +787,7 @@ fn tab_close_action(cx: &mut Context<MainWindow>) -> WorkPanelTabAction {
     let weak = cx.entity().downgrade();
     Rc::new(move |index, _event, window, cx| {
         cx.stop_propagation();
-        let _ = weak.update(cx, |view, cx| {
-            view.close_work_panel_tab(index, window, cx);
-        });
+        let _ = weak.update(cx, |view, cx| view.close_work_panel_tab(index, window, cx));
     })
 }
 

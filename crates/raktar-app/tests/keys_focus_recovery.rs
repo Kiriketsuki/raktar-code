@@ -12,7 +12,7 @@ use gpui::{
 };
 use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
-use raktar_app::control_look::{current_focus_origin, focus_mark_visible};
+use raktar_app::control_look::{focus_mark_visible, window_focus_origin};
 use raktar_app::control_look_rule::{ControlKind, FocusOrigin};
 use raktar_app::environment_bindings::KeyboardBindings;
 use raktar_app::environment_data::EnvironmentViewData;
@@ -277,7 +277,7 @@ fn focused_element_id(tree_json: &str) -> Option<String> {
         .get(focus_key)?
         .get("element_id")?
         .as_str()
-        .map(str::to_string)
+        .map(|raw| support::normalize_element_id(raw).to_string())
 }
 
 fn tab_until_element_id(visual: &mut VisualTestContext, element_id: &str) {
@@ -343,7 +343,7 @@ fn b73_a33_k1_answer_approval_card_moves_focus_to_composer(cx: &mut TestAppConte
         "expected composer to take focus after answering the approval card"
     );
     assert_eq!(
-        visual.update(|_, cx| current_focus_origin(cx)),
+        visual.update(|window, cx| window_focus_origin(window, cx)),
         FocusOrigin::Keyboard
     );
 }

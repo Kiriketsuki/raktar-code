@@ -151,6 +151,13 @@ pub fn a11y_tree(cx: &mut VisualTestContext) -> String {
         .unwrap_or_default()
 }
 
+/// Strip GPUI's Rust Debug wrapper `Name("...")` from `debug_a11y_tree_json()` `element_id` values.
+pub fn normalize_element_id(raw: &str) -> &str {
+    raw.strip_prefix("Name(\"")
+        .and_then(|rest| rest.strip_suffix("\")"))
+        .unwrap_or(raw)
+}
+
 pub fn bounds_of(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
     let key: &'static str = Box::leak(selector.to_string().into_boxed_str());
     cx.debug_bounds(key)

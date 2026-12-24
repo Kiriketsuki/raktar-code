@@ -15,7 +15,7 @@ use jiff::Timestamp;
 use crate::app_lifecycle::{fatal_shown, with_drafts, with_sidebar_visits};
 use crate::catalog_data::ThreadRow;
 use crate::control_look::{
-    ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
+    ControlLook, apply_control_look, control_focus_handle, window_focus_origin,
 };
 use crate::draft_rows_view::DraftRowsView;
 use crate::main_window::MainWindow;
@@ -117,16 +117,22 @@ impl MainWindow {
     pub(crate) fn render_sidebar_content(
         &mut self,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> SidebarContent {
         self.update_thread_list(cx);
         self.sync_thread_list_timer(cx);
-        let header = self.render_sidebar_header(theme, cx);
+        let header = self.render_sidebar_header(theme, window, cx);
         let list = self.render_sidebar_list(theme, cx);
         SidebarContent { header, list }
     }
 
-    fn render_sidebar_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar_header(
+        &mut self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let chords = effective_new_thread_chords(self.environment.keyboard_bindings());
         let labels: Vec<String> = chords
             .iter()
@@ -136,7 +142,7 @@ impl MainWindow {
             texts::sidebar_tooltip_text(texts::SIDEBAR_NEW_THREAD_LABEL, &labels.join(", "));
         let enabled = self.new_thread_enabled(cx);
         let focus = self.thread_list.new_thread_focus.clone();
-        let origin = current_focus_origin(cx);
+        let origin = window_focus_origin(window, cx);
         let tooltip_for_view = tooltip.clone();
         let mut button = div()
             .id(SIDEBAR_NEW_THREAD_ID)
@@ -248,7 +254,7 @@ impl MainWindow {
     ) -> AnyElement {
         let theme = crate::main_window::current_theme(cx);
         let handle = self.sidebar_row_focus(thread_row_id(&row.thread_id), window, cx);
-        let element = self.thread_row_element(row, &handle, &theme, cx);
+        let element = self.thread_row_element(row, &handle, &theme, window, cx);
         let element = attach_title(element, row);
         attach_status_slot(element, row, &theme).into_any_element()
     }
@@ -258,13 +264,14 @@ impl MainWindow {
         row: &ThreadListRow,
         handle: &FocusHandle,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let row_id = thread_row_id(&row.thread_id);
         let debug_id = row_id.clone();
         let click_thread = row.thread_id.clone();
         let press_row = row_id.clone();
-        let origin = current_focus_origin(cx);
+        let origin = window_focus_origin(window, cx);
         let element = div()
             .id(row_id)
             .debug_selector(move || debug_id.clone())

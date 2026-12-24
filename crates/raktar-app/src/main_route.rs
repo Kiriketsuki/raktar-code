@@ -10,7 +10,7 @@ use gpui::{
 use crate::add_step;
 use crate::app_lifecycle::{local_state, retry_shell, set_drafts, set_shell_thread};
 use crate::client_ids::{new_draft_id, random_id_source};
-use crate::control_look::{ControlLook, apply_control_look, current_focus_origin};
+use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::control_look_rule::FocusOrigin;
 use crate::draft_view::{DraftRenderInput, render_draft_view};
 use crate::error_notice::ErrorOrigin;
@@ -195,7 +195,7 @@ impl MainWindow {
         } else {
             window_width
         };
-        let focus_origin = current_focus_origin(cx);
+        let focus_origin = window_focus_origin(window, cx);
         let column_width = crate::timeline_layout::column_layout(window_width, area_width).width;
         let stop_line = self.stop_line().cloned().map(|line| {
             let run_id = line.run_id.clone();
@@ -221,7 +221,7 @@ impl MainWindow {
         let retry_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| {
             this.retry_home_draft_open(cx);
         });
-        let top_notices = self.render_top_notices(theme, cx);
+        let top_notices = self.render_top_notices(theme, window, cx);
         let input = RouteRenderInput {
             home_focus: &self.home_focus,
             focus_origin,
@@ -236,7 +236,7 @@ impl MainWindow {
             timeline: &self.timeline,
         };
         let content = render_route_content(theme, self.view.result(), input);
-        self.render_work_panel_route(theme, content, cx)
+        self.render_work_panel_route(theme, content, window, cx)
     }
 
     pub(crate) fn maybe_start_home_draft(&mut self, cx: &mut Context<Self>) {

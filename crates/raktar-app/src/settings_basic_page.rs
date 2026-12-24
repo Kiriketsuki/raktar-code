@@ -1,9 +1,9 @@
 //! Basic preferences page of spec 15 B14 to B19 and B39 to B40.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Context, Role, div, px, rgb};
+use gpui::{AnyElement, ClickEvent, Context, Role, Window, div, px, rgb};
 
-use crate::control_look::{ControlLook, apply_control_look, current_focus_origin};
+use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::preferences::{ClockFormat, DevicePreferences, InterfaceLanguage};
 use crate::settings_controls::{render_page_heading, render_radio_option, render_setting_section};
 use crate::settings_model::{CLOCK_FORMATS, INTERFACE_LANGUAGES, PreferenceChoice};
@@ -19,8 +19,10 @@ pub(crate) fn render(
     screen: &SettingsScreen,
     theme: &Theme,
     preferences: &DevicePreferences,
+    window: &Window,
     cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
+    let origin = window_focus_origin(window, cx);
     let mut column = div()
         .id("settings-page-basic")
         .debug_selector(|| "settings-page-basic".to_string())
@@ -34,10 +36,16 @@ pub(crate) fn render(
         .gap(px(SETTINGS_CONTENT_PADDING))
         .p(px(SETTINGS_CONTENT_PADDING))
         .child(render_page_heading(theme, texts::PAGE_BASIC_TITLE))
-        .child(render_language_section(screen, theme, preferences, cx))
-        .child(render_clock_section(screen, theme, preferences, cx));
+        .child(render_language_section(
+            screen,
+            theme,
+            preferences,
+            origin,
+            cx,
+        ))
+        .child(render_clock_section(screen, theme, preferences, origin, cx));
     if preferences.can_restore_defaults() {
-        column = column.child(render_restore_control(screen, theme, true, cx));
+        column = column.child(render_restore_control(screen, theme, true, origin, cx));
     }
     column.into_any_element()
 }
@@ -46,9 +54,9 @@ fn render_language_section(
     screen: &SettingsScreen,
     theme: &Theme,
     preferences: &DevicePreferences,
+    origin: crate::control_look_rule::FocusOrigin,
     cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
-    let origin = current_focus_origin(cx);
     let mut options = Vec::new();
     for (language, focus) in INTERFACE_LANGUAGES
         .iter()
@@ -77,9 +85,9 @@ fn render_clock_section(
     screen: &SettingsScreen,
     theme: &Theme,
     preferences: &DevicePreferences,
+    origin: crate::control_look_rule::FocusOrigin,
     cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
-    let origin = current_focus_origin(cx);
     let mut options = Vec::new();
     for (format, focus) in CLOCK_FORMATS.iter().copied().zip(screen.clock_focus.iter()) {
         let click = cx.listener(
@@ -104,9 +112,9 @@ fn render_restore_control(
     screen: &SettingsScreen,
     theme: &Theme,
     enabled: bool,
+    origin: crate::control_look_rule::FocusOrigin,
     cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
-    let origin = current_focus_origin(cx);
     let mut element = div()
         .id("settings-restore-defaults")
         .debug_selector(|| "settings-restore-defaults".to_string())

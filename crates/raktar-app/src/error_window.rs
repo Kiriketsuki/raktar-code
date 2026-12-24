@@ -8,8 +8,9 @@ use gpui::{
 
 use crate::app_lifecycle::claim_fatal_error;
 use crate::control_look::{
-    ControlLook, apply_control_look, control_focus_handle, focus_origin_watcher, handle_window_tab,
-    install_focus_origin, sync_focus_origin, window_focus_origin,
+    ControlLook, apply_control_look, control_focus_handle, cycle_focus_handles,
+    focus_origin_watcher, install_focus_origin, is_plain_tab_key, remove_window_focus_state,
+    sync_focus_origin, window_focus_origin,
 };
 use crate::error_notice::ErrorOrigin;
 use crate::main_window::{body_text, current_theme, heading_text};
@@ -23,6 +24,7 @@ use crate::theme::{
 pub struct ErrorDialog {
     origin: ErrorOrigin,
     message: String,
+    root_focus: gpui::FocusHandle,
     quit_focus: gpui::FocusHandle,
 }
 
@@ -33,18 +35,23 @@ impl ErrorDialog {
         Self {
             origin,
             message,
+            root_focus: cx.focus_handle(),
             quit_focus: control_focus_handle(cx),
         }
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if handle_window_tab(event, window, cx) {
+        if is_plain_tab_key(event) {
+            let handles = [self.quit_focus.clone()];
+            let _ = cycle_focus_handles(&handles, event.keystroke.modifiers.shift, window, cx);
             cx.stop_propagation();
         }
     }
 
     fn install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.on_window_should_close(cx, |_window, cx| {
+        let handle = window.window_handle();
+        window.on_window_should_close(cx, move |_window, cx| {
+            remove_window_focus_state(handle, cx);
             cx.quit();
             true
         });
@@ -55,6 +62,9 @@ impl ErrorDialog {
 
 impl Render for ErrorDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if window.focused(cx).is_none() {
+            window.focus(&self.root_focus, cx);
+        }
         sync_focus_origin(window, cx);
         let theme = current_theme(cx);
         let focus_origin = window_focus_origin(window, cx);
@@ -89,6 +99,7 @@ impl Render for ErrorDialog {
             .gap(px(CONTENT_GAP))
             .p(px(ERROR_DIALOG_PADDING))
             .bg(rgb(theme.palette.background))
+            .track_focus(&self.root_focus)
             .on_key_down(cx.listener(ErrorDialog::on_key_down))
             .child(focus_origin_watcher())
             .child(heading_text(&theme, texts::error_heading(self.origin)))

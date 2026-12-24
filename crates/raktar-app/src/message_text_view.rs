@@ -14,7 +14,7 @@ use gpui::{
 };
 
 use crate::control_look::{
-    apply_selectable_text_cursor, control_focus_handle, current_focus_origin,
+    apply_selectable_text_cursor, control_focus_handle, window_focus_origin,
 };
 use crate::control_look_rule::FocusOrigin;
 use crate::message_text_code_block::render_code_block;
@@ -229,14 +229,6 @@ impl MessageTextView {
         self.model.selection().is_some()
     }
 
-    pub(crate) fn owns_focus_handle(&self, handle: &FocusHandle) -> bool {
-        &self.focus_handle == handle
-            || self
-                .controls
-                .values()
-                .any(|controls| &controls.wrap == handle || &controls.copy == handle)
-    }
-
     pub(crate) fn has_focused_control(&self, window: &Window) -> bool {
         self.controls
             .values()
@@ -264,7 +256,7 @@ impl MessageTextView {
         cx: &mut Context<Self>,
     ) -> (FocusHandle, AnyElement) {
         let palette = theme::palette_for(cx);
-        let focus_origin = current_focus_origin(cx);
+        let focus_origin = window_focus_origin(window, cx);
         let now = self.now(cx);
         let blocks = self.model.blocks();
         let Some(block) = blocks.get(block_index) else {
@@ -379,7 +371,7 @@ impl Render for MessageTextView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders = self.renders.saturating_add(1);
         let palette = theme::palette_for(cx);
-        let focus_origin = current_focus_origin(cx);
+        let focus_origin = window_focus_origin(window, cx);
         let now = self.now(cx);
         let mut state = RenderState {
             model: &self.model,

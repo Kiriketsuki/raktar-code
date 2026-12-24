@@ -11,7 +11,7 @@ use raktar_client::CatalogPhase;
 
 use crate::app_lifecycle::{drafts_revision, with_drafts};
 use crate::catalog_data::ProjectRow;
-use crate::control_look::{ControlLook, apply_control_look, current_focus_origin};
+use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::draft_rows_model::{DraftRow, DraftRowsInput, build_draft_rows};
 use crate::draft_rows_texts;
 use crate::main_window::MainWindow;
@@ -218,7 +218,7 @@ impl MainWindow {
         let debug_id = row_id.clone();
         let press_row = row_id.clone();
         let click_draft = row.draft_id.clone();
-        let origin = current_focus_origin(cx);
+        let origin = window_focus_origin(window, cx);
         let element = div()
             .id(row_id)
             .debug_selector(move || debug_id.clone())

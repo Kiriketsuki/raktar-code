@@ -3,6 +3,7 @@
 mod composer;
 mod composition;
 mod edit;
+mod focus_state;
 mod input;
 pub mod layout;
 pub mod model;
@@ -15,6 +16,9 @@ pub mod undo;
 mod render;
 mod view;
 
+pub(crate) use focus_state::{
+    install_text_field_focus, non_composer_text_field_focused, text_field_composition_open,
+};
 pub use layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
 pub use model::{FieldMode, ShownRow, TextConfig, TextModel};
 pub use moves::{KeyModifiers, MoveCommand, Platform, command_for_key};
@@ -23,4 +27,3 @@ pub use undo::{TYPING_PAUSE_MS, UNDO_LIMIT_BYTES, UNDO_LIMIT_ENTRIES};
 pub use view::{
     PaintMarks, RenderStats, TextEvent, TextFieldProps, TextFieldView, TextKey, TextKeyEvent,
 };
-pub(crate) use view::{install_text_field_focus, non_composer_text_field_focused};

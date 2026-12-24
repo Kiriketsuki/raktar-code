@@ -23,7 +23,7 @@ use crate::chooser_view::{ChooserEvent, ComposerRowTargets, render_composer_row}
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::composer_model::{TextCheck, thread_provider};
 use crate::composer_row_layout::composer_row_layout;
-use crate::control_look::{current_focus_origin, record_pending_check_return};
+use crate::control_look::{record_pending_check_return, window_focus_origin};
 use crate::local_state::put_draft;
 use crate::main_window::MainWindow;
 use crate::model_choice::{
@@ -357,6 +357,7 @@ impl MainWindow {
         theme: &Theme,
         view: &ChooserViewModel,
         width: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let Some(popup) = self.composer.popup.clone() else {
@@ -392,7 +393,7 @@ impl MainWindow {
             stop,
             stop_click,
             popup_anchor: self.composer.chooser_anchor,
-            focus_origin: current_focus_origin(cx),
+            focus_origin: window_focus_origin(window, cx),
         };
         render_composer_row(theme, view, layout, changing, popup, targets)
     }
@@ -566,6 +567,7 @@ impl MainWindow {
     pub(crate) fn agent_notice_element(
         &self,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let view = self.agent_notice_view(cx)?;
@@ -590,7 +592,7 @@ impl MainWindow {
             check_focus: &self.composer.notice_check_focus,
             settings_focus: &self.composer.notice_settings_focus,
             close_focus: &self.composer.notice_close_focus,
-            focus_origin: current_focus_origin(cx),
+            focus_origin: window_focus_origin(window, cx),
         };
         Some(render_agent_notice(theme, &view, actions))
     }

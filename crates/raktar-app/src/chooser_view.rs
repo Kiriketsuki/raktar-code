@@ -18,8 +18,8 @@ use crate::chooser_model::{ChooserViewModel, ModelRow, ProviderLine};
 use crate::chooser_texts;
 use crate::composer_row_layout::ComposerRowLayout;
 use crate::control_look::{
-    control_focus_handle, current_focus_origin, cycle_focus_handles, is_plain_tab_key,
-    record_keyboard_focus_step,
+    control_focus_handle, cycle_focus_handles, is_plain_tab_key, record_keyboard_focus_step,
+    window_focus_origin,
 };
 use crate::control_look_rule::FocusOrigin;
 use crate::home_view::ClickAction;
@@ -316,6 +316,9 @@ impl ChooserPopupView {
         cx: &mut Context<Self>,
     ) {
         if is_plain_tab_key(event) {
+            if crate::text_field::text_field_composition_open(window, cx) {
+                return;
+            }
             self.handle_tab(event.keystroke.modifiers.shift, window, cx);
             cx.stop_propagation();
         } else if event.keystroke.key.as_str() == "escape" {
@@ -333,6 +336,10 @@ impl ChooserPopupView {
         let Some(key) = key_from_text(event.keystroke.key.as_str()) else {
             return;
         };
+        if event.is_held && matches!(key, ChooserKey::Enter | ChooserKey::Space) {
+            cx.stop_propagation();
+            return;
+        }
         let (next, action) = chooser_key_action(&self.open, &self.model_rows, &self.mode_rows, key);
         self.open = next;
         match action {
@@ -356,8 +363,13 @@ impl ChooserPopupView {
         }
     }
 
-    fn panel_children(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let origin = current_focus_origin(cx);
+    fn panel_children(
+        &mut self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let origin = window_focus_origin(window, cx);
         let mut children = Vec::new();
         if self.open.panel == OpenPanel::Models {
             if let Some(line) = self.provider_line.clone() {
@@ -383,7 +395,9 @@ impl ChooserPopupView {
                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                             if is_activate_key(event) {
                                 cx.stop_propagation();
-                                this.show_modes(window, cx);
+                                if !event.is_held {
+                                    this.show_modes(window, cx);
+                                }
                             }
                         }));
                 }
@@ -514,7 +528,7 @@ impl Render for ChooserPopupView {
         }
         let theme = crate::main_window::current_theme(cx);
         let (id, label) = panel_ids(self.open.panel);
-        let children = self.panel_children(&theme, cx);
+        let children = self.panel_children(&theme, window, cx);
         let (max_height, bottom) = popup_dimensions(self.placement, window);
         div()
             .id(id)

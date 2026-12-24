@@ -16,7 +16,7 @@ use crate::chooser_list_view::{
 };
 use crate::chooser_model::{ChooserViewModel, ModelRow, ProviderLine};
 use crate::chooser_texts;
-use crate::composer_row_layout::ComposerRowLayout;
+use crate::composer_row_layout::{ComposerRowLayout, PopupPlacement, PopupVertical};
 use crate::control_look::{
     control_focus_handle, cycle_focus_handles, is_plain_tab_key, record_keyboard_focus_step,
     window_focus_origin,
@@ -28,8 +28,8 @@ use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::permission_mode_view::ModeRow;
 use crate::stop_host::StopButtonInput;
 use crate::theme::{
-    CHOOSER_LIST_MAX_HEIGHT, COMPOSER_ROW_GAP, COMPOSER_ROW_HEIGHT, COMPOSER_ROW_PADDING_X,
-    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, PANEL_WIDTH, TEXT_SIZE_BODY, Theme,
+    COMPOSER_ROW_GAP, COMPOSER_ROW_HEIGHT, COMPOSER_ROW_PADDING_X, CONTENT_GAP, CONTROL_PADDING_X,
+    CONTROL_PADDING_Y, PANEL_WIDTH, TEXT_SIZE_BODY, Theme,
 };
 
 const CHOOSER_PART_ID: &str = "composer-chooser-list";
@@ -63,23 +63,7 @@ pub(crate) struct PopupContent {
 pub(crate) enum PopupAnchor {
     Chooser,
     Mode,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct PopupPlacement {
-    pub field_height: f32,
-    pub above_field: bool,
-    pub max_height: f32,
-}
-
-impl Default for PopupPlacement {
-    fn default() -> Self {
-        Self {
-            field_height: 0.0,
-            above_field: false,
-            max_height: CHOOSER_LIST_MAX_HEIGHT,
-        }
-    }
+    BelowMode,
 }
 
 pub struct ChooserPopupView {
@@ -482,18 +466,28 @@ fn render_mode_rows(
     }
 }
 
-fn popup_dimensions(placement: PopupPlacement, window: &Window) -> (f32, f32) {
-    let max_height = if placement.above_field {
-        placement.max_height
+fn popup_max_height(placement: PopupPlacement, window: &Window) -> f32 {
+    match placement.vertical {
+        PopupVertical::AboveField | PopupVertical::BelowControl => placement.max_height,
+        PopupVertical::AboveControl if placement.max_height > 0.0 => placement.max_height,
+        PopupVertical::AboveControl => list_max_height(window),
+    }
+}
+
+fn position_popup(panel: Stateful<Div>, placement: PopupPlacement) -> Stateful<Div> {
+    let panel = if placement.align_right {
+        panel.right(px(0.0))
     } else {
-        list_max_height(window)
+        panel.left(px(0.0))
     };
-    let bottom = if placement.above_field {
-        COMPOSER_ROW_HEIGHT + placement.field_height + 2.0 * CONTENT_GAP
-    } else {
-        COMPOSER_ROW_HEIGHT + COMPOSER_ROW_GAP
-    };
-    (max_height, bottom)
+    match placement.vertical {
+        PopupVertical::BelowControl => panel.top(px(COMPOSER_ROW_HEIGHT + COMPOSER_ROW_GAP)),
+        PopupVertical::AboveField => {
+            let bottom = COMPOSER_ROW_HEIGHT + placement.field_height + 2.0 * CONTENT_GAP;
+            panel.bottom(px(bottom))
+        }
+        PopupVertical::AboveControl => panel.bottom(px(COMPOSER_ROW_HEIGHT + COMPOSER_ROW_GAP)),
+    }
 }
 
 fn popup_scroll_area(scroll: &ScrollHandle, children: Vec<AnyElement>) -> Stateful<Div> {
@@ -516,8 +510,8 @@ impl Render for ChooserPopupView {
         let theme = crate::main_window::current_theme(cx);
         let (id, label) = panel_ids(self.open.panel);
         let children = self.panel_children(&theme, window, cx);
-        let (max_height, bottom) = popup_dimensions(self.placement, window);
-        div()
+        let max_height = popup_max_height(self.placement, window);
+        let panel = div()
             .id(id)
             .debug_selector(|| id.to_string())
             .accessibility_id(id)
@@ -533,8 +527,6 @@ impl Render for ChooserPopupView {
                 }
             }))
             .absolute()
-            .left(px(0.0))
-            .bottom(px(bottom))
             .w(px(PANEL_WIDTH))
             .max_h(px(max_height))
             .occlude()
@@ -546,8 +538,8 @@ impl Render for ChooserPopupView {
             .rounded_md()
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
-            .child(popup_scroll_area(&self.scroll, children))
-            .into_any_element()
+            .child(popup_scroll_area(&self.scroll, children));
+        position_popup(panel, self.placement).into_any_element()
     }
 }
 
@@ -570,7 +562,7 @@ pub(crate) fn render_composer_row(
     view: &ChooserViewModel,
     layout: ComposerRowLayout,
     mode_changing: bool,
-    popup: Entity<ChooserPopupView>,
+    mut popup: Option<Entity<ChooserPopupView>>,
     targets: ComposerRowTargets,
 ) -> Div {
     let ComposerRowTargets {
@@ -608,7 +600,6 @@ pub(crate) fn render_composer_row(
             mode_click,
         ));
     }
-    let mut popup = Some(popup);
     if popup_anchor == PopupAnchor::Mode
         && layout.mode_width > 0.0
         && let Some(popup) = popup.take()
@@ -633,6 +624,45 @@ pub(crate) fn render_composer_row(
         send_click,
     ));
     row
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_below_mode_row(
+    theme: &Theme,
+    view: &ChooserViewModel,
+    layout: ComposerRowLayout,
+    mode_changing: bool,
+    popup: Option<Entity<ChooserPopupView>>,
+    mode_focus: FocusHandle,
+    focus_origin: FocusOrigin,
+    mode_click: ClickAction,
+) -> Option<Div> {
+    if layout.below_mode_width <= 0.0 {
+        return None;
+    }
+    let mut mode_dom = div().relative().child(mode_view::mode_slot(
+        theme,
+        view,
+        layout.below_mode_width,
+        mode_changing,
+        mode_focus,
+        focus_origin,
+        mode_click,
+    ));
+    if let Some(popup) = popup {
+        mode_dom = mode_dom.child(popup);
+    }
+    Some(
+        div()
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .w_full()
+            .h(px(COMPOSER_ROW_HEIGHT))
+            .child(mode_dom),
+    )
 }
 
 fn composer_row_base() -> Div {

@@ -29,6 +29,10 @@ function Save-DarkScreenshots {
     try {
         Save-Screenshots -WindowHandle $Run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-dark.png' -WindowName 'window-dark.png'
         Add-SummaryLine '- Dark pictures: screen-dark.png and window-dark.png.'
+        if (-not (Leave-WelcomeGate -Handle $Run.Handle)) {
+            Add-Failure 'Second start: the runner did not leave the welcome gate.'
+            return $false
+        }
         Save-Screenshots -WindowHandle $Run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-home-empty-dark.png' -WindowName 'home-empty-dark.png'
         Add-SummaryLine '- Dark empty home pictures: home-empty-dark.png and screen-home-empty-dark.png.'
         return $true

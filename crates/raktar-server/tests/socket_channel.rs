@@ -20,7 +20,7 @@ use raktar_wire::{
 use serde_json::{Value as JsonValue, json};
 
 const HOST: &str = "127.0.0.1";
-const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_TIMEOUT: Duration = WAIT_TIMEOUT;
 const BASE_SECONDS: i64 = 1_798_761_600;
 /// A catalog row carries a thread record with a large title.
 /// One row frame is about 16 KiB, so the 8 MiB window holds about 508 rows.

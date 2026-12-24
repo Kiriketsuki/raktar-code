@@ -36,7 +36,7 @@ use serde_json::{Value as JsonValue, json};
 const THREAD_ID: &str = "thread-1";
 const SECOND_THREAD_ID: &str = "thread-2";
 const FIXED_TIME: &str = "2027-01-01T00:00:00Z";
-const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+const FRAME_TIMEOUT: Duration = common::WAIT_TIMEOUT;
 const CATALOG_MIGRATION_NAME: &str = "thread-catalog-row-v1";
 
 fn recv_frame(client: &mut WebSocketClient) -> Envelope {

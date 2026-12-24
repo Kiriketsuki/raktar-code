@@ -21,8 +21,8 @@ const MAKER_FIELD: &str = "maker";
 const ROLE_FIELD: &str = "role";
 const CREATED_AT_FIELD: &str = "created_at";
 const PID_FILE_NAME: &str = "agent.pid";
-const PID_FILE_WAIT: Duration = Duration::from_secs(5);
-const PROCESS_EXIT_WAIT: Duration = Duration::from_secs(5);
+const PID_FILE_WAIT: Duration = common::WAIT_TIMEOUT;
+const PROCESS_EXIT_WAIT: Duration = common::WAIT_TIMEOUT;
 const PROCESS_POLL: Duration = Duration::from_millis(20);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -68,7 +68,7 @@ function Start-ChooserRun {
     $stateHome = Join-Path $localAppData 'raktar-code'
     $workspace = Join-Path $base 'workspace'
     Invoke-SeedProjectServer -StateHome $stateHome -LocalAppData $localAppData -WorkspaceRoot $workspace -AgentExe $AgentExe | Out-Null
-    Write-PlacementFile -Path (Join-Path $stateHome 'window-placement.json') -Values @{ X = 0; Y = 0; Width = 1000; Height = 740; Maximized = $false } | Out-Null
+    Write-PlacementFile -Path (Join-Path $stateHome 'window-placement.json') -Values @{ X = 0; Y = 0; Width = 1000; Height = 700; Maximized = $false } | Out-Null
     if ($Dark) { [void](Write-DarkPreferences -StateHome $stateHome) }
     $run = Start-AppRun -Tag "run-$BaseName" -LocalAppData $localAppData -ExtraEnv $ExtraEnv -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir
     if (-not $run.Visible) {

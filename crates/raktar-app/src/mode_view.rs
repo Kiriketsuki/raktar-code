@@ -9,6 +9,7 @@ use gpui::{
 use crate::chooser_texts;
 use crate::home_view::ClickAction;
 use crate::permission_mode_view::ModeRow;
+use crate::settings_texts;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::theme::{
     COMPOSER_ROW_HEIGHT, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme,
@@ -112,8 +113,23 @@ pub(crate) fn mode_row(theme: &Theme, row: &ModeRow, active: bool) -> Stateful<D
         }))
         .when(active || row.selected, |row| {
             row.bg(rgb(theme.palette.sidebar))
-        })
+        });
+    let mut line = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .w_full()
         .child(row.label);
+    if row.selected {
+        line = line.child(
+            div()
+                .id("permission-mode-selected")
+                .debug_selector(|| "permission-mode-selected".to_string())
+                .child(settings_texts::SELECTED_MARK),
+        );
+    }
+    element = element.child(line);
     if !row.enabled {
         element = element.aria_description(DISABLED_DESCRIPTION);
     }

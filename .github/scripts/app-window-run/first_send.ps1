@@ -4,7 +4,7 @@ function Invoke-FirstSendRun {
     $localAppData = Join-Path $base 'localappdata'
     $stateHome = Join-Path $localAppData 'raktar-code'
     $workspace = Join-Path $base 'workspace'
-    $agentExe = Join-Path $ProgramDir 'raktar-fake-agent.exe'
+    $agentExe = $FakeAgentProgramPath
     try {
         Invoke-SeedProjectServer -StateHome $stateHome -LocalAppData $localAppData -WorkspaceRoot $workspace -AgentExe $agentExe
     } catch {

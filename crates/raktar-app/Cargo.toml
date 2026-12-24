@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+build = "build.rs"
 
 [[bin]]
 name = "raktar"
@@ -27,6 +28,9 @@ unicode-segmentation = "1.14.0"
 [target.'cfg(target_os = "windows")'.dependencies]
 raktar-win32 = { path = "../raktar-win32" }
 windows-registry = "0.6.1"
+
+[build-dependencies]
+embed-resource = "3.0.12"
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }

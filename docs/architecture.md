@@ -40,7 +40,7 @@ The table lists each crate, its purpose, its allowed dependencies and the later 
 | `raktar-server` | One environment server process. It owns tasks, command order, storage, host link and provider workers. | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-win32` on Windows, `raktar-provider-acp`, `tokio`, `axum`, `futures`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` | Rust |
 | `raktar-client` | Client side of the wire protocol for the desktop app and tests. It owns connection, access session, subscriptions and cursor resume. | `raktar-wire`, `serde`, `serde_json`, `tokio`, `futures`, `reqwest`, `tokio-tungstenite` | Rust |
 | `raktar-fake-agent` | Small fake ACP agent binary. Tests use it as one local ACP agent. | `agent-client-protocol` with `stdio`, `tokio` | Rust |
-| `raktar-app` | Native desktop app and desktop shell. The crate exists on main as an empty window. It is a client of one local server. | `raktar-client`, `raktar-wire`, `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom`, `icu_properties`, `icu_normalizer`, `jiff`, `unicode-segmentation`, `raktar-win32` and `windows-registry` (Windows only) | Rust |
+| `raktar-app` | Native desktop app and desktop shell. The crate exists on main as an empty window. It is a client of one local server. | `raktar-client`, `raktar-wire`, `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom`, `icu_properties`, `icu_normalizer`, `jiff`, `unicode-segmentation`, `raktar-win32` and `windows-registry` (Windows only), `embed-resource` (build script) | Rust |
 
 ### Core and message rules for Rattle
 
@@ -83,7 +83,7 @@ The core depends on no other crate.
 | `raktar-server` | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-win32` on Windows, `raktar-provider-acp` | `tokio`, `axum` with `ws`, `futures` without default features, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` |
 | `raktar-client` | `raktar-wire` | `tokio`, `futures` without default features, `reqwest` without default features, `tokio-tungstenite`, `serde`, `serde_json` |
 | `raktar-fake-agent` | None | `agent-client-protocol` with `stdio`, `tokio` |
-| `raktar-app` | `raktar-client`, `raktar-wire`, `raktar-win32` on Windows | `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom`, `icu_properties`, `icu_normalizer`, `jiff`, `unicode-segmentation`, `windows-registry` (Windows only) |
+| `raktar-app` | `raktar-client`, `raktar-wire`, `raktar-win32` on Windows | `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom`, `icu_properties`, `icu_normalizer`, `jiff`, `unicode-segmentation`, `windows-registry` (Windows only), `embed-resource` (build script) |
 
 ```text
 raktar-app -> raktar-client -> raktar-wire
@@ -415,6 +415,7 @@ The bundled SQLite binding also appears because the store enables it.
 | `jiff` | 0.2.46 | Unlicense OR MIT | app | Local time zones and time formatting for the timeline. |
 | `icu_properties` | 2.4.0 | Unicode-3.0 | app | Unicode character properties for the approval card text rule. |
 | `windows-registry` | 0.6.1 | MIT OR Apache-2.0 | app, Windows only | Read the operating system clock preference. |
+| `embed-resource` | 3.0.12 | MIT | app, build script | Compile the Windows icon and version resource. |
 
 Every listed license allows use in an MIT project.
 

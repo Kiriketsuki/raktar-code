@@ -12,6 +12,7 @@ on:
         tags:
             - "v[0-9]+.[0-9]+.[0-9]+"
             - "v[0-9]+.[0-9]+.[0-9]+-*"
+    workflow_dispatch:
 
 permissions:
     contents: read
@@ -21,10 +22,38 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
+    package:
+        uses: ./.github/workflows/windows-package.yml
+        permissions:
+            actions: read
+            contents: read
     release:
+        needs: package
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         uses: Kiriketsuki/kTemplate/.github/workflows/reusable-release.yml@v0.1.1
         permissions:
             contents: write
             issues: write
         with:
             move-major-tag: ${{ vars.MOVE_MAJOR_TAG == 'true' }}
+    publish-package:
+        name: Put the package on the release page
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        needs: [package, release]
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        permissions:
+            contents: write
+        steps:
+            - name: Download the package
+              uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+              with:
+                  name: raktar-${{ needs.package.outputs.version }}-windows-x64
+                  path: dist
+            - name: Upload the files to the release
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ github.ref_name }}
+                  REPO: ${{ github.repository }}
+              run: gh release upload "$TAG" dist/* --repo "$REPO" --clobber

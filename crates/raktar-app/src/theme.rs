@@ -1,4 +1,4 @@
-use gpui::{App, Global};
+use gpui::{App, Font, Global, font};
 
 use crate::code_tokenizer::TokenKind;
 use crate::preferences::AppearanceMode;
@@ -86,6 +86,13 @@ pub const TIMELINE_NARROW_MARGIN: f32 = 12.0;
 pub const TIMELINE_MESSAGE_BOX_FRACTION: f32 = 0.8;
 pub const TIMELINE_MESSAGE_FOLD_THRESHOLD: f32 = 352.0;
 pub const TIMELINE_MESSAGE_FOLD_HEIGHT: f32 = 176.0;
+pub const TIMELINE_APPROVAL_TEXT_MAX_HEIGHT: f32 = 160.0;
+#[cfg(target_os = "windows")]
+pub const CODE_FONT_FAMILY: &str = "Consolas";
+#[cfg(target_os = "macos")]
+pub const CODE_FONT_FAMILY: &str = "Menlo";
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+pub const CODE_FONT_FAMILY: &str = "monospace";
 pub const TIMELINE_END_BAND: f32 = 48.0;
 pub const TIMELINE_ROW_HEIGHT_HINT: f32 = 48.0;
 pub const TIMELINE_FOOTER_HEIGHT: f32 = 38.0;
@@ -274,6 +281,10 @@ pub fn palette_for(cx: &App) -> Palette {
         Some(theme) => theme.palette,
         None => LIGHT_PALETTE,
     }
+}
+
+pub fn code_font() -> Font {
+    font(CODE_FONT_FAMILY)
 }
 
 pub const fn code_color(palette: Palette, kind: TokenKind) -> u32 {

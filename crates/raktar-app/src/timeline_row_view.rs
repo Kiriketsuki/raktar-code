@@ -5,11 +5,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, div, px, rgb,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Font,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, TextRun, WeakEntity, Window, div, px, rgb,
 };
 
+use crate::approval_card_view::render_approval_row;
+use crate::approval_view::ApprovalRenderContext;
 use crate::local_time::{ClockConfig, TimeDisplay};
 use crate::main_window::current_theme;
 use crate::message_text_view::MessageTextBlockView;
@@ -40,6 +42,7 @@ pub(crate) struct RenderContext {
     pub text_blocks: TextBlocks,
     pub text_heights: TextHeights,
     pub weak: WeakEntity<TimelineView>,
+    pub approval: ApprovalRenderContext,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +66,7 @@ pub(crate) fn render_row(
         Assistant(message) => render_assistant_row(message, entry.block_index, context, window, cx),
         // Tool rows arrive in issue #335.
         Tool(_) => div().into_any_element(),
+        TimelineRow::Approval(approval) => render_approval_row(approval, context, window, cx),
     };
     div()
         .w_full()
@@ -466,11 +470,29 @@ fn cached_text_height(
         })
 }
 
-fn measured_text_height(window: &Window, text: &str, width: f32) -> f32 {
+pub(crate) fn measured_text_height(window: &Window, text: &str, width: f32) -> f32 {
+    let font = window.text_style().font();
+    measured_text_height_in_font(window, text, width, &font)
+}
+
+pub(crate) fn measured_text_height_in_font(
+    window: &Window,
+    text: &str,
+    width: f32,
+    font: &Font,
+) -> f32 {
     if text.is_empty() || width <= 0.0 {
         return 0.0;
     }
-    let runs = [window.text_style().to_run(text.len())];
+    let style = window.text_style();
+    let runs = [TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color: style.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }];
     match window.text_system().shape_text(
         text.to_string().into(),
         px(TEXT_SIZE_BODY),

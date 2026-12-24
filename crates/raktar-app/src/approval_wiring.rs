@@ -32,12 +32,13 @@ impl MainWindow {
         command_id: String,
         result: Result<AnswerApprovalRequestReply, ClientError>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let outcome = match result {
             Ok(_) => Ok(()),
             Err(error) => Err(answer_failure(&error)),
         };
         self.finish_timeline_answer(&command_id, outcome, cx);
+        true
     }
 
     pub(crate) fn sync_approval_connection(&mut self, cx: &mut Context<Self>) {

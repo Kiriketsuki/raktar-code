@@ -150,3 +150,7 @@ impl TimelineView {
         self.focus.borrow().get(key).cloned()
     }
 }
+
+#[cfg(test)]
+#[path = "approval_card_tests.rs"]
+mod approval_card_tests;

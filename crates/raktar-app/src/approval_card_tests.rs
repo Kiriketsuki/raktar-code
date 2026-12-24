@@ -2,13 +2,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, px};
+use gpui::{
+    Entity, KeyUpEvent, Keystroke, ListOffset, Modifiers, TestAppContext, VisualTestContext, px,
+};
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 
-use super::*;
 use crate::approval_card::{ApprovalAnswerCall, ApprovalAnswerError, ApprovalAnswerPort};
 use crate::route_view::ThreadData;
+use crate::timeline_view::TimelineView;
 
 type Calls = Rc<RefCell<Vec<ApprovalAnswerCall>>>;
 
@@ -384,12 +386,7 @@ fn b27_card_above_reader_keeps_the_view_place(cx: &mut TestAppContext) {
         "t1",
         build_thread("t1", 1, Vec::new(), items.clone()),
     );
-    for _ in 0..8 {
-        draw(visual);
-        if view.read_with(visual, |view, _| view.entry_count) == 30 {
-            break;
-        }
-    }
+    wait_for_entries(&view, visual, 30);
     view.update(visual, |view, cx| {
         view.model.person_scrolled(200.0);
         view.list.scroll_to(ListOffset {
@@ -426,6 +423,15 @@ fn b27_card_above_reader_keeps_the_view_place(cx: &mut TestAppContext) {
     assert_eq!(top_before.item_ix, top_after.item_ix);
     assert!((top_before.offset_in_item.as_f32() - top_after.offset_in_item.as_f32()).abs() < 0.1);
     assert!(!view.read_with(visual, |view, _| view.model.follow().is_following()));
+}
+
+fn wait_for_entries(view: &Entity<TimelineView>, visual: &mut VisualTestContext, count: usize) {
+    for _ in 0..8 {
+        draw(visual);
+        if view.read_with(visual, |view, _| view.entry_count) == count {
+            return;
+        }
+    }
 }
 
 #[gpui::test]

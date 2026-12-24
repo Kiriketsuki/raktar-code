@@ -181,19 +181,7 @@ fn press(
 #[test]
 fn b2_b3_b4_b7_b12_a1_a3_cards_order_one_answer_and_plain_row_after_end() {
     let mut model = model_with(two_cards_data(1, "waiting", "waiting", live_cards()));
-    let ids: Vec<&str> = model.rows().iter().map(TimelineRow::item_id).collect();
-    assert_eq!(ids, vec!["u1", "request:r1", "a1", "request:r2"]);
-    let card = card_for(&model, "r1");
-    assert_eq!(card.kind_word, "Command");
-    assert_eq!(card.detail.plain_text(), "cargo test");
-    assert_eq!(
-        card.reason.as_ref().map(|text| text.plain_text()),
-        Some("Run the checks".to_string())
-    );
-    assert_eq!(
-        card_for(&model, "r2").paths_note,
-        Some(APPROVAL_PATHS_UNKNOWN_NOTE)
-    );
+    assert_two_card_order_and_text(&model);
     let (mut port, calls) = TestPort::new();
     assert_eq!(
         press(
@@ -234,6 +222,22 @@ fn b2_b3_b4_b7_b12_a1_a3_cards_order_one_answer_and_plain_row_after_end() {
     assert_eq!(approval_row(&model, "r1").status, "completed");
     assert_eq!(approval_row(&model, "r1").detail, "cargo test");
     assert!(approval_row(&model, "r2").shows_card());
+}
+
+fn assert_two_card_order_and_text(model: &TimelineModel) {
+    let ids: Vec<&str> = model.rows().iter().map(TimelineRow::item_id).collect();
+    assert_eq!(ids, vec!["u1", "request:r1", "a1", "request:r2"]);
+    let card = card_for(model, "r1");
+    assert_eq!(card.kind_word, "Command");
+    assert_eq!(card.detail.plain_text(), "cargo test");
+    assert_eq!(
+        card.reason.as_ref().map(|text| text.plain_text()),
+        Some("Run the checks".to_string())
+    );
+    assert_eq!(
+        card_for(model, "r2").paths_note,
+        Some(APPROVAL_PATHS_UNKNOWN_NOTE)
+    );
 }
 
 #[test]

@@ -47,13 +47,13 @@ struct TextSource {
 pub struct TimelineView {
     pub(crate) model: TimelineModel,
     pub(crate) approval: ApprovalViewState,
-    list: ListState,
+    pub(crate) list: ListState,
     rows: Rc<RefCell<Vec<TimelineRow>>>,
     entries: Rc<RefCell<Vec<TimelineEntry>>>,
     entry_ranges: Vec<Range<usize>>,
     row_positions: HashMap<String, usize>,
     expanded: Rc<BTreeSet<String>>,
-    entry_count: usize,
+    pub(crate) entry_count: usize,
     text_sources: HashMap<String, TextSource>,
     text_blocks: TextBlocks,
     text_heights: TextHeights,
@@ -796,7 +796,3 @@ impl TimelineView {
 #[cfg(test)]
 #[path = "timeline_view_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "approval_card_tests.rs"]
-mod approval_card_tests;

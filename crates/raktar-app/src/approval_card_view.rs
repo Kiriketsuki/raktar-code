@@ -561,7 +561,6 @@ fn render_plain_row(
     context: &RenderContext,
     window: &mut Window,
 ) -> AnyElement {
-    let kind = ApprovalKind::from_wire(&approval.kind);
     let text_width = text_content_width(context.column_width);
     let detail = cached_detail(
         context,
@@ -572,7 +571,6 @@ fn render_plain_row(
     );
     let handle = detail_scroll_handle(context, &approval.item_id);
     let selector = approval.request_id.clone();
-    let status = status_text(&approval.status);
     let mut row = div()
         .id(format!("timeline-approval-done-{}", approval.item_id))
         .debug_selector(move || format!("timeline-approval-done-{selector}"))
@@ -582,18 +580,7 @@ fn render_plain_row(
         .gap(px(CONTENT_GAP / 2.0))
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(context.theme.palette.foreground))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(CONTENT_GAP))
-                .child(kind.kind_word())
-                .children(status.map(|text| {
-                    div()
-                        .text_color(rgb(context.theme.palette.muted_foreground))
-                        .child(text)
-                })),
-        )
+        .child(plain_row_header(approval, context))
         .child(text_box(
             format!("timeline-approval-done-text-{}", approval.request_id),
             &detail,
@@ -609,6 +596,21 @@ fn render_plain_row(
         ));
     }
     row.into_any_element()
+}
+
+fn plain_row_header(approval: &ApprovalRow, context: &RenderContext) -> Div {
+    let kind = ApprovalKind::from_wire(&approval.kind);
+    let status = status_text(&approval.status);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(CONTENT_GAP))
+        .child(kind.kind_word())
+        .children(status.map(|text| {
+            div()
+                .text_color(rgb(context.theme.palette.muted_foreground))
+                .child(text)
+        }))
 }
 
 fn status_text(status: &str) -> Option<&'static str> {

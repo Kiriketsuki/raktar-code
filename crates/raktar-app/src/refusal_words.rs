@@ -62,6 +62,9 @@ fn project_reason_words(reason: &ErrorReason) -> Option<&'static str> {
         | ErrorReason::UnknownThread
         | ErrorReason::UnknownProject
         | ErrorReason::UnknownProvider
+        | ErrorReason::UnknownRequest
+        | ErrorReason::RequestEnded
+        | ErrorReason::RequestUnavailable
         | ErrorReason::NotFound
         | ErrorReason::InvalidCursor
         | ErrorReason::InvalidLocalAgentSettings
@@ -103,6 +106,9 @@ fn local_reason_words(reason: &ErrorReason) -> Option<&'static str> {
         | ErrorReason::ProjectWorkspaceRootTaken
         | ErrorReason::UnknownThread
         | ErrorReason::UnknownProject
+        | ErrorReason::UnknownRequest
+        | ErrorReason::RequestEnded
+        | ErrorReason::RequestUnavailable
         | ErrorReason::InvalidCursor => None,
     }
 }

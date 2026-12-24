@@ -5,7 +5,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgb,
 };
 
-use crate::control_look::{ControlLook, apply_control_look, with_sign_control_hint};
+use crate::control_look::{
+    ControlLook, apply_control_look, remove_window_focus_state, with_sign_control_hint,
+};
 use crate::control_look_rule::FocusOrigin;
 use crate::letter_tile::{LetterTile, letter_tile};
 use crate::route_view::TopBarContent;
@@ -290,9 +292,9 @@ fn control_button(
             .role(Role::Button)
             .text_size(px(WINDOW_CONTROL_FONT_SIZE))
             .text_color(rgb(theme.palette.foreground))
-            .on_click(move |event, window, _| {
+            .on_click(move |event, window, cx| {
                 if applies_control_click(cfg!(target_os = "windows"), event.is_keyboard()) {
-                    apply_control_action(action, window);
+                    apply_control_action(action, window, cx);
                 }
             })
             .child(symbol),
@@ -313,11 +315,14 @@ fn applies_control_click(platform_windows: bool, click_is_keyboard: bool) -> boo
     !platform_windows || click_is_keyboard
 }
 
-fn apply_control_action(action: WindowControlAction, window: &mut Window) {
+fn apply_control_action(action: WindowControlAction, window: &mut Window, cx: &mut App) {
     match action {
         WindowControlAction::Minimize => window.minimize_window(),
         WindowControlAction::Maximize => window.zoom_window(),
-        WindowControlAction::Close => window.remove_window(),
+        WindowControlAction::Close => {
+            remove_window_focus_state(window.window_handle(), cx);
+            window.remove_window();
+        }
     }
 }
 

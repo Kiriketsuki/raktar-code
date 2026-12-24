@@ -59,6 +59,7 @@ impl MainWindow {
 
     pub fn open_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.set_app_shown();
+        crate::control_hint::dismiss_window_hints(window, cx);
         self.close_overlay_for_navigation(window, cx);
         let popup_open = self.chooser_popup_open(cx);
         let before = self.current_thread_id();
@@ -81,6 +82,7 @@ impl MainWindow {
 
     pub fn replace_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.set_app_shown();
+        crate::control_hint::dismiss_window_hints(window, cx);
         self.close_overlay_for_navigation(window, cx);
         let popup_open = self.chooser_popup_open(cx);
         let before = self.current_thread_id();
@@ -104,8 +106,12 @@ impl MainWindow {
     pub fn apply_catalog_data(&mut self, data: CatalogData, cx: &mut Context<Self>) {
         self.welcome_gate.record_catalog_data();
         self.set_app_shown();
+        let before_route = self.view.route().clone();
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);
+        if *self.view.route() != before_route {
+            crate::control_hint::dismiss_all_window_hints(cx);
+        }
         self.prune_discard_undo_for_catalog(cx);
         self.maybe_start_home_draft(cx);
         self.sync_thread_visit(None, cx);
@@ -118,6 +124,7 @@ impl MainWindow {
 
     pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.set_app_shown();
+        let before_route = self.view.route().clone();
         let before = self.current_thread_id();
         let deleted_thread_id = data
             .as_ref()
@@ -127,6 +134,9 @@ impl MainWindow {
             })
             .map(|thread| thread.thread_id.clone());
         self.view = self.view.clone().apply_thread(data);
+        if *self.view.route() != before_route {
+            crate::control_hint::dismiss_all_window_hints(cx);
+        }
         if let Some(thread_id) = deleted_thread_id {
             self.prune_discard_undo_for_deleted_thread(&thread_id, cx);
         }

@@ -38,7 +38,8 @@ struct WindowHintState {
     seen_in_prepaint: HashSet<String>,
     painted_ids: HashSet<String>,
     pointer_seen: bool,
-    initial_hovered: Option<(String, String)>,
+    hovered_control: Option<(String, String)>,
+    last_focus: Option<(FocusHandle, FocusOrigin)>,
     timer: Option<Task<()>>,
 }
 
@@ -149,6 +150,44 @@ pub(crate) fn prune_closed_window_hint_states(cx: &mut App) {
         .retain(|handle, _| live.contains(handle));
 }
 
+pub(crate) fn on_window_hint_activation(window: &mut Window, cx: &mut App) {
+    ensure_hint_global(cx);
+    let key = window.window_handle();
+    let current_focus = current_focus_pair(window, cx);
+    let active = window.is_window_active();
+    let step = {
+        let win = cx
+            .global_mut::<ControlHintGlobal>()
+            .windows
+            .entry(key)
+            .or_default();
+        win.last_focus = current_focus;
+        if active {
+            return;
+        }
+        win.pointer_seen = false;
+        win.timer = None;
+        win.state.on_window_deactivated()
+    };
+    apply_hint_step(step, window, cx);
+}
+
+pub(crate) fn dismiss_window_hints(window: &mut Window, cx: &mut App) {
+    apply_window_step(window, cx, ControlHintState::on_press);
+}
+
+pub(crate) fn dismiss_all_window_hints(cx: &mut App) {
+    if cx.try_global::<ControlHintGlobal>().is_none() {
+        return;
+    }
+    for win in cx.global_mut::<ControlHintGlobal>().windows.values_mut() {
+        let step = win.state.on_press();
+        if matches!(step.timer, TimerEffect::Cancel) {
+            win.timer = None;
+        }
+    }
+}
+
 pub(crate) fn handle_window_hint_key(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
     if event.keystroke.modifiers.modified() {
         return;
@@ -229,6 +268,7 @@ fn record_painted_control(id: &str, window: &Window, cx: &mut App) {
 fn on_control_hover(id: &str, text: &str, hovered: bool, window: &mut Window, cx: &mut App) {
     ensure_hint_global(cx);
     let key = window.window_handle();
+    let active = window.is_window_active();
     let pointer = HintPoint {
         x: window.mouse_position().x.as_f32(),
         y: window.mouse_position().y.as_f32(),
@@ -239,19 +279,14 @@ fn on_control_hover(id: &str, text: &str, hovered: bool, window: &mut Window, cx
             .windows
             .entry(key)
             .or_default();
-        if !win.pointer_seen {
-            if hovered {
-                win.initial_hovered = Some((id.to_string(), text.to_string()));
-            } else if win
-                .initial_hovered
-                .as_ref()
-                .is_some_and(|(item_id, _)| item_id == id)
-            {
-                win.initial_hovered = None;
-            }
+        update_hovered_control(win, id, text, hovered);
+        if !active {
+            win.pointer_seen = false;
+            win.timer = None;
+            win.state.on_window_deactivated()
+        } else if !win.pointer_seen {
             return;
-        }
-        if hovered {
+        } else if hovered {
             let anchor = win
                 .controls
                 .get(id)
@@ -270,18 +305,35 @@ fn on_control_hover(id: &str, text: &str, hovered: bool, window: &mut Window, cx
     apply_hint_step(step, window, cx);
 }
 
+fn update_hovered_control(win: &mut WindowHintState, id: &str, text: &str, hovered: bool) {
+    if hovered {
+        win.hovered_control = Some((id.to_string(), text.to_string()));
+    } else if win
+        .hovered_control
+        .as_ref()
+        .is_some_and(|(item_id, _)| item_id == id)
+    {
+        win.hovered_control = None;
+    }
+}
+
 fn on_window_pointer_move(pointer: HintPoint, window: &mut Window, cx: &mut App) {
     ensure_hint_global(cx);
     let key = window.window_handle();
+    let active = window.is_window_active();
     let step = {
         let win = cx
             .global_mut::<ControlHintGlobal>()
             .windows
             .entry(key)
             .or_default();
-        if !win.pointer_seen {
+        if !active {
+            win.pointer_seen = false;
+            win.timer = None;
+            win.state.on_window_deactivated()
+        } else if !win.pointer_seen {
             win.pointer_seen = true;
-            if let Some((id, text)) = win.initial_hovered.take()
+            if let Some((id, text)) = win.hovered_control.clone()
                 && let Some(item) = win.controls.get(&id)
                 && rect_contains(item.anchor, pointer)
             {
@@ -357,6 +409,18 @@ fn on_hint_timer_fired(generation: u64, window: &mut Window, cx: &mut App) {
         return;
     }
     let key = window.window_handle();
+    if !window.is_window_active() {
+        let step = {
+            let Some(win) = cx.global_mut::<ControlHintGlobal>().windows.get_mut(&key) else {
+                return;
+            };
+            win.pointer_seen = false;
+            win.timer = None;
+            win.state.on_window_deactivated()
+        };
+        apply_hint_step(step, window, cx);
+        return;
+    }
     let shown = {
         let Some(win) = cx.global_mut::<ControlHintGlobal>().windows.get_mut(&key) else {
             return;
@@ -372,11 +436,16 @@ fn on_hint_timer_fired(generation: u64, window: &mut Window, cx: &mut App) {
     }
 }
 
+fn current_focus_pair(window: &Window, cx: &App) -> Option<(FocusHandle, FocusOrigin)> {
+    let origin = window_focus_origin(window, cx);
+    window.focused(cx).map(|handle| (handle, origin))
+}
+
 fn reconcile_frame_hints(window: &mut Window, cx: &mut App) -> Option<(String, HintRect)> {
     ensure_hint_global(cx);
     let key = window.window_handle();
-    let focused = window.focused(cx);
-    let origin = window_focus_origin(window, cx);
+    let current_focus = current_focus_pair(window, cx);
+    let active = window.is_window_active();
     let win = cx
         .global_mut::<ControlHintGlobal>()
         .windows
@@ -384,11 +453,18 @@ fn reconcile_frame_hints(window: &mut Window, cx: &mut App) -> Option<(String, H
         .or_default();
     prune_stale_prepaint_controls(win, window);
     let present = collect_hint_targets(win);
+    if !active {
+        win.last_focus = current_focus;
+        win.pointer_seen = false;
+        win.timer = None;
+        let _ = win.state.on_window_deactivated();
+        return None;
+    }
     let mut cancel = matches!(
         win.state.reconcile_controls(&present).timer,
         TimerEffect::Cancel
     );
-    let focus_step = reconcile_focus_hint(win, focused.as_ref(), origin);
+    let focus_step = reconcile_focus_hint(win, current_focus);
     if matches!(focus_step.timer, TimerEffect::Cancel) {
         cancel = true;
     }
@@ -425,23 +501,31 @@ fn collect_hint_targets(win: &WindowHintState) -> Vec<HintTarget> {
 
 fn reconcile_focus_hint(
     win: &mut WindowHintState,
-    focused: Option<&FocusHandle>,
-    origin: FocusOrigin,
+    current_focus: Option<(FocusHandle, FocusOrigin)>,
 ) -> HintStep {
-    let focused_item = focused.and_then(|handle| {
-        win.controls
+    if win.last_focus == current_focus {
+        return HintStep {
+            changed: false,
+            timer: TimerEffect::Keep,
+        };
+    }
+    win.last_focus = current_focus.clone();
+    let focused_item = current_focus.as_ref().and_then(|(handle, origin)| {
+        let item = win
+            .controls
             .values()
             .find(|item| item.focus.as_ref() == Some(handle))
-            .cloned()
+            .cloned()?;
+        Some((item, *origin))
     });
-    match (focused_item, origin) {
-        (Some(item), FocusOrigin::Keyboard) => win.state.on_keyboard_focus(HintTarget {
+    match focused_item {
+        Some((item, FocusOrigin::Keyboard)) => win.state.on_keyboard_focus(HintTarget {
             id: item.id,
             text: item.text,
             anchor: item.anchor,
         }),
-        (Some(item), FocusOrigin::Pointer) => win.state.on_pointer_focus(&item.id),
-        (None, _) => win.state.on_focus_cleared(),
+        Some((item, FocusOrigin::Pointer)) => win.state.on_pointer_focus(&item.id),
+        None => win.state.on_focus_cleared(),
     }
 }
 
@@ -554,12 +638,14 @@ impl Element for HintFrameResetElement {
     ) {
         ensure_hint_global(cx);
         let key = window.window_handle();
+        let root_view = window.current_view();
         let win = cx
             .global_mut::<ControlHintGlobal>()
             .windows
             .entry(key)
             .or_default();
         win.prepainted_views.clear();
+        win.prepainted_views.insert(root_view);
         win.seen_in_prepaint.clear();
     }
 

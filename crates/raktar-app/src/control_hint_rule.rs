@@ -1,5 +1,6 @@
 //! Pure state machine and placement rules for control hints. Spec 08 B65.
 
+use std::fmt;
 use std::time::Duration;
 
 pub const HINT_HOVER_DELAY: Duration = Duration::from_millis(600);
@@ -34,14 +35,26 @@ pub enum HintTrigger {
     Keyboard,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct HintTarget {
     pub id: String,
     pub text: String,
     pub anchor: HintRect,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+impl fmt::Debug for HintTarget {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print hint text because it can hold a user filename.
+        formatter
+            .debug_struct("HintTarget")
+            .field("id", &self.id)
+            .field("text_len", &self.text.len())
+            .field("anchor", &self.anchor)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq)]
 pub struct ActiveHint {
     pub id: String,
     pub text: String,
@@ -49,13 +62,40 @@ pub struct ActiveHint {
     pub trigger: HintTrigger,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+impl fmt::Debug for ActiveHint {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print hint text because it can hold a user filename.
+        formatter
+            .debug_struct("ActiveHint")
+            .field("id", &self.id)
+            .field("text_len", &self.text.len())
+            .field("anchor", &self.anchor)
+            .field("trigger", &self.trigger)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq)]
 struct PendingHover {
     id: String,
     text: String,
     anchor: HintRect,
     generation: u64,
     pointer: Option<HintPoint>,
+}
+
+impl fmt::Debug for PendingHover {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print hint text because it can hold a user filename.
+        formatter
+            .debug_struct("PendingHover")
+            .field("id", &self.id)
+            .field("text_len", &self.text.len())
+            .field("anchor", &self.anchor)
+            .field("generation", &self.generation)
+            .field("pointer", &self.pointer)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,6 +320,22 @@ impl ControlHintState {
         self.focused_id = Some(id.to_string());
         self.suppressed_focus_id = Some(id.to_string());
         self.suppressed_hover_id = Some(id.to_string());
+        let cancelled = self.cancel_pending_matching(id);
+        let cleared = self.clear_shown_if(|active| active.id == id);
+        HintStep {
+            changed: cleared,
+            timer: if cancelled {
+                TimerEffect::Cancel
+            } else {
+                TimerEffect::Keep
+            },
+        }
+    }
+
+    pub fn on_window_deactivated(&mut self) -> HintStep {
+        self.suppressed_focus_id = self.focused_id.clone();
+        self.hovered_id = None;
+        self.suppressed_hover_id = None;
         let cancelled = self.cancel_pending();
         let cleared = self.shown.take().is_some();
         HintStep {
@@ -603,5 +659,60 @@ mod tests {
         );
         assert!(bottom_edge.y + hint_size.height <= 330.0 - HINT_GAP_PX + 0.01);
         assert!(bottom_edge.y >= HINT_VIEWPORT_MARGIN_PX);
+    }
+
+    #[test]
+    fn g2_window_deactivation_clears_hint_and_timer_and_blocks_reopen() {
+        let mut state = ControlHintState::new();
+        let control = target("sidebar-toggle", "Hide sidebar", 10.0, 10.0);
+        let _ = state.on_keyboard_focus(control.clone());
+        assert!(state.shown().is_some());
+
+        let step = state.on_window_deactivated();
+        assert!(step.changed);
+        assert!(state.shown().is_none());
+        assert!(!state.has_pending_timer());
+
+        let repeat = state.on_keyboard_focus(control.clone());
+        assert!(!repeat.changed);
+        assert!(state.shown().is_none());
+
+        let enter = state.on_pointer_enter(control, Some(HintPoint { x: 12.0, y: 12.0 }));
+        assert!(matches!(enter.timer, TimerEffect::Start { .. }));
+        let cancelled = state.on_window_deactivated();
+        assert_eq!(cancelled.timer, TimerEffect::Cancel);
+        assert!(!state.has_pending_timer());
+    }
+
+    #[test]
+    fn g3_pointer_focus_affects_only_focused_control() {
+        let mut state = ControlHintState::new();
+        let other = target("work-panel-toggle", "Show work panel", 700.0, 10.0);
+        let enter = state.on_pointer_enter(other, Some(HintPoint { x: 710.0, y: 20.0 }));
+        assert!(matches!(enter.timer, TimerEffect::Start { .. }));
+
+        let focus = state.on_pointer_focus("sidebar-toggle");
+        assert!(!focus.changed);
+        assert_eq!(focus.timer, TimerEffect::Keep);
+        assert!(state.has_pending_timer());
+        if let TimerEffect::Start { generation, .. } = enter.timer {
+            assert!(state.on_timer_fired(generation));
+        }
+        assert_eq!(
+            state.shown().map(|hint| hint.id.as_str()),
+            Some("work-panel-toggle")
+        );
+    }
+
+    #[test]
+    fn g10_debug_output_redacts_hint_text() {
+        let secret = "Close secret-client-file.rs";
+        let item = target("tab-close-0", secret, 10.0, 10.0);
+        assert!(!format!("{item:?}").contains(secret));
+        let mut state = ControlHintState::new();
+        let _ = state.on_keyboard_focus(item.clone());
+        assert!(!format!("{state:?}").contains(secret));
+        let _ = state.on_pointer_enter(item, Some(HintPoint { x: 12.0, y: 12.0 }));
+        assert!(!format!("{state:?}").contains(secret));
     }
 }

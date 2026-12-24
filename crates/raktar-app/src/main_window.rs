@@ -350,6 +350,7 @@ impl MainWindow {
     }
 
     fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::control_hint::on_window_hint_activation(window, cx);
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
             self.sync_composer_focus_for_approvals(window, cx);

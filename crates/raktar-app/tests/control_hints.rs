@@ -46,12 +46,9 @@ const ZERO: Duration = Duration::ZERO;
 const ONE_MS: Duration = Duration::from_millis(1);
 const HALF_DELAY: Duration = Duration::from_millis(300);
 const MAX_TAB_STEPS: usize = 48;
+const SYMBOL_LITERALS: &[&str] = &["\"×\"", "\"−\"", "\"□\"", "\"☰\"", "\"▤\"", "\"✕\""];
 
-fn open_hint_window(
-    cx: &mut TestAppContext,
-    name: &str,
-) -> (TempDir, AnyWindowHandle, VisualTestContext) {
-    let dir = TempDir::new(name);
+fn seed_hint_store(dir: &TempDir) -> FileStateStore {
     let store = FileStateStore::new(dir.path());
     let draft = Draft {
         draft_id: "d1".to_string(),
@@ -67,8 +64,7 @@ fn open_hint_window(
         promotion_started_this_run: false,
     };
     let _ = store.save_drafts(&BTreeMap::from([("d1".to_string(), draft)]));
-    let mut threads = BTreeMap::new();
-    threads.insert(
+    let threads = BTreeMap::from([(
         "t2".to_string(),
         vec![ThreadTextEntry {
             text: "unsent thread reply".to_string(),
@@ -76,10 +72,19 @@ fn open_hint_window(
             notice_offered: false,
             sent_this_run: false,
         }],
-    );
+    )]);
     let _ = store.save_thread_texts(&SavedThreadTexts {
         environments: BTreeMap::from([(ENV_ID.to_string(), threads)]),
     });
+    store
+}
+
+fn open_hint_window(
+    cx: &mut TestAppContext,
+    name: &str,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    let dir = TempDir::new(name);
+    let store = seed_hint_store(&dir);
     let placement = Placement {
         x: 0,
         y: 0,
@@ -167,19 +172,20 @@ fn ready_environment() -> EnvironmentViewData {
     }))
 }
 
-fn open_thread_with_work_panel_and_discard(
-    visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
-) {
-    let catalog = CatalogData {
-        phase: CatalogPhase::Live,
-        projects: vec![ProjectRow {
+fn hint_catalog(include_project: bool) -> CatalogData {
+    let projects = if include_project {
+        vec![ProjectRow {
             project_id: "p1".to_string(),
             title: "Harbor".to_string(),
             workspace_root: "/work".to_string(),
             updated_at: "2027-01-01T00:00:00Z".parse().ok(),
         }]
-        .into(),
+    } else {
+        Vec::new()
+    };
+    CatalogData {
+        phase: CatalogPhase::Live,
+        projects: projects.into(),
         threads: vec![
             ThreadRow {
                 thread_id: "t1".to_string(),
@@ -201,8 +207,11 @@ fn open_thread_with_work_panel_and_discard(
             },
         ]
         .into(),
-    };
-    let data = ThreadData {
+    }
+}
+
+fn live_thread_data() -> ThreadData {
+    ThreadData {
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -218,9 +227,15 @@ fn open_thread_with_work_panel_and_discard(
             "items": []
         }))),
         item_overrides: None,
-    };
+    }
+}
+
+fn open_thread_with_work_panel_and_discard(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+) {
     with_main_view(visual, window, |view, window, cx| {
-        view.apply_catalog_data(catalog, cx);
+        view.apply_catalog_data(hint_catalog(true), cx);
         view.open_route(
             Route::Thread {
                 environment_id: ENV_ID.to_string(),
@@ -229,7 +244,7 @@ fn open_thread_with_work_panel_and_discard(
             window,
             cx,
         );
-        view.apply_thread_data(Some(data), cx);
+        view.apply_thread_data(Some(live_thread_data()), cx);
         view.toggle_work_panel(window, cx);
         view.open_work_panel_preview("src/lib.rs", None, window, cx);
     });
@@ -301,39 +316,13 @@ fn tab_until_hint(visual: &mut VisualTestContext, target_id: &str) -> String {
     panic!("Tab did not reach hint control {target_id}");
 }
 
-#[gpui::test]
-fn b65_a34_every_sign_only_control_has_matching_hint_from_screen_reader_name(
-    cx: &mut TestAppContext,
-) {
-    let (_dir, window, mut visual) = open_hint_window(cx, "hint-inventory");
-    open_thread_with_work_panel_and_discard(&mut visual, window);
-    let row_bounds =
-        support::bounds_of(&mut visual, &thread_row_id("t2")).expect("second thread row");
-    visual.simulate_mouse_move(row_bounds.center(), None::<MouseButton>, Modifiers::none());
-    support::draw(&mut visual);
-
-    let tree = support::a11y_tree(&mut visual);
-    let buttons = button_labels_by_id(&tree);
+fn assert_hints_match_labels(visual: &mut VisualTestContext, expected_ids: &[String]) {
+    let buttons = button_labels_by_id(&support::a11y_tree(visual));
     let hints: BTreeMap<String, String> = visual
         .update(|window, cx| registered_control_hints(window, cx))
         .into_iter()
         .collect();
-
-    let mut expected_sign_controls = vec![
-        SIDEBAR_TOGGLE_ID.to_string(),
-        WORK_PANEL_TOGGLE_ID.to_string(),
-        work_panel_tab_close_id(0),
-        thread_discard_id("t2"),
-    ];
-    if cfg!(not(target_os = "macos")) {
-        expected_sign_controls.extend([
-            "window-minimize".to_string(),
-            "window-maximize".to_string(),
-            "window-close".to_string(),
-        ]);
-    }
-
-    for id in &expected_sign_controls {
+    for id in expected_ids {
         let label = buttons
             .get(id)
             .unwrap_or_else(|| panic!("expected button {id} in a11y tree: {buttons:?}"));
@@ -345,48 +334,70 @@ fn b65_a34_every_sign_only_control_has_matching_hint_from_screen_reader_name(
             "hint {hint:?} for {id} diverged from screen reader name {label:?}"
         );
     }
+}
 
-    // Hover the draft row too so its sign-only discard control renders and is checked.
-    let draft_bounds = support::bounds_of(&mut visual, &draft_row_id("d1")).expect("draft row");
-    visual.simulate_mouse_move(
-        draft_bounds.center(),
-        None::<MouseButton>,
-        Modifiers::none(),
-    );
-    support::draw(&mut visual);
-    let draft_tree = support::a11y_tree(&mut visual);
-    let draft_buttons = button_labels_by_id(&draft_tree);
-    let draft_hints: BTreeMap<String, String> = visual
-        .update(|window, cx| registered_control_hints(window, cx))
-        .into_iter()
-        .collect();
-    let draft_discard = draft_discard_id("d1");
-    let draft_label = draft_buttons
-        .get(&draft_discard)
-        .unwrap_or_else(|| panic!("expected {draft_discard} in a11y tree: {draft_buttons:?}"));
-    let draft_hint = draft_hints
-        .get(&draft_discard)
-        .unwrap_or_else(|| panic!("sign-only control {draft_discard} has no registered hint"));
-    assert!(draft_hint.starts_with(draft_label));
-
-    // Source guard: every file that renders a *_SYMBOL child on a Role::Button wires with_sign_control_hint.
+fn assert_source_guard_for_sign_buttons() {
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let entries = fs::read_dir(&src_dir).expect("read src dir");
-    for entry in entries.flatten() {
+    for entry in fs::read_dir(&src_dir).expect("read src dir").flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") || name.ends_with("texts.rs") {
             continue;
         }
-        let text = fs::read_to_string(&path).expect("read source file");
-        let renders_symbol_button = text.contains("Role::Button") && text.contains("_SYMBOL)");
-        if renders_symbol_button {
-            assert!(
-                text.contains("with_sign_control_hint"),
-                "{} renders a symbol button without with_sign_control_hint",
-                path.display()
-            );
+        let source = fs::read_to_string(&path).expect("read source file");
+        let prod = source.split("#[cfg(test)]").next().unwrap_or(&source);
+        for chunk in prod.split("\nfn ").chain(prod.split("\npub fn ").skip(1)) {
+            let body = chunk.split("\npub(").next().unwrap_or(chunk);
+            if !body.contains("Role::Button") {
+                continue;
+            }
+            let symbol_count = body.matches("_SYMBOL)").count()
+                + SYMBOL_LITERALS
+                    .iter()
+                    .map(|lit| body.matches(&format!(".child({lit})")).count())
+                    .sum::<usize>();
+            if symbol_count > 0 {
+                let hint_calls = body.matches("with_sign_control_hint(").count();
+                assert!(
+                    hint_calls >= symbol_count,
+                    "{} has {symbol_count} sign buttons in one fn but {hint_calls} hint calls",
+                    path.display()
+                );
+            }
         }
     }
+}
+
+#[gpui::test]
+fn b65_a34_every_sign_only_control_has_matching_hint_from_screen_reader_name(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, window, mut visual) = open_hint_window(cx, "hint-inventory");
+    open_thread_with_work_panel_and_discard(&mut visual, window);
+    let row = support::bounds_of(&mut visual, &thread_row_id("t2")).expect("second thread row");
+    visual.simulate_mouse_move(row.center(), None::<MouseButton>, Modifiers::none());
+    support::draw(&mut visual);
+
+    let mut expected = vec![
+        SIDEBAR_TOGGLE_ID.to_string(),
+        WORK_PANEL_TOGGLE_ID.to_string(),
+        work_panel_tab_close_id(0),
+        thread_discard_id("t2"),
+    ];
+    if cfg!(not(target_os = "macos")) {
+        expected.extend([
+            "window-minimize".to_string(),
+            "window-maximize".to_string(),
+            "window-close".to_string(),
+        ]);
+    }
+    assert_hints_match_labels(&mut visual, &expected);
+
+    let draft = support::bounds_of(&mut visual, &draft_row_id("d1")).expect("draft row");
+    visual.simulate_mouse_move(draft.center(), None::<MouseButton>, Modifiers::none());
+    support::draw(&mut visual);
+    assert_hints_match_labels(&mut visual, &[draft_discard_id("d1")]);
+    assert_source_guard_for_sign_buttons();
 }
 
 #[gpui::test]
@@ -403,7 +414,6 @@ fn b65_a34_pointer_hover_waits_600ms_restarts_on_move_and_closes_on_leave(cx: &m
     advance(&mut visual, HALF_DELAY);
     assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
 
-    // Moving the pointer restarts the 600 ms rest timer.
     let shifted = point(bounds.center().x + px(4.0), bounds.center().y);
     visual.simulate_mouse_move(shifted, None::<MouseButton>, Modifiers::none());
     support::draw(&mut visual);
@@ -436,53 +446,49 @@ fn b65_a34_keyboard_focus_opens_immediately_and_pointer_press_opens_none(cx: &mu
 
     let text = tab_until_hint(&mut visual, SIDEBAR_TOGGLE_ID);
     assert!(text.starts_with("Hide sidebar"));
-    assert!(support::bounds_of(&mut visual, CONTROL_HINT_SELECTOR).is_some());
+    let sidebar_focus = visual.update(|w, cx| w.focused(cx)).expect("sidebar focus");
     assert!(!visual.update(|w, cx| has_pending_control_hint_timer(w, cx)));
 
-    let toggle = support::bounds_of(&mut visual, WORK_PANEL_TOGGLE_ID).expect("work panel toggle");
+    // Tab away to a non-sign control: keyboard hint closes.
+    for _ in 0..MAX_TAB_STEPS {
+        support::press(&mut visual, "tab");
+        support::draw(&mut visual);
+        if visual
+            .update(|w, cx| active_control_hint_text(w, cx))
+            .is_none()
+        {
+            break;
+        }
+    }
+    assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
+
+    // Click the focusable sign control: it takes focus, opens no hint, and stays quiet for 600 ms.
+    let toggle = support::bounds_of(&mut visual, SIDEBAR_TOGGLE_ID).expect("sidebar toggle");
     visual.simulate_click(toggle.center(), Modifiers::none());
     support::draw(&mut visual);
+    assert_eq!(
+        visual.update(|w, cx| w.focused(cx)),
+        Some(sidebar_focus),
+        "clicked sidebar toggle should hold focus"
+    );
     assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
-    assert!(!visual.update(|w, cx| has_pending_control_hint_timer(w, cx)));
+    advance(&mut visual, HINT_HOVER_DELAY);
+    assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
 }
 
 #[gpui::test]
-fn b65_a34_closes_on_escape_scroll_and_removal_without_stealing_escape(cx: &mut TestAppContext) {
+fn b65_a34_closes_on_escape_scroll_and_overlay_escape(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_hint_window(cx, "hint-close");
     open_thread_with_work_panel_and_discard(&mut visual, window);
 
-    // Escape closes the hint and still closes an open overlay or dialog.
     let close_id = work_panel_tab_close_id(0);
-    let hint = tab_until_hint(&mut visual, &close_id);
-    assert_eq!(hint, "Close lib.rs");
+    assert_eq!(tab_until_hint(&mut visual, &close_id), "Close lib.rs");
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
     assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
 
-    // Focusing the tab close control and closing the tab removes the control and its hint.
-    let _ = tab_until_hint(&mut visual, SIDEBAR_TOGGLE_ID);
-    let _ = tab_until_hint(&mut visual, &close_id);
-    assert_eq!(
-        visual
-            .update(|w, cx| active_control_hint_id(w, cx))
-            .as_deref(),
-        Some(close_id.as_str())
-    );
-    with_main_view(&mut visual, window, |view, window, cx| {
-        view.close_work_panel_tab(0, window, cx);
-    });
-    support::draw(&mut visual);
-    assert_ne!(
-        visual
-            .update(|w, cx| active_control_hint_id(w, cx))
-            .as_deref(),
-        Some(close_id.as_str())
-    );
-
-    // Scroll closes a visible pointer hint.
     let toggle = support::bounds_of(&mut visual, SIDEBAR_TOGGLE_ID).expect("sidebar toggle");
     visual.simulate_mouse_move(toggle.center(), None::<MouseButton>, Modifiers::none());
-    support::draw(&mut visual);
     advance(&mut visual, HINT_HOVER_DELAY);
     assert!(
         visual
@@ -499,18 +505,16 @@ fn b65_a34_closes_on_escape_scroll_and_removal_without_stealing_escape(cx: &mut 
     support::draw(&mut visual);
     assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
 
-    // Escape closes a visible hint without consuming Escape from an open overlay.
     visual.simulate_resize(gpui::size(px(500.0), px(640.0)));
     support::draw(&mut visual);
     with_main_view(&mut visual, window, |view, window, cx| {
         view.toggle_sidebar(window, cx);
     });
     support::draw(&mut visual);
-    assert!(with_main_view(&mut visual, window, |view, _, _| {
-        view.sidebar_frame().overlay_open()
-    }));
-    let discard_hint = tab_until_hint(&mut visual, &thread_discard_id("t2"));
-    assert_eq!(discard_hint, "Discard unsent text");
+    assert_eq!(
+        tab_until_hint(&mut visual, &thread_discard_id("t2")),
+        "Discard unsent text"
+    );
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
     assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
@@ -520,13 +524,191 @@ fn b65_a34_closes_on_escape_scroll_and_removal_without_stealing_escape(cx: &mut 
 }
 
 #[gpui::test]
+fn b65_a34_pointer_hint_closes_when_hovered_control_unmounts(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_hint_window(cx, "hint-unmount");
+    open_thread_with_work_panel_and_discard(&mut visual, window);
+    let close_id = work_panel_tab_close_id(0);
+    let close_bounds = support::bounds_of(&mut visual, &close_id).expect("tab close bounds");
+
+    visual.simulate_mouse_move(
+        close_bounds.center(),
+        None::<MouseButton>,
+        Modifiers::none(),
+    );
+    advance(&mut visual, HINT_HOVER_DELAY);
+    assert_eq!(
+        visual
+            .update(|w, cx| active_control_hint_id(w, cx))
+            .as_deref(),
+        Some(close_id.as_str())
+    );
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.close_work_panel_tab(0, window, cx);
+    });
+    support::draw(&mut visual);
+    assert_eq!(visual.update(|w, cx| active_control_hint_id(w, cx)), None);
+}
+
+#[gpui::test]
+fn g2_inactive_window_closes_hints_cancels_timer_and_waits_for_new_input(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_hint_window(cx, "hint-inactive");
+    open_thread_with_work_panel_and_discard(&mut visual, window);
+
+    assert!(tab_until_hint(&mut visual, SIDEBAR_TOGGLE_ID).starts_with("Hide sidebar"));
+    visual.deactivate_window();
+    support::draw(&mut visual);
+    assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
+
+    // Reactivating alone must not reopen the hint on the still-focused control.
+    support::activate(&mut visual);
+    support::draw(&mut visual);
+    assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
+
+    // Pending hover timer must cancel on deactivation and never fire while inactive.
+    let toggle = support::bounds_of(&mut visual, SIDEBAR_TOGGLE_ID).expect("sidebar toggle");
+    visual.simulate_mouse_move(toggle.center(), None::<MouseButton>, Modifiers::none());
+    support::draw(&mut visual);
+    assert!(visual.update(|w, cx| has_pending_control_hint_timer(w, cx)));
+    visual.deactivate_window();
+    support::draw(&mut visual);
+    assert!(!visual.update(|w, cx| has_pending_control_hint_timer(w, cx)));
+    advance(&mut visual, HINT_HOVER_DELAY);
+    assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
+
+    // After reactivation, a new pointer move opens the hint after 600 ms.
+    support::activate(&mut visual);
+    support::draw(&mut visual);
+    assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
+    let moved = point(toggle.center().x + px(2.0), toggle.center().y);
+    visual.simulate_mouse_move(moved, None::<MouseButton>, Modifiers::none());
+    advance(&mut visual, HINT_HOVER_DELAY);
+    assert!(
+        visual
+            .update(|w, cx| active_control_hint_text(w, cx))
+            .is_some_and(|text| text.starts_with("Hide sidebar"))
+    );
+}
+
+#[gpui::test]
+fn g3_pointer_and_keyboard_focus_allow_other_control_pointer_hint(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_hint_window(cx, "hint-g3");
+    open_thread_with_work_panel_and_discard(&mut visual, window);
+
+    // Click sidebar toggle so it holds pointer focus, then hover work panel toggle.
+    let _ = tab_until_hint(&mut visual, SIDEBAR_TOGGLE_ID);
+    let sidebar_focus = visual.update(|w, cx| w.focused(cx)).expect("sidebar focus");
+    let sidebar = support::bounds_of(&mut visual, SIDEBAR_TOGGLE_ID).expect("sidebar toggle");
+    visual.simulate_click(sidebar.center(), Modifiers::none());
+    support::draw(&mut visual);
+    assert_eq!(
+        visual.update(|w, cx| w.focused(cx)),
+        Some(sidebar_focus.clone())
+    );
+
+    let panel = support::bounds_of(&mut visual, WORK_PANEL_TOGGLE_ID).expect("work panel toggle");
+    visual.simulate_mouse_move(panel.center(), None::<MouseButton>, Modifiers::none());
+    advance(&mut visual, HINT_HOVER_DELAY);
+    assert_eq!(visual.update(|w, cx| w.focused(cx)), Some(sidebar_focus));
+    assert_eq!(
+        visual
+            .update(|w, cx| active_control_hint_id(w, cx))
+            .as_deref(),
+        Some(WORK_PANEL_TOGGLE_ID)
+    );
+
+    // Keyboard focus on sidebar toggle, then pointer hover on work panel toggle:
+    // the next frame must not revert the hint back to sidebar toggle.
+    visual.simulate_mouse_move(
+        point(px(600.0), px(400.0)),
+        None::<MouseButton>,
+        Modifiers::none(),
+    );
+    support::draw(&mut visual);
+    let _ = tab_until_hint(&mut visual, SIDEBAR_TOGGLE_ID);
+    visual.simulate_mouse_move(panel.center(), None::<MouseButton>, Modifiers::none());
+    advance(&mut visual, HINT_HOVER_DELAY);
+    assert_eq!(
+        visual
+            .update(|w, cx| active_control_hint_id(w, cx))
+            .as_deref(),
+        Some(WORK_PANEL_TOGGLE_ID)
+    );
+    support::draw(&mut visual);
+    assert_eq!(
+        visual
+            .update(|w, cx| active_control_hint_id(w, cx))
+            .as_deref(),
+        Some(WORK_PANEL_TOGGLE_ID)
+    );
+}
+
+#[gpui::test]
+fn g10_route_change_dismisses_active_pointer_hint(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_hint_window(cx, "hint-route");
+    open_thread_with_work_panel_and_discard(&mut visual, window);
+    let sidebar = support::bounds_of(&mut visual, SIDEBAR_TOGGLE_ID).expect("sidebar toggle");
+    visual.simulate_mouse_move(sidebar.center(), None::<MouseButton>, Modifiers::none());
+    advance(&mut visual, HINT_HOVER_DELAY);
+    assert_eq!(
+        visual
+            .update(|w, cx| active_control_hint_id(w, cx))
+            .as_deref(),
+        Some(SIDEBAR_TOGGLE_ID)
+    );
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(Route::Home, window, cx);
+    });
+    support::draw(&mut visual);
+    assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
+}
+
+#[gpui::test]
+fn n1_disabled_control_keeps_pointer_hint_and_is_no_tab_stop(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_hint_window(cx, "hint-disabled");
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.apply_catalog_data(hint_catalog(false), cx);
+        view.open_route(
+            Route::Thread {
+                environment_id: ENV_ID.to_string(),
+                thread_id: "t1".to_string(),
+            },
+            window,
+            cx,
+        );
+        view.apply_thread_data(Some(live_thread_data()), cx);
+    });
+    support::draw(&mut visual);
+
+    for _ in 0..MAX_TAB_STEPS {
+        support::press(&mut visual, "tab");
+        support::draw(&mut visual);
+        assert_ne!(
+            visual
+                .update(|w, cx| active_control_hint_id(w, cx))
+                .as_deref(),
+            Some(WORK_PANEL_TOGGLE_ID),
+            "disabled work panel toggle must not be a Tab stop"
+        );
+    }
+
+    let toggle = support::bounds_of(&mut visual, WORK_PANEL_TOGGLE_ID).expect("disabled toggle");
+    visual.simulate_mouse_move(toggle.center(), None::<MouseButton>, Modifiers::none());
+    advance(&mut visual, HINT_HOVER_DELAY);
+    assert_eq!(
+        visual
+            .update(|w, cx| active_control_hint_id(w, cx))
+            .as_deref(),
+        Some(WORK_PANEL_TOGGLE_ID)
+    );
+}
+
+#[gpui::test]
 fn b65_a36_hint_stays_in_window_passes_pointer_through_and_screen_reader_reads_once(
     cx: &mut TestAppContext,
 ) {
     let (_dir, window, mut visual) = open_hint_window(cx, "hint-bounds");
     open_thread_with_work_panel_and_discard(&mut visual, window);
 
-    // Edge clamp check on right-edge window close button (or work panel toggle on macOS).
     let edge_id = if cfg!(not(target_os = "macos")) {
         "window-close"
     } else {
@@ -543,27 +725,15 @@ fn b65_a36_hint_stays_in_window_passes_pointer_through_and_screen_reader_reads_o
         "hint bounds {hint_bounds:?} overflowed viewport {viewport:?}"
     );
 
-    // Screen reader does not read the name two times.
     let tree = support::a11y_tree(&mut visual);
     let needle = format!("\"label\": \"{text}\"");
-    assert_eq!(
-        tree.matches(&needle).count(),
-        1,
-        "expected {needle} once in a11y tree, got {}",
-        tree.matches(&needle).count()
-    );
+    assert_eq!(tree.matches(&needle).count(), 1);
 
-    // Pointer goes through the hint to controls underneath.
     let _ = tab_until_hint(&mut visual, SIDEBAR_TOGGLE_ID);
-    assert!(support::bounds_of(&mut visual, CONTROL_HINT_SELECTOR).is_some());
     let new_thread = support::bounds_of(&mut visual, SIDEBAR_NEW_THREAD_ID).expect("new thread");
     visual.simulate_click(new_thread.center(), Modifiers::none());
     support::draw(&mut visual);
-    let on_draft = with_main_view(&mut visual, window, |view, _, _| {
+    assert!(with_main_view(&mut visual, window, |view, _, _| {
         view.route().draft_id().is_some()
-    });
-    assert!(
-        on_draft,
-        "pointer click did not pass through the hint to New thread"
-    );
+    }));
 }

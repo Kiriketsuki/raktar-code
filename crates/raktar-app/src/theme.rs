@@ -95,6 +95,12 @@ pub const CODE_FONT_FAMILY: &str = "Consolas";
 pub const CODE_FONT_FAMILY: &str = "Menlo";
 #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
 pub const CODE_FONT_FAMILY: &str = "monospace";
+
+/// Tab stop width in columns, matching the four-space tab stop of GPUI 0.3.0.
+/// Windows: `gpui_platform_windows-0.3.0/src/direct_write.rs:481`.
+/// macOS: `gpui_platform_apple-0.3.0/src/text_system.rs:632`.
+/// Linux: `gpui_renderer_wgpu-0.3.0/src/cosmic_text_system.rs:736`.
+pub const CODE_TAB_WIDTH: usize = 4;
 pub const TIMELINE_END_BAND: f32 = 48.0;
 pub const TIMELINE_ROW_HEIGHT_HINT: f32 = 48.0;
 pub const TIMELINE_FOOTER_HEIGHT: f32 = 38.0;

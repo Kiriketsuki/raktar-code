@@ -184,27 +184,23 @@ impl MainWindow {
             .unwrap_or(0.0);
         let window_height = window.viewport_size().height.as_f32();
         let area_height = (window_height - TOP_BAR_HEIGHT).max(0.0);
-        let weak = cx.weak_entity();
-        let on_area_width = Box::new(move |width: f32, cx: &mut App| {
-            let _ = weak.update(cx, |view, cx| view.observe_draft_area_width(width, cx));
-        });
         Some(DraftRenderInput {
             content,
             composer,
             composer_height,
             window_height,
             area_height,
-            on_area_width,
+            on_area_width: cx.weak_entity(),
         })
     }
 
     pub fn top_bar_content(&self, cx: &App) -> TopBarContent {
-        if let Route::Draft { draft_id } = self.view.route() {
-            if let Some(content) = with_drafts(cx, |drafts| {
+        if let Route::Draft { draft_id } = self.view.route()
+            && let Some(content) = with_drafts(cx, |drafts| {
                 draft_top_bar(self.view.catalog(), drafts, draft_id)
-            }) {
-                return content;
-            }
+            })
+        {
+            return content;
         }
         self.view.top_bar()
     }

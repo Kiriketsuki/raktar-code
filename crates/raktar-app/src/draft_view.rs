@@ -1,9 +1,12 @@
 //! GPUI view for the draft route of spec 10 B1 to B5, B34, B67 and B70 to B72.
 
-use gpui::{App, Div, Entity, InteractiveElement, ParentElement, Stateful, Styled, div, px, rgb};
+use gpui::{
+    Div, Entity, InteractiveElement, ParentElement, Stateful, Styled, WeakEntity, div, px, rgb,
+};
 
 use crate::composer_view::ComposerView;
 use crate::draft_model::{DraftHeading, DraftViewContent, draft_composer_top};
+use crate::main_window::MainWindow;
 use crate::texts;
 use crate::theme::{CONTENT_GAP, TEXT_SIZE_HEADING, Theme};
 
@@ -17,7 +20,7 @@ pub struct DraftRenderInput {
     pub composer_height: f32,
     pub window_height: f32,
     pub area_height: f32,
-    pub on_area_width: Box<dyn Fn(f32, &mut App)>,
+    pub on_area_width: WeakEntity<MainWindow>,
 }
 
 pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
@@ -53,7 +56,8 @@ pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
                 .map(|bounds| bounds.size.width.as_f32())
                 .fold(0.0, f32::max);
             if width > 0.0 {
-                on_area_width(width, cx);
+                let _ =
+                    on_area_width.update(cx, |view, cx| view.observe_draft_area_width(width, cx));
             }
         })
 }

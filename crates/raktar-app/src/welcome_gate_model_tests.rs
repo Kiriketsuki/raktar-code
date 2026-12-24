@@ -219,7 +219,7 @@ fn b17_b18_a9_startup_project_counts_only_from_report_created_root() {
         (Some("p2"), Some(true), "/other", false),
     ];
     for (startup_project, created, root, needs_setup) in cases {
-        let projects = if startup_project == Some("p1") || root != "" {
+        let projects = if startup_project == Some("p1") || !root.is_empty() {
             vec![project("p1", root)]
         } else {
             Vec::new()

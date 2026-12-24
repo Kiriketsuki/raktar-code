@@ -17,14 +17,20 @@ function Invoke-FirstRun {
     try {
         Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen.png' -WindowName 'window.png'
         Add-SummaryLine '- Pictures: screen.png and window.png.'
-        Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-home-empty.png' -WindowName 'home-empty.png'
-        Add-SummaryLine '- Empty home pictures: home-empty.png and screen-home-empty.png.'
-        if (Send-HomeAddClick -Handle $run.Handle) {
-            Start-Sleep -Milliseconds 500
-            Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-add-step-empty.png' -WindowName 'add-step-empty.png'
-            Add-SummaryLine '- Add step pictures: add-step-empty.png and screen-add-step-empty.png.'
+        Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-welcome-gate-light.png' -WindowName 'window-welcome-gate-light.png'
+        Add-SummaryLine '- Welcome gate light pictures: window-welcome-gate-light.png and screen-welcome-gate-light.png.'
+        if (Leave-WelcomeGate -Handle $run.Handle) {
+            Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-home-empty.png' -WindowName 'home-empty.png'
+            Add-SummaryLine '- Empty home pictures: home-empty.png and screen-home-empty.png.'
+            if (Send-HomeAddClick -Handle $run.Handle) {
+                Start-Sleep -Milliseconds 500
+                Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-add-step-empty.png' -WindowName 'add-step-empty.png'
+                Add-SummaryLine '- Add step pictures: add-step-empty.png and screen-add-step-empty.png.'
+            } else {
+                Add-Failure 'Add step picture: the runner did not click the home add control.'
+            }
         } else {
-            Add-Failure 'Add step picture: the runner did not click the home add control.'
+            Add-Failure 'Empty home pictures: the runner did not leave the welcome gate.'
         }
     } catch {
         Add-Failure "Pictures failed: $($_.Exception.Message)"

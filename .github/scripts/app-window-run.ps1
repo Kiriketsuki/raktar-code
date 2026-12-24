@@ -15,6 +15,7 @@ $modules = @(
     'run-second.ps1',
     'run-third.ps1',
     'run-fourth.ps1',
+    'run-welcome-gate.ps1',
     'run-home-project.ps1',
     'run-settings-light.ps1',
     'timeline.ps1',

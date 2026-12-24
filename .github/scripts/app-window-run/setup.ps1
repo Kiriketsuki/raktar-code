@@ -14,6 +14,7 @@ $SecretPattern = '[0-9a-fA-F]{64}'
 $RestorePlacement = @{ X = 60; Y = 40; Width = 800; Height = 600; Maximized = $false }
 $OffDisplayPlacement = @{ X = 5000; Y = 5000; Width = 800; Height = 600; Maximized = $false }
 $NarrowPlacement = @{ X = 60; Y = 40; Width = 700; Height = 600; Maximized = $false }
+$WelcomeGateSmallPlacement = @{ X = 60; Y = 40; Width = 400; Height = 360; Maximized = $false }
 $KeyPressSettleMilliseconds = 1000
 $DraftTypeSettleMilliseconds = 500
 $DraftThreeLinesKeys = 'Line one{ENTER}Line two{ENTER}Line three'

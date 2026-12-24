@@ -22,6 +22,9 @@ function Invoke-FourthRun {
         Add-Failure "Fourth start: could not measure the window: $($_.Exception.Message)"
     }
     try {
+        if (-not (Leave-WelcomeGate -Handle $run.Handle)) {
+            Add-Failure 'Fourth start: the runner did not leave the welcome gate.'
+        }
         Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-narrow.png' -WindowName 'window-narrow.png'
         Add-SummaryLine '- Narrow pictures: screen-narrow.png and window-narrow.png.'
     } catch {

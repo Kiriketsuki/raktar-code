@@ -17,6 +17,7 @@ use crate::environment_data::EnvironmentViewData;
 use crate::environment_parts::{EnvironmentParts, parse_provider_records};
 use crate::error_notice::ErrorOrigin;
 use crate::main_window::{MainWindow, open_error_window};
+use crate::providers_form_model::DEFAULT_PROVIDER_ID;
 use crate::route_view::{CatalogData, Route};
 use crate::settings_model::SettingsPageId;
 use crate::text_field::{FieldMode, TextConfig, TextFieldProps, TextFieldView, TextModel};
@@ -30,7 +31,6 @@ use crate::welcome_gate_view::{
     self, WELCOME_COLUMN_MAX_WIDTH, WelcomeClickAction, WelcomeViewInputs,
 };
 
-const DEFAULT_PROVIDER_ID: &str = "local-acp";
 const WELCOME_PATH_MIN_WIDTH: f32 = 120.0;
 const WELCOME_PATH_WIDTH_TOLERANCE: f32 = 0.5;
 
@@ -484,7 +484,7 @@ fn welcome_catalog_event(catalog: &CatalogData) -> WelcomeEvent {
             thread_id: thread.thread_id.clone(),
             project_id: thread.project_id.clone(),
             has_user_message: thread.last_person_message_at.is_some(),
-            has_run_or_active_work: false,
+            has_run_or_active_work: thread.presented_run.is_some(),
         })
         .collect();
     WelcomeEvent::Catalog {
@@ -563,4 +563,51 @@ fn welcome_focus_target(output: &WelcomeOutput) -> Option<WelcomeFocusTarget> {
 fn welcome_path_field_width(window: &Window) -> f32 {
     let available = window.viewport_size().width.as_f32() - 2.0 * MAIN_CONTENT_PADDING;
     available.clamp(WELCOME_PATH_MIN_WIDTH, WELCOME_COLUMN_MAX_WIDTH)
+}
+
+#[cfg(test)]
+mod tests {
+    use raktar_client::CatalogPhase;
+
+    use super::*;
+    use crate::catalog_data::{PresentedRunRow, ThreadRow};
+
+    fn row(thread_id: &str, presented_run: Option<PresentedRunRow>) -> ThreadRow {
+        ThreadRow {
+            thread_id: thread_id.to_string(),
+            project_id: "p1".to_string(),
+            title: "Alpha".to_string(),
+            retired: false,
+            created_at: None,
+            last_person_message_at: None,
+            provider: String::new(),
+            presented_run,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn b18_catalog_event_marks_active_work_from_presented_run() {
+        let catalog = CatalogData {
+            phase: CatalogPhase::Live,
+            projects: Vec::new().into(),
+            threads: vec![
+                row("t1", None),
+                row(
+                    "t2",
+                    Some(PresentedRunRow {
+                        run_id: "r1".to_string(),
+                        status: "running".to_string(),
+                        ..Default::default()
+                    }),
+                ),
+            ]
+            .into(),
+        };
+        let WelcomeEvent::Catalog { threads, .. } = welcome_catalog_event(&catalog) else {
+            panic!("expected catalog event");
+        };
+        assert!(!threads[0].has_run_or_active_work);
+        assert!(threads[1].has_run_or_active_work);
+    }
 }

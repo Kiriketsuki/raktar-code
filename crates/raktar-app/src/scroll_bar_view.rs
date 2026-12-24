@@ -131,16 +131,20 @@ impl ScrollSource {
 
 pub type ScrollBarCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub(crate) const TEXT_FIELD_KEY_CONTEXT: &str = "TextField";
+pub(crate) const SINGLE_LINE_TEXT_FIELD_KEY_CONTEXT: &str = "SingleLineTextField";
+pub(crate) const MULTI_LINE_TEXT_FIELD_KEY_CONTEXT: &str = "MultiLineTextField";
 pub(crate) const OPEN_LIST_KEY_CONTEXT: &str = "ListPanel";
 
 pub fn scroll_focus(window: &Window, _cx: &App) -> ScrollFocus {
-    for context in window.context_stack() {
+    for context in window.context_stack().into_iter().rev() {
         if context.contains(OPEN_LIST_KEY_CONTEXT) {
             return ScrollFocus::OpenList;
         }
-        if context.contains(TEXT_FIELD_KEY_CONTEXT) {
-            return ScrollFocus::TextField;
+        if context.contains(MULTI_LINE_TEXT_FIELD_KEY_CONTEXT) {
+            return ScrollFocus::MultiLineTextField;
+        }
+        if context.contains(SINGLE_LINE_TEXT_FIELD_KEY_CONTEXT) {
+            return ScrollFocus::SingleLineTextField;
         }
     }
     ScrollFocus::Part

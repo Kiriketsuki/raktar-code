@@ -249,17 +249,29 @@ fn b206_b211_a61_providers_page_shows_form_record_and_check_control(cx: &mut Tes
     assert!(tree.contains("Checked"));
 }
 
-#[gpui::test]
-fn b67_text_field_keeps_keys_and_a_button_scrolls_with_page_down(cx: &mut TestAppContext) {
+fn long_providers_settings() -> LocalAgentSettings {
     let mut settings = settings();
     for index in 0..14 {
         let name = format!("V{index}");
         let value = format!("value-{index}");
         settings.environment_variables.push(plain(&name, &value));
     }
+    settings
+}
+
+fn check_y(visual: &mut VisualTestContext) -> gpui::Pixels {
+    visual
+        .debug_bounds("providers-check")
+        .expect("check")
+        .origin
+        .y
+}
+
+#[gpui::test]
+fn b67_text_field_keeps_keys_and_a_button_scrolls_with_page_down(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_at(cx, "keys");
     with_main_view(&mut visual, window, |view, _window, cx| {
-        connect_environment(view, environment_with(settings), cx);
+        connect_environment(view, environment_with(long_providers_settings()), cx);
     });
     support::draw(&mut visual);
     open_providers(&mut visual, window);
@@ -275,20 +287,36 @@ fn b67_text_field_keeps_keys_and_a_button_scrolls_with_page_down(cx: &mut TestAp
     let field = stops.get(2).expect("display name field").clone();
     visual.update(|window, cx| window.focus(&field, cx));
     support::draw(&mut visual);
-    let before = visual.debug_bounds("providers-check").expect("check");
-    for key in ["home", "end", "up", "down", "pagedown"] {
+    let before = check_y(&mut visual);
+    for key in ["home", "end", "up", "down"] {
         support::press(&mut visual, key);
     }
     support::draw(&mut visual);
-    let after = visual.debug_bounds("providers-check").expect("check");
-    assert_eq!(before.origin.y, after.origin.y);
+    assert_eq!(before, check_y(&mut visual));
+    support::press(&mut visual, "pagedown");
+    support::draw(&mut visual);
+    let field_down = check_y(&mut visual);
+    assert!(
+        field_down < before,
+        "pagedown {:?} before {:?}",
+        field_down,
+        before
+    );
+    support::press(&mut visual, "pageup");
+    support::draw(&mut visual);
+    let field_up = check_y(&mut visual);
+    assert!(
+        field_up > field_down,
+        "pageup {:?} down {:?}",
+        field_up,
+        field_down
+    );
     let button = stops.first().expect("check button focus").clone();
     visual.update(|window, cx| window.focus(&button, cx));
     support::draw(&mut visual);
     support::press(&mut visual, "pagedown");
     support::draw(&mut visual);
-    let scrolled = visual.debug_bounds("providers-check").expect("check");
-    assert!(scrolled.origin.y < before.origin.y);
+    assert!(check_y(&mut visual) < field_up);
 }
 
 #[gpui::test]

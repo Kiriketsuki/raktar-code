@@ -6,7 +6,8 @@ use crate::theme::SCROLL_KEY_LINE_HEIGHT;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollFocus {
     Part,
-    TextField,
+    SingleLineTextField,
+    MultiLineTextField,
     OpenList,
     Outside,
 }
@@ -24,7 +25,7 @@ pub fn scroll_key_step(
     focus: ScrollFocus,
     modifiers: KeyModifiers,
 ) -> Option<ScrollKeyStep> {
-    if modifiers.any() || focus != ScrollFocus::Part {
+    if modifiers.any() {
         return None;
     }
     if !part_height.is_finite() || part_height <= 0.0 {
@@ -32,14 +33,22 @@ pub fn scroll_key_step(
     }
     let line = SCROLL_KEY_LINE_HEIGHT;
     let page = part_height - line;
-    match key {
-        "up" => Some(ScrollKeyStep::Move(-line)),
-        "down" => Some(ScrollKeyStep::Move(line)),
-        "pageup" if page > 0.0 => Some(ScrollKeyStep::Move(-page)),
-        "pagedown" if page > 0.0 => Some(ScrollKeyStep::Move(page)),
-        "home" => Some(ScrollKeyStep::Start),
-        "end" => Some(ScrollKeyStep::End),
-        _ => None,
+    match focus {
+        ScrollFocus::Part => match key {
+            "up" => Some(ScrollKeyStep::Move(-line)),
+            "down" => Some(ScrollKeyStep::Move(line)),
+            "pageup" if page > 0.0 => Some(ScrollKeyStep::Move(-page)),
+            "pagedown" if page > 0.0 => Some(ScrollKeyStep::Move(page)),
+            "home" => Some(ScrollKeyStep::Start),
+            "end" => Some(ScrollKeyStep::End),
+            _ => None,
+        },
+        ScrollFocus::SingleLineTextField => match key {
+            "pageup" if page > 0.0 => Some(ScrollKeyStep::Move(-page)),
+            "pagedown" if page > 0.0 => Some(ScrollKeyStep::Move(page)),
+            _ => None,
+        },
+        ScrollFocus::MultiLineTextField | ScrollFocus::OpenList | ScrollFocus::Outside => None,
     }
 }
 
@@ -73,7 +82,7 @@ mod tests {
             None
         );
         for focus in [
-            ScrollFocus::TextField,
+            ScrollFocus::MultiLineTextField,
             ScrollFocus::OpenList,
             ScrollFocus::Outside,
         ] {
@@ -88,6 +97,33 @@ mod tests {
         for bad in [0.0, -1.0, f32::NAN, f32::INFINITY, SCROLL_KEY_LINE_HEIGHT] {
             let modifiers = KeyModifiers::default();
             assert_eq!(scroll_key_step("pagedown", bad, focus, modifiers), None);
+        }
+    }
+
+    #[test]
+    fn b67_single_line_text_field_allows_only_page_keys() {
+        let height = 300.0;
+        let focus = ScrollFocus::SingleLineTextField;
+        let page = height - SCROLL_KEY_LINE_HEIGHT;
+        let none = KeyModifiers::default();
+        assert_eq!(
+            scroll_key_step("pageup", height, focus, none),
+            Some(ScrollKeyStep::Move(-page))
+        );
+        assert_eq!(
+            scroll_key_step("pagedown", height, focus, none),
+            Some(ScrollKeyStep::Move(page))
+        );
+        for key in ["up", "down", "home", "end", "left", "right"] {
+            assert_eq!(scroll_key_step(key, height, focus, none), None);
+        }
+        let shift = KeyModifiers {
+            shift: true,
+            ..KeyModifiers::default()
+        };
+        assert_eq!(scroll_key_step("pagedown", height, focus, shift), None);
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY, SCROLL_KEY_LINE_HEIGHT] {
+            assert_eq!(scroll_key_step("pagedown", bad, focus, none), None);
         }
     }
 }

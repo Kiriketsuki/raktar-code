@@ -4,9 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{
-    ClickEvent, Context, Div, Entity, FocusHandle, Role, Stateful, WeakEntity, Window, div, px, rgb,
-};
+use gpui::{Context, Div, Entity, FocusHandle, Role, Stateful, WeakEntity, Window, div, px, rgb};
 use raktar_client::{CreateThreadInput, SendMessageInput};
 
 use crate::agent_notice::AgentNoticeState;
@@ -34,7 +32,7 @@ use crate::route_view::Route;
 use crate::saved_text::{SavedTextEffect, resolve_saved_text_on_start};
 use crate::send_machine::{NoticeCause, SendMachine, SendOutcome};
 use crate::shortcuts::Platform;
-use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
+use crate::theme::{CONTENT_GAP, TEXT_SIZE_BODY, Theme};
 use crate::timeline_layout::column_layout;
 use crate::timeline_rows::EarlyMessage;
 

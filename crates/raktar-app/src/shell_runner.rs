@@ -18,11 +18,10 @@ use crate::add_step_model::ProjectCreateOutcome;
 use crate::command_runner::CommandRunner;
 use crate::environment_data::EnvironmentViewData;
 use crate::launcher::MigrationReport;
-use crate::local_connection::LocalConnectionView;
 use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
-pub use crate::shell_types::{FileContentReply, ShellWorkerError};
+pub use crate::shell_types::{FileContentReply, ShellSnapshot, ShellWorkerError};
 use crate::supervision::SupervisionEffect;
 
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -31,13 +30,6 @@ const CLIENT_UNAVAILABLE_MESSAGE: &str = "the connection client is not running";
 
 pub type LocalAgentSettingsOutcome = Result<LocalAgentSettingsReply, ClientError>;
 pub type CheckRequestOutcome = Result<CheckRequestReply, ClientError>;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShellSnapshot {
-    pub view: LocalConnectionView,
-    pub server_ready: bool,
-    pub readiness_seen: bool,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShellEvent {

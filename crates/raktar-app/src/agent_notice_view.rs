@@ -1,8 +1,7 @@
 //! GPUI notice for an agent that is not ready. Spec 10 B81 to B83.
 
-use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, FocusHandle, InteractiveElement, ParentElement, Role, Stateful,
+    App, ClickEvent, Div, FocusHandle, InteractiveElement, ParentElement, Role, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 

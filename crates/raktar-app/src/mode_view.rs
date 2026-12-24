@@ -2,8 +2,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    FocusHandle, InteractiveElement, ParentElement, Role, Stateful, StatefulInteractiveElement,
-    Styled, div, px, rgb,
+    Div, FocusHandle, InteractiveElement, ParentElement, Role, Stateful,
+    StatefulInteractiveElement, Styled, div, px, rgb,
 };
 
 use crate::chooser_texts;

@@ -239,7 +239,7 @@ impl MainWindow {
         let prior_route = self.view.route().clone();
         let open_choice = self.route_model_choice(&prior_route, &state.drafts);
         let last_choice = state.last_model_choice.clone();
-        let (next, mut draft) = open_or_create_project_draft(
+        let (mut next, mut draft) = open_or_create_project_draft(
             state,
             &environment_id,
             project_id,

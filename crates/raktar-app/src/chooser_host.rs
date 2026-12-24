@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use gpui::prelude::*;
 use gpui::{App, ClickEvent, Context, Div, Window, div, px};
 use raktar_client::{
     CheckRequestInput, CheckRequestReply, ClientError, PermissionMode, SetThreadPermissionModeReply,
@@ -19,9 +20,7 @@ use crate::chooser_model::{
     ChoiceContext, ChooserInput, ChooserViewModel, ComposerTextState, chooser_view_model,
 };
 use crate::chooser_texts;
-use crate::chooser_view::{
-    ChooserEvent, ChooserPopupView, ComposerRowTargets, render_composer_row,
-};
+use crate::chooser_view::{ChooserEvent, ComposerRowTargets, render_composer_row};
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::composer_model::{TextCheck, thread_provider};
 use crate::composer_row_layout::composer_row_layout;

@@ -4,6 +4,16 @@ use std::fmt;
 
 use raktar_client::{ClientError, FileContentResult};
 
+use crate::local_connection::LocalConnectionView;
+
+/// Plain connection facts of one shell poll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellSnapshot {
+    pub view: LocalConnectionView,
+    pub server_ready: bool,
+    pub readiness_seen: bool,
+}
+
 /// Error from the shell worker thread handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellWorkerError {

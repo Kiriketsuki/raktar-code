@@ -230,7 +230,7 @@ fn composer_field_key(visual: &mut VisualTestContext, window: AnyWindowHandle, t
                         composer.read_with(cx, |composer, _| composer.field().clone())
                     })
                 })
-                .flatten()
+                .and_then(|field| field)
                 .expect("composer field");
             field.update_in(cx, |field, window, cx| {
                 field.replace_and_mark_text_in_range(None, text, None, window, cx);
@@ -417,20 +417,16 @@ fn o2_acceptance_keeps_an_open_composition(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn o5_promoting_draft_shows_the_early_row_with_height(cx: &mut TestAppContext) {
-    let (_dir, _window, mut visual, _call, _command_id, input) = start_send(cx, "o5-early-bounds");
+    let (_dir, _window, mut visual, _call, _command_id, _input) = start_send(cx, "o5-early-bounds");
     support::draw(&mut visual);
     assert!(
         visual.debug_bounds(DRAFT_HEADING_ID).is_none(),
         "promoting draft hides the heading"
     );
     let area = visual.debug_bounds(DRAFT_VIEW_ID).expect("draft view");
-    let message_id = input
-        .first_message
-        .as_ref()
-        .and_then(|message| message.message_id.clone())
-        .expect("message id");
-    let selector = format!("timeline-user-box-{message_id}");
-    let row = visual.debug_bounds(&selector).expect("early row box");
+    let row = visual
+        .debug_bounds("timeline-early-box")
+        .expect("early row box");
     assert!(row.size.height.as_f32() > 1.0, "early row has height");
     assert!(row.origin.y.as_f32() >= area.origin.y.as_f32());
     assert!(
@@ -485,6 +481,7 @@ fn o7_early_row_waits_for_the_message_id(cx: &mut TestAppContext) {
         view.timeline_early_message_id(cx)
     });
     assert_eq!(early, None);
-    let selector = format!("timeline-user-text-{message_id}");
-    assert!(visual.debug_bounds(&selector).is_some());
+    assert!(visual.debug_bounds("timeline-early-box").is_none());
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("hi"));
 }

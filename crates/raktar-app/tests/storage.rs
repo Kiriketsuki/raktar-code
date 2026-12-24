@@ -536,6 +536,81 @@ fn e1_missing_corrupt_or_invalid_placement_loads_none() {
 }
 
 #[cfg(target_os = "windows")]
+fn spawn_read_lock(
+    path: PathBuf,
+    hold: std::time::Duration,
+) -> (
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const WINDOWS_SHARE_READ: u32 = 1;
+    let (opened_tx, opened_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(WINDOWS_SHARE_READ)
+            .open(&path)
+            .expect("open drafts read-only");
+        opened_tx.send(()).expect("signal open");
+        let _ = release_rx.recv_timeout(hold);
+        drop(file);
+    });
+    (opened_rx, release_tx, handle)
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_save_drafts_retries_transient_lock_and_leaves_no_temp_file() {
+    use std::time::Duration;
+
+    const TRANSIENT_HOLD: Duration = Duration::from_millis(30);
+    let dir = TempDir::new("windows-transient-replace");
+    let store = FileStateStore::new(dir.path());
+    let first = put_draft(LocalState::default(), bare_draft("draft-1", "first"));
+    let second = put_draft(LocalState::default(), bare_draft("draft-1", "second"));
+    store.save_drafts(&first.drafts).expect("seed drafts");
+
+    let drafts_path = dir.path().join(DRAFTS_FILE);
+    let temp_path = dir.path().join(format!("{DRAFTS_FILE}{TEMP_FILE_SUFFIX}"));
+    let (opened_rx, _release_tx, holder) = spawn_read_lock(drafts_path, TRANSIENT_HOLD);
+    opened_rx.recv().expect("wait for open handle");
+    store
+        .save_drafts(&second.drafts)
+        .expect("replace succeeds after lock release");
+    holder.join().expect("holder thread");
+    assert_eq!(store.load_state().drafts, second.drafts);
+    assert!(!temp_path.exists());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_save_drafts_fails_past_retry_limit_and_keeps_old_file() {
+    use std::time::Duration;
+
+    const PERMANENT_HOLD: Duration = Duration::from_secs(30);
+    let dir = TempDir::new("windows-permanent-replace");
+    let store = FileStateStore::new(dir.path());
+    let first = put_draft(LocalState::default(), bare_draft("draft-1", "first"));
+    let second = put_draft(LocalState::default(), bare_draft("draft-1", "second"));
+    store.save_drafts(&first.drafts).expect("seed drafts");
+
+    let drafts_path = dir.path().join(DRAFTS_FILE);
+    let temp_path = dir.path().join(format!("{DRAFTS_FILE}{TEMP_FILE_SUFFIX}"));
+    let (opened_rx, release_tx, holder) = spawn_read_lock(drafts_path, PERMANENT_HOLD);
+    opened_rx.recv().expect("wait for open handle");
+    let result = store.save_drafts(&second.drafts);
+    let _ = release_tx.send(());
+    holder.join().expect("holder thread");
+    assert!(result.is_err());
+    assert!(!temp_path.exists());
+    assert_eq!(store.load_state().drafts, first.drafts);
+}
+
+#[cfg(target_os = "windows")]
 fn platform_data_root() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .filter(|value| !value.is_empty())

@@ -25,7 +25,7 @@ use raktar_app::providers_form_model::{
 use raktar_app::providers_form_rows::RowId;
 use raktar_app::providers_texts as texts;
 use raktar_app::shared_texts::{DISABLED_DESCRIPTION, TEXT_FIELD_READ_ONLY_DESCRIPTION};
-use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
+use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::shortcuts::{GPUI_PRIMARY_MACOS, GPUI_PRIMARY_OTHER, Platform};
 use raktar_app::sidebar_view::SIDEBAR_SETTINGS_ID;
 use raktar_app::storage::FileStateStore;
@@ -124,7 +124,6 @@ fn open_window(
     with_worker: bool,
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
-    let shell = with_worker.then(|| support::spawn_unstarted_worker(dir.path()));
     let placement = Placement {
         x: 0,
         y: 0,
@@ -137,7 +136,12 @@ fn open_window(
         app.set_global(Theme::light());
         let store = Some(FileStateStore::new(dir.path()));
         let tracker = PlacementTracker::new(placement);
-        app.set_global(AppRuntime::new(shell, tracker, store, Instant::now()));
+        app.set_global(AppRuntime::new(
+            None::<ShellHandle>,
+            tracker,
+            store,
+            Instant::now(),
+        ));
         install_quit_observer(app);
         open_main_window(app);
     });
@@ -151,6 +155,10 @@ fn open_window(
         view.poll_at(Duration::ZERO, cx);
     });
     support::draw(&mut visual);
+    if with_worker {
+        let shell = support::spawn_unstarted_worker(dir.path());
+        support::install_shell_runtime(cx, dir.path(), WINDOW_WIDTH, WINDOW_HEIGHT, shell);
+    }
     (dir, window, visual)
 }
 
@@ -206,24 +214,28 @@ fn env_data(settings: LocalAgentSettings, report: Option<Value>) -> EnvironmentV
     }))
 }
 
-fn set_conn(
-    visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
-    state: ConnectionState,
-    env: Option<EnvironmentViewData>,
-) {
-    let view_state = LocalConnectionView {
+fn conn_snapshot(state: ConnectionState) -> ShellSnapshot {
+    let view = LocalConnectionView {
         state,
         reason: None,
         identity: Some(ENV_ID.to_string()),
         startup_notice: None,
         caches: Default::default(),
     };
-    let snapshot = ShellSnapshot {
-        view: view_state,
+    ShellSnapshot {
+        view,
         server_ready: state == ConnectionState::Connected,
         readiness_seen: true,
-    };
+    }
+}
+
+fn set_conn(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    state: ConnectionState,
+    env: Option<EnvironmentViewData>,
+) {
+    let snapshot = conn_snapshot(state);
     with_main_view(visual, window, |view, _window, cx| {
         view.apply_shell_event(ShellEvent::Snapshot(snapshot), Duration::ZERO, cx);
         if let Some(env) = env {
@@ -740,4 +752,42 @@ fn a77_b237_runs_in_flight_note_tracks_active_local_runs(cx: &mut TestAppContext
         run_row("thread-2", DEFAULT_PROVIDER_ID, "completed"),
     ];
     assert_threads_note(&mut visual, window, done, None);
+}
+
+fn apply_conn_tick(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    state: ConnectionState,
+) -> String {
+    with_main_view(visual, window, |view, _window, cx| {
+        let event = ShellEvent::Snapshot(conn_snapshot(state));
+        view.apply_shell_event(event, Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(visual);
+    visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap_or_default()
+}
+
+// Set up the agent. Check snapshot changes update the page in one poll. 15 A62, B212.
+#[gpui::test]
+fn a62_b212_snapshot_updates_providers_page_in_same_poll(cx: &mut TestAppContext) {
+    let _guard = AppGuard(Rc::clone(&cx.app));
+    let (_dir, window, mut visual) = open_window(cx, "late-snapshot", false);
+    let env = env_data(base_settings(Vec::new(), Vec::new()), None);
+    set_conn(&mut visual, window, ConnectionState::Connected, Some(env));
+    open_providers(&mut visual, window);
+    let initial = support::a11y_tree(&mut visual);
+    assert!(visual.debug_bounds(CHECK_ID).is_some());
+    assert!(initial.contains(texts::EXECUTABLE_LABEL));
+    let note = texts::not_connected_note(ENV_NAME);
+    let disconnected = apply_conn_tick(&mut visual, window, ConnectionState::Connecting);
+    assert!(visual.debug_bounds(CHECK_ID).is_none());
+    assert!(disconnected.contains(&note));
+    assert!(!disconnected.contains(texts::EXECUTABLE_LABEL));
+    let restored = apply_conn_tick(&mut visual, window, ConnectionState::Connected);
+    assert!(visual.debug_bounds(CHECK_ID).is_some());
+    assert!(restored.contains(texts::EXECUTABLE_LABEL));
+    assert!(!restored.contains(&note));
 }

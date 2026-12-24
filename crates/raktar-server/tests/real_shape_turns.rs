@@ -1,13 +1,18 @@
 mod common;
 mod engine_support;
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use common::ws::WsRead;
 use common::{ServerProcess, TempHome, WAIT_TIMEOUT};
 use engine_support::{
-    ENVIRONMENT_STREAM, HTTP_OK, THREAD_STREAM, assert_no_internal_errors, command_payload,
-    command_response, fake_agent_path, open_socket, process_session, project_payload, send_payload,
-    subscribe, wait_snapshot, workspace_folder,
+    ENVIRONMENT_STREAM, PROVIDER_READY, THREAD_STREAM, answer_approval_request,
+    assert_no_internal_errors, command_payload, expect_frame, log_contains, open_socket,
+    process_session, project_payload, send_local_agent_settings, send_payload, subscribe,
+    thread_projection, wait_file_line, wait_provider_settled_record, wait_snapshot,
+    workspace_folder,
 };
 use raktar_core::{
     ACTIVITY_ITEM_STATUS_CANCELLED, ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_STATUS_FAILED,
@@ -15,21 +20,26 @@ use raktar_core::{
     ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, ACTIVITY_ITEM_TYPE_ERROR, ACTIVITY_ITEM_TYPE_MESSAGE,
     ACTIVITY_ITEM_TYPE_REASONING, APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT,
     LOCAL_PROVIDER_ID, MESSAGE_MAKER_AGENT, PERMISSION_MODE_ASK_FIRST, RUN_UPDATED_EVENT,
-    THREAD_RECORD_KIND, THREAD_STATUS_COMPLETED, read_thread_record,
+    THREAD_RECORD_KIND, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED,
+    THREAD_STATUS_INTERRUPTED, read_thread_record,
 };
 use raktar_server::state_home;
-use raktar_wire::{
-    ANSWER_APPROVAL_REQUEST, CREATE_THREAD, Envelope, EnvelopeKind, LOCAL_AGENT_SETTINGS_UPDATE,
-    PROJECT_CREATE, SEND_MESSAGE,
-};
+use raktar_wire::{CREATE_THREAD, EnvelopeKind, PROJECT_CREATE, SEND_MESSAGE};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 const AGENT_SCRIPT_FLAG: &str = "--turn-script";
 const AGENT_SCRIPT_NAME: &str = "real-shape";
+const HANDSHAKE_WAIT_FLAG: &str = "--handshake-wait-for";
+const REQUEST_LOG_FLAG: &str = "--request-log";
+const HANDSHAKE_GATE_FILE: &str = "handshake-gate.txt";
+const REQUEST_LOG_FILE: &str = "requests.txt";
+const INITIALIZE_METHOD: &str = "initialize";
+const SESSION_CLOSE_METHOD: &str = "session/close";
+const HANDSHAKE_HOLD_WAIT: Duration = Duration::from_millis(80);
+const HANDSHAKE_POLL_SLICE: Duration = Duration::from_millis(20);
 const ENV_SUB_ID: &str = "env-sub";
 const THREAD_SUB_ID: &str = "thread-sub";
-const SNAPSHOT_SUB_ID: &str = "snapshot-sub";
 const PROJECT_ID: &str = "project-real-shape";
 const PROJECT_TITLE: &str = "Real Shape Project";
 const THREAD_ID: &str = "thread-real-shape";
@@ -38,13 +48,12 @@ const MESSAGE_ID: &str = "message-real-shape";
 const PROMPT_TEXT: &str = "Run real shape turn";
 const MODEL_A: &str = "model-a";
 const EXPECTED_MODELS: [&str; 4] = ["model-a", "model-b", "model-c", "model-d"];
+const DEFAULT_MODEL_INDEX: usize = 0;
 const WORK_STYLE_NORMAL: &str = "normal_work";
 const DELIVERY_AUTOMATIC: &str = "automatic";
 const DECISION_APPROVE: &str = "approve";
 const DECISION_DECLINE: &str = "decline";
 const OUTCOME_RESOLVED: &str = "resolved";
-const STATUS_CHECKING: &str = "checking";
-const STATUS_READY: &str = "ready";
 const SIGN_IN_UNKNOWN: &str = "unknown";
 const ITEM_TYPE_COMMAND: &str = "command";
 const ACTIVITY_CHANGED_EVENT: &str = "activity_item.changed";
@@ -54,10 +63,18 @@ const EXPECTED_FIRST_ANSWER: &str = "Real shape answer.";
 const EXPECTED_SECOND_ANSWER: &str = "Second step.";
 const EXPECTED_APPROVED_OUTPUT: &str = "REAL_SHAPE_OK";
 const EXPECTED_DENIED_OUTPUT: &str = "Permission denied by user for command: echo real-shape";
-const APPROVED_COMMAND_STATUSES: [&str; 4] = ["running", "pending", "running", "completed"];
-const DECLINED_COMMAND_STATUSES: [&str; 4] = ["running", "pending", "running", "failed"];
-const MIN_READY_ELAPSED: Duration = Duration::from_millis(20);
-const MIN_TURN_ELAPSED: Duration = Duration::from_millis(45);
+const APPROVED_COMMAND_STATUSES: [&str; 4] = [
+    ACTIVITY_ITEM_STATUS_RUNNING,
+    ACTIVITY_ITEM_STATUS_PENDING,
+    ACTIVITY_ITEM_STATUS_RUNNING,
+    ACTIVITY_ITEM_STATUS_COMPLETED,
+];
+const DECLINED_COMMAND_STATUSES: [&str; 4] = [
+    ACTIVITY_ITEM_STATUS_RUNNING,
+    ACTIVITY_ITEM_STATUS_PENDING,
+    ACTIVITY_ITEM_STATUS_RUNNING,
+    ACTIVITY_ITEM_STATUS_FAILED,
+];
 const SECOND_INDEX: usize = 1;
 const SINGLE_ITEM: usize = 1;
 const TWO_ITEMS: usize = 2;
@@ -85,11 +102,12 @@ struct RealShapeServer {
     port: u16,
     session: String,
     provider_record: Value,
-    ready_elapsed: Duration,
+    request_log: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimelineMark {
+    ReasoningStatus(String),
     CommandStatus(String),
     ApprovalPending,
 }
@@ -99,15 +117,17 @@ struct TurnObservation {
     timeline: Vec<TimelineMark>,
     ended_approval: Option<Value>,
     run_status: String,
-    elapsed: Duration,
 }
 
 fn start_real_shape_server(name: &str) -> RealShapeServer {
     let home = TempHome::new(name);
     let workspace = workspace_folder(&home);
+    let request_log = home.path.join(REQUEST_LOG_FILE);
+    let gate_path = home.path.join(HANDSHAKE_GATE_FILE);
     let (process, port, startup_token) = engine_support::spawn_process(&home);
     let session = process_session(port, &startup_token);
-    let (provider_record, ready_elapsed) = configure_and_wait_ready(port, &session);
+    let provider_record =
+        configure_with_delayed_handshake(port, &session, &gate_path, &request_log);
     let project = command_payload(
         port,
         &session,
@@ -123,45 +143,59 @@ fn start_real_shape_server(name: &str) -> RealShapeServer {
         port,
         session,
         provider_record,
-        ready_elapsed,
+        request_log,
     }
 }
 
-fn configure_and_wait_ready(port: u16, session: &str) -> (Value, Duration) {
+fn configure_with_delayed_handshake(
+    port: u16,
+    session: &str,
+    gate_path: &Path,
+    request_log: &Path,
+) -> Value {
     let mut env_ws = open_socket(port, session);
     subscribe(&mut env_ws, ENV_SUB_ID, ENVIRONMENT_STREAM, json!({}));
     wait_snapshot(&mut env_ws, ENV_SUB_ID);
-    let binary = fake_agent_path().to_string_lossy().into_owned();
-    let started = Instant::now();
-    let response = command_response(
+    let gate_text = gate_path.to_string_lossy().into_owned();
+    let log_text = request_log.to_string_lossy().into_owned();
+    send_local_agent_settings(
         port,
         session,
         "cmd-agent-settings",
-        LOCAL_AGENT_SETTINGS_UPDATE,
-        json!({
-            "enabled": true,
-            "executable": binary,
-            "arguments": [AGENT_SCRIPT_FLAG, AGENT_SCRIPT_NAME],
-            "environment_variables": [],
-        }),
+        &[
+            AGENT_SCRIPT_FLAG,
+            AGENT_SCRIPT_NAME,
+            HANDSHAKE_WAIT_FLAG,
+            &gate_text,
+            REQUEST_LOG_FLAG,
+            &log_text,
+        ],
     );
-    assert_eq!(response.status, HTTP_OK);
-    let record = wait_settled_provider_record(&mut env_ws);
-    (record, started.elapsed())
+    wait_file_line(request_log, INITIALIZE_METHOD);
+    assert_provider_unsettled_while_held(&mut env_ws);
+    fs::write(gate_path, b"go").expect("release handshake gate");
+    wait_provider_settled_record(&mut env_ws)
 }
 
-fn wait_settled_provider_record(client: &mut common::ws::WebSocketClient) -> Value {
-    let frame = engine_support::wait_for_frame(client, "settled provider record", |frame| {
-        if frame.kind != EnvelopeKind::Update
-            || frame.name != ENVIRONMENT_STREAM
-            || frame.payload["part"] != "provider_records"
-        {
-            return false;
+fn assert_provider_unsettled_while_held(env_ws: &mut common::ws::WebSocketClient) {
+    let hold_until = Instant::now() + HANDSHAKE_HOLD_WAIT;
+    while Instant::now() < hold_until {
+        match env_ws.recv(HANDSHAKE_POLL_SLICE) {
+            WsRead::Frame(frame)
+                if frame.kind == EnvelopeKind::Update
+                    && frame.name == ENVIRONMENT_STREAM
+                    && frame.payload["part"] == "provider_records" =>
+            {
+                let record = &frame.payload["value"][0];
+                assert_ne!(
+                    record["found"], true,
+                    "ready check settled before delayed handshake finished: {record}"
+                );
+            }
+            WsRead::Frame(_) | WsRead::Timeout => {}
+            WsRead::Closed => panic!("environment socket closed while handshake was held"),
         }
-        let status = frame.payload["value"][0]["status"].as_str().unwrap_or("");
-        !status.is_empty() && status != STATUS_CHECKING
-    });
-    frame.payload["value"][0].clone()
+    }
 }
 
 fn create_ask_first_thread(port: u16, session: &str) {
@@ -187,7 +221,6 @@ fn run_turn_and_answer(server: &RealShapeServer, decision: &str) -> TurnObservat
         json!({ "thread_id": THREAD_ID, "stream_text": false }),
     );
     wait_snapshot(&mut thread_ws, THREAD_SUB_ID);
-    let started = Instant::now();
     let sent = command_payload(
         server.port,
         &server.session,
@@ -196,14 +229,13 @@ fn run_turn_and_answer(server: &RealShapeServer, decision: &str) -> TurnObservat
         send_payload(THREAD_ID, MESSAGE_ID, PROMPT_TEXT, DELIVERY_AUTOMATIC),
     );
     assert!(sent["cursor"].as_i64().is_some());
-    observe_until_completed(server, &mut thread_ws, decision, started)
+    observe_until_terminal(server, &mut thread_ws, decision)
 }
 
-fn observe_until_completed(
+fn observe_until_terminal(
     server: &RealShapeServer,
     client: &mut common::ws::WebSocketClient,
     decision: &str,
-    started: Instant,
 ) -> TurnObservation {
     let deadline = Instant::now() + WAIT_TIMEOUT;
     let mut obs = TurnObservation {
@@ -211,31 +243,29 @@ fn observe_until_completed(
         timeline: Vec::new(),
         ended_approval: None,
         run_status: String::new(),
-        elapsed: Duration::ZERO,
     };
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero(), "timed out waiting for turn end");
-        let frame = recv_required_frame(client, remaining);
+        assert!(Instant::now() < deadline, "timed out waiting for turn end");
+        let frame = expect_frame(client);
         if frame.kind != EnvelopeKind::Update || frame.name != THREAD_STREAM {
             continue;
         }
         obs.frames.push(frame.payload.clone());
-        let event = &frame.payload["event"];
-        handle_thread_event(server, event, decision, &mut obs);
-        if obs.run_status == THREAD_STATUS_COMPLETED {
-            obs.elapsed = started.elapsed();
+        handle_thread_event(server, &frame.payload["event"], decision, &mut obs);
+        if is_terminal_run_status(&obs.run_status) {
             return obs;
         }
     }
 }
 
-fn recv_required_frame(client: &mut common::ws::WebSocketClient, timeout: Duration) -> Envelope {
-    match client.recv(timeout) {
-        common::ws::WsRead::Frame(frame) => frame,
-        common::ws::WsRead::Closed => panic!("thread socket closed during turn"),
-        common::ws::WsRead::Timeout => panic!("timed out waiting for thread frame"),
-    }
+fn is_terminal_run_status(status: &str) -> bool {
+    matches!(
+        status,
+        THREAD_STATUS_COMPLETED
+            | THREAD_STATUS_FAILED
+            | THREAD_STATUS_INTERRUPTED
+            | THREAD_STATUS_CANCELLED
+    )
 }
 
 fn handle_thread_event(
@@ -245,21 +275,20 @@ fn handle_thread_event(
     obs: &mut TurnObservation,
 ) {
     match event["type"].as_str() {
-        Some(ACTIVITY_CHANGED_EVENT) => {
-            let item = &event["payload"]["item"];
-            if item["type"] == ITEM_TYPE_COMMAND
-                && let Some(status) = item["status"].as_str()
-            {
-                obs.timeline
-                    .push(TimelineMark::CommandStatus(status.to_string()));
-            }
-        }
+        Some(ACTIVITY_CHANGED_EVENT) => record_activity_change(&event["payload"]["item"], obs),
         Some(APPROVAL_REQUEST_PENDING_EVENT) => {
             obs.timeline.push(TimelineMark::ApprovalPending);
             let request_id = event["payload"]["request_id"]
                 .as_str()
                 .expect("approval request id");
-            answer_approval(server, request_id, decision);
+            answer_approval_request(
+                server.port,
+                &server.session,
+                "cmd-answer-approval",
+                THREAD_ID,
+                request_id,
+                decision,
+            );
         }
         Some(APPROVAL_REQUEST_ENDED_EVENT) => {
             obs.ended_approval = Some(event["payload"].clone());
@@ -273,41 +302,31 @@ fn handle_thread_event(
     }
 }
 
-fn answer_approval(server: &RealShapeServer, request_id: &str, decision: &str) {
-    let response = command_response(
-        server.port,
-        &server.session,
-        "cmd-answer-approval",
-        ANSWER_APPROVAL_REQUEST,
-        json!({
-            "thread_id": THREAD_ID,
-            "request_id": request_id,
-            "approval_decision": decision,
-        }),
-    );
-    assert_eq!(response.status, HTTP_OK);
+fn record_activity_change(item: &Value, obs: &mut TurnObservation) {
+    let Some(status) = item["status"].as_str() else {
+        return;
+    };
+    match item["type"].as_str() {
+        Some(ACTIVITY_ITEM_TYPE_REASONING) => {
+            obs.timeline
+                .push(TimelineMark::ReasoningStatus(status.to_string()));
+        }
+        Some(ITEM_TYPE_COMMAND) => {
+            obs.timeline
+                .push(TimelineMark::CommandStatus(status.to_string()));
+        }
+        _ => {}
+    }
 }
 
-fn fetch_projection(server: &RealShapeServer) -> Value {
-    let mut client = open_socket(server.port, &server.session);
-    subscribe(
-        &mut client,
-        SNAPSHOT_SUB_ID,
-        THREAD_STREAM,
-        json!({ "thread_id": THREAD_ID, "stream_text": false }),
-    );
-    let frame = wait_snapshot(&mut client, SNAPSHOT_SUB_ID);
-    frame.payload["projection"].clone()
-}
-
-fn stop_server_cleanly(server: RealShapeServer) -> TempHome {
+fn stop_server_cleanly(server: RealShapeServer) -> (TempHome, PathBuf) {
     let output = server.process.stop_in_order_expect_zero(WAIT_TIMEOUT);
     assert_no_internal_errors(&output);
-    server.home
+    (server.home, server.request_log)
 }
 
 fn assert_provider_record(record: &Value) {
-    assert_eq!(record["status"], STATUS_READY);
+    assert_eq!(record["status"], PROVIDER_READY);
     assert_eq!(record["found"], true);
     assert_eq!(record["sign_in_status"], SIGN_IN_UNKNOWN);
     assert_eq!(record["version"], env!("CARGO_PKG_VERSION"));
@@ -319,9 +338,30 @@ fn assert_provider_record(record: &Value) {
         .collect();
     assert_eq!(model_ids, EXPECTED_MODELS);
     for (index, entry) in models.iter().enumerate() {
-        let is_default = index == 0;
-        assert_eq!(entry["default_flag"], is_default);
+        assert_eq!(entry["default_flag"], index == DEFAULT_MODEL_INDEX);
     }
+}
+
+fn assert_reasoning_streamed_before_completion(timeline: &[TimelineMark]) {
+    let running = timeline
+        .iter()
+        .position(|mark| {
+            matches!(
+                mark,
+                TimelineMark::ReasoningStatus(status) if status == ACTIVITY_ITEM_STATUS_RUNNING
+            )
+        })
+        .expect("live running reasoning update");
+    let completed = timeline
+        .iter()
+        .position(|mark| {
+            matches!(
+                mark,
+                TimelineMark::ReasoningStatus(status) if status == ACTIVITY_ITEM_STATUS_COMPLETED
+            )
+        })
+        .expect("completed reasoning update");
+    assert!(running < completed);
 }
 
 fn assert_command_timeline(timeline: &[TimelineMark], expected_statuses: &[&str]) {
@@ -329,7 +369,7 @@ fn assert_command_timeline(timeline: &[TimelineMark], expected_statuses: &[&str]
         .iter()
         .filter_map(|mark| match mark {
             TimelineMark::CommandStatus(status) => Some(status.as_str()),
-            TimelineMark::ApprovalPending => None,
+            TimelineMark::ReasoningStatus(_) | TimelineMark::ApprovalPending => None,
         })
         .collect();
     assert_eq!(statuses, expected_statuses);
@@ -451,14 +491,17 @@ fn assistant_messages(projection: &Value) -> Vec<&Value> {
 fn real_shape_approved_turn_checks_all_eight_points() {
     let server = start_real_shape_server("real-shape-approved");
     assert_provider_record(&server.provider_record);
-    assert!(server.ready_elapsed >= MIN_READY_ELAPSED);
     let obs = run_turn_and_answer(&server, DECISION_APPROVE);
-    assert!(obs.elapsed >= MIN_TURN_ELAPSED);
     assert_eq!(obs.run_status, THREAD_STATUS_COMPLETED);
-    let projection = fetch_projection(&server);
-    let home = stop_server_cleanly(server);
+    let projection = thread_projection(server.port, &server.session, THREAD_ID);
+    let (home, request_log) = stop_server_cleanly(server);
+    assert!(
+        log_contains(&request_log.to_string_lossy(), SESSION_CLOSE_METHOD),
+        "session/close must run when initialize advertises close capability"
+    );
     assert_eq!(projection["thread"]["title"], ORIGINAL_TITLE);
     assert!(items_of_type(&projection, ACTIVITY_ITEM_TYPE_ERROR).is_empty());
+    assert_reasoning_streamed_before_completion(&obs.timeline);
     let reasoning_ordinal = assert_reasoning_item(&projection);
     let answers = assistant_messages(&projection);
     assert_eq!(answers.len(), TWO_ITEMS);
@@ -489,10 +532,15 @@ fn real_shape_declined_turn_fails_command_cancels_approval_and_completes_without
     let ended = obs.ended_approval.expect("approval ended event");
     assert_eq!(ended["outcome"], OUTCOME_RESOLVED);
     assert_eq!(ended["approval_decision"], DECISION_DECLINE);
-    let projection = fetch_projection(&server);
-    let home = stop_server_cleanly(server);
+    let projection = thread_projection(server.port, &server.session, THREAD_ID);
+    let (home, request_log) = stop_server_cleanly(server);
+    assert!(
+        log_contains(&request_log.to_string_lossy(), SESSION_CLOSE_METHOD),
+        "session/close must run when initialize advertises close capability"
+    );
     assert_eq!(projection["thread"]["title"], ORIGINAL_TITLE);
     assert!(items_of_type(&projection, ACTIVITY_ITEM_TYPE_ERROR).is_empty());
+    assert_reasoning_streamed_before_completion(&obs.timeline);
     let _ = assert_reasoning_item(&projection);
     assert!(assistant_messages(&projection).is_empty());
     assert_command_timeline(&obs.timeline, &DECLINED_COMMAND_STATUSES);

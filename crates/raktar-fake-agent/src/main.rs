@@ -132,15 +132,19 @@ fn append_run_counter(path: &str) -> Result<(), std::io::Error> {
     writeln!(file, "run")
 }
 
-macro_rules! on_request {
-    ($builder:expr, $request:ty, $handler:ident, $options:expr) => {{
-        let handler_options = $options;
-        $builder.on_receive_request(
-            async move |request: $request, responder, cx| {
-                $handler(request, responder, cx, &handler_options).await
-            },
-            agent_client_protocol::on_receive_request!(),
-        )
+macro_rules! on_requests {
+    ($builder:expr, $options:expr, $(($request:ty => $handler:ident)),+ $(,)?) => {{
+        let builder = $builder;
+        $(
+            let handler_options = $options.clone();
+            let builder = builder.on_receive_request(
+                async move |request: $request, responder, cx| {
+                    $handler(request, responder, cx, &handler_options).await
+                },
+                agent_client_protocol::on_receive_request!(),
+            );
+        )+
+        builder
     }};
 }
 
@@ -164,50 +168,19 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
             },
             agent_client_protocol::on_receive_notification!(),
         );
-    let agent = on_request!(agent, InitializeRequest, handle_initialize, options.clone());
-    let agent = on_request!(
+    on_requests!(
         agent,
-        NewSessionRequest,
-        handle_new_session,
-        options.clone()
-    );
-    let agent = on_request!(
-        agent,
-        LoadSessionRequest,
-        handle_load_session,
-        options.clone()
-    );
-    let agent = on_request!(
-        agent,
-        ResumeSessionRequest,
-        handle_resume_session,
-        options.clone()
-    );
-    let agent = on_request!(
-        agent,
-        CloseSessionRequest,
-        handle_close_session,
-        options.clone()
-    );
-    let agent = on_request!(
-        agent,
-        DeleteSessionRequest,
-        handle_delete_session,
-        options.clone()
-    );
-    let agent = on_request!(
-        agent,
-        SetSessionConfigOptionRequest,
-        handle_set_config,
-        options.clone()
-    );
-    let agent = on_request!(
-        agent,
-        SetSessionModeRequest,
-        handle_set_mode,
-        options.clone()
-    );
-    on_request!(agent, PromptRequest, handle_prompt, options)
+        options,
+        (InitializeRequest => handle_initialize),
+        (NewSessionRequest => handle_new_session),
+        (LoadSessionRequest => handle_load_session),
+        (ResumeSessionRequest => handle_resume_session),
+        (CloseSessionRequest => handle_close_session),
+        (DeleteSessionRequest => handle_delete_session),
+        (SetSessionConfigOptionRequest => handle_set_config),
+        (SetSessionModeRequest => handle_set_mode),
+        (PromptRequest => handle_prompt),
+    )
 }
 
 mod session_calls;
@@ -399,6 +372,14 @@ async fn handle_prompt(
     if let Some(folder) = &options.by_hand {
         return by_hand::handle_prompt(request, responder, cx, options, folder);
     }
+    dispatch_turn_script(responder, cx, options)
+}
+
+fn dispatch_turn_script(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
     match options.turn_script {
         TurnScript::Legacy => handle_legacy_prompt(responder, cx, options),
         TurnScript::Full => handle_full_prompt(responder, cx, options),

@@ -11,6 +11,7 @@ use crate::options::{ScriptOptions, TurnScript};
 use crate::session_calls::wait_for_handshake;
 use crate::{ALLOW_OPTION_ID, REJECT_OPTION_ID, current_session_id, log_request};
 
+const DEFAULT_PROTOCOL_VERSION: u64 = 1;
 const HANDSHAKE_DELAY: Duration = Duration::from_millis(25);
 const CHUNK_DELAY: Duration = Duration::from_millis(15);
 const SESSION_TITLE: &str = "Real Shape Session Title";
@@ -23,6 +24,9 @@ const THOUGHT_MESSAGE_ID: &str = "thought-1";
 const STEP_ONE_MESSAGE_ID: &str = "step-1";
 const STEP_TWO_MESSAGE_ID: &str = "step-2";
 const CONTEXT_WINDOW_TOKENS: u64 = 1_048_576;
+const INITIAL_USED_TOKENS: u64 = 0;
+const CACHED_READ_TOKENS: u64 = 0;
+const CACHED_WRITE_TOKENS: u64 = 0;
 const INPUT_TOKENS: u64 = 21_085;
 const OUTPUT_TOKENS: u64 = 35;
 const THOUGHT_TOKENS: u64 = 31;
@@ -165,7 +169,7 @@ fn initialize_response(params: &Value) -> Value {
     let protocol_version = params
         .get("protocolVersion")
         .cloned()
-        .unwrap_or_else(|| json!(1));
+        .unwrap_or_else(|| json!(DEFAULT_PROTOCOL_VERSION));
     json!({
         "protocolVersion": protocol_version,
         "agentCapabilities": {
@@ -252,7 +256,7 @@ fn config_options_json() -> Value {
         .collect();
     let modes = AVAILABLE_MODES
         .iter()
-        .map(|(value, name, _)| json!({ "value": value, "name": name }))
+        .map(|(value, name, desc)| json!({ "value": value, "name": name, "description": desc }))
         .collect();
     json!([
         select_option("model", "Model", "model-a", models),
@@ -268,7 +272,7 @@ fn tier_meta_json() -> Value {
 fn usage_json() -> Value {
     json!({
         "inputTokens": INPUT_TOKENS, "outputTokens": OUTPUT_TOKENS,
-        "cachedReadTokens": 0, "cachedWriteTokens": 0,
+        "cachedReadTokens": CACHED_READ_TOKENS, "cachedWriteTokens": CACHED_WRITE_TOKENS,
         "thoughtTokens": THOUGHT_TOKENS, "totalTokens": TOTAL_TOKENS,
     })
 }
@@ -303,8 +307,11 @@ async fn run_prompt_turn(
 
 fn send_start_updates(cx: &ConnectionTo<Client>, session_id: &str) -> Result<()> {
     send_update(cx, session_id, command_catalog_update())?;
-    let usage =
-        json!({ "sessionUpdate": "usage_update", "used": 0, "size": CONTEXT_WINDOW_TOKENS });
+    let usage = json!({
+        "sessionUpdate": "usage_update",
+        "used": INITIAL_USED_TOKENS,
+        "size": CONTEXT_WINDOW_TOKENS,
+    });
     send_update(cx, session_id, usage)?;
     let info = json!({ "sessionUpdate": "session_info_update", "title": SESSION_TITLE });
     send_update(cx, session_id, info)

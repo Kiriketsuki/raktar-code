@@ -1,10 +1,18 @@
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-const MIN_HANDSHAKE_DELAY: Duration = Duration::from_millis(20);
+const TEST_TIMEOUT: Duration = Duration::from_secs(60);
+const HANDSHAKE_HOLD_WAIT: Duration = Duration::from_millis(80);
+const EXIT_POLL: Duration = Duration::from_millis(10);
+const PROTOCOL_VERSION: u64 = 1;
 const CATALOG_MIN_BYTES: usize = 38_000;
 const CATALOG_MAX_BYTES: usize = 45_000;
 const EXPECTED_COMMAND_COUNT: usize = 120;
@@ -12,6 +20,11 @@ const CATALOG_MARKER: &str = "real-shape-command-catalog-marker";
 const EXPECTED_MODEL_COUNT: usize = 12;
 const EXPECTED_MODE_COUNT: usize = 4;
 const EXPECTED_CONFIG_COUNT: usize = 3;
+const EXPECTED_USAGE_UPDATES: usize = 2;
+const EXPECTED_THOUGHT_CHUNKS: usize = 3;
+const INITIAL_USED_TOKENS: u64 = 0;
+const CACHED_READ_TOKENS: u64 = 0;
+const CACHED_WRITE_TOKENS: u64 = 0;
 const CONTEXT_WINDOW_TOKENS: u64 = 1_048_576;
 const INPUT_TOKENS: u64 = 21_085;
 const OUTPUT_TOKENS: u64 = 35;
@@ -38,11 +51,45 @@ const SESSION_CAP_KEYS: [&str; 6] = [
     "additionalDirectories",
     "fork",
 ];
+const EXPECTED_THOUGHT_TEXTS: [&str; EXPECTED_THOUGHT_CHUNKS] = [
+    "Checking the command first.\n\n",
+    "Preparing the tool call.\n\n",
+    "Waiting for approval.",
+];
+
+static GATE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempGateFile(PathBuf);
+
+impl TempGateFile {
+    fn new(tag: &str) -> Self {
+        let seq = GATE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "raktar-real-shape-gate-{tag}-{}-{seq}.txt",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        Self(path)
+    }
+
+    fn release(&self) {
+        fs::write(&self.0, b"go").expect("write handshake gate file");
+    }
+}
+
+impl Drop for TempGateFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 
 struct WireClient {
     child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdin: Option<ChildStdin>,
+    out_rx: Receiver<std::io::Result<String>>,
+    reader: Option<JoinHandle<()>>,
+    deadline: Instant,
+    exited: bool,
 }
 
 struct TurnTrace {
@@ -52,49 +99,86 @@ struct TurnTrace {
     result: Value,
 }
 
+impl Drop for WireClient {
+    fn drop(&mut self) {
+        let _ = self.stdin.take();
+        if !self.exited {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            self.exited = true;
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
 impl WireClient {
-    fn spawn() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_raktar-fake-agent"))
-            .args(["--turn-script", "real-shape"])
+    fn spawn(extra_args: &[&str]) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_raktar-fake-agent"));
+        command.args(["--turn-script", "real-shape"]);
+        command.args(extra_args);
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn fake agent");
         let stdin = child.stdin.take().expect("fake agent stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("fake agent stdout"));
+        let stdout = child.stdout.take().expect("fake agent stdout");
+        let (out_tx, out_rx) = mpsc::channel();
+        let reader = spawn_stdout_reader(stdout, out_tx);
         Self {
             child,
-            stdin,
-            stdout,
+            stdin: Some(stdin),
+            out_rx,
+            reader: Some(reader),
+            deadline: Instant::now() + TEST_TIMEOUT,
+            exited: false,
         }
     }
 
-    fn send_json(&mut self, message: &Value) {
-        let line = serde_json::to_string(message).expect("encode json-rpc line");
-        writeln!(self.stdin, "{line}").expect("write json-rpc line");
-        self.stdin.flush().expect("flush json-rpc line");
+    fn remaining(&self, label: &str) -> Duration {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for {label}");
+        left
     }
 
-    fn read_json(&mut self) -> (usize, Value) {
-        let mut line = String::new();
-        let bytes = self
-            .stdout
-            .read_line(&mut line)
-            .expect("read json-rpc line");
-        assert!(bytes > 0, "unexpected end of agent stdout");
+    fn send_json(&mut self, message: &Value) {
+        let stdin = self.stdin.as_mut().expect("agent stdin open");
+        let line = serde_json::to_string(message).expect("encode json-rpc line");
+        writeln!(stdin, "{line}").expect("write json-rpc line");
+        stdin.flush().expect("flush json-rpc line");
+    }
+
+    fn expect_no_line_for(&self, hold: Duration) {
+        match self.out_rx.recv_timeout(hold) {
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(Ok(line)) => panic!("agent replied while handshake was held: {line}"),
+            Ok(Err(error)) => panic!("stdout read error while handshake held: {error}"),
+            Err(RecvTimeoutError::Disconnected) => panic!("agent stdout closed early"),
+        }
+    }
+
+    fn read_json(&mut self, label: &str) -> (usize, Value) {
+        let limit = self.remaining(label);
+        let line = match self.out_rx.recv_timeout(limit) {
+            Ok(Ok(line)) => line,
+            Ok(Err(error)) => panic!("failed reading {label}: {error}"),
+            Err(RecvTimeoutError::Timeout) => panic!("timed out waiting for {label}"),
+            Err(RecvTimeoutError::Disconnected) => panic!("agent stdout closed before {label}"),
+        };
         let parsed: Value = serde_json::from_str(&line).expect("decode json-rpc line");
         (line.trim_end().len(), parsed)
     }
 
     fn call(&mut self, id: u64, method: &str, params: Value) -> Value {
-        self.send_json(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        }));
-        let (_len, message) = self.read_json();
+        self.send_json(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        self.read_reply(id, method)
+    }
+
+    fn read_reply(&mut self, id: u64, label: &str) -> Value {
+        let (_len, message) = self.read_json(label);
         assert_eq!(message["id"].as_u64(), Some(id), "reply id mismatch");
         assert!(
             message.get("error").is_none(),
@@ -105,13 +189,8 @@ impl WireClient {
 
     fn run_prompt(&mut self, session_id: &str, option_id: &str) -> TurnTrace {
         self.send_json(&json!({
-            "jsonrpc": "2.0",
-            "id": PROMPT_ID,
-            "method": "session/prompt",
-            "params": {
-                "sessionId": session_id,
-                "prompt": [{"type": "text", "text": "Run check"}],
-            },
+            "jsonrpc": "2.0", "id": PROMPT_ID, "method": "session/prompt",
+            "params": { "sessionId": session_id, "prompt": [{"type": "text", "text": "Run check"}] },
         }));
         let mut trace = TurnTrace {
             updates: Vec::new(),
@@ -120,7 +199,8 @@ impl WireClient {
             result: Value::Null,
         };
         loop {
-            let (line_len, message) = self.read_json();
+            let _ = self.remaining("prompt reply");
+            let (line_len, message) = self.read_json("prompt message");
             if message["id"].as_u64() == Some(PROMPT_ID) {
                 assert!(message.get("error").is_none(), "prompt error: {message}");
                 trace.result = message["result"].clone();
@@ -144,37 +224,72 @@ impl WireClient {
                 trace.updates.push((line_len, update));
             }
             Some("session/request_permission") => {
-                assert_eq!(
-                    message["params"]["toolCall"]["toolCallId"].as_str(),
-                    Some(TOOL_CALL_ID)
-                );
-                trace.permission_options = message["params"]["options"]
-                    .as_array()
-                    .expect("permission options array")
-                    .iter()
-                    .map(|item| item["optionId"].as_str().expect("option id").to_owned())
-                    .collect();
-                trace.tool_events.push("request_permission".to_owned());
-                self.send_json(&json!({
-                    "jsonrpc": "2.0",
-                    "id": message["id"],
-                    "result": {
-                        "outcome": {
-                            "outcome": "selected",
-                            "optionId": option_id,
-                        }
-                    }
-                }));
+                self.answer_permission(trace, message, option_id);
             }
             other => panic!("unexpected wire message method: {other:?}"),
         }
     }
 
-    fn finish(mut self) {
-        drop(self.stdin);
-        let status = self.child.wait().expect("wait for fake agent");
-        assert!(status.success(), "fake agent exited with {status}");
+    fn answer_permission(&mut self, trace: &mut TurnTrace, message: &Value, option_id: &str) {
+        assert_eq!(
+            message["params"]["toolCall"]["toolCallId"].as_str(),
+            Some(TOOL_CALL_ID)
+        );
+        trace.permission_options = message["params"]["options"]
+            .as_array()
+            .expect("permission options array")
+            .iter()
+            .map(|item| item["optionId"].as_str().expect("option id").to_owned())
+            .collect();
+        trace.tool_events.push("request_permission".to_owned());
+        self.send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": message["id"],
+            "result": {
+                "outcome": { "outcome": "selected", "optionId": option_id }
+            }
+        }));
     }
+
+    fn finish(mut self) {
+        let _ = self.stdin.take();
+        loop {
+            if let Some(status) = self.child.try_wait().expect("poll fake agent exit") {
+                self.exited = true;
+                assert!(status.success(), "fake agent exited with {status}");
+                break;
+            }
+            let _ = self.remaining("fake agent exit");
+            thread::sleep(EXIT_POLL);
+        }
+        if let Some(reader) = self.reader.take() {
+            reader.join().expect("join stdout reader thread");
+        }
+    }
+}
+
+fn spawn_stdout_reader(
+    stdout: ChildStdout,
+    sender: mpsc::Sender<std::io::Result<String>>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if sender.send(Ok(line)).is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    let _ = sender.send(Err(error));
+                    break;
+                }
+            }
+        }
+    })
 }
 
 fn record_tool_status(events: &mut Vec<String>, update: &Value) {
@@ -188,34 +303,26 @@ fn record_tool_status(events: &mut Vec<String>, update: &Value) {
 
 fn expected_usage() -> Value {
     json!({
-        "inputTokens": INPUT_TOKENS,
-        "outputTokens": OUTPUT_TOKENS,
-        "cachedReadTokens": 0,
-        "cachedWriteTokens": 0,
-        "thoughtTokens": THOUGHT_TOKENS,
-        "totalTokens": TOTAL_TOKENS,
+        "inputTokens": INPUT_TOKENS, "outputTokens": OUTPUT_TOKENS,
+        "cachedReadTokens": CACHED_READ_TOKENS, "cachedWriteTokens": CACHED_WRITE_TOKENS,
+        "thoughtTokens": THOUGHT_TOKENS, "totalTokens": TOTAL_TOKENS,
     })
 }
 
-fn initialize_and_open(client: &mut WireClient) -> String {
-    let start = Instant::now();
-    let init = client.call(
-        INIT_ID,
-        "initialize",
-        json!({
-            "protocolVersion": 1,
-            "clientCapabilities": {},
-        }),
-    );
-    assert!(start.elapsed() >= MIN_HANDSHAKE_DELAY);
-    assert_initialize(&init);
+fn initialize_and_open(client: &mut WireClient, gate: Option<&TempGateFile>) -> String {
+    client.send_json(&json!({
+        "jsonrpc": "2.0", "id": INIT_ID, "method": "initialize",
+        "params": { "protocolVersion": PROTOCOL_VERSION, "clientCapabilities": {} },
+    }));
+    if let Some(gate) = gate {
+        client.expect_no_line_for(HANDSHAKE_HOLD_WAIT);
+        gate.release();
+    }
+    assert_initialize(&client.read_reply(INIT_ID, "initialize"));
     let session = client.call(
         NEW_SESSION_ID,
         "session/new",
-        json!({
-            "cwd": env!("CARGO_MANIFEST_DIR"),
-            "mcpServers": [],
-        }),
+        json!({ "cwd": env!("CARGO_MANIFEST_DIR"), "mcpServers": [] }),
     );
     assert_new_session(&session);
     session["sessionId"]
@@ -225,7 +332,7 @@ fn initialize_and_open(client: &mut WireClient) -> String {
 }
 
 fn assert_initialize(result: &Value) {
-    assert_eq!(result["protocolVersion"].as_u64(), Some(1));
+    assert_eq!(result["protocolVersion"].as_u64(), Some(PROTOCOL_VERSION));
     assert_eq!(
         result["agentInfo"]["name"].as_str(),
         Some("raktar-fake-agent")
@@ -265,79 +372,70 @@ fn assert_initialize(result: &Value) {
 }
 
 fn assert_new_session(result: &Value) {
-    assert_eq!(
-        result["models"]["currentModelId"].as_str(),
-        Some("model-a-high")
-    );
-    assert_eq!(
-        result["models"]["availableModels"]
-            .as_array()
-            .expect("available models")
-            .len(),
-        EXPECTED_MODEL_COUNT
-    );
-    assert_eq!(result["modes"]["currentModeId"].as_str(), Some("default"));
-    assert_eq!(
-        result["modes"]["availableModes"]
-            .as_array()
-            .expect("available modes")
-            .len(),
-        EXPECTED_MODE_COUNT
-    );
-    let config_ids: Vec<&str> = result["configOptions"]
+    assert_eq!(result["models"]["currentModelId"], "model-a-high");
+    let models = result["models"]["availableModels"]
         .as_array()
-        .expect("config options")
+        .expect("models");
+    assert_eq!(models.len(), EXPECTED_MODEL_COUNT);
+    assert_eq!(result["modes"]["currentModeId"], "default");
+    let modes = result["modes"]["availableModes"].as_array().expect("modes");
+    assert_eq!(modes.len(), EXPECTED_MODE_COUNT);
+    let configs = result["configOptions"].as_array().expect("config options");
+    let config_ids: Vec<&str> = configs
         .iter()
         .map(|entry| entry["id"].as_str().expect("config id"))
         .collect();
     assert_eq!(config_ids.len(), EXPECTED_CONFIG_COUNT);
     assert_eq!(config_ids, vec!["model", "thought_level", "mode"]);
+    let mode_config = configs
+        .iter()
+        .find(|entry| entry["id"] == "mode")
+        .expect("mode config option");
+    let mode_options = mode_config["options"].as_array().expect("mode options");
+    assert_eq!(mode_options.len(), EXPECTED_MODE_COUNT);
+    for option in mode_options {
+        assert!(
+            option["description"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "mode config option missing description: {option}"
+        );
+    }
     let tier = &result["_meta"]["provider"]["tier"];
-    assert_eq!(tier["id"].as_str(), Some("tier-a"));
-    assert_eq!(tier["name"].as_str(), Some("Tier A"));
-    assert_eq!(tier["upgradeUri"].as_str(), Some(""));
+    assert_eq!(tier["id"], "tier-a");
+    assert_eq!(tier["name"], "Tier A");
+    assert_eq!(tier["upgradeUri"], "");
 }
 
 fn assert_catalog_and_usage(trace: &TurnTrace) {
     let (catalog_len, catalog) = trace
         .updates
         .iter()
-        .find(|(_, u)| u["sessionUpdate"].as_str() == Some("available_commands_update"))
+        .find(|(_, u)| u["sessionUpdate"] == "available_commands_update")
         .expect("available_commands_update");
     assert!(
         (CATALOG_MIN_BYTES..=CATALOG_MAX_BYTES).contains(catalog_len),
         "catalog bytes out of range: {catalog_len}"
     );
-    let commands = catalog["availableCommands"]
-        .as_array()
-        .expect("availableCommands array");
+    let commands = catalog["availableCommands"].as_array().expect("commands");
     assert_eq!(commands.len(), EXPECTED_COMMAND_COUNT);
     assert!(commands.iter().all(|cmd| {
         cmd["description"]
             .as_str()
             .is_some_and(|text| text.contains(CATALOG_MARKER))
     }));
-    let usage_updates: Vec<&Value> = trace
+    let usage: Vec<&Value> = trace
         .updates
         .iter()
-        .filter(|(_, u)| u["sessionUpdate"].as_str() == Some("usage_update"))
+        .filter(|(_, u)| u["sessionUpdate"] == "usage_update")
         .map(|(_, u)| u)
         .collect();
-    assert_eq!(usage_updates.len(), 2);
-    assert_eq!(usage_updates[0]["used"].as_u64(), Some(0));
-    assert_eq!(
-        usage_updates[0]["size"].as_u64(),
-        Some(CONTEXT_WINDOW_TOKENS)
-    );
-    assert_eq!(usage_updates[1]["used"].as_u64(), Some(TOTAL_TOKENS));
-    assert_eq!(
-        usage_updates[1]["size"].as_u64(),
-        Some(CONTEXT_WINDOW_TOKENS)
-    );
-    assert_eq!(
-        usage_updates[1]["_meta"]["provider"]["turnUsage"],
-        expected_usage()
-    );
+    assert_eq!(usage.len(), EXPECTED_USAGE_UPDATES);
+    assert_eq!(usage[0]["used"].as_u64(), Some(INITIAL_USED_TOKENS));
+    assert_eq!(usage[0]["size"].as_u64(), Some(CONTEXT_WINDOW_TOKENS));
+    assert_eq!(usage[1]["used"].as_u64(), Some(TOTAL_TOKENS));
+    assert_eq!(usage[1]["size"].as_u64(), Some(CONTEXT_WINDOW_TOKENS));
+    assert_eq!(usage[1]["_meta"]["provider"]["turnUsage"], expected_usage());
 }
 
 fn tool_output_text(update: &Value) -> &str {
@@ -372,11 +470,14 @@ fn assert_thoughts_before_tool(trace: &TurnTrace) {
         .filter(|(_, (_, u))| u["sessionUpdate"].as_str() == Some("agent_thought_chunk"))
         .map(|(idx, (_, u))| (idx, u))
         .collect();
-    assert_eq!(thoughts.len(), 3);
+    assert_eq!(thoughts.len(), EXPECTED_THOUGHT_CHUNKS);
+    let mut texts = Vec::new();
     for (idx, thought) in thoughts {
         assert!(idx < first_tool, "thought must appear before tool_call");
         assert_eq!(thought["messageId"].as_str(), Some(THOUGHT_MESSAGE_ID));
+        texts.push(thought["content"]["text"].as_str().expect("thought text"));
     }
+    assert_eq!(texts, EXPECTED_THOUGHT_TEXTS);
 }
 
 fn assert_approved_tool(trace: &TurnTrace) {
@@ -405,8 +506,10 @@ fn assert_approved_tool(trace: &TurnTrace) {
 
 #[test]
 fn real_shape_approve_emits_all_eight_wire_shapes() {
-    let mut client = WireClient::spawn();
-    let session_id = initialize_and_open(&mut client);
+    let gate = TempGateFile::new("approve");
+    let gate_arg = gate.0.to_string_lossy().into_owned();
+    let mut client = WireClient::spawn(&["--handshake-wait-for", &gate_arg]);
+    let session_id = initialize_and_open(&mut client, Some(&gate));
     let trace = client.run_prompt(&session_id, ALLOW_OPTION_ID);
     assert_catalog_and_usage(&trace);
     let info = trace
@@ -439,10 +542,11 @@ fn real_shape_approve_emits_all_eight_wire_shapes() {
 
 #[test]
 fn real_shape_decline_fails_tool_with_denial_and_no_answer_text() {
-    let mut client = WireClient::spawn();
-    let session_id = initialize_and_open(&mut client);
+    let mut client = WireClient::spawn(&[]);
+    let session_id = initialize_and_open(&mut client, None);
     let trace = client.run_prompt(&session_id, REJECT_OPTION_ID);
     assert_catalog_and_usage(&trace);
+    assert_thoughts_before_tool(&trace);
     assert_eq!(
         trace.tool_events,
         vec![

@@ -1,7 +1,7 @@
 //! Main window wiring of the stop state machine, its timer and its notices.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{Context, FocusHandle, KeyDownEvent, Task, Window};
 use jiff::Timestamp;
@@ -51,6 +51,7 @@ pub struct StopHost {
     pub(crate) timer_generation: u64,
     pub(crate) timer_active: bool,
     pub(crate) stop_call: Option<Arc<dyn StopCall>>,
+    pub(crate) clock_start: Instant,
     pub emergency_focus: FocusHandle,
     pub failure_close_focus: FocusHandle,
 }
@@ -66,6 +67,7 @@ impl StopHost {
             timer_generation: 0,
             timer_active: false,
             stop_call: None,
+            clock_start: cx.background_executor().now(),
             emergency_focus: cx.focus_handle().tab_stop(true),
             failure_close_focus: cx.focus_handle().tab_stop(true),
         }
@@ -116,7 +118,7 @@ impl MainWindow {
     }
 
     pub(crate) fn sync_stop_state(&mut self, cx: &mut Context<Self>) {
-        let clock = stop_clock(cx);
+        let clock = stop_clock(cx, self.stop.clock_start);
         let active = self.route_thread_id();
         let had_line = self.stop.line.is_some();
         let mut outputs = Vec::new();
@@ -335,7 +337,7 @@ impl MainWindow {
     }
 
     fn apply_stop_input(&mut self, input: StopInput, cx: &mut Context<Self>) {
-        let clock = stop_clock(cx);
+        let clock = stop_clock(cx, self.stop.clock_start);
         let (model, outputs) = self.stop.model.clone().step(StopEvent { at: clock, input });
         self.stop.model = model;
         self.apply_stop_outputs(outputs, cx);
@@ -503,7 +505,7 @@ impl MainWindow {
     }
 
     fn stop_tick(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        let clock = stop_clock(cx);
+        let clock = stop_clock(cx, self.stop.clock_start);
         let (model, outputs) = self.stop.model.clone().step(StopEvent {
             at: clock,
             input: StopInput::Tick,
@@ -545,9 +547,12 @@ impl MainWindow {
     }
 }
 
-fn stop_clock(cx: &Context<MainWindow>) -> StopClock {
+fn stop_clock(cx: &Context<MainWindow>, start: Instant) -> StopClock {
     StopClock {
-        mono: cx.background_executor().now(),
+        mono: cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(start),
         wall: Timestamp::now(),
     }
 }

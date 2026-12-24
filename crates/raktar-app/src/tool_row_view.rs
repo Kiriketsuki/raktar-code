@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Div, Entity, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, rgb,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div, px, rgb,
 };
 
 use crate::control_look::{ControlLook, apply_control_look};
@@ -39,6 +39,7 @@ pub(crate) struct ToolViewState {
     pub(crate) reasoning_overflow: Rc<RefCell<HashMap<String, bool>>>,
     pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
     pub(crate) scroll_bars: Rc<RefCell<HashMap<String, Entity<ScrollBarView>>>>,
+    pub(crate) timer: Option<Task<()>>,
     pub(crate) timer_active: bool,
     pub(crate) timer_generation: u64,
     #[cfg(test)]
@@ -52,6 +53,7 @@ impl ToolViewState {
             reasoning_overflow: Rc::new(RefCell::new(HashMap::new())),
             scroll: Rc::new(RefCell::new(HashMap::new())),
             scroll_bars: Rc::new(RefCell::new(HashMap::new())),
+            timer: None,
             timer_active: false,
             timer_generation: 0,
             #[cfg(test)]
@@ -64,6 +66,7 @@ impl ToolViewState {
         self.reasoning_overflow.borrow_mut().clear();
         self.scroll.borrow_mut().clear();
         self.scroll_bars.borrow_mut().clear();
+        self.timer = None;
         self.timer_active = false;
         self.timer_generation = self.timer_generation.wrapping_add(1);
     }

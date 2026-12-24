@@ -15,6 +15,7 @@ use crate::tool_rows::ToolRowKind;
 impl TimelineView {
     pub(crate) fn prepare_tool_rows(&mut self, cx: &mut Context<Self>) {
         self.sync_reasoning_views(cx);
+        let _ = self.sync_live_run_labels();
         self.ensure_run_status_timer(cx);
     }
 
@@ -31,6 +32,20 @@ impl TimelineView {
         map.insert(id.to_string(), overflows);
         drop(map);
         cx.notify();
+    }
+
+    pub(crate) fn sync_live_run_labels(&mut self) -> bool {
+        let present = self.model.present();
+        let mut changed = false;
+        if let Some(index) = self.model.refresh_status_labels_at(present) {
+            self.sync_row_at(index);
+            changed = true;
+        }
+        if let Some(index) = self.model.refresh_thinking_labels_at(present) {
+            self.sync_row_at(index);
+            changed = true;
+        }
+        changed
     }
 
     pub(crate) fn toggle_tool_row(&mut self, item_id: &str, cx: &mut Context<Self>) {
@@ -134,18 +149,22 @@ impl TimelineView {
             .retain(|id, _| wanted_ids.contains(id));
     }
 
-    fn ensure_run_status_timer(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_run_status_timer(&mut self, cx: &mut Context<Self>) {
         if !self.model.has_active_run_status() {
-            self.tool_views.timer_active = false;
+            if self.tool_views.timer_active || self.tool_views.timer.is_some() {
+                self.tool_views.timer = None;
+                self.tool_views.timer_active = false;
+                self.tool_views.timer_generation = self.tool_views.timer_generation.wrapping_add(1);
+            }
             return;
         }
-        if self.tool_views.timer_active {
+        if self.tool_views.timer_active && self.tool_views.timer.is_some() {
             return;
         }
         self.tool_views.timer_active = true;
         self.tool_views.timer_generation = self.tool_views.timer_generation.wrapping_add(1);
         let generation = self.tool_views.timer_generation;
-        cx.spawn(async move |this, cx| {
+        self.tool_views.timer = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(RUN_STATUS_TICK).await;
                 let keep = this.update(cx, |view, cx| {
@@ -161,14 +180,9 @@ impl TimelineView {
                         view.tool_views.ticks = view.tool_views.ticks.saturating_add(1);
                     }
                     view.sync_clock(cx);
-                    let present = view.model.present();
-                    if let Some(index) = view.model.refresh_status_labels_at(present) {
-                        view.remeasure_row(index);
+                    if view.sync_live_run_labels() {
+                        cx.notify();
                     }
-                    if let Some(index) = view.model.refresh_thinking_labels_at(present) {
-                        view.remeasure_row(index);
-                    }
-                    cx.notify();
                     true
                 });
                 match keep {
@@ -176,7 +190,6 @@ impl TimelineView {
                     _ => break,
                 }
             }
-        })
-        .detach();
+        }));
     }
 }

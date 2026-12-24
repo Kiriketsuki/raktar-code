@@ -15,6 +15,7 @@ use raktar_client::ThreadNote;
 
 use crate::approval_view::ApprovalViewState;
 use crate::control_look::window_focus_origin;
+#[cfg(test)]
 use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView};
@@ -186,18 +187,29 @@ impl TimelineView {
         let note_changed = self.note != next_note;
         self.note = next_note;
         let change = self.model.apply_thread_data_change(data.as_ref());
-        if change.rows_reset {
+        let live_changed = if change.rows_reset {
             self.sync_rows_full(cx);
-        } else if let Some(index) = change.changed_row {
-            self.update_changed_row(index, cx);
-        }
-        if change.rows_changed() || note_changed {
+            false
+        } else {
+            if let Some(index) = change.changed_row {
+                self.update_changed_row(index, cx);
+            }
+            self.sync_live_run_labels()
+        };
+        self.ensure_run_status_timer(cx);
+        if change.rows_changed() || live_changed || note_changed {
             cx.notify();
         }
     }
 
+    pub fn run_status_timer_active(&self) -> bool {
+        self.tool_views.timer_active
+    }
+
     pub(crate) fn refresh_clock(&mut self, cx: &mut Context<Self>) {
         self.sync_clock(cx);
+        let _ = self.sync_live_run_labels();
+        self.ensure_run_status_timer(cx);
         cx.notify();
     }
 
@@ -281,16 +293,17 @@ impl TimelineView {
         cx.notify();
     }
 
-    fn sync_clock(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_clock(&mut self, cx: &mut Context<Self>) {
         self.model.set_clock_style(clock_style(cx));
         let now = {
             #[cfg(test)]
             {
-                self.test_present.or_else(PresentTime::now)
+                self.test_present
+                    .or_else(|| crate::system_clock::current_present_time(cx))
             }
             #[cfg(not(test))]
             {
-                PresentTime::now()
+                crate::system_clock::current_present_time(cx)
             }
         };
         if let Some(now) = now {
@@ -617,6 +630,19 @@ impl TimelineView {
         };
     }
 
+    pub(super) fn sync_row_at(&self, index: usize) {
+        let Some(next_row) = self.model.rows().get(index).cloned() else {
+            return;
+        };
+        {
+            let mut rows = self.rows.borrow_mut();
+            if let Some(slot) = rows.get_mut(index) {
+                *slot = next_row;
+            }
+        }
+        self.remeasure_row(index);
+    }
+
     fn remeasure_row(&self, index: usize) {
         let Some(range) = self.entry_ranges.get(index).cloned() else {
             return;
@@ -729,9 +755,9 @@ impl TimelineView {
         focus: &FocusMap,
         cx: &mut Context<Self>,
         notice: bool,
-        show_scroll: bool,
+        scroll: bool,
     ) {
-        if show_scroll {
+        if scroll {
             let _ = ensure_focus_in(focus, "scroll-end", cx);
         } else {
             focus.borrow_mut().remove("scroll-end");
@@ -744,14 +770,12 @@ impl TimelineView {
     }
 
     fn list_element(&self, context: RenderContext) -> gpui::List {
-        let rows = self.rows.clone();
-        let entries = self.entries.clone();
+        let (rows, entries) = (self.rows.clone(), self.entries.clone());
         list(self.list.clone(), move |index, window, cx| {
             let Some(entry) = entries.borrow().get(index).cloned() else {
                 return div().into_any_element();
             };
-            let rows = rows.borrow();
-            render_row(&entry, rows.as_slice(), &context, window, cx)
+            render_row(&entry, rows.borrow().as_slice(), &context, window, cx)
         })
         .flex_1()
         .w_full()
@@ -766,12 +790,8 @@ mod tests;
 #[path = "timeline_view_tool_tests.rs"]
 mod tool_tests;
 
-mod timeline_scroll;
-
-mod timeline_render;
-
 mod timeline_chrome;
-
 mod timeline_place;
-
+mod timeline_render;
+mod timeline_scroll;
 mod tool_row_host;

@@ -6,8 +6,8 @@ mod support;
 
 use support::{
     ASK_TOOL_ID, Answer, Start, TEST_TIMEOUT, TestFolder, WAIT_TOOL_ID, agent_chunks, agent_text,
-    assert_contains_all, command_from_input, fast_args, find_tool_call, folder_args,
-    permission_diff, prompt_ok, run_scenario, run_wait,
+    assert_contains_all, command_from_input, fast_args, find_tool_call, find_tool_update,
+    folder_args, permission_diff, prompt_ok, run_scenario, run_wait, update_text,
 };
 #[tokio::test]
 async fn by_hand_answer_streams_the_rich_markdown_text() {
@@ -75,42 +75,66 @@ async fn by_hand_long_streams_at_least_two_hundred_lines() {
 }
 
 #[tokio::test]
-async fn by_hand_ask_offers_echo_and_reports_the_choice() {
-    for (answer, expected) in [
-        (Answer::Allow, "allow-once"),
-        (Answer::Reject, "reject-once"),
-    ] {
-        let folder = TestFolder::new(&format!("ask-{expected}"));
-        let log = tokio::time::timeout(
-            TEST_TIMEOUT,
-            run_scenario(
-                &folder_args(&folder),
-                folder.path(),
-                Start::New,
-                &["ask"],
-                Some(answer),
-            ),
-        )
-        .await
-        .expect("ask timed out");
-        assert_eq!(prompt_ok(&log, 0).stop_reason, StopReason::EndTurn);
-        assert_eq!(log.permission_requests.len(), 1);
-        let request = &log.permission_requests[0];
-        let input = request
-            .tool_call
-            .fields
-            .raw_input
-            .as_ref()
-            .expect("request input");
-        assert_eq!(command_from_input(input), Some("echo hello"));
-        let call = find_tool_call(&log, ASK_TOOL_ID).expect("ask tool call");
-        assert_eq!(
-            call.raw_input.as_ref().and_then(command_from_input),
-            Some("echo hello")
-        );
-        let text = agent_text(&log);
-        assert!(text.contains(expected), "choice missing in {text:?}");
-    }
+async fn by_hand_ask_runs_echo_after_yes() {
+    let folder = TestFolder::new("ask-yes");
+    let log = tokio::time::timeout(
+        TEST_TIMEOUT,
+        run_scenario(
+            &folder_args(&folder),
+            folder.path(),
+            Start::New,
+            &["ask"],
+            Some(Answer::Allow),
+        ),
+    )
+    .await
+    .expect("ask timed out");
+    assert_eq!(prompt_ok(&log, 0).stop_reason, StopReason::EndTurn);
+    assert_eq!(log.permission_requests.len(), 1);
+    let input = log.permission_requests[0]
+        .tool_call
+        .fields
+        .raw_input
+        .as_ref()
+        .expect("request input");
+    assert_eq!(command_from_input(input), Some("echo hello"));
+    let call = find_tool_call(&log, ASK_TOOL_ID).expect("ask tool call");
+    assert_eq!(
+        call.raw_input.as_ref().and_then(command_from_input),
+        Some("echo hello")
+    );
+    let update = find_tool_update(&log, ASK_TOOL_ID).expect("ask update");
+    assert_eq!(update.fields.status, Some(ToolCallStatus::Completed));
+    let output = update_text(update).expect("ask output");
+    assert!(output.contains("hello"), "output: {output:?}");
+    let text = agent_text(&log);
+    assert!(text.contains("You said yes"), "reply: {text:?}");
+    assert!(!text.contains("You chose"), "reply: {text:?}");
+}
+
+#[tokio::test]
+async fn by_hand_ask_runs_nothing_after_no() {
+    let folder = TestFolder::new("ask-no");
+    let log = tokio::time::timeout(
+        TEST_TIMEOUT,
+        run_scenario(
+            &folder_args(&folder),
+            folder.path(),
+            Start::New,
+            &["ask"],
+            Some(Answer::Reject),
+        ),
+    )
+    .await
+    .expect("ask timed out");
+    assert_eq!(prompt_ok(&log, 0).stop_reason, StopReason::EndTurn);
+    assert_eq!(log.permission_requests.len(), 1);
+    let update = find_tool_update(&log, ASK_TOOL_ID).expect("ask update");
+    assert_eq!(update.fields.status, Some(ToolCallStatus::Failed));
+    assert!(update_text(update).is_none(), "no output expected");
+    let text = agent_text(&log);
+    assert!(text.contains("You said no"), "reply: {text:?}");
+    assert!(!text.contains("You chose"), "reply: {text:?}");
 }
 
 #[tokio::test]

@@ -11,7 +11,7 @@ use agent_client_protocol::v1::schema::{
     NewSessionRequest, PermissionOptionKind, PromptRequest, PromptResponse,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionId, SessionNotification, SessionUpdate, TextContent,
-    ToolCall, ToolCallContent,
+    ToolCall, ToolCallContent, ToolCallUpdate,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client, Error};
@@ -263,6 +263,32 @@ pub fn find_tool_call<'a>(log: &'a Log, tool_call_id: &str) -> Option<&'a ToolCa
         }
         _ => None,
     })
+}
+
+pub fn find_tool_update<'a>(log: &'a Log, tool_call_id: &str) -> Option<&'a ToolCallUpdate> {
+    log.updates.iter().rev().find_map(|update| match update {
+        SessionUpdate::ToolCallUpdate(update)
+            if update.tool_call_id.to_string() == tool_call_id =>
+        {
+            Some(update)
+        }
+        _ => None,
+    })
+}
+
+pub fn update_text(update: &ToolCallUpdate) -> Option<String> {
+    let content = update.fields.content.as_ref()?;
+    let text: String = content
+        .iter()
+        .filter_map(|item| match item {
+            ToolCallContent::Content(content) => match &content.content {
+                ContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    (!text.is_empty()).then_some(text)
 }
 
 pub fn permission_diff(request: &RequestPermissionRequest) -> (String, Option<String>, String) {

@@ -1,0 +1,426 @@
+//! App instance lock, second-start message path and request poll of spec 08 B57, B58 and A31.
+
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use gpui::{App, WindowHandle};
+use serde::Deserialize;
+
+use crate::main_window::{self, AppRuntime, MainWindow};
+use crate::second_start_rule::{
+    OwnerDetails, SECOND_START_POLL_INTERVAL, SECOND_START_WAIT, StartDecision, StartObservation,
+    decide_start, owned_home_error_message,
+};
+use crate::supervision::{RefusalKind, SupervisionEffect};
+
+pub const APP_LOCK_FILE: &str = "app-instance.lock";
+pub const SHOW_REQUEST_FILE: &str = "second-start.request";
+pub const SHOW_ACK_FILE: &str = "second-start.ack";
+const SERVER_LOCK_FILE: &str = "state-home.lock";
+const OWNER_RECORD_FILE: &str = "owner-runtime.json";
+#[cfg(unix)]
+const UNIX_DATA_FOLDER_MODE: u32 = 0o700;
+const DATA_FOLDER_FAILED_MESSAGE: &str = "the app data folder could not be used";
+const FOREGROUND_PASS_EVENT: &str = "second_start_foreground_pass_waiting";
+
+#[derive(Debug, Deserialize)]
+struct OwnerRecord {
+    process_id: u32,
+    port: u16,
+}
+
+pub enum StartOutcome {
+    First(StartGuard),
+    Second,
+    TimedOut(String),
+    Failed(String),
+}
+
+pub struct StartGuard {
+    state_home: PathBuf,
+    _app_lock: File,
+    ack_guard: Option<File>,
+}
+
+struct PollState {
+    had_main_window: bool,
+    opening_main_window: bool,
+}
+
+/// Decide whether this process starts the app, answers as a second start or shows an error.
+pub fn check_start(state_home: &Path) -> StartOutcome {
+    let deadline = Instant::now() + SECOND_START_WAIT;
+    if ensure_data_folder(state_home).is_err() {
+        return StartOutcome::Failed(String::from(DATA_FOLDER_FAILED_MESSAGE));
+    }
+    match acquire_app_lock(state_home) {
+        Ok(Some(file)) => start_first(state_home, file, deadline),
+        Ok(None) => wait_as_second(state_home, deadline),
+        Err(_) => StartOutcome::Failed(String::from(DATA_FOLDER_FAILED_MESSAGE)),
+    }
+}
+
+/// Poll the show request on the GPUI timer and bring the main window to the front.
+pub fn start_poll(cx: &mut App, guard: StartGuard) {
+    let task = cx.spawn(async move |cx| {
+        let mut guard = guard;
+        let mut state = PollState {
+            had_main_window: false,
+            opening_main_window: false,
+        };
+        loop {
+            cx.background_executor()
+                .timer(SECOND_START_POLL_INTERVAL)
+                .await;
+            cx.update(|cx| poll_second_start(cx, &mut state, &mut guard));
+        }
+    });
+    task.detach();
+}
+
+/// Pass the Windows foreground right to the running app before the show request.
+/// Issue #504 adds the safe Win32 call to raktar-win32. This stub waits for that crate.
+pub fn pass_foreground_right(first_app_pid: u32) -> Result<(), String> {
+    let _ = first_app_pid;
+    crate::app_log_writer::log_event(FOREGROUND_PASS_EVENT, &[]);
+    Ok(())
+}
+
+/// Fatal refusal message with owner process and port only while the server lock is held.
+pub fn fatal_effect_message(effects: &[SupervisionEffect]) -> Option<String> {
+    let owned = effects.iter().any(|effect| {
+        matches!(
+            effect,
+            SupervisionEffect::ReportStartupRefusal(RefusalKind::OwnedStateHome)
+        )
+    });
+    if owned {
+        let message = match crate::storage::app_data_dir() {
+            Ok(state_home) => error_message_for_state_home(&state_home),
+            Err(_) => owned_home_error_message(None, false),
+        };
+        return Some(message);
+    }
+    crate::boot_view::fatal_effect_message(effects).map(str::to_string)
+}
+
+impl StartGuard {
+    /// Service one show request. True means the first app must show and activate its window.
+    pub fn poll_show_request(&mut self) -> bool {
+        if self.ack_guard.is_some() {
+            if !request_is_locked(&self.state_home) {
+                self.ack_guard = None;
+            }
+            return false;
+        }
+        if !request_is_locked(&self.state_home) {
+            return false;
+        }
+        self.ack_guard = lock_ack_file(&self.state_home);
+        self.ack_guard.is_some()
+    }
+}
+
+fn poll_second_start(cx: &mut App, state: &mut PollState, guard: &mut StartGuard) {
+    let handles = main_window_handles(cx);
+    if !handles.is_empty() {
+        state.had_main_window = true;
+        state.opening_main_window = false;
+    }
+    let fatal = cx
+        .try_global::<AppRuntime>()
+        .is_some_and(|runtime| runtime.fatal_shown);
+    if fatal {
+        return;
+    }
+    let can_show = !handles.is_empty() || (state.had_main_window && !state.opening_main_window);
+    if !can_show || !guard.poll_show_request() {
+        return;
+    }
+    if handles.is_empty() {
+        main_window::open_main_window(cx);
+        state.opening_main_window = true;
+    } else {
+        activate_main_windows(cx, &handles);
+    }
+}
+
+fn main_window_handles(cx: &App) -> Vec<WindowHandle<MainWindow>> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|handle| handle.downcast::<MainWindow>())
+        .collect()
+}
+
+fn activate_main_windows(cx: &mut App, handles: &[WindowHandle<MainWindow>]) {
+    for handle in handles {
+        let _ = handle.update(cx, |_view, window, _cx| window.activate_window());
+    }
+    cx.activate(true);
+}
+
+fn ensure_data_folder(state_home: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(UNIX_DATA_FOLDER_MODE);
+    }
+    match builder.create(state_home) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && state_home.is_dir() => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn acquire_app_lock(state_home: &Path) -> io::Result<Option<File>> {
+    let path = state_home.join(APP_LOCK_FILE);
+    let file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            OpenOptions::new().read(true).write(true).open(&path)?
+        }
+        Err(error) => return Err(error),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+fn start_first(state_home: &Path, file: File, deadline: Instant) -> StartOutcome {
+    let file = match prepare_first_lock(state_home, file) {
+        Ok(file) => file,
+        Err(()) => return StartOutcome::Failed(String::from(DATA_FOLDER_FAILED_MESSAGE)),
+    };
+    wait_for_server_lock(state_home, file, deadline)
+}
+
+fn prepare_first_lock(state_home: &Path, mut file: File) -> Result<File, ()> {
+    if write_lock_pid(&mut file).is_err() || ensure_handshake_files(state_home).is_err() {
+        return Err(());
+    }
+    Ok(file)
+}
+
+fn write_lock_pid(file: &mut File) -> io::Result<()> {
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(std::process::id().to_string().as_bytes())?;
+    file.flush()
+}
+
+fn ensure_handshake_files(state_home: &Path) -> io::Result<()> {
+    ensure_file(&state_home.join(SHOW_REQUEST_FILE))?;
+    ensure_file(&state_home.join(SHOW_ACK_FILE))
+}
+
+fn ensure_file(path: &Path) -> io::Result<()> {
+    match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn wait_for_server_lock(state_home: &Path, app_lock: File, deadline: Instant) -> StartOutcome {
+    loop {
+        let decision = decide_start(StartObservation {
+            app_lock_held: false,
+            show_answered: false,
+            server_lock_held: server_lock_held(state_home),
+            deadline_passed: Instant::now() >= deadline,
+        });
+        match decision {
+            StartDecision::StartFirst => {
+                return StartOutcome::First(StartGuard {
+                    state_home: state_home.to_path_buf(),
+                    _app_lock: app_lock,
+                    ack_guard: None,
+                });
+            }
+            StartDecision::ShowError => {
+                drop(app_lock);
+                return StartOutcome::TimedOut(error_message_for_state_home(state_home));
+            }
+            StartDecision::Wait => std::thread::sleep(SECOND_START_POLL_INTERVAL),
+            StartDecision::ExitSecond => {
+                drop(app_lock);
+                return StartOutcome::Second;
+            }
+        }
+    }
+}
+
+fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
+    let mut request_guard: Option<File> = None;
+    loop {
+        let show_answered = request_guard.is_some() && show_request_answered(state_home);
+        let deadline_passed = Instant::now() >= deadline;
+        match try_acquire_existing_app_lock(state_home) {
+            Ok(Some(file)) => {
+                drop(request_guard.take());
+                return start_first(state_home, file, deadline);
+            }
+            Ok(None) => {
+                let decision = decide_start(StartObservation {
+                    app_lock_held: true,
+                    show_answered,
+                    server_lock_held: server_lock_held(state_home),
+                    deadline_passed,
+                });
+                match decision {
+                    StartDecision::ExitSecond => {
+                        drop(request_guard.take());
+                        return StartOutcome::Second;
+                    }
+                    StartDecision::ShowError => {
+                        drop(request_guard.take());
+                        return StartOutcome::TimedOut(error_message_for_state_home(state_home));
+                    }
+                    StartDecision::Wait => {
+                        request_show(state_home, &mut request_guard);
+                        std::thread::sleep(SECOND_START_POLL_INTERVAL);
+                    }
+                    StartDecision::StartFirst => {}
+                }
+            }
+            Err(_) => {
+                return StartOutcome::Failed(String::from(DATA_FOLDER_FAILED_MESSAGE));
+            }
+        }
+    }
+}
+
+fn try_acquire_existing_app_lock(state_home: &Path) -> io::Result<Option<File>> {
+    let path = state_home.join(APP_LOCK_FILE);
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+fn request_show(state_home: &Path, request_guard: &mut Option<File>) {
+    if request_guard.is_none()
+        && let Some(file) = lock_show_request(state_home)
+    {
+        *request_guard = Some(file);
+        pass_foreground_for_first(state_home);
+    }
+}
+
+fn pass_foreground_for_first(state_home: &Path) {
+    let Ok(mut file) = OpenOptions::new()
+        .read(true)
+        .open(state_home.join(APP_LOCK_FILE))
+    else {
+        return;
+    };
+    let mut text = String::new();
+    if file.seek(SeekFrom::Start(0)).is_ok()
+        && file.read_to_string(&mut text).is_ok()
+        && let Ok(pid) = text.trim().parse::<u32>()
+    {
+        let _ = pass_foreground_right(pid);
+    }
+}
+
+fn lock_show_request(state_home: &Path) -> Option<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(state_home.join(SHOW_REQUEST_FILE))
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(_) => None,
+    }
+}
+
+fn show_request_answered(state_home: &Path) -> bool {
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(state_home.join(SHOW_ACK_FILE))
+    else {
+        return false;
+    };
+    match file.try_lock() {
+        Ok(()) => false,
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(_)) => false,
+    }
+}
+
+fn request_is_locked(state_home: &Path) -> bool {
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(state_home.join(SHOW_REQUEST_FILE))
+    else {
+        return false;
+    };
+    matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+}
+
+fn lock_ack_file(state_home: &Path) -> Option<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(state_home.join(SHOW_ACK_FILE))
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(_) => None,
+    }
+}
+
+fn server_lock_held(state_home: &Path) -> bool {
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(state_home.join(SERVER_LOCK_FILE))
+    else {
+        return false;
+    };
+    match file.try_lock() {
+        Ok(()) => false,
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(_)) => false,
+    }
+}
+
+fn error_message_for_state_home(state_home: &Path) -> String {
+    let server_live = server_lock_held(state_home);
+    let owner = if server_live {
+        read_owner_details(state_home)
+    } else {
+        None
+    };
+    owned_home_error_message(owner.as_ref(), server_live)
+}
+
+fn read_owner_details(state_home: &Path) -> Option<OwnerDetails> {
+    let text = fs::read_to_string(state_home.join(OWNER_RECORD_FILE)).ok()?;
+    let record: OwnerRecord = serde_json::from_str(&text).ok()?;
+    Some(OwnerDetails {
+        process_id: record.process_id,
+        port: record.port,
+    })
+}

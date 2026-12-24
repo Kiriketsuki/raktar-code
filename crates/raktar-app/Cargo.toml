@@ -31,5 +31,10 @@ name = "app_log_crash"
 path = "tests/app_log_crash.rs"
 harness = false
 
+[[test]]
+name = "second_start"
+path = "tests/second_start.rs"
+harness = false
+
 [lints]
 workspace = true

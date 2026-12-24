@@ -515,6 +515,30 @@ fn b66_drafts_revision_raises_for_draft_map_changes_only() {
 }
 
 #[test]
+fn b66_link_draft_now_raises_the_drafts_revision() {
+    let dir = TempDir::new("link-draft-revision");
+    let store = FileStateStore::new(dir.path());
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    let mut drafts = BTreeMap::new();
+    drafts.insert("draft-1".to_string(), sample_draft());
+    runner.set_drafts(drafts, START_MS);
+    let before = runner.drafts_revision();
+    runner.link_draft_now(
+        "draft-1",
+        PromotionTarget {
+            environment_id: "env-1".to_string(),
+            thread_id: "thread-1".to_string(),
+        },
+        "message-1",
+    );
+    assert_eq!(runner.drafts_revision(), before + 1);
+    assert!(runner.state().drafts.get("draft-1").is_some_and(|draft| {
+        draft.promotion_target.is_some() && draft.first_message_id.as_deref() == Some("message-1")
+    }));
+    runner.shutdown(START_MS + 100);
+}
+
+#[test]
 fn s7_set_thread_text_changes_one_thread_and_persists() {
     let dir = TempDir::new("thread-key");
     let store = FileStateStore::new(dir.path());

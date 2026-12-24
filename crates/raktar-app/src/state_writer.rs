@@ -301,8 +301,7 @@ impl StateWriteRunner {
         target: crate::local_state::PromotionTarget,
         message_id: &str,
     ) {
-        let state = std::mem::take(&mut self.state);
-        self.state = link_draft_for_send(state, draft_id, target, message_id);
+        self.change_drafts(|state| link_draft_for_send(state, draft_id, target, message_id));
     }
 
     pub fn set_thread_texts(&mut self, thread_texts: SavedThreadTexts, now_ms: i64) {

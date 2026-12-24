@@ -285,6 +285,8 @@ impl WorkerActor {
                 reason: None,
             })
             .await;
+        #[cfg(feature = "test-support")]
+        crate::test_gates::pause_approval_after_input(&self.thread_id).await;
         if reply == crate::command_task::ProviderInputReply::Refused {
             self.cancel_refused_approval(runtime, &unique_id, record);
             return;

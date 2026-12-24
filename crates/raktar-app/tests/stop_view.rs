@@ -174,6 +174,26 @@ fn apply_projection(visual: &mut VisualTestContext, window: AnyWindowHandle, pro
     support::draw(visual);
 }
 
+fn apply_catalog_now(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    catalog: CatalogData,
+) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_catalog_data(catalog, cx);
+    });
+}
+
+fn apply_projection_now(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    projection: Value,
+) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_thread_data(Some(thread_data(THREAD_ID, 3, projection)), cx);
+    });
+}
+
 fn apply_status(
     visual: &mut VisualTestContext,
     window: AnyWindowHandle,
@@ -342,6 +362,17 @@ fn long_items() -> Vec<Value> {
             })
         })
         .collect()
+}
+
+fn failure_projection() -> Value {
+    let mut items = long_items();
+    items.push(json!({
+        "item_id": "error-1", "thread_id": THREAD_ID, "run_id": RUN_ID,
+        "ordinal": 21, "type": "error", "status": "failed",
+        "body": {"tag": "transport-closed", "message": "the connection closed"},
+        "updated_at": "2026-12-23T18:00:00Z"
+    }));
+    projection(RUN_ID, "failed", items)
 }
 
 fn first_visible_row(visual: &mut VisualTestContext) -> (&'static str, Bounds<Pixels>) {
@@ -916,5 +947,54 @@ fn y2_thread_fails_while_open_keeps_first_row(cx: &mut TestAppContext) {
     draw_settled(&mut visual);
     assert!(visual.debug_bounds("run-failure-notice").is_some());
     let after = visual.debug_bounds(selector).expect("row after failure");
+    assert!((after.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
+}
+
+#[gpui::test]
+fn y4_notice_catalog_then_thread_no_draw_keeps_first_row(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, _calls) =
+        open_running_thread_with_items(cx, "notice-no-draw-catalog", long_items());
+    scroll_to_middle(&mut visual);
+    let (selector, before) = first_visible_row(&mut visual);
+    apply_catalog_now(&mut visual, window, catalog(RUN_ID, "failed"));
+    apply_projection_now(&mut visual, window, failure_projection());
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds("run-failure-notice").is_some());
+    let after = visual
+        .debug_bounds(selector)
+        .expect("row after no-draw catalog order");
+    assert!((after.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
+}
+
+#[gpui::test]
+fn y4_notice_thread_then_catalog_no_draw_keeps_first_row(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, _calls) =
+        open_running_thread_with_items(cx, "notice-no-draw-thread", long_items());
+    scroll_to_middle(&mut visual);
+    let (selector, before) = first_visible_row(&mut visual);
+    apply_projection_now(&mut visual, window, failure_projection());
+    apply_catalog_now(&mut visual, window, catalog(RUN_ID, "failed"));
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds("run-failure-notice").is_some());
+    let after = visual
+        .debug_bounds(selector)
+        .expect("row after no-draw thread order");
+    assert!((after.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
+}
+
+#[gpui::test]
+fn y4_notice_third_update_before_draw_keeps_first_row(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, _calls) =
+        open_running_thread_with_items(cx, "notice-no-draw-third", long_items());
+    scroll_to_middle(&mut visual);
+    let (selector, before) = first_visible_row(&mut visual);
+    apply_catalog_now(&mut visual, window, catalog(RUN_ID, "failed"));
+    apply_projection_now(&mut visual, window, failure_projection());
+    apply_catalog_now(&mut visual, window, catalog(RUN_ID, "failed"));
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds("run-failure-notice").is_some());
+    let after = visual
+        .debug_bounds(selector)
+        .expect("row after no-draw third update");
     assert!((after.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
 }

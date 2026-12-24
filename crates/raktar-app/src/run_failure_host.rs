@@ -74,6 +74,9 @@ impl MainWindow {
         let next_visible = next.is_some();
         let changed = self.run_failure.notice != next;
         let same_thread_open = thread_id.is_some() && self.run_failure.open_thread == thread_id;
+        if self.run_failure.open_thread != thread_id {
+            self.run_failure.scroll_on_measure = false;
+        }
         let scroll_delta = if was_visible && !next_visible && same_thread_open {
             let height = self.run_failure.notice_height;
             self.run_failure.notice_height = 0.0;
@@ -85,7 +88,11 @@ impl MainWindow {
             }
             0.0
         };
-        self.run_failure.scroll_on_measure = !was_visible && next_visible && same_thread_open;
+        if was_visible && !next_visible {
+            self.run_failure.scroll_on_measure = false;
+        } else if !was_visible && next_visible {
+            self.run_failure.scroll_on_measure = same_thread_open;
+        }
         self.run_failure.notice = next;
         if was_visible != next_visible {
             self.timeline.update(cx, |timeline, cx| {

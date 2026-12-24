@@ -12,7 +12,7 @@ use raktar_app::composer_host::CreateThreadCall;
 use raktar_app::composer_texts;
 use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings};
-use raktar_app::local_state::{Draft, PromotionTarget};
+use raktar_app::local_state::{Draft, LOCAL_STATE_WRITE_FAILED_NOTICE_TEXT, PromotionTarget};
 use raktar_app::promoting_draft_recovery::PromotingAnswer;
 use raktar_app::route_view::Route;
 use raktar_app::shell_runner::ShellEvent;
@@ -322,8 +322,8 @@ fn assert_first_send_accepted(
         }),
         None
     );
-    settle_poll(visual, window);
     assert!(wait_for(|| {
+        settle_poll(visual, window);
         !FileStateStore::new(root)
             .load_state()
             .drafts
@@ -660,4 +660,34 @@ fn b168_restart_promoting_draft_removes_when_thread_has_message(cx: &mut TestApp
             .contains_key(DRAFT_ID)
     });
     assert!(removed);
+}
+
+#[gpui::test]
+fn a12_e12_persistent_draft_save_failure_shows_notice_and_keeps_memory(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) = setup_draft(
+        cx,
+        "draft-save-retry-limit",
+        vec![draft(DRAFT_ID, "first")],
+        DRAFT_ID,
+    );
+    std::fs::create_dir_all(dir.path().join("drafts.json.tmp")).expect("block draft temp");
+    visual.simulate_input("!");
+    support::draw(&mut visual);
+    let expected = composer_text(&mut visual, window).expect("composer text");
+    assert!(expected.contains("first") && expected.contains('!'));
+    let noticed = wait_for(|| {
+        settle_poll(&mut visual, window);
+        support::a11y_tree(&mut visual).contains(LOCAL_STATE_WRITE_FAILED_NOTICE_TEXT)
+    });
+    assert!(noticed, "permanent save failure notice appears");
+    assert_eq!(
+        composer_text(&mut visual, window).as_deref(),
+        Some(expected.as_str())
+    );
+    let disk_text = FileStateStore::new(dir.path())
+        .load_state()
+        .drafts
+        .get(DRAFT_ID)
+        .map(|item| item.text.clone());
+    assert_eq!(disk_text.as_deref(), Some("first"));
 }

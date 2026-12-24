@@ -4,6 +4,8 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -23,6 +25,12 @@ pub const LAST_CHOICE_FILE: &str = "last-choice.json";
 pub const PREFERENCES_FILE: &str = "device-preferences.json";
 pub const WINDOW_PLACEMENT_FILE: &str = "window-placement.json";
 pub const TEMP_FILE_SUFFIX: &str = ".tmp";
+const REPLACE_RETRY_DELAYS_MS: [u64; 5] = [10, 20, 40, 80, 150];
+
+#[cfg(target_os = "windows")]
+const ERROR_ACCESS_DENIED: i32 = 5;
+#[cfg(target_os = "windows")]
+const ERROR_SHARING_VIOLATION: i32 = 32;
 
 #[cfg(target_os = "windows")]
 const WINDOWS_LOCAL_APPDATA_VAR: &str = "LOCALAPPDATA";
@@ -185,7 +193,7 @@ impl FileStateStore {
         let bytes = serde_json::to_vec_pretty(value)
             .map_err(|_| StorageError::new(StorageErrorKind::Encode))?;
         write_file(&temp, &bytes)?;
-        match fs::rename(&temp, &target) {
+        match replace_with_retry(|| fs::rename(&temp, &target), thread::sleep) {
             Ok(()) => Ok(()),
             Err(_) => {
                 // The rename error is the result. Cleanup failure does not replace it.
@@ -352,6 +360,44 @@ fn entries_are_valid(entries: &[ThreadTextEntry]) -> bool {
     true
 }
 
+fn is_transient_replace_error(error: &io::Error) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        error.kind() == io::ErrorKind::PermissionDenied
+            || matches!(
+                error.raw_os_error(),
+                Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+            )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+fn replace_with_retry<F, S>(mut replace: F, mut sleep: S) -> io::Result<()>
+where
+    F: FnMut() -> io::Result<()>,
+    S: FnMut(Duration),
+{
+    let mut last_error = match replace() {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    for delay_ms in REPLACE_RETRY_DELAYS_MS {
+        if !is_transient_replace_error(&last_error) {
+            return Err(last_error);
+        }
+        sleep(Duration::from_millis(delay_ms));
+        match replace() {
+            Ok(()) => return Ok(()),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
     let mut file =
         fs::File::create(path).map_err(|_| StorageError::new(StorageErrorKind::Write))?;
@@ -359,4 +405,98 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
         .map_err(|_| StorageError::new(StorageErrorKind::Write))?;
     file.sync_all()
         .map_err(|_| StorageError::new(StorageErrorKind::Write))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_transient_replace_does_not_retry() {
+        let mut attempts = 0_usize;
+        let mut sleeps = Vec::new();
+        let result = replace_with_retry(
+            || {
+                attempts += 1;
+                Err(io::Error::new(io::ErrorKind::NotFound, "missing"))
+            },
+            |delay| sleeps.push(delay),
+        );
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
+        assert!(sleeps.is_empty());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn transient_replace_succeeds_after_retries() {
+        let mut attempts = 0_usize;
+        let mut sleeps = Vec::new();
+        let result = replace_with_retry(
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION))
+                } else {
+                    Ok(())
+                }
+            },
+            |delay| sleeps.push(delay),
+        );
+        assert!(result.is_ok());
+        assert_eq!(attempts, 3);
+        assert_eq!(
+            sleeps,
+            vec![Duration::from_millis(10), Duration::from_millis(20)]
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn transient_replace_stops_at_retry_limit() {
+        let mut attempts = 0_usize;
+        let mut sleeps = Vec::new();
+        let result = replace_with_retry(
+            || {
+                attempts += 1;
+                Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED))
+            },
+            |delay| sleeps.push(delay),
+        );
+        assert!(result.is_err());
+        assert_eq!(attempts, REPLACE_RETRY_DELAYS_MS.len() + 1);
+        let expected: Vec<Duration> = REPLACE_RETRY_DELAYS_MS
+            .into_iter()
+            .map(Duration::from_millis)
+            .collect();
+        assert_eq!(sleeps, expected);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_error_codes_match_transient_errors() {
+        assert!(is_transient_replace_error(&io::Error::from_raw_os_error(
+            ERROR_ACCESS_DENIED
+        )));
+        assert!(is_transient_replace_error(&io::Error::from_raw_os_error(
+            ERROR_SHARING_VIOLATION
+        )));
+        assert!(is_transient_replace_error(&io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "denied"
+        )));
+        assert!(!is_transient_replace_error(&io::Error::new(
+            io::ErrorKind::NotFound,
+            "missing"
+        )));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn non_windows_permission_denied_is_not_transient() {
+        assert!(!is_transient_replace_error(&io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "denied"
+        )));
+    }
 }

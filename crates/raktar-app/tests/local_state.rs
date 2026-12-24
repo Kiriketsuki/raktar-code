@@ -1,10 +1,11 @@
 use raktar_app::client_ids::IdError;
 use raktar_app::local_state::{
-    Draft, DraftOpenError, DueWrites, LOCAL_STATE_RETRY_DELAY_MS, LocalState, PromotionTarget,
-    SidebarState, THREAD_TEXT_WRITE_DELAY_MS, WriteSchedule, complete_draft_promotion,
-    flush_writes, link_draft_for_send, open_or_create_project_draft, put_draft, remove_draft,
-    retry_failed_writes, revert_draft_promotion, schedule_draft_write, schedule_sidebar_write,
-    schedule_thread_text_write, set_sidebar, take_due_writes,
+    Draft, DraftOpenError, DueWrites, LOCAL_STATE_RETRY_DELAY_MS, LOCAL_STATE_RETRY_LIMIT,
+    LocalState, PromotionTarget, SidebarState, THREAD_TEXT_WRITE_DELAY_MS, WriteSchedule,
+    complete_draft_promotion, flush_writes, link_draft_for_send, open_or_create_project_draft,
+    put_draft, record_write_outcomes, remove_draft, retry_failed_writes, revert_draft_promotion,
+    schedule_draft_write, schedule_sidebar_write, schedule_thread_text_write, set_sidebar,
+    take_due_writes,
 };
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 
@@ -297,6 +298,74 @@ fn spec14_e12_failed_writes_retry_after_the_delay_and_keep_pending_deadlines() {
     );
     let clean = retry_failed_writes(WriteSchedule::default(), DueWrites::default(), START_MS);
     assert!(!clean.has_pending());
+}
+
+#[test]
+fn spec14_e12_retry_limit_stops_retries_and_new_edit_resets() {
+    let failed = DueWrites {
+        drafts: true,
+        ..DueWrites::default()
+    };
+    let mut schedule = schedule_draft_write(WriteSchedule::default(), START_MS);
+    let mut now = START_MS + DRAFT_DELAY_MS;
+    assert_eq!(schedule.max_due_at_ms(), Some(now));
+    for _ in 0..LOCAL_STATE_RETRY_LIMIT {
+        let (next, due) = take_due_writes(schedule, now);
+        assert!(due.drafts);
+        let (retried, permanent) = record_write_outcomes(next, DueWrites::default(), failed, now);
+        assert!(!permanent.any());
+        now += LOCAL_STATE_RETRY_DELAY_MS;
+        assert_eq!(retried.drafts_due_at_ms(), Some(now));
+        assert_eq!(retried.max_due_at_ms(), Some(now));
+        schedule = retried;
+    }
+    let (next, due) = take_due_writes(schedule, now);
+    assert!(due.drafts);
+    let (stopped, permanent) = record_write_outcomes(next, DueWrites::default(), failed, now);
+    assert!(permanent.drafts);
+    assert!(!permanent.sidebar);
+    assert!(!stopped.has_pending());
+    assert_eq!(stopped.max_due_at_ms(), None);
+
+    let reset = schedule_draft_write(stopped, now + 10);
+    assert_eq!(reset.drafts_due_at_ms(), Some(now + 10 + DRAFT_DELAY_MS));
+    let (after_due, due) = take_due_writes(reset, now + 10 + DRAFT_DELAY_MS);
+    assert!(due.drafts);
+    let (retried, permanent) = record_write_outcomes(
+        after_due,
+        DueWrites::default(),
+        failed,
+        now + 10 + DRAFT_DELAY_MS,
+    );
+    assert!(!permanent.any());
+    assert!(retried.has_pending());
+}
+
+#[test]
+fn spec14_e12_success_resets_retry_count() {
+    let failed = DueWrites {
+        sidebar: true,
+        ..DueWrites::default()
+    };
+    let written = DueWrites {
+        sidebar: true,
+        ..DueWrites::default()
+    };
+    let mut schedule = WriteSchedule::default();
+    let mut now = START_MS;
+    for _ in 0..LOCAL_STATE_RETRY_LIMIT {
+        let (next, _) = record_write_outcomes(schedule, DueWrites::default(), failed, now);
+        let (next, _) = take_due_writes(next, now + LOCAL_STATE_RETRY_DELAY_MS);
+        schedule = next;
+        now += LOCAL_STATE_RETRY_DELAY_MS;
+    }
+    let (reset_by_success, permanent) =
+        record_write_outcomes(schedule, written, DueWrites::default(), now);
+    assert!(!permanent.any());
+    let (retried, permanent) =
+        record_write_outcomes(reset_by_success, DueWrites::default(), failed, now);
+    assert!(!permanent.any());
+    assert!(retried.sidebar_due_at_ms().is_some());
 }
 
 #[test]

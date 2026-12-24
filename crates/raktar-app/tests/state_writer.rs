@@ -7,8 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use raktar_app::local_state::{
-    Draft, LocalState, PromotionTarget, SavedThreadTexts, SidebarState, ThreadTextEntry,
-    ThreadTextKey,
+    Draft, LOCAL_STATE_RETRY_LIMIT, LocalState, PromotionTarget, SavedThreadTexts, SidebarState,
+    ThreadTextEntry, ThreadTextKey,
 };
 use raktar_app::model_choice::LastModelChoice;
 use raktar_app::preferences::{AppearanceMode, ClockFormat, DevicePreferences, DeviceSetting};
@@ -273,6 +273,52 @@ fn spec14_e12_failed_write_retries_after_the_delay_and_reaches_disk() {
         good.load_state().sidebar.sidebar_open == Some(false)
     }));
     runner.shutdown(2_000);
+}
+
+#[test]
+fn spec14_e12_persistent_failure_stops_at_retry_limit_and_reports_failure() {
+    let dir = TempDir::new("retry-limit");
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, b"not a folder").expect("write blocker");
+    let good = FileStateStore::new(dir.path().join("good"));
+    let fail = Arc::new(AtomicBool::new(true));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let store = FailOnceStore {
+        good: good.clone(),
+        bad: FileStateStore::new(&blocker),
+        fail,
+        attempts: Arc::clone(&attempts),
+    };
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    runner.set_sidebar_open(false, 0);
+    let mut now = 500_i64;
+    let total_attempts = usize::from(LOCAL_STATE_RETRY_LIMIT) + 1;
+    for expected in 1..=total_attempts {
+        runner.poll(now);
+        assert!(wait_for(|| attempts.load(Ordering::SeqCst) >= expected));
+        if expected < total_attempts {
+            assert!(wait_for(|| {
+                if runner.next_due_ms().is_some() {
+                    return true;
+                }
+                runner.poll(now);
+                runner.next_due_ms().is_some()
+            }));
+            now = runner.next_due_ms().expect("retry deadline");
+        } else {
+            assert!(wait_for(|| {
+                runner.poll(now);
+                runner.take_permanent_write_failures().sidebar
+            }));
+        }
+    }
+    assert!(!runner.has_pending_writes());
+    assert_eq!(runner.next_due_ms(), None);
+    assert_eq!(runner.state().sidebar.sidebar_open, Some(false));
+    assert_eq!(good.load_state().sidebar.sidebar_open, None);
+    assert_eq!(attempts.load(Ordering::SeqCst), total_attempts);
+    assert!(!runner.take_permanent_write_failures().any());
+    runner.shutdown(now + 1_000);
 }
 
 #[test]

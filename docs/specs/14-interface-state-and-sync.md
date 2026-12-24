@@ -28,7 +28,6 @@ Waiting after Slice 1:
 - Offline pause, the Unsupported state, version checks, shared cache, sync between windows and client commands: this area after Slice 2.
 - Device approval and its retry wait: `18-environments-and-access.md`.
 - The search for a better route while connected and route rest wait for a later part of this area. The current address check after a transport failure and silent route rotation between attempts also wait.
-- The report of a public address by the server: `18-environments-and-access.md`.
 - Two more reasons for a fresh snapshot wait with their parts. One is a subagent at work in a thread. The other is a server that leaves older rows out of the catalog.
 - HTTPS routes, SSH routes, tunnels and hosted relay: `18-environments-and-access.md`.
 - Environment list, exposure and invitations: `18-environments-and-access.md`. Version data: `01-environment-runtime.md` and `02-wire-protocol.md`.

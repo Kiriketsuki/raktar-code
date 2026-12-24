@@ -24,6 +24,7 @@ $modules = @(
     'first_send.ps1',
     'run-providers.ps1',
     'run-chooser.ps1',
+    'run-thread-actions.ps1',
     'short-run-ui.ps1',
     'short-run-server.ps1',
     'short-run-core.ps1',

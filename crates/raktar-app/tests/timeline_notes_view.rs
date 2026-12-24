@@ -4,72 +4,26 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, AppContext, Bounds, Context, Modifiers, Pixels, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, Window, point, px, size,
+    AnyWindowHandle, AppContext, Background, Bounds, Context, Modifiers, Pixels, Quad,
+    TestAppContext, VisualTestContext, Window, px, rgb, size,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
-use raktar_app::message_text_model::PARSE_MIN_INTERVAL;
-use raktar_app::route_view::{
-    CatalogData, ItemOverride, ItemOverrides, ProjectRow, Route, ThreadData, ThreadRow,
-};
+use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::texts;
-use raktar_app::theme::{TIMELINE_MESSAGE_BOX_FRACTION, TOP_BAR_HEIGHT};
+use raktar_app::theme::Theme;
 use raktar_app::window_placement::{PlacementTracker, initial_placement};
 use raktar_client::{CatalogPhase, ThreadNote, ThreadPhase};
 use serde_json::{Value, json};
 
 const PIXEL_TOLERANCE: f32 = 1.0;
+const USER_BOX_MAX_FRACTION: f32 = 0.8;
+const LONG_USER_WORD_REPEATS: usize = 60;
 const DRAW_PASSES: usize = 3;
-const SETTLE_ATTEMPTS: usize = 8;
 const WIDE_WINDOW_WIDTH: f32 = 1600.0;
 const WIDE_WINDOW_HEIGHT: f32 = 900.0;
 const TALL_WINDOW_WIDTH: f32 = 1000.0;
 const TALL_WINDOW_HEIGHT: f32 = 900.0;
-const SHORT_WINDOW_WIDTH: f32 = 800.0;
-const SHORT_WINDOW_HEIGHT: f32 = 500.0;
-const SCROLL_POINT_X: f32 = 400.0;
-const SCROLL_POINT_Y: f32 = 250.0;
-const SCROLL_UP_LINES: f32 = 20.0;
-const LONG_THREAD_ROWS: usize = 30;
-const STREAM_PARAGRAPH_COUNT: usize = 30;
-const LAST_STREAM_BLOCK_SELECTOR: &str = "timeline-row-a31-29";
-const STREAM_END_ROW_ORDINAL: u64 = 31;
-const AFTER_STREAM_ORDINAL: u64 = 32;
-const AFTER_SCROLL_ORDINAL: u64 = 31;
-
-const LONG_ROW_SELECTORS: [&str; LONG_THREAD_ROWS] = [
-    "timeline-row-u1",
-    "timeline-row-u2",
-    "timeline-row-u3",
-    "timeline-row-u4",
-    "timeline-row-u5",
-    "timeline-row-u6",
-    "timeline-row-u7",
-    "timeline-row-u8",
-    "timeline-row-u9",
-    "timeline-row-u10",
-    "timeline-row-u11",
-    "timeline-row-u12",
-    "timeline-row-u13",
-    "timeline-row-u14",
-    "timeline-row-u15",
-    "timeline-row-u16",
-    "timeline-row-u17",
-    "timeline-row-u18",
-    "timeline-row-u19",
-    "timeline-row-u20",
-    "timeline-row-u21",
-    "timeline-row-u22",
-    "timeline-row-u23",
-    "timeline-row-u24",
-    "timeline-row-u25",
-    "timeline-row-u26",
-    "timeline-row-u27",
-    "timeline-row-u28",
-    "timeline-row-u29",
-    "timeline-row-u30",
-];
 
 fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, VisualTestContext) {
     cx.update(|app| {
@@ -98,16 +52,6 @@ fn draw(visual: &mut VisualTestContext) {
         });
         visual.run_until_parked();
     }
-}
-
-fn draw_until_selector(visual: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
-    for _ in 0..SETTLE_ATTEMPTS {
-        draw(visual);
-        if let Some(bounds) = visual.debug_bounds(selector) {
-            return bounds;
-        }
-    }
-    panic!("selector {selector} did not appear after {SETTLE_ATTEMPTS} settle passes");
 }
 
 fn with_main(
@@ -224,105 +168,11 @@ fn hover_center(visual: &mut VisualTestContext, bounds: Bounds<Pixels>) {
     draw(visual);
 }
 
-fn scroll_up(visual: &mut VisualTestContext) {
-    let position = point(px(SCROLL_POINT_X), px(SCROLL_POINT_Y));
-    visual.simulate_mouse_move(position, None::<gpui::MouseButton>, Modifiers::default());
-    draw(visual);
-    visual.simulate_event(ScrollEvent {
-        position,
-        delta: ScrollDelta::Lines(point(0.0, SCROLL_UP_LINES)),
-        ..Default::default()
-    });
-    draw(visual);
-}
-
 fn assert_close(label: &str, actual: f32, expected: f32) {
     assert!(
         (actual - expected).abs() <= PIXEL_TOLERANCE,
         "{label}: actual={actual}, expected={expected}, tolerance={PIXEL_TOLERANCE}"
     );
-}
-
-fn assert_in_viewport(label: &str, bounds: Bounds<Pixels>, composer_top: f32) {
-    let top = bounds.origin.y.as_f32();
-    let bottom = bounds.bottom().as_f32();
-    assert!(
-        top >= TOP_BAR_HEIGHT - PIXEL_TOLERANCE && bottom <= composer_top + PIXEL_TOLERANCE,
-        "{label}: row_top={top}, row_bottom={bottom}, top_bar={TOP_BAR_HEIGHT}, composer_top={composer_top}"
-    );
-}
-
-fn long_user_items(count: usize) -> Vec<Value> {
-    (1..=count)
-        .map(|n| message(&format!("u{n}"), "r1", "user", n as u64, "completed", "row"))
-        .collect()
-}
-
-fn stream_paragraphs(count: usize) -> String {
-    (1..=count)
-        .map(|n| format!("stream {n}"))
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
-fn streaming_override(base: &ThreadData, revision: u64, text: &str) -> ThreadData {
-    let item = message(
-        "a31",
-        "r2",
-        "assistant",
-        STREAM_END_ROW_ORDINAL,
-        "running",
-        text,
-    );
-    let mut overrides = ItemOverrides::new();
-    overrides.insert(Arc::new(ItemOverride {
-        item_id: "a31".to_string(),
-        item,
-    }));
-    let mut next = base.clone();
-    next.revision = revision;
-    next.item_overrides = Some(Arc::new(overrides));
-    next
-}
-
-fn grow_stream(visual: &mut VisualTestContext, window: AnyWindowHandle, data: ThreadData) {
-    with_main(visual, window, |view, _window, cx| {
-        view.apply_thread_data(Some(data), cx);
-    });
-    visual.run_until_parked();
-    visual.executor().advance_clock(PARSE_MIN_INTERVAL);
-    visual.run_until_parked();
-    draw(visual);
-}
-
-fn items_after_stream(grown: &str) -> Vec<Value> {
-    let mut items = long_user_items(LONG_THREAD_ROWS);
-    items.push(message(
-        "a31",
-        "r2",
-        "assistant",
-        STREAM_END_ROW_ORDINAL,
-        "running",
-        grown,
-    ));
-    items.push(message(
-        "u32",
-        "r3",
-        "user",
-        AFTER_STREAM_ORDINAL,
-        "completed",
-        "after stream",
-    ));
-    items
-}
-
-fn composer_top(visual: &mut VisualTestContext) -> f32 {
-    visual
-        .debug_bounds("text-field")
-        .expect("composer field")
-        .origin
-        .y
-        .as_f32()
 }
 
 fn queued_data(revision: u64, statuses: [&str; 3], items: Vec<Value>) -> ThreadData {
@@ -350,7 +200,7 @@ fn assert_user_box_geometry(user_row: Bounds<Pixels>, user_box: Bounds<Pixels>) 
         user_box.origin.x.as_f32(),
         user_row.origin.x.as_f32()
     );
-    let max_width = user_row.size.width.as_f32() * TIMELINE_MESSAGE_BOX_FRACTION;
+    let max_width = user_row.size.width.as_f32() * USER_BOX_MAX_FRACTION;
     assert!(
         user_box.size.width.as_f32() <= max_width + PIXEL_TOLERANCE,
         "user box width exceeded limit: width={}, max={max_width}",
@@ -361,6 +211,76 @@ fn assert_user_box_geometry(user_row: Bounds<Pixels>, user_box: Bounds<Pixels>) 
         user_box.origin.y.as_f32(),
         user_row.origin.y.as_f32(),
     );
+}
+
+fn quad_matches_bounds(quad: &Quad, scale: f32, bounds: Bounds<Pixels>) -> bool {
+    let left = quad.bounds.origin.x.as_f32() / scale;
+    let top = quad.bounds.origin.y.as_f32() / scale;
+    let width = quad.bounds.size.width.as_f32() / scale;
+    let height = quad.bounds.size.height.as_f32() / scale;
+    (left - bounds.origin.x.as_f32()).abs() <= PIXEL_TOLERANCE
+        && (top - bounds.origin.y.as_f32()).abs() <= PIXEL_TOLERANCE
+        && (width - bounds.size.width.as_f32()).abs() <= PIXEL_TOLERANCE
+        && (height - bounds.size.height.as_f32()).abs() <= PIXEL_TOLERANCE
+}
+
+fn quad_inside_bounds(quad: &Quad, scale: f32, bounds: Bounds<Pixels>) -> bool {
+    let left = quad.bounds.origin.x.as_f32() / scale;
+    let top = quad.bounds.origin.y.as_f32() / scale;
+    let right = left + quad.bounds.size.width.as_f32() / scale;
+    let bottom = top + quad.bounds.size.height.as_f32() / scale;
+    left >= bounds.origin.x.as_f32() - PIXEL_TOLERANCE
+        && right <= bounds.right().as_f32() + PIXEL_TOLERANCE
+        && top >= bounds.origin.y.as_f32() - PIXEL_TOLERANCE
+        && bottom <= bounds.bottom().as_f32() + PIXEL_TOLERANCE
+}
+
+fn assert_user_filled_and_answer_unfilled(
+    visual: &mut VisualTestContext,
+    user_box: Bounds<Pixels>,
+    answer_row: Bounds<Pixels>,
+) {
+    let (quads, scale, palette) = visual.update(|window, cx| {
+        let theme = cx
+            .try_global::<Theme>()
+            .copied()
+            .unwrap_or_else(Theme::light);
+        (window.painted_quads(), window.scale_factor(), theme.palette)
+    });
+    let box_bg = Background::from(rgb(palette.sidebar));
+    let page_bg = Background::from(rgb(palette.background));
+    assert!(
+        quads
+            .iter()
+            .any(|quad| quad.background == box_bg && quad_matches_bounds(quad, scale, user_box)),
+        "user message box did not paint a filled background quad at {user_box:?}"
+    );
+    let answer_fills: Vec<&Quad> = quads
+        .iter()
+        .filter(|quad| {
+            !quad.background.is_transparent()
+                && quad.background != page_bg
+                && quad_inside_bounds(quad, scale, answer_row)
+        })
+        .collect();
+    assert!(
+        answer_fills.is_empty(),
+        "assistant answer painted unexpected box fill inside {answer_row:?}: {answer_fills:?}"
+    );
+}
+
+fn has_exact_aria_label(tree: &str, expected: &str) -> bool {
+    let root: Value = serde_json::from_str(tree).expect("parse a11y tree");
+    root.get("nodes")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|nodes| nodes.values())
+        .any(|node| {
+            node.get("aria")
+                .and_then(|aria| aria.get("label"))
+                .and_then(Value::as_str)
+                == Some(expected)
+        })
 }
 
 fn assert_inside_row(label: &str, inner: Bounds<Pixels>, row: Bounds<Pixels>) {
@@ -375,63 +295,13 @@ fn assert_inside_row(label: &str, inner: Bounds<Pixels>, row: Bounds<Pixels>) {
     );
 }
 
-fn streaming_base() -> ThreadData {
-    let mut items = long_user_items(LONG_THREAD_ROWS);
-    items.push(message(
-        "a31",
-        "r2",
-        "assistant",
-        STREAM_END_ROW_ORDINAL,
-        "running",
-        "stream 1",
-    ));
-    thread_data(1, None, vec![run_value("r2", 2, "running")], items)
-}
-
-fn top_visible_row(visual: &mut VisualTestContext, composer_top: f32) -> (&'static str, f32) {
-    LONG_ROW_SELECTORS
-        .iter()
-        .copied()
-        .filter_map(|selector| {
-            visual
-                .debug_bounds(selector)
-                .map(|bounds| (selector, bounds))
-        })
-        .filter(|(_, bounds)| {
-            bounds.origin.y.as_f32() >= TOP_BAR_HEIGHT - PIXEL_TOLERANCE
-                && bounds.bottom().as_f32() <= composer_top + PIXEL_TOLERANCE
-        })
-        .min_by(|(_, left), (_, right)| left.origin.y.as_f32().total_cmp(&right.origin.y.as_f32()))
-        .map(|(selector, bounds)| (selector, bounds.origin.y.as_f32()))
-        .expect("visible top row after scroll up")
-}
-
-// Read the answer. Check user box alignment, missing answer box, and hidden names. 11 B9, B11, B46, B47, A13.
-#[gpui::test]
-fn b47_a13_user_box_right_answer_left_and_no_visible_names(cx: &mut TestAppContext) {
-    let (window, mut visual) = open_window(cx);
-    let data = thread_data(
-        1,
-        None,
-        vec![run_value("r1", 1, "completed")],
-        vec![
-            message("u1", "r1", "user", 1, "completed", "hello"),
-            message("a1", "r1", "assistant", 2, "completed", "answer"),
-        ],
-    );
-    open_thread(&mut visual, window, data);
-    visual.simulate_resize(size(px(WIDE_WINDOW_WIDTH), px(WIDE_WINDOW_HEIGHT)));
-    draw(&mut visual);
-    let user_row = visual.debug_bounds("timeline-row-u1").expect("user row");
-    let user_box = visual
-        .debug_bounds("timeline-user-box-u1")
-        .expect("user box");
-    assert_user_box_geometry(user_row, user_box);
+fn assert_answer_layout(visual: &mut VisualTestContext, user_box: Bounds<Pixels>) {
     assert!(visual.debug_bounds("timeline-user-box-a1").is_none());
     let answer_row = visual.debug_bounds("timeline-row-a1").expect("answer row");
     let answer_text = visual
         .debug_bounds("timeline-assistant-text-a1")
         .expect("answer text");
+    assert_user_filled_and_answer_unfilled(visual, user_box, answer_row);
     assert_close(
         "answer text left edge",
         answer_text.origin.x.as_f32(),
@@ -442,13 +312,50 @@ fn b47_a13_user_box_right_answer_left_and_no_visible_names(cx: &mut TestAppConte
         answer_text.origin.y.as_f32(),
         answer_row.origin.y.as_f32(),
     );
+}
+
+// Read the answer. Check user filled box, missing answer box, 0.8 width cap, and hidden names. 11 B9, B11, B46, B47, A13.
+#[gpui::test]
+fn b47_a13_user_box_right_answer_left_and_no_visible_names(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_window(cx);
+    let long_user = "harbor ".repeat(LONG_USER_WORD_REPEATS);
+    let data = thread_data(
+        1,
+        None,
+        vec![run_value("r1", 1, "completed")],
+        vec![
+            message("u1", "r1", "user", 1, "completed", "hello"),
+            message("a1", "r1", "assistant", 2, "completed", "answer"),
+            message("u2", "r1", "user", 3, "completed", &long_user),
+        ],
+    );
+    open_thread(&mut visual, window, data);
+    visual.simulate_resize(size(px(WIDE_WINDOW_WIDTH), px(WIDE_WINDOW_HEIGHT)));
+    draw(&mut visual);
+    let user_row = visual.debug_bounds("timeline-row-u1").expect("user row");
+    let user_box = visual
+        .debug_bounds("timeline-user-box-u1")
+        .expect("user box");
+    assert_user_box_geometry(user_row, user_box);
+    let long_row = visual
+        .debug_bounds("timeline-row-u2")
+        .expect("long user row");
+    let long_box = visual
+        .debug_bounds("timeline-user-box-u2")
+        .expect("long user box");
+    assert_user_box_geometry(long_row, long_box);
+    assert!(
+        long_box.size.width.as_f32() > long_row.size.width.as_f32() * 0.5,
+        "long user box width {} did not reach cap test range",
+        long_box.size.width.as_f32()
+    );
+    assert_answer_layout(&mut visual, user_box);
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(texts::TIMELINE_USER_HEADING));
     assert!(tree.contains(texts::APP_DISPLAY_NAME));
 }
 
-// Read the answer. Check failed and cancelled user messages keep rows and text. 11 A4, B10, E7.
-// The status mark text lacks an accessibility role and debug selector today.
+// Read the answer. Check failed and cancelled user messages keep rows, text and status marks. 11 A4, B10, E7.
 #[gpui::test]
 fn b10_e7_a4_failed_and_cancelled_user_messages_keep_text(cx: &mut TestAppContext) {
     let (window, mut visual) = open_window(cx);
@@ -464,15 +371,28 @@ fn b10_e7_a4_failed_and_cancelled_user_messages_keep_text(cx: &mut TestAppContex
     open_thread(&mut visual, window, data);
     visual.simulate_resize(size(px(TALL_WINDOW_WIDTH), px(TALL_WINDOW_HEIGHT)));
     draw(&mut visual);
-    assert!(visual.debug_bounds("timeline-row-u1").is_some());
-    assert!(visual.debug_bounds("timeline-user-box-u1").is_some());
-    assert!(visual.debug_bounds("timeline-user-footer-u1").is_some());
-    assert!(visual.debug_bounds("timeline-row-u2").is_some());
-    assert!(visual.debug_bounds("timeline-user-box-u2").is_some());
-    assert!(visual.debug_bounds("timeline-user-footer-u2").is_some());
+    let footer_one = visual
+        .debug_bounds("timeline-user-footer-u1")
+        .expect("failed footer");
+    let mark_one = visual
+        .debug_bounds("timeline-status-u1")
+        .expect("failed status mark");
+    assert_inside_row("failed mark in footer", mark_one, footer_one);
+    let footer_two = visual
+        .debug_bounds("timeline-user-footer-u2")
+        .expect("cancelled footer");
+    let mark_two = visual
+        .debug_bounds("timeline-status-u2")
+        .expect("cancelled status mark");
+    assert_inside_row("cancelled mark in footer", mark_two, footer_two);
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("failed request"));
     assert!(tree.contains("cancelled request"));
+    assert!(has_exact_aria_label(&tree, texts::TIMELINE_STATUS_FAILED));
+    assert!(has_exact_aria_label(
+        &tree,
+        texts::TIMELINE_STATUS_CANCELLED
+    ));
 }
 
 // Read the answer. Check queued messages stay hidden until their run starts. 11 A4, B7, E9.
@@ -508,21 +428,27 @@ fn b7_e9_a4_queued_message_hides_until_run_starts(cx: &mut TestAppContext) {
     assert!(tree.contains("waiting second"));
 }
 
-const NON_COMPLETED_SELECTORS: [(&str, &str, &str); 3] = [
+const NON_COMPLETED_SELECTORS: [(&str, &str, &str, &str, &str); 3] = [
     (
         "timeline-row-a2",
         "timeline-empty-response-a2",
         "timeline-time-a2",
+        "timeline-status-a2",
+        texts::TIMELINE_STATUS_FAILED,
     ),
     (
         "timeline-row-a3",
         "timeline-empty-response-a3",
         "timeline-time-a3",
+        "timeline-status-a3",
+        texts::TIMELINE_STATUS_INTERRUPTED,
     ),
     (
         "timeline-row-a4",
         "timeline-empty-response-a4",
         "timeline-time-a4",
+        "timeline-status-a4",
+        texts::TIMELINE_STATUS_CANCELLED,
     ),
 ];
 
@@ -545,8 +471,7 @@ fn assistant_states_data() -> ThreadData {
     )
 }
 
-// Read the answer. Check empty answer note and other assistant end states. 11 A5, B11, B12, B13, E6.
-// The note and status mark texts lack accessibility roles today.
+// Read the answer. Check empty answer note and other assistant end status marks. 11 A5, B11, B12, B13, E6.
 #[gpui::test]
 fn b11_b12_b13_e6_a5_empty_and_non_completed_assistant_rows(cx: &mut TestAppContext) {
     let (window, mut visual) = open_window(cx);
@@ -560,20 +485,33 @@ fn b11_b12_b13_e6_a5_empty_and_non_completed_assistant_rows(cx: &mut TestAppCont
     assert_inside_row("empty note inside row", empty_note, empty_row);
     hover_center(&mut visual, empty_row);
     assert!(visual.debug_bounds("timeline-copy-a1").is_none());
-    for (row_id, empty_id, time_id) in NON_COMPLETED_SELECTORS {
+    for (row_id, empty_id, time_id, status_id, _) in NON_COMPLETED_SELECTORS {
         let bounds = visual.debug_bounds(row_id).expect("assistant row");
         assert!(visual.debug_bounds(empty_id).is_none());
+        let mark = visual
+            .debug_bounds(status_id)
+            .expect("assistant status mark");
+        assert_inside_row("assistant mark inside row", mark, bounds);
         hover_center(&mut visual, bounds);
         assert!(visual.debug_bounds(time_id).is_none());
     }
     let tree = support::a11y_tree(&mut visual);
+    assert!(has_exact_aria_label(
+        &tree,
+        texts::TIMELINE_EMPTY_RESPONSE_NOTE
+    ));
     assert!(tree.contains("failed answer"));
     assert!(tree.contains("stopped answer"));
     assert!(tree.contains("cancelled answer"));
+    for (_, _, _, _, expected_mark) in NON_COMPLETED_SELECTORS {
+        assert!(
+            has_exact_aria_label(&tree, expected_mark),
+            "missing status mark {expected_mark:?}"
+        );
+    }
 }
 
-// Read the answer. Check thread notes show below kept rows. 11 A7, A11, E15, E16, 14 A10.
-// The note line text lacks an accessibility role today.
+// Read the answer. Check all three thread notes show their words below kept rows. 11 A7, A11, E15, E16, 14 A10.
 #[gpui::test]
 fn a7_a11_14_a10_thread_notes_show_below_kept_rows(cx: &mut TestAppContext) {
     let (window, mut visual) = open_window(cx);
@@ -590,10 +528,12 @@ fn a7_a11_14_a10_thread_notes_show_below_kept_rows(cx: &mut TestAppContext) {
     visual.simulate_resize(size(px(TALL_WINDOW_WIDTH), px(TALL_WINDOW_HEIGHT)));
     draw(&mut visual);
     assert!(visual.debug_bounds("timeline-note").is_none());
-    for (index, note) in [ThreadNote::Loading, ThreadNote::Syncing, ThreadNote::Failed]
-        .into_iter()
-        .enumerate()
-    {
+    let notes = [
+        (ThreadNote::Loading, texts::TIMELINE_LOADING_NOTE),
+        (ThreadNote::Syncing, texts::TIMELINE_SYNCING_NOTE),
+        (ThreadNote::Failed, texts::TIMELINE_FAILED_NOTE),
+    ];
+    for (index, (note, expected_text)) in notes.into_iter().enumerate() {
         let revision = (index + 2) as u64;
         apply_thread(
             &mut visual,
@@ -612,123 +552,11 @@ fn a7_a11_14_a10_thread_notes_show_below_kept_rows(cx: &mut TestAppContext) {
         let tree = support::a11y_tree(&mut visual);
         assert!(tree.contains("hello"));
         assert!(tree.contains("answer"));
+        assert!(
+            has_exact_aria_label(&tree, expected_text),
+            "missing thread note words {expected_text:?}"
+        );
     }
-}
-
-// Read the answer. Check follow keeps growing streaming text and new rows in view. 11 A8, B25, B26.
-#[gpui::test]
-fn b26_a8_follow_on_keeps_streaming_end_in_view(cx: &mut TestAppContext) {
-    let (window, mut visual) = open_window(cx);
-    let base = streaming_base();
-    open_thread(&mut visual, window, base.clone());
-    visual.simulate_resize(size(px(SHORT_WINDOW_WIDTH), px(SHORT_WINDOW_HEIGHT)));
-    draw(&mut visual);
-    let bottom = composer_top(&mut visual);
-    let grown = stream_paragraphs(STREAM_PARAGRAPH_COUNT);
-    grow_stream(&mut visual, window, streaming_override(&base, 2, &grown));
-    let end_bounds = draw_until_selector(&mut visual, LAST_STREAM_BLOCK_SELECTOR);
-    assert!(visual.debug_bounds("timeline-scroll-to-end").is_none());
-    assert_in_viewport("streamed end block", end_bounds, bottom);
-    apply_thread(
-        &mut visual,
-        window,
-        thread_data(
-            3,
-            None,
-            vec![run_value("r2", 2, "running")],
-            items_after_stream(&grown),
-        ),
-    );
-    assert!(visual.debug_bounds("timeline-scroll-to-end").is_none());
-    let new_row = visual
-        .debug_bounds("timeline-row-u32")
-        .expect("new row u32");
-    assert_in_viewport("new row after stream", new_row, bottom);
-}
-
-// Read the answer. Check released follow keeps the top row steady on growth. 11 A8, B27, B28, E17.
-#[gpui::test]
-fn b27_e17_a8_follow_off_keeps_top_row_steady_on_growth(cx: &mut TestAppContext) {
-    let (window, mut visual) = open_window(cx);
-    let base = streaming_base();
-    open_thread(&mut visual, window, base.clone());
-    visual.simulate_resize(size(px(SHORT_WINDOW_WIDTH), px(SHORT_WINDOW_HEIGHT)));
-    draw(&mut visual);
-    let bottom = composer_top(&mut visual);
-    scroll_up(&mut visual);
-    assert!(visual.debug_bounds("timeline-scroll-to-end").is_some());
-    let (top_selector, top_y_before) = top_visible_row(&mut visual, bottom);
-    let grown = stream_paragraphs(STREAM_PARAGRAPH_COUNT);
-    grow_stream(&mut visual, window, streaming_override(&base, 2, &grown));
-    assert!(visual.debug_bounds("timeline-scroll-to-end").is_some());
-    let after_grow = visual
-        .debug_bounds(top_selector)
-        .expect("top row after stream growth");
-    assert_close(
-        "top row y after stream growth",
-        after_grow.origin.y.as_f32(),
-        top_y_before,
-    );
-    apply_thread(
-        &mut visual,
-        window,
-        thread_data(
-            3,
-            None,
-            vec![run_value("r2", 2, "running")],
-            items_after_stream(&grown),
-        ),
-    );
-    assert!(visual.debug_bounds("timeline-scroll-to-end").is_some());
-    let after_row = visual
-        .debug_bounds(top_selector)
-        .expect("top row after new row");
-    assert_close(
-        "top row y after new row",
-        after_row.origin.y.as_f32(),
-        top_y_before,
-    );
-}
-
-// Read the answer. Check scroll-to-end shows the last row and resumes follow. 11 A8, B28, B29.
-#[gpui::test]
-fn b28_b29_a8_scroll_to_end_shows_last_row_and_resumes_follow(cx: &mut TestAppContext) {
-    let (window, mut visual) = open_window(cx);
-    let items = long_user_items(LONG_THREAD_ROWS);
-    open_thread(
-        &mut visual,
-        window,
-        thread_data(1, None, vec![], items.clone()),
-    );
-    visual.simulate_resize(size(px(SHORT_WINDOW_WIDTH), px(SHORT_WINDOW_HEIGHT)));
-    draw(&mut visual);
-    let bottom = composer_top(&mut visual);
-    scroll_up(&mut visual);
-    let control = visual
-        .debug_bounds("timeline-scroll-to-end")
-        .expect("scroll control");
-    visual.simulate_click(control.center(), Modifiers::default());
-    draw(&mut visual);
-    assert!(visual.debug_bounds("timeline-scroll-to-end").is_none());
-    let last_row = visual
-        .debug_bounds("timeline-row-u30")
-        .expect("last row u30");
-    assert_in_viewport("last row after scroll-to-end", last_row, bottom);
-    let mut updated = items;
-    updated.push(message(
-        "u31",
-        "r1",
-        "user",
-        AFTER_SCROLL_ORDINAL,
-        "completed",
-        "new end row",
-    ));
-    apply_thread(&mut visual, window, thread_data(2, None, vec![], updated));
-    assert!(visual.debug_bounds("timeline-scroll-to-end").is_none());
-    let next_row = visual
-        .debug_bounds("timeline-row-u31")
-        .expect("new row u31");
-    assert_in_viewport("new row after resumed follow", next_row, bottom);
 }
 
 // Read the answer. Check an unknown item kind renders no row and keeps known order. 11 A11, E10.

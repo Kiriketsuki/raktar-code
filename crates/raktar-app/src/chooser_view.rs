@@ -325,10 +325,12 @@ impl ChooserPopupView {
             return;
         }
         let (next, action) = chooser_key_action(&self.open, &self.model_rows, &self.mode_rows, key);
-        self.open = next;
         match action {
-            ChooserAction::None => {}
+            ChooserAction::None => {
+                self.open = next;
+            }
             ChooserAction::Highlighted(_) => {
+                self.open = next;
                 self.scroll_to_key(key);
                 cx.notify();
                 cx.stop_propagation();

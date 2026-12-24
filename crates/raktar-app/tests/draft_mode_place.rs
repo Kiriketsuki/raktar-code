@@ -637,6 +637,7 @@ fn b60_draft_tab_order_visits_field_chooser_send_then_below_mode(cx: &mut TestAp
         visual.debug_bounds(chooser_texts::MODE_LIST_ID).is_none(),
         "Enter on mode row must close mode list"
     );
+    assert!(composer_focused(&mut visual, window));
     let tree = support::a11y_tree(&mut visual);
     assert_eq!(
         a11y_label_for_id(&tree, chooser_texts::MODE_CONTROL_ID).as_deref(),

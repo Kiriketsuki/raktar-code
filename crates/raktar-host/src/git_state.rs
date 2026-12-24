@@ -19,6 +19,9 @@ pub async fn read_repository_state(
 ) -> Result<RepositoryState, HostError> {
     validate_folder(&request.folder)?;
     let folder = Path::new(&request.folder);
+    if !folder_is_directory(folder).await {
+        return Ok(RepositoryState::not_a_repository());
+    }
     let program = resolve_git(config, folder)
         .await
         .map_err(|_error| git_error())?;
@@ -30,6 +33,13 @@ pub async fn read_repository_state(
         return Ok(RepositoryState::not_a_repository());
     };
     state_for_repository(&git, &info).await
+}
+
+async fn folder_is_directory(folder: &Path) -> bool {
+    let folder = folder.to_path_buf();
+    tokio::task::spawn_blocking(move || folder.is_dir())
+        .await
+        .unwrap_or(false)
 }
 
 async fn state_for_repository(

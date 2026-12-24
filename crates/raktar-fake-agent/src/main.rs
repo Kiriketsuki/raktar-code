@@ -186,7 +186,7 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
 mod session_calls;
 use session_calls::{
     handle_close_session, handle_delete_session, handle_load_session, handle_open_items_prompt,
-    handle_resume_session,
+    handle_resume_session, wait_for_handshake,
 };
 
 async fn handle_set_config(
@@ -228,9 +228,7 @@ async fn handle_initialize(
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "initialize");
-    if let Some(delay) = options.slow_handshake {
-        tokio::time::sleep(delay).await;
-    }
+    wait_for_handshake(options).await?;
     for (name, expected) in &options.require_env {
         if std::env::var(name).ok().as_deref() != Some(expected.as_str()) {
             return responder

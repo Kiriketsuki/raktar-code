@@ -383,3 +383,120 @@ async fn check_request_runs_a_fresh_ready_check_and_returns_provider_records() {
     );
     process.finish();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b46_a22_repeated_check_request_starts_no_second_check_and_returns_stored_reply() {
+    let home = common::TempHome::new("engine-check-repeat");
+    let request_log = home.path.join("agent-requests.txt");
+    let request_log_text = request_log.to_string_lossy().into_owned();
+    let (process, port, startup_token) = spawn_process(&home);
+    let session = process_session(port, &startup_token);
+    let mut client = open_socket(port, &session);
+    subscribe(&mut client, "env-sub", "environment", json!({}));
+    let snapshot = expect_frame(&mut client);
+    assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
+    let binary_text = fake_agent_path().to_string_lossy().into_owned();
+    let payload = settings_payload(
+        &binary_text,
+        &["--strict-ready-check", "--request-log", &request_log_text],
+    );
+    let saved = command_response(
+        port,
+        &session,
+        "cmd-settings-agent",
+        LOCAL_AGENT_SETTINGS_UPDATE,
+        payload,
+    );
+    assert_eq!(saved.status, 200);
+    wait_provider_ready(&mut client);
+    let starts = count_log_lines(&request_log_text, "session/new");
+    let first = command_response(port, &session, "cmd-check-repeat", CHECK_REQUEST, json!({}));
+    assert_eq!(first.status, 200);
+    let first_envelope = first.json();
+    assert!(first_envelope["payload"]["cursor"].as_i64().is_some());
+    wait_until(
+        || count_log_lines(&request_log_text, "session/new") > starts,
+        "check request did not start a new ready check",
+    );
+    let after_first = count_log_lines(&request_log_text, "session/new");
+    let repeated = command_response(port, &session, "cmd-check-repeat", CHECK_REQUEST, json!({}));
+    assert_eq!(repeated.status, 200);
+    assert_eq!(repeated.json(), first_envelope);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(
+        count_log_lines(&request_log_text, "session/new"),
+        after_first
+    );
+    process.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b46_a22_repeated_check_request_after_restart_returns_stored_reply() {
+    let home = common::TempHome::new("engine-check-restart");
+    let request_log = home.path.join("agent-requests.txt");
+    let request_log_text = request_log.to_string_lossy().into_owned();
+    let binary_text = fake_agent_path().to_string_lossy().into_owned();
+    let payload = settings_payload(
+        &binary_text,
+        &["--strict-ready-check", "--request-log", &request_log_text],
+    );
+    let (mut process, port, startup_token) = spawn_process(&home);
+    let session = process_session(port, &startup_token);
+    let mut client = open_socket(port, &session);
+    subscribe(&mut client, "env-sub", "environment", json!({}));
+    let snapshot = expect_frame(&mut client);
+    assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
+    let saved = command_response(
+        port,
+        &session,
+        "cmd-settings-agent",
+        LOCAL_AGENT_SETTINGS_UPDATE,
+        payload,
+    );
+    assert_eq!(saved.status, 200);
+    wait_provider_ready(&mut client);
+    let starts = count_log_lines(&request_log_text, "session/new");
+    let first = command_response(
+        port,
+        &session,
+        "cmd-check-restart",
+        CHECK_REQUEST,
+        json!({}),
+    );
+    assert_eq!(first.status, 200);
+    let first_envelope = first.json();
+    wait_until(
+        || count_log_lines(&request_log_text, "session/new") > starts,
+        "check request did not start a new ready check",
+    );
+    process.stop_in_order();
+    let status = process
+        .wait_exit(common::WAIT_TIMEOUT)
+        .expect("server stops in order");
+    assert_eq!(status.code(), Some(0));
+    let _ = process.finish();
+
+    let before_restart_check = count_log_lines(&request_log_text, "session/new");
+    let (process, port, startup_token) = spawn_process(&home);
+    let session = process_session(port, &startup_token);
+    wait_until(
+        || count_log_lines(&request_log_text, "session/new") > before_restart_check,
+        "restart ready check did not run",
+    );
+    let after_restart_check = count_log_lines(&request_log_text, "session/new");
+    let repeated = command_response(
+        port,
+        &session,
+        "cmd-check-restart",
+        CHECK_REQUEST,
+        json!({}),
+    );
+    assert_eq!(repeated.status, 200);
+    assert_eq!(repeated.json(), first_envelope);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(
+        count_log_lines(&request_log_text, "session/new"),
+        after_restart_check
+    );
+    process.finish();
+}

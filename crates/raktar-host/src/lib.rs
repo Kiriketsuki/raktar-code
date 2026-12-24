@@ -11,6 +11,8 @@
 //! Host process control behind plain data messages and local executable resolution.
 
 mod error;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod file_open_rule;
 mod git;
 mod git_diff;
 mod git_parse;

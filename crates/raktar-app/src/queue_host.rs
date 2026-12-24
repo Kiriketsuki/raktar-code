@@ -14,6 +14,7 @@ use crate::app_lifecycle::{
 use crate::approval_card::LOCAL_SESSION_CAN_OPERATE;
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::composer_model::text_check;
+use crate::control_look::{control_focus_handle, record_keyboard_focus_step, window_focus_origin};
 use crate::main_window::MainWindow;
 use crate::notices::Notice;
 use crate::queue_edit_model::{
@@ -53,8 +54,8 @@ impl QueueHost {
             can_operate: LOCAL_SESSION_CAN_OPERATE,
             pending_focus: None,
             pending_composer_focus: false,
-            notice_close_focus: cx.focus_handle().tab_stop(true),
-            notice_copy_focus: cx.focus_handle().tab_stop(true),
+            notice_close_focus: control_focus_handle(cx),
+            notice_copy_focus: control_focus_handle(cx),
         }
     }
 }
@@ -309,6 +310,7 @@ impl MainWindow {
                 });
                 if let Some(handle) = handle {
                     window.focus(&handle, cx);
+                    record_keyboard_focus_step(window, cx);
                 } else {
                     self.focus_composer_handle(window, cx);
                 }
@@ -320,16 +322,19 @@ impl MainWindow {
     pub(crate) fn queue_edit_notice_element(
         &self,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let notice = self.queue_edit_notice()?;
         let close_target = cx.weak_entity();
         let copy_target = cx.weak_entity();
+        let origin = window_focus_origin(window, cx);
         Some(render_queue_edit_notice(
             theme,
             notice,
             &self.queue.notice_close_focus,
             &self.queue.notice_copy_focus,
+            origin,
             move |_window, cx| {
                 let _ = close_target.update(cx, |this, cx| this.close_queue_edit_notice(cx));
             },

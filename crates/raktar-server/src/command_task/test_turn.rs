@@ -57,6 +57,7 @@ pub(super) fn seed_test_turn(
         on_hold: false,
         stop_requested_at: None,
         queued_message: None,
+        steer_when_running: false,
     };
     let attempt = AttemptRecord {
         attempt_id: attempt_id.to_string(),

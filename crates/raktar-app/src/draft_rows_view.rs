@@ -11,6 +11,7 @@ use raktar_client::CatalogPhase;
 
 use crate::app_lifecycle::{drafts_revision, with_drafts};
 use crate::catalog_data::ProjectRow;
+use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::draft_rows_model::{DraftRow, DraftRowsInput, build_draft_rows};
 use crate::draft_rows_texts;
 use crate::main_window::MainWindow;
@@ -217,11 +218,10 @@ impl MainWindow {
         let debug_id = row_id.clone();
         let press_row = row_id.clone();
         let click_draft = row.draft_id.clone();
-        let mut element = div()
+        let origin = window_focus_origin(window, cx);
+        let element = div()
             .id(row_id)
             .debug_selector(move || debug_id.clone())
-            .track_focus(&handle)
-            .tab_stop(true)
             .role(Role::Button)
             .aria_label(row.screen_reader_name.clone())
             .aria_selected(row.selected)
@@ -243,6 +243,11 @@ impl MainWindow {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_sidebar_draft(click_draft.clone(), window, cx);
             }));
+        let mut element = apply_control_look(
+            element,
+            Some(&handle),
+            ControlLook::row(theme.palette, origin, true),
+        );
         element = attach_draft_content(element, row, &theme);
         if row.selected {
             element = element

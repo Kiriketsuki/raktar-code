@@ -156,6 +156,8 @@ pub enum RunError {
     OrdinalOverflow,
     MalformedStartAction,
     ThreadDeleted,
+    SteerStopReached,
+    SteerUnavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +213,9 @@ pub enum RunReply {
     },
     ApprovalRequestAnswered {
         request_id: String,
+    },
+    ThreadCapabilitiesUpdated {
+        thread_id: String,
     },
     ServerRecovered,
 }

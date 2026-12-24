@@ -6,10 +6,12 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, FocusHandle, InteractiveElement, KeyDownEvent, Role,
-    Stateful, StatefulInteractiveElement, WeakEntity, Window, div, px, rgb,
+    AnyElement, App, ClickEvent, Div, FocusHandle, InteractiveElement, Role, Stateful,
+    StatefulInteractiveElement, WeakEntity, Window, div, px, rgb,
 };
 
+use crate::control_look::{ControlLook, apply_control_look, control_focus_handle};
+use crate::control_look_rule::FocusOrigin;
 use crate::home_view::ClickAction;
 use crate::main_window::MainWindow;
 use crate::queue_edit_model::{QueueEditButtonState, QueueEditNotice};
@@ -157,6 +159,7 @@ pub(crate) fn render_tail_entry(
         removing,
         connected: data.connected,
         column_width: context.column_width,
+        origin: context.focus_origin,
         target: data.target.clone(),
     };
     render_queued_message_row(&context.theme, row, &state, focus_map, cx)
@@ -176,6 +179,7 @@ fn render_tail_stop_line(data: &TimelineTailData, context: &RenderContext) -> An
         line,
         context.column_width,
         focus,
+        context.focus_origin,
         move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
             if let Some(target) = target.as_ref() {
                 let _ = target.update(cx, |view, cx| {
@@ -218,6 +222,7 @@ struct QueueRowRenderState {
     removing: bool,
     connected: bool,
     column_width: f32,
+    origin: FocusOrigin,
     target: Option<WeakEntity<MainWindow>>,
 }
 
@@ -318,7 +323,7 @@ fn queued_row_controls(
     if state.editing {
         let focus =
             ensure_queue_focus(focus_map, &format!("{CANCEL_FOCUS_PREFIX}{run_id}"), || {
-                cx.focus_handle()
+                control_focus_handle(cx)
             });
         let target = state.target.clone();
         let enabled = !state.updating;
@@ -335,6 +340,7 @@ fn queued_row_controls(
                 enabled,
                 disabled_reason: reason.map(str::to_string),
                 focus,
+                origin: state.origin,
             },
             move |_by_key, window, cx| {
                 if let Some(target) = target.as_ref() {
@@ -356,7 +362,7 @@ fn edit_button(
     cx: &mut App,
 ) -> Stateful<Div> {
     let focus = ensure_queue_focus(focus_map, &format!("{EDIT_FOCUS_PREFIX}{run_id}"), || {
-        cx.focus_handle()
+        control_focus_handle(cx)
     });
     let enabled = !state.removing && !state.updating;
     let disabled_reason = if state.removing {
@@ -377,6 +383,7 @@ fn edit_button(
             enabled,
             disabled_reason,
             focus,
+            origin: state.origin,
         },
         move |_by_key, window, cx| {
             if let Some(target) = target.as_ref() {
@@ -396,7 +403,7 @@ fn remove_button(
     cx: &mut App,
 ) -> Stateful<Div> {
     let focus = ensure_queue_focus(focus_map, &format!("{REMOVE_FOCUS_PREFIX}{run_id}"), || {
-        cx.focus_handle()
+        control_focus_handle(cx)
     });
     let enabled = state.connected && !state.removing;
     let label = if state.removing {
@@ -422,6 +429,7 @@ fn remove_button(
             enabled,
             disabled_reason,
             focus,
+            origin: state.origin,
         },
         move |by_key, _window, cx| {
             if let Some(target) = target.as_ref() {
@@ -440,6 +448,7 @@ struct QueueButtonSpec {
     enabled: bool,
     disabled_reason: Option<String>,
     focus: FocusHandle,
+    origin: FocusOrigin,
 }
 
 fn queue_action_button(
@@ -463,36 +472,20 @@ fn queue_action_button(
         .border_color(rgb(theme.palette.border))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground))
         .child(spec.label);
     if spec.enabled {
-        let on_activate = Rc::new(activate);
-        let click_action = on_activate.clone();
-        button = button
-            .track_focus(&spec.focus)
-            .tab_stop(true)
-            .text_color(rgb(theme.palette.foreground))
-            .on_click(
-                move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    if event.click_count() <= 1 {
-                        click_action(false, window, cx);
-                    }
-                },
-            )
-            .on_key_down(
-                move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                    if is_button_activation_key(event) {
-                        cx.stop_propagation();
-                        on_activate(true, window, cx);
-                    }
-                },
-            );
-    } else {
-        if let Some(reason) = spec.disabled_reason {
-            button = button.aria_description(reason);
-        }
-        button = button.text_color(rgb(theme.palette.muted_foreground));
+        button = button.on_click(
+            move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                if event.click_count() <= 1 {
+                    activate(event.is_keyboard(), window, cx);
+                }
+            },
+        );
     }
-    button
+    let look = ControlLook::button(theme.palette, spec.origin, spec.enabled)
+        .with_disabled_reason(spec.disabled_reason);
+    apply_control_look(button, Some(&spec.focus), look)
 }
 
 /// Render the main composer control while editing a queued message.
@@ -501,6 +494,7 @@ pub(crate) fn render_queue_save_button(
     button_state: &QueueEditButtonState,
     width: f32,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     click: ClickAction,
 ) -> Stateful<Div> {
     let mut button = div()
@@ -519,26 +513,21 @@ pub(crate) fn render_queue_save_button(
         .border_1()
         .border_color(rgb(theme.palette.border))
         .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY));
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground))
+        .child(button_state.label);
     if button_state.enabled {
-        button = button
-            .track_focus(focus)
-            .tab_stop(true)
-            .text_color(rgb(theme.palette.foreground))
-            .on_click(
-                move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    if event.click_count() <= 1 {
-                        click(event, window, cx);
-                    }
-                },
-            );
-    } else {
-        if let Some(reason) = button_state.disabled_reason.clone() {
-            button = button.aria_description(reason);
-        }
-        button = button.text_color(rgb(theme.palette.muted_foreground));
+        button = button.on_click(
+            move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                if event.click_count() <= 1 {
+                    click(event, window, cx);
+                }
+            },
+        );
     }
-    button.child(button_state.label)
+    let look = ControlLook::button(theme.palette, origin, button_state.enabled)
+        .with_disabled_reason(button_state.disabled_reason.clone());
+    apply_control_look(button, Some(focus), look)
 }
 
 /// Render the standing notice under the top bar for a refused queue update. Spec 13 E19.
@@ -547,6 +536,7 @@ pub fn render_queue_edit_notice(
     notice: &QueueEditNotice,
     close_focus: &FocusHandle,
     copy_focus: &FocusHandle,
+    origin: FocusOrigin,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
     on_copy: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Div {
@@ -585,6 +575,7 @@ pub fn render_queue_edit_notice(
             queue_texts::EDIT_NOTICE_COPY_LABEL,
             queue_texts::EDIT_NOTICE_COPY_ARIA_LABEL,
             copy_focus,
+            origin,
             on_copy,
         ))
         .child(notice_button(
@@ -593,6 +584,7 @@ pub fn render_queue_edit_notice(
             queue_texts::EDIT_NOTICE_CLOSE_LABEL,
             queue_texts::EDIT_NOTICE_CLOSE_ARIA_LABEL,
             close_focus,
+            origin,
             on_close,
         ));
     div().w_full().flex_none().child(row)
@@ -604,17 +596,14 @@ fn notice_button(
     label: &'static str,
     aria: &'static str,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     action: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let action = Rc::new(action);
-    let key_action = action.clone();
-    div()
+    let button = div()
         .id(id)
         .debug_selector(move || id.to_string())
         .role(Role::Button)
         .aria_label(aria)
-        .track_focus(focus)
-        .tab_stop(true)
         .flex_none()
         .flex()
         .items_center()
@@ -627,22 +616,12 @@ fn notice_button(
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
         .on_click(move |_event: &ClickEvent, window: &mut Window, cx: &mut App| action(window, cx))
-        .on_key_down(
-            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                if is_button_activation_key(event) {
-                    cx.stop_propagation();
-                    key_action(window, cx);
-                }
-            },
-        )
-        .child(label)
-}
-
-fn is_button_activation_key(event: &KeyDownEvent) -> bool {
-    if event.is_held || event.keystroke.modifiers.modified() {
-        return false;
-    }
-    matches!(event.keystroke.key.as_str(), "enter" | "space" | " ")
+        .child(label);
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(theme.palette, origin, true),
+    )
 }
 
 fn ensure_queue_focus(
@@ -653,7 +632,7 @@ fn ensure_queue_focus(
     if let Some(handle) = map.borrow().get(key) {
         return handle.clone();
     }
-    let handle = make().tab_stop(true);
+    let handle = make();
     map.borrow_mut().insert(key.to_string(), handle.clone());
     handle
 }

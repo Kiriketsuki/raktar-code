@@ -20,6 +20,7 @@ pub struct ActivityItemUpdate {
     pub occurred_at: String,
     pub thread_id: String,
     pub run_id: String,
+    pub attempt_id: Option<String>,
     pub item_id: String,
     pub item_type: String,
     pub status: String,
@@ -35,7 +36,7 @@ pub fn decide_activity_item_changed(
     validate_content(input)?;
     let thread_id = trim_white_space(&input.thread_id).to_string();
     let run_id = trim_white_space(&input.run_id).to_string();
-    validate_run_thread(state, &thread_id, &run_id)?;
+    validate_run_thread(state, &thread_id, &run_id, input.attempt_id.as_deref())?;
     let item_id = stored_activity_item_id(&input.item_id);
     let (ordinal, record_run_id) = match &input.previous {
         Some(previous) => previous_place(previous, &thread_id, &run_id, &item_id)?,
@@ -66,6 +67,7 @@ fn validate_run_thread(
     state: &DecisionState,
     thread_id: &str,
     run_id: &str,
+    attempt_id: Option<&str>,
 ) -> Result<(), CoreError> {
     let thread = state
         .thread(thread_id)
@@ -79,6 +81,11 @@ fn validate_run_thread(
     if run.thread_id != thread_id {
         return Err(malformed());
     }
+    if let Some(attempt_id) = attempt_id
+        && run.current_attempt.as_deref() != Some(attempt_id)
+    {
+        return Err(CoreError::Run(RunError::AttemptNotActive));
+    }
     Ok(())
 }
 
@@ -89,10 +96,16 @@ fn build_item(
     ordinal: u64,
     record_run_id: String,
 ) -> ActivityItemRecord {
+    let attempt_id = input
+        .previous
+        .as_ref()
+        .and_then(|previous| previous.attempt_id.clone())
+        .or_else(|| input.attempt_id.clone());
     ActivityItemRecord {
         item_id: item_id.to_string(),
         thread_id: thread_id.to_string(),
         run_id: Some(record_run_id),
+        attempt_id,
         ordinal,
         item_type: input.item_type.clone(),
         status: input.status.clone(),
@@ -141,6 +154,7 @@ fn continues_from(previous: Option<&ActivityItemRecord>, next: &ActivityItemReco
     let old = previous?;
     if old.thread_id != next.thread_id
         || old.run_id != next.run_id
+        || old.attempt_id != next.attempt_id
         || old.ordinal != next.ordinal
         || old.item_type != next.item_type
     {
@@ -220,6 +234,7 @@ pub(crate) fn failed_start_item(
         item_id: format!("{attempt_id}-error"),
         thread_id: thread_id.to_string(),
         run_id: Some(run_id.to_string()),
+        attempt_id: Some(attempt_id.to_string()),
         ordinal,
         item_type: ACTIVITY_ITEM_TYPE_ERROR.to_string(),
         status: ACTIVITY_ITEM_STATUS_FAILED.to_string(),

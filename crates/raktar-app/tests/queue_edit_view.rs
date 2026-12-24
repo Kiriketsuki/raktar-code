@@ -229,12 +229,14 @@ fn focused_label(tree: &str) -> Option<String> {
 }
 
 fn focus_nth_label(h: &mut QueueHarness, label: &str, target: usize) {
-    h.visual.update(|window, cx| window.blur(cx));
-    support::draw(&mut h.visual);
+    with_main_view(&mut h.visual, h.window, |view, window, cx| {
+        let root = view.root_focus().clone();
+        window.focus(&root, cx);
+    });
+    draw_settled(&mut h.visual);
     let mut seen = 0usize;
     for _ in 0..FOCUS_TAB_LIMIT {
-        h.visual.update(|window, cx| window.focus_next(cx));
-        support::draw(&mut h.visual);
+        h.press("tab");
         if focused_label(&h.tree()).as_deref() == Some(label) {
             if seen == target {
                 return;
@@ -390,6 +392,7 @@ fn a16_e19_refused_update_shows_notice_under_top_bar_until_closed(cx: &mut TestA
     focus_nth_label(&mut h, queue_texts::EDIT_NOTICE_CLOSE_ARIA_LABEL, 0);
     h.press("enter");
     assert!(h.bounds(queue_texts::EDIT_NOTICE_ID).is_none());
+    assert!(h.focused());
 }
 
 #[gpui::test]

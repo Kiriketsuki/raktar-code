@@ -222,7 +222,7 @@ impl StateWriteRunner {
         self.schedule.has_pending()
     }
 
-    pub fn next_due_ms(&self) -> Option<i64> {
+    pub fn latest_due_ms(&self) -> Option<i64> {
         self.schedule.max_due_at_ms()
     }
 

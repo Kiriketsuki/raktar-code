@@ -1,7 +1,7 @@
 use raktar_messages::{
     ApprovalRequestEnd, ApprovalRequestOutcome, AttemptRecord, ErrorKind, FromValue, MessageError,
     PendingRequestSummary, QueuedMessage, RunRecord, ToValue, VALUE_VERSION, Value, from_text,
-    to_text, write,
+    record_field, to_text, write,
 };
 
 const TIME_1: &str = "2026-12-21T16:00:00Z";
@@ -34,6 +34,7 @@ fn sample_run(started: bool, completed: bool, held: bool) -> RunRecord {
         started_at: started.then(|| TIME_1.to_string()),
         completed_at: completed.then(|| TIME_2.to_string()),
         on_hold: held,
+        steer_when_running: false,
         stop_requested_at: completed.then(|| TIME_2.to_string()),
         queued_message: None,
     }
@@ -163,4 +164,24 @@ fn approval_request_outcome_rejects_unknown_text() {
         panic!("unknown outcome must be a value error");
     };
     assert_eq!(value_error.kind, ErrorKind::UnknownTag);
+}
+
+#[test]
+fn b21_run_record_round_trips_steer_when_running() {
+    let mut run = sample_run(false, false, false);
+    run.steer_when_running = true;
+    assert_round_trip(&run);
+    assert_eq!(
+        record_field(&run.to_value(), "steer_when_running"),
+        Ok(&Value::Bool(true))
+    );
+
+    let without_flag = sample_run(false, false, false);
+    assert_round_trip(&without_flag);
+    assert!(record_field(&without_flag.to_value(), "steer_when_running").is_err());
+
+    let legacy_text = remove_field(&run, "steer_when_running");
+    let decoded: RunRecord =
+        from_text(&legacy_text).expect("decode run without steer_when_running");
+    assert!(!decoded.steer_when_running);
 }

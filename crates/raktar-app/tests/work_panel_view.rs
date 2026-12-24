@@ -515,13 +515,10 @@ fn b48_b68_a23_escape_closes_one_overlay_then_the_other(cx: &mut TestAppContext)
     support::press(&mut visual, sidebar_toggle_key());
     support::draw(&mut visual);
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
-    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
-    support::press(&mut visual, "escape");
-    support::draw(&mut visual);
-    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
     assert!(!state(&mut visual, window).is_open());
 }
 
@@ -532,18 +529,15 @@ fn b48_b53_a16_only_one_overlay_takes_the_press_outside(cx: &mut TestAppContext)
         view.open_work_panel_preview("a.rs", None, window, cx);
     });
     support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
     support::press(&mut visual, sidebar_toggle_key());
     support::draw(&mut visual);
-    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
     visual.simulate_click(point(px(694.0), px(300.0)), Modifiers::none());
     support::draw(&mut visual);
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
-    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
-    visual.simulate_click(point(px(100.0), px(300.0)), Modifiers::none());
-    support::draw(&mut visual);
     assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
-    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
 }
 
 #[gpui::test]

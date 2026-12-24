@@ -12,6 +12,8 @@ use gpui::{
 
 use crate::approval_card_view::render_approval_row;
 use crate::approval_view::ApprovalRenderContext;
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::local_time::{ClockConfig, TimeDisplay};
 use crate::main_window::current_theme;
 use crate::message_text_view::MessageTextBlockView;
@@ -35,6 +37,7 @@ use crate::tool_row_view::{ToolRenderState, render_tool_row};
 #[derive(Clone)]
 pub(crate) struct RenderContext {
     pub theme: Theme,
+    pub focus_origin: FocusOrigin,
     pub column_width: f32,
     pub clock: Rc<ClockConfig>,
     pub expanded: Rc<BTreeSet<String>>,
@@ -91,37 +94,31 @@ fn render_user_row(
     cx: &mut App,
 ) -> AnyElement {
     let id = message.item_id.as_str();
-    let row_focus = ensure_focus_in(&context.focus, &format!("row:{id}"), || cx.focus_handle());
     let copy_focus = message
         .copy_source
-        .then(|| ensure_focus_in(&context.focus, &format!("copy:{id}"), || cx.focus_handle()));
+        .then(|| ensure_focus_in(&context.focus, &format!("copy:{id}"), cx));
     let text_width =
         (user_box_max_width(context.column_width) - TIMELINE_MESSAGE_PADDING_X * 2.0).max(0.0);
     let height = cached_text_height(context, window, id, &message.text, text_width);
     let foldable = text_is_foldable(height);
-    let fold_focus = foldable
-        .then(|| ensure_focus_in(&context.focus, &format!("fold:{id}"), || cx.focus_handle()));
+    let fold_focus = foldable.then(|| ensure_focus_in(&context.focus, &format!("fold:{id}"), cx));
+    let inner_focused = blocks_for(context, id)
+        .iter()
+        .any(|block| block.read(cx).has_focused_control(window, cx));
     let active = context.hovered.as_deref() == Some(id)
-        || row_focus.is_focused(window)
         || copy_focus
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window))
         || fold_focus
             .as_ref()
-            .is_some_and(|handle| handle.is_focused(window));
+            .is_some_and(|handle| handle.is_focused(window))
+        || inner_focused;
     let content = user_row_content(message, context, foldable, active);
-    row_container(
-        id,
-        id,
-        context,
-        &row_focus,
-        Some(texts::TIMELINE_USER_HEADING),
-        true,
-    )
-    .flex()
-    .justify_end()
-    .child(content)
-    .into_any_element()
+    row_container(id, id, context, Some(texts::TIMELINE_USER_HEADING))
+        .flex()
+        .justify_end()
+        .child(content)
+        .into_any_element()
 }
 
 fn user_row_content(
@@ -229,6 +226,7 @@ fn user_footer(
     if foldable && let Some(handle) = fold_focus.as_ref() {
         footer = footer.child(fold_button(
             &context.theme,
+            context.focus_origin,
             id,
             expanded,
             handle,
@@ -246,15 +244,16 @@ fn render_assistant_row(
     cx: &mut App,
 ) -> AnyElement {
     let id = message.item_id.as_str();
-    let row_focus = ensure_focus_in(&context.focus, &format!("row:{id}"), || cx.focus_handle());
     let copy_focus = message
         .copy_source
-        .then(|| ensure_focus_in(&context.focus, &format!("copy:{id}"), || cx.focus_handle()));
+        .then(|| ensure_focus_in(&context.focus, &format!("copy:{id}"), cx));
+    let inner_focused = block_at(context, id, block_index.unwrap_or(0))
+        .is_some_and(|block| block.read(cx).has_focused_control(window, cx));
     let active = context.hovered.as_deref() == Some(id)
-        || row_focus.is_focused(window)
         || copy_focus
             .as_ref()
-            .is_some_and(|handle| handle.is_focused(window));
+            .is_some_and(|handle| handle.is_focused(window))
+        || inner_focused;
     let block_count = block_count(context, id);
     let first = matches!(block_index, None | Some(0));
     let last = match block_index {
@@ -274,7 +273,7 @@ fn render_assistant_row(
         copy_focus.as_ref(),
     );
     let heading = first.then_some(texts::APP_DISPLAY_NAME);
-    row_container(id, &key, context, &row_focus, heading, first)
+    row_container(id, &key, context, heading)
         .flex()
         .flex_col()
         .child(body)
@@ -359,18 +358,16 @@ fn copy_footer_control(
     }
     let handle = copy_focus?;
     let id = message.item_id.as_str();
-    if active {
-        let copied = context.copied.as_deref() == Some(id);
-        Some(copy_button(
-            &context.theme,
-            id,
-            copied,
-            handle,
-            &context.weak,
-        ))
-    } else {
-        Some(copy_proxy(id, handle))
-    }
+    let copied = context.copied.as_deref() == Some(id);
+    Some(copy_button(
+        &context.theme,
+        context.focus_origin,
+        id,
+        copied,
+        active,
+        handle,
+        &context.weak,
+    ))
 }
 
 fn footer_bar() -> Div {
@@ -381,23 +378,11 @@ fn footer_bar() -> Div {
         .h(px(TIMELINE_FOOTER_HEIGHT))
 }
 
-fn copy_proxy(id: &str, focus: &FocusHandle) -> AnyElement {
-    div()
-        .id(format!("timeline-copy-focus-{id}"))
-        .track_focus(focus)
-        .tab_stop(true)
-        .w(px(0.0))
-        .h(px(0.0))
-        .into_any_element()
-}
-
 fn row_container(
     id: &str,
     key: &str,
     context: &RenderContext,
-    row_focus: &FocusHandle,
     heading: Option<&'static str>,
-    focusable: bool,
 ) -> gpui::Stateful<Div> {
     let hovered_id = id.to_string();
     let weak = context.weak.clone();
@@ -405,11 +390,7 @@ fn row_container(
     let row_id = key.to_string();
     let mut container = div()
         .id(format!("timeline-row-{row_id}"))
-        .debug_selector(move || format!("timeline-row-{selector}"));
-    if focusable {
-        container = container.track_focus(row_focus).tab_stop(true);
-    }
-    let mut container = container
+        .debug_selector(move || format!("timeline-row-{selector}"))
         .on_hover(move |hovered: &bool, _window: &mut Window, cx: &mut App| {
             let _ = weak.update(cx, |view, cx| {
                 view.set_hovered(&hovered_id, *hovered, cx);
@@ -586,26 +567,24 @@ fn time_element(theme: &Theme, id: &str, display: TimeDisplay) -> AnyElement {
 
 fn copy_button(
     theme: &Theme,
+    focus_origin: FocusOrigin,
     id: &str,
     copied: bool,
+    active: bool,
     focus: &FocusHandle,
     weak: &WeakEntity<TimelineView>,
 ) -> AnyElement {
-    let weak = weak.clone();
-    let item_id = id.to_string();
     let label = if copied {
         texts::TIMELINE_COPIED_LABEL
     } else {
         texts::TIMELINE_COPY_LABEL
     };
-    let selector = id.to_string();
-    div()
+    let weak = weak.clone();
+    let item_id = id.to_string();
+    let mut button = div()
         .id(format!("timeline-copy-{id}"))
-        .debug_selector(move || format!("timeline-copy-{selector}"))
         .role(Role::Button)
         .aria_label(texts::TIMELINE_COPY_ARIA_LABEL)
-        .track_focus(focus)
-        .tab_stop(true)
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
@@ -618,12 +597,23 @@ fn copy_button(
                 let _ = weak.update(cx, |view, cx| view.copy_item(&item_id, cx));
             },
         )
-        .child(label)
-        .into_any_element()
+        .child(label);
+    let look = if active {
+        let selector = id.to_string();
+        button = button
+            .opacity(1.0)
+            .debug_selector(move || format!("timeline-copy-{selector}"));
+        ControlLook::button(theme.palette, focus_origin, true)
+    } else {
+        button = button.opacity(0.0);
+        ControlLook::hidden_button(theme.palette, focus_origin)
+    };
+    apply_control_look(button, Some(focus), look).into_any_element()
 }
 
 fn fold_button(
     theme: &Theme,
+    focus_origin: FocusOrigin,
     id: &str,
     expanded: bool,
     focus: &FocusHandle,
@@ -637,13 +627,11 @@ fn fold_button(
     } else {
         texts::TIMELINE_SHOW_ALL_TEXT
     };
-    div()
+    let button = div()
         .id(format!("timeline-fold-{id}"))
         .debug_selector(move || format!("timeline-fold-{selector}"))
         .role(Role::Button)
         .aria_label(label)
-        .track_focus(focus)
-        .tab_stop(true)
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
@@ -656,23 +644,27 @@ fn fold_button(
                 let _ = weak.update(cx, |view, cx| view.toggle_fold(&item_id, cx));
             },
         )
-        .child(label)
-        .into_any_element()
+        .child(label);
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(theme.palette, focus_origin, true),
+    )
+    .into_any_element()
 }
 
 pub(crate) fn notice_close_button(
     theme: &Theme,
+    focus_origin: FocusOrigin,
     focus: &FocusHandle,
     weak: &WeakEntity<TimelineView>,
 ) -> AnyElement {
     let weak = weak.clone();
-    div()
+    let button = div()
         .id("timeline-copy-notice-close")
         .debug_selector(|| "timeline-copy-notice-close".to_string())
         .role(Role::Button)
         .aria_label(CLOSE_NOTICE_LABEL)
-        .track_focus(focus)
-        .tab_stop(true)
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
@@ -685,23 +677,27 @@ pub(crate) fn notice_close_button(
                 let _ = weak.update(cx, |view, cx| view.dismiss_notice(cx));
             },
         )
-        .child(CLOSE_NOTICE_TEXT)
-        .into_any_element()
+        .child(CLOSE_NOTICE_TEXT);
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(theme.palette, focus_origin, true),
+    )
+    .into_any_element()
 }
 
 pub(crate) fn scroll_to_end_button(
     theme: &Theme,
+    focus_origin: FocusOrigin,
     focus: &FocusHandle,
     weak: &WeakEntity<TimelineView>,
 ) -> AnyElement {
     let weak = weak.clone();
-    div()
+    let button = div()
         .id("timeline-scroll-to-end")
         .debug_selector(|| "timeline-scroll-to-end".to_string())
         .role(Role::Button)
         .aria_label(texts::TIMELINE_SCROLL_TO_END)
-        .track_focus(focus)
-        .tab_stop(true)
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
@@ -715,8 +711,13 @@ pub(crate) fn scroll_to_end_button(
                 let _ = weak.update(cx, |view, cx| view.jump_to_end(cx));
             },
         )
-        .child(texts::TIMELINE_SCROLL_TO_END)
-        .into_any_element()
+        .child(texts::TIMELINE_SCROLL_TO_END);
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(theme.palette, focus_origin, true),
+    )
+    .into_any_element()
 }
 
 pub(crate) fn note_line(

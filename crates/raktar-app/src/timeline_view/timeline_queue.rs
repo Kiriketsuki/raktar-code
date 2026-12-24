@@ -1,11 +1,12 @@
 //! Timeline tail integration for the queued message list and stop line.
 
-use gpui::{Context, FocusHandle, px};
+use gpui::{Context, FocusHandle, IntoElement, Styled, div, list, px};
 
 use super::TimelineView;
 use crate::queue_view::TimelineTailUpdate;
 use crate::route_view::ThreadData;
 use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
+use crate::timeline_row_view::{RenderContext, render_row};
 
 impl TimelineView {
     pub(crate) fn apply_thread_data_and_tail(
@@ -65,7 +66,7 @@ impl TimelineView {
             .any(|row| row.run_id == run_id);
         exists.then(|| {
             self.queue_tail
-                .row_focus_handle(run_id, || cx.focus_handle())
+                .row_focus_handle(run_id, || crate::control_look::control_focus_handle(cx))
         })
     }
 
@@ -94,5 +95,29 @@ impl TimelineView {
         }
         self.entry_count = new_total;
         self.restore_or_follow(previous_entry, previous_visible);
+    }
+
+    pub(super) fn list_element(&self, context: RenderContext) -> gpui::List {
+        let (rows, entries) = (self.rows.clone(), self.entries.clone());
+        let tail = self.queue_tail.data.clone();
+        let tail_focus = self.queue_tail.focus.clone();
+        list(self.list.clone(), move |index, window, cx| {
+            let base_len = entries.borrow().len();
+            if index >= base_len {
+                return crate::queue_view::render_tail_entry(
+                    index.saturating_sub(base_len),
+                    &tail,
+                    &tail_focus,
+                    &context,
+                    cx,
+                );
+            }
+            let Some(entry) = entries.borrow().get(index).cloned() else {
+                return div().into_any_element();
+            };
+            render_row(&entry, rows.borrow().as_slice(), &context, window, cx)
+        })
+        .flex_1()
+        .w_full()
     }
 }

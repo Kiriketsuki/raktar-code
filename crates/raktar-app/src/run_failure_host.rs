@@ -3,6 +3,7 @@
 use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Div, FocusHandle, div};
 
+use crate::control_look::{control_focus_handle, window_focus_origin};
 use crate::main_window::MainWindow;
 use crate::run_failure_notice::{PresentedRunRef, RunFailureNotice, RunFailureNoticeModel};
 use crate::theme::Theme;
@@ -58,8 +59,8 @@ impl RunFailureHost {
             model: RunFailureNoticeModel::new(),
             notice: None,
             column: TopNoticeHeight::default(),
-            close_focus: cx.focus_handle().tab_stop(true),
-            copy_focus: cx.focus_handle().tab_stop(true),
+            close_focus: control_focus_handle(cx),
+            copy_focus: control_focus_handle(cx),
         }
     }
 }
@@ -148,8 +149,13 @@ impl MainWindow {
 
     /// The column under the top bar. It is in the tree without a notice too, so
     /// that each change of its height is measured.
-    pub(crate) fn render_top_notices(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let mut agent = self.agent_notice_element(theme, cx);
+    pub(crate) fn render_top_notices(
+        &self,
+        theme: &Theme,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut agent = self.agent_notice_element(theme, window, cx);
         let slots = top_notice_slots_with_queue(
             self.thread_ready(),
             self.queue_edit_notice().is_some(),
@@ -160,9 +166,11 @@ impl MainWindow {
         for slot in slots {
             column = match slot {
                 TopNoticeSlot::QueueEdit => {
-                    column.children(self.queue_edit_notice_element(theme, cx))
+                    column.children(self.queue_edit_notice_element(theme, window, cx))
                 }
-                TopNoticeSlot::RunFailure => column.children(self.run_failure_element(theme, cx)),
+                TopNoticeSlot::RunFailure => {
+                    column.children(self.run_failure_element(theme, window, cx))
+                }
                 TopNoticeSlot::Agent => column.children(agent.take()),
             };
         }
@@ -180,7 +188,12 @@ impl MainWindow {
         })
     }
 
-    fn run_failure_element(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    fn run_failure_element(
+        &self,
+        theme: &Theme,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let notice = self.run_failure.notice.as_ref()?;
         let close = cx.listener(|this: &mut MainWindow, _: &gpui::ClickEvent, _window, cx| {
             this.close_run_failure_notice(cx);
@@ -193,6 +206,7 @@ impl MainWindow {
             notice,
             &self.run_failure.close_focus,
             &self.run_failure.copy_focus,
+            window_focus_origin(window, cx),
             close,
             copy,
         ))

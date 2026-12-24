@@ -126,6 +126,7 @@ pub enum ModeSendDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModeCommandOutcome {
     Ignored,
+    StartModeCommand(PermissionModeCommand),
     SendMessage,
     DroppedWrongThread,
     Failed { reason: String },
@@ -138,6 +139,7 @@ pub struct ThreadModeState {
     pub pending_mode: Option<PermissionMode>,
     pub in_flight: Option<PermissionModeCommand>,
     awaiting_send: bool,
+    live_mode_changed: bool,
 }
 
 impl ThreadModeState {
@@ -148,6 +150,7 @@ impl ThreadModeState {
             pending_mode: None,
             in_flight: None,
             awaiting_send: false,
+            live_mode_changed: false,
         }
     }
 
@@ -157,11 +160,7 @@ impl ThreadModeState {
     }
 
     pub fn choose_mode(&mut self, mode: PermissionMode) {
-        self.pending_mode = if mode == self.confirmed_mode {
-            None
-        } else {
-            Some(mode)
-        };
+        self.pending_mode = Some(mode);
     }
 
     pub fn pending_change(&self) -> Option<PermissionMode> {
@@ -186,6 +185,7 @@ impl ThreadModeState {
         };
         self.in_flight = Some(command.clone());
         self.awaiting_send = true;
+        self.live_mode_changed = false;
         ModeSendDecision::StartModeCommand(command)
     }
 
@@ -194,6 +194,7 @@ impl ThreadModeState {
         command_id: &str,
         result: Result<(), String>,
         current_thread_id: Option<&str>,
+        next_command_id: String,
     ) -> ModeCommandOutcome {
         let Some(command) = self.in_flight.clone() else {
             return ModeCommandOutcome::Ignored;
@@ -203,29 +204,69 @@ impl ThreadModeState {
         }
         self.in_flight = None;
         let waiting = std::mem::take(&mut self.awaiting_send);
+        let live_changed = std::mem::take(&mut self.live_mode_changed);
         match result {
-            Ok(()) => {
-                let mode = command.input.permission_mode;
-                self.confirmed_mode = mode;
-                if self.pending_mode == Some(mode) {
-                    self.pending_mode = None;
-                }
-                if !waiting {
-                    return ModeCommandOutcome::Ignored;
-                }
-                if current_thread_id == Some(command.input.thread_id.as_str()) {
-                    ModeCommandOutcome::SendMessage
-                } else {
-                    ModeCommandOutcome::DroppedWrongThread
-                }
-            }
+            Ok(()) => self.finish_command_ok(
+                &command,
+                waiting,
+                live_changed,
+                current_thread_id,
+                next_command_id,
+            ),
             Err(reason) => ModeCommandOutcome::Failed { reason },
         }
+    }
+
+    fn finish_command_ok(
+        &mut self,
+        command: &PermissionModeCommand,
+        waiting: bool,
+        live_changed: bool,
+        current_thread_id: Option<&str>,
+        next_command_id: String,
+    ) -> ModeCommandOutcome {
+        if !live_changed {
+            self.confirmed_mode = command.input.permission_mode;
+        }
+        if self.pending_mode == Some(self.confirmed_mode) {
+            self.pending_mode = None;
+        }
+        if !waiting {
+            return ModeCommandOutcome::Ignored;
+        }
+        if current_thread_id != Some(command.input.thread_id.as_str()) {
+            return ModeCommandOutcome::DroppedWrongThread;
+        }
+        if let Some(mode) = self.pending_change() {
+            return self.start_next_command(mode, next_command_id);
+        }
+        ModeCommandOutcome::SendMessage
+    }
+
+    fn start_next_command(
+        &mut self,
+        mode: PermissionMode,
+        command_id: String,
+    ) -> ModeCommandOutcome {
+        let command = PermissionModeCommand {
+            command_id,
+            input: SetThreadPermissionModeInput {
+                thread_id: self.thread_id.clone(),
+                permission_mode: mode,
+            },
+        };
+        self.in_flight = Some(command.clone());
+        self.awaiting_send = true;
+        self.live_mode_changed = false;
+        ModeCommandOutcome::StartModeCommand(command)
     }
 
     /// Take the stored mode of the thread data. A pending choice stays unless it matches.
     pub fn apply_thread_mode(&mut self, mode: PermissionMode) {
         self.confirmed_mode = mode;
+        if self.in_flight.is_some() {
+            self.live_mode_changed = true;
+        }
         if self.pending_mode == Some(mode) {
             self.pending_mode = None;
         }
@@ -331,7 +372,7 @@ mod tests {
             state.begin_send("c2".to_string()),
             ModeSendDecision::DoNothing
         );
-        let outcome = state.on_command_finished("c1", Ok(()), Some("t1"));
+        let outcome = state.on_command_finished("c1", Ok(()), Some("t1"), "next".to_string());
         assert_eq!(outcome, ModeCommandOutcome::SendMessage);
         assert_eq!(state.pending_mode, None);
         assert_eq!(
@@ -345,7 +386,12 @@ mod tests {
         let mut state = ThreadModeState::new("t1", Unrestricted);
         state.choose_mode(AskFirst);
         let _ = state.begin_send("c1".to_string());
-        let outcome = state.on_command_finished("c1", Err("scope denied".to_string()), Some("t1"));
+        let outcome = state.on_command_finished(
+            "c1",
+            Err("scope denied".to_string()),
+            Some("t1"),
+            "next".to_string(),
+        );
         assert_eq!(
             outcome,
             ModeCommandOutcome::Failed {
@@ -356,7 +402,7 @@ mod tests {
         assert_eq!(state.confirmed_mode, Unrestricted);
         assert!(failure_notice("scope denied").contains("scope denied"));
         assert_eq!(
-            state.on_command_finished("missing", Ok(()), Some("t1")),
+            state.on_command_finished("missing", Ok(()), Some("t1"), "next".to_string()),
             ModeCommandOutcome::Ignored
         );
     }
@@ -367,7 +413,7 @@ mod tests {
         state.choose_mode(AskFirst);
         let _ = state.begin_send("c1".to_string());
         assert_eq!(
-            state.on_command_finished("c1", Ok(()), Some("t2")),
+            state.on_command_finished("c1", Ok(()), Some("t2"), "next".to_string()),
             ModeCommandOutcome::DroppedWrongThread
         );
         assert_eq!(
@@ -430,7 +476,7 @@ mod tests {
             ModeSendDecision::DoNothing
         );
         assert_eq!(
-            state.on_command_finished("c1", Ok(()), Some("t1")),
+            state.on_command_finished("c1", Ok(()), Some("t1"), "next".to_string()),
             ModeCommandOutcome::SendMessage
         );
         let mut changed = ThreadModeState::new("t2", Unrestricted);
@@ -440,6 +486,191 @@ mod tests {
         assert_eq!(changed.confirmed_mode, AcceptEdits);
         assert_eq!(changed.pending_mode, Some(AskFirst));
         assert!(changed.in_flight.is_some());
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum F1Outcome {
+        Send,
+        Command(PermissionMode),
+        Failed,
+    }
+
+    type F1Row = (
+        Option<PermissionMode>,
+        Option<PermissionMode>,
+        bool,
+        F1Outcome,
+        PermissionMode,
+    );
+
+    const F1_ROWS: [F1Row; 11] = [
+        (None, None, true, F1Outcome::Send, RoutineActions),
+        (
+            Some(AcceptEdits),
+            None,
+            true,
+            F1Outcome::Command(AcceptEdits),
+            AcceptEdits,
+        ),
+        (
+            Some(Unrestricted),
+            None,
+            true,
+            F1Outcome::Command(Unrestricted),
+            Unrestricted,
+        ),
+        (
+            Some(AskFirst),
+            None,
+            true,
+            F1Outcome::Command(AskFirst),
+            AskFirst,
+        ),
+        (
+            None,
+            Some(Unrestricted),
+            true,
+            F1Outcome::Command(RoutineActions),
+            RoutineActions,
+        ),
+        (
+            None,
+            Some(RoutineActions),
+            true,
+            F1Outcome::Send,
+            RoutineActions,
+        ),
+        (
+            Some(AcceptEdits),
+            Some(AskFirst),
+            true,
+            F1Outcome::Command(AcceptEdits),
+            AcceptEdits,
+        ),
+        (
+            Some(AskFirst),
+            Some(Unrestricted),
+            true,
+            F1Outcome::Command(AskFirst),
+            AskFirst,
+        ),
+        (None, None, false, F1Outcome::Failed, RoutineActions),
+        (
+            Some(AcceptEdits),
+            None,
+            false,
+            F1Outcome::Failed,
+            AcceptEdits,
+        ),
+        (
+            None,
+            Some(Unrestricted),
+            false,
+            F1Outcome::Failed,
+            RoutineActions,
+        ),
+    ];
+
+    fn f1_run(
+        choice: Option<PermissionMode>,
+        live: Option<PermissionMode>,
+        ok: bool,
+    ) -> (ModeCommandOutcome, PermissionMode, ThreadModeState) {
+        let mut state = ThreadModeState::new("t1", AskFirst);
+        state.choose_mode(RoutineActions);
+        let sent = state.begin_send("c1".to_string());
+        assert!(matches!(sent, ModeSendDecision::StartModeCommand(_)));
+        if let Some(mode) = choice {
+            state.choose_mode(mode);
+        }
+        if let Some(mode) = live {
+            state.apply_thread_mode(mode);
+        }
+        let result = if ok {
+            Ok(())
+        } else {
+            Err("denied".to_string())
+        };
+        let outcome = state.on_command_finished("c1", result, Some("t1"), "c2".to_string());
+        let screen = state.shown_mode(&[]);
+        (outcome, screen, state)
+    }
+
+    fn f1_assert(outcome: &ModeCommandOutcome, state: &ThreadModeState, want: F1Outcome) {
+        match want {
+            F1Outcome::Send => {
+                assert_eq!(*outcome, ModeCommandOutcome::SendMessage);
+                assert_eq!(state.confirmed_mode, state.shown_mode(&[]));
+            }
+            F1Outcome::Command(mode) => {
+                assert!(matches!(outcome, ModeCommandOutcome::StartModeCommand(_)));
+                if let ModeCommandOutcome::StartModeCommand(command) = outcome {
+                    assert_eq!(command.command_id, "c2");
+                    assert_eq!(command.input.permission_mode, mode);
+                    assert_eq!(command.input.thread_id, "t1");
+                }
+            }
+            F1Outcome::Failed => {
+                assert!(matches!(outcome, ModeCommandOutcome::Failed { .. }));
+            }
+        }
+    }
+
+    #[test]
+    fn f1_table_sends_only_under_the_mode_on_screen() {
+        for (choice, live, ok, want, screen) in F1_ROWS {
+            let (outcome, shown, state) = f1_run(choice, live, ok);
+            assert_eq!(shown, screen);
+            f1_assert(&outcome, &state, want);
+        }
+    }
+
+    #[test]
+    fn f1_second_command_failure_gives_notice_and_keeps_the_choice() {
+        let mut state = ThreadModeState::new("t1", AskFirst);
+        state.choose_mode(RoutineActions);
+        let _ = state.begin_send("c1".to_string());
+        state.choose_mode(AcceptEdits);
+        let outcome = state.on_command_finished("c1", Ok(()), Some("t1"), "c2".to_string());
+        assert!(matches!(outcome, ModeCommandOutcome::StartModeCommand(_)));
+        assert_eq!(state.shown_mode(&[]), AcceptEdits);
+        let outcome = state.on_command_finished(
+            "c2",
+            Err("scope denied".to_string()),
+            Some("t1"),
+            "c3".to_string(),
+        );
+        assert_eq!(
+            outcome,
+            ModeCommandOutcome::Failed {
+                reason: "scope denied".to_string()
+            }
+        );
+        assert_eq!(state.shown_mode(&[]), AcceptEdits);
+        assert_eq!(state.confirmed_mode, RoutineActions);
+        assert_eq!(state.pending_mode, Some(AcceptEdits));
+        assert!(matches!(
+            state.begin_send("c3".to_string()),
+            ModeSendDecision::StartModeCommand(_)
+        ));
+    }
+
+    #[test]
+    fn f1_live_change_between_reply_and_send_keeps_screen_and_mode_equal() {
+        let mut state = ThreadModeState::new("t1", AskFirst);
+        state.choose_mode(RoutineActions);
+        let _ = state.begin_send("c1".to_string());
+        let outcome = state.on_command_finished("c1", Ok(()), Some("t1"), "c2".to_string());
+        assert_eq!(outcome, ModeCommandOutcome::SendMessage);
+        assert_eq!(state.confirmed_mode, RoutineActions);
+        state.apply_thread_mode(AskFirst);
+        assert_eq!(state.confirmed_mode, AskFirst);
+        assert_eq!(state.pending_mode, None);
+        assert_eq!(state.shown_mode(&[]), AskFirst);
+        assert_eq!(
+            state.begin_send("c3".to_string()),
+            ModeSendDecision::SendMessage
+        );
     }
 
     #[derive(Default)]

@@ -398,6 +398,9 @@ impl Harness {
         let (thread_events, other_events): (Vec<_>, Vec<_>) = initial_events
             .into_iter()
             .partition(|event| matches!(event, ShellEvent::Thread(_)));
+        for event in &thread_events {
+            self.record_event(event);
+        }
         composer::with_main_view(&mut self.visual, self.window, |view, window, cx| {
             view.set_send_call(send_call);
             view.set_queue_call(queue_call);
@@ -406,7 +409,6 @@ impl Harness {
             }
             view.open_route(route, window, cx);
             for event in thread_events {
-                self.record_event(&event);
                 view.apply_shell_event(event, now, cx);
             }
             view.poll_at(now, cx);

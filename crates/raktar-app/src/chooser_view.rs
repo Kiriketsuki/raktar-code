@@ -433,6 +433,7 @@ impl Render for ChooserPopupView {
             .bottom(px(bottom))
             .w(px(PANEL_WIDTH))
             .max_h(px(max_height))
+            .occlude()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .flex()

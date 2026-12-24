@@ -191,6 +191,20 @@ fn configure_slow_agent(port: u16, session: &str, request_log: &str, handshake_m
     wait_provider_ready(&mut client);
 }
 
+async fn install_full_session(state: &HttpState) {
+    state
+        .install_test_session(
+            FULL_SESSION,
+            &[
+                SCOPE_STATE_READ,
+                SCOPE_STATE_OPERATE,
+                SCOPE_PROVIDERS_CONFIGURE,
+            ],
+            BASE_SECONDS + SESSION_TTL_SECONDS,
+        )
+        .await;
+}
+
 async fn setup_slow_rig(name: &str) -> (ClockRig, String) {
     let rig = ClockRig::spawn(name).await;
     let request_log = rig
@@ -199,21 +213,7 @@ async fn setup_slow_rig(name: &str) -> (ClockRig, String) {
         .join("agent-requests.txt")
         .to_string_lossy()
         .into_owned();
-    let expires_at = BASE_SECONDS + SESSION_TTL_SECONDS;
-    rig.state
-        .install_test_session(
-            FULL_SESSION,
-            &[
-                SCOPE_STATE_READ,
-                SCOPE_STATE_OPERATE,
-                SCOPE_PROVIDERS_CONFIGURE,
-            ],
-            expires_at,
-        )
-        .await;
-    rig.state
-        .install_test_session(READ_ONLY_SESSION, &[SCOPE_STATE_READ], expires_at)
-        .await;
+    install_full_session(&rig.state).await;
     configure_slow_agent(rig.port, FULL_SESSION, &request_log, SLOW_HANDSHAKE_MS);
     (rig, request_log)
 }
@@ -253,6 +253,21 @@ fn assert_check_reply_ready(envelope: &Value) {
 
 fn local_provider_payload() -> Value {
     json!({"provider_id": LOCAL_PROVIDER_ID})
+}
+
+fn spawn_local_check(
+    port: u16,
+    command_id: &'static str,
+) -> std::thread::JoinHandle<common::http::Response> {
+    std::thread::spawn(move || {
+        command_response(
+            port,
+            FULL_SESSION,
+            command_id,
+            CHECK_REQUEST,
+            local_provider_payload(),
+        )
+    })
 }
 
 fn run_held_repeat_case(test_name: &str, command_id: &str, payload: Value) {
@@ -370,20 +385,18 @@ async fn b46_a22_scope_check_runs_before_waiting_and_dropped_waiter_does_not_blo
     let (rig, request_log) = setup_slow_rig("engine-check-scope-drop").await;
     let before_init = count_log_lines(&request_log, "initialize");
     let before_sessions = count_log_lines(&request_log, "session/new");
-    let port = rig.port;
-    let first_task = std::thread::spawn(move || {
-        command_response(
-            port,
-            FULL_SESSION,
-            "cmd-check-scope-drop",
-            CHECK_REQUEST,
-            local_provider_payload(),
-        )
-    });
+    let first_task = spawn_local_check(rig.port, "cmd-check-scope-drop");
     wait_until(
         || count_log_lines(&request_log, "initialize") > before_init,
         "first check did not reach initialize",
     );
+    rig.state
+        .install_test_session(
+            READ_ONLY_SESSION,
+            &[SCOPE_STATE_READ],
+            BASE_SECONDS + SESSION_TTL_SECONDS,
+        )
+        .await;
     let denied = command_response(
         rig.port,
         READ_ONLY_SESSION,
@@ -396,6 +409,7 @@ async fn b46_a22_scope_check_runs_before_waiting_and_dropped_waiter_does_not_blo
         denied_envelope["payload"]["details"]["required_scope"],
         SCOPE_STATE_OPERATE
     );
+    install_full_session(&rig.state).await;
     let dropped_waiter = open_check_request_stream(
         rig.port,
         FULL_SESSION,
@@ -454,31 +468,15 @@ async fn b46_a22_failed_running_check_returns_same_failure_and_allows_later_retr
     let before_init = count_log_lines(&request_log, "initialize");
     let before_sessions = count_log_lines(&request_log, "session/new");
     rig.http_clock.reset_calls();
-    let port = rig.port;
-    let first_task = std::thread::spawn(move || {
-        command_response(
-            port,
-            FULL_SESSION,
-            "cmd-check-fail-retry",
-            CHECK_REQUEST,
-            local_provider_payload(),
-        )
-    });
+    let first_task = spawn_local_check(rig.port, "cmd-check-fail-retry");
     wait_until(
         || count_log_lines(&request_log, "initialize") > before_init,
         "first check did not reach initialize",
     );
-    let second_task = std::thread::spawn(move || {
-        command_response(
-            port,
-            FULL_SESSION,
-            "cmd-check-fail-retry",
-            CHECK_REQUEST,
-            local_provider_payload(),
-        )
-    });
+    let calls_before_second = rig.http_clock.calls();
+    let second_task = spawn_local_check(rig.port, "cmd-check-fail-retry");
     wait_until(
-        || rig.http_clock.calls() >= 2,
+        || rig.http_clock.calls() > calls_before_second,
         "second request did not pass authentication",
     );
     std::thread::sleep(WAITER_ENTER_WAIT);

@@ -301,6 +301,11 @@ fn ordered_items<'a>(
     ordered
 }
 
+// An agent can send white space after its answer. That must not replace the answer.
+fn has_visible_text(text: &str) -> bool {
+    !text.trim().is_empty()
+}
+
 fn assistant_text_run(item: &Value) -> Option<&str> {
     if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_MESSAGE) {
         return None;
@@ -309,7 +314,8 @@ fn assistant_text_run(item: &Value) -> Option<&str> {
     if text_field(body, ROLE_FIELD) != Some(ROLE_ASSISTANT) {
         return None;
     }
-    if text_field(body, TEXT_FIELD).unwrap_or("").is_empty() {
+    let grows = text_field(item, STATUS_FIELD) == Some(ITEM_STATUS_RUNNING);
+    if !grows && !has_visible_text(text_field(body, TEXT_FIELD).unwrap_or("")) {
         return None;
     }
     text_field(item, RUN_ID_FIELD)
@@ -325,7 +331,7 @@ fn hid_empty_assistant(item: &Value, text_runs: &HashSet<String>) -> bool {
         return false;
     };
     if text_field(body, ROLE_FIELD) != Some(ROLE_ASSISTANT)
-        || !text_field(body, TEXT_FIELD).unwrap_or("").is_empty()
+        || has_visible_text(text_field(body, TEXT_FIELD).unwrap_or(""))
     {
         return false;
     }
@@ -684,7 +690,7 @@ fn assistant_row(
         .get(run_id.as_deref().unwrap_or(""))
         .is_some_and(|last_id| last_id == &item_id);
     let ended = run_id.as_deref().is_some_and(|id| ended_runs.contains(id));
-    let copy_source = last && ended && !text.is_empty();
+    let copy_source = last && ended && has_visible_text(&text);
     MessageRow {
         item_id,
         role: MessageRole::Assistant,
@@ -695,7 +701,7 @@ fn assistant_row(
             None
         },
         status_mark: status_mark(&status),
-        empty_response: completed && text.is_empty(),
+        empty_response: completed && !has_visible_text(&text),
         copy_source,
         text,
         status,

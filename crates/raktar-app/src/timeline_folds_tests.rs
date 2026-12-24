@@ -621,3 +621,53 @@ fn l4_keys_ignore_the_run_attempt_because_items_have_none() {
     assert_eq!(group, "fold:group:r1:c1");
     assert!(!group.contains("attempt-a"));
 }
+
+fn assistant_ids(rows: &[TimelineRow]) -> Vec<(String, bool)> {
+    rows.iter()
+        .filter_map(|row| match row {
+            TimelineRow::Assistant(message) => {
+                Some((message.item_id.clone(), message.empty_response))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn b12_white_space_after_an_answer_leaves_the_answer_as_the_final_message() {
+    let runs = vec![ended("r1", 12)];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        message("a1", "r1", 3, "assistant", "completed", "answer"),
+        message("a2", "r1", 4, "assistant", "completed", "\n"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    assert_eq!(
+        assistant_ids(&outcome.rows),
+        vec![("a1".to_string(), false)]
+    );
+}
+
+#[test]
+fn b12_white_space_alone_shows_the_empty_note() {
+    let runs = vec![ended("r1", 12)];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        message("a1", "r1", 2, "assistant", "completed", "\n"),
+    ];
+    let rows = base(&runs, &items);
+    assert_eq!(assistant_ids(&rows), vec![("a1".to_string(), true)]);
+}
+
+#[test]
+fn b12_empty_message_shows_no_row_while_a_later_one_still_grows() {
+    let runs = vec![active_run("r1", 1)];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        message("a1", "r1", 2, "assistant", "completed", ""),
+        message("a2", "r1", 3, "assistant", "running", ""),
+    ];
+    let rows = base(&runs, &items);
+    assert_eq!(assistant_ids(&rows), vec![("a2".to_string(), false)]);
+}

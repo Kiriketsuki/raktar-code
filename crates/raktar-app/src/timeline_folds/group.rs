@@ -2,7 +2,7 @@
 
 use super::*;
 
-use crate::fold_texts::{FOLD_KIND_GROUP, KEY_PREFIX, fold_key};
+use crate::fold_texts::{FOLD_KIND_GROUP, KEY_PREFIX, fold_counts_label, fold_key};
 use crate::thread_status::STATUS_WAITING;
 
 pub(super) fn fold_tool_groups(
@@ -329,7 +329,7 @@ pub(super) fn build_group_fold(
     )
 }
 
-pub(super) fn active_group_display(
+pub fn active_group_display(
     group: &[&ToolRow],
     note_label: Option<&str>,
 ) -> Option<ActiveGroupDisplay> {

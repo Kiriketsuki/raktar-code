@@ -1,8 +1,7 @@
-use super::timeline_folds_tests::*;
+use super::tests::*;
 use super::*;
 use crate::fold_texts::COUNT_WORDS;
 use crate::timeline_rows::timeline_rows;
-use crate::tool_row_texts as texts;
 use crate::tool_rows::ToolRowKind;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;

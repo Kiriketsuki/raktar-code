@@ -325,7 +325,7 @@ pub(super) fn seed_recovery_actions(home: &TempHome) {
     let mut running_bound = action_row(
         "running-bound",
         "cmd-3",
-        "t3",
+        "thread-3",
         TEST_PROCESS_BOUND_KIND,
         1_000,
         1_000,

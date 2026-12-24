@@ -265,7 +265,7 @@ fn b45_emergency_stop_passes_a_running_stop_action() {
     result.expect("claim stop");
     let (state, result) = record_failure(state, "stop", WORKER, "retry", NOW + 2);
     result.expect("fail stop");
-    let (_state, next) = next_eligible_action(state, THREAD, NOW + 3);
+    let (_state, next) = next_eligible_action(state, THREAD, NOW + 50);
     assert_eq!(
         next.expect("emergency stop passes delayed stop").action_id,
         "emergency"

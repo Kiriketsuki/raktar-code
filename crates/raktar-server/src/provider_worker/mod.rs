@@ -355,9 +355,7 @@ impl ProviderWorkerHandle {
                 .get(&worker_id)
                 .is_some_and(|slot| slot.alive.load(Ordering::SeqCst));
             if alive {
-                let Some(slot) = router.slots.remove(&worker_id) else {
-                    return None;
-                };
+                let slot = router.slots.remove(&worker_id)?;
                 if router
                     .thread_slot
                     .get(thread_id)

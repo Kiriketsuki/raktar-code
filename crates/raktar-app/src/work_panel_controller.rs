@@ -20,8 +20,8 @@ use crate::shortcuts::{
 use crate::sidebar_frame::SidebarMode;
 use crate::theme::{CONTROL_PADDING_X, Theme, WORK_PANEL_HEADER_HEIGHT};
 use crate::work_panel_model::{
-    WorkPanelFrameView, WorkPanelModel, WorkPanelPlacement, WorkPanelTabKey, WorkPanelThreadKey,
-    WorkPanelThreadState,
+    WorkPanelFrameView, WorkPanelModel, WorkPanelPlacement, WorkPanelTab, WorkPanelTabKey,
+    WorkPanelThreadKey, WorkPanelThreadState,
 };
 
 use crate::work_panel_view::{
@@ -32,6 +32,9 @@ use crate::work_panel_view::{
 
 const OVERLAY_PART_ID: &str = WORK_PANEL_OVERLAY_ID;
 
+mod file_preview_controller;
+use file_preview_controller::FilePreviewRuntime;
+
 pub(crate) struct WorkPanelRuntime {
     model: WorkPanelModel,
     toggle_focus: FocusHandle,
@@ -40,6 +43,7 @@ pub(crate) struct WorkPanelRuntime {
     tab_focuses: BTreeMap<WorkPanelTabKey, WorkPanelTabFocus>,
     overlay_focus_return: FocusReturn,
     overlay_registered: bool,
+    preview: FilePreviewRuntime,
 }
 
 impl WorkPanelRuntime {
@@ -52,11 +56,13 @@ impl WorkPanelRuntime {
             tab_focuses: BTreeMap::new(),
             overlay_focus_return: FocusReturn::new(),
             overlay_registered: false,
+            preview: FilePreviewRuntime::new(),
         }
     }
 
     fn ensure_tab_focuses(&mut self, cx: &mut Context<MainWindow>) {
         let keys = self.model.tab_keys();
+        self.preview.ensure_for_keys(&keys, cx);
         for key in keys {
             self.tab_focuses.entry(key).or_insert_with(|| {
                 let tab = cx.focus_handle().tab_stop(true);
@@ -229,8 +235,12 @@ impl MainWindow {
             return;
         };
         let next = self.work_panel.model.clone().toggle(&key, true);
+        let opened = next.thread(&key).is_open();
         self.work_panel.model = next;
         self.sync_work_panel_overlay(Some(&mut *window), cx);
+        if opened {
+            self.refresh_work_panel_preview_read(cx);
+        }
         cx.notify();
     }
 
@@ -256,6 +266,7 @@ impl MainWindow {
         self.work_panel.ensure_tab_focuses(cx);
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.focus_work_panel_active_tab(window, cx);
+        self.start_work_panel_preview_read(cx);
         cx.notify();
     }
 
@@ -289,6 +300,7 @@ impl MainWindow {
         if state.is_open() {
             self.focus_work_panel_active_tab(window, cx);
         }
+        self.start_work_panel_preview_read(cx);
         cx.notify();
     }
 
@@ -310,6 +322,7 @@ impl MainWindow {
         let next = before.close(index);
         self.work_panel.model = self.work_panel.model.clone().set_thread(&key, next);
         self.work_panel.tab_focuses.remove(&closed_key);
+        self.work_panel.preview.forget(&closed_key);
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         if focused_before {
             self.focus_work_panel_after_close(window, cx);
@@ -412,9 +425,15 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let frame = self.work_panel_frame_view();
+        let preview_key = state
+            .active_tab()
+            .filter(|tab| tab.file_preview().is_some())
+            .map(WorkPanelTab::key);
+        let preview = preview_key.and_then(|key| self.work_panel.preview.handlers_for(&key, cx));
         let handlers = WorkPanelTabHandlers {
             select: tab_select_action(cx),
             close: tab_close_action(cx),
+            preview,
         };
         match frame.placement {
             WorkPanelPlacement::Docked => row.child(render_work_panel_panel(

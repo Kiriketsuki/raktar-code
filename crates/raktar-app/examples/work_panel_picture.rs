@@ -11,7 +11,7 @@ use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadR
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::storage::FileStateStore;
 use raktar_app::window_placement::{Placement, PlacementTracker};
-use raktar_client::{CatalogPhase, ThreadPhase};
+use raktar_client::{CatalogPhase, FileContentResult, ThreadPhase};
 
 const WINDOW_POLL_ATTEMPTS: usize = 200;
 const WINDOW_POLL_DELAY: Duration = Duration::from_millis(25);
@@ -20,6 +20,8 @@ const OVERLAY_WIDTH: i32 = 950;
 const WINDOW_HEIGHT: i32 = 850;
 const WINDOW_X: i32 = 60;
 const WINDOW_Y: i32 = 40;
+const SAMPLE_SOURCE: &str = "//! Sample preview.\n\nfn main() {\n    let value = 1;\n    let total = add(value, 2);\n    println!(\"{total}\");\n}\n\nfn add(left: i32, right: i32) -> i32 {\n    let sum = left + right;\n    sum\n}\n";
+const SAMPLE_README: &str = "# Raktar Code\n\nA small sample file for the preview picture.\n";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelMode {
@@ -158,7 +160,37 @@ fn inject_picture(cx: &mut App, options: Options) -> bool {
             if options.mode == PanelMode::Docked {
                 view.open_work_panel_diff(window, cx);
             }
+            view.open_work_panel_preview("src/main.rs", Some(12), window, cx);
+            apply_sample_previews(view, cx);
             window.activate_window();
         })
         .is_ok()
+}
+
+fn apply_sample_previews(view: &mut MainWindow, cx: &mut gpui::Context<MainWindow>) {
+    let state = view.current_work_panel_state();
+    for (path, contents) in [
+        ("src/main.rs", SAMPLE_SOURCE),
+        ("docs/readme.md", SAMPLE_README),
+    ] {
+        let read_number = state.tabs().iter().find_map(|tab| match tab {
+            raktar_app::work_panel_model::WorkPanelTab::Preview {
+                file_path, preview, ..
+            } if file_path == path => Some(preview.read_number),
+            _ => None,
+        });
+        if let Some(read_number) = read_number {
+            view.apply_work_panel_preview_result(
+                read_number,
+                Ok(FileContentResult {
+                    file_path: path.to_string(),
+                    contents: contents.to_string(),
+                    size_in_bytes: contents.len() as u64,
+                    is_truncated: false,
+                    is_read_only: None,
+                }),
+                cx,
+            );
+        }
+    }
 }

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::file_preview_model::{FilePreviewOutcome, FilePreviewTab};
 use crate::theme::{
     SIDEBAR_WIDTH, WORK_PANEL_CHAT_MIN_WIDTH, WORK_PANEL_NARROW_MAX_WIDTH,
     WORK_PANEL_NARROW_PERCENT, WORK_PANEL_NARROW_WINDOW_WIDTH, WORK_PANEL_OVERLAY_MAX_WIDTH,
@@ -40,6 +41,7 @@ pub enum WorkPanelTab {
     Preview {
         file_path: String,
         line_target: Option<u32>,
+        preview: FilePreviewTab,
     },
     Diff,
 }
@@ -49,6 +51,7 @@ impl WorkPanelTab {
         Self::Preview {
             file_path: file_path.into(),
             line_target: None,
+            preview: FilePreviewTab::default(),
         }
     }
 
@@ -56,6 +59,7 @@ impl WorkPanelTab {
         Self::Preview {
             file_path: file_path.into(),
             line_target,
+            preview: FilePreviewTab::new(0, line_target.is_some()),
         }
     }
 
@@ -80,6 +84,20 @@ impl WorkPanelTab {
     pub fn preview_line_target(&self) -> Option<u32> {
         match self {
             Self::Preview { line_target, .. } => *line_target,
+            Self::Diff => None,
+        }
+    }
+
+    pub fn file_preview(&self) -> Option<&FilePreviewTab> {
+        match self {
+            Self::Preview { preview, .. } => Some(preview),
+            Self::Diff => None,
+        }
+    }
+
+    pub fn file_preview_mut(&mut self) -> Option<&mut FilePreviewTab> {
+        match self {
+            Self::Preview { preview, .. } => Some(preview),
             Self::Diff => None,
         }
     }
@@ -134,27 +152,54 @@ impl WorkPanelThreadState {
         Self { open, ..self }
     }
 
-    pub fn open_preview(mut self, file_path: impl Into<String>, line_target: Option<u32>) -> Self {
+    pub fn open_preview(self, file_path: impl Into<String>, line_target: Option<u32>) -> Self {
+        self.open_preview_at(file_path, line_target, 1)
+    }
+
+    fn open_preview_at(
+        mut self,
+        file_path: impl Into<String>,
+        line_target: Option<u32>,
+        read_number: u64,
+    ) -> Self {
         let file_path = file_path.into();
         let existing = self.tabs.iter().position(
             |tab| matches!(tab, WorkPanelTab::Preview { file_path: path, .. } if path == &file_path),
         );
         if let Some(index) = existing {
-            if let Some(tab) = self.tabs.get_mut(index) {
-                *tab = WorkPanelTab::Preview {
-                    file_path,
-                    line_target,
-                };
+            if let Some(WorkPanelTab::Preview {
+                line_target: target,
+                preview,
+                ..
+            }) = self.tabs.get_mut(index)
+            {
+                if let Some(line_target) = line_target {
+                    *target = Some(line_target);
+                }
+                preview.pending_scroll_to_line = line_target.is_some();
+                preview.begin_read(read_number);
             }
             self.active = Some(index);
         } else {
+            let pending_scroll = line_target.is_some();
             self.tabs.push(WorkPanelTab::Preview {
                 file_path,
                 line_target,
+                preview: FilePreviewTab::new(read_number, pending_scroll),
             });
             self.active = self.tabs.len().checked_sub(1);
         }
         self.open = true;
+        self
+    }
+
+    fn refresh_preview_read(mut self, read_number: u64) -> Self {
+        if let Some(index) = self.active
+            && let Some(WorkPanelTab::Preview { preview, .. }) = self.tabs.get_mut(index)
+        {
+            preview.pending_scroll_to_line = false;
+            preview.begin_read(read_number);
+        }
         self
     }
 
@@ -174,14 +219,21 @@ impl WorkPanelThreadState {
     }
 
     pub fn activate(self, index: usize) -> Self {
-        if self.tabs.get(index).is_some() {
-            Self {
-                active: Some(index),
-                ..self
-            }
-        } else {
-            self
+        self.activate_at(index, 1)
+    }
+
+    fn activate_at(mut self, index: usize, read_number: u64) -> Self {
+        if self.tabs.get(index).is_none() {
+            return self;
         }
+        let is_preview = matches!(self.tabs.get(index), Some(WorkPanelTab::Preview { .. }));
+        self.active = Some(index);
+        if is_preview && let Some(WorkPanelTab::Preview { preview, .. }) = self.tabs.get_mut(index)
+        {
+            preview.pending_scroll_to_line = false;
+            preview.begin_read(read_number);
+        }
+        self
     }
 
     pub fn close(self, index: usize) -> Self {
@@ -206,9 +258,29 @@ impl WorkPanelThreadState {
     }
 }
 
+/// One read request issued for the active preview tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewReadRequest {
+    pub file_path: String,
+    pub read_number: u64,
+}
+
+/// Result of matching a preview reply to its tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewReplyApplied {
+    pub thread_key: WorkPanelThreadKey,
+    pub tab_key: WorkPanelTabKey,
+    pub file_path: String,
+    pub line_target: Option<u32>,
+    pub pending_scroll: bool,
+    pub has_text: bool,
+    pub line_count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WorkPanelModel {
     threads: BTreeMap<WorkPanelThreadKey, WorkPanelThreadState>,
+    next_read_number: u64,
 }
 
 impl WorkPanelModel {
@@ -221,13 +293,23 @@ impl WorkPanelModel {
     }
 
     pub fn set_thread(self, key: &WorkPanelThreadKey, state: WorkPanelThreadState) -> Self {
+        let next_read_number = self.next_read_number;
         let mut threads = self.threads;
         if state == WorkPanelThreadState::default() {
             threads.remove(key);
         } else {
             threads.insert(key.clone(), state);
         }
-        Self { threads }
+        Self {
+            threads,
+            next_read_number,
+        }
+    }
+
+    fn take_read_number(mut self) -> (Self, u64) {
+        let read_number = self.next_read_number.saturating_add(1);
+        self.next_read_number = read_number;
+        (self, read_number)
     }
 
     pub fn toggle(self, key: &WorkPanelThreadKey, has_project: bool) -> Self {
@@ -249,8 +331,11 @@ impl WorkPanelModel {
         file_path: impl Into<String>,
         line_target: Option<u32>,
     ) -> Self {
-        let next = self.thread(key).open_preview(file_path, line_target);
-        self.set_thread(key, next)
+        let (model, read_number) = self.take_read_number();
+        let next = model
+            .thread(key)
+            .open_preview_at(file_path, line_target, read_number);
+        model.set_thread(key, next)
     }
 
     pub fn open_diff(self, key: &WorkPanelThreadKey) -> Self {
@@ -259,13 +344,114 @@ impl WorkPanelModel {
     }
 
     pub fn activate(self, key: &WorkPanelThreadKey, index: usize) -> Self {
-        let next = self.thread(key).activate(index);
-        self.set_thread(key, next)
+        let (model, read_number) = self.take_read_number();
+        let next = model.thread(key).activate_at(index, read_number);
+        model.set_thread(key, next)
     }
 
     pub fn close(self, key: &WorkPanelThreadKey, index: usize) -> Self {
         let next = self.thread(key).close(index);
         self.set_thread(key, next)
+    }
+
+    pub fn refresh_active_preview(&self, key: &WorkPanelThreadKey) -> Self {
+        let (model, read_number) = self.clone().take_read_number();
+        let next = model.thread(key).refresh_preview_read(read_number);
+        model.set_thread(key, next)
+    }
+
+    pub fn preview_read_path(&self, read_number: u64) -> Option<String> {
+        self.threads.values().find_map(|state| {
+            state.tabs.iter().find_map(|tab| match tab {
+                WorkPanelTab::Preview {
+                    file_path, preview, ..
+                } if preview.read_number == read_number => Some(file_path.clone()),
+                _ => None,
+            })
+        })
+    }
+
+    pub fn active_preview_read(&self, key: &WorkPanelThreadKey) -> Option<PreviewReadRequest> {
+        let state = self.threads.get(key)?;
+        let WorkPanelTab::Preview {
+            file_path, preview, ..
+        } = state.active_tab()?
+        else {
+            return None;
+        };
+        Some(PreviewReadRequest {
+            file_path: file_path.clone(),
+            read_number: preview.read_number,
+        })
+    }
+
+    pub fn active_preview_line_target(&self, key: &WorkPanelThreadKey) -> Option<u32> {
+        let state = self.threads.get(key)?;
+        state.active_tab()?.preview_line_target()
+    }
+
+    pub fn toggle_active_preview_wrap(&mut self, key: &WorkPanelThreadKey) {
+        let Some(state) = self.threads.get_mut(key) else {
+            return;
+        };
+        let Some(index) = state.active else {
+            return;
+        };
+        let Some(WorkPanelTab::Preview { preview, .. }) = state.tabs.get_mut(index) else {
+            return;
+        };
+        preview.toggle_wrap();
+    }
+
+    pub fn mark_active_preview_copied(&mut self, key: &WorkPanelThreadKey) {
+        let Some(state) = self.threads.get_mut(key) else {
+            return;
+        };
+        let Some(index) = state.active else {
+            return;
+        };
+        let Some(WorkPanelTab::Preview { preview, .. }) = state.tabs.get_mut(index) else {
+            return;
+        };
+        preview.mark_copied();
+    }
+
+    pub fn expire_active_preview_copied(&mut self, key: &WorkPanelThreadKey) -> bool {
+        let Some(state) = self.threads.get_mut(key) else {
+            return false;
+        };
+        let Some(index) = state.active else {
+            return false;
+        };
+        let Some(WorkPanelTab::Preview { preview, .. }) = state.tabs.get_mut(index) else {
+            return false;
+        };
+        preview.expire_copied()
+    }
+
+    pub fn active_preview_copy_text(&self, key: &WorkPanelThreadKey) -> Option<String> {
+        let state = self.threads.get(key)?;
+        let WorkPanelTab::Preview { preview, .. } = state.active_tab()? else {
+            return None;
+        };
+        preview.copy_text().map(str::to_string)
+    }
+
+    pub fn apply_preview_reply(
+        self,
+        read_number: u64,
+        outcome: FilePreviewOutcome,
+    ) -> (Self, Option<PreviewReplyApplied>) {
+        let mut model = self;
+        let mut outcome = Some(outcome);
+        let mut applied = None;
+        for (thread_key, state) in model.threads.iter_mut() {
+            applied = apply_preview_to_thread(thread_key, state, read_number, &mut outcome);
+            if applied.is_some() {
+                break;
+            }
+        }
+        (model, applied)
     }
 
     pub fn tab_keys(&self) -> Vec<WorkPanelTabKey> {
@@ -274,6 +460,47 @@ impl WorkPanelModel {
             .flat_map(|state| state.tabs.iter().map(WorkPanelTab::key))
             .collect()
     }
+}
+
+fn apply_preview_to_thread(
+    thread_key: &WorkPanelThreadKey,
+    state: &mut WorkPanelThreadState,
+    read_number: u64,
+    outcome: &mut Option<FilePreviewOutcome>,
+) -> Option<PreviewReplyApplied> {
+    for tab in state.tabs.iter_mut() {
+        let WorkPanelTab::Preview {
+            file_path,
+            line_target,
+            preview,
+        } = tab
+        else {
+            continue;
+        };
+        if preview.read_number != read_number {
+            continue;
+        }
+        let outcome = outcome.take()?;
+        if !preview.apply_reply(read_number, outcome) {
+            return None;
+        }
+        let pending_scroll = preview.pending_scroll_to_line;
+        preview.pending_scroll_to_line = false;
+        let line_count = preview
+            .text
+            .as_ref()
+            .map_or(0, crate::file_preview_model::FilePreviewText::line_count);
+        return Some(PreviewReplyApplied {
+            thread_key: thread_key.clone(),
+            tab_key: WorkPanelTabKey::Preview(file_path.clone()),
+            file_path: file_path.clone(),
+            line_target: *line_target,
+            pending_scroll,
+            has_text: preview.text.is_some(),
+            line_count,
+        });
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -446,6 +673,53 @@ mod tests {
         let hidden = WorkPanelFrameView::for_window(false, 1600, true);
         assert_eq!(hidden.placement, WorkPanelPlacement::Hidden);
         assert!(!hidden.is_visible());
+    }
+
+    #[test]
+    fn b16_b72_a29_read_numbers_rise_and_latest_reply_wins() {
+        let key = key("t1");
+        let model = WorkPanelModel::new()
+            .open_preview(&key, "a.txt", Some(2))
+            .open_preview(&key, "b.txt", None)
+            .open_preview(&key, "a.txt", None);
+        let state = model.thread(&key);
+        let first = state.tabs()[0].file_preview().expect("preview").read_number;
+        let second = state.tabs()[1].file_preview().expect("preview").read_number;
+        assert!(second > first);
+        assert_eq!(state.tabs()[0].preview_line_target(), Some(2));
+        let active = state.active_tab().and_then(WorkPanelTab::file_preview);
+        assert_eq!(active.map(|preview| preview.read_number), Some(second + 1));
+        let (model, applied) = model.apply_preview_reply(
+            first,
+            FilePreviewOutcome::Text(crate::file_preview_model::FilePreviewText::new(
+                "stale".into(),
+                5,
+                false,
+            )),
+        );
+        assert!(applied.is_none());
+        let (model, applied) = model.apply_preview_reply(
+            second + 1,
+            FilePreviewOutcome::Text(crate::file_preview_model::FilePreviewText::new(
+                "fresh".into(),
+                5,
+                false,
+            )),
+        );
+        assert!(applied.is_some());
+        assert_eq!(
+            model.thread(&key).tabs()[0]
+                .file_preview()
+                .and_then(|preview| preview.text.as_ref())
+                .map(|text| text.contents.as_ref()),
+            Some("fresh")
+        );
+        let activated = model.activate(&key, 1);
+        let next = activated.thread(&key).tabs()[1]
+            .file_preview()
+            .expect("preview")
+            .read_number;
+        assert!(next > second + 1);
     }
 
     #[test]

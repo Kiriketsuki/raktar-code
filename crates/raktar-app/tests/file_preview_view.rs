@@ -1,0 +1,400 @@
+mod support;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyWindowHandle, AppContext, Modifiers, TestAppContext, VisualTestContext, Window, point, px,
+};
+use raktar_app::file_preview_texts;
+use raktar_app::file_preview_view::{
+    FILE_PREVIEW_COPY_ID, FILE_PREVIEW_EMPTY_ID, FILE_PREVIEW_ERROR_ID, FILE_PREVIEW_LIMIT_ID,
+    FILE_PREVIEW_LINES_ID, FILE_PREVIEW_WRAP_ID,
+};
+use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
+use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
+use raktar_app::shell_runner::ShellHandle;
+use raktar_app::storage::FileStateStore;
+use raktar_app::window_placement::{Placement, PlacementTracker};
+use raktar_app::work_panel_model::WorkPanelTab;
+use raktar_client::{CatalogPhase, ClientError, FileContentResult, ThreadPhase};
+use raktar_wire::{ErrorPayload, ErrorTag};
+use serde_json::json;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "raktar-file-preview-{name}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn toggle_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-alt-b"
+    } else {
+        "ctrl-alt-b"
+    }
+}
+
+fn with_main_view<R>(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    change: impl FnOnce(&mut MainWindow, &mut Window, &mut gpui::Context<MainWindow>) -> R,
+) -> R {
+    visual
+        .update_window(window, |root, window, cx| {
+            let view = root
+                .downcast::<MainWindow>()
+                .map_err(|_| ())
+                .expect("main view");
+            view.update(cx, |view, cx| change(view, window, cx))
+        })
+        .expect("update main window")
+}
+
+fn catalog(root: &str) -> CatalogData {
+    CatalogData {
+        phase: CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: "p1".to_string(),
+            title: "Work".to_string(),
+            workspace_root: root.to_string(),
+            updated_at: None,
+        }]
+        .into(),
+        threads: vec![ThreadRow {
+            thread_id: "t1".to_string(),
+            project_id: "p1".to_string(),
+            title: "Alpha".to_string(),
+            retired: false,
+            created_at: None,
+            last_person_message_at: None,
+        }]
+        .into(),
+    }
+}
+
+fn open_panel(
+    cx: &mut TestAppContext,
+    name: &str,
+    root: &str,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    let dir = TempDir::new(name);
+    let store = FileStateStore::new(dir.path());
+    let placement = Placement {
+        x: 0,
+        y: 0,
+        width: 1100,
+        height: 700,
+        maximized: false,
+    };
+    cx.update(|app| {
+        app.set_global(AppRuntime::new(
+            None::<ShellHandle>,
+            PlacementTracker::new(placement),
+            Some(store),
+            Instant::now(),
+        ));
+        install_quit_observer(app);
+    });
+    cx.update(open_main_window);
+    cx.run_until_parked();
+    let window = cx.windows()[0];
+    let mut visual = VisualTestContext::from_window(window, cx);
+    support::draw(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: "t1".to_string(),
+            },
+            window,
+            cx,
+        );
+        view.apply_catalog_data(catalog(root), cx);
+        view.apply_thread_data(
+            Some(ThreadData {
+                thread_id: "t1".to_string(),
+                phase: ThreadPhase::Live,
+                has_projection: true,
+                failure: None,
+                absent: false,
+                title: Some("Alpha".to_string()),
+            }),
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    support::press(&mut visual, toggle_key());
+    support::draw(&mut visual);
+    (dir, window, visual)
+}
+
+fn preview_read_number(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    file_path: &str,
+) -> u64 {
+    let state = with_main_view(visual, window, |view, _window, _cx| {
+        view.current_work_panel_state()
+    });
+    state
+        .tabs()
+        .iter()
+        .find_map(|tab| match tab {
+            WorkPanelTab::Preview {
+                file_path: path,
+                preview,
+                ..
+            } if path == file_path => Some(preview.read_number),
+            _ => None,
+        })
+        .expect("preview tab")
+}
+
+fn open_preview(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    path: &str,
+    line: Option<u32>,
+) -> u64 {
+    with_main_view(visual, window, |view, window, cx| {
+        view.open_work_panel_preview(path, line, window, cx);
+    });
+    support::draw(visual);
+    preview_read_number(visual, window, path)
+}
+
+fn apply_result(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    read_number: u64,
+    result: Result<FileContentResult, ClientError>,
+) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_work_panel_preview_result(read_number, result, cx);
+    });
+    support::draw(visual);
+}
+
+fn text_result(path: &str, contents: &str, truncated: bool) -> FileContentResult {
+    FileContentResult {
+        file_path: path.to_string(),
+        contents: contents.to_string(),
+        size_in_bytes: contents.len() as u64,
+        is_truncated: truncated,
+        is_read_only: None,
+    }
+}
+
+fn server_error(reason: &str, resolved_path: Option<&str>) -> ClientError {
+    let mut details = serde_json::Map::new();
+    details.insert("reason".to_string(), json!(reason));
+    if let Some(path) = resolved_path {
+        details.insert("resolved_path".to_string(), json!(path));
+    }
+    ClientError::server(
+        ErrorPayload::new(ErrorTag::InvalidRequest, "the file could not be read")
+            .with_details(details),
+    )
+}
+
+fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
+    let bounds = visual.debug_bounds(selector).expect("control bounds");
+    let x = bounds.origin.x.as_f32() + bounds.size.width.as_f32() / 2.0;
+    let y = bounds.origin.y.as_f32() + bounds.size.height.as_f32() / 2.0;
+    visual.simulate_click(point(px(x), px(y)), Modifiers::none());
+    support::draw(visual);
+}
+
+#[gpui::test]
+fn b17_b18_b19_b20_b21_b22_a4_preview_shows_text_wrap_copy_and_limit(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "loaded", "/work");
+    let read = open_preview(&mut visual, window, "src/main.rs", Some(2));
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result(
+            "src/main.rs",
+            "fn main() {\n    let x = 1;\n}\n",
+            false,
+        )),
+    );
+    assert!(visual.debug_bounds(FILE_PREVIEW_LINES_ID).is_some());
+    assert!(visual.debug_bounds(FILE_PREVIEW_COPY_ID).is_some());
+    assert!(visual.debug_bounds(FILE_PREVIEW_WRAP_ID).is_some());
+    assert!(visual.debug_bounds(FILE_PREVIEW_LIMIT_ID).is_none());
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("fn main"));
+    click_selector(&mut visual, FILE_PREVIEW_WRAP_ID);
+    let state = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.current_work_panel_state()
+    });
+    let preview = state.tabs()[0].file_preview().expect("preview");
+    assert!(!preview.wrap_on);
+    click_selector(&mut visual, FILE_PREVIEW_COPY_ID);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("fn main() {\n    let x = 1;\n}\n".to_string())
+    );
+    assert!(support::a11y_tree(&mut visual).contains(file_preview_texts::COPIED_LABEL));
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    support::draw(&mut visual);
+    assert!(support::a11y_tree(&mut visual).contains(file_preview_texts::COPY_CONTENTS_LABEL));
+}
+
+#[gpui::test]
+fn b20_b21_e4_e5_e18_truncated_and_empty_hide_copy(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "limit", "/work");
+    let read = open_preview(&mut visual, window, "big.txt", None);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("big.txt", "large", true)),
+    );
+    assert!(visual.debug_bounds(FILE_PREVIEW_LIMIT_ID).is_some());
+    assert!(visual.debug_bounds(FILE_PREVIEW_COPY_ID).is_none());
+    assert!(support::a11y_tree(&mut visual).contains(file_preview_texts::LIMIT_NOTICE_TEXT));
+    let next = preview_read_number(&mut visual, window, "big.txt");
+    apply_result(
+        &mut visual,
+        window,
+        next,
+        Ok(text_result("big.txt", "", false)),
+    );
+    assert!(visual.debug_bounds(FILE_PREVIEW_EMPTY_ID).is_some());
+    assert!(visual.debug_bounds(FILE_PREVIEW_COPY_ID).is_none());
+    assert!(support::a11y_tree(&mut visual).contains(file_preview_texts::EMPTY_FILE_TEXT));
+}
+
+#[gpui::test]
+fn b14_b15_b16_b19_b72_a29_repeat_reference_updates_target_and_drops_late_reply(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, window, mut visual) = open_panel(cx, "repeat", "/work");
+    let first = open_preview(&mut visual, window, "src/a.txt", Some(1));
+    apply_result(
+        &mut visual,
+        window,
+        first,
+        Ok(text_result("src/a.txt", "one\ntwo\nthree\n", false)),
+    );
+    let second = open_preview(&mut visual, window, "src/a.txt", None);
+    assert!(second > first);
+    assert_eq!(
+        with_main_view(&mut visual, window, |view, _window, _cx| {
+            view.current_work_panel_state().tabs().len()
+        }),
+        1
+    );
+    apply_result(
+        &mut visual,
+        window,
+        first,
+        Ok(text_result("src/a.txt", "stale", false)),
+    );
+    let state = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.current_work_panel_state()
+    });
+    assert_eq!(
+        state.tabs()[0]
+            .file_preview()
+            .and_then(|preview| preview.text.as_ref())
+            .map(|text| text.contents.as_ref()),
+        Some("one\ntwo\nthree\n")
+    );
+    apply_result(
+        &mut visual,
+        window,
+        second,
+        Ok(text_result("src/a.txt", "one\ntwo\nthree\nfour\n", false)),
+    );
+    let third = open_preview(&mut visual, window, "src/a.txt", Some(99));
+    let state = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.current_work_panel_state()
+    });
+    assert_eq!(state.tabs()[0].preview_line_target(), Some(99));
+    apply_result(
+        &mut visual,
+        window,
+        third,
+        Ok(text_result("src/a.txt", "new\n", false)),
+    );
+    assert!(visual.debug_bounds(FILE_PREVIEW_LINES_ID).is_some());
+}
+
+#[gpui::test]
+fn b23_e1_e2_e3_e6_e7_error_view_shows_reason_paths_and_no_old_text(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "error", "/work");
+    let read = open_preview(&mut visual, window, "src/missing.txt", None);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("src/missing.txt", "secret-old-text", false)),
+    );
+    assert!(support::a11y_tree(&mut visual).contains("secret-old-text"));
+    let read = open_preview(&mut visual, window, "src/missing.txt", None);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Err(server_error("not-a-file", None)),
+    );
+    assert!(visual.debug_bounds(FILE_PREVIEW_ERROR_ID).is_some());
+    assert!(visual.debug_bounds(FILE_PREVIEW_LINES_ID).is_none());
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(file_preview_texts::REASON_NOT_A_FILE_TEXT));
+    assert!(tree.contains("src/missing.txt"));
+    assert!(tree.contains("/work"));
+    assert!(!tree.contains("secret-old-text"));
+    let read = open_preview(&mut visual, window, "src/link.txt", None);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Err(server_error(
+            "path-resolves-outside-folder",
+            Some("/other/link.txt"),
+        )),
+    );
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(file_preview_texts::REASON_PATH_RESOLVES_OUTSIDE_FOLDER_TEXT));
+    assert!(tree.contains("/other/link.txt"));
+    let read = open_preview(&mut visual, window, "outside.txt", None);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Err(server_error("path-outside-folder", None)),
+    );
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(file_preview_texts::REASON_PATH_OUTSIDE_FOLDER_TEXT));
+    assert!(!tree.contains(file_preview_texts::attempted_path_text("outside.txt")));
+}

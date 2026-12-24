@@ -5,6 +5,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use serde_json::Value;
 
+use crate::thread_status::{STATUS_CANCELLED, STATUS_FAILED, STATUS_INTERRUPTED};
 use crate::tool_row_texts as texts;
 
 pub const FOLD_KIND_GROUP: &str = "group";
@@ -14,9 +15,6 @@ const KEY_SEPARATOR: &str = ":";
 const COUNT_SEPARATOR: &str = ", ";
 const STARTED_AT_FIELD: &str = "started_at";
 const COMPLETED_AT_FIELD: &str = "completed_at";
-const STATUS_INTERRUPTED: &str = "interrupted";
-const STATUS_FAILED: &str = "failed";
-const STATUS_CANCELLED: &str = "cancelled";
 const RUN_FAILED_WORD: &str = "Run failed";
 const RUN_CANCELLED_WORD: &str = "Run cancelled";
 const RUN_ENDED_WORD: &str = "Run ended";

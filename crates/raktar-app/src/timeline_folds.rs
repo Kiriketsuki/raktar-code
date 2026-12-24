@@ -7,6 +7,10 @@ use serde_json::Value;
 use crate::fold_texts::{
     FOLD_KIND_GROUP, ended_run_label, fold_counts_label, fold_key, run_duration_seconds, run_key,
 };
+use crate::thread_status::{
+    STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PREPARING,
+    STATUS_RUNNING, STATUS_STARTING,
+};
 use crate::timeline_rows::TimelineRow;
 use crate::tool_rows::{ToolRow, ToolRowKind, ToolStateMark};
 
@@ -15,13 +19,6 @@ const STATUS_FIELD: &str = "status";
 const ORDINAL_FIELD: &str = "ordinal";
 const USER_MESSAGE_ID_FIELD: &str = "user_message_id";
 const STOPPED_BY_FIELD: &str = "stopped_by";
-const STATUS_PREPARING: &str = "preparing";
-const STATUS_STARTING: &str = "starting";
-const STATUS_RUNNING: &str = "running";
-const STATUS_COMPLETED: &str = "completed";
-const STATUS_INTERRUPTED: &str = "interrupted";
-const STATUS_FAILED: &str = "failed";
-const STATUS_CANCELLED: &str = "cancelled";
 const STATUS_DECLINED: &str = "declined";
 const STATUS_STOPPED: &str = "stopped";
 const STATUS_ID_PREFIX: &str = "run-status:";

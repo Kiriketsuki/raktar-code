@@ -33,6 +33,7 @@ $modules = @(
     'short-run-part3.ps1',
     'short-run.ps1',
     'run-folder-dialog.ps1',
+    'run-hints-and-notices.ps1',
     'timeline.ps1',
     'work_panel.ps1',
     'main.ps1'

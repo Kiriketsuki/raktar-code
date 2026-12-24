@@ -85,4 +85,5 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-split-folds-light' -WindowName 'timeline-split-folds-light.png' -ScreenName 'timeline-split-folds-screen-light.png' -DataRelativePath $TimelineSplitFoldsLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'failed-run-light' -WindowName 'failed-run-notice-light.png' -ScreenName 'failed-run-notice-screen-light.png' -DataRelativePath $TimelineFailedRunLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'first-send-waiting' -WindowName 'first-send-waiting.png' -ScreenName 'first-send-waiting-screen.png' -DataRelativePath $FirstSendWaitingDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-HintsAndNoticesPictures -ArtifactRoot $ArtifactRoot
 }

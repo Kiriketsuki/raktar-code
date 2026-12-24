@@ -28,8 +28,9 @@ use serde_json::{Value, json};
 
 const THREAD_ID: &str = "thread-1";
 const TIME: &str = "2027-01-01T00:00:00Z";
-const EXPECTED_EVENT_TYPES: [&str; 11] = [
+const EXPECTED_EVENT_TYPES: [&str; 12] = [
     "thread.renamed",
+    "thread.visited",
     "thread.retired",
     "thread.reactivated",
     "thread.deleted",

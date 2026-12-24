@@ -108,6 +108,9 @@ fn accepted_response(id: Option<String>, name: &str, reply: Reply, cursor: i64) 
         Reply::ThreadRenamed | Reply::ThreadDeleted | Reply::ThreadRetired => {
             respond::internal_error_response(id, name)
         }
+        Reply::ThreadVisited | Reply::ThreadMarkedUnread => {
+            respond::reply_response(id, name, json!({ PAYLOAD_FIELD_CURSOR: cursor }))
+        }
     }
 }
 

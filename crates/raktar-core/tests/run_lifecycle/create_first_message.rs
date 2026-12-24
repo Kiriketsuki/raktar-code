@@ -174,6 +174,21 @@ fn a2_b6_create_with_first_message_reply_reports_no_provider_completion() {
 }
 
 #[test]
+fn b36_a8_create_with_first_message_sets_last_visit_time_one_millisecond_before() {
+    let state = ready_state();
+    let command = create_first_message_command("cmd-first", "evt-first", THREAD_ID);
+    let decision =
+        decide_create_thread_with_first_message(&state, &command).expect("first message");
+    let RunReply::ThreadCreatedWithFirstMessage { thread, .. } = &decision.reply else {
+        panic!("expected first message reply");
+    };
+    let expected = "2026-12-21T15:59:59.999Z";
+    assert_eq!(thread.last_visited_at.as_deref(), Some(expected));
+    let recorded = thread_from_changes(&decision.read_model_changes).expect("thread record");
+    assert_eq!(recorded.last_visited_at.as_deref(), Some(expected));
+}
+
+#[test]
 fn a2_e2_e3_create_with_first_message_validates_thread_fields() {
     let state = ready_state();
     let mut command = create_first_message_command("cmd-first", "evt-first", THREAD_ID);

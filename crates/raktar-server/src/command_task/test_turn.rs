@@ -36,6 +36,7 @@ pub(super) fn seed_test_turn(
         retired_at: None,
         created_at: TEST_TIME.to_string(),
         updated_at: TEST_TIME.to_string(),
+        last_visited_at: None,
         deleted_at: None,
     };
     let run = RunRecord {

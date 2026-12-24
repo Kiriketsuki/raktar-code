@@ -1,4 +1,5 @@
 use super::*;
+use raktar_core::VisitThread;
 
 #[test]
 fn rebuild_thread_events_equals_incremental_state() {
@@ -7,6 +8,14 @@ fn rebuild_thread_events_equals_incremental_state() {
     incremental = apply_decision(incremental, &command, &mut event_texts);
     let command = create_thread_command("cmd-create-2", "evt-2", "thread-2", PROJECT_ID, "Two");
     incremental = apply_decision(incremental, &command, &mut event_texts);
+    let visit = Command::VisitThread(VisitThread {
+        command_id: "cmd-visit".to_string(),
+        event_id: "evt-visit".to_string(),
+        occurred_at: TIME_2.to_string(),
+        thread_id: "thread-1".to_string(),
+        visit_time: TIME_2.to_string(),
+    });
+    incremental = apply_decision(incremental, &visit, &mut event_texts);
     let rename = Command::RenameThread(RenameThread {
         command_id: "cmd-rename".to_string(),
         event_id: "evt-rename".to_string(),
@@ -31,6 +40,7 @@ fn rebuild_thread_events_equals_incremental_state() {
     assert!(retired.retired);
     assert_eq!(retired.retired_at.as_deref(), Some(TIME_3));
     assert_eq!(retired.title, "Renamed");
+    assert_eq!(retired.last_visited_at.as_deref(), Some(TIME_2));
     let deleted = rebuilt.thread("thread-2").expect("deleted thread");
     assert_eq!(deleted.deleted_at.as_deref(), Some(TIME_2));
 }

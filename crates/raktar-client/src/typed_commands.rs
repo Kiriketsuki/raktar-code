@@ -4,15 +4,16 @@ use std::fmt;
 
 use raktar_wire::{
     ANSWER_APPROVAL_REQUEST, CHECK_REQUEST, CREATE_THREAD, DELIVERY_AUTOMATIC, DELIVERY_QUEUE,
-    DELIVERY_STEER, LOCAL_AGENT_SETTINGS_UPDATE, PAYLOAD_FIELD_APPROVAL_DECISION,
-    PAYLOAD_FIELD_ARGUMENTS, PAYLOAD_FIELD_CREATE_FOLDER, PAYLOAD_FIELD_DELIVERY,
-    PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_ENABLED, PAYLOAD_FIELD_ENVIRONMENT_VARIABLES,
-    PAYLOAD_FIELD_EXECUTABLE, PAYLOAD_FIELD_FIRST_MESSAGE, PAYLOAD_FIELD_MESSAGE_ID,
-    PAYLOAD_FIELD_MODEL, PAYLOAD_FIELD_NAME, PAYLOAD_FIELD_PERMISSION_MODE,
-    PAYLOAD_FIELD_PROJECT_ID, PAYLOAD_FIELD_PROVIDER_ID, PAYLOAD_FIELD_REDACTED,
-    PAYLOAD_FIELD_REQUEST_ID, PAYLOAD_FIELD_SENSITIVE, PAYLOAD_FIELD_TEXT, PAYLOAD_FIELD_THREAD_ID,
-    PAYLOAD_FIELD_TITLE, PAYLOAD_FIELD_VALUE, PAYLOAD_FIELD_WORK_STYLE,
-    PAYLOAD_FIELD_WORKSPACE_ROOT, PROJECT_CREATE, SEND_MESSAGE, STOP_THREAD,
+    DELIVERY_STEER, LOCAL_AGENT_SETTINGS_UPDATE, MARK_THREAD_UNREAD,
+    PAYLOAD_FIELD_APPROVAL_DECISION, PAYLOAD_FIELD_ARGUMENTS, PAYLOAD_FIELD_CREATE_FOLDER,
+    PAYLOAD_FIELD_DELIVERY, PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_ENABLED,
+    PAYLOAD_FIELD_ENVIRONMENT_VARIABLES, PAYLOAD_FIELD_EXECUTABLE, PAYLOAD_FIELD_FIRST_MESSAGE,
+    PAYLOAD_FIELD_MESSAGE_ID, PAYLOAD_FIELD_MODEL, PAYLOAD_FIELD_NAME,
+    PAYLOAD_FIELD_PERMISSION_MODE, PAYLOAD_FIELD_PROJECT_ID, PAYLOAD_FIELD_PROVIDER_ID,
+    PAYLOAD_FIELD_REDACTED, PAYLOAD_FIELD_REQUEST_ID, PAYLOAD_FIELD_SENSITIVE, PAYLOAD_FIELD_TEXT,
+    PAYLOAD_FIELD_THREAD_ID, PAYLOAD_FIELD_TITLE, PAYLOAD_FIELD_VALUE, PAYLOAD_FIELD_VISIT_TIME,
+    PAYLOAD_FIELD_WORK_STYLE, PAYLOAD_FIELD_WORKSPACE_ROOT, PROJECT_CREATE, SEND_MESSAGE,
+    STOP_THREAD, VISIT_THREAD,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,8 @@ const BAD_PROJECT_REPLY: &str = "the project create reply is not valid";
 const BAD_THREAD_REPLY: &str = "the create thread reply is not valid";
 const BAD_SEND_REPLY: &str = "the send message reply is not valid";
 const BAD_STOP_REPLY: &str = "the stop thread reply is not valid";
+const BAD_VISIT_REPLY: &str = "the visit thread reply is not valid";
+const BAD_MARK_UNREAD_REPLY: &str = "the mark thread unread reply is not valid";
 const BAD_SETTINGS_REPLY: &str = "the local agent settings update reply is not valid";
 const BAD_CHECK_REPLY: &str = "the check request reply is not valid";
 const BAD_ANSWER_REPLY: &str = "the answer approval request reply is not valid";
@@ -188,6 +191,31 @@ pub struct StopThreadInput {
 /// Reply of the stop thread call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopThreadReply {
+    pub cursor: i64,
+}
+
+/// Input of the visit thread call of spec 13.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisitThreadInput {
+    pub thread_id: String,
+    pub visit_time: String,
+}
+
+/// Reply of the visit thread call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisitThreadReply {
+    pub cursor: i64,
+}
+
+/// Input of the mark thread unread call of spec 13.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkThreadUnreadInput {
+    pub thread_id: String,
+}
+
+/// Reply of the mark thread unread call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkThreadUnreadReply {
     pub cursor: i64,
 }
 
@@ -404,6 +432,34 @@ impl ConnectionClient {
         parse_reply(reply, BAD_STOP_REPLY)
     }
 
+    /// Record a visit to a thread with the typed call of spec 13.
+    pub async fn visit_thread(
+        &self,
+        command_id: &str,
+        input: VisitThreadInput,
+    ) -> Result<VisitThreadReply, ClientError> {
+        let reply = self
+            .command(command_id, VISIT_THREAD, visit_thread_payload(&input))
+            .await?;
+        parse_reply(reply, BAD_VISIT_REPLY)
+    }
+
+    /// Mark a thread unread with the typed call of spec 13.
+    pub async fn mark_thread_unread(
+        &self,
+        command_id: &str,
+        input: MarkThreadUnreadInput,
+    ) -> Result<MarkThreadUnreadReply, ClientError> {
+        let reply = self
+            .command(
+                command_id,
+                MARK_THREAD_UNREAD,
+                mark_thread_unread_payload(&input),
+            )
+            .await?;
+        parse_reply(reply, BAD_MARK_UNREAD_REPLY)
+    }
+
     /// Answer one approval request with the typed call of spec 12.
     pub async fn answer_approval_request(
         &self,
@@ -516,6 +572,19 @@ fn send_message_payload(input: &SendMessageInput) -> Value {
 }
 
 fn stop_thread_payload(input: &StopThreadInput) -> Value {
+    let mut payload = Map::new();
+    insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
+    Value::Object(payload)
+}
+
+fn visit_thread_payload(input: &VisitThreadInput) -> Value {
+    let mut payload = Map::new();
+    insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
+    insert_text(&mut payload, PAYLOAD_FIELD_VISIT_TIME, &input.visit_time);
+    Value::Object(payload)
+}
+
+fn mark_thread_unread_payload(input: &MarkThreadUnreadInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
     Value::Object(payload)

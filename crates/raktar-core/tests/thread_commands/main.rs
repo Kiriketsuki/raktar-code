@@ -24,6 +24,7 @@ mod create;
 mod interface;
 mod lifecycle;
 mod rebuild;
+mod visits;
 
 fn project_record(project_id: &str, deleted_at: Option<&str>) -> ProjectRecord {
     ProjectRecord {
@@ -143,6 +144,7 @@ fn expected_record(title: &str) -> ThreadRecord {
         retired_at: None,
         created_at: TIME.to_string(),
         updated_at: TIME.to_string(),
+        last_visited_at: None,
         deleted_at: None,
     }
 }

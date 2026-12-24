@@ -321,6 +321,20 @@ fn sample_draft(message: &str, command: &str) -> DraftSendRequest {
 }
 
 #[test]
+fn f2_send_request_debug_shows_only_text_and_title_lengths() {
+    let request = sample_request("m1", "c1");
+    let debug = format!("{request:?}");
+    assert!(!debug.contains("hello"));
+    assert!(debug.contains("text_len: 7"));
+    let draft = sample_draft("m1", "c1");
+    let debug = format!("{draft:?}");
+    assert!(!debug.contains("first"));
+    assert!(!debug.contains("hello"));
+    assert!(debug.contains("title_len: 5"));
+    assert!(debug.contains("text_len: 7"));
+}
+
+#[test]
 fn b28_b31_b32_first_send_saves_creates_and_keeps_draft_until_message() {
     let mut machine = SendMachine::new();
     let draft = sample_draft("m1", "c1");

@@ -1,8 +1,10 @@
 //! Pure send state machine of spec 10 B19 to B32 and spec 14 B144, B167.
 
+use std::fmt;
+
 use raktar_client::{MessageDelivery, PermissionMode, WorkStyle};
 
-use crate::local_state::{PromotionTarget, ThreadTextKey};
+use crate::local_state::{PromotionTarget, ThreadTextKey, debug_text_len};
 use crate::notices::{NoticeEnd, NoticeKind};
 use crate::saved_text::SendSave;
 
@@ -24,7 +26,7 @@ pub enum SendState {
     Ended { end: SendEnd, request: SendRequest },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ThreadSendRequest {
     pub key: ThreadTextKey,
     pub text: String,
@@ -34,7 +36,7 @@ pub struct ThreadSendRequest {
 }
 
 /// The first send of a draft with every field of Create thread. Spec 10 B28.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DraftSendRequest {
     pub draft_id: String,
     pub key: ThreadTextKey,
@@ -48,6 +50,39 @@ pub struct DraftSendRequest {
     pub message_id: String,
     pub command_id: String,
     pub retries_left: u8,
+}
+
+impl fmt::Debug for ThreadSendRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ThreadSendRequest")
+            .field("key", &self.key)
+            .field("text_len", &debug_text_len(&self.text))
+            .field("delivery", &self.delivery)
+            .field("message_id", &self.message_id)
+            .field("command_id", &self.command_id)
+            .finish()
+    }
+}
+
+impl fmt::Debug for DraftSendRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DraftSendRequest")
+            .field("draft_id", &self.draft_id)
+            .field("key", &self.key)
+            .field("project_id", &self.project_id)
+            .field("title_len", &debug_text_len(&self.title))
+            .field("provider_id", &self.provider_id)
+            .field("model", &self.model)
+            .field("permission_mode", &self.permission_mode)
+            .field("work_style", &self.work_style)
+            .field("text_len", &debug_text_len(&self.text))
+            .field("message_id", &self.message_id)
+            .field("command_id", &self.command_id)
+            .field("retries_left", &self.retries_left)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

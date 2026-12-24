@@ -85,10 +85,7 @@ impl TestChild {
     }
 
     fn read_line(&mut self, timeout: Duration) -> String {
-        match self.lines.recv_timeout(timeout) {
-            Ok(line) => line,
-            Err(_) => String::new(),
-        }
+        self.lines.recv_timeout(timeout).unwrap_or_default()
     }
 
     fn send_line(&mut self, line: &str) {

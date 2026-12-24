@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    Entity, KeyUpEvent, Keystroke, ListOffset, Modifiers, MouseButton, TestAppContext,
-    VisualTestContext, point, px,
+    Entity, KeyUpEvent, Keystroke, ListOffset, Modifiers, MouseButton, Pixels, Point, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
@@ -659,4 +659,114 @@ fn b66_card_answer_during_a_drag_ends_the_bar_drag(cx: &mut TestAppContext) {
     visual.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
     draw(visual);
     assert!(!done_bar.read_with(visual, |bar, _| bar.is_dragging()));
+}
+
+fn thread_with_card_in_middle() -> ThreadData {
+    let mut items: Vec<Value> = (1..=20)
+        .map(|index| message(&format!("u{index}"), index))
+        .collect();
+    items.push(approval_item(
+        "req-1",
+        "command",
+        &long_command(),
+        None,
+        false,
+        "waiting",
+        21,
+    ));
+    for index in 22..=41 {
+        items.push(message(&format!("u{index}"), index));
+    }
+    build_thread("t1", 1, vec![pending_request("req-1", "command")], items)
+}
+
+fn detail_offset(view: &Entity<TimelineView>, visual: &VisualTestContext) -> f32 {
+    view.read_with(visual, |view, _| {
+        view.approval
+            .scroll
+            .borrow()
+            .get("request:req-1")
+            .map_or(0.0, |handles| -handles.detail.offset().y.as_f32())
+    })
+}
+
+fn wheel_down(visual: &mut VisualTestContext, position: Point<Pixels>) {
+    visual.simulate_mouse_move(position, None, Modifiers::none());
+    visual.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-80.0))),
+        ..Default::default()
+    });
+    draw(visual);
+}
+
+fn timeline_scroll_place(
+    view: &Entity<TimelineView>,
+    visual: &VisualTestContext,
+) -> (Point<Pixels>, usize, Pixels) {
+    view.read_with(visual, |view, _| {
+        let top = view.list.logical_scroll_top();
+        (
+            view.list.scroll_px_offset_for_scrollbar(),
+            top.item_ix,
+            top.offset_in_item,
+        )
+    })
+}
+
+fn open_card_in_middle(cx: &mut TestAppContext) -> (Entity<TimelineView>, &mut VisualTestContext) {
+    let (view, visual) = open_view(cx);
+    visual.simulate_resize(size(px(800.0), px(500.0)));
+    draw(visual);
+    set_thread(&view, visual, "t1", thread_with_card_in_middle());
+    wait_for_entries(&view, visual, 41);
+    view.update(visual, |view, cx| {
+        view.model.person_scrolled(200.0);
+        view.list.scroll_to(ListOffset {
+            item_ix: 20,
+            offset_in_item: px(0.0),
+        });
+        cx.notify();
+    });
+    draw(visual);
+    (view, visual)
+}
+
+#[gpui::test]
+fn b66_wheel_over_card_bar_scrolls_box_and_not_timeline(cx: &mut TestAppContext) {
+    let (view, visual) = open_card_in_middle(cx);
+    let max = view.read_with(visual, |view, _| view.list.max_offset_for_scrollbar().y);
+    assert!(max > px(0.0), "timeline max offset {:?}", max);
+    let timeline_before = timeline_scroll_place(&view, visual);
+    let box_before = detail_offset(&view, visual);
+    let hit = visual
+        .debug_bounds("scroll-bar-approval-detail-request:req-1")
+        .expect("card bar");
+    let thumb = visual
+        .debug_bounds("scroll-bar-approval-detail-request:req-1-thumb")
+        .expect("card thumb");
+    wheel_down(visual, thumb.center());
+    let box_after_thumb = detail_offset(&view, visual);
+    assert!(
+        box_after_thumb > box_before,
+        "box thumb offset {box_after_thumb} before {box_before}"
+    );
+    assert_eq!(timeline_scroll_place(&view, visual), timeline_before);
+    let moved = visual
+        .debug_bounds("scroll-bar-approval-detail-request:req-1-thumb")
+        .expect("moved card thumb");
+    let on_track = point(hit.center().x, hit.bottom() - px(4.0));
+    assert!(
+        on_track.y > moved.bottom(),
+        "card track {:?} thumb bottom {:?}",
+        on_track.y,
+        moved.bottom()
+    );
+    wheel_down(visual, on_track);
+    let box_after_track = detail_offset(&view, visual);
+    assert!(
+        box_after_track > box_after_thumb,
+        "box track offset {box_after_track} after_thumb {box_after_thumb}"
+    );
+    assert_eq!(timeline_scroll_place(&view, visual), timeline_before);
 }

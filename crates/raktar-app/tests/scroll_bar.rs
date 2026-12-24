@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    Context, Entity, ListAlignment, ListState, Modifiers, MouseButton, MouseDownEvent,
-    ScrollHandle, TestAppContext, VisualTestContext, div, list, point, px, size,
+    Context, Entity, ListAlignment, ListState, Modifiers, MouseButton, MouseDownEvent, ScrollDelta,
+    ScrollEvent, ScrollHandle, TestAppContext, VisualTestContext, div, list, point, px, size,
 };
 use raktar_app::scroll_bar_view::{ScrollBarView, ScrollSource};
 
@@ -206,6 +206,52 @@ fn b66_track_press_and_focus_loss_leave_no_drag_state(cx: &mut TestAppContext) {
     visual.simulate_mouse_up(hit.center(), MouseButton::Left, Modifiers::none());
     settle(visual);
     assert!(!view.read_with(visual, |view, cx| view.bar.read(cx).is_dragging()));
+    assert_eq!(view.read_with(visual, |view, _| view.clicks.get()), 0);
+}
+
+#[gpui::test]
+fn b66_wheel_over_thumb_and_track_scrolls_the_part(cx: &mut TestAppContext) {
+    let (view, visual) = active_bar(cx, 10_000.0);
+    let hit = visual.debug_bounds("scroll-bar-test").expect("bar");
+    let thumb = visual.debug_bounds("scroll-bar-test-thumb").expect("thumb");
+    let start = view.read_with(visual, |view, _| view.scroll.offset());
+    let on_thumb = thumb.center();
+    visual.simulate_mouse_move(on_thumb, None, Modifiers::none());
+    visual.simulate_event(ScrollEvent {
+        position: on_thumb,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+        ..Default::default()
+    });
+    settle(visual);
+    let after_thumb = view.read_with(visual, |view, _| view.scroll.offset());
+    assert!(
+        after_thumb.y < start.y,
+        "thumb wheel offset {:?} start {:?}",
+        after_thumb,
+        start
+    );
+    let moved_thumb = visual.debug_bounds("scroll-bar-test-thumb").expect("thumb");
+    let on_track = point(hit.center().x, hit.bottom() - px(8.0));
+    assert!(
+        on_track.y > moved_thumb.bottom(),
+        "track point {:?} thumb bottom {:?}",
+        on_track.y,
+        moved_thumb.bottom()
+    );
+    visual.simulate_mouse_move(on_track, None, Modifiers::none());
+    visual.simulate_event(ScrollEvent {
+        position: on_track,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+        ..Default::default()
+    });
+    settle(visual);
+    let after_track = view.read_with(visual, |view, _| view.scroll.offset());
+    assert!(
+        after_track.y < after_thumb.y,
+        "track wheel offset {:?} after_thumb {:?}",
+        after_track,
+        after_thumb
+    );
 }
 
 struct ListHarness {

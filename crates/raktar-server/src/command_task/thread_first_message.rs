@@ -107,9 +107,6 @@ async fn commit_workspace_ready(
         Ok(result) => result,
         Err(error) => return Ok((state, Err(map_store_error(error)))),
     };
-    if result.repeat {
-        return Ok((state, Ok(())));
-    }
     let (next_state, broadcast_error) = super::run_commands::finish_new_run_commit(
         state,
         context,

@@ -453,6 +453,25 @@ pub fn saved_unsent_text(
     entries.unsent_text(key).map(str::to_string)
 }
 
+/// Return the replaced environment identity only when a known identity changed.
+/// Spec 14 B161.
+pub fn changed_environment_identity<'a>(
+    old_identity: Option<&'a str>,
+    new_identity: Option<&'a str>,
+) -> Option<&'a str> {
+    let old = old_identity?;
+    let new = new_identity?;
+    (old != new).then_some(old)
+}
+
+/// True when the open thread key belongs to the named environment identity.
+pub fn thread_belongs_to_environment(
+    open_thread: Option<&ThreadTextKey>,
+    environment_id: &str,
+) -> bool {
+    open_thread.is_some_and(|key| key.environment_id == environment_id)
+}
+
 #[cfg(test)]
 #[path = "composer_model_tests.rs"]
 mod tests;

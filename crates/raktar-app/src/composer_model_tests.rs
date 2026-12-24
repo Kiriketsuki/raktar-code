@@ -485,3 +485,22 @@ fn w2_recovery_facts_key_changes_only_for_new_facts() {
     };
     assert_ne!(live_key, recovery_facts_key("env", &live, Some(&deleted)));
 }
+
+#[test]
+fn b161_b166_changed_environment_identity_detects_only_real_change() {
+    assert_eq!(changed_environment_identity(None, None), None);
+    assert_eq!(changed_environment_identity(None, Some("env-1")), None);
+    assert_eq!(changed_environment_identity(Some("env-1"), None), None);
+    assert_eq!(
+        changed_environment_identity(Some("env-1"), Some("env-1")),
+        None
+    );
+    assert_eq!(
+        changed_environment_identity(Some("env-1"), Some("env-2")),
+        Some("env-1")
+    );
+    let key = thread_text_key("env-1", "t1");
+    assert!(thread_belongs_to_environment(Some(&key), "env-1"));
+    assert!(!thread_belongs_to_environment(Some(&key), "env-2"));
+    assert!(!thread_belongs_to_environment(None, "env-1"));
+}

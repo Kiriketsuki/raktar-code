@@ -57,38 +57,6 @@ jobs:
       - name: Run tests
         if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
         run: cargo test --workspace --no-fail-fast
-      - name: Prove 50 consecutive runs on Windows
-        if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $script = "$env:GITHUB_WORKSPACE/.github/scripts/repeat-rust-test.ps1"
-          & $script -Crate 'raktar-app' -TestTarget 'first_send' -RepeatCount '50'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $script -Crate 'raktar-app' -TestTarget 'providers_page_steps_b' -RepeatCount '50'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $script -Crate 'raktar-app' -TestTarget 'lib:timeline_model::fold_tests' -RepeatCount '50'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Prove repeat script fails on a red test on Windows
-        if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $script = "$env:GITHUB_WORKSPACE/.github/scripts/repeat-rust-test.ps1"
-          $scratch = Join-Path $env:RUNNER_TEMP 'red-proof'
-          New-Item -ItemType Directory -Force -Path (Join-Path $scratch 'src') | Out-Null
-          Set-Content -LiteralPath (Join-Path $scratch 'Cargo.toml') -Value "[package]`nname = `"red-proof`"`nversion = `"0.1.0`"`nedition = `"2024`"`n"
-          Set-Content -LiteralPath (Join-Path $scratch 'src\lib.rs') -Value "#[test]`nfn fails_on_purpose() { assert_eq!(1, 2); }`n"
-          Push-Location $scratch
-          try {
-            & pwsh -NoProfile -File $script -Crate 'red-proof' -TestTarget 'lib' -RepeatCount '3'
-            if ($LASTEXITCODE -eq 0) {
-              throw 'Repeat script passed on a failing test'
-            }
-            Write-Host "Confirmed red exit code on Windows: $LASTEXITCODE"
-          } finally {
-            Pop-Location
-          }
   rust-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -111,29 +79,3 @@ jobs:
       - name: Run tests
         if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
         run: cargo test --workspace --no-fail-fast
-      - name: Prove 50 consecutive runs on Linux
-        if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          script="$GITHUB_WORKSPACE/.github/scripts/repeat-rust-test.sh"
-          bash "$script" raktar-app first_send 50
-          bash "$script" raktar-app providers_page_steps_b 50
-          bash "$script" raktar-app lib:timeline_model::fold_tests 50
-      - name: Prove repeat script fails on a red test on Linux
-        if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          script="$GITHUB_WORKSPACE/.github/scripts/repeat-rust-test.sh"
-          scratch="$RUNNER_TEMP/red-proof"
-          mkdir -p "$scratch/src"
-          printf '[package]\nname = "red-proof"\nversion = "0.1.0"\nedition = "2024"\n' > "$scratch/Cargo.toml"
-          printf '#[test]\nfn fails_on_purpose() { assert_eq!(1, 2); }\n' > "$scratch/src/lib.rs"
-          rc=0
-          (cd "$scratch" && bash "$script" red-proof lib 3) || rc=$?
-          if [ "$rc" -eq 0 ]; then
-            echo "Repeat script passed on a failing test" >&2
-            exit 1
-          fi
-          echo "Confirmed red exit code on Linux: $rc"

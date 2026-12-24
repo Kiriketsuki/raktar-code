@@ -285,7 +285,7 @@ function Invoke-ShortRunPreStep30 {
         $sizeOk = (Test-WithinTolerance $cur.LogicalWidth ([int]$ShortRunPart3MoveWidthLogical) $PlacementOriginToleranceLogicalPixels) -and `
             (Test-WithinTolerance $cur.LogicalHeight ([int]$ShortRunPart3MoveHeightLogical) $PlacementOriginToleranceLogicalPixels)
         $pl = Read-Placement -Path $placementPath
-        if ($sizeOk -and $null -ne $pl -and (Test-ShortRunPart3BoundsClose $pl.X $pl.Y $pl.Width $pl.Height $cur.BoundsX $cur.BoundsY $cur.LogicalWidth $cur.LogicalHeight)) {
+        if ($sizeOk -and $null -ne $pl -and (Test-ShortRunPart3BoundsClose $pl.X $pl.Y $pl.Width $pl.Height $cur.ClientX $cur.ClientY $cur.LogicalWidth $cur.LogicalHeight)) {
             return $cur
         }
         return $null
@@ -428,8 +428,8 @@ function Invoke-ShortRunStep32 {
     $cur = Get-WindowMetrics -Handle $h
     $prev = $Context.MovedMetrics
     if ($null -eq $prev) { $issues.Add('saved moved metrics unavailable') }
-    elseif (-not (Test-ShortRunPart3BoundsClose $cur.BoundsX $cur.BoundsY $cur.LogicalWidth $cur.LogicalHeight $prev.BoundsX $prev.BoundsY $prev.LogicalWidth $prev.LogicalHeight)) {
-        $issues.Add("bounds mismatch: got ($($cur.BoundsX),$($cur.BoundsY) $($cur.LogicalWidth)x$($cur.LogicalHeight))")
+    elseif (-not (Test-ShortRunPart3BoundsClose $cur.ClientX $cur.ClientY $cur.LogicalWidth $cur.LogicalHeight $prev.ClientX $prev.ClientY $prev.LogicalWidth $prev.LogicalHeight)) {
+        $issues.Add("bounds mismatch: got ($($cur.ClientX),$($cur.ClientY) $($cur.LogicalWidth)x$($cur.LogicalHeight))")
     }
     $pic = Save-ShortRunPicture -Handle $h -Context $Context -Stem 'step32-reopened'
     $rgbText = Test-ShortRunStep32TileColor -Handle $h -Context $Context -ImageFile $pic -Issues $issues

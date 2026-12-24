@@ -116,18 +116,18 @@ function Find-WindowElementsMatching {
         [string]$NameRegex = ''
     )
     $all = Get-WindowElements -Handle $Handle -ControlTypeName $ControlTypeName
-    $matches = [System.Collections.Generic.List[object]]::new()
+    $matched = [System.Collections.Generic.List[object]]::new()
     foreach ($el in $all) {
         try {
             $name = [string]$el.Current.Name
             if ($NameContains -and (-not $name.Contains($NameContains))) { continue }
             if ($NameRegex -and (-not ($name -match $NameRegex))) { continue }
-            $matches.Add($el)
+            $matched.Add($el)
         } catch {
             # Tree can change while reading elements.
         }
     }
-    return $matches.ToArray()
+    return $matched.ToArray()
 }
 
 function Wait-WindowCondition {

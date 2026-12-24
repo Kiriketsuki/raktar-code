@@ -73,10 +73,10 @@ function Initialize-ShortRunGitProject {
         @('add', 'notes.md'),
         @('-c', 'user.name=check', '-c', 'user.email=check@example.com', 'commit', '-m', 'start')
     )
-    foreach ($args in $gitArgs) {
-        $proc = Start-Process -FilePath 'git' -ArgumentList $args -WorkingDirectory $ProjectDir -Wait -PassThru -NoNewWindow
+    foreach ($gitArgList in $gitArgs) {
+        $proc = Start-Process -FilePath 'git' -ArgumentList $gitArgList -WorkingDirectory $ProjectDir -Wait -PassThru -NoNewWindow
         if ($proc.ExitCode -ne 0) {
-            throw "short run git setup failed on git $($args -join ' ') with exit code $($proc.ExitCode)."
+            throw "short run git setup failed on git $($gitArgList -join ' ') with exit code $($proc.ExitCode)."
         }
     }
 }

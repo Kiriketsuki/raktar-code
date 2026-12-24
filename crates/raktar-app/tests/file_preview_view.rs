@@ -9,16 +9,18 @@ use gpui::{
     AnyWindowHandle, AppContext, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, Window, point, px,
 };
+use raktar_app::file_preview_lines::column_width;
 use raktar_app::file_preview_texts;
 use raktar_app::file_preview_view::{
     FILE_PREVIEW_COPY_ID, FILE_PREVIEW_EMPTY_ID, FILE_PREVIEW_ERROR_ID, FILE_PREVIEW_LAST_LINE_ID,
-    FILE_PREVIEW_LIMIT_ID, FILE_PREVIEW_LINE_TEXT_ID, FILE_PREVIEW_LINES_ID,
-    FILE_PREVIEW_MARKED_LINE_ID, FILE_PREVIEW_WRAP_ID,
+    FILE_PREVIEW_LIMIT_ID, FILE_PREVIEW_LINE_NUMBER_ID, FILE_PREVIEW_LINE_TEXT_ID,
+    FILE_PREVIEW_LINES_ID, FILE_PREVIEW_MARKED_LINE_ID, FILE_PREVIEW_WRAP_ID, preview_line_font,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::storage::FileStateStore;
+use raktar_app::theme;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_app::work_panel_model::WorkPanelTab;
 use raktar_client::{CatalogPhase, ClientError, FileContentResult, ThreadPhase};
@@ -26,6 +28,14 @@ use raktar_wire::{ErrorPayload, ErrorTag};
 use serde_json::json;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+const REQUESTED_FRAME_LIMIT: usize = 8;
+const SHORT_TARGET_FRAME_LIMIT: usize = 4;
+const SHORT_LINE_COUNT: usize = 400;
+const SHORT_LINE_LENGTH: usize = 16;
+const PREVIEW_LINE_HEIGHT: f32 = 18.0;
+const PANEL_WINDOW_WIDTH: i32 = 1100;
+const PANEL_WINDOW_HEIGHT: i32 = 700;
+const CENTER_TEST_WINDOW_HEIGHT: i32 = 1400;
 
 struct TempDir {
     path: PathBuf,
@@ -136,13 +146,23 @@ fn open_panel(
     name: &str,
     root: &str,
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    open_panel_sized(cx, name, root, PANEL_WINDOW_WIDTH, PANEL_WINDOW_HEIGHT)
+}
+
+fn open_panel_sized(
+    cx: &mut TestAppContext,
+    name: &str,
+    root: &str,
+    width: i32,
+    height: i32,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
     let store = FileStateStore::new(dir.path());
     let placement = Placement {
         x: 0,
         y: 0,
-        width: 1100,
-        height: 700,
+        width,
+        height,
         maximized: false,
     };
     cx.update(|app| {
@@ -224,6 +244,17 @@ fn apply_result(
     support::draw(visual);
 }
 
+fn apply_result_undrawn(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    read_number: u64,
+    result: Result<FileContentResult, ClientError>,
+) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_work_panel_preview_result(read_number, result, cx);
+    });
+}
+
 fn text_result(path: &str, contents: &str, truncated: bool) -> FileContentResult {
     FileContentResult {
         file_path: path.to_string(),
@@ -298,6 +329,32 @@ fn assert_inside(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pi
         inner.origin.y.as_f32() + inner.size.height.as_f32()
             <= outer.origin.y.as_f32() + outer.size.height.as_f32() + 0.5
     );
+}
+
+fn assert_no_frame_request(visual: &mut VisualTestContext) {
+    let requested = visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.simulate_next_frame(cx)
+    });
+    assert_eq!(requested, 0);
+}
+
+fn open_short_line_target(
+    cx: &mut TestAppContext,
+    name: &str,
+    target_line: u32,
+) -> (TempDir, VisualTestContext) {
+    let (dir, window, mut visual) = open_panel(cx, name, "/work");
+    let read = open_preview(&mut visual, window, "docs/short.txt", Some(target_line));
+    let contents = numbered_file(SHORT_LINE_COUNT, SHORT_LINE_LENGTH);
+    apply_result_undrawn(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/short.txt", &contents, false)),
+    );
+    support::draw_requested_frames(&mut visual, SHORT_TARGET_FRAME_LIMIT);
+    (dir, visual)
 }
 
 #[gpui::test]
@@ -719,23 +776,185 @@ fn q1_b22_wrap_off_long_line_after_short_first_line(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn p3_b22_multibyte_line_does_not_block_the_wider_plain_line(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "p3-columns", "/work");
+    let read = open_preview(&mut visual, window, "docs/columns.txt", None);
+    let multibyte_line = "中".repeat(100);
+    let wider_plain_line = "a".repeat(210);
+    let contents = format!("{multibyte_line}\n{wider_plain_line}");
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/columns.txt", &contents, false)),
+    );
+    click_selector(&mut visual, FILE_PREVIEW_WRAP_ID);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let before = visual
+        .debug_bounds(FILE_PREVIEW_LAST_LINE_ID)
+        .expect("line 2");
+    assert!(
+        before.origin.x.as_f32() + before.size.width.as_f32()
+            > view.origin.x.as_f32() + view.size.width.as_f32()
+    );
+    wheel_preview(&mut visual, -100_000.0, 0.0);
+    let after = visual
+        .debug_bounds(FILE_PREVIEW_LAST_LINE_ID)
+        .expect("line 2 after scroll");
+    assert!(
+        after.origin.x.as_f32() + after.size.width.as_f32()
+            <= view.origin.x.as_f32() + view.size.width.as_f32() + 0.5
+    );
+    assert!(after.origin.x.as_f32() + after.size.width.as_f32() > view.origin.x.as_f32());
+}
+
+#[gpui::test]
+fn p3b_preview_uses_the_code_font_and_counts_columns(cx: &mut TestAppContext) {
+    let font = preview_line_font();
+    assert_eq!(font, theme::code_font());
+    assert_eq!(font.family.as_ref(), theme::CODE_FONT_FAMILY);
+    assert_eq!(column_width("中"), 2);
+    assert_eq!(column_width("a\tb"), 5);
+    let (_dir, window, mut visual) = open_panel(cx, "p3b-font", "/work");
+    let read = open_preview(&mut visual, window, "docs/font.txt", Some(1));
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/font.txt", "iiiiiiii\nWWWWWWWW", false)),
+    );
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("line 1");
+    let last = visual
+        .debug_bounds(FILE_PREVIEW_LAST_LINE_ID)
+        .expect("line 2");
+    assert!((marked.size.width.as_f32() - last.size.width.as_f32()).abs() <= 0.5);
+    assert!(visual.debug_bounds(FILE_PREVIEW_LINE_NUMBER_ID).is_some());
+}
+
+#[gpui::test]
 fn q2_b19_wrapped_line_target_stands_in_view(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_panel(cx, "q2-target", "/work");
+    let (_dir, window, mut visual) = open_panel_sized(
+        cx,
+        "q2-target",
+        "/work",
+        PANEL_WINDOW_WIDTH,
+        CENTER_TEST_WINDOW_HEIGHT,
+    );
     let read = open_preview(&mut visual, window, "docs/target.txt", Some(250));
     let contents = numbered_file(400, 2_000);
-    apply_result(
+    apply_result_undrawn(
         &mut visual,
         window,
         read,
         Ok(text_result("docs/target.txt", &contents, false)),
     );
+    support::draw_requested_frames(&mut visual, REQUESTED_FRAME_LIMIT);
     let view = visual
         .debug_bounds(FILE_PREVIEW_LINES_ID)
         .expect("preview lines");
     let marked = visual
         .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
         .expect("marked line 250");
-    assert!(marked.origin.y.as_f32() >= view.origin.y.as_f32() - 0.5);
-    assert!(marked.origin.y.as_f32() < view.origin.y.as_f32() + view.size.height.as_f32());
+    let marked_middle = marked.origin.y.as_f32() + marked.size.height.as_f32() / 2.0;
+    let view_middle = view.origin.y.as_f32() + view.size.height.as_f32() / 2.0;
+    assert!(
+        (marked_middle - view_middle).abs() <= PREVIEW_LINE_HEIGHT + 0.5,
+        "marked={marked:?} view={view:?}"
+    );
+}
+
+#[gpui::test]
+fn p2_b19_line_higher_than_view_starts_at_its_top(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "p2-tall-line", "/work");
+    let read = open_preview(&mut visual, window, "docs/tall.txt", Some(20));
+    let mut lines: Vec<String> = (1..=19)
+        .map(|index| format!("line {index} {}", "a".repeat(2_000)))
+        .collect();
+    lines.push(format!("line 20 {}", "b".repeat(20_000)));
+    let contents = lines.join("\n");
+    apply_result_undrawn(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/tall.txt", &contents, false)),
+    );
+    support::draw_requested_frames(&mut visual, REQUESTED_FRAME_LIMIT);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 20");
+    assert!(marked.size.height.as_f32() > view.size.height.as_f32());
+    assert!((marked.origin.y.as_f32() - view.origin.y.as_f32()).abs() <= 1.0);
+}
+
+#[gpui::test]
+fn p1_b19_wrapped_line_target_shows_with_requested_frames(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "p1-frames", "/work");
+    let read = open_preview(&mut visual, window, "docs/frames.txt", Some(250));
+    let contents = numbered_file(400, 2_000);
+    apply_result_undrawn(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/frames.txt", &contents, false)),
+    );
+    support::draw_requested_frames(&mut visual, REQUESTED_FRAME_LIMIT);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 250");
     assert!(marked.origin.y.as_f32() + marked.size.height.as_f32() > view.origin.y.as_f32());
+    assert!(marked.origin.y.as_f32() < view.origin.y.as_f32() + view.size.height.as_f32());
+}
+
+#[gpui::test]
+fn b1_b19_short_lines_target_centers_in_normal_window(cx: &mut TestAppContext) {
+    let (_dir, mut visual) = open_short_line_target(cx, "b1-short-center", 250);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 250");
+    let marked_middle = marked.origin.y.as_f32() + marked.size.height.as_f32() / 2.0;
+    let view_middle = view.origin.y.as_f32() + view.size.height.as_f32() / 2.0;
+    assert!(
+        (marked_middle - view_middle).abs() <= PREVIEW_LINE_HEIGHT,
+        "marked={marked:?} view={view:?}"
+    );
+    assert_no_frame_request(&mut visual);
+}
+
+#[gpui::test]
+fn b1_b19_short_lines_near_start_settles_without_extra_frames(cx: &mut TestAppContext) {
+    let (_dir, mut visual) = open_short_line_target(cx, "b1-short-start", 3);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 3");
+    assert_inside(marked, view);
+    assert_no_frame_request(&mut visual);
+}
+
+#[gpui::test]
+fn b1_b19_short_lines_near_end_settles_without_extra_frames(cx: &mut TestAppContext) {
+    let (_dir, mut visual) = open_short_line_target(cx, "b1-short-end", 399);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 399");
+    assert_inside(marked, view);
+    assert_no_frame_request(&mut visual);
 }

@@ -4,10 +4,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, FocusHandle, HighlightStyle, InteractiveElement, IntoElement,
-    ListAlignment, ListHorizontalSizingBehavior, ListOffset, ListState, ParentElement, Role,
-    ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
-    Toggled, UniformListScrollHandle, Window, div, list, px, rgb, uniform_list,
+    AnyElement, App, Bounds, ClickEvent, Div, FocusHandle, Font, HighlightStyle,
+    InteractiveElement, IntoElement, ListAlignment, ListHorizontalSizingBehavior, ListOffset,
+    ListState, ParentElement, Pixels, Role, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledText, Toggled, UniformListScrollHandle, Window, div,
+    list, px, rgb, uniform_list,
 };
 
 use crate::code_tokenizer::CodeLanguage;
@@ -17,7 +18,7 @@ use crate::file_preview_model::{
 };
 use crate::file_preview_texts;
 use crate::theme::{
-    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme, code_color,
+    self, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme, code_color,
 };
 
 pub const FILE_PREVIEW_ID: &str = "file-preview";
@@ -33,6 +34,7 @@ pub const FILE_PREVIEW_REASON_ID: &str = "file-preview-reason";
 pub const FILE_PREVIEW_MARKED_LINE_ID: &str = "file-preview-marked-line";
 pub const FILE_PREVIEW_LAST_LINE_ID: &str = "file-preview-last-line";
 pub const FILE_PREVIEW_LINE_TEXT_ID: &str = "file-preview-line-text";
+pub const FILE_PREVIEW_LINE_NUMBER_ID: &str = "file-preview-line-number";
 
 const FILE_PREVIEW_LINE_HEIGHT: f32 = 18.0;
 const FILE_PREVIEW_LINE_NUMBER_WIDTH: f32 = 40.0;
@@ -40,14 +42,34 @@ const FILE_PREVIEW_GUTTER_GAP: f32 = 12.0;
 const FILE_PREVIEW_ERROR_PADDING: f32 = 12.0;
 const FILE_PREVIEW_TARGET_CENTER_ROWS: usize = 10;
 const FILE_PREVIEW_OVERDRAW: f32 = 80.0;
+const FILE_PREVIEW_TARGET_FRAMES_LIMIT: u8 = 8;
+const FILE_PREVIEW_TARGET_TOLERANCE: f32 = 1.0;
+
+#[derive(Clone, Copy)]
+struct ScrollSnapshot {
+    top: ListOffset,
+    item_y: f32,
+}
+
+#[derive(Clone, Copy)]
+struct PendingTarget {
+    index: usize,
+    frames: u8,
+    last_scroll: Option<ScrollSnapshot>,
+}
 
 /// Click closure of one preview control.
 pub type PreviewClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+pub fn preview_line_font() -> Font {
+    theme::code_font()
+}
+
 #[derive(Clone)]
 pub struct FilePreviewLists {
     wrapped: ListState,
     plain: UniformListScrollHandle,
-    pending_target: Rc<Cell<Option<usize>>>,
+    pending_target: Rc<Cell<Option<PendingTarget>>>,
     synced_read: u64,
     synced_lines: usize,
     synced_wrap: bool,
@@ -88,7 +110,11 @@ impl FilePreviewLists {
                 item_ix: index.saturating_sub(FILE_PREVIEW_TARGET_CENTER_ROWS),
                 offset_in_item: px(0.0),
             });
-            self.pending_target.set(Some(index));
+            self.pending_target.set(Some(PendingTarget {
+                index,
+                frames: 0,
+                last_scroll: None,
+            }));
         } else {
             self.pending_target.set(None);
             self.plain
@@ -396,10 +422,15 @@ fn render_wrapped_lines(
     let wrapper = div().flex().flex_col().flex_1().w_full().min_h(px(0.0));
     let wrapper = if pending_target.get().is_some() {
         wrapper.on_children_prepainted(move |_bounds, window, _cx| {
-            let Some(index) = check_target.take() else {
+            let Some(mut target) = check_target.get() else {
                 return;
             };
-            ensure_target_visible(&check_state, index, window);
+            let done = advance_pending_target(&check_state, &mut target, window);
+            if done {
+                check_target.set(None);
+            } else {
+                check_target.set(Some(target));
+            }
         })
     } else {
         wrapper
@@ -407,18 +438,68 @@ fn render_wrapped_lines(
     wrapper.child(body).into_any_element()
 }
 
-fn ensure_target_visible(state: &ListState, index: usize, window: &mut Window) {
+fn advance_pending_target(
+    state: &ListState,
+    target: &mut PendingTarget,
+    window: &mut Window,
+) -> bool {
+    if target.frames >= FILE_PREVIEW_TARGET_FRAMES_LIMIT {
+        return true;
+    }
+    if settle_target_center(state, target) {
+        return true;
+    }
+    target.frames = target.frames.saturating_add(1);
+    window.request_animation_frame();
+    false
+}
+
+fn settle_target_center(state: &ListState, target: &mut PendingTarget) -> bool {
     let viewport = state.viewport_bounds();
-    let inside = state
-        .bounds_for_item(index)
-        .is_some_and(|bounds| bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom());
-    if !inside {
+    let Some(bounds) = state.bounds_for_item(target.index) else {
+        target.last_scroll = None;
         state.scroll_to(ListOffset {
-            item_ix: index,
+            item_ix: target.index,
             offset_in_item: px(0.0),
         });
-        window.refresh();
+        return false;
+    };
+    let offset = target_scroll_offset(viewport, bounds);
+    if offset.abs() <= FILE_PREVIEW_TARGET_TOLERANCE {
+        return true;
     }
+    let current = ScrollSnapshot {
+        top: state.logical_scroll_top(),
+        item_y: bounds.origin.y.as_f32() - viewport.origin.y.as_f32(),
+    };
+    if target
+        .last_scroll
+        .is_some_and(|previous| scroll_unchanged(previous, current))
+    {
+        return true;
+    }
+    target.last_scroll = Some(current);
+    state.scroll_by(px(offset));
+    false
+}
+
+fn target_scroll_offset(viewport: Bounds<Pixels>, bounds: Bounds<Pixels>) -> f32 {
+    let view_height = viewport.size.height.as_f32();
+    let line_height = bounds.size.height.as_f32();
+    if line_height >= view_height {
+        bounds.origin.y.as_f32() - viewport.origin.y.as_f32()
+    } else {
+        let line_middle = bounds.origin.y.as_f32() + line_height / 2.0;
+        let view_middle = viewport.origin.y.as_f32() + view_height / 2.0;
+        line_middle - view_middle
+    }
+}
+
+fn scroll_unchanged(previous: ScrollSnapshot, current: ScrollSnapshot) -> bool {
+    previous.top.item_ix == current.top.item_ix
+        && (previous.top.offset_in_item.as_f32() - current.top.offset_in_item.as_f32()).abs()
+            <= FILE_PREVIEW_TARGET_TOLERANCE
+        && (previous.item_y - current.item_y).abs() <= FILE_PREVIEW_TARGET_TOLERANCE
 }
 
 fn render_plain_lines(
@@ -508,10 +589,13 @@ fn render_line_row(
         .items_start()
         .min_h(px(FILE_PREVIEW_LINE_HEIGHT))
         .bg(rgb(row_bg))
+        .font(preview_line_font())
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(palette.foreground))
         .child(
             div()
+                .id(("file-preview-line-number", line.number as usize))
+                .debug_selector(|| FILE_PREVIEW_LINE_NUMBER_ID.to_string())
                 .w(px(FILE_PREVIEW_LINE_NUMBER_WIDTH))
                 .flex_none()
                 .flex()

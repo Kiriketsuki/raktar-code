@@ -169,6 +169,9 @@ fn open_highlight_modes(rows: &[ModeRow]) -> Option<String> {
     selected.or_else(|| jump_enabled(&mode_pairs(rows), false))
 }
 
+const HEADER_CHILD_INDEX: usize = 0;
+const MAX_FIRST_MODEL_INDEX_FOR_HEADER: usize = 1;
+
 /// The child of the list that holds the mark. The header of the models is child 0.
 pub(crate) fn highlight_child_index(
     state: &ChooserOpenState,
@@ -185,6 +188,25 @@ pub(crate) fn highlight_child_index(
             .map(|index| index + usize::from(has_header)),
         OpenPanel::Modes => mode_rows.iter().position(|row| row.mode.as_str() == id),
     }
+}
+
+/// The child to scroll into view after a key moves the mark.
+/// Home scrolls to the header when it lands near the top model.
+pub(crate) fn scroll_target_for_key(
+    state: &ChooserOpenState,
+    model_rows: &[ModelRow],
+    mode_rows: &[ModeRow],
+    has_header: bool,
+    key: ChooserKey,
+) -> Option<usize> {
+    let child = highlight_child_index(state, model_rows, mode_rows, has_header)?;
+    if key == ChooserKey::Home && state.panel == OpenPanel::Models && has_header {
+        let row_index = child.checked_sub(usize::from(has_header))?;
+        if row_index <= MAX_FIRST_MODEL_INDEX_FOR_HEADER {
+            return Some(HEADER_CHILD_INDEX);
+        }
+    }
+    Some(child)
 }
 
 pub fn chooser_key_action(
@@ -276,5 +298,173 @@ fn modes_key_action(
             other,
             state,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chooser_model::ModelRowState;
+
+    fn sample_model(index: usize, enabled: bool) -> ModelRow {
+        let state = if enabled {
+            ModelRowState::Available
+        } else {
+            ModelRowState::Locked
+        };
+        ModelRow {
+            element_id: format!("chooser-model-{index}"),
+            provider_id: "local".to_string(),
+            model_id: format!("m{index}"),
+            name: format!("Model {index}"),
+            state,
+            selected: false,
+            enabled,
+            reason: None,
+            aria_label: format!("Model {index}"),
+        }
+    }
+
+    fn sample_models(count: usize, enabled_index: Option<usize>) -> Vec<ModelRow> {
+        (0..count)
+            .map(|index| {
+                let enabled = enabled_index.is_none_or(|only| index == only);
+                sample_model(index, enabled)
+            })
+            .collect()
+    }
+
+    fn sample_modes() -> Vec<ModeRow> {
+        vec![
+            ModeRow {
+                element_id: "permission-mode-row-ask-first".to_string(),
+                mode: PermissionMode::AskFirst,
+                label: "Ask first",
+                selected: true,
+                enabled: true,
+            },
+            ModeRow {
+                element_id: "permission-mode-row-unrestricted".to_string(),
+                mode: PermissionMode::Unrestricted,
+                label: "Unrestricted",
+                selected: false,
+                enabled: true,
+            },
+        ]
+    }
+
+    fn models_state(id: &str) -> ChooserOpenState {
+        ChooserOpenState {
+            panel: OpenPanel::Models,
+            highlighted_id: Some(id.to_string()),
+        }
+    }
+
+    #[test]
+    fn home_with_header_scrolls_to_header_for_first_model() {
+        let models = sample_models(60, None);
+        let modes = sample_modes();
+        let target =
+            scroll_target_for_key(&models_state("m0"), &models, &modes, true, ChooserKey::Home);
+        assert_eq!(target, Some(0));
+    }
+
+    #[test]
+    fn home_with_header_scrolls_to_header_when_first_model_is_unavailable() {
+        let mut models = sample_models(60, None);
+        models[0].state = ModelRowState::Unavailable;
+        models[0].enabled = false;
+        let modes = sample_modes();
+        let target =
+            scroll_target_for_key(&models_state("m1"), &models, &modes, true, ChooserKey::Home);
+        assert_eq!(target, Some(0));
+    }
+
+    #[test]
+    fn home_with_header_keeps_far_locked_model_target() {
+        let models = sample_models(60, Some(50));
+        let modes = sample_modes();
+        let target = scroll_target_for_key(
+            &models_state("m50"),
+            &models,
+            &modes,
+            true,
+            ChooserKey::Home,
+        );
+        assert_eq!(target, Some(51));
+    }
+
+    #[test]
+    fn home_without_header_scrolls_to_first_model() {
+        let models = sample_models(60, None);
+        let modes = sample_modes();
+        let target = scroll_target_for_key(
+            &models_state("m0"),
+            &models,
+            &modes,
+            false,
+            ChooserKey::Home,
+        );
+        assert_eq!(target, Some(0));
+    }
+
+    #[test]
+    fn other_keys_keep_highlight_child_index() {
+        let models = sample_models(60, None);
+        let modes = sample_modes();
+        let cases = [
+            (ChooserKey::Up, "m0", Some(1)),
+            (ChooserKey::Down, "m1", Some(2)),
+            (ChooserKey::End, "m59", Some(60)),
+            (ChooserKey::Enter, "m0", Some(1)),
+            (ChooserKey::Space, "m0", Some(1)),
+            (ChooserKey::Other, "m0", Some(1)),
+        ];
+        for (key, id, expected) in cases {
+            let state = models_state(id);
+            let actual = scroll_target_for_key(&state, &models, &modes, true, key);
+            assert_eq!(actual, expected, "key={key:?} id={id}");
+            assert_eq!(
+                actual,
+                highlight_child_index(&state, &models, &modes, true),
+                "key={key:?} id={id}"
+            );
+        }
+    }
+
+    #[test]
+    fn home_in_modes_keeps_mode_index() {
+        let models = sample_models(4, None);
+        let modes = sample_modes();
+        let state = ChooserOpenState {
+            panel: OpenPanel::Modes,
+            highlighted_id: Some(PermissionMode::AskFirst.as_str().to_string()),
+        };
+        assert_eq!(
+            scroll_target_for_key(&state, &models, &modes, true, ChooserKey::Home),
+            Some(0)
+        );
+        let second = ChooserOpenState {
+            panel: OpenPanel::Modes,
+            highlighted_id: Some(PermissionMode::Unrestricted.as_str().to_string()),
+        };
+        assert_eq!(
+            scroll_target_for_key(&second, &models, &modes, true, ChooserKey::Home),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn closed_panel_returns_none() {
+        let models = sample_models(4, None);
+        let modes = sample_modes();
+        let target = scroll_target_for_key(
+            &ChooserOpenState::closed(),
+            &models,
+            &modes,
+            true,
+            ChooserKey::Home,
+        );
+        assert_eq!(target, None);
     }
 }

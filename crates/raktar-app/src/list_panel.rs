@@ -1,6 +1,7 @@
 use crate::focus_return::FocusReturn;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::panel_model::PanelModel;
+use crate::scroll_bar_view::OPEN_LIST_KEY_CONTEXT;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::theme::{self, Palette};
 use gpui::prelude::*;
@@ -242,6 +243,7 @@ pub(crate) fn render_panel<V: PanelHost>(
         .id("shared-list-panel")
         .role(V::CONTAINER_ROLE)
         .aria_label(V::LABEL)
+        .key_context(OPEN_LIST_KEY_CONTEXT)
         .track_focus(&focus_handle)
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             this.panel_on_key(event, window, cx)

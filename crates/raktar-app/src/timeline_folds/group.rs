@@ -16,7 +16,6 @@ pub(super) fn fold_tool_groups(
 
 struct GroupPass<'a> {
     rows: &'a [TimelineRow],
-    infos: &'a HashMap<String, RunInfo>,
     open_folds: &'a BTreeSet<String>,
     standalone: &'a HashSet<String>,
     active_run: Option<&'a str>,
@@ -39,7 +38,6 @@ impl<'a> GroupPass<'a> {
             .map(|info| info.run_id.as_str());
         Self {
             rows,
-            infos,
             open_folds,
             standalone,
             active_run,

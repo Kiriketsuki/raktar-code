@@ -587,7 +587,7 @@ fn l4_keys_ignore_the_run_attempt_because_items_have_none() {
         "current_attempt": "attempt-b",
         "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:04Z"
     });
-    let first = folded(&[run_a.clone()], &items, &BTreeSet::new());
+    let first = folded(std::slice::from_ref(&run_a), &items, &BTreeSet::new());
     let second = folded(&[run_b], &items, &BTreeSet::new());
     let run_a_key = fold_row(&first.rows, FoldKind::Run)
         .expect("run fold")

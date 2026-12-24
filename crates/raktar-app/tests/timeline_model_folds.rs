@@ -383,8 +383,8 @@ fn l8_fail_and_grow(
         l8_items("Check.", "completed", "failed", None),
     )));
     assert_same(short, full, "call fails");
-    short.toggle_fold_key(&key);
-    full.toggle_fold_key(&key);
+    short.toggle_fold_key(key);
+    full.toggle_fold_key(key);
     let grown = item(
         "t1",
         "r1",
@@ -393,7 +393,7 @@ fn l8_fail_and_grow(
         "running",
         json!({"text": "Check more."}),
     );
-    let mut entries = vec![
+    let entries = vec![
         Arc::new(ItemOverride {
             item_id: "c1".to_string(),
             item: failed,
@@ -472,7 +472,7 @@ fn l8_end_and_new_run(short: &mut TimelineModel, full: &mut TimelineModel) {
         Some(("completed", "part done")),
     );
     short_items.push(user_message("u2", "r2", 5, "next"));
-    let short_data = thread_data(6, vec![ended, next_run.clone()], short_items);
+    let short_data = thread_data(6, vec![ended.clone(), next_run.clone()], short_items);
     short.apply_thread_data(Some(&short_data));
     let mut full_items = l8_items(
         "Check more.",
@@ -481,11 +481,7 @@ fn l8_end_and_new_run(short: &mut TimelineModel, full: &mut TimelineModel) {
         Some(("completed", "part done")),
     );
     full_items.push(user_message("u2", "r2", 5, "next"));
-    full.apply_thread_data(Some(&thread_data(
-        6,
-        vec![ended.clone(), next_run],
-        full_items,
-    )));
+    full.apply_thread_data(Some(&thread_data(6, vec![ended, next_run], full_items)));
     assert_same(short, full, "new run");
 }
 

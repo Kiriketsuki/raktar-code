@@ -106,7 +106,7 @@ fn l5_run_key_is_the_run_and_an_older_page_keeps_the_group_open() {
         cmd("c1", 2),
         message("a1", "r1", 3, "assistant", "completed", "done"),
     ];
-    let first = folded(&[ended_r1.clone()], &page, &BTreeSet::new());
+    let first = folded(std::slice::from_ref(&ended_r1), &page, &BTreeSet::new());
     let key = fold_row(&first.rows, FoldKind::Run)
         .expect("run fold")
         .item_id
@@ -114,7 +114,11 @@ fn l5_run_key_is_the_run_and_an_older_page_keeps_the_group_open() {
     assert_eq!(key, "fold:run:r1");
     let mut older = vec![message("u1", "r1", 1, "user", "completed", "start")];
     older.extend(page);
-    let opened = folded(&[ended_r1.clone()], &older, &BTreeSet::from([key.clone()]));
+    let opened = folded(
+        std::slice::from_ref(&ended_r1),
+        &older,
+        &BTreeSet::from([key.clone()]),
+    );
     let fold = fold_row(&opened.rows, FoldKind::Run).expect("run fold");
     assert_eq!(fold.item_id, key);
     assert!(has_id(&opened.rows, "c1"));

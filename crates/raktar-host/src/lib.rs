@@ -22,8 +22,6 @@ mod process;
 mod process_capture;
 mod process_tree;
 mod resolve;
-#[cfg(windows)]
-mod server_job;
 mod task;
 mod task_file;
 mod task_git;
@@ -47,8 +45,6 @@ pub use messages::{
 #[cfg(all(windows, feature = "test-support"))]
 pub use process_tree::SUSPENDED_SPAWN_WAIT_ENV;
 pub use resolve::{resolve_executable, trim_outer_white_space};
-#[cfg(windows)]
-pub use server_job::{ServerJob, ServerJobError, begin_server_job};
 pub use task::{
     DEFAULT_CALL_CAPACITY, DEFAULT_EVENT_CAPACITY, DEFAULT_EXIT_READ_TIMEOUT_MS,
     DEFAULT_GIT_EXECUTABLE, DEFAULT_INPUT_CAPACITY, DEFAULT_OUTPUT_CHUNK_BYTES,

@@ -37,12 +37,14 @@ const READY_CHECK_START_POLL: Duration = Duration::from_millis(5);
 
 pub fn run() -> ExitCode {
     #[cfg(windows)]
-    let server_job = raktar_host::begin_server_job();
+    let server_job = raktar_win32::begin_server_job();
     if logging::init().is_err() {
         return ExitCode::from(EXIT_STARTUP_FAILURE);
     }
     #[cfg(windows)]
-    let _server_job = keep_server_job(server_job);
+    if let Err(reason) = server_job {
+        logging::warn_event(UNKNOWN_IDENTITY, "server_job_failed", reason);
+    }
     let (config, runtime_state) = match load_config() {
         Ok(pair) => pair,
         Err(code) => return code,
@@ -79,19 +81,6 @@ pub fn run() -> ExitCode {
         runtime_state,
         start_folder,
     ))
-}
-
-#[cfg(windows)]
-fn keep_server_job(
-    result: Result<raktar_host::ServerJob, raktar_host::ServerJobError>,
-) -> Option<raktar_host::ServerJob> {
-    match result {
-        Ok(job) => Some(job),
-        Err(error) => {
-            logging::warn_event(UNKNOWN_IDENTITY, "server_job_failed", error.message());
-            None
-        }
-    }
 }
 
 fn load_config() -> Result<(ServerConfig, RuntimeState), ExitCode> {

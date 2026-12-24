@@ -36,6 +36,21 @@
         "created_at": "2026-12-23T18:00:00Z"
       },
       "updated_at": "2026-12-23T18:00:00Z"
+    },
+    {
+      "item_id": "item-2",
+      "thread_id": "release-plan",
+      "run_id": "run-1",
+      "ordinal": 2,
+      "type": "message",
+      "status": "completed",
+      "body": {
+        "role": "assistant",
+        "maker": "agent",
+        "text": "Run the checks before you tag the release. Keep the log file with the build.",
+        "created_at": "2026-12-23T18:00:01Z"
+      },
+      "updated_at": "2026-12-23T18:00:20Z"
     }
   ]
 }

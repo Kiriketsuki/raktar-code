@@ -378,3 +378,67 @@ fn b168_live_facts_take_catalog_threads_loaded_messages_queue_and_unknown() {
     let facts = live_data_facts("env", &catalog, Some(&unknown));
     assert!(facts.unknown_thread_ids.contains("t1"));
 }
+
+fn recovery_catalog(phase: CatalogPhase, thread_ids: &[&str]) -> CatalogData {
+    CatalogData {
+        phase,
+        projects: Arc::new(Vec::new()),
+        threads: Arc::new(
+            thread_ids
+                .iter()
+                .map(|id| ThreadRow {
+                    thread_id: id.to_string(),
+                    project_id: "p".to_string(),
+                    title: "T".to_string(),
+                    retired: false,
+                    created_at: None,
+                    last_person_message_at: None,
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn recovery_thread(thread_id: &str, projection: serde_json::Value) -> ThreadData {
+    ThreadData {
+        thread_id: thread_id.to_string(),
+        revision: 1,
+        phase: ThreadPhase::Live,
+        has_projection: true,
+        failure: None,
+        absent: false,
+        title: None,
+        note: None,
+        projection: Some(Arc::new(projection)),
+        item_overrides: None,
+    }
+}
+
+#[test]
+fn w2_recovery_facts_key_changes_only_for_new_facts() {
+    let held = recovery_catalog(CatalogPhase::Held, &["t1"]);
+    let live = recovery_catalog(CatalogPhase::Live, &["t1"]);
+    let thread = recovery_thread("t1", json!({"items": [{"item_id": "m1"}]}));
+    let same_thread = recovery_thread("t1", json!({"items": [{"item_id": "m2"}]}));
+    let first = recovery_facts_key("env", &held, None);
+    assert_ne!(first, recovery_facts_key("env", &live, None));
+    let live_key = recovery_facts_key("env", &live, Some(&thread));
+    assert_eq!(
+        live_key,
+        recovery_facts_key("env", &live, Some(&same_thread))
+    );
+    assert_ne!(
+        live_key,
+        recovery_facts_key("env", &live, Some(&recovery_thread("t2", json!({}))))
+    );
+    let unknown = ThreadData {
+        absent: true,
+        ..thread
+    };
+    assert_ne!(live_key, recovery_facts_key("env", &live, Some(&unknown)));
+    let deleted = ThreadData {
+        phase: ThreadPhase::Deleted,
+        ..unknown
+    };
+    assert_ne!(live_key, recovery_facts_key("env", &live, Some(&deleted)));
+}

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
 use raktar_app::composer_texts;
+use raktar_app::work_panel_view::WORK_PANEL_CONVERSATION_ID;
 use raktar_client::SendMessageReply;
 use serde_json::json;
 #[gpui::test]
@@ -198,4 +199,101 @@ fn s5_early_row_returns_when_its_thread_opens_again(cx: &mut TestAppContext) {
         view.timeline_early_message_id(cx)
     });
     assert_eq!(early_a.as_deref(), Some(message_id.as_str()));
+}
+
+fn click_free_timeline(visual: &mut VisualTestContext) {
+    let bounds = visual
+        .debug_bounds(WORK_PANEL_CONVERSATION_ID)
+        .expect("conversation area");
+    let point = gpui::point(
+        bounds.origin.x + gpui::px(40.0),
+        bounds.origin.y + gpui::px(bounds.size.height.as_f32() * 0.4),
+    );
+    visual.simulate_click(point, gpui::Modifiers::none());
+    support::draw(visual);
+}
+
+#[gpui::test]
+fn o1_work_panel_timeline_press_keeps_typing_and_paste(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "o1-work-panel", |_| {});
+    setup_thread(
+        &mut visual,
+        window,
+        json!({"runs": [], "items": [user_item("m1", "hello")]}),
+    );
+    assert!(visual.debug_bounds(WORK_PANEL_CONVERSATION_ID).is_some());
+    click_free_timeline(&mut visual);
+    visual.simulate_input("a");
+    support::draw(&mut visual);
+    assert_eq!(composer_text(&mut visual, window).as_deref(), Some("a"));
+    assert!(composer_focused(&mut visual, window));
+    click_free_timeline(&mut visual);
+    visual.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("CLIP".to_string()));
+    });
+    let paste = if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    };
+    visual.simulate_keystrokes(paste);
+    support::draw(&mut visual);
+    assert_eq!(composer_text(&mut visual, window).as_deref(), Some("aCLIP"));
+    assert_eq!(
+        visual.read_from_clipboard().and_then(|item| item.text()),
+        Some("CLIP".to_string())
+    );
+}
+
+#[gpui::test]
+fn o2_second_enter_with_empty_text_does_nothing_and_shows_no_warning(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) = open_window(cx, "o2-double-enter", |_| {});
+    setup_thread(&mut visual, window, json!({"runs": [], "items": []}));
+    let call = Arc::new(RecordingSendCall::new(dir.path()));
+    with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.set_send_call(call.clone());
+    });
+    visual.simulate_input("first");
+    support::draw(&mut visual);
+    support::press(&mut visual, "enter");
+    wait_send_calls(&mut visual, window, &call, 1);
+    support::press(&mut visual, "enter");
+    let tree = support::a11y_tree(&mut visual);
+    assert!(!tree.contains(composer_texts::SEND_PENDING_NOTICE_TEXT));
+    assert_eq!(call.requests().len(), 1);
+    assert_eq!(composer_text(&mut visual, window).as_deref(), Some(""));
+}
+
+#[gpui::test]
+fn w1_accepted_early_row_drops_when_the_thread_closes(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) = open_window(cx, "w1-accepted-close", |_| {});
+    setup_thread(&mut visual, window, json!({"runs": [], "items": []}));
+    let call = Arc::new(RecordingSendCall::new(dir.path()));
+    with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.set_send_call(call.clone());
+    });
+    visual.simulate_input("old");
+    support::draw(&mut visual);
+    support::press(&mut visual, "enter");
+    let requests = wait_send_calls(&mut visual, window, &call, 1);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_send_result(&requests[0].0, Ok(SendMessageReply { cursor: 1 }), cx);
+    });
+    support::draw(&mut visual);
+    open_thread(
+        &mut visual,
+        window,
+        OTHER_THREAD_ID,
+        json!({"runs": [], "items": []}),
+    );
+    open_thread(
+        &mut visual,
+        window,
+        THREAD_ID,
+        json!({"runs": [], "items": [user_item("newest", "newer")]}),
+    );
+    let early = with_main_view(&mut visual, window, |view, _window, cx| {
+        view.timeline_early_message_id(cx)
+    });
+    assert_eq!(early, None);
 }

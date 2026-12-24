@@ -85,6 +85,26 @@ impl MainWindow {
     }
 
     fn prune_machines(&mut self) {
+        let accepted: Vec<ThreadTextKey> = self
+            .composer
+            .machines
+            .iter()
+            .filter(|(_, machine)| {
+                matches!(
+                    machine.state(),
+                    SendState::Ended {
+                        end: SendEnd::Accepted,
+                        ..
+                    }
+                )
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in accepted {
+            if self.composer.early.contains_key(&key) {
+                self.composer.accepted_early.insert(key);
+            }
+        }
         self.composer
             .machines
             .retain(|_, machine| match machine.state() {
@@ -105,6 +125,18 @@ impl MainWindow {
         let Some(key) = self.current_thread_key() else {
             return;
         };
+        let Some(composer) = self.drafts.composer.clone() else {
+            return;
+        };
+        let text = composer.read_with(cx, |composer, cx| composer.text(cx));
+        let check = text_check(&text);
+        self.composer.text_check = check;
+        if check == TextCheck::Empty {
+            return;
+        }
+        if !self.thread_can_send(check) {
+            return;
+        }
         if self
             .composer
             .machines
@@ -119,15 +151,6 @@ impl MainWindow {
                 ),
                 cx,
             );
-            return;
-        }
-        let Some(composer) = self.drafts.composer.clone() else {
-            return;
-        };
-        let text = composer.read_with(cx, |composer, cx| composer.text(cx));
-        let check = text_check(&text);
-        self.composer.text_check = check;
-        if !self.thread_can_send(check) {
             return;
         }
         let Some((message_id, command_id)) = self.new_send_ids(cx) else {
@@ -328,6 +351,7 @@ impl MainWindow {
             created_at: None,
         };
         let matches_route = self.current_thread_key().as_ref() == Some(&key);
+        self.composer.accepted_early.remove(&key);
         self.composer.early.insert(key, message.clone());
         if matches_route {
             let timeline = self.timeline.clone();
@@ -336,6 +360,7 @@ impl MainWindow {
     }
 
     fn clear_early_row(&mut self, key: &ThreadTextKey, cx: &mut gpui::Context<Self>) {
+        self.composer.accepted_early.remove(key);
         self.composer.early.remove(key);
         if self.current_thread_key().as_ref() == Some(key) {
             let timeline = self.timeline.clone();
@@ -407,6 +432,15 @@ impl MainWindow {
         let Some(current_key) = self.current_thread_key() else {
             return;
         };
+        let has_early = self.composer.early.contains_key(&current_key);
+        let waiting = self
+            .composer
+            .machines
+            .get(&current_key)
+            .is_some_and(SendMachine::waits_for_late);
+        if !has_early && !waiting {
+            return;
+        }
         let Some(thread) = self.view.thread() else {
             return;
         };
@@ -414,16 +448,22 @@ impl MainWindow {
             .content()
             .map(projection_message_ids)
             .unwrap_or_default();
-        if let Some(early) = self.composer.early.get(&current_key)
-            && ids.contains(&early.message_id)
-        {
-            self.composer.early.remove(&current_key);
-            let timeline = self.timeline.clone();
-            timeline.update(cx, |timeline, cx| timeline.set_early(None, cx));
-        }
-        if let Some(early) = self.composer.early.get(&current_key).cloned() {
-            let timeline = self.timeline.clone();
-            timeline.update(cx, |timeline, cx| timeline.set_early(Some(early), cx));
+        let accepted = self.composer.accepted_early.remove(&current_key);
+        if has_early {
+            let remove = accepted
+                || self
+                    .composer
+                    .early
+                    .get(&current_key)
+                    .is_some_and(|early| ids.contains(&early.message_id));
+            if remove {
+                self.composer.early.remove(&current_key);
+                let timeline = self.timeline.clone();
+                timeline.update(cx, |timeline, cx| timeline.set_early(None, cx));
+            } else if let Some(early) = self.composer.early.get(&current_key).cloned() {
+                let timeline = self.timeline.clone();
+                timeline.update(cx, |timeline, cx| timeline.set_early(Some(early), cx));
+            }
         }
         let actions = self
             .composer

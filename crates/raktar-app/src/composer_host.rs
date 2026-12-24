@@ -1,6 +1,6 @@
 //! GPUI wiring for the shared composer, focus rules and saved text recovery.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use gpui::prelude::*;
@@ -14,9 +14,10 @@ use crate::app_lifecycle::{
     set_thread_texts,
 };
 use crate::composer_model::{
-    ActivationFocus, FocusPlace, KeyModifiers, ScrollAction, SendBlocker, TextCheck,
-    UnfocusedDecision, activation_focus_target, live_data_facts, provider_available,
-    send_blocker_from_check, text_check, thread_text_key, unfocused_key_decision,
+    ActivationFocus, FocusPlace, KeyModifiers, RecoveryFactsKey, ScrollAction, SendBlocker,
+    TextCheck, UnfocusedDecision, activation_focus_target, live_data_facts, provider_available,
+    recovery_facts_key, send_blocker_from_check, text_check, thread_text_key,
+    unfocused_key_decision,
 };
 use crate::composer_texts;
 use crate::composer_view::ComposerView;
@@ -45,11 +46,13 @@ pub struct ComposerHost {
     pub(crate) pending_saves: BTreeMap<String, ThreadTextKey>,
     pub(crate) send_call: Option<Arc<dyn SendMessageCall>>,
     pub(crate) early: BTreeMap<ThreadTextKey, EarlyMessage>,
+    pub(crate) accepted_early: BTreeSet<ThreadTextKey>,
     pub(crate) bound_thread: Option<ThreadTextKey>,
     pub(crate) reset_pending: bool,
     pub(crate) focus_pending: bool,
     pub(crate) notice_copies: BTreeMap<String, (ThreadTextKey, String)>,
     pub(crate) deferred: Vec<(ThreadTextKey, String, SendOutcome)>,
+    pub(crate) recovery_facts: Option<RecoveryFactsKey>,
     pub(crate) text_check: TextCheck,
     pub send_focus: FocusHandle,
     pub area_width: f32,
@@ -62,11 +65,13 @@ impl ComposerHost {
             pending_saves: BTreeMap::new(),
             send_call: None,
             early: BTreeMap::new(),
+            accepted_early: BTreeSet::new(),
             bound_thread: None,
             reset_pending: false,
             focus_pending: false,
             notice_copies: BTreeMap::new(),
             deferred: Vec::new(),
+            recovery_facts: None,
             text_check: TextCheck::Empty,
             send_focus: cx.focus_handle().tab_stop(true),
             area_width: 0.0,
@@ -125,7 +130,11 @@ impl MainWindow {
     }
 
     pub(crate) fn sync_thread_composer(&mut self, cx: &mut Context<Self>) {
+        let previous = self.composer.bound_thread.clone();
         let Some(key) = self.current_thread_key() else {
+            if let Some(old) = previous {
+                self.drop_accepted_early(&old);
+            }
             self.composer.bound_thread = None;
             self.composer.reset_pending = false;
             self.composer.focus_pending = false;
@@ -134,6 +143,12 @@ impl MainWindow {
         };
         if self.composer.bound_thread.as_ref() == Some(&key) {
             return;
+        }
+        if let Some(old) = previous {
+            self.drop_accepted_early(&old);
+        }
+        if self.composer.accepted_early.remove(&key) {
+            self.composer.early.remove(&key);
         }
         self.composer.bound_thread = Some(key.clone());
         self.composer.reset_pending = true;
@@ -144,6 +159,12 @@ impl MainWindow {
             composer.update(cx, |composer, cx| composer.set_text(&text, cx));
         }
         self.sync_early_row_for_thread(&key, cx);
+    }
+
+    fn drop_accepted_early(&mut self, key: &ThreadTextKey) {
+        if self.composer.accepted_early.remove(key) {
+            self.composer.early.remove(key);
+        }
     }
 
     fn sync_early_row_for_thread(&self, key: &ThreadTextKey, cx: &mut Context<Self>) {
@@ -279,12 +300,17 @@ impl MainWindow {
     }
 
     pub(crate) fn apply_saved_text_recovery(&mut self, cx: &mut Context<Self>) {
-        if !saved_text_recovery_needed(cx) {
-            return;
-        }
         let Some(environment_id) = self.state.connection.identity.clone() else {
             return;
         };
+        let key = recovery_facts_key(&environment_id, self.view.catalog(), self.view.thread());
+        if self.composer.recovery_facts.as_ref() == Some(&key) {
+            return;
+        }
+        self.composer.recovery_facts = Some(key);
+        if !saved_text_recovery_needed(cx) {
+            return;
+        }
         let facts = live_data_facts(&environment_id, self.view.catalog(), self.view.thread());
         let Some(state) = local_state(cx) else {
             return;

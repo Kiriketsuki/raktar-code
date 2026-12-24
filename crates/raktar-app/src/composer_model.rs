@@ -433,6 +433,48 @@ pub fn live_data_facts(
     facts
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryLoadedThread {
+    pub thread_id: String,
+    pub absent: bool,
+    pub deleted: bool,
+    pub has_projection: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryFactsKey {
+    pub environment_id: String,
+    pub live: bool,
+    pub held_threads: Vec<String>,
+    pub loaded_thread: Option<RecoveryLoadedThread>,
+}
+
+/// The facts that can change saved text recovery for an environment.
+pub fn recovery_facts_key(
+    environment_id: &str,
+    catalog: &CatalogData,
+    loaded: Option<&ThreadData>,
+) -> RecoveryFactsKey {
+    let live = catalog.phase == CatalogPhase::Live;
+    let held: BTreeSet<String> = catalog
+        .threads
+        .iter()
+        .map(|row| row.thread_id.clone())
+        .collect();
+    let loaded_thread = loaded.map(|thread| RecoveryLoadedThread {
+        thread_id: thread.thread_id.clone(),
+        absent: thread.absent,
+        deleted: thread.phase == ThreadPhase::Deleted,
+        has_projection: thread.has_projection,
+    });
+    RecoveryFactsKey {
+        environment_id: environment_id.to_string(),
+        live,
+        held_threads: held.into_iter().collect(),
+        loaded_thread,
+    }
+}
+
 /// Message ids held by a thread projection, including queued messages.
 pub fn projection_message_ids(projection: &Value) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();

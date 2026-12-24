@@ -57,8 +57,8 @@ function Invoke-TimelinePictures {
     Add-SummaryLine ''
     Add-SummaryLine '## Timeline pictures'
     Add-SummaryLine ''
-    Invoke-PictureRun -Palette 'light' -Tag 'timeline-light' -WindowName 'composer-three-lines-light.png' -ScreenName 'timeline-screen-light.png' -DataRelativePath $TimelinePictureDataRelativePath -ArtifactRoot $ArtifactRoot
-    Invoke-PictureRun -Palette 'dark' -Tag 'timeline-dark' -WindowName 'early-row-banner-dark.png' -ScreenName 'timeline-screen-dark.png' -DataRelativePath $TimelineDarkDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'timeline-light' -WindowName 'composer-ten-lines-light.png' -ScreenName 'timeline-screen-light.png' -DataRelativePath $TimelinePictureDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'dark' -Tag 'timeline-dark' -WindowName 'thread-answer-banner-dark.png' -ScreenName 'timeline-screen-dark.png' -DataRelativePath $TimelineDarkDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-approval-light' -WindowName 'timeline-approval.png' -ScreenName 'timeline-approval-screen-light.png' -DataRelativePath $TimelineApprovalLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-approval-dark' -WindowName 'timeline-approval-dark.png' -ScreenName 'timeline-approval-screen-dark.png' -DataRelativePath $TimelineApprovalDarkDataRelativePath -ArtifactRoot $ArtifactRoot
 }

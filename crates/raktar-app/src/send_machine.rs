@@ -717,4 +717,29 @@ mod tests {
             }]
         );
     }
+
+    #[test]
+    fn o3_waits_for_late_is_false_until_a_send_is_abandoned() {
+        let mut machine = SendMachine::new();
+        assert!(!machine.waits_for_late());
+        let request = sample_request("m1", "c1");
+        machine.on_event(SendEvent::Requested(request));
+        assert!(!machine.waits_for_late());
+        machine.on_event(SendEvent::SaveFinished {
+            message_id: "m1".to_string(),
+            outcome: Ok(()),
+            composer_empty: true,
+        });
+        assert!(!machine.waits_for_late());
+        machine.on_event(SendEvent::CommandFinished {
+            command_id: "c1".to_string(),
+            outcome: SendOutcome::NotConfirmed,
+            composer_empty: true,
+        });
+        assert!(machine.waits_for_late());
+        machine.on_event(SendEvent::MessageSeen {
+            message_id: "m1".to_string(),
+        });
+        assert!(!machine.waits_for_late());
+    }
 }

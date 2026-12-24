@@ -173,7 +173,6 @@ pub enum StopLinePhase {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StopLine {
-    pub thread_id: String,
     pub run_id: String,
     pub phase: StopLinePhase,
     pub seconds: u64,
@@ -437,7 +436,6 @@ impl StopModel {
             None
         };
         Some(StopLine {
-            thread_id: thread_id.to_string(),
             run_id: session.run_id.clone(),
             phase,
             seconds,

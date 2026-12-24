@@ -281,9 +281,7 @@ impl MainWindow {
     }
 
     fn stop_focus_place(&self, window: &Window, cx: &Context<Self>) -> StopFocusPlace {
-        if self.work_panel_has_focus(window)
-            || self.work_panel_conversation_focus().is_focused(window)
-        {
+        if self.work_panel_has_focus(window) {
             return StopFocusPlace::WorkPanel;
         }
         if crate::text_field::non_composer_text_field_focused(window, cx) {

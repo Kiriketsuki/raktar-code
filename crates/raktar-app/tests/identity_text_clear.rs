@@ -128,23 +128,28 @@ fn approval_projection() -> Value {
         },
         "runs": [{"run_id": "r1", "ordinal": 1, "status": "running"}],
         "items": [{
-            "item_id": "item-req-1",
+            "item_id": format!("request:{REQUEST_ID}"),
             "thread_id": THREAD_ID,
             "run_id": "r1",
             "ordinal": 1,
             "type": "approval_request",
-            "status": "pending",
+            "status": "waiting",
             "body": {
                 "request_id": REQUEST_ID,
                 "kind": "command",
-                "command": "echo hi"
+                "detail": "echo hi",
+                "reason": "Need permission to run this command.",
+                "paths_unknown": false,
+                "started_at": "2026-12-23T18:00:00Z"
             },
             "updated_at": "2026-12-23T18:00:00Z"
         }],
         "pending_requests": [{
             "request_id": REQUEST_ID,
             "kind": "command",
-            "command": "echo hi"
+            "state": "pending",
+            "answer_state": "live",
+            "created_at": "2026-12-23T18:00:00Z"
         }],
         "position": 1
     })

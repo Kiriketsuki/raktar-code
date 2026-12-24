@@ -413,6 +413,10 @@ impl TimelineModel {
         self.apply_thread_data_change(data).rows_changed()
     }
 
+    pub fn has_loaded_thread(&self) -> bool {
+        self.content.is_some()
+    }
+
     pub(crate) fn apply_thread_data_change(&mut self, data: Option<&ThreadData>) -> TimelineChange {
         let Some(data) = data else {
             return TimelineChange::default();

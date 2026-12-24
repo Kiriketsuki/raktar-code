@@ -12,7 +12,7 @@ use gpui::{
     TestAppContext, VisualTestContext, point, px,
 };
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadRow};
-use raktar_app::local_state::ThreadTextKey;
+use raktar_app::local_state::{LocalState, ThreadTextKey, make_empty_project_draft};
 use raktar_app::queue_texts;
 use raktar_app::route_view::{Route, ThreadData};
 use raktar_app::settings_model::SettingsPageId;
@@ -46,7 +46,16 @@ struct Round3Harness {
 
 impl Round3Harness {
     fn open(cx: &mut TestAppContext, name: &str, projection: Value) -> Self {
-        let (dir, window, mut visual) = open_window(cx, name, |_| {});
+        Self::open_with_state(cx, name, projection, |_| {})
+    }
+
+    fn open_with_state(
+        cx: &mut TestAppContext,
+        name: &str,
+        projection: Value,
+        prepare: impl FnOnce(&TempDir),
+    ) -> Self {
+        let (dir, window, mut visual) = open_window(cx, name, prepare);
         setup_thread(&mut visual, window, projection);
         let queue = Arc::new(RecordingQueueCall::default());
         let send = Arc::new(RecordingSendCall::new(dir.path()));
@@ -236,6 +245,12 @@ impl Round3Harness {
             }
             self.scroll_pixels(180.0);
         }
+        for _ in 0..40 {
+            if self.bounds(selector).is_some() {
+                break;
+            }
+            self.scroll_pixels(-180.0);
+        }
         let b = self.expect_bounds(selector);
         if b.origin.y.as_f32() > top_y {
             let shift = b.origin.y.as_f32() - top_y + 4.0;
@@ -243,7 +258,7 @@ impl Round3Harness {
         }
         let after = self.expect_bounds(selector);
         assert!(
-            after.origin.y.as_f32() <= top_y + 6.0 && after.bottom().as_f32() > top_y,
+            after.origin.y.as_f32() <= top_y + 1.0 && after.bottom().as_f32() > top_y,
             "failed to place {selector} at top {top_y}: got {after:?}"
         );
         assert!(self.bounds("timeline-row-m1").is_none());
@@ -333,8 +348,22 @@ fn absent_thread(revision: u64) -> ThreadData {
     }
 }
 
+const HOME_DRAFT_SPACES: &str = "   ";
+
+fn seed_reusable_home_draft(dir: &TempDir) {
+    let mut state = LocalState::default();
+    let mut draft = make_empty_project_draft("d-home".to_string(), ENVIRONMENT_ID, PROJECT_ID, 1);
+    draft.text = HOME_DRAFT_SPACES.to_string();
+    state.drafts.insert(draft.draft_id.clone(), draft);
+    let _ = FileStateStore::new(dir.path()).save_state(&state);
+}
+
 fn return_home_check(cx: &mut TestAppContext, name: &str, catalog_first: bool, with_project: bool) {
-    let mut h = Round3Harness::open(cx, name, two_queued(TEXT_1, TEXT_2));
+    let mut h = Round3Harness::open_with_state(cx, name, two_queued(TEXT_1, TEXT_2), |dir| {
+        if with_project {
+            seed_reusable_home_draft(dir);
+        }
+    });
     h.set_text(PRIOR_TEXT);
     h.wait_saved_text(Some(PRIOR_TEXT));
     h.click_q(queue_texts::QUEUE_REMOVE_PREFIX, Q2);
@@ -355,8 +384,13 @@ fn return_home_check(cx: &mut TestAppContext, name: &str, catalog_first: bool, w
         assert_eq!(h.route(), Route::Home);
         assert_eq!(h.text().as_deref(), Some(""));
     } else {
-        assert!(matches!(h.route(), Route::Draft { .. }));
-        assert_ne!(h.text().as_deref(), Some("edited secret"));
+        assert_eq!(
+            h.route(),
+            Route::Draft {
+                draft_id: "d-home".to_string(),
+            }
+        );
+        assert_eq!(h.text().as_deref(), Some(HOME_DRAFT_SPACES));
     }
     h.apply_cat(catalog(ACTIVE_RUN, "running"));
     h.open_thread_route(THREAD_ID);
@@ -532,7 +566,7 @@ fn t2_manual_route_switch_thread_home_and_settings_during_edit(cx: &mut TestAppC
 
 #[gpui::test]
 fn t3_cancel_during_update_changes_nothing_in_window(cx: &mut TestAppContext) {
-    let mut h = Round3Harness::open(cx, "t3-cancel-updating", two_queued(TEXT_1, TEXT_2));
+    let mut h = Round3Harness::open(cx, "r3-cancel-updating", two_queued(TEXT_1, TEXT_2));
     h.set_text(PRIOR_TEXT);
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
     h.set_text("updating text");
@@ -573,6 +607,17 @@ fn t4_stale_failure_ignored_and_late_accepted_closes_retry(cx: &mut TestAppConte
     assert!(h.is_updating());
     assert!(h.bounds(queue_texts::EDIT_NOTICE_ID).is_none());
 
+    h.reply_edit(
+        first.0.clone(),
+        first.1,
+        Err(ClientError::transport(
+            FailureReason::ConnectionBreak,
+            "stale lost",
+        )),
+    );
+    assert!(h.is_updating());
+    assert!(h.bounds(queue_texts::EDIT_NOTICE_ID).is_none());
+
     h.reply_edit(first.0, first.1, Ok(EditQueuedMessageReply { cursor: 1 }));
     assert!(!h.is_editing());
     assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
@@ -593,13 +638,22 @@ fn t5_keyboard_remove_focus_respects_user_move_and_open_edit(cx: &mut TestAppCon
     ]);
     let mut h = Round3Harness::open(cx, "t5-user-move-edit", three.clone());
 
-    // User moves focus after pressing Remove by key -> focus does not jump on removal.
+    // User moves focus to Q1 Edit after pressing Remove on Q2 by key.
     h.focus_nth_label(queue_texts::REMOVE_ARIA_LABEL, 1);
     h.press("enter");
-    h.press("tab");
-    let user_focus = focused_label(&h.tree());
+    h.focus_nth_label(queue_texts::EDIT_ARIA_LABEL, 0);
+    assert_eq!(
+        focused_label(&h.tree()).as_deref(),
+        Some(queue_texts::EDIT_ARIA_LABEL)
+    );
     h.apply_proj(without_q2.clone());
-    assert_eq!(focused_label(&h.tree()), user_focus);
+    assert_eq!(
+        focused_label(&h.tree()).as_deref(),
+        Some(queue_texts::EDIT_ARIA_LABEL)
+    );
+    h.press("enter");
+    assert_eq!(h.text().as_deref(), Some(TEXT_1));
+    h.click_q(queue_texts::QUEUE_CANCEL_PREFIX, Q1);
 
     // Edit opens while remove is in flight -> focus stays in composer for the open edit.
     h.apply_proj(three);

@@ -694,6 +694,20 @@ fn t4_stale_failure_ignores_old_attempt_while_late_accepted_still_closes() {
     );
     assert!(model.is_updating());
     assert!(model.standing_notice(THREAD_ID).is_none());
+    assert!(
+        model
+            .on_edit_reply(
+                "cmd-1",
+                1,
+                QueueEditOutcome::LostAnswer {
+                    reason: "old lost answer".to_string(),
+                },
+                "Prior",
+            )
+            .is_empty()
+    );
+    assert!(model.is_updating());
+    assert!(model.standing_notice(THREAD_ID).is_none());
 
     // Late Accepted of attempt 1 still counts as accepted for the same command id.
     let done = model.on_edit_reply("cmd-1", 1, QueueEditOutcome::Accepted, "Prior");

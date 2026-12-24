@@ -56,7 +56,7 @@ pub struct QueueHost {
     pub(crate) rows: Vec<QueuedMessageRow>,
     pub(crate) call: Option<Arc<dyn QueueCall>>,
     pub(crate) can_operate: bool,
-    pub(crate) pending_focus: Option<PendingRemoveFocus>,
+    pub(crate) pending_focus: Vec<PendingRemoveFocus>,
     pub(crate) remove_focus_by_run: HashMap<String, FocusHandle>,
     pub(crate) pending_composer_focus: bool,
     pub(crate) notice_close_focus: FocusHandle,
@@ -70,7 +70,7 @@ impl QueueHost {
             rows: Vec::new(),
             call: None,
             can_operate: LOCAL_SESSION_CAN_OPERATE,
-            pending_focus: None,
+            pending_focus: Vec::new(),
             remove_focus_by_run: HashMap::new(),
             pending_composer_focus: false,
             notice_close_focus: control_focus_handle(cx),
@@ -325,7 +325,7 @@ impl MainWindow {
         let key = self.current_thread_key();
         let actions = self.queue.model.on_thread_changed(key.as_ref());
         self.apply_queue_actions(actions, cx);
-        self.queue.pending_focus = None;
+        self.queue.pending_focus.clear();
         self.queue.pending_composer_focus = false;
         self.queue.rows.clear();
     }
@@ -373,7 +373,7 @@ impl MainWindow {
             .model
             .on_environment_identity_changed(old_identity);
         self.queue.rows.clear();
-        self.queue.pending_focus = None;
+        self.queue.pending_focus.clear();
         self.queue.pending_composer_focus = false;
         self.prune_remove_focus_handles();
         self.apply_queue_actions(actions, cx);
@@ -426,14 +426,14 @@ impl MainWindow {
     ) {
         if self.focus_blocked_by_open_part(cx) {
             self.queue.pending_composer_focus = false;
-            self.queue.pending_focus = None;
+            self.queue.pending_focus.clear();
             return;
         }
         if self.queue.pending_composer_focus {
             self.queue.pending_composer_focus = false;
             self.focus_composer_handle(window, cx);
         }
-        if self.queue.pending_focus.is_some() {
+        if !self.queue.pending_focus.is_empty() {
             let weak = cx.weak_entity();
             window.defer(cx, move |window, cx| {
                 let _ = weak.update(cx, |this, cx| {
@@ -448,18 +448,22 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pending) = self.queue.pending_focus.take() else {
-            return;
-        };
-        if self.focus_blocked_by_open_part(cx) || self.is_editing_queued_message() {
+        let pending = std::mem::take(&mut self.queue.pending_focus);
+        if pending.is_empty()
+            || self.focus_blocked_by_open_part(cx)
+            || self.is_editing_queued_message()
+        {
             return;
         }
         sync_focus_origin(window, cx);
-        if !has_pending_focus_return_for(&pending.remove_focus, window, cx) {
+        let Some(chosen) = pending
+            .into_iter()
+            .find(|item| has_pending_focus_return_for(&item.remove_focus, window, cx))
+        else {
             return;
-        }
+        };
         clear_pending_focus_return(window, cx);
-        if !self.focus_first_valid_queue_row(&pending.plan.candidates, window, cx) {
+        if !self.focus_first_valid_queue_row(&chosen.plan.candidates, window, cx) {
             self.focus_composer_handle(window, cx);
         }
         cx.notify();
@@ -569,54 +573,75 @@ impl MainWindow {
     }
 
     fn apply_queue_action(&mut self, action: QueueEditAction, cx: &mut Context<Self>) {
+        use QueueEditAction as A;
         match action {
-            QueueEditAction::SetComposerText {
+            A::SetComposerText {
                 key,
                 text,
                 persist_unsent,
                 focus,
             } => self.apply_set_composer_text(key, text, persist_unsent, focus, cx),
-            QueueEditAction::RestoreSavedUnsent { key, focus } => {
-                if self.current_thread_key().as_ref() == Some(&key) {
-                    let text = self.live_saved_unsent(&key, cx);
-                    self.apply_composer_text_change(&text, focus, cx);
-                }
+            A::RestoreSavedUnsent { key, focus } => {
+                self.apply_restore_saved_unsent(&key, focus, cx);
             }
-            QueueEditAction::ClearComposer { key } => {
-                if self.composer.bound_thread.as_ref() == Some(&key) {
-                    self.apply_composer_text_change("", false, cx);
-                }
-            }
-            QueueEditAction::SendEdit {
+            A::ClearComposer { key } => self.apply_clear_composer(&key, cx),
+            A::SendEdit {
                 command_id,
                 attempt_id,
                 thread_id,
                 run_id,
                 text,
-            } => {
-                let input = EditQueuedMessageInput {
+            } => self.start_queue_edit_command(
+                command_id,
+                attempt_id,
+                EditQueuedMessageInput {
                     thread_id,
                     run_id,
                     text,
-                };
-                self.start_queue_edit_command(command_id, attempt_id, input, cx);
-            }
-            QueueEditAction::SendRemove {
+                },
+                cx,
+            ),
+            A::SendRemove {
                 command_id,
                 thread_id,
                 run_id,
-            } => {
-                let input = RemoveQueuedMessageInput { thread_id, run_id };
-                self.start_queue_remove_command(command_id, input, cx);
-            }
-            QueueEditAction::PushTimedNotice { id, kind, text } => {
+            } => self.start_queue_remove_command(
+                command_id,
+                RemoveQueuedMessageInput { thread_id, run_id },
+                cx,
+            ),
+            A::PushTimedNotice { id, kind, text } => {
                 self.push_notice(Notice::timed(id, kind, text), cx);
             }
-            QueueEditAction::MoveFocusAfterRemove { run_id, plan } => {
-                if let Some(remove_focus) = self.queue.remove_focus_by_run.remove(&run_id) {
-                    self.queue.pending_focus = Some(PendingRemoveFocus { remove_focus, plan });
-                }
+            A::MoveFocusAfterRemove { run_id, plan } => {
+                self.queue_pending_remove_focus(&run_id, plan);
             }
+        }
+    }
+
+    fn apply_clear_composer(&mut self, key: &ThreadTextKey, cx: &mut Context<Self>) {
+        if self.composer.bound_thread.as_ref() == Some(key) {
+            self.apply_composer_text_change("", false, cx);
+        }
+    }
+
+    fn queue_pending_remove_focus(&mut self, run_id: &str, plan: RemoveFocusPlan) {
+        if let Some(remove_focus) = self.queue.remove_focus_by_run.remove(run_id) {
+            self.queue
+                .pending_focus
+                .push(PendingRemoveFocus { remove_focus, plan });
+        }
+    }
+
+    fn apply_restore_saved_unsent(
+        &mut self,
+        key: &ThreadTextKey,
+        focus: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_thread_key().as_ref() == Some(key) {
+            let text = self.live_saved_unsent(key, cx);
+            self.apply_composer_text_change(&text, focus, cx);
         }
     }
 

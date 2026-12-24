@@ -294,7 +294,7 @@ pub(crate) fn restore_place(
     list: &ListState,
     entries: &[TimelineEntry],
     rows: &[TimelineRow],
-    entry_count: usize,
+    thread_loaded: bool,
     place: &KeptPlace,
 ) -> bool {
     if place.first_row.is_empty() {
@@ -312,7 +312,7 @@ pub(crate) fn restore_place(
         return true;
     }
     let row_exists = rows.iter().any(|row| row_id(row) == place.first_row);
-    if row_exists || entry_count == 0 {
+    if row_exists || !thread_loaded {
         return false;
     }
     if place.at_end {

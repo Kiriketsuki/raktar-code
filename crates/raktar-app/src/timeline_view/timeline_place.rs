@@ -11,15 +11,26 @@ impl TimelineView {
     pub(super) fn scroll_identity(&self) -> Option<(String, Option<usize>, gpui::Pixels)> {
         let top = self.list.logical_scroll_top();
         let entries = self.entries.borrow();
-        if top.item_ix >= entries.len() {
+        let tail_count = self.queue_tail.entry_count();
+        if top.item_ix >= entries.len() && tail_count > 0 {
             let tail_index = top.item_ix.saturating_sub(entries.len());
+            let (clamped, offset) = if tail_index >= tail_count {
+                (tail_count - 1, px(0.0))
+            } else {
+                (tail_index, top.offset_in_item)
+            };
             return self
                 .queue_tail
-                .entry_id(tail_index)
-                .map(|id| (id, None, top.offset_in_item));
+                .entry_id(clamped)
+                .map(|id| (id, None, offset));
         }
         let rows = self.rows.borrow();
-        entry_identity(&entries, &rows, top.item_ix, top.offset_in_item)
+        let offset = if top.item_ix >= entries.len() {
+            px(0.0)
+        } else {
+            top.offset_in_item
+        };
+        entry_identity(&entries, &rows, top.item_ix, offset)
     }
 
     pub(super) fn previous_visible_rows(&self) -> Vec<String> {
@@ -79,9 +90,6 @@ impl TimelineView {
         if !is_tail_id(&place.first_row) {
             return None;
         }
-        if self.entry_count == 0 {
-            return Some(false);
-        }
         let base_len = self.entries.borrow().len();
         if let Some(tail_ix) = self.queue_tail.entry_index(&place.first_row) {
             self.list.scroll_to(ListOffset {
@@ -89,6 +97,9 @@ impl TimelineView {
                 offset_in_item: px(place.offset.max(0) as f32),
             });
             return Some(true);
+        }
+        if !self.model.has_loaded_thread() {
+            return Some(false);
         }
         self.scroll_to_tail_fallback();
         Some(true)
@@ -102,6 +113,7 @@ impl TimelineView {
                 offset_in_item: px(0.0),
             });
         } else if self.entry_count > 0 {
+            self.pinned_to_end = true;
             self.list.scroll_to_end();
         }
     }

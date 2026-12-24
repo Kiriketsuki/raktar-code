@@ -63,20 +63,7 @@ impl MainWindow {
         let popup_open = self.chooser_popup_open(cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().open(route);
-        if self.route_is_missing_draft(cx) {
-            self.replace_route(Route::Home, window, cx);
-            return;
-        }
-        self.maybe_start_home_draft(cx);
-        self.sync_thread_visit(Some(window.is_window_active()), cx);
-        self.sync_work_panel_overlay(Some(&mut *window), cx);
-        self.sync_thread(before, cx);
-        self.sync_run_failure_notice(cx);
-        self.sync_composer_for_route(cx);
-        if popup_open {
-            self.focus_after_popup_route_change(window, cx);
-        }
-        cx.notify();
+        self.finish_route_change(before, popup_open, window, cx);
     }
 
     pub fn replace_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -85,9 +72,18 @@ impl MainWindow {
         let popup_open = self.chooser_popup_open(cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().replace(route);
+        self.finish_route_change(before, popup_open, window, cx);
+    }
+
+    fn finish_route_change(
+        &mut self,
+        before: Option<String>,
+        popup_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.route_is_missing_draft(cx) {
-            self.replace_route(Route::Home, window, cx);
-            return;
+            self.view = self.view.clone().replace(Route::Home);
         }
         self.maybe_start_home_draft(cx);
         self.sync_thread_visit(Some(window.is_window_active()), cx);

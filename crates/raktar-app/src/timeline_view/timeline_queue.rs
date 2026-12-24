@@ -100,21 +100,15 @@ impl TimelineView {
         previous_visible: Vec<String>,
     ) {
         let base_count = self.entries.borrow().len();
-        let old_total = base_count.saturating_add(old_tail);
         let new_total = base_count.saturating_add(new_tail);
-        match (old_total, new_total) {
-            (_, 0) => self.list.reset(0),
-            (0, new_total) => {
+        match new_total {
+            0 => self.list.reset(0),
+            new_total if old_tail != new_tail => {
+                // Keep uniform height hints on unrendered tail rows so scroll math stays stable.
                 self.list
                     .reset_with_uniform_height(new_total, px(TIMELINE_ROW_HEIGHT_HINT));
             }
-            (old_total, new_total) if old_tail != new_tail => {
-                self.list.splice(base_count..old_total, new_tail);
-                if new_tail > 0 {
-                    self.remeasure_entries(base_count..new_total);
-                }
-            }
-            (_, new_total) if new_tail > 0 => {
+            new_total if new_tail > 0 => {
                 self.remeasure_entries(base_count..new_total);
             }
             _ => {}
@@ -159,6 +153,9 @@ impl TimelineView {
             self.last_column_width = column.width;
             if self.entry_count > 0 {
                 self.remeasure_entries(0..self.entry_count);
+                if self.pinned_to_end {
+                    self.list.scroll_to_end();
+                }
             }
         }
         column.width

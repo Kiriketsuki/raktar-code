@@ -50,6 +50,7 @@ impl TimelineView {
     fn scroll_page(&mut self, down: bool) {
         let page = self.list.viewport_bounds().size.height.as_f32() * PAGE_SCROLL_FRACTION;
         self.pending_place = None;
+        self.pinned_to_end = false;
         if !down {
             self.model.person_scrolled(f32::INFINITY);
         }
@@ -63,6 +64,7 @@ impl TimelineView {
 
     fn scroll_home(&mut self) {
         self.pending_place = None;
+        self.pinned_to_end = false;
         self.model.person_scrolled(f32::INFINITY);
         if self.entry_count > 0 {
             self.list.scroll_to(ListOffset {

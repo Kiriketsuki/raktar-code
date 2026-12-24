@@ -58,6 +58,7 @@ pub struct TimelineView {
     text_heights: TextHeights,
     dirty_sources: BTreeSet<String>,
     pending_place: Option<KeptPlace>,
+    pub(super) pinned_to_end: bool,
     container_focus: FocusHandle,
     free_focus: Option<FocusHandle>,
     pub(crate) focus: FocusMap,
@@ -119,6 +120,7 @@ impl TimelineView {
             text_heights: Rc::new(RefCell::new(TextHeightCache::new())),
             dirty_sources: BTreeSet::new(),
             pending_place: None,
+            pinned_to_end: false,
             container_focus: cx.focus_handle(),
             free_focus,
             focus: Rc::new(RefCell::new(HashMap::new())),
@@ -164,6 +166,7 @@ impl TimelineView {
         }
         let saved = self.model.open_thread(thread_id);
         self.pending_place = saved;
+        self.pinned_to_end = false;
         self.rows = Rc::new(RefCell::new(Vec::new()));
         self.entries = Rc::new(RefCell::new(Vec::new()));
         self.entry_ranges.clear();
@@ -256,6 +259,7 @@ impl TimelineView {
 
     pub(crate) fn jump_to_end(&mut self, cx: &mut Context<Self>) {
         self.pending_place = None;
+        self.pinned_to_end = false;
         self.model.jump_to_end();
         self.list.scroll_to_end();
         cx.notify();
@@ -292,6 +296,7 @@ impl TimelineView {
 
     fn on_list_scrolled(&mut self, list: &ListState, cx: &mut Context<Self>) {
         self.pending_place = None;
+        self.pinned_to_end = false;
         let distance = distance_from_end(list, self.entry_count);
         self.model.person_scrolled(distance);
         cx.notify();
@@ -413,6 +418,7 @@ impl TimelineView {
         previous_entry: Option<(String, Option<usize>, gpui::Pixels)>,
         previous_visible: Vec<String>,
     ) {
+        self.pinned_to_end = false;
         if self.model.follow().is_following() {
             self.pending_place = None;
             if self.entry_count > 0 {
@@ -547,7 +553,7 @@ impl TimelineView {
             updated |= self.flush_source(&id, cx);
         }
         if updated {
-            if self.model.follow().is_following() {
+            if self.model.follow().is_following() || self.pinned_to_end {
                 self.list.scroll_to_end();
             }
             if let Some(place) = self.pending_place.clone()
@@ -684,12 +690,16 @@ impl TimelineView {
         if let Some(done) = self.try_restore_tail_place(place) {
             return done;
         }
+        let thread_loaded = self.model.has_loaded_thread();
         let entries = self.entries.borrow();
         let rows = self.rows.borrow();
-        if restore_place(&self.list, &entries, &rows, self.entry_count, place) {
+        if restore_place(&self.list, &entries, &rows, thread_loaded, place) {
+            if place.at_end && !rows.iter().any(|row| row_id(row) == place.first_row) {
+                self.pinned_to_end = true;
+            }
             return true;
         }
-        if self.text_sources.contains_key(&place.first_row) {
+        if !thread_loaded || self.text_sources.contains_key(&place.first_row) {
             return false;
         }
         restore_parsed_place(&self.list, &entries, &rows, place)

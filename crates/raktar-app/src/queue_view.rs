@@ -471,17 +471,11 @@ fn edit_button(
     )
 }
 
-fn remove_button(
-    theme: &Theme,
+fn remove_button_spec(
     run_id: &str,
     state: &QueueRowRenderState,
-    focus_map: &Rc<RefCell<HashMap<String, FocusHandle>>>,
-    cx: &mut App,
-) -> Stateful<Div> {
-    let focus = ensure_queue_focus(focus_map, &format!("{REMOVE_FOCUS_PREFIX}{run_id}"), || {
-        control_focus_handle(cx)
-    });
-    let enabled = state.connected && !state.removing;
+    focus: FocusHandle,
+) -> QueueButtonSpec {
     let label = if state.removing {
         queue_texts::REMOVING_LABEL
     } else {
@@ -494,34 +488,44 @@ fn remove_button(
     } else {
         None
     };
+    QueueButtonSpec {
+        id: format!("{}{}", queue_texts::QUEUE_REMOVE_PREFIX, run_id),
+        label,
+        aria_label: queue_texts::REMOVE_ARIA_LABEL,
+        enabled: state.connected && !state.removing,
+        disabled_reason,
+        focus,
+        origin: state.origin,
+    }
+}
+
+fn remove_button(
+    theme: &Theme,
+    run_id: &str,
+    state: &QueueRowRenderState,
+    focus_map: &Rc<RefCell<HashMap<String, FocusHandle>>>,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let focus = ensure_queue_focus(focus_map, &format!("{REMOVE_FOCUS_PREFIX}{run_id}"), || {
+        control_focus_handle(cx)
+    });
     let target = state.target.clone();
     let run_id_owned = run_id.to_string();
     let return_focus = focus.clone();
-    queue_action_button(
-        theme,
-        QueueButtonSpec {
-            id: format!("{}{}", queue_texts::QUEUE_REMOVE_PREFIX, run_id),
-            label,
-            aria_label: queue_texts::REMOVE_ARIA_LABEL,
-            enabled,
-            disabled_reason,
-            focus,
-            origin: state.origin,
-        },
-        move |by_key, window, cx| {
-            let return_handle = if by_key {
-                crate::control_look::record_pending_check_return(return_focus.clone(), window, cx);
-                Some(return_focus.clone())
-            } else {
-                None
-            };
-            if let Some(target) = target.as_ref() {
-                let _ = target.update(cx, |view, cx| {
-                    view.handle_queue_remove(run_id_owned.clone(), by_key, return_handle, cx);
-                });
-            }
-        },
-    )
+    let spec = remove_button_spec(run_id, state, focus);
+    queue_action_button(theme, spec, move |by_key, window, cx| {
+        let return_handle = if by_key {
+            crate::control_look::record_pending_check_return(return_focus.clone(), window, cx);
+            Some(return_focus.clone())
+        } else {
+            None
+        };
+        if let Some(target) = target.as_ref() {
+            let _ = target.update(cx, |view, cx| {
+                view.handle_queue_remove(run_id_owned.clone(), by_key, return_handle, cx);
+            });
+        }
+    })
 }
 
 struct QueueButtonSpec {

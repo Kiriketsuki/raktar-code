@@ -520,12 +520,12 @@ fn scroll_down_until_top(
     panic!("could not scroll {target_selector} to top above {above_selector}");
 }
 
-fn assert_cut_commands_hidden(visual: &VisualTestContext) {
+fn assert_cut_commands_hidden(visual: &mut VisualTestContext) {
     assert!(visual.debug_bounds("timeline-tool-row-c1").is_none());
     assert!(visual.debug_bounds("timeline-tool-row-c2").is_none());
 }
 
-fn assert_ended_order(visual: &VisualTestContext) {
+fn assert_ended_order(visual: &mut VisualTestContext) {
     let u1 = visual.debug_bounds("timeline-row-u1").expect("u1 bounds");
     let run_fold = visual
         .debug_bounds(RUN_FOLD_SELECTOR)
@@ -541,7 +541,7 @@ fn assert_ended_order(visual: &VisualTestContext) {
     assert!(split.origin.y < a1.origin.y);
 }
 
-fn assert_working_order(visual: &VisualTestContext) {
+fn assert_working_order(visual: &mut VisualTestContext) {
     let u1 = visual.debug_bounds("timeline-row-u1").expect("u1 bounds");
     let status = visual.debug_bounds(STATUS_ROW_SELECTOR).expect("status");
     let cut = visual.debug_bounds(CUT_FOLD_SELECTOR).expect("cut fold");
@@ -561,8 +561,8 @@ fn b79_b80_a26_cut_work_row_while_working_then_ended_flow(cx: &mut TestAppContex
         steered_items(false, false),
     );
     open_thread(&mut visual, window, working);
-    assert_working_order(&visual);
-    assert_cut_commands_hidden(&visual);
+    assert_working_order(&mut visual);
+    assert_cut_commands_hidden(&mut visual);
     let live_tree = a11y_tree(&mut visual);
     assert_fold_node(&live_tree, CUT_WORK_LABEL, STATE_CLOSED, STATE_OPEN);
     let ended = thread_data(
@@ -572,9 +572,9 @@ fn b79_b80_a26_cut_work_row_while_working_then_ended_flow(cx: &mut TestAppContex
         steered_items(true, true),
     );
     update_thread(&mut visual, window, ended);
-    assert_ended_order(&visual);
+    assert_ended_order(&mut visual);
     assert!(visual.debug_bounds(CUT_FOLD_SELECTOR).is_none());
-    assert_cut_commands_hidden(&visual);
+    assert_cut_commands_hidden(&mut visual);
     assert!(visual.debug_bounds("timeline-tool-row-c3").is_none());
     let ended_tree = a11y_tree(&mut visual);
     assert_fold_node(&ended_tree, RUN_ENDED_LABEL, STATE_CLOSED, STATE_OPEN);
@@ -587,7 +587,7 @@ fn b79_b80_a26_cut_work_row_while_working_then_ended_flow(cx: &mut TestAppContex
     assert_fold_node(&split_tree, SPLIT_WORKED_LABEL, STATE_OPEN, STATE_CLOSED);
     click_selector(&mut visual, RUN_FOLD_SELECTOR);
     assert!(visual.debug_bounds(CUT_FOLD_SELECTOR).is_some());
-    assert_cut_commands_hidden(&visual);
+    assert_cut_commands_hidden(&mut visual);
     click_selector(&mut visual, CUT_FOLD_SELECTOR);
     assert!(visual.debug_bounds("timeline-tool-row-c1").is_some());
     assert!(visual.debug_bounds("timeline-tool-row-c2").is_some());
@@ -676,7 +676,7 @@ fn b80_cut_work_fold_a11y_tab_order_and_keyboard_toggle(cx: &mut TestAppContext)
     assert_fold_node(&after_enter, CUT_WORK_LABEL, STATE_OPEN, STATE_CLOSED);
     assert_eq!(focused_label(&after_enter).as_deref(), Some(CUT_WORK_LABEL));
     press_key(&mut visual, "space");
-    assert_cut_commands_hidden(&visual);
+    assert_cut_commands_hidden(&mut visual);
     let after_space = a11y_tree(&mut visual);
     assert_fold_node(&after_space, CUT_WORK_LABEL, STATE_CLOSED, STATE_OPEN);
     assert_eq!(focused_label(&after_space).as_deref(), Some(CUT_WORK_LABEL));

@@ -20,8 +20,7 @@ use agent_client_protocol::{Client, Error, ErrorCode, Result};
 use serde_json::json;
 
 use notification::{
-    is_allowed, permission_choice, permission_options, send_message, send_tool_result,
-    send_tool_status, send_update,
+    is_allowed, permission_options, send_message, send_tool_result, send_tool_status, send_update,
 };
 
 use crate::CANCEL_RECEIVED;
@@ -36,7 +35,8 @@ const FILE_NO_CHANGE_MESSAGE: &str = "No change to notes.md.";
 const ASK_COMMAND: &str = "echo hello";
 const ASK_TOOL_ID: &str = "by-hand-ask";
 const ASK_TOOL_TITLE: &str = "Run echo hello";
-const ASK_NOT_RUN_OUTPUT: &str = "Not run.";
+const ASK_YES_REPLY: &str = "You said yes.";
+const ASK_NO_REPLY: &str = "You said no.";
 const FILE_TOOL_ID: &str = "by-hand-file";
 const WAIT_TOOL_ID: &str = "by-hand-wait";
 const WAIT_TOOL_TITLE: &str = "Wait for stop";
@@ -338,15 +338,9 @@ async fn run_ask(turn: TurnContext, request: RequestPermissionRequest) -> Result
     } = turn;
     let permission = cx.send_request(request).block_task().await?;
     let cancelled = CANCEL_RECEIVED.swap(false, Ordering::SeqCst);
-    let choice = permission_choice(&permission.outcome);
-    let reply = format!("You chose: {choice}.");
-    send_tool_result(
-        &cx,
-        &session_id,
-        ASK_TOOL_ID,
-        ToolCallStatus::Completed,
-        ASK_NOT_RUN_OUTPUT,
-    )?;
+    let allowed = is_allowed(&permission.outcome);
+    let reply = if allowed { ASK_YES_REPLY } else { ASK_NO_REPLY };
+    finish_ask_tool(&cx, &session_id, allowed)?;
     send_message(&cx, &session_id, &reply)?;
     let reason = if cancelled {
         StopReason::Cancelled
@@ -358,9 +352,45 @@ async fn run_ask(turn: TurnContext, request: RequestPermissionRequest) -> Result
         &folder,
         &session_id,
         &user_text,
-        Some(&reply),
+        Some(reply),
         reason,
     )
+}
+
+fn finish_ask_tool(cx: &ConnectionTo<Client>, session_id: &str, allowed: bool) -> Result<()> {
+    if !allowed {
+        return send_tool_result(cx, session_id, ASK_TOOL_ID, ToolCallStatus::Failed, None);
+    }
+    match run_ask_command() {
+        Ok(output) => send_tool_result(
+            cx,
+            session_id,
+            ASK_TOOL_ID,
+            ToolCallStatus::Completed,
+            Some(&output),
+        ),
+        Err(_) => send_tool_result(cx, session_id, ASK_TOOL_ID, ToolCallStatus::Failed, None),
+    }
+}
+
+fn run_ask_command() -> std::io::Result<String> {
+    let output = ask_command().output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other("ask command failed"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn ask_command() -> std::process::Command {
+    if cfg!(windows) {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/c", ASK_COMMAND]);
+        command
+    } else {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", ASK_COMMAND]);
+        command
+    }
 }
 
 fn spawn_file(context: PromptContext) -> Result<()> {
@@ -445,7 +475,7 @@ async fn run_file(
     } else {
         (FILE_NO_CHANGE_MESSAGE.to_owned(), ToolCallStatus::Failed)
     };
-    send_tool_result(&cx, &session_id, FILE_TOOL_ID, status, &reply)?;
+    send_tool_result(&cx, &session_id, FILE_TOOL_ID, status, Some(&reply))?;
     send_message(&cx, &session_id, &reply)?;
     let reason = if cancelled {
         StopReason::Cancelled

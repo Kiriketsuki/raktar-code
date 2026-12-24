@@ -44,15 +44,19 @@ pub(super) fn send_tool_result(
     session_id: &str,
     tool_call_id: &str,
     status: ToolCallStatus,
-    text: &str,
+    text: Option<&str>,
 ) -> Result<()> {
-    let content = vec![ToolCallContent::Content(Content::new(ContentBlock::Text(
-        TextContent::new(text),
-    )))];
-    let update = ToolCallUpdate::new(
-        ToolCallId::new(tool_call_id),
-        ToolCallUpdateFields::new().status(status).content(content),
-    );
+    let fields = ToolCallUpdateFields::new().status(status);
+    let fields = match text {
+        Some(text) => {
+            let content = vec![ToolCallContent::Content(Content::new(ContentBlock::Text(
+                TextContent::new(text),
+            )))];
+            fields.content(content)
+        }
+        None => fields,
+    };
+    let update = ToolCallUpdate::new(ToolCallId::new(tool_call_id), fields);
     send_update(cx, session_id, SessionUpdate::ToolCallUpdate(update))
 }
 
@@ -69,14 +73,6 @@ pub(super) fn permission_options() -> Vec<PermissionOption> {
             PermissionOptionKind::RejectOnce,
         ),
     ]
-}
-
-pub(super) fn permission_choice(outcome: &RequestPermissionOutcome) -> String {
-    match outcome {
-        RequestPermissionOutcome::Selected(selected) => selected.option_id.to_string(),
-        RequestPermissionOutcome::Cancelled => "cancelled".to_owned(),
-        _ => "unknown".to_owned(),
-    }
 }
 
 pub(super) fn is_allowed(outcome: &RequestPermissionOutcome) -> bool {

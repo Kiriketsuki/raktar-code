@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{AppContext, TestAppContext, VisualTestContext};
 use raktar_client::{
     CatalogPhase, ConnectionState, ConnectionUpdate, PermissionMode, SendMessageInput, ThreadPhase,
 };

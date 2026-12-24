@@ -85,6 +85,8 @@ function Get-WindowMetrics {
         ClientHeight = $clientHeight
         ClientX = $clientOrigin.X
         ClientY = $clientOrigin.Y
+        PhysicalClientX = [int]$origin.X
+        PhysicalClientY = [int]$origin.Y
         BoundsX = $boundsOrigin.X
         BoundsY = $boundsOrigin.Y
         Dpi = [int]$dpi

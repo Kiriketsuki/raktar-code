@@ -12,6 +12,7 @@ use crate::shortcuts::{Platform, chord_keybinding_text, effective_sidebar_toggle
 use crate::sidebar_frame::{ControlPlace, SidebarFrame, SidebarMode};
 use crate::sidebar_view::{
     ToggleSidebar, render_sidebar_control, render_sidebar_overlay, render_sidebar_panel,
+    render_sidebar_settings_control,
 };
 use crate::theme::Theme;
 use crate::top_bar::{TopBarFocus, render_top_bar, render_top_bar_content};
@@ -210,7 +211,9 @@ impl MainWindow {
         match view.sidebar {
             SidebarMode::Docked => {
                 let list = self.render_sidebar_content(theme, cx);
-                row.child(render_sidebar_panel(theme, list)).child(content)
+                let settings = self.sidebar_settings_control(theme, cx);
+                row.child(render_sidebar_panel(theme, list, settings))
+                    .child(content)
             }
             SidebarMode::Overlay => {
                 let close_press =
@@ -218,15 +221,24 @@ impl MainWindow {
                         this.on_overlay_outside_press(window, cx);
                     });
                 let list = self.render_sidebar_content(theme, cx);
+                let settings = self.sidebar_settings_control(theme, cx);
                 row.child(content).child(render_sidebar_overlay(
                     theme,
                     &self.sidebar_overlay_focus,
                     list,
                     close_press,
+                    settings,
                 ))
             }
             SidebarMode::Nothing => row.child(content),
         }
+    }
+
+    fn sidebar_settings_control(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
+            this.on_sidebar_settings_click(window, cx);
+        });
+        render_sidebar_settings_control(theme, &self.settings_ui.sidebar_focus, click)
     }
 
     fn sync_overlay_change(

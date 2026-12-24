@@ -86,6 +86,7 @@ pub const THREAD_ROW_OFFLINE: &str = "Offline";
 pub const THREAD_ROW_PENDING_REQUEST: &str = "Pending approval";
 pub const THREAD_ROW_OPEN_MARK: &str = "Open";
 pub const THREAD_TIME_NOW: &str = "now";
+pub const SIDEBAR_SETTINGS_LABEL: &str = "Settings";
 
 pub fn sidebar_tooltip_text(label: &str, shortcut: &str) -> String {
     format!("{label} ({shortcut})")

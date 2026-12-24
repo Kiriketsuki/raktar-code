@@ -29,4 +29,16 @@ impl FocusReturn {
             None => window.focus(fallback, cx),
         }
     }
+
+    pub(crate) fn restore_visible_or(
+        &mut self,
+        fallback: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        match self.previous.take() {
+            Some(previous) if previous.is_rendered(window) => window.focus(&previous, cx),
+            _ => window.focus(fallback, cx),
+        }
+    }
 }

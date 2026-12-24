@@ -43,6 +43,7 @@ const TAG_INVALID_FOLDER: &str = "invalid-folder";
 const TAG_INTERRUPTED: &str = "interrupted";
 const TAG_TURN_ALREADY_ACTIVE: &str = "turn-already-active";
 const TAG_NO_ACTIVE_TURN: &str = "no-active-turn";
+const TAG_REFUSED_APPROVAL_CANCELLED: &str = "refused-approval-cancelled";
 const TAG_REQUEST_NOT_FOUND: &str = "request-not-found";
 const TAG_STOP_TIMEOUT: &str = "stop-timeout";
 const TAG_WORKER_CLOSED: &str = "worker-closed";

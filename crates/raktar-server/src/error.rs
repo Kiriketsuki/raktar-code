@@ -4,3 +4,5 @@ pub const EXIT_STARTUP_FAILURE: u8 = 1;
 pub const EXIT_OWNED_STATE_HOME: u8 = 10;
 /// Exit code for a startup refusal when the state database is incompatible.
 pub const EXIT_INCOMPATIBLE_DATABASE: u8 = 11;
+/// Exit code for a server forced to end after the stop limit.
+pub const EXIT_FORCED_STOP: u8 = 1;

@@ -356,8 +356,7 @@ async fn handle_approval_ended(
         occurred_at: stamp.time.timestamp.clone(),
         thread_id: thread_id.clone(),
         request_id,
-        outcome: reason.outcome(),
-        reason: Some(reason),
+        reason,
         previous_row: None,
     };
     let result = decide_approval_request_ended(&state, &input);

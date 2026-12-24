@@ -377,6 +377,7 @@ async fn handle_close_session(
     if !options.close_session {
         return responder.respond_with_error(Error::method_not_found());
     }
+    options.sleep_before_close_session().await;
     responder.respond(CloseSessionResponse::new())
 }
 

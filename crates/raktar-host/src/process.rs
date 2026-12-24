@@ -16,6 +16,7 @@ const READER_DONE_CAPACITY: usize = READER_COUNT;
 pub(crate) struct ProcessEntry {
     pub(crate) input: Option<mpsc::Sender<InputMessage>>,
     pub(crate) control: mpsc::Sender<ControlMessage>,
+    pub(crate) force: watch::Sender<bool>,
     pub(crate) exit: watch::Receiver<Option<ExitResult>>,
     pub(crate) tasks: Vec<JoinHandle<()>>,
 }
@@ -92,9 +93,11 @@ pub(crate) fn spawn_process(
     let readers = spawn_readers(stdout, stderr, reader_config, &events);
     let (exit_tx, exit_rx) = watch::channel(None);
     let (control_tx, control_rx) = mpsc::channel(CONTROL_CAPACITY);
+    let (force_tx, force_rx) = watch::channel(false);
     let waiter = tokio::spawn(run_waiter(
         tree,
         control_rx,
+        force_rx,
         input_close,
         process_id,
         config.exit_read_timeout_ms,
@@ -109,6 +112,7 @@ pub(crate) fn spawn_process(
     Ok(ProcessEntry {
         input: Some(input_tx),
         control: control_tx,
+        force: force_tx,
         exit: exit_rx,
         tasks: vec![input_task, readers.stdout, readers.stderr, waiter],
     })
@@ -246,6 +250,7 @@ async fn close_input(stdin: &mut ChildStdin) -> HostReply {
 async fn run_waiter(
     mut tree: ChildTree,
     mut control: mpsc::Receiver<ControlMessage>,
+    force: watch::Receiver<bool>,
     input_close: watch::Sender<bool>,
     process_id: ProcessId,
     exit_read_timeout_ms: u64,
@@ -258,8 +263,14 @@ async fn run_waiter(
         mut done_rx,
         cancel_tx,
     } = channels;
-    let wait_result =
-        wait_for_child(&mut tree, &mut control, &input_close, exit_read_timeout_ms).await;
+    let wait_result = wait_for_child(
+        &mut tree,
+        &mut control,
+        &force,
+        &input_close,
+        exit_read_timeout_ms,
+    )
+    .await;
     let result = match wait_result {
         Ok(outcome) => {
             if !wait_for_readers(&mut done_rx, &mut control, outcome.output_deadline).await

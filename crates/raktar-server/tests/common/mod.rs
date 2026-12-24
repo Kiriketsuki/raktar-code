@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod http;
+pub mod process;
 pub mod rig;
 pub mod thread_support;
 pub mod ws;
@@ -130,16 +131,14 @@ pub fn spawn_server_in_folder(
         command.env(key, value);
     }
     let mut child = command.spawn().expect("spawn server");
-    let stdin = if let Some(text) = input {
+    let stdin = input.map(|text| {
         let mut stdin = child.stdin.take().expect("stdin piped");
         stdin
             .write_all(text.as_bytes())
             .expect("write launch message");
         stdin.flush().expect("flush launch message");
-        Some(stdin)
-    } else {
-        None
-    };
+        stdin
+    });
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");
     let (stdout_tx, stdout_rx) = mpsc::channel();

@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod composer;
+pub mod timeline_model;
 
 use std::path::PathBuf;
 

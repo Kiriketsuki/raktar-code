@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render,
-    Role, ScrollHandle, Subscription, Window, div, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
+    Render, Role, ScrollHandle, Stateful, Subscription, Window, div, px,
 };
 use raktar_client::ConnectionState;
 
